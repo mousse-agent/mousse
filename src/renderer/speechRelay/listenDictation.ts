@@ -1,40 +1,67 @@
-import { findLocalSttModel } from '../../shared/dictation'
+import { findLocalSttModel, type DictationSelection } from '../../shared/dictation'
+import { PHONE_SPEECH_PCM, PHONE_SPEECH_PCM_RATE } from '../../shared/speechRelay'
+import { decodeRecording } from '../dictation/audio'
+import { prepareToListen } from '../dictation/listen'
 import { startLiveTranscription } from '../dictation/liveTranscription'
-import { postProcessDictation } from '../dictation/transcribe'
+import type { LiveWords } from '../dictation/liveWords'
+import { postProcessDictation, postProcessWords } from '../dictation/transcribe'
+import { samplesOfPcm } from './audioEncoding'
 import { createOpusStreamDecoder } from './opusStream'
-import type { ListeningDictation, LocalDictationSelection } from './phoneSpeechJobs'
+import type { ListeningDictation } from './phoneSpeechJobs'
 
 /**
- * A phone's recording transcribed while it arrives, the way this computer's own dictation transcribes while the user
- * speaks (`liveTranscription.ts`): its WebM/Opus bytes are decoded as they come, cut into pieces at pauses, and each
- * piece goes to the local model as soon as it ends. When the last bytes are in, only the audio since the last pause
- * is left to transcribe.
+ * Another device's recording transcribed while it arrives, the way this computer's own dictation transcribes while the
+ * user speaks (`liveTranscription.ts`). A computer sends plain sound and a phone WebM/Opus; both are read as they come.
+ * What cannot be read that way (another format, a damaged file) is decoded once all of it is here.
  */
 export async function listenDictation(
-  selection: LocalDictationSelection,
-  onPartial: (text: string) => void
+  selection: DictationSelection,
+  mimeType: string,
+  onWords: (words: LiveWords | null) => void
 ): Promise<ListeningDictation> {
-  const model = findLocalSttModel(selection.modelId)
-  if (!model) throw new Error(`Unknown local dictation model: ${selection.modelId}`)
-  let feed: ((samples: Float32Array) => void) | null = null
-  const live = await startLiveTranscription(model.id, new MediaStream(), {
+  const sampleRate = selection.source === 'local' ? (findLocalSttModel(selection.modelId)?.sampleRate ?? PHONE_SPEECH_PCM_RATE) : PHONE_SPEECH_PCM_RATE
+  let feed: (samples: Float32Array) => void = () => undefined
+  let fed = 0
+  prepareToListen(selection)
+  const live = await startLiveTranscription(selection, new MediaStream(), {
     // The decoded recording stands in for the microphone.
     capture: async (_stream, _sampleRate, onSamples) => {
-      feed = onSamples
+      feed = (samples) => {
+        fed += samples.length
+        onSamples(samples)
+      }
       return { flush: async () => undefined, close: () => undefined }
     },
-    onPartial: (text) => onPartial(text)
+    onWords: (words) => onWords(postProcessWords(words, selection))
   })
-  const decoder = createOpusStreamDecoder(model.sampleRate, (samples) => feed?.(samples))
+  const finish = async (): Promise<string> => postProcessDictation(await live.finish().text, selection)
+  if (mimeType === PHONE_SPEECH_PCM) {
+    return { add: (bytes) => feed(samplesOfPcm(bytes)), finish, cancel: () => live.cancel() }
+  }
+  const recording: Uint8Array<ArrayBuffer>[] = []
+  let decoder = /^audio\/webm/i.test(mimeType) ? createOpusStreamDecoder(sampleRate, (samples) => feed(samples)) : null
+  const unreadable = (error: unknown): void => {
+    console.warn('[dictation] A recording could not be read as it came; it is decoded once it is complete.', error)
+    decoder?.close()
+    decoder = null
+  }
   return {
-    push: (bytes) => decoder.push(bytes),
+    add: (bytes) => {
+      recording.push(bytes.slice())
+      try {
+        decoder?.push(bytes)
+      } catch (error) {
+        unreadable(error)
+      }
+    },
     finish: async () => {
-      await decoder.flush()
-      decoder.close()
-      return postProcessDictation(await live.finish().text, selection)
+      await decoder?.flush().catch(unreadable)
+      decoder?.close()
+      if (!decoder && recording.length) feed((await decodeRecording(new Blob(recording, { type: mimeType }), sampleRate)).subarray(fed))
+      return finish()
     },
     cancel: () => {
-      decoder.close()
+      decoder?.close()
       live.cancel()
     }
   }

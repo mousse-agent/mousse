@@ -137,11 +137,13 @@ describe('Git started by the helper', () => {
     ['a folder that is not there', () => runGitProcess(['status'], { cwd: join(dir, 'missing'), env: process.env })],
     ['the environment given', () => runGitProcess(['var', 'GIT_AUTHOR_IDENT'], { cwd, env: { ...process.env, GIT_AUTHOR_NAME: 'Given Name', GIT_AUTHOR_EMAIL: 'given@example.test', GIT_AUTHOR_DATE: '1700000000 +0000' } })]
   ]
-  it.each(rows)('answers the same: %s', async (_name, run) => {
+  it.each(rows)('answers the same: %s', async (name, run) => {
     const { worker, here } = await both(run)
     // Output past its limit kills Git, which may already have exited with its status by then (more often when the kill
     // comes from the helper): the error and the output are the answer, the status is a race either way.
-    const shown = (ran: GitProcess) => ran.error?.code === 'ENOBUFS' ? { ...seen(ran), status: undefined } : seen(ran)
+    // A missing input file ends Git's input and kills it: it may have answered the empty input by then, or not.
+    const shown = (ran: GitProcess) => ran.error?.code === 'ENOBUFS' ? { ...seen(ran), status: undefined }
+      : name === 'input from a missing file' ? { ...seen(ran), status: undefined, stdout: undefined } : seen(ran)
     expect(shown(worker)).toEqual(shown(here))
   })
 

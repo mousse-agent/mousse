@@ -12,7 +12,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { PiStubAdapter } from '../support/piStub'
 import type { ProviderAdapter, TurnInput, TurnResult } from '../../src/mms/harness/adapter'
 import type { ProviderRef } from '../../src/mms/run/types'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { readTranscript, ReplayTransport } from '../../src/mms/run/testkit/ReplayTransport'
 import { replaySdkQuery } from '../../src/mms/run/testkit/sdkQueryReplay'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
@@ -113,8 +113,7 @@ function multiDriver(make: () => ProviderAdapter): HarnessDriver {
 function fakeHarness(make: () => ProviderAdapter, extraDrivers: HarnessDriver[] = []) {
   const profileHome = tempDir('mousse-stop-')
   let stored: unknown
-  let seedVersion: number | undefined
-  const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
+  const source = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
   const pi = adapterDriver(new PiStubAdapter())
   const harness = testHarness({ drivers: [pi, multiDriver(make), ...extraDrivers], instances: source, profileHome })
   const notices: Array<{ threadId: string; text: string }> = []
@@ -399,7 +398,7 @@ function claudeRig(options: {
   }
   const stored: unknown = { 'claude:work': { driver: 'claude', enabled: true, config: { home: 'private', displayName: 'Work', binaryPath: binary } } }
   let current = stored
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: current, seedVersion: 1 }), write: (next) => { current = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: current }), write: (next) => { current = next.instances } } })
   const services: ClaudeSubscriptionProviderService[] = []
   const stopCalls: string[] = []
   const harness = createHarnessGateway({

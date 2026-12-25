@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
   transcribeRecording: vi.fn(),
   /** This computer's clean-up of a finished live transcript; it passes text through as is. */
   postProcessDictation: vi.fn((text: string) => text),
-  transcribeThere: vi.fn(),
+  listenThere: vi.fn(),
   warmLocalEngine: vi.fn(),
   setVocabulary: vi.fn(),
   /** The dictation runtime (engine, model, microphone) was imported. It loads once per file. */
@@ -46,8 +46,10 @@ vi.mock('../../src/renderer/dictation/liveTranscription', () => ({ startLiveTran
 vi.mock('../../src/renderer/dictation/transcribe', () => ({
   transcribeRecording: mocks.transcribeRecording,
   postProcessDictation: mocks.postProcessDictation,
-  transcribeThere: mocks.transcribeThere
+  postProcessWords: (words: unknown) => words
 }))
+vi.mock('../../src/renderer/dictation/listenThere', () => ({ listenThere: mocks.listenThere }))
+vi.mock('../../src/renderer/speech/remoteSpeechClient', () => ({ warmRemoteDictation: vi.fn() }))
 vi.mock('../../src/renderer/dictation/localEngine', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/renderer/dictation/localEngine')>()
   return {
@@ -166,6 +168,7 @@ function mockBridge(platform = 'win32') {
 
 /** A local model's live transcription: its text comes when the test says. */
 interface FakeLive {
+  ending: ReturnType<typeof vi.fn>
   finish: ReturnType<typeof vi.fn>
   cancel: ReturnType<typeof vi.fn>
   text: (value: string) => void
@@ -191,6 +194,7 @@ beforeEach(() => {
   mocks.startLiveTranscription.mockImplementation(async () => {
     const { promise, resolve, reject } = Promise.withResolvers<string>()
     live = {
+      ending: vi.fn(),
       finish: vi.fn(() => ({ captured: Promise.resolve(), text: promise })),
       cancel: vi.fn(),
       text: resolve,
@@ -460,31 +464,17 @@ describe('finishing dictation', () => {
     expect(bridge.pill.deliverText).not.toHaveBeenCalled()
   })
 
-  it('records for the computer chosen to run dictation, with no model on this one, and types its text', async () => {
+  it('listens on the computer chosen to run dictation, with no model on this one, and types its text', async () => {
     choose(null)
     localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ dictationNode: 'studio' }))
-    class FakeRecorder {
-      state = 'inactive'
-      mimeType = 'audio/webm'
-      ondataavailable: ((event: { data: Blob }) => void) | null = null
-      onstop: ((event: Event) => void) | null = null
-      onerror: ((event: Event) => void) | null = null
-      start() { this.state = 'recording' }
-      stop() {
-        this.state = 'inactive'
-        this.ondataavailable?.({ data: new Blob(['sound']) })
-        this.onstop?.(new Event('stop'))
-      }
-    }
-    vi.stubGlobal('MediaRecorder', FakeRecorder)
-    mocks.transcribeThere.mockResolvedValue('From the studio.')
+    mocks.listenThere.mockResolvedValue({ ending: vi.fn(), cancel: vi.fn(), finish: () => ({ captured: Promise.resolve(), text: Promise.resolve('From the studio.') }) })
     await mount()
     await dictate()
     expect(toastText()).not.toContain('needs a dictation model')
-    expect(mocks.startLiveTranscription).not.toHaveBeenCalled()
+    expect(mocks.listenThere).toHaveBeenCalledWith('studio', expect.anything(), expect.anything())
     await bridge.action('dictate')
     await vi.waitFor(() => expect(bridge.pill.deliverText).toHaveBeenCalledWith('From the studio.'))
-    expect(mocks.transcribeThere).toHaveBeenCalledWith('studio', expect.any(Blob))
+    expect(mocks.startLiveTranscription).not.toHaveBeenCalled()
     expect(mocks.transcribeRecording).not.toHaveBeenCalled()
     released()
   })
@@ -601,6 +591,20 @@ describe('after Done', () => {
 })
 
 describe('text that was neither typed nor copied', () => {
+  it('keeps the words heard so far with Copy when the recording cannot be turned into text', async () => {
+    await mount()
+    await dictate()
+    const { onWords } = mocks.startLiveTranscription.mock.calls.at(-1)![2]
+    await act(async () => onWords({ settled: 'Hi Priya, the deck', open: ' is' }))
+    expect(bar()?.textContent).toContain('Hi Priya, the deck is')
+    await bridge.action('dictate')
+    await act(async () => { live.fail(new Error('The local speech engine was stopped')) })
+    await settle()
+    expect(bridge.pill.deliverText).not.toHaveBeenCalled()
+    expect(toast()!.querySelector('.pill-dictation-kept')?.textContent).toBe('Hi Priya, the deck is')
+    released()
+  })
+
   it('stays through the next dictation, under its result, until ×', async () => {
     await mount()
     bridge.pill.deliverText.mockResolvedValueOnce({ status: 'failed', reason: 'clipboard-write-failed', text: 'First words.' })

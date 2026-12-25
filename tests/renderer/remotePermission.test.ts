@@ -87,7 +87,7 @@ describe('the modes the picker offers for an agent of another computer', () => {
           ...(limits ? { permissionLimits: () => limits } : {})
         }
       })],
-      instances: new ProviderInstanceService({ store: { read: () => ({ instances: { [driver]: { driver, enabled: true } }, seedVersion: 1 }), write: () => {} } })
+      instances: new ProviderInstanceService({ store: { read: () => ({ instances: { [driver]: { driver, enabled: true } } }), write: () => {} } })
     })
     running.push(harness)
     const sent = JSON.parse(JSON.stringify({ providers: await harness.llmProviders({ kind: 'device' }), defaultModel: null }))

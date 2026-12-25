@@ -380,12 +380,13 @@ describe('continuing an owner ask (issue #2541)', () => {
     w.f.clock.now += 5 * 60_000
     w.end(login.firstRun, 'completed')
     await w.jobEnded(login.threadId)
-    const ended = await w.queuedTurn('job:')
-    await finish(w.f, ended.turn.payload, 'completed', { text: '[SILENT]' })
     const retry = await owner.call('thread_create', { kind: 'thread', ask: login.ask, retryFrom: w.f.bots.tools.ownerAsks!.attempt(w.botId, login.ask), title: 'Login, again', message: 'Again.', projectId: 'project' })
     if (!retry.data) throw new Error(retry.text)
     const replacement = retry.data!.threadId as string
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Moved.' })
+    // The end came while the owner's turn still answered, so its notice runs after that reply (one end, one answer).
+    const ended = await w.queuedTurn('job:')
+    await finish(w.f, ended.turn.payload, 'completed', { text: '[SILENT]' })
     const sentTo = (threadId: string) => w.sends.filter((send) => send.threadId === threadId).length
     const before = sentTo(replacement)
     for (const wake of [bound, older]) {

@@ -8,8 +8,8 @@ import { cardOf, type BotCard } from './cards'
 import { MAX_BOT_ITEM_TEXT_CHARS } from './items'
 
 /**
- * Where a question stands. `moved_on`: the owner wrote something else first (a chat question); it is closed, and nothing
- * answers it any more. A question the owner skipped is `answered` with `BotQuestionAnswer.skipped` (or `defaulted`, when
+ * Where a question stands. `moved_on`: the owner wrote something else first (a chat question): older builds closed it
+ * then, and nothing answers it any more. This build leaves it open. A question the owner skipped is `answered` with `BotQuestionAnswer.skipped` (or `defaulted`, when
  * the bot named a default).
  */
 export type BotQuestionStatus = 'open' | 'answered' | 'defaulted' | 'moved_on' | 'withdrawn'
@@ -335,6 +335,32 @@ export const MAX_QUESTIONS_PER_CALL = 3
  */
 export const QUESTION_DUPLICATE_TEXT = "duplicate_ask: You already asked this and your owner hasn't written since. Don't ask it again; decide yourself and say what you assumed, or wait for them to write."
 
+/** The most open chat questions a turn is told of; it hears how many more there are. */
+export const MAX_OPEN_QUESTION_LINES = 8
+
+/** `question_ask` in the chat for a question an earlier message still shows, open: it is not shown twice. */
+export function questionStillOpenText(questionIds: readonly string[]): string {
+  const [one, ...more] = questionIds
+  return more.length
+    ? `already_open: Your owner still has these questions open from an earlier message (${questionIds.join(', ')}), so they were not asked again. Their answers come by themselves.`
+    : `already_open: Your owner still has this question open from an earlier message (${one}), so it was not asked again. Their answer comes by itself. If you mean something else, say in the question what it is about.`
+}
+
+/**
+ * What a chat turn is told of the questions the chat asked that are still open: they wait on their own, so none is asked
+ * again; one the owner's words answered is recorded, and one no longer needed is taken back. Undefined with none.
+ */
+export function openQuestionsBlock(open: ReadonlyArray<{ questionId: string; question: string; choices: string; default?: string; defaultAt?: string }>): string | undefined {
+  if (!open.length) return undefined
+  const more = open.length - MAX_OPEN_QUESTION_LINES
+  return [
+    "Questions you asked your owner that are still open, with their buttons. Never ask one again, in these or other words:",
+    ...open.slice(0, MAX_OPEN_QUESTION_LINES).map((entry) => `- [${entry.questionId}] "${quoteOf(entry.question, 160)}"${entry.choices ? ` (${entry.choices})` : ''}${entry.default && entry.defaultAt ? ` If they haven't answered by ${entry.defaultAt}, you go with "${entry.default}".` : ''}`),
+    ...(more > 0 ? [`- and ${more} more`] : []),
+    "An answer they tapped or gave as a reply to a question is recorded already: record nothing for it. When their own message answers one of these, record it before you reply with request_answer (the work group; load it if you don't have it): its id, and their answer in their words, only for the question they answered. Saying it in your reply records nothing: the card would still ask them. Take back one you no longer need with question_withdraw. Leave the rest open."
+  ].join('\n')
+}
+
 /**
  * A question's identity for repeat checks: its words (case and spacing ignored, without a trailing question mark) and
  * its answers, sorted. Two calls that ask the same thing with the answers in another order are the same question. A
@@ -368,6 +394,12 @@ export const QUESTION_NOT_OFFERED_TEXT = "You can't ask your owner from here: ca
 
 /** `question_answer` after the owner forgot what they wrote in that chat turn: nothing of it is passed on. */
 export const QUESTION_ANSWER_FORGOTTEN_TEXT = "Your owner removed what they wrote, so it can't be passed on. The question stays open for them to answer."
+
+/** `request_answer` on a chat question from a turn whose message was a tap or a reply on another question. */
+export const QUESTION_ANSWERED_ANOTHER_TEXT = 'Nothing to record: what they sent in this turn answered another of your questions, and that answer is saved. This one stays open, and they can still answer it on its card.'
+
+/** `request_answer` on a chat question that has its answer already, often the tap that started the turn. */
+export const QUESTION_HAS_ANSWER_TEXT = 'Nothing to record: that question already has their answer, and it is saved. Go on with it; never ask them to tap it again.'
 
 /** The owner's Continue on work that waits for their answer: the answer is the way on. */
 export const QUESTION_WORK_WAITING_TEXT = 'This work waits for your answer to its question. Answer it to let it carry on, or stop it.'
@@ -434,7 +466,7 @@ export function skippedWorkLine(question: string): string {
  */
 export function defaultChatInput(question: string, choice: string, afterMs: number, dueClock?: string, skipped?: boolean): string {
   if (skipped) return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer. They skipped it. Go with "${choice}" now and tell them in one short line, like "Skipped, so I went with ${choice}."`
-  return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer within ${waitLabel(afterMs)}. They haven't. Go with "${choice}" now and tell them in one short line, like "No answer, so I went with ${choice}."${overdueLine(choice, dueClock)}`
+  return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer within ${waitLabel(afterMs)}. They haven't. If what they wrote here since answers it, go by that instead. Otherwise go with "${choice}" now and tell them in one short line, like "No answer, so I went with ${choice}."${overdueLine(choice, dueClock)}`
 }
 
 /** The line before the owner's answer to a question the bot had already gone ahead on with its default. */

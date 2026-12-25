@@ -28,6 +28,7 @@ import {
   filterComposerCommandSuggestions,
   filterSkillSuggestions,
   findInlineSkillToken,
+  findEmojiQueryAtCaret,
   findMentionQueryAtCaret,
   findSlashQueryAtCaret,
   findThreadTagQueryAtCaret,
@@ -44,6 +45,7 @@ import {
   type ComposerSkill,
   type FileMentionItem
 } from '../../shared/composerCommands'
+import { ComposerEmojiStrip } from './ComposerEmojiStrip'
 import { CommandRowContent, ComposerSuggestionList, MarkedText, markQuery, MentionRowContent, SkillRowContent, type SuggestionRow } from './ComposerSuggestionList'
 import { ComposerFooter, STEER_BINDING, formatRecordingTime as formatDuration, isSteerKey, type ComposerRunProps } from './ComposerFooter'
 import { markSteerKey, steersOnEnter, type SendMode } from '../lib/steerKey'
@@ -105,6 +107,7 @@ import { threadLink } from '../../shared/threadLink'
 import { parseRef } from '../../shared/ref'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { linkedThreadIdHere, threadComputerState, useComputers, useComputersStore, useSelfComputerKnown } from '../lib/computers'
+import { matchEmoji, useEmoji, type EmojiMatch } from '../lib/emojiSearch'
 import { threadTagDetail, threadTagFooter, threadTagRows, useThreadTagSearch, type ThreadTagRow } from '../lib/threadTags'
 import { openFileInPanel, openLinkedThread } from '../utils/chatLinks'
 import {
@@ -185,6 +188,7 @@ const NO_COMMAND_SUGGESTIONS: ComposerCommandSuggestion[] = []
 const NO_THREADS: never[] = []
 const NO_PROJECTS: never[] = []
 const NO_TAG_ROWS: ThreadTagRow[] = []
+const NO_EMOJI: EmojiMatch[] = []
 
 const HAS_TEXT = /\S/
 
@@ -314,10 +318,10 @@ export interface ChatComposerProps {
    */
   onSend: (skillMode?: SkillChatMode, options?: { steer?: boolean }) => void
   /**
-   * The steer chord in an empty composer while a reply runs: sends the next queued message into the reply now.
-   * Returns whether one was sent.
+   * The steer chord in an empty composer while a reply runs: Send now on the newest message that waits (queued, or
+   * steered and not read yet). Returns whether the press was for one.
    */
-  onSteerQueued?: () => boolean
+  onSendNewestNow?: () => boolean
   /** What the send button says it does, when the parent sends somewhere other than the thread (see `ComposerFooter`). */
   sendLabel?: string
   onStop?: () => void
@@ -522,7 +526,7 @@ export function ChatComposer({
   isTextValid,
   plainMentions,
   onSend,
-  onSteerQueued,
+  onSendNewestNow,
   sendLabel,
   onStop,
   lastPrompt,
@@ -662,9 +666,20 @@ export function ChatComposer({
     resizeFrameRef.current = null
     const inputElement = composerInputRef.current
     if (!inputElement) return
-    // During voice chat the heard words show as the placeholder while the draft stays empty: they size the box as text.
-    const voiceWords = inputElement.dataset.voiceWords !== undefined ? inputElement.placeholder : ''
-    const next = { value: inputElement.value || voiceWords, width: inputElement.clientWidth }
+    // Live words are in the backdrop alone: the box takes the height of its text, and shows the latest words.
+    const backdrop = backdropRef.current
+    const wordsEnd = backdrop?.querySelector<HTMLElement>('[data-live-words-end]')
+    if (backdrop && wordsEnd) {
+      const { paddingTop, paddingBottom } = getComputedStyle(backdrop)
+      const padding = parseFloat(paddingTop) + parseFloat(paddingBottom)
+      inputElement.style.height = `${(backdrop.firstElementChild as HTMLElement).offsetHeight + padding}px`
+      const end = wordsEnd.offsetTop + wordsEnd.offsetHeight + padding - backdrop.clientHeight
+      if (end > backdrop.scrollTop) backdrop.scrollTop = end
+      draftSizeRef.current = null
+      return
+    }
+    inputElement.style.removeProperty('height')
+    const next = { value: inputElement.value, width: inputElement.clientWidth }
     const last = draftSizeRef.current
     // A field sized by CSS (`field-sizing: content`, as the bot composer is) follows its text on its own. Collapsing it
     // to 0px to measure scrollHeight shrinks the composer for one layout pass and makes Chromium clamp the transcript's
@@ -680,8 +695,7 @@ export function ChatComposer({
       return
     }
     // An empty box is always the shortest. Chromium counts a wrapped placeholder in an empty box's scrollHeight, so an
-    // empty box measured while narrow (a side panel opening) would otherwise stay at the tallest height. Heard words
-    // are the one placeholder that is measured.
+    // empty box measured while narrow (a side panel opening) would otherwise stay at the tallest height.
     let height = DRAFT_MIN_HEIGHT
     if (next.value) {
       inputElement.style.height = '0px'
@@ -722,7 +736,7 @@ export function ChatComposer({
   const [selectedSuggestion, setSelectedSuggestion] = useState(0)
   // Caret of the text box, or -1 while a range is selected (a range is never a mention).
   // Moving the caret across ordinary text does not trigger a React re-render; state updates only
-  // when entering, moving within, or leaving an `@mention` or mid-message `/skill` query.
+  // when entering, moving within, or leaving an `@mention`, a `:name` or mid-message `/skill` query.
   const caretRef = useRef(0)
   const mentionCaretRef = useRef(0)
   const [caret, setCaretState] = useState(0)
@@ -738,6 +752,7 @@ export function ChatComposer({
       findMentionQueryAtCaret(value, at) !== null ||
       (plainMentionQueryRef.current?.(value, at) ?? null) !== null ||
       findSlashQueryAtCaret(value, at) !== null ||
+      findEmojiQueryAtCaret(value, at) !== null ||
       (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null) ||
       (reviewOnRef.current && findModelMentionAtCaret(value, at) !== null)
     if (!inQuery(next) && !inQuery(mentionCaretRef.current)) return
@@ -760,14 +775,17 @@ export function ChatComposer({
   const dictationRangeRef = useRef<{ start: number; end: number; value: string } | null>(null)
   // Dictated text replaces the selection made before dictation started, even if the caret moved since.
   // If the text changed while recording, that range no longer means the same words, so it goes at the caret.
-  // Then the box gets focus.
-  const insertDictation = (text: string) => {
-    const node = composerInputRef.current
-    const current = node?.value ?? inputValueRef.current
+  const dictationSpot = useCallback((current: string) => {
     const range = dictationRangeRef.current
+    if (range && range.value === current) return range
+    const node = composerInputRef.current
+    return { start: node?.selectionStart ?? current.length, end: node?.selectionEnd ?? current.length }
+  }, [])
+  // The finished text goes there, and the box gets focus.
+  const insertDictation = (text: string) => {
+    const current = composerInputRef.current?.value ?? inputValueRef.current
+    const { start, end } = dictationSpot(current)
     dictationRangeRef.current = null
-    const start = range && range.value === current ? range.start : node?.selectionStart ?? current.length
-    const end = range && range.value === current ? range.end : node?.selectionEnd ?? current.length
     const inserted = insertTranscript(current, start, end, text)
     setSuggestionsDismissed(false)
     setSelectedSuggestion(0)
@@ -785,9 +803,10 @@ export function ChatComposer({
   const voiceChat = voiceSession ?? ownVoiceChat
   const voiceState = voiceChat.snapshot?.state ?? null
   const voiceActive = voiceState !== null
-  // Heard words fill the box as they come (measureDraft sizes it to them), and leave it at its shortest when voice ends.
-  const heardWords = voiceActive ? voiceChat.snapshot?.partial ?? '' : ''
-  useLayoutEffect(() => { resizeDraft() }, [heardWords, resizeDraft])
+  // The words heard so far, of voice chat or dictation. The backdrop alone draws them, where the finished text will go:
+  // the draft and what the person types into it stay as they are (measureDraft sizes the box to them).
+  const liveWords = voiceActive ? voiceChat.snapshot?.words ?? null : dictation.words
+  useLayoutEffect(() => { resizeDraft() }, [liveWords, resizeDraft])
   const voiceStateListener = useRef(onVoiceChatStateChange)
   voiceStateListener.current = onVoiceChatStateChange
   useEffect(() => { voiceStateListener.current?.(voiceState) }, [voiceState])
@@ -986,7 +1005,16 @@ export function ChatComposer({
   const showSuggestions = !disabled && !suggestionsDismissed && suggestions.length > 0
   const ownSuggestions = commandSuggestions && !showSuggestions && !showSkillsPicker && !showMentionPicker && !showTagPicker ? commandSuggestions(input) : NO_COMMAND_SUGGESTIONS
   const showOwnSuggestions = !disabled && !suggestionsDismissed && ownSuggestions.length > 0
-  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions
+
+  // `:name` at the caret: the emoji it matches, in a strip above it. With no match Enter sends the text as typed.
+  const emojiQuery = disabled || readOnly || showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions
+    ? null
+    : findEmojiQueryAtCaret(input, caret)
+  const emojiEntries = useEmoji(emojiQuery !== null)
+  const emojiQueryText = emojiQuery?.query
+  const emojiMatches = useMemo(() => (emojiQueryText === undefined ? NO_EMOJI : matchEmoji(emojiEntries, emojiQueryText)), [emojiEntries, emojiQueryText])
+  const showEmojiPicker = !suggestionsDismissed && emojiMatches.length > 0
+  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions || showEmojiPicker
   const pickerItemCount = showMentionPicker
     ? mentionItems.length
     : showTagPicker
@@ -995,7 +1023,9 @@ export function ChatComposer({
       ? skillSuggestions.length
       : showOwnSuggestions
         ? ownSuggestions.length
-        : suggestions.length
+        : showEmojiPicker
+          ? emojiMatches.length
+          : suggestions.length
   // Pasted pictures still being read from the clipboard or made smaller: Send waits for them, so each stays with its
   // message. A paste the composer outlives (a thread switched away) never attaches.
   const [pendingPastes, setPendingPastes] = useState(0)
@@ -1780,6 +1810,15 @@ export function ChatComposer({
     setSelectedSuggestion(0)
   }
 
+  // Picks an emoji of the strip: it goes in place of the `:name`, as one edit undo takes back.
+  const pickEmoji = (match: EmojiMatch | undefined) => {
+    if (!match || !emojiQuery || composingRef.current) return
+    const end = emojiQuery.index + 1 + emojiQuery.query.length
+    replaceDraft(input, input.slice(0, emojiQuery.index) + match.emoji + input.slice(end), emojiQuery.index + match.emoji.length)
+    setSuggestionsDismissed(true)
+    setSelectedSuggestion(0)
+  }
+
   // A skill picked from the `/` list becomes the same inline `@skill` token an `@` pick leaves, so it is never sent
   // as an unknown command.
   const pickSlashSkill = (skill: ComposerSkill) => {
@@ -1914,6 +1953,15 @@ export function ChatComposer({
   const skillIndex = skillToken?.index
   const skillLength = skillToken?.length
   const inputBackdrop = useMemo(() => {
+    const spot = dictationSpot(input)
+    const words = liveWords && { ...insertTranscript(input, spot.start, spot.end, liveWords.settled + liveWords.open), open: liveWords.open.trim().length }
+    const text = words?.value ?? input
+    // Live words push what follows them along; a token they replace is gone.
+    const placed = <T extends { start: number; end: number }>(spans: T[]): T[] => !words ? spans : spans.flatMap((span) => {
+      if (span.end <= spot.start) return [span]
+      const by = text.length - input.length
+      return span.start >= spot.end ? [{ ...span, start: span.start + by, end: span.end + by }] : []
+    })
     const chip = skillIndex !== undefined && skillLength !== undefined ? { start: skillIndex, end: skillIndex + skillLength } : null
     const quotes = quoteSpans.map((span) => ({ start: span.index, end: span.index + span.length }))
     const threads = threadChips.map((span, index) => ({
@@ -1937,11 +1985,14 @@ export function ChatComposer({
     const reviews = reviewChips.map((span) => ({ start: span.index, end: span.index + span.length }))
     return (
       <>
-        {renderMarkdownBackdrop(input, chip, quotes, threads, attachments, bots, reviews)}
-        {input.endsWith('\n') ? '\u200B' : null}
+        {renderMarkdownBackdrop(
+          text, placed(chip ? [chip] : [])[0] ?? null, placed(quotes), placed(threads), placed(attachments), placed(bots), placed(reviews),
+          words && { start: words.caret - words.open, end: words.caret }
+        )}
+        {text.endsWith('\n') ? '\u200B' : null}
       </>
     )
-  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, chipHover])
+  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, chipHover, liveWords, dictationSpot])
 
   // Shift+Enter (or a picker-free new line) on a list item starts the next item, as the textarea's own
   // typing would: through insertText, so undo and the input event stay native.
@@ -1998,9 +2049,9 @@ export function ChatComposer({
     }
     if (isImeComposing(keyInfo)) return
 
-    // One keyboard map for all three pickers: arrows, pages and Home/End move, Enter and Tab pick,
-    // Escape closes. With no `@` rows Enter falls through and sends the text as typed.
-    const picker = showMentionPicker ? 'mention' : showTagPicker ? 'tag' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : null
+    // One keyboard map for every picker: arrows, pages and Home/End move (Left and Right alone in the emoji strip), Enter
+    // and Tab pick, Escape closes. With no `@` rows Enter falls through and sends the text as typed.
+    const picker = showMentionPicker ? 'mention' : showTagPicker ? 'tag' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : showEmojiPicker ? 'emoji' : null
     // Right opens a model's accounts in the `@` list, Left closes them again.
     if (picker === 'mention' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
       const item = mentionItems[selectedSuggestion]
@@ -2022,7 +2073,7 @@ export function ChatComposer({
       }
     }
     if (picker) {
-      const action = pickerKeyAction(keyInfo, { count: pickerItemCount, swallowWhenEmpty: picker === 'skills' })
+      const action = pickerKeyAction(keyInfo, { count: pickerItemCount, swallowWhenEmpty: picker === 'skills', row: picker === 'emoji' })
       if (action) {
         e.preventDefault()
         if (action.type === 'move') {
@@ -2041,6 +2092,8 @@ export function ChatComposer({
           } else if (picker === 'own') {
             // Tab only fills in; Enter also runs a finished command.
             pickOwnSuggestion(ownSuggestions[selectedSuggestion], e.key !== 'Tab')
+          } else if (picker === 'emoji') {
+            pickEmoji(emojiMatches[selectedSuggestion])
           } else {
             const item = suggestions[selectedSuggestion]
             if (item?.kind === 'skill') {
@@ -2174,11 +2227,13 @@ export function ChatComposer({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       if (readOnly) return
+      // One press, one action: a held chord's repeats must not go on to stop the command the message now waits for.
+      if (e.repeat && isSteerKey(e, platform)) return
       // During a run Enter follows the thread's send mode and Ctrl+Enter (Cmd+Enter on macOS) does the other one;
       // Alt+Enter, the earlier steer key, still steers. With no run every Enter sends.
-      // With nothing typed, the chord sends the next queued message now, as Send now on it does: also while an
-      // approved command still runs (the turn can be stopped but does not count as running).
-      if ((loading || stoppable) && !connecting && isSteerKey(e, platform) && trimmedInput.length === 0 && !hasAttachments && onSteerQueued?.()) {
+      // With nothing typed, the chord does Send now on the newest message that waits: also while an approved command
+      // still runs (the turn can be stopped but does not count as running).
+      if ((loading || stoppable) && !connecting && isSteerKey(e, platform) && trimmedInput.length === 0 && !hasAttachments && onSendNewestNow?.()) {
         markSteerKey()
         return
       }
@@ -2251,6 +2306,25 @@ export function ChatComposer({
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
       if (text === range.startContainer) return Math.min(offset + range.startOffset, inputValueRef.current.length)
       offset += text.textContent?.length ?? 0
+    }
+    return null
+  }
+
+  // Where the character at `offset` is drawn, read from the backdrop too.
+  const backdropRectAt = (offset: number): DOMRect | null => {
+    const backdrop = backdropRef.current
+    if (!backdrop) return null
+    let before = 0
+    const walker = document.createTreeWalker(backdrop, NodeFilter.SHOW_TEXT)
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const length = text.textContent?.length ?? 0
+      if (offset < before + length) {
+        const range = document.createRange()
+        range.setStart(text, offset - before)
+        range.setEnd(text, offset - before + 1)
+        return range.getBoundingClientRect()
+      }
+      before += length
     }
     return null
   }
@@ -2418,7 +2492,7 @@ export function ChatComposer({
 
       <div className="composer-input-wrap">
         <div ref={backdropRef} className="composer-input-backdrop" aria-hidden="true">
-          {inputBackdrop}
+          <div className="relative">{inputBackdrop}</div>
         </div>
         <textarea
           ref={composerInputRef}
@@ -2471,13 +2545,15 @@ export function ChatComposer({
           onPaste={handlePaste}
           onFocus={resizeDraft}
           onBlur={flushDraft}
-          // During voice chat the box shows the words as they are heard; they are sent as the message, never left in the
-          // draft. It cannot be typed in until voice chat ends.
+          // Voice chat sends its words as the message, never leaving them in the draft. The box cannot be typed in until
+          // it ends.
           readOnly={voiceActive || readOnly}
-          data-voice-words={voiceActive && voiceChat.snapshot?.partial ? '' : undefined}
+          data-live-words={liveWords ? '' : undefined}
+          aria-placeholder={liveWords ? liveWords.settled + liveWords.open : undefined}
           aria-label={ariaLabel}
           placeholder={
-            voiceActive ? voiceChat.snapshot?.partial || (voiceState === 'muted' ? 'Muted'
+            liveWords ? ''
+            : voiceActive ? (voiceState === 'muted' ? 'Muted'
               : voiceState === 'needs-you' ? 'Answer above to go on · Esc ends voice chat' : 'Speak · Esc ends voice chat')
             : connecting ? connectingText : placeholder ?? (loading
               ? sendMode === 'steer'
@@ -2635,6 +2711,16 @@ export function ChatComposer({
         />
       )}
 
+      {showEmojiPicker && emojiQuery && (
+        <ComposerEmojiStrip
+          emoji={emojiMatches}
+          selected={selectedSuggestion}
+          anchor={() => backdropRectAt(emojiQuery.index)}
+          onHover={setSelectedSuggestion}
+          onPick={(index) => pickEmoji(emojiMatches[index])}
+        />
+      )}
+
       {allowAttachments && (
         <input
           ref={fileInputRef}
@@ -2779,9 +2865,11 @@ function renderMarkdownBackdrop(
   threads: Array<{ start: number; end: number; threadId: string; hover: 'chip' | 'close' | null }> = [],
   attachments: Array<{ start: number; end: number; kind: AttachmentChipEntry['kind']; hover: boolean }> = [],
   bots: Array<{ start: number; end: number; look?: BotLook }> = [],
-  reviews: Array<{ start: number; end: number }> = []
+  reviews: Array<{ start: number; end: number }> = [],
+  /** Live words that may still change. The live words end where they do. */
+  open: { start: number; end: number } | null = null
 ): ReactNode[] {
-  const cuts = [...(chip ? [chip.start, chip.end] : []), ...[...quotes, ...threads, ...attachments, ...bots, ...reviews].flatMap((token) => [token.start, token.end])]
+  const cuts = [...(chip ? [chip.start, chip.end] : []), ...(open ? [open.start, open.end] : []), ...[...quotes, ...threads, ...attachments, ...bots, ...reviews].flatMap((token) => [token.start, token.end])]
   const nodes: ReactNode[] = []
   for (const span of composerMarkdownSpans(text)) {
     const bounds = [...new Set([span.start, ...cuts.filter((cut) => cut > span.start && cut < span.end), span.end])].sort((a, b) => a - b)
@@ -2834,8 +2922,10 @@ function renderMarkdownBackdrop(
       }
       const classes = span.kinds.map((kind) => MARKDOWN_CLASS[kind])
       if (chip && start >= chip.start && end <= chip.end) classes.push('composer-token-chip')
+      if (open && start >= open.start && end <= open.end) classes.push('live-words-open')
       const piece = text.slice(start, end)
       nodes.push(classes.length ? <span key={start} className={classes.join(' ')}>{piece}</span> : piece)
+      if (end === open?.end) nodes.push(<span key="live-words-end" data-live-words-end="" />)
     }
   }
   return nodes

@@ -592,6 +592,12 @@ export interface AddPreview {
   addedAs?: { instanceId: string; displayName: string }
 }
 
+/**
+ * `providers.instances.computerSignIns`: an agent's own copy on this computer, whether or not an entry uses it.
+ * `signed_in` means a new entry could run on that sign-in as it is; `unknown` that the agent did not say.
+ */
+export type ComputerSignInState = 'not_installed' | 'signed_in' | 'signed_out' | 'unknown'
+
 /** How an Add option signs in once added: a pasted key, a browser sign-in, or the environment's credentials. */
 export type AddOptionMethod = 'api_key' | 'oauth' | 'ambient'
 
@@ -613,7 +619,7 @@ export interface ProviderAddOption {
   instanceId: string
   /** Already an entry of this profile (removed entries are not). */
   added: boolean
-  /** A key for it is saved on this device already (shared by the profiles), so no key needs typing. */
+  /** A key for it is saved in this profile already, so no key needs typing. */
   hasSavedKey: boolean
   /** Mousse runs this provider as that agent (Anthropic → Claude Code): it is added as the agent, not as a model API. */
   runsAs?: HarnessDriverKind

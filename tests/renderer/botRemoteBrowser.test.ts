@@ -192,6 +192,41 @@ describe('BotRemoteBrowser', () => {
     expect(host.textContent).toContain('Mac mini is offline.')
   })
 
+  it('sends presses at once and in order while a picture is awaited, and keeps control when the page moved under one', async () => {
+    const picture = (epoch: number, held: boolean): RemoteBotBrowserViewResult => ({
+      tabs: [{ id: 'tab-1', title: 'Inbox' }],
+      frame: { tabId: 'tab-1', mimeType: 'image/jpeg', width: 200, height: 100, documentVersion: 5, data: TINY_JPEG_B64, control: { epoch, held } }
+    })
+    const views = [picture(1, false), picture(2, true)]
+    const sent: string[] = []
+    const answers: Array<(error?: Error) => void> = []
+    const transport: RemoteBrowserTransport = {
+      // The page stands still from then on: no newer picture comes.
+      view: () => (views.length ? Promise.resolve(views.shift()!) : new Promise(() => undefined)),
+      control: (params) => {
+        if (params.op !== 'input') return Promise.resolve({ epoch: 2, held: true })
+        sent.push(params.input.kind === 'key' ? params.input.key : params.input.kind)
+        return new Promise((resolve, reject) => answers.push((error) => (error ? reject(error) : resolve({ epoch: 2, held: true }))))
+      }
+    }
+    const press = (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click())
+    act(() => root.render(createElement(BotRemoteBrowser, { bot: remoteBot, visible: true, transport })))
+    await settle()
+    act(() => host.querySelector('img')!.dispatchEvent(new Event('load')))
+    await act(async () => {
+      [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Take control')!.click()
+    })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)) })
+    await press('Tab')
+    expect(sent).toEqual(['Tab'])
+    await press('Enter')
+    expect(sent).toEqual(['Tab'])
+    await act(async () => answers[0]!(Object.assign(new Error('The page changed. Look again.'), { code: 'stale_document' })))
+    expect(sent).toEqual(['Tab', 'Enter'])
+    await act(async () => answers[1]!())
+    expect(host.querySelector('button[aria-label="Enter"]')).not.toBeNull()
+  })
+
   it('shows view-only without controls when frame.control is absent, stops on denied and hidden', async () => {
     let viewImpl: () => Promise<RemoteBotBrowserViewResult> = async () => ({
       tabs: [{ id: 'tab-1', title: 'Readonly' }],

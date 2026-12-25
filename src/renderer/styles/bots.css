@@ -241,9 +241,10 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-find-text { display: contents; }
 /* Long messages in a bot chat clamp to 320px with a bottom mask fade and a "Show more" / "Show less" toggle
    (BotMessageFold.tsx). Using a mask instead of a painted gradient blends cleanly across dark, light, tinted bubbles
-   and wallpaper panes alike. The inner box stays unclamped so ResizeObserver always measures the full rendered height. */
+   and wallpaper panes alike. The inner box stays unclamped so ResizeObserver always measures the full rendered height.
+   Positioned, so it also clips a quote's hidden "Replying to", as a long prompt in a thread does (global.css). */
 .bot-message-fold-body { min-width: 0; max-width: 100%; }
-.bot-message-fold-body.is-folded { max-height: 320px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent); }
+.bot-message-fold-body.is-folded { position: relative; max-height: 320px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent); }
 .bot-message-fold-inner { display: flow-root; min-width: 0; max-width: 100%; }
 .bot-message-fold-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
 .bot-message-fold-foot > .bot-message-fold-toggle { margin-top: 0; }
@@ -713,7 +714,7 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .chat-dialog .bot-new-name, .chat-dialog .bot-new-text { display: block; width: 100%; padding: 9px 12px; margin-bottom: 16px; border-radius: 9px; border: 1px solid rgba(var(--accent-pale-rgb), .15); background: #0002; color: var(--text-primary); font: inherit; font-size: 13px; line-height: 1.5; }
 .chat-dialog .bot-new-text { min-height: 76px; resize: none; margin-bottom: 0; }
 /* New bot's steps: one height for every step, so the dialog and Back / Next stay where they are; an error sits at its foot. */
-.bot-new-step { display: flex; flex-direction: column; height: 300px; margin-top: 16px; min-height: 0; }
+.bot-new-step { display: flex; flex-direction: column; height: 326px; margin-top: 16px; min-height: 0; }
 .bot-new-step .bot-look-picker { margin-bottom: 0; }
 .chat-dialog .bot-new-step .bot-new-text { flex: 1; min-height: 76px; }
 .chat-dialog .bot-new-error { margin: auto 0 0; padding-top: 10px; }
@@ -727,8 +728,12 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-notes:empty { display: none; }
 .chat-dialog .bot-new-notes .bot-new-error { margin: 0; padding-top: 0; }
 .bot-new-notes .bot-ghost-button { margin-left: 8px; padding: 2px 9px; }
-/* Runs on: the computer, then the model rows (About's), stacked. */
-.bot-new-runs-on-step { display: flex; flex-direction: column; gap: 4px; }
+/* What it does grows past that only when all its rows show; More options scrolls. */
+.bot-new-step[data-step=about] { height: auto; min-height: 326px; }
+.bot-new-step[data-step=more] { overflow-y: auto; }
+.bot-new-model { margin-top: 12px; }
+.bot-new-model .bot-ghost-button { justify-self: start; }
+/* The computer, then the model rows (About's), stacked. */
 .bot-new-runs-on { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
 .bot-new-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
 .bot-new-runs-on-computer { color: var(--text-primary); }
@@ -738,6 +743,9 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .chat-dialog .bot-new-name::placeholder, .chat-dialog .bot-new-text::placeholder { color: var(--text-secondary); }
 .bot-new-foot { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
 .bot-new-foot .chat-primary-button { margin-left: auto; padding: 9px 16px; display: inline-flex; align-items: center; gap: 6px; }
+.bot-new-more-button { font-size: 12.5px; color: var(--text-secondary); }
+.bot-new-more-button:hover:not(:disabled) { color: var(--text-primary); }
+.bot-new-foot .bot-new-more-button + .bot-ghost-button { margin-left: auto; }
 .bot-new-foot .chat-primary-button[disabled] { opacity: .4; }
 .bot-new-foot .bot-ghost-button + .chat-primary-button { margin-left: 0; }
 .bot-new-foot .bot-ghost-button:first-child { margin-left: auto; }

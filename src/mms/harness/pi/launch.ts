@@ -71,7 +71,7 @@ export interface PiLaunchInput {
    * drops. The provider key arrives through the private catalogue bridge.
    */
   locked?: PiLockedLaunch
-  /** Where the instance's own provider key is read from: Mousse's environment unless a test passes one. */
+  /** Where the instance's own provider key is read from: Mousse's environment when absent. */
   ambient?: NodeJS.ProcessEnv
   /** The host process (test seam): its executable and versions. */
   host?: { execPath: string; versions: Partial<NodeJS.ProcessVersions> }

@@ -7,6 +7,7 @@ import type { ModelCatalog } from '../../../shared/modelCatalog'
 import { shortModelName } from '../../../shared/modelNames'
 import { modelCatalog } from '../../models/modelCatalog'
 import { UsageLimitTracker } from '../../models/usageLimits'
+import { runsUnbilled } from '../../models/modelCandidates'
 import type { BotModelResolution, BotModelResolver, BotPickMiss, BotPickReason, BotRuntimeHold } from '../seams'
 import { botModelCandidates, instanceReady, signInCandidate } from './candidates'
 import { levelInstead } from '../../../shared/modelVariants'
@@ -152,8 +153,23 @@ export class BotModelChooser implements BotModelResolver {
    */
   async pickable(): Promise<BotModelOption[]> {
     const snapshots = await this.deps.snapshots()
-    const entries = new Map(snapshots.map((snapshot) => [snapshot.instanceId, snapshot.displayName]))
+    const entries = new Map(snapshots.map((snapshot) => [snapshot.instanceId, snapshot]))
     return this.candidatesOf(snapshots).map((candidate) => this.optionOf(candidate, entries))
+  }
+
+  /**
+   * The model New bot starts on while the owner's last bot gives none: never one that may bill by use. Only entries on a
+   * plan's sign-in or on this computer count (not an API key, a cloud account, nor an entry that can't tell), and not at
+   * their usage limit; among them the Settings default, else the best by usage. Undefined: the owner picks.
+   */
+  async suggested(): Promise<{ instanceId: string; model: string } | undefined> {
+    const now = this.now()
+    const snapshots = await this.deps.snapshots()
+    const entries = new Map(snapshots.map((snapshot) => [snapshot.instanceId, snapshot]))
+    const candidates = this.candidatesOf(snapshots, now).filter((candidate) => this.unbilled(candidate, entries))
+    const wanted = this.defaultCandidate(candidates, now)
+    const result = wanted ? selectionOf(wanted) : chooseBotModel({ mode: 'auto' }, candidates, now)
+    return 'selection' in result ? { instanceId: result.selection.instanceId, model: result.selection.model } : undefined
   }
 
   /**
@@ -163,7 +179,7 @@ export class BotModelChooser implements BotModelResolver {
    */
   async workChoices(): Promise<BotWorkChoices> {
     const snapshots = await this.deps.snapshots()
-    const entries = new Map(snapshots.map((snapshot) => [snapshot.instanceId, snapshot.displayName]))
+    const entries = new Map(snapshots.map((snapshot) => [snapshot.instanceId, snapshot]))
     const candidates = this.candidatesOf(snapshots)
     const unavailable = snapshots
       .filter((snapshot) => !candidates.some((candidate) => candidate.instanceId === snapshot.instanceId))
@@ -171,16 +187,22 @@ export class BotModelChooser implements BotModelResolver {
     return { options: candidates.map((candidate) => this.optionOf(candidate, entries)), unavailable }
   }
 
-  private optionOf(candidate: BotModelCandidate, entries: ReadonlyMap<string, string>): BotModelOption {
+  private unbilled(candidate: BotModelCandidate, entries: ReadonlyMap<string, InstanceSnapshot>): boolean {
+    const snapshot = entries.get(candidate.instanceId)
+    return Boolean(snapshot && runsUnbilled(snapshot, this.deps.models(candidate.instanceId).find((model) => model.id === candidate.model)))
+  }
+
+  private optionOf(candidate: BotModelCandidate, entries: ReadonlyMap<string, InstanceSnapshot>): BotModelOption {
     const credential = candidate.credential === 'unknown' ? undefined : candidate.credential
     return {
       instanceId: candidate.instanceId,
-      entry: entries.get(candidate.instanceId) || candidate.instanceId,
+      entry: entries.get(candidate.instanceId)?.displayName || candidate.instanceId,
       model: candidate.model,
       label: this.deps.models(candidate.instanceId).find((model) => model.id === candidate.model)?.label || candidate.model,
       efforts: offeredEfforts(candidate.efforts),
       ...(credential ? { credential } : {}),
       ...(candidate.account ? { account: candidate.account } : {}),
+      ...(this.unbilled(candidate, entries) ? { unbilled: true as const } : {}),
       ...(candidate.names?.length ? { names: candidate.names } : {})
     }
   }
@@ -189,8 +211,12 @@ export class BotModelChooser implements BotModelResolver {
     return this.candidatesOf(await this.deps.snapshots())
   }
 
-  private candidatesOf(snapshots: readonly InstanceSnapshot[]): BotModelCandidate[] {
-    return botModelCandidates({ snapshots, models: (instanceId) => this.deps.models(instanceId), hold: this.deps.hold, policy: REPRESENTATIVE_BOT_POLICY, catalog: this.catalog() })
+  /** `now`: with each one's usage limit. */
+  private candidatesOf(snapshots: readonly InstanceSnapshot[], now?: Date): BotModelCandidate[] {
+    return botModelCandidates({
+      snapshots, models: (instanceId) => this.deps.models(instanceId), hold: this.deps.hold, policy: REPRESENTATIVE_BOT_POLICY, catalog: this.catalog(),
+      ...(now ? { limitUntil: (instanceId: string, model: string) => this.limits.limitUntil(instanceId, model, now) } : {})
+    })
   }
 
   /** The Settings default among the candidates, when it is there and not at its usage limit. */
@@ -245,7 +271,7 @@ function pickSelection(candidate: BotModelCandidate, effort: string | undefined)
  * keeps the entry's id), or to another account (an entry removed and added again under the same name gets the same
  * id). Compared only where both are known; a pick saved before it remembered them has nothing to compare.
  */
-function identityChange(pick: BotModelPick, candidate: BotModelCandidate): BotPickReason | undefined {
+export function identityChange(pick: BotModelPick, candidate: { credential?: BotModelCandidate['credential']; account?: string }): BotPickReason | undefined {
   const credential = candidate.credential === 'unknown' ? undefined : candidate.credential
   if (pick.credential && credential && pick.credential !== credential) return 'sign_in_changed'
   if (pick.account && candidate.account && pick.account !== candidate.account) return 'account_changed'

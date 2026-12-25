@@ -1619,6 +1619,42 @@ html[data-chat-width='full'] .chat {
   text-decoration: underline;
 }
 
+/* `:name`: the same menu as one row of emoji, just above the line being typed (ComposerEmojiStrip places it). */
+.composer-emoji-strip {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: max-content;
+  max-width: 100%;
+  /* A menu's full shadow would dim the line being typed, right below. */
+  --ui-menu-drop: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.composer-emoji-strip .composer-command-suggestions {
+  position: static;
+  display: flex;
+  gap: 2px;
+  overflow: hidden;
+}
+
+/* In a composer narrower than the row, the emoji move closer together. */
+.composer-emoji-strip .composer-command-suggestion {
+  width: 34px;
+  min-width: 0;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 21px;
+  line-height: 1;
+}
+
+/* No run of light on each selection (polish.css): on something this small it hardly shows. */
+.composer-emoji-strip .composer-command-suggestion.selected::before {
+  content: none;
+}
+
 /* Pinned to the bottom of the scrolling list, so a long list never hides it. */
 .composer-mention-footer {
   position: sticky;
@@ -2944,9 +2980,19 @@ button.composer-reply-quote {
   -webkit-text-fill-color: currentColor;
 }
 
-/* Voice chat's words as they are heard read as text, not as a hint. */
-html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
-  color: var(--text-primary);
+/* Words as they are heard: settled ones read as text, ones that may still change are dimmed. */
+.live-words-open {
+  color: var(--text-secondary);
+}
+
+/* Live words are drawn where they will go, past the text the box itself holds: its caret and selection would point
+ * at the wrong place. */
+.composer-input.composer-input-mirrored[data-live-words] {
+  caret-color: transparent;
+}
+
+.composer-input.composer-input-mirrored[data-live-words]::selection {
+  background: transparent;
 }
 
 .composer-input.composer-input-mirrored::selection {

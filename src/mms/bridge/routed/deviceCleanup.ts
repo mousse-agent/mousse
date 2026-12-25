@@ -1,4 +1,5 @@
 import type { NodeId } from '../../../shared/net'
+import type { QueuedMessage } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { runsOfDevice, stopDeviceRuns } from './deviceRuns'
 import { remoteChainPrefix } from './remoteAgent'
@@ -33,19 +34,16 @@ export async function cleanUpDevice(
       node,
       error: error instanceof Error ? error.message : String(error)
     })
-  let threadIds: string[] = []
+  let waiting: QueuedMessage[] = []
   try {
-    threadIds = services.threads.listAllThreads().map((thread) => thread.id)
+    // Asked of the queue itself: opening every thread to look froze a start with many threads.
+    waiting = services.runEngine.queue.waitingFrom(node).filter((item) => !item.internal)
   } catch (error) {
-    warn('list the threads', error)
+    warn('find its queued messages', error)
   }
-  for (const threadId of threadIds) {
+  for (const item of waiting) {
     try {
-      for (const item of services.orchestrator.listQueue(threadId)) {
-        // A message a turn has claimed or drained has started; only what still waits goes.
-        if (item.sentFrom?.node !== node || (item.state !== 'pending' && item.state !== 'steering')) continue
-        if (services.orchestrator.removeQueuedItem(threadId, item.id)) done.queued += 1
-      }
+      if (services.orchestrator.removeQueuedItem(item.threadId, item.id)) done.queued += 1
     } catch (error) {
       warn('remove its queued messages', error)
     }

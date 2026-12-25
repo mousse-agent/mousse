@@ -59,7 +59,7 @@ import type { PiRpcEvent, PiRpcExit, PiRpcRequest } from './rpcClient'
 import { preparePiHome, type PiSettingsInput } from './settings'
 import { PI_NATIVE_TOOLS } from './nativeTools'
 import type { BotAuthority, BotFileReadResult } from '../../../shared/bots/personal/authority'
-import { botSandboxRefusal, type BotSandboxReason, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import { BOT_COMMAND_RUN_LINE, botSandboxRefusal, type BotSandboxReason, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 import { botRunnerFolders } from '../../bots/sandbox/mousseRunner'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage } from '../../../shared/bots/personal/walls'
 import { refusalText, type RefusalCode } from '../../run/mcp/appTools/refusal'
@@ -120,6 +120,7 @@ export function piCommandSandbox(bot: Pick<BotAuthority, 'sandbox' | 'workspace'
   const { policy, computer } = bot.sandbox
   if (policy.kind === 'open') return { kind: 'open' }
   if (policy.kind === 'unavailable') return { kind: 'unavailable', refusal: botSandboxRefusal(policy, computer) }
+  if (policy.runner) return { kind: 'unavailable', refusal: BOT_COMMAND_RUN_LINE }
   // A bot with no folders runs no command (it has nowhere to run one from).
   if (!bot.workspace) return { kind: 'unavailable', refusal: 'A bot with no folders runs no command.' }
   const folders = botRunnerFolders(bot.workspace)
@@ -224,6 +225,8 @@ export interface PiRpcEngineOptions {
   localModel?: (modelId: string) => LocalModelFacts | undefined
   /** Reads a local server's models again at dispatch; `signal` ends its reads at the bound, its failure ignored. */
   refreshLocal?: (signal: AbortSignal) => Promise<unknown>
+  /** Where a process finds its provider's key when none is stored (`PiLaunchInput.ambient`). */
+  ambient?: NodeJS.ProcessEnv
   /** The stored key of the instance; it reaches Pi only in the factory's catalogue answer. */
   apiKey?: () => string | undefined
   /**
@@ -564,6 +567,11 @@ class PiTurn {
   /** The step ran tools and has not reached its `turn_end` yet: a steer released by their results goes in there. */
   stepTools = false
   pendingError: string | undefined
+  /**
+   * A local server's last reply stopped because its room was gone (thinking counts toward it), and no other began: how
+   * many of `texts` came before it.
+   */
+  outOfRoom: number | undefined
   /**
    * Mousse refused a request or tool call of this turn (one of the fixed request-path texts). It
    * decides the turn's end whatever Pi reports after it: an automatic compaction whose summary was
@@ -1266,6 +1274,7 @@ export class PiRpcEngine implements ProviderAdapter {
       ...(thread.ephemeral ? { ephemeral: true } : {}),
       ...(thread.bot ? { locked: thread.bot.locked } : {}),
       ...(extraEnv ? { extraEnv } : {}),
+      ...(this.options.ambient ? { ambient: this.options.ambient } : {}),
       engineEnv: { ...(this.options.testEnv ?? {}), [PI_BRIDGE_ENV]: JSON.stringify(registration.address) } as Record<`MOUSSE_PI_${string}`, string>,
       ...(this.options.host ? { host: this.options.host } : {})
     })
@@ -1951,6 +1960,9 @@ export class PiRpcEngine implements ProviderAdapter {
     if (host.bot) {
       const granted = new Set([...host.bot.tools].flatMap((tool) => PI_NATIVE_TOOLS[tool] ?? []))
       builtins = builtins.filter((name) => granted.has(name))
+      // A network Pi's own `bash` can't give: Mousse's runner runs the commands (`command_run`).
+      const commands = host.bot.sandbox?.policy
+      if (commands?.kind === 'held' && commands.runner) builtins = builtins.filter((name) => name !== 'bash')
     }
     const turn = new PiTurn(key, host.bridge?.turnToken ?? key, input, sink, ctl, host, tools, builtins)
     turn.chatOnly = this.chatOnly(input.model)
@@ -2417,6 +2429,7 @@ export class PiRpcEngine implements ProviderAdapter {
           turn.text = new Map()
           turn.thinking = ''
           turn.replyOpen = true
+          turn.outOfRoom = undefined
           // Pi showed what it took from its queue for this step (it does so before the request).
           turn.stepGap = false
           // A reply that starts while a person's steer is still unread: Pi will not read it before this reply ends.
@@ -2470,6 +2483,7 @@ export class PiRpcEngine implements ProviderAdapter {
           return
         }
         turn.pendingError = undefined
+        if (message.stopReason === 'length' && this.options.localModel) turn.outOfRoom = turn.texts.length
         const text = textOf(message)
         if (text.trim()) turn.texts.push(text)
         // Counted once: the message's blocks are in `texts` now.
@@ -2566,6 +2580,11 @@ export class PiRpcEngine implements ProviderAdapter {
         return
       case 'compaction_end': {
         turn.compacting = false
+        // Pi drops the reply that ran out of room and answers again: what it said is no part of the reply.
+        if (event.willRetry === true && turn.outOfRoom !== undefined) {
+          turn.texts.length = turn.outOfRoom
+          turn.reply.rewind(turn.replyText())
+        }
         // A summary request Mousse refused (or could not be asked about) fails the compaction only.
         const failure = typeof event.errorMessage === 'string' ? event.errorMessage : ''
         const refusal = [BUDGET_EXHAUSTED, REQUEST_REFUSED, GATE_UNAVAILABLE, SPEND_CAP_MISMATCH].find((text) => failure.includes(text))
@@ -2945,6 +2964,9 @@ export class PiRpcEngine implements ProviderAdapter {
     if (turn.pendingError && this.mousseRefusal(turn.pendingError)) return turn.failed(this.requestError(turn.pendingError, turn))
     if (turn.retryExhaustedError) return turn.failed(turn.retryExhaustedError)
     if (turn.pendingError) return turn.failed(this.requestError(turn.pendingError, turn))
+    // Settled, a cut reply would read as finished ("Done." when it only thought).
+    if (turn.outOfRoom !== undefined)
+      return turn.failed(harnessAppError({ code: 'context_overflow', message: 'The model ran out of room before it finished its reply. Its thinking counts toward that room. Ask it to go on, or start a new thread if this one is long.', instanceId: this.options.instanceId }))
     return turn.settled()
   }
 

@@ -10,7 +10,7 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { PiStubAdapter } from '../support/piStub'
 import type { ProviderAdapter, TurnResult } from '../../src/mms/harness/adapter'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import type { HarnessGatewayEvent } from '../../src/mms/harness/gateway'
 import { decodeInstanceConfig, type DriverRuntime, type HarnessDriver } from '../../src/mms/harness/driver'
 import { instanceStateDir } from '../../src/mms/harness/instances'
@@ -35,11 +35,10 @@ const fake = (driver: ProviderDriverKind, configured = true): ProviderAdapter =>
  */
 const instances = (stored?: Record<string, unknown>, credentials: string[] = []) => {
   let value: unknown = stored
-  let seedVersion: number | undefined
-  return new ProviderInstanceService({
-    store: { read: () => ({ instances: value, seedVersion }), write: (next) => { value = next.instances; seedVersion = next.seedVersion } },
+  return withBuiltInAgents(new ProviderInstanceService({
+    store: { read: () => ({ instances: value }), write: (next) => { value = next.instances } },
     providerAuth: { credentials: { listProviderIds: () => credentials } }
-  })
+  }))
 }
 
 const codeOf = (fn: () => unknown): string | undefined => {
@@ -198,8 +197,7 @@ describe('harness gateway: instances', () => {
   it('adds a second instance with its own id, config and state directory, and removes it', async () => {
     const profileHome = home()
     let stored: unknown
-    let seedVersion: number | undefined
-    const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
+    const source = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
     const claude = adapterDriver(fake('claude'))
     const multi = { ...claude, multiInstance: true, privateHome: true, decodeConfig: (raw: Record<string, unknown> | undefined) => decodeInstanceConfig(raw, { privateHome: true }) }
     const harness = testHarness({ drivers: [adapterDriver(pi()), multi], instances: source, profileHome })
@@ -239,8 +237,7 @@ describe('harness gateway: instances', () => {
   it('removes the seeded claude for good; adding Claude Code again uses the claude id on the user\'s own setup', async () => {
     const profileHome = home()
     let stored: unknown
-    let seedVersion: number | undefined
-    const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
+    const source = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
     const claude = adapterDriver(fake('claude'))
     const multi = { ...claude, multiInstance: true, privateHome: true, decodeConfig: (raw: Record<string, unknown> | undefined) => decodeInstanceConfig(raw, { privateHome: true }) }
     const harness = testHarness({ drivers: [adapterDriver(pi()), multi], instances: source, profileHome })
@@ -264,8 +261,7 @@ describe('harness gateway: instances', () => {
   it('removal waits for a turn still running on a runtime a reconfiguration replaced', async () => {
     const profileHome = home()
     let stored: unknown
-    let seedVersion: number | undefined
-    const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
+    const source = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
     let release: () => void = () => {}
     let entered = false
     const gated: ProviderAdapter = {
@@ -343,7 +339,7 @@ describe('harness gateway: instances', () => {
 
   it('keeps unknown stored records and fields untouched', async () => {
     let stored: unknown = { future: { driver: 'acp', enabled: true, config: { x: 1 } }, claude: { driver: 'claude', enabled: true, extra: 'kept' } }
-    const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = testHarness({ adapters: [pi(), fake('claude')], instances: source, profileHome: home() })
     await harness.instances.setEnabled('claude', false)
     expect(stored).toMatchObject({ future: { driver: 'acp', enabled: true, config: { x: 1 } }, claude: { driver: 'claude', enabled: false, extra: 'kept' } })

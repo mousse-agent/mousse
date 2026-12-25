@@ -80,7 +80,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
    */
   private async commandsOf(bot: BotAuthority): Promise<ClaudeCommands> {
     const { policy, computer } = bot.sandbox
-    if (policy.kind !== 'held') return claudeCommands(policy, computer)!
+    if (policy.kind !== 'held' || policy.runner) return claudeCommands(policy, computer)!
     if (!bot.tools.has('shell')) return { kind: 'unavailable', refusal: wallMessage({ kind: 'tool', tool: 'Bash' }) }
     const failed = (unavailable: BotSandboxUnavailable): ClaudeCommands => {
       bot.sandbox.startFailed?.(unavailable)

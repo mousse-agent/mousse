@@ -52,8 +52,9 @@ import {
 import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../../mms/protocol/types'
 import { attachedFilesIn, formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { QUEUE_DRAFT_MOVED_NOTICE, sameQueuedSend, useThreadQueue, type RecoveredQueueDraft } from '../hooks/useThreadQueue'
+import { useSendNewestNow } from '../hooks/useSendNewestNow'
 import { turnTakesSteer, withPendingSteers } from '../lib/pendingSteers'
-import { nextSteerableQueueItem, type SendingQueueItem } from '../lib/queuedContent'
+import type { SendingQueueItem } from '../lib/queuedContent'
 import { lostImagesLine, restoreQueuedDraft } from '../lib/queuedDraftRecovery'
 import { historyTokens as historyTokensOf } from '../lib/promptCache'
 import { cachedContextUsage, contextUsageKey, rememberContextUsage } from '../lib/threadContextUsage'
@@ -88,7 +89,8 @@ import { hasStoppableWork } from '../../shared/backgroundWork'
 import { openAutomationRuns } from './automations/inbox/inboxStore'
 import { NativeSubagentPage } from './NativeSubagentPage'
 import { nativeSubagentOverChat, useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
-import { isRunningSubagent, isWorkingSubagent } from '../../shared/subagents'
+import { isRunningSubagent, isWorkingSubagent, type SubagentForkRequest } from '../../shared/subagents'
+import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import { stopAllSubagents } from './sideCard/lineageLogic'
 import { RemoteSubagentNotice } from './RemoteSubagentNotice'
 import { isWatchOnlyThread, NativeHelperNotice } from './NativeHelperNotice'
@@ -135,11 +137,12 @@ import { mayAnswerCard } from '../../shared/spokenWords'
 import { isOutcomeUncertain, nextChanceOn, notArrivedLine, SEND_UNANSWERED_MS, sendAccepted, settleUncertainSend, unconfirmedLine, watchSendTaken } from '../lib/uncertainSend'
 import { isSendCancelled, reconnectGaveUp, sendWhileReconnecting } from '../lib/reconnectingSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
+import { describeStatus } from '../../shared/harness/status'
 import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
-import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
+import { openConnectAi, openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
 import { showToast, useToastObstruction } from './ui/Toast'
 import { failureTone } from '../lib/actionToast'
 import { isComputerUnreached } from '../../shared/bridge/computerErrors'
@@ -1873,7 +1876,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!activeThreadId) return null
     const actions = createTurnActions({
       // Read at use: depending on the transcript would rebuild this on every streamed token.
-      prompt: (promptId) => pane.getState().messages.find((message) => message.id === promptId && message.role === 'user'),
+      prompt: (promptId) => {
+        const message = pane.getState().messages.find((entry) => entry.id === promptId && entry.role === 'user')
+        // A review's question goes again as the person wrote it, without the guidance Mousse put before it.
+        return message && isPersonsReviewQuestion(message.content, message.origin) ? { ...message, content: agentMessageWords(message.content, message.origin) } : message
+      },
       send: (content, images) => {
         if (resendBusy || !pane.getState().workspaceReady) return
         void sendMessage(content, chatMode, images, activeThreadId)
@@ -1988,6 +1995,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Activity is a separate push and may still describe the turn we just stopped.
   const activityWorking = turnPhase === 'stopped' ? hasStoppableWork(backgroundWork) : isThreadActivityActive(activeThreadActivity)
   const composerWorking = turnBusy || activityWorking || subagentsRunning || reconnecting === activityKey
+  const { sendNewestNow, sentSteer } = useSendNewestNow({ queue, messages, turn: turnState, working: composerWorking || turnStoppable || stopping })
   const [compactingThread, setCompactingThread] = useState<string | null>(null)
   const handleCompactNow = useCallback(() => {
     const threadId = activeThreadId
@@ -2041,9 +2049,19 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // its text stays in that thread's draft.
   const handleSendRef = useRef<typeof handleSend | null>(null)
   const selectionRead = profileDefault !== undefined
+  // Nothing can answer: no model is chosen, none is offered, and no provider is ready or still to be checked.
+  const noAi = selectionRead && !activeThread?.runsOn && !selectedModel.model && providers.length === 0 &&
+    (remoteNode ? remoteOptions.loaded : Boolean(providerSnapshots) && !providerSnapshots!.some((entry) =>
+      entry.enabled.effective && (describeStatus(entry).tone === 'ready' || awaitsFirstCheck(entry.instanceId, providerSnapshots))))
+  const noAiRef = useRef(noAi)
+  noAiRef.current = noAi
+  const connectAi = () => {
+    if (remoteNode) return openProvidersOf(remoteNode)
+    openConnectAi(providerSnapshots)
+  }
   useEffect(() => {
     if (sidePanel || !workspaceReady || !selectionRead) return
-    if (pane.getState().takeWarmSend(activeThreadId)) void handleSendRef.current?.()
+    if (pane.getState().takeWarmSend(activeThreadId) && !noAiRef.current) void handleSendRef.current?.()
   }, [workspaceReady, selectionRead, activeThreadId, sidePanel, pane])
   // A side chat just made here (`startSideChat`): once it can send, its box takes focus, and the question `/sidechat` was
   // given goes as its first message, the draft it opened with.
@@ -2062,12 +2080,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
    */
   // Send with a review target: the draft's words go to a read-only forked subagent on exactly the chosen model and
   // account (`window.mousse.subagents.fork`), and no turn of this thread starts. A refusal stays on the target with what
-  // can be done; nothing else is tried. The draft and target clear only once the review started.
-  const reviewSendingRef = useRef(false)
+  // can be done; nothing else is tried. The words leave the box with the click, as any message's do, so what is typed
+  // while the review starts is the next message; they come back only when no review started.
   const handleReviewSend = async () => {
     const threadId = activeThreadId
     const target = composerReviewTargetFor(threadId)
-    if (!threadId || !target || reviewSendingRef.current) return
+    if (!threadId || !target) return
     const refuse = (message: string) =>
       updateComposerReviewTarget(threadId, (current) => ({ ...current, refusal: { code: 'not_sent', message, remedy: null } }))
     if (attachedFiles.length || voiceMessages.length || references.length) {
@@ -2077,21 +2095,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const draft = storedDraft(threadId)
     // The review chip names who reviews; it is not part of what they are asked.
     const prompt = buildComposerMessageContent(stripReviewChips(draft), [], [])
-    reviewSendingRef.current = true
-    try {
-      const outcome = await sendComposerReview({ threadId, prompt, target, fork: (request) => window.mousse.subagents.fork(request) })
-      // A target picked or removed meanwhile is the person's newer choice: left as it is.
-      if (composerReviewTargetFor(threadId) !== target) return
-      if (!outcome.started) {
-        setComposerReviewTarget(threadId, outcome.target)
-        return
-      }
-      setComposerReviewTarget(threadId, null)
-      flushComposerDraft()
-      if (pane.getState().composerDrafts[threadId] === draft) clearComposerDraft(threadId)
-    } finally {
-      reviewSendingRef.current = false
-    }
+    setComposerReviewTarget(threadId, null)
+    clearComposerDraft(threadId)
+    // An answer that got lost (a timeout, a dropped connection) may be of a review that did start: asked once more with
+    // the same request id, which finds that review and never starts a second one.
+    const fork = (request: SubagentForkRequest) => window.mousse.subagents.fork(request).catch(() => window.mousse.subagents.fork(request))
+    const outcome = await sendComposerReview({ threadId, prompt, target, fork })
+    if (outcome.started || pane.getState().profileId !== profileId) return
+    // Back ahead of what was typed since. A draft names one model: the refused one, over any tagged meanwhile.
+    const typed = stripReviewChips(storedDraft(threadId))
+    setComposerDraft(threadId, [draft, typed].filter(Boolean).join('\n\n'))
+    setComposerReviewTarget(threadId, outcome.target)
   }
   const handleReviewSendRef = useRef(handleReviewSend)
   handleReviewSendRef.current = handleReviewSend
@@ -3065,7 +3079,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const composerHeld = firstSendShown && workspacePending
   const composerSendBlocked = preparingSends.has(workspacePendingKey(profileId, activeThreadId))
     ? 'Preparing message…'
-    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : null)
+    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : noAi ? 'Connect an AI first' : null)
   // A file the message can't take is refused as it is attached, with a line naming it above the composer.
   const attachRules = useMemo(() => ({ remote: Boolean(remoteNode), onRefused: setSendError }), [remoteNode])
   const newThreadKey = `${profileId}:${activeThreadId ?? '__blank__'}`
@@ -3097,8 +3111,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const voiceFollows = followed !== null && activeThreadId === (followed.threadId ?? followed.startedOn)
   const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
   const voiceKey = voiceFollows ? followed.key : voiceThreadId ? `thread:${voiceThreadId}` : newChat ? `new:${chatVisit}` : null
+  const closedRef = useRef(false)
+  useEffect(() => {
+    closedRef.current = false
+    return () => { closedRef.current = true }
+  }, [])
   const voiceChatSource = useMemo(() => {
     if (!voiceKey) return undefined
+    const voicePane = { getState: pane.getState, subscribe: pane.subscribe, closed: () => closedRef.current }
     // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
     // It resolves once the thread has the message (saved or queued), not when the turn it starts ends: voice chat then
     // sends what is said next at once (voiceTarget.ts). Words that are not sent wait in the composer, once.
@@ -3138,7 +3158,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     })
     const threadId = voiceThreadId
     if (threadId && voiceKey === `thread:${threadId}`) {
-      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(threadId, send) }
+      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voicePane, threadId, send) }
     }
     return {
       key: voiceKey,
@@ -3151,7 +3171,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const active = pane.getState().activeThreadId
         const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: active }
         voiceFollowRef.current = follow
-        return createNewChatVoiceTarget(() => follow.threadId, (text, options) =>
+        return createNewChatVoiceTarget(voicePane, () => follow.threadId, (text, options) =>
           send(text, options, (made) => { follow.threadId = made }))
       }
     }
@@ -3390,6 +3410,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 onModelSelect: (providerId, modelId, instanceId) => void handleModelSelect(providerId, modelId, instanceId),
                 // The models of a chat that runs on another computer are set up there, as is where it compacts.
                 onOpenSettings: () => (remoteNode ? openProvidersOf(remoteNode) : openSettingsSection('providers')),
+                ...(noAi ? { onConnectAi: connectAi } : {}),
                 contextUsage,
                 contextOpen,
                 onContextOpenChange: setContextOpen,
@@ -3407,14 +3428,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               sendLabel={questionsTakeMessage
                 ? questionComposerSendLabel(questionAnswerSubmits)
                 : approvalWaiting ? SEND_AFTER_ANSWER_LABEL : undefined}
-              onSend={(skillMode, options) => void handleSend(skillMode, options)}
-              onSteerQueued={() => {
+              onSend={(skillMode, options) => {
+                if (options?.steer) sentSteer()
+                void handleSend(skillMode, options)
+              }}
+              onSendNewestNow={() => {
                 // A waiting approval or question is answered first: a steer would only wait for it.
                 if (approvalWaiting || questionsTakeMessage) return false
-                const next = nextSteerableQueueItem(queue.items, queue.busyIds)
-                if (!next) return false
-                void queue.steer(next.id)
-                return true
+                return sendNewestNow()
               }}
               onStop={() => void handleStop()}
               lastPrompt={lastPrompt}

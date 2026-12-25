@@ -22,6 +22,7 @@ import { botSandboxSystemLine } from '../../src/shared/bots/personal/sandbox'
 import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { CODEX_BOT_UNSANDBOXED_REFUSAL } from '../../src/mms/harness/vendors/codex/botApprovals'
+import { LINUX_RESOLVER_FOLDERS } from '../../src/mms/bots/sandbox/mousseRunner'
 import { CODEX_BOT_FEATURES_OFF, CODEX_BOT_PROFILE, CODEX_MACOS_PROGRAM_FOLDERS } from '../../src/mms/harness/vendors/codex/childPolicy'
 import { CODEX_MANAGED_VERSION } from '../../src/mms/harness/vendors/codex/release'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotSettingText } from '../../src/shared/harness/codexBotRefusals'
@@ -2347,10 +2348,11 @@ describe('a bot turn on Codex', () => {
   const command = (id: string, text: string, cwd: string, reason: string | null = null) =>
     inn({ id, method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: `cmd-${id}`, startedAtMs: 0, environmentId: null, command: text, cwd, reason } })
 
-  /** The Homebrew folders a held bot reads on macOS, where they are on the machine running the test. */
   /** macOS's shared temporary folders, which the bot profile denies there. */
   const macDenied = (platform: NodeJS.Platform) => (platform === 'darwin' ? { '/private/tmp': 'deny', '/private/var/tmp': 'deny' } : {})
-  const homebrew = (platform: NodeJS.Platform) => Object.fromEntries((platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS.filter((folder) => existsSync(folder)) : []).map((folder) => [folder, 'read']))
+  /** What else a held bot reads, where it is on the machine running the test: Homebrew's folders on macOS, and on Linux with Direct the resolver's. */
+  const system = (platform: NodeJS.Platform, network: 'blocked' | 'direct') =>
+    Object.fromEntries((platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS : platform === 'linux' && network === 'direct' ? LINUX_RESOLVER_FOLDERS : []).filter((folder) => existsSync(folder)).map((folder) => [folder, 'read']))
 
   /**
    * The thread and turn a held bot starts with, over its own folders and with `network`: Linux and macOS, Mousse's
@@ -2361,7 +2363,7 @@ describe('a bot turn on Codex', () => {
   function heldStart(network: 'blocked' | 'direct', folders: { files: string; docs: string; scratch: string }): TranscriptFrame[] {
     const writable = [folders.docs, folders.files, folders.scratch]
     const codexPackage = dirname(realpathSync.native(home))
-    const profile = { filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(process.platform), [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...homebrew(process.platform), ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'direct' } }
+    const profile = { filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(process.platform), [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...system(process.platform, network), ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'direct' } }
     if (process.platform !== 'win32')
       return [
         out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(folders.scratch, process.platform, true), model_provider: 'openai' } } }),
@@ -2432,7 +2434,7 @@ describe('a bot turn on Codex', () => {
     symlinkSync(join(standalone, 'current', 'bin', 'codex'), link, 'file')
     const realRelease = realpathSync.native(release)
     const profile = {
-      filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(platform), [join(home, 'ref')]: 'read', [realRelease]: 'read', ...homebrew(platform), ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
+      filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(platform), [join(home, 'ref')]: 'read', [realRelease]: 'read', ...system(platform, 'blocked'), ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
       network: { enabled: false }
     }
     const replay = transport([

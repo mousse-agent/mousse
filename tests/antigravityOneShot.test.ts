@@ -385,7 +385,7 @@ describe('gateway one-shot on Antigravity', () => {
     if (process.platform === 'win32') copyFileSync(process.execPath, join(bin, 'agy.exe'))
     else writeFileSync(join(bin, 'agy'), '#!/bin/sh\necho 1.5.0\n', { mode: 0o755 })
     let stored: unknown = { antigravity: { driver: 'antigravity', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = testHarness({ drivers: [antigravityDriver({ builtIn: () => s.service })], instances, profileHome: homes[0], shellPath: async () => ({ entries: [bin], source: 'login_shell' }) })
     harnesses.push(harness)
     const listed = (await harness.llmProviders({ kind: 'device' })).find((provider) => provider.instanceId === 'antigravity')

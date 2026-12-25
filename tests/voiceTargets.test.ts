@@ -4,7 +4,9 @@ import type { ChatMessage, QueuedMessage } from '../src/shared/types'
 import { clearBotLiveReplies, noteThreadMessage } from '../src/renderer/stores/botLiveReplies'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { setBotsClient, useBotsStore } from '../src/renderer/stores/botsStore'
-import { clearAllLiveText } from '../src/renderer/stores/liveTextStore'
+import { applyStreamedUpdates, clearAllLiveText } from '../src/renderer/stores/liveTextStore'
+import { addSideThreadMessage, useSideChatsStore } from '../src/renderer/stores/sideChatsStore'
+import { threadPaneStore } from '../src/renderer/stores/threadPaneStore'
 import { createBotVoiceTarget } from '../src/renderer/voice/botVoiceTarget'
 import { createThreadVoiceTarget } from '../src/renderer/voice/threadVoiceTarget'
 import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
@@ -149,7 +151,7 @@ it('emits bot turn attachments on turn end without double-counting extracted loc
 it.each([
   ['a thread', () => {
     useAppStore.setState({ activeThreadId: 'node_pc:thread' })
-    return createThreadVoiceTarget('node_pc:thread', async () => {})
+    return createThreadVoiceTarget(useAppStore, 'node_pc:thread', async () => {})
   }, 'threads.noteHeard', { threadId: 'node_pc:thread' }],
   ['a bot', () => createBotVoiceTarget('bot'), 'bots.chat.heard', { botId: 'bot' }]
 ] as const)('tells the computer %s is on what was not heard, also once it is no longer shown', async (_where, open, method, conversation) => {
@@ -169,6 +171,47 @@ it.each([
   replies.stop()
 })
 
+it('hears the answer of a thread in the side panel, while another thread is the main one', async () => {
+  vi.stubGlobal('window', { mousse: { queue: { onUpdated: () => () => {} } } })
+  useAppStore.setState({ profileId: 'profile', activeThreadId: 'parent', messages: [assistant('p1', 'tp', 'Of the main chat.')], turnStates: {}, threadActivity: {} })
+  const show = (...messages: ChatMessage[]) => useSideChatsStore.setState({ transcripts: { helper: messages } })
+  show()
+  const send = vi.fn<VoiceTarget['send']>(async () => {})
+  const target = createThreadVoiceTarget(threadPaneStore('helper', false), 'helper', send)
+  const replies = read(target)
+  expect(target.conversation()).toEqual({ threadId: 'helper' })
+  await target.send('How far are you?', { requestId: 'r1' })
+  expect(send).toHaveBeenCalledOnce()
+  const asked: ChatMessage = { id: 'u1', role: 'user', content: 'How far are you?', turnId: 't1', timestamp: AT }
+  show(asked)
+  useAppStore.setState({ turnStates: { helper: { turnId: 't1', phase: 'streaming' } } as never })
+  show(asked, assistant('a1', 't1', 'Half way.', true))
+  expect(replies.texts()).toEqual(['Half way.'])
+  show(asked, assistant('a1', 't1', 'Half way.'))
+  useAppStore.setState({ turnStates: { helper: { turnId: 't1', phase: 'completed' } } as never })
+  expect(target.status()).toEqual({ card: false, awaiting: false })
+  replies.stop()
+  useSideChatsStore.setState({ transcripts: {} })
+})
+
+it('hands on a streamed answer in the side panel once: its end never takes it back to its first words', async () => {
+  vi.stubGlobal('window', { mousse: { queue: { onUpdated: () => () => {} } } })
+  const asked: ChatMessage = { id: 'u1', role: 'user', content: 'How far are you?', turnId: 't1', timestamp: AT }
+  useAppStore.setState({ profileId: 'profile', activeThreadId: 'parent', messages: [], turnStates: {}, threadActivity: {} })
+  useSideChatsStore.setState({ transcripts: { helper: [] } })
+  const target = createThreadVoiceTarget(threadPaneStore('helper', false), 'helper', async () => {})
+  const replies = read(target)
+  await target.send('How far are you?', { requestId: 'r1' })
+  addSideThreadMessage('helper', asked)
+  useAppStore.setState({ turnStates: { helper: { turnId: 't1', phase: 'streaming' } } as never })
+  addSideThreadMessage('helper', assistant('a1', 't1', 'Half', true))
+  applyStreamedUpdates([assistant('a1', 't1', 'Half way there.', true)], useSideChatsStore.getState().transcripts.helper!, () => {})
+  addSideThreadMessage('helper', assistant('a1', 't1', 'Half way there.'))
+  expect(replies.texts()).toEqual(['Half', 'Half way there.'])
+  replies.stop()
+  useSideChatsStore.setState({ transcripts: {} })
+})
+
 describe('a thread: one turn, one answer', () => {
   let target: VoiceTarget
   let replies: ReturnType<typeof read>
@@ -185,7 +228,7 @@ describe('a thread: one turn, one answer', () => {
     vi.stubGlobal('window', { mousse: { queue: { onUpdated: (listener: typeof queueChanged) => { queueChanged = listener; return () => {} } } } })
     useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [], turnStates: {}, threadActivity: {} })
     send = vi.fn<VoiceTarget['send']>(async () => {})
-    target = createThreadVoiceTarget('thread', send)
+    target = createThreadVoiceTarget(useAppStore, 'thread', send)
     replies = read(target)
   })
   afterEach(() => replies.stop())
@@ -236,6 +279,23 @@ describe('a thread: one turn, one answer', () => {
     // The new answer is one of its own, so the session starts it afresh.
     const ids = replies.events.filter((event) => typeof event !== 'string').map(({ turnId }) => turnId)
     expect(new Set(ids).size).toBe(2)
+  })
+
+  it('the same words said again are answered by their own turn, not taken for the ones read before', async () => {
+    const turn = async (n: number, answer: string, ...before: ChatMessage[]) => {
+      await target.send('Go on', { requestId: `r${n}` })
+      running(`t${n}`)
+      const now = [...before, user(`u${n}`, 'Go on', { turnId: `t${n}` })]
+      show(...now)
+      show(...now, assistant(`a${n}`, `t${n}`, answer))
+      ended(`t${n}`)
+      return [...now, assistant(`a${n}`, `t${n}`, answer)]
+    }
+    const first = await turn(1, 'Page one.')
+    expect(target.status().awaiting).toBe(false)
+    await turn(2, 'Page two.', ...first)
+    expect(replies.texts()).toEqual(['Page one.', 'end t1', 'Page two.', 'end t2'])
+    expect(target.status().awaiting).toBe(false)
   })
 
   it('words its turn never read become the next turn, which is followed and read once', async () => {
@@ -448,7 +508,7 @@ describe('words refused after they held an answer back', () => {
     vi.stubGlobal('window', { mousse: { queue: { onUpdated: () => () => {} } } })
     useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [] })
     const send = vi.fn<VoiceTarget['send']>(async () => {})
-    const target = createThreadVoiceTarget('thread', send)
+    const target = createThreadVoiceTarget(useAppStore, 'thread', send)
     const replies = read(target)
     await target.send('One.')
     turn('streaming')

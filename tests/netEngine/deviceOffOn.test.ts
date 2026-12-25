@@ -45,14 +45,25 @@ describe('a device turned off and on again', () => {
     await owner.dispatch('bots.forDevice.set', { node, botIds: [bots[1], bots[3]] }, true)
     const thread = newId('rpc')
 
+    // Just after a restart the two computers may move to another connection, and a call then finds none for a moment. The
+    // app asks again by itself (`RoutedClient`); these calls go below it, so they do too.
+    const connected = async <T>(ask: () => Promise<T>): Promise<T> => {
+      for (const until = Date.now() + 15_000; ; )
+        try {
+          await fabric.connect(laptop, host)
+          return await ask()
+        } catch (error) {
+          if ((error as { code?: string }).code !== 'peer_offline' || Date.now() > until) throw error
+        }
+    }
     const call = (method: string, params: Record<string, unknown> = {}) =>
-      laptop.mms.netEngine.client(host).rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 }) as Promise<Record<string, unknown>>
+      connected(() => laptop.mms.netEngine.client(host).rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 })) as Promise<Record<string, unknown>>
     /** The code a call is refused with, or `answered`. */
     const answer = (method: string, params?: Record<string, unknown>) =>
       call(method, params).then(() => 'answered', (error: { code?: string }) => String(error.code))
     /** The same of a live view. */
     const reads = (subject: LiveSubject) =>
-      readView(laptop.mms.netEngine.client(host), subject).then(() => 'answered', (error: { code?: string }) => String(error.code))
+      connected(() => readView(laptop.mms.netEngine.client(host), subject)).then(() => 'answered', (error: { code?: string }) => String(error.code))
     const bothSides = async () => ({
       stored: owner.mms.net.runtime().policy.saved(node),
       applies: owner.mms.net.runtime().policy.get(node),
@@ -62,7 +73,6 @@ describe('a device turned off and on again', () => {
       opens: await Promise.all(bots.map((botId) => reads({ kind: 'bot', botId }))),
       threads: await answer('routed.threads.list')
     })
-    await fabric.connect(laptop, host)
     const before = await bothSides()
     expect(before).toMatchObject({
       row: custom, bots: [false, true, false, true, false], threads: 'answered',
@@ -72,7 +82,6 @@ describe('a device turned off and on again', () => {
 
     await owner.dispatch('bridge.policy', { node, blocked: true }, true)
     const refusesAll = async () => {
-      await fabric.connect(laptop, host)
       expect(await call('bridge.access.mine')).toMatchObject({ blocked: true, threads: false, work: false, terminal: false, editor: false, bots: 'off', maxPermissionMode: 'ask', agentReach: 'none' })
       for (const [method, params] of [
         ['bots.get', { botId: bots[1] }],
@@ -93,7 +102,6 @@ describe('a device turned off and on again', () => {
     await refusesAll()
 
     await owner.dispatch('bridge.policy', { node, blocked: false }, true)
-    await fabric.connect(laptop, host)
     await eventually(async () => expect(await bothSides()).toEqual(before))
   }, 120_000)
 

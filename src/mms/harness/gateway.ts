@@ -2,6 +2,7 @@ import type { InstanceSnapshot, ModelRefreshResult, ProviderSnapshotsEvent } fro
 import type {
   AddInstanceInput,
   AddPreview,
+  ComputerSignInState,
   BinaryFingerprint,
   BindPolicy,
   CustomModel,
@@ -475,7 +476,7 @@ export interface HarnessInstances {
   addInstance(input: AddInstanceInput): Promise<{ snapshot: InstanceSnapshot; existed: boolean }>
   /** Saves the entry's secret (`DriverRuntime.setSecret`), then checks it again. The value is never logged or emitted. */
   setSecret(instanceId: string, value: string): Promise<InstanceSnapshot>
-  /** Deletes any instance, built-in ones too; a vendor agent is not seeded again. */
+  /** Deletes any instance, built-in ones too. */
   remove(instanceId: string): Promise<void>
   configure(instanceId: string, patch: InstanceConfigPatch): Promise<InstanceSnapshot>
   /** Turns the instance on or off on this computer. */
@@ -499,9 +500,11 @@ export interface HarnessInstances {
   update(instanceId: string, version?: string): Promise<ProviderOperationStarted>
   /**
    * `method` picks one of the driver's sign-in methods; absent = its default. `options.remote`: started from another of
-   * the user's computers (`LoginSessionOptions.remote`), as the protocol handler reads it from the connection.
+   * the user's computers, which alone gets its prompts and answers them. `options.terminal`: started here from a
+   * terminal, maybe over SSH; the signal cancels it when that terminal is gone. Both open no browser here
+   * (`LoginSessionOptions.remote`). The protocol handler reads them from the connection.
    */
-  signIn(instanceId: string, method?: string, options?: { remote?: boolean }): Promise<ProviderOperationStarted>
+  signIn(instanceId: string, method?: string, options?: { remote?: boolean; terminal?: AbortSignal }): Promise<ProviderOperationStarted>
   /**
    * False when the operation or prompt is no longer waiting, and when it was not started from where the answer comes:
    * a sign-in started from another computer (`options.remote`, read from the connection) takes answers only from such
@@ -531,6 +534,12 @@ export interface HarnessInstances {
   setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView>
   /** The settings file an entry added with `input` would read, before it is added (the Add dialog's setup choice). */
   addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): AddPreview
+  /**
+   * Whether the user's own copy of `driver` is installed and signed in on this computer (`HarnessDriver.computerSignIn`),
+   * whatever entries the profile has; `unknown` for an agent without that check. Asked now, each time: it starts the
+   * agent, so only a page that shows the answer calls it. Nothing is added or recorded.
+   */
+  computerSignIns(driver: HarnessDriverKind): Promise<ComputerSignInState>
   refreshModels(instanceId: string): Promise<InstanceSnapshot>
   /**
    * Refreshes the model list of every enabled instance (Settings → Providers → "Refresh models"),
@@ -1158,6 +1167,7 @@ export class Harness implements HarnessGateway {
       modelRoute: (instanceId) => this.record(instanceId, { allowDisabled: true }).runtime.modelRoute?.(),
       setModelRoute: (input) => this.setModelRoute(input),
       addPreview: (input) => this.addPreview(input),
+      computerSignIns: (driver) => this.computerSignIns(driver),
       refreshModels: (instanceId) => this.refreshModels(instanceId),
       refreshAllModels: () => this.refreshAllModels(),
       move: (fromInstanceId, toInstanceId, options) => this.move(fromInstanceId, toInstanceId, options),
@@ -2960,6 +2970,15 @@ export class Harness implements HarnessGateway {
   }
 
   /**
+   * Waits for the login shell's PATH. With `again` the stored PATH is also read again, so a CLI installed, moved or
+   * removed since Mousse started is seen as it is now.
+   */
+  private async currentSearchPath(again: boolean): Promise<void> {
+    await Promise.race([this.shellPath, new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+    if (again) await Promise.race([this.refreshSearchPath(), new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+  }
+
+  /**
    * Single-flight probe of one instance; a timeout keeps the last good values (stale). `handshake`
    * (Add, Recheck, after install) also runs the runtime's start-up check, which records its facts.
    */
@@ -2973,10 +2992,8 @@ export class Harness implements HarnessGateway {
     let detectedSignIn = false
     let listedModels = false
     const run = async () => {
-      await Promise.race([this.shellPath, new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
-      // A forced check (Recheck, after an install, before an update) reads the stored PATH again, so a CLI
-      // installed, moved or removed since Mousse started is seen as it is now.
-      if (force) await Promise.race([this.refreshSearchPath(), new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+      // A forced check: Recheck, after an install, before an update.
+      await this.currentSearchPath(force)
       if (this.stopped) return
       const record = this.record(instanceId, { allowDisabled: true })
       const override = record.config.binaryPath
@@ -3116,7 +3133,8 @@ export class Harness implements HarnessGateway {
         canSignOut: Boolean(runtime.signOut) && (auth.state === 'signed_in' || auth.state === 'expired') && (this.ownsSignIn(record) || auth.ownedByMousse === true),
         ...(runtime.signIn && auth.canSignIn ? { canSignIn: true } : {}),
         ...(runtime.adoptApiKey ? { canTakeKey: true } : {}),
-        ...(auth.credential ? { credential: auth.credential } : {})
+        ...(auth.credential ? { credential: auth.credential } : {}),
+        ...(auth.billedByUse ? { billedByUse: true as const } : {})
       },
       ...(update ? { update } : {}),
       ...(rollback ? { rollback } : {}),
@@ -3369,14 +3387,12 @@ export class Harness implements HarnessGateway {
 
   /**
    * Whether Mousse owns the instance's sign-in: a private home, a Mousse-managed agent, or a pi
-   * provider key Mousse stores, or a driver whose sign-in is always Mousse's (Antigravity's Google
-   * session, whichever executable runs). The built-in CLIs use the user's own terminal login.
+   * provider key Mousse stores. The built-in CLIs use the user's own terminal login.
    */
   private ownsSignIn(record: InstanceRecord): boolean {
-    if (record.entry.driver === 'pi' || record.driver.ownsSignIn) return true
-    // One sign-in per computer: Mousse's own copy uses the user's sign-in too.
+    if (record.entry.driver === 'pi' || record.env.home) return true
+    // This computer's sign-in: Mousse's own copy uses it too.
     if (record.driver.sharedSignIn) return false
-    if (record.env.home) return true
     return Boolean(record.runtime.managed?.()) && !record.config.binaryPath
   }
 
@@ -3458,24 +3474,29 @@ export class Harness implements HarnessGateway {
     const entries = this.instanceMap.list()
     const hasOne = Object.values(entries).some((entry) => entry.driver === driver.kind)
     if (hasOne && !driver.multiInstance) return harnessFail('unsupported', `${driver.label} supports one instance in this version.`)
-    // The first instance of an agent runs on the user's own setup (their CLI and its sign-in), under
-    // the driver's usual id; further ones are other accounts with private homes.
+    // The first instance of an agent runs on the user's own setup (their CLI and its sign-in), under the driver's usual
+    // id, unless a home of its own is asked for; further ones are other accounts with private homes.
     const ownSetup = defaultInstanceId(driver.kind)
     // An entry that must have a home of its own (a managed Codex) is never the user's own setup,
     // and does not count as one.
     const rule = privateHomeRule(driver, driver.decodeConfig(patch as Record<string, unknown>))
-    const hasOwnSetup = Object.values(entries).some((entry) => entry.driver === driver.kind && privateHomeRule(driver, driver.decodeConfig(entry.config)) !== 'required')
+    const hasOwnSetup = Object.values(entries).some((entry) => {
+      if (entry.driver !== driver.kind) return false
+      const config = driver.decodeConfig(entry.config)
+      return config.home !== 'private' && privateHomeRule(driver, config) !== 'required'
+    })
     // A driver whose home depends on the setup has one entry on the user's own setup at most.
     if (driver.privateHomeFor && rule === 'forbidden' && hasOwnSetup)
       return harnessFail('unsupported', `${driver.label} on your own setup is already added. Add one Mousse manages for another account.`)
-    const useOwnSetup = rule !== 'required' && ownSetup !== undefined && !hasOwnSetup && !Object.prototype.hasOwnProperty.call(entries, ownSetup)
+    const wantsOwnHome = patch.home === 'private' && rule !== 'forbidden'
+    const useOwnSetup = !wantsOwnHome && rule !== 'required' && ownSetup !== undefined && !hasOwnSetup && !Object.prototype.hasOwnProperty.call(entries, ownSetup)
     let instanceId = useOwnSetup ? ownSetup : ''
     let named = patch
     if (!useOwnSetup) {
-      // A further entry the caller did not name is "<Label> 2", "<Label> 3", ... (the first name no entry has).
+      // An entry the caller did not name is "<Label>", else "<Label> 2", "<Label> 3", ... (the first name no entry has).
       if (!patch.displayName?.trim()) {
         const names = Object.entries(entries).map(([id, entry]) => this.storedName(id, entry))
-        named = { ...patch, displayName: nextEntryName(driver.label, names) }
+        named = { ...patch, displayName: names.includes(driver.label) ? nextEntryName(driver.label, names) : driver.label }
       }
       // An id whose state directory is still on disk (a removal that could not delete it) is taken.
       const taken = new Set(Object.keys(entries))
@@ -3516,6 +3537,24 @@ export class Harness implements HarnessGateway {
     return { settingsFile: planned, ...(added ? { addedAs: { instanceId: added[0], displayName: this.storedName(added[0], added[1]) } } : {}) }
   }
 
+  private async computerSignIns(kind: HarnessDriverKind): Promise<ComputerSignInState> {
+    const driver = this.drivers.get(kind)
+    if (!driver?.computerSignIn) return 'unknown'
+    await this.currentSearchPath(true)
+    const enforced = telemetryEnforced(driver, driver.decodeConfig(undefined), undefined)
+    const env = instanceEnv({
+      instanceId: kind,
+      driver: kind,
+      configRevision: 0,
+      searchPath: this.searchPath,
+      ...(enforced?.env ? { enforced: enforced.env } : {}),
+      ...(enforced?.args ? { enforcedArgs: enforced.args } : {})
+    })
+    const findBinary = () => findOnPath(driver.binaryNames, { env: env.env, searchPath: env.searchPath })
+    const signal = AbortSignal.timeout(this.options.probeTimeouts?.authMs ?? PROBE_TIMEOUTS.authMs)
+    return driver.computerSignIn({ env, findBinary, signal }).catch(() => 'unknown')
+  }
+
   /** The settings file an entry of `driver` with `stored` config reads (as `vendorSettingsTarget` finds it), and whether the user's CLI reads it too. */
   private settingsFileOf(driver: HarnessDriver, instanceId: string, stored: Record<string, unknown>): { path: string; shared: boolean } | undefined {
     if (!driver.settingsFile) return undefined
@@ -3541,7 +3580,6 @@ export class Harness implements HarnessGateway {
       if (!driver.instanceIdFor || !driver.verifyAmbient) return harnessFail('unsupported', `${driver.label} has no cloud credentials to check.`)
       const instanceId = driver.instanceIdFor(patch)
       await this.removing.get(instanceId)
-      // Read before the check: the credential it saves seeds the entry on the next read.
       const existed = Object.prototype.hasOwnProperty.call(this.instanceMap.list(), instanceId)
       const verified = await driver.verifyAmbient(patch)
       if (!verified.success) return harnessFail('signed_out', verified.error || 'Could not verify the credentials.', instanceId)
@@ -3600,9 +3638,16 @@ export class Harness implements HarnessGateway {
     const record = this.record(instanceId, { allowDisabled: true })
     if (!record.runtime.setSecret) return harnessFail('unsupported', `${this.displayName(record)} takes no API key.`, instanceId)
     await record.runtime.setSecret(value)
+    this.keepEntry(record)
     await this.credentialsChanged(instanceId)
     this.emitSnapshots({ kind: 'device' })
     return this.snapshot(instanceId, { kind: 'device' })
+  }
+
+  /** A model API someone signed in to by its id alone (`pi:<provider>`, never added) becomes an entry of the profile. */
+  private keepEntry(record: InstanceRecord): void {
+    if (Object.prototype.hasOwnProperty.call(this.instanceMap.list(), record.instanceId) || this.instanceMap.isRemoved(record.instanceId)) return
+    this.instanceMap.setEntry(record.instanceId, record.entry)
   }
 
   /**
@@ -3668,7 +3713,7 @@ export class Harness implements HarnessGateway {
         this.deleteRemoved()
       })]
     })
-    // Then the saved key of a model API is deleted (it is shared by the profiles). The entry stays
+    // Then the saved key of a model API is deleted. The entry stays
     // removed whatever happens; a failure is reported once the removal is done. An Add of the same
     // id meanwhile calls off the folder's deletion above.
     let signOutFailure: unknown
@@ -3818,11 +3863,12 @@ export class Harness implements HarnessGateway {
 
   /**
    * The one check every dispatch passes (`bind`, every attempt in `admitTurn`, `oneShot`): the
-   * instance is not signed out in Mousse, and a program whose abilities were proven for one
-   * executable is still that executable.
+   * instance is not signed out in Mousse, and one this profile has no sign-in for starts nothing.
    */
   private admissionGate(record: InstanceRecord): void {
     this.refuseSignedOut(record)
+    if (record.runtime.notSignedIn?.())
+      harnessFail('signed_out', `${this.displayName(record)} is not signed in in this profile. Sign in in Settings → Providers.`, record.instanceId)
   }
 
   /** Stores the instance's config (one write) and keeps the record's copy in step with it. */
@@ -4463,12 +4509,13 @@ export class Harness implements HarnessGateway {
     return this.install(instanceId, 'rollback', offer.command, version)
   }
 
-  private async signIn(instanceId: string, method?: string, options: { remote?: boolean } = {}): Promise<ProviderOperationStarted> {
+  private async signIn(instanceId: string, method?: string, options: { remote?: boolean; terminal?: AbortSignal } = {}): Promise<ProviderOperationStarted> {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     // Signed out in Mousse on the user's own sign-in (their CLI's home): reconnecting only clears the
-    // flag. No sign-in runs; when the agent itself is signed out, the card shows its command.
-    const reconnecting = this.isSignedOut(record) && !this.ownsSignIn(record)
+    // flag. No sign-in runs; when the agent itself is signed out, the card shows its command. A
+    // `sharedSignIn` driver's own sign-in checks that itself, and signs in only when it has to.
+    const reconnecting = this.isSignedOut(record) && !this.ownsSignIn(record) && !(record.driver.sharedSignIn && runtime.signIn)
     if (!reconnecting && !runtime.signIn) return harnessFail('unsupported', 'This provider has no sign-in.', instanceId)
     if ([...this.operations.values()].some((entry) => entry.started.instanceId === instanceId && entry.started.kind === 'sign_in'))
       return harnessFail('operation_busy', 'A sign-in is already running for this provider.', instanceId)
@@ -4490,7 +4537,9 @@ export class Harness implements HarnessGateway {
     const modelsBefore = runtime.modelsRefreshedAt?.()
     const listingInProgress = this.modelRefreshes.has(instanceId)
     let refreshModels = false
-    const session = new LoginSessionImpl(started.operationId, { remote: options.remote === true })
+    const session = new LoginSessionImpl(started.operationId, { remote: options.remote === true || options.terminal !== undefined })
+    const gone = () => session.abort.abort()
+    options.terminal?.addEventListener('abort', gone, { once: true })
     const operation: Operation = {
       started,
       session,
@@ -4511,6 +4560,7 @@ export class Harness implements HarnessGateway {
             // A sign-in Mousse owns clears a sign-out only once it succeeded.
             const current = this.recordOrUndefined(instanceId) ?? record
             if (this.isSignedOut(current)) this.storeConfig(current, { ...this.storedConfig(current), signedOutInMousse: false })
+            this.keepEntry(current)
             // A completed sign-in may be another account: sessions made before it are not resumed.
             this.counters.bumpAccount(instanceId)
             // Its verification (a `session/new`) may have listed the account's models and modes.
@@ -4525,6 +4575,7 @@ export class Harness implements HarnessGateway {
         })
         .catch((error) => this.emit({ type: 'operation', data: { ...started, phase: 'failed', error: { code: 'protocol', message: errorText(error), instanceId } } }))
         .finally(() => {
+          options.terminal?.removeEventListener('abort', gone)
           this.operations.delete(started.operationId)
           this.deleteRemoved()
           // A check already running read the credentials from before the sign-in: wait for it, then

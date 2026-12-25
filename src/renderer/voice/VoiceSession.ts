@@ -4,6 +4,7 @@ import { normalizeSpeechSettings } from '../../shared/settings'
 import { voiceAskOf, type VoiceAsk, type VoiceValues } from '../../shared/voiceAsk'
 import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
 import { useDictationStore } from '../dictation/dictationStore'
+import type { LiveWords } from '../dictation/liveWords'
 import { openMicrophone, type Microphone } from '../dictation/microphone'
 import { holdLocalEngine } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
@@ -28,7 +29,8 @@ export type VoiceSessionState = 'starting' | 'listening' | 'hearing' | 'thinking
 
 export interface VoiceSessionSnapshot {
   state: VoiceSessionState
-  partial: string
+  /** All the words of the turn being said, null for none. */
+  words: LiveWords | null
   levels: AudioLevels | null
   error?: string
 }
@@ -178,7 +180,7 @@ export class VoiceSession {
   private closed = false
   private toldEnd = false
   private sends = Promise.resolve()
-  private partial = ''
+  private words: LiveWords | null = null
   private error: string | undefined
   /** The agent was asked to close (`voice_chat_end`): stop listening and close once the reply finishes speaking. */
   private endAfterReply = false
@@ -204,7 +206,7 @@ export class VoiceSession {
       : this.playing ? 'speaking'
       : turn !== 'listening' || this.draining.size || this.endAfterReply ? 'thinking'
       : 'listening'
-    return { state, partial: this.partial, levels: this.muted ? null : this.microphone?.levels ?? null, error: this.error }
+    return { state, words: this.words, levels: this.muted ? null : this.microphone?.levels ?? null, error: this.error }
   }
 
   /** Opens the existing picker if a model is needed. The caller can start a new session after selection. */
@@ -274,12 +276,12 @@ export class VoiceSession {
         endOfTurnMs: () => this.voice.endOfTurnMs,
         signal,
         onSpeech: (event) => this.onSpeech(event),
-        onPartial: (text) => {
+        onWords: (words) => {
           if (!this.turn.hearing || this.closed) return
-          // The reply stops as soon as the words are real; what they are is decided at the pause. One with no sound yet has
+          // The reply stops as soon as the words are settled; what they are is decided at the pause. One with no sound yet has
           // nothing to stop.
-          if (this.turn.held && this.audible && this.draining.get(this.audible)?.sounded && interruptsReply(text)) this.dropReply()
-          this.partial = text
+          if (this.turn.held && this.audible && this.draining.get(this.audible)?.sounded && words && interruptsReply(words.settled)) this.dropReply()
+          this.words = words
           this.publish()
         },
         onError: (error) => {
@@ -407,7 +409,7 @@ export class VoiceSession {
     this.microphoneHold = undefined
     this.voiceHold?.()
     this.voiceHold = undefined
-    this.partial = ''
+    this.words = null
     const { input } = this
     this.input = undefined
     const close = (): void => {
@@ -576,7 +578,7 @@ export class VoiceSession {
   /** Mute, End and `voice_chat_end` cut what is being said here, so it is still transcribed and sent. */
   private finishSaying(): void {
     this.interruptCandidate = false
-    this.partial = ''
+    this.words = null
     // A sound during playback that was not confirmed as speech is noise.
     if (this.turn.hearing || (!this.playing && this.input?.capturing())) this.sendTurn('cut')
   }
@@ -765,7 +767,7 @@ export class VoiceSession {
     const overReply = this.overReply || this.turn.held
     this.overReply = false
     this.turn.apply({ type: 'pause', id })
-    this.partial = ''
+    this.words = null
     // Cut the audio now (on Send now, once the microphone has let out what it holds). Admit messages in speech order
     // even if a provider responds out of order.
     const input = this.input

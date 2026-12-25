@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 import { type AppletReference } from '../src/shared/applets'
@@ -28,6 +29,7 @@ async function fixture() {
   homes.push(home)
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  withBuiltInAgents(main.providerInstances)
   services.push(main)
   await main.start()
   main.settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } })

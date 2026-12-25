@@ -2,6 +2,7 @@ import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { turnRunOf } from '../bridge/remote/turnRun'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
+import { archivedFiles, removeArchivedFiles } from '../threadFiles/archivedFiles'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
 import { keepAttachedFile } from '../threadFiles/keepCopy'
 import { handedFileNow, readHandedFilePiece } from '../handedFiles/read'
@@ -19,7 +20,7 @@ import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
 import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
 import { isRestoreReview, PROMPT_HISTORY_VIEW, promptHistoryOf, type RestoreReview } from '../../shared/promptHistory'
-import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused } from '../worktree/worktreeLayout'
+import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { listSpares, removeSpare, turnSpares } from '../worktree/spareWorktree'
 import { chooseWorktreeFolder, recordedWorktreePaths, worktreeFolderStatus } from '../worktree/worktreeFolderSetting'
 import { userAction, withGitAccess, withUserRequest, type UserAction } from '../git/gitPolicy'
@@ -196,7 +197,7 @@ import { getWorkspaceIndexRegistry } from '../files/WorkspaceIndexRegistry'
 import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { access, realpath as realpathNative } from 'node:fs/promises'
+import { access, realpath as realpathNative, stat } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES } from '../../shared/fileAssets'
 import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
 import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
@@ -1079,7 +1080,7 @@ async function fileCall<T>(ctx: HandlerContext, run: () => Promise<T>): Promise<
 
 /**
  * The folder the Files panel shows for a thread or project of this computer's own window:
- * - a thread's ready worktree, which wins over the primary checkout;
+ * - a thread's ready worktree, which wins over the primary checkout (one that cannot be used now is refused);
  * - else the project folder (the named project, or the thread's own);
  * - else the home folder, for an existing thread without a project and for a window with nothing selected.
  * A thread or project that is named but unknown is refused (`thread_not_found`, `project_not_found`).
@@ -1093,17 +1094,24 @@ async function localFilesRoot(ctx: HandlerContext, params: Record<string, unknow
   if (projectId && !ctx.mms.projects.getProject(projectId)) throw new DomainRpcError('project_not_found', 'Project not found', { projectId })
   const threadProject = threadId ? resolveThreadProjectPath(ctx.mms.projects, ctx.mms.threads, threadId) : undefined
   if (threadId && threadProject) {
-    const manager = new ThreadWorkspaceManager(ctx.mms.threads.getThreadDir(threadId))
+    const directory = ctx.mms.threads.getThreadDir(threadId)
+    const manager = new ThreadWorkspaceManager(directory)
     const stored = manager.load()
     if (stored?.prepared) return threadProject
     // A worktree in a worktree folder the person chose is never stood in for by the project folder: while its drive is
     // not connected the panel says so, and a save can never land in the person's own checkout instead.
     const chosen = stored && !isProjectFolderWorkspace(stored) && chosenFolderHolding(stored.worktreePath)
     if (chosen) await assertWorktreeFolderConnected(stored!.worktreePath)
-    const verified = stored ? await manager.verify(stored) : undefined
+    // The end of every turn records its files under the thread's lease: the worktree is there meanwhile.
+    const inFlight = liveCheckpointTest(directory)
+    const verified = stored ? await manager.verify(stored, { inFlight }) : undefined
     // A ready workspace's folder, as `executionContext` names it; without a record there is none to use.
     if (verified?.lifecycle === 'ready') return manager.workingFolder(threadProject, verified)
-    if (chosen) throw new DomainRpcError('workspace_not_ready', `Task workspace is ${verified?.lifecycle ?? 'missing'}; recovery is required.`)
+    // A worktree that is still there but cannot be used now is refused, never stood in for by the project folder. Only
+    // one that was removed or emptied by someone else is, as for a turn (`WorkspaceResolver`).
+    const unusable = verified && verified.lifecycle !== 'provisioning' && !isProjectFolderWorkspace(verified) &&
+      (await manager.ownOperationUnfinished(verified, inFlight) || !('problem' in await worktreeRegistrationOf(verified.worktreePath)))
+    if (chosen || unusable) throw new DomainRpcError('workspace_not_ready', `Task workspace is ${verified?.lifecycle ?? 'missing'}; recovery is required.`)
   }
   if (projectId) return ctx.mms.projects.getProject(projectId)!.path
   return threadProject ?? homedir()
@@ -1134,6 +1142,28 @@ async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, 
   }
   // Held inside the folder as the window spells it (a tab names its file by that path); used at its real path.
   return { root, folder, path: requiredContainedPath(ctx, root, params.path) }
+}
+
+/**
+ * Runs a person's save of the file at `path`. A file an agent of the thread handed over there, which still opens there,
+ * opens as they saved it from now on (`HandedFile.edited`), not as the copy kept of it.
+ */
+async function saveHandedFile<T>(ctx: HandlerContext, threadId: string | undefined, path: string, save: () => Promise<T>): Promise<T> {
+  if (!threadId || !isPerson(ctx.connection) || ctx.routedAgent) return await save()
+  const real = await realpathNative(path).catch(() => path)
+  await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
+  const handed = ctx.mms.orchestrator.getMessages(threadId).flatMap((message) => handedFilesOf(message.handedFiles)).filter((file) => file.realPath === real)
+  const now = await Promise.all(handed.map((file) => handedFileNow(file, ctx.mms.threads.getThreadDir(threadId))))
+  const ids = new Set(handed.filter((file, index) => now[index]!.path === file.path).map((file) => file.id))
+  const saved = await save()
+  if (ids.size) try {
+    const { size, mtime } = await stat(real)
+    ctx.mms.orchestrator.noteHandedFilesEdited(threadId, ids, { size, modifiedAt: mtime.toISOString() })
+  } catch (error) {
+    // The file is saved, whatever the reply says of it.
+    console.warn("a person's save of a handed file could not be noted", { threadId, error: error instanceof Error ? error.message : String(error) })
+  }
+  return saved
 }
 
 /** The calls that take a browsed folder (`root`). */
@@ -5565,7 +5595,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(p.allowCleartext === true ? { allowCleartext: true } : {}),
         ...(p.hosted === true ? { hosted: true } : {})
       })
-      if (result.ok) ctx.mms.providerAuth.localChanged()
+      if (result.ok) {
+        await harnessGateway(ctx).instances.addInstance({ driver: 'pi', config: { provider: result.providerId } })
+        ctx.mms.providerAuth.localChanged()
+      }
       return result
     }
     case 'providers.local.setModel': {
@@ -5591,6 +5624,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { driver, config } = asAddInstanceInput(params)
       return harnessGateway(ctx).instances.addPreview({ driver, ...(config ? { config } : {}) })
     }
+    case 'providers.instances.computerSignIns':
+      return { state: await harnessGateway(ctx).instances.computerSignIns(asAddInstanceInput(params).driver) }
     case 'providers.instances.setSecret': {
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
@@ -5648,10 +5683,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
       const method = asOptionalString(p.method, 64)
-      // Another of the user's computers (a routed call, `OwnerRoutes`): the person and their browser are there. Read
-      // from the connection, never from the call.
+      // Another of the user's computers (a routed call, `OwnerRoutes`): the person and their browser are there. With
+      // `mousse-cli` they may be too (over SSH). Read from the connection, never from the call.
       const instances = harnessGateway(ctx).instances
-      const operation = ctx.connection?.clientType === 'bridge' ? await instances.signIn(instanceId, method, { remote: true }) : await instances.signIn(instanceId, method)
+      const { clientType, lifetime } = ctx.connection ?? {}
+      const operation = await (clientType === 'bridge' ? instances.signIn(instanceId, method, { remote: true })
+        : clientType === 'cli' && lifetime ? instances.signIn(instanceId, method, { terminal: lifetime })
+        : instances.signIn(instanceId, method))
       return { operation }
     }
     case 'providers.instances.respondSignIn': {
@@ -6321,7 +6359,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const name = guard.contained ? asString(p.path, 'path', 4096) : path
         // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
         await guard.prepare?.(folder, name, 'write').catch(() => undefined)
-        const saved = await ctx.mms.fileService.saveFile(folder, name, content, revision, guard)
+        const saved = await saveHandedFile(ctx, asOptionalString(p.threadId, 256), resolve(folder, name), () => ctx.mms.fileService.saveFile(folder, name, content, revision, guard))
         ctx.mms.lineEditStats.record('manual', saved.lineEdits)
         return { path, revision: saved.revision }
       })
@@ -7095,6 +7133,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!connectionIsLocal(ctx.connection) || ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only a window on this computer reads its browser sessions')
       rejectUnknownKeys(isObject(params) ? params : {}, [])
       return { partitions: ctx.mms.browserPartitions() }
+    }
+    // The files kept with archived threads: what can be removed, and removing it.
+    case 'storage.archivedFiles':
+      assertStorageGui(ctx)
+      return archivedFiles(ctx.mms.threads)
+    case 'storage.removeArchivedFiles': {
+      assertStorageGui(ctx)
+      const resume = await ctx.mms.storageUsage.pause()
+      try {
+        return await removeArchivedFiles(ctx.mms.threads)
+      } finally {
+        resume()
+        ctx.mms.storageUsage.rescanSoon()
+      }
     }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.

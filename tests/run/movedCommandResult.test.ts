@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { KEPT_COMMANDS } from '../../src/mms/run/MovedCommands'
@@ -60,7 +60,7 @@ describe('a command that went on in the background', () => {
       runAuth: async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })
     })
     // The `claude` instance runs on this service through the real driver, live host included.
-    const instances = new ProviderInstanceService()
+    const instances = withBuiltInAgents()
     instances.setEntry('claude', { driver: 'claude', enabled: true, config: { binaryPath: binary } })
     const d = phase6Daemon(dir, [], { pid, drivers: [claudeCodeDriver({ builtIn: () => service })], instances })
     stops.push(async () => service.stop(), d.stop)

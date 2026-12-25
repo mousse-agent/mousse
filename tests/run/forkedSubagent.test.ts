@@ -9,6 +9,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
+import { isPersonsReviewQuestion } from '../../src/shared/agentMessageWords'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
 import { waitFor } from './phase6Fixture'
@@ -87,6 +88,9 @@ describe('forked subagents (issue #3456)', () => {
     expect(first!.prompt).toContain('Review the plan')
     expect(first!.prompt).not.toContain('Now the eviction')
     expect(first!.priorHistory).toBe('')
+    // The chat shows the question as the person's, though it is stored with the parent as its origin.
+    const question = w.d.orch.getMessages(started.childThreadId).find((message) => message.role === 'user')!
+    expect(isPersonsReviewQuestion(question.content, question.origin)).toBe(true)
     // It is told its questions go to the person, never that they reach the parent.
     expect(first!.prompt).toContain('question_ask questions go to the user')
     expect(first!.prompt).not.toContain('reach your parent')

@@ -258,6 +258,14 @@ export interface BotQuickCalls {
   mcpReadOnly(tool: BotMcpTool): boolean
 }
 
+/** What a call of a chat turn that waits for its owner is given (`BotAuthority.waitsForOwner`). */
+export interface BotOwnerWait {
+  /** Aborted once the owner wrote in the chat (or had, unread): the call stops waiting, so the bot reads it. */
+  personWrote: AbortSignal
+  /** The owner answered request `requestId` after the call stopped waiting: a chat turn of its own is told `text`. */
+  late(requestId: string, text: string): void
+}
+
 /**
  * A bot activation's authority over one turn, registered with the turn's app tools (never in the
  * run policy, which carries only `RunPolicy.authority`'s kind and digest).
@@ -380,6 +388,11 @@ export interface BotAuthority {
    * From then on the turn asks before it looks up a password.
    */
   readsOutside?(): void
+  /**
+   * A call of this chat turn that waits for its owner's answer runs in here: until it returns the turn answers nothing,
+   * so what the turn held back starts (`BotEngine.waitsForOwnerTurn`). Absent outside a chat turn.
+   */
+  waitsForOwner?<T>(wait: (owner: BotOwnerWait) => Promise<T>): Promise<T>
   /** The activation's request and tool-call counts: one atomic row, shared by its main run and consults. */
   counters: CounterScope
   time: ActiveTimeScope
@@ -508,11 +521,11 @@ export interface BotCommandSandbox {
    */
   runnerFailed?(unavailable: BotSandboxUnavailable): void
   /**
-   * The policy of a command Mousse starts itself for this turn (`secret_run`, `watch_start`): its own runner's, probed
+   * The policy of a command Mousse starts itself for this turn (`command_run`, `secret_run`, `watch_start`): its own runner's, probed
    * now, not the turn's provider's. One that can't start posts the owner's card too, unless `card` is false: the caller
    * posts its own (Mousse's runner keeping a background command, `BotSandboxCard.launch`).
    */
-  runner(launch: 'watcher' | 'secret', options?: { card?: boolean }): Promise<BotSandboxPolicy>
+  runner(launch: 'work' | 'watcher' | 'secret', options?: { card?: boolean }): Promise<BotSandboxPolicy>
   /**
    * What a held command of Mousse's runner joins to share the bot's own sandbox network (Linux, network Blocked or
    * Public web; `BotLocalNetworks`), started now: the program and arguments it runs under. Undefined: a network of

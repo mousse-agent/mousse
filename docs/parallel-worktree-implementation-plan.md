@@ -797,7 +797,7 @@ The coordinator may reorder independent packages and split oversized work. Chang
 | AW-05 Agent Editor/orb/settings | U01, A01/A02/A03 | G4 | Fixed/scroll layout, palette arrows, editor reuse, model/settings persistence and execution. |
 | AW-06 Node editor | W01/W03, V01/V02/V03 | G4/G6 | Full node catalog, type validation, accessible outline, source/canvas/run separation. |
 | PR-01 Personal profiles | P01/P02/P03/P04, Q02 | G2/G7 | Data/credential/browser/event/control isolation, migration/recovery, background routing. |
-| PR-02 Shared providers/models | P01/P04, A01, Q02 | G2/G7 | Shared catalog/auth, personal selections/favorites, shared quota attribution. |
+| PR-02 Shared model catalog | P01/P04, A01, Q02 | G2/G7 | Shared catalog; credentials, selections and favorites per profile. |
 | IN-01 MCP/Skills work and Add flows | I01/I02/I03/I04, U01 | G4/G7 | Native discovery, refresh, create/upload/connect, main/child invocation, auth/results/cancellation. |
 | BR-01 Browser from scratch | B01/B01a/B02/B03/B04, M01/M02/M03 | G5/G7 | Own existing-tab Electron executor plus managed CDP worker, generic/native tools, same-tab app control and CLI, takeover, profile/session boundaries. |
 | BR-02 Industry-informed quality | Q01/Q03/Q04 | G7 | Pinned primary sources/adapters, reproducible fixture/benchmark evidence, performance/support matrix. |

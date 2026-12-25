@@ -70,6 +70,20 @@ export class LiveChunker {
     return this.length
   }
 
+  /** Where the last sound of the held audio ends; 0 while it holds nothing but silence. */
+  get soundEnd(): number {
+    if (this.loudest <= SILENCE_FLOOR) return 0
+    const { silence } = this
+    let frames = this.frames.length
+    while (frames > 0 && this.frames[frames - 1] < silence) frames -= 1
+    return frames * this.frameSamples
+  }
+
+  /** A copy of the held audio, which stays held. */
+  peek(): Float32Array {
+    return this.buffer.slice(0, this.length)
+  }
+
   /** Adds audio; returns the pieces it completes, oldest first. */
   push(samples: Float32Array): Float32Array[] {
     const pieces: Float32Array[] = []
@@ -88,6 +102,11 @@ export class LiveChunker {
   /** Hands out the requested prefix of pending audio, or everything when the recording ends. */
   finish(samples = this.length): Float32Array {
     return this.take(samples)
+  }
+
+  /** A window quieter than this is silence in the held audio. */
+  private get silence(): number {
+    return Math.max(SILENCE_FLOOR, this.loudest * SILENCE_RATIO)
   }
 
   private append(samples: Float32Array): void {
@@ -128,7 +147,7 @@ export class LiveChunker {
     if (this.frames.length < this.minFrames) return null
     // A piece of nothing but silence is left to grow: there is no speech to send yet.
     if (this.loudest <= SILENCE_FLOOR) return null
-    const silence = Math.max(SILENCE_FLOOR, this.loudest * SILENCE_RATIO)
+    const { silence } = this
     let quiet = 0
     for (let frame = 0; frame < this.frames.length; frame += 1) {
       quiet = this.frames[frame] < silence ? quiet + 1 : 0

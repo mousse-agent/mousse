@@ -53,17 +53,6 @@ const LEGACY_PROVIDER_BY_DRIVER: Record<Exclude<ProviderDriverKind, 'pi'>, strin
   opencode: ''
 }
 
-/**
- * Seeded vendor instances, in display order. All are enabled: an enabled instance only means the
- * profile may pick it. Whether it can run is its service's `configured()` — Codex, for example,
- * is offered only once the terminal `codex login` is a ChatGPT sign-in.
- */
-const VENDOR_SEEDS: ReadonlyArray<[string, ProviderInstanceConfig]> = [
-  [ANTIGRAVITY_INSTANCE_ID, { driver: 'antigravity', enabled: true }],
-  [CLAUDE_INSTANCE_ID, { driver: 'claude', enabled: true }],
-  [CODEX_INSTANCE_ID, { driver: 'codex', enabled: true }]
-]
-
 export const PROVIDER_INSTANCE_ERROR_CODES = {
   unknown: 'provider_instance_unknown',
   disabled: 'provider_instance_disabled'
@@ -153,30 +142,6 @@ export function readProviderInstances(raw: unknown): ProviderInstanceMap {
       instances[id] = { ...entry, ...(entry.config ? { config: { ...entry.config } } : {}) }
   }
   return instances
-}
-
-/** Marks a profile whose initial vendor entries have been added. */
-export const PROVIDER_INSTANCE_SEED_VERSION = 1
-
-/** Add vendor entries once and credentialed Pi providers as they appear. Preserve every stored entry. */
-export function seedProviderInstances(
-  stored: unknown,
-  credentialedPiProviders: Iterable<string>,
-  seedVersion?: unknown
-): { instances: Record<string, unknown>; added: string[]; seedVersion: number } {
-  const instances: Record<string, unknown> =
-    stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {}
-  const added: string[] = []
-  const seed = (id: string, entry: ProviderInstanceConfig) => {
-    if (Object.prototype.hasOwnProperty.call(instances, id)) return
-    instances[id] = entry
-    added.push(id)
-  }
-  const version = typeof seedVersion === 'number' && Number.isInteger(seedVersion) && seedVersion >= 0 ? seedVersion : 0
-  if (version < 1)
-    for (const [id, entry] of VENDOR_SEEDS) seed(id, { ...entry })
-  for (const providerId of credentialedPiProviders) if (providerId) seed(piInstanceId(providerId), { driver: 'pi', enabled: true })
-  return { instances, added, seedVersion: Math.max(version, PROVIDER_INSTANCE_SEED_VERSION) }
 }
 
 /**

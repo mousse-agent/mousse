@@ -19,8 +19,8 @@ import { NUDGE_MS } from '../../stores/nativeBrowserStore'
 import './botRemoteBrowser.css'
 
 /**
- * Pause after a displayed frame before requesting the next: at most 10 pictures a second, as a released phone is sent.
- * One request at a time, and only after the last picture showed, so requests never pile up behind a slow link.
+ * Least time between two requests: at most 10 pictures a second, as a released phone is sent. A request waits until
+ * something is new there. One at a time, and only after the last picture showed, so none pile up behind a slow link.
  */
 export const REMOTE_BROWSER_FRAME_GAP_MS = 100
 /** Pause before asking again when the remote bot has no open tabs. */
@@ -67,13 +67,11 @@ interface ViewState {
   tabs: RemoteBotBrowserTab[]
   frame?: DisplayFrame
   message?: string
-  /** Control generation observed when this frame was requested. */
-  seen: number
 }
 
 type Taken = { tabId: string; epoch: number }
 
-const START: ViewState = { status: 'loading', tabs: [], seen: 0 }
+const START: ViewState = { status: 'loading', tabs: [] }
 
 const codeOf = (error: unknown): string => String((error as { code?: unknown } | null)?.code ?? '')
 const messageOf = (error: unknown, fallback: string): string => {
@@ -102,7 +100,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-/** Runs `task` strictly after every earlier queued task has settled (single in-flight per viewer). */
+/** Runs `task` strictly after every earlier queued task has settled: one control call in flight per viewer, in order. */
 function exclusive<T>(lane: MutableRefObject<Promise<unknown>>, task: () => Promise<T>): Promise<T> {
   const next = lane.current.then(task, task)
   lane.current = next.catch(() => undefined)
@@ -122,8 +120,12 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
+/**
+ * Whether the tab in `frame` is still this viewer's. Epochs only go up, so a frame of an older one was on its way when
+ * control was taken: the answer to that says more.
+ */
 const holds = (frame: DisplayFrame | undefined, taken: Taken | undefined): boolean =>
-  Boolean(frame && taken && frame.tabId === taken.tabId && frame.control?.held === true && frame.control.epoch === taken.epoch)
+  Boolean(taken && frame?.control && frame.tabId === taken.tabId && (frame.control.epoch < taken.epoch || (frame.control.held && frame.control.epoch === taken.epoch)))
 
 function usePageVisible(): boolean {
   const [visible, setVisible] = useState(() => (typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'))
@@ -152,8 +154,8 @@ export function normalizedPoint(
 
 /**
  * Watches a remote bot's browser through `bots.remote.browserView` and sends explicit control/input through
- * `bots.remote.browserControl`. Never uses native tabs or local capture. Never stores frames or typed text.
- * Never retries a control call after failure or connection loss.
+ * `bots.remote.browserControl`. The two never wait for each other, so a press goes out at once. Never uses native tabs
+ * or local capture. Never stores frames or typed text. Never retries a control call after failure or connection loss.
  */
 export function useBotRemoteBrowser(
   botId: string,
@@ -165,7 +167,6 @@ export function useBotRemoteBrowser(
   const [taken, setTaken] = useState<Taken | undefined>(undefined)
   const [sending, setSending] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
-  const [generation, setGeneration] = useState(0)
   const [retryTick, setRetryTick] = useState(0)
 
   const pageVisible = usePageVisible()
@@ -174,15 +175,17 @@ export function useBotRemoteBrowser(
   const transportRef = useRef(transport)
   transportRef.current = transport
   const shown = useRef<(() => void) | undefined>(undefined)
-  const [decoded, setDecoded] = useState(false)
+  /** The picture that is on screen: the newest one, or the one before it while that decodes. */
+  const [painted, setPainted] = useState<DisplayFrame | undefined>(undefined)
   const lastSrc = useRef<string | undefined>(undefined)
   const lane = useRef<Promise<unknown>>(Promise.resolve())
-  const generationRef = useRef(0)
+  /** The newest control epoch an answer named, until a frame names it too. */
+  const epochSeen = useRef(0)
   const sendingRef = useRef(false)
+  const inputsRef = useRef(0)
   const kick = useRef<{ dirty: boolean; wake?: () => void }>({ dirty: false })
   const scope = useRef(0)
   const controlCall = useRef<AbortController | undefined>(undefined)
-  const loop = useRef<AbortController | undefined>(undefined)
 
   const dropControl = useCallback(() => {
     scope.current += 1
@@ -193,6 +196,7 @@ export function useBotRemoteBrowser(
   // Reset all in-memory state when switching bots.
   useEffect(() => {
     lastSrc.current = undefined
+    epochSeen.current = 0
     setState(START)
     setSelected(undefined)
     setNotice(undefined)
@@ -209,6 +213,11 @@ export function useBotRemoteBrowser(
     }
   }, [run, botId, dropControl])
 
+  // No picture, so none on screen either.
+  useEffect(() => {
+    if (!state.frame) setPainted(undefined)
+  }, [state.frame])
+
   // Clear displayed frame immediately when hidden or inactive.
   useEffect(() => {
     if (run) return
@@ -219,7 +228,6 @@ export function useBotRemoteBrowser(
   useEffect(() => {
     if (!run) return
     const controller = new AbortController()
-    loop.current = controller
     const { signal } = controller
 
     void (async () => {
@@ -227,13 +235,9 @@ export function useBotRemoteBrowser(
       while (!signal.aborted) {
         const woke = new Promise<void>((resolve) => { kick.current.wake = resolve })
         try {
-          let seen = 0
-          const view = await exclusive(lane, () => {
-            signal.throwIfAborted()
-            seen = generationRef.current
-            kick.current.dirty = false
-            return untilAborted(transportRef.current.view(botId, selected), signal)
-          })
+          const asked = Date.now()
+          kick.current.dirty = false
+          const view = await untilAborted(transportRef.current.view(botId, selected), signal)
           if (signal.aborted) return
           failures = 0
           if (selected !== undefined && !view.tabs.some((tab) => tab.id === selected)) {
@@ -253,26 +257,25 @@ export function useBotRemoteBrowser(
           const displayed = frame && frame.src !== lastSrc.current
             ? new Promise<void>((resolve) => { shown.current = resolve })
             : undefined
-          if (frame?.src !== lastSrc.current) setDecoded(false)
           lastSrc.current = frame?.src
-          setState({ status: frame ? 'live' : 'empty', tabs: view.tabs, ...(frame ? { frame } : {}), seen })
+          setState({ status: frame ? 'live' : 'empty', tabs: view.tabs, ...(frame ? { frame } : {}) })
           if (kick.current.dirty) continue
           if (displayed) await Promise.race([displayed, wait(SHOW_TIMEOUT_MS, signal), woke])
           if (kick.current.dirty) continue
-          await Promise.race([wait(frame ? REMOTE_BROWSER_FRAME_GAP_MS : REMOTE_BROWSER_IDLE_GAP_MS, signal), woke])
+          await Promise.race([wait(frame ? asked + REMOTE_BROWSER_FRAME_GAP_MS - Date.now() : REMOTE_BROWSER_IDLE_GAP_MS, signal), woke])
         } catch (error) {
           if (signal.aborted) return
           const code = codeOf(error)
           if (code === 'computer_outdated') {
             dropControl()
             lastSrc.current = undefined
-            setState({ status: 'unsupported', tabs: [], message: messageOf(error, 'Update that computer to view its browser.'), seen: 0 })
+            setState({ status: 'unsupported', tabs: [], message: messageOf(error, 'Update that computer to view its browser.') })
             return
           }
           if (isDeniedCode(code)) {
             dropControl()
             lastSrc.current = undefined
-            setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not view this browser.'), seen: 0 })
+            setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not view this browser.') })
             return
           }
           if (code === 'rate_limited') {
@@ -283,7 +286,7 @@ export function useBotRemoteBrowser(
           if (gone) {
             dropControl()
             lastSrc.current = undefined
-            setState({ status: 'empty', tabs: [], message: messageOf(error, 'That tab is no longer open.'), seen: 0 })
+            setState({ status: 'empty', tabs: [], message: messageOf(error, 'That tab is no longer open.') })
           } else {
             setState((previous) => ({
               ...previous,
@@ -303,14 +306,13 @@ export function useBotRemoteBrowser(
     }
   }, [run, botId, selected, retryTick, dropControl])
 
-  // A fresh frame that no longer reports this viewer holding the tab ends control here.
-  const fresh = state.seen === generation
+  // A frame that no longer reports this viewer holding the tab ends control here.
   useEffect(() => {
-    if (taken && state.frame && fresh && !holds(state.frame, taken)) dropControl()
-  }, [taken, state.frame, fresh, dropControl])
+    if (taken && state.frame && !holds(state.frame, taken)) dropControl()
+  }, [taken, state.frame, dropControl])
 
-  const frameShown = useCallback((loaded: boolean) => {
-    setDecoded(loaded)
+  const frameShown = useCallback((loaded: DisplayFrame | undefined) => {
+    setPainted(loaded)
     const resolve = shown.current
     shown.current = undefined
     resolve?.()
@@ -338,17 +340,24 @@ export function useBotRemoteBrowser(
 
   const frame = state.frame
   const inControl = holds(frame, taken)
-  const ready = run && decoded && inControl && fresh && !sending && state.status === 'live'
+  // The same picture again needs no load to show.
+  const onScreen = painted && frame && painted.src === frame.src ? frame : painted
+  const ready = run && inControl && onScreen?.tabId === frame?.tabId && !sending && state.status === 'live'
 
   const control = useCallback(async (op: 'take' | 'release' | 'input' | 'close' | 'resume', input?: RemoteBotBrowserInput, requestId?: string) => {
-    const epoch = op === 'input' ? taken?.epoch : frame?.control?.epoch
-    if (!frame || epoch === undefined || sendingRef.current || state.status !== 'live' || !fresh) return
-    if (op === 'input' && (!ready || !input)) return
+    // An input is meant for the picture on screen, whatever arrived since.
+    const at = op === 'input' ? onScreen : frame
+    if (!at || !frame?.control || sendingRef.current || state.status !== 'live') return
+    if (op === 'input' && (!ready || !taken || !input)) return
+    // A page scrolls on from where the last scroll left it: one that comes while another is on its way is left out.
+    if (input?.kind === 'wheel' && inputsRef.current > 0) return
     if (op === 'resume' && !requestId) return
     const mine = scope.current
-    let pinned = false
-    sendingRef.current = true
-    setSending(true)
+    if (op === 'input') inputsRef.current += 1
+    else {
+      sendingRef.current = true
+      setSending(true)
+    }
     setNotice(undefined)
     try {
       const action: RemoteBotBrowserControlAction =
@@ -357,40 +366,32 @@ export function useBotRemoteBrowser(
           : op === 'resume' && requestId
             ? { op: 'resume', requestId }
             : { op: op === 'release' ? 'release' : op === 'close' ? 'close' : 'take' }
+      const epoch = op === 'input' && taken ? taken.epoch : Math.max(frame.control.epoch, epochSeen.current)
       const result = await exclusive(lane, async () => {
         if (scope.current !== mine) return undefined
+        const controller = new AbortController()
+        controlCall.current = controller
         try {
-          const controller = new AbortController()
-          controlCall.current = controller
-          const value = await untilAborted(
-            transportRef.current.control({
-              botId,
-              tabId: frame.tabId,
-              epoch,
-              documentVersion: frame.documentVersion,
-              ...action
-            }),
+          return await untilAborted(
+            transportRef.current.control({ botId, tabId: at.tabId, epoch, documentVersion: at.documentVersion, ...action }),
             controller.signal
           )
-          pinned = op === 'take' && value.held && selected !== frame.tabId && scope.current === mine
-          if (pinned) loop.current?.abort()
-          return value
         } finally {
           controlCall.current = undefined
-          generationRef.current += 1
         }
       })
       if (!result || scope.current !== mine) return
+      epochSeen.current = Math.max(epochSeen.current, result.epoch)
       // The tab it showed closed: the view follows the browser again, and control of that tab went with it.
       if (op === 'close') {
-        if (taken?.tabId === frame.tabId) dropControl()
+        if (taken?.tabId === at.tabId) dropControl()
         setSelected(undefined)
       } else if (op === 'resume') {
-        if (result.held) setTaken({ tabId: frame.tabId, epoch: result.epoch })
+        if (result.held) setTaken({ tabId: at.tabId, epoch: result.epoch })
         else dropControl()
       } else if (op === 'take' && result.held) {
-        setSelected(frame.tabId)
-        setTaken({ tabId: frame.tabId, epoch: result.epoch })
+        setSelected(at.tabId)
+        setTaken({ tabId: at.tabId, epoch: result.epoch })
       } else if (op === 'release' || !result.held || result.epoch !== epoch) {
         dropControl()
         if (op === 'take') setNotice('Couldn’t take control. Refresh and try again.')
@@ -399,29 +400,34 @@ export function useBotRemoteBrowser(
     } catch (error) {
       if (scope.current !== mine) return
       const code = codeOf(error)
+      // The page or its field moved on, or was busy: that input is gone, the tab is still this viewer's.
+      if (op === 'input' && (code === 'stale_document' || code === 'focus_changed' || code === 'rate_limited')) {
+        setNotice(messageOf(error, 'The page changed. Look again.'))
+        return
+      }
       // Never auto-retry control on any failure, including connection loss.
       dropControl()
       if (isDeniedCode(code)) {
         lastSrc.current = undefined
-        setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not control this browser.'), seen: 0 })
+        setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not control this browser.') })
         return
       }
       if (code === 'computer_outdated') {
         lastSrc.current = undefined
-        setState({ status: 'unsupported', tabs: [], message: messageOf(error, 'Update that computer to control its browser.'), seen: 0 })
+        setState({ status: 'unsupported', tabs: [], message: messageOf(error, 'Update that computer to control its browser.') })
         return
       }
       setNotice(messageOf(error, 'Refresh the browser view before trying again.'))
     } finally {
-      sendingRef.current = false
-      setSending(false)
-      setGeneration(generationRef.current)
-      if (!pinned) {
-        kick.current.dirty = true
-        kick.current.wake?.()
+      if (op === 'input') inputsRef.current -= 1
+      else {
+        sendingRef.current = false
+        setSending(false)
       }
+      kick.current.dirty = true
+      kick.current.wake?.()
     }
-  }, [botId, frame, taken, fresh, ready, selected, state.status, dropControl])
+  }, [botId, frame, onScreen, taken, ready, state.status, dropControl])
 
   return { state, selected, choose, refresh, frameShown, inControl, ready, sending, notice, control }
 }
@@ -608,8 +614,8 @@ function RemoteBrowser({
             height={frame.height}
             draggable={false}
             alt={`${name}’s browser${showing ? `: ${showing.title}` : ''}`}
-            onLoad={() => frameShown(true)}
-            onError={() => frameShown(false)}
+            onLoad={() => frameShown(frame)}
+            onError={() => frameShown(undefined)}
             onClick={onClick}
             onWheel={onWheel}
           />

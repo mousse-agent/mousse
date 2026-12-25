@@ -1,5 +1,3 @@
-import { parseBrowserHostInput, type BrowserHostInput } from '../../../shared/browserHostTransport'
-import { botBrowserControl, botBrowserView, type BotBrowserSource } from './botBrowser'
 import {
   isHoldId,
   isRequestId,
@@ -202,15 +200,6 @@ const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the comp
 const onComputerOnly = () => new NetError('forbidden', 'Answer this on the computer.', { details: { reason: 'answer_on_computer' } })
 
 /** Exact keys and bounded values; anything else is `bad_request`. */
-/** A check that throws its own error: any refusal is `bad_request`. */
-function checked(check: () => void): void {
-  try {
-    check()
-  } catch {
-    throw new NetError('bad_request')
-  }
-}
-
 /** `/secform`'s rows: only a call the device's router marked as a window's (`BOT_PERSON_KEY`) is a person's. */
 function secretsPerson(p: Record<string, unknown>): void {
   if (p[BOT_PERSON_KEY] !== 'person')
@@ -268,22 +257,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
   if (required.includes('clientRequestId'))
     ok(typeof p.clientRequestId === 'string' && REQUEST_ID.test(p.clientRequestId))
   switch (method) {
-    case 'bots.browser.control':
-      ok(typeof p.tabId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.tabId))
-      // The pointer input is the old phone apps' alone (`bots.browser.send`); this row takes what it always took.
-      if (p.op === 'input') {
-        ok(parseBrowserHostInput(p.input) !== null && parseBrowserHostInput(p.input)!.kind !== 'pointer' && !Object.hasOwn(p, 'requestId'))
-      } else if (p.op === 'resume') {
-        ok(isRequestId(p.requestId) && !Object.hasOwn(p, 'input'))
-      } else {
-        ok((p.op === 'take' || p.op === 'release' || p.op === 'close') && !Object.hasOwn(p, 'input') && !Object.hasOwn(p, 'requestId'))
-      }
-      ok(whole(p.epoch, 1) && whole(p.documentVersion, 1))
-      break
-    case 'bots.browser.view':
-      if (p.tabId !== undefined) ok(typeof p.tabId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.tabId))
-      break
-    // The rows of the phone apps released before the native browser, checked as they always were.
+    // A bot's browser, checked as it always was.
     case 'bots.browser.get':
       ok(p.viewId === undefined || isWatchId(p.viewId))
       break
@@ -545,7 +519,16 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(text(p.shareId, 256))
       secretsPerson(p)
       break
+    case 'bots.secrets.requests.answer':
+    case 'bots.secrets.requests.useSaved':
+    case 'bots.secrets.requests.decline':
+      ok(text(p.requestId, 256))
+      // The value's own checks run where it is kept, in words that never repeat it.
+      if (method === 'bots.secrets.requests.answer') ok(typeof p.value === 'string' && typeof p.keep === 'string')
+      secretsPerson(p)
+      break
     case 'bots.secrets.list':
+    case 'bots.secrets.requests.list':
       secretsPerson(p)
       break
     case 'bots.questions.skip':
@@ -1133,8 +1116,7 @@ export async function openRemoteBotFile(
 export function remoteBotMethods(options: {
   /** The profile's bots; undefined when its `bots.db` could not be opened. */
   bots(): RemoteBotsPort | undefined
-  browser?: BotBrowserSource
-  /** The bots' browsers as the phone apps released before the native browser read and use them (`legacyBotBrowser.ts`). */
+  /** The bots' browsers, as the phone apps and other computers read and use them (`legacyBotBrowser.ts`). */
   legacyBrowser?: Pick<LegacyBotBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
   /**
    * The most this computer lets the calling device run a turn in (Settings, Devices). A message from it holds what the
@@ -1503,22 +1485,6 @@ export function remoteBotMethods(options: {
   }
   return [
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
-    method('bots.browser.control', async (p, _port, context) => {
-      if (!options.browser) throw new NetError('conflict', 'Browser unavailable')
-      const id = botId(p)
-      return botBrowserControl(options.browser, id, {
-        tabId: p.tabId as string,
-        ...(p.op === 'input'
-          ? { op: 'input' as const, input: p.input as BrowserHostInput }
-          : p.op === 'resume'
-            ? { op: 'resume' as const, requestId: p.requestId as string }
-            : { op: p.op as 'take' | 'release' | 'close' }),
-        epoch: p.epoch as number, documentVersion: p.documentVersion as number
-      }, context, () => {
-        admit(context.caller.node, 'bots.browser.control')
-        reachable(id, context)
-      })
-    }),
     method('bots.browser.get', async (p, _port, context) =>
       legacy().get(context.caller.node, botId(p), p.viewId as string | undefined, context.signal)),
     method('bots.browser.hold', async (p, _port, context) =>
@@ -1529,15 +1495,6 @@ export function remoteBotMethods(options: {
       legacy().tab(context.caller.node, botId(p), p.viewId as string, p.request as LegacyTabRequest, context.signal)),
     method('bots.browser.resume', async (p, _port, context) =>
       legacy().resume(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.requestId as string, context.signal)),
-    method('bots.browser.view', async (p, _port, context) => {
-      if (!options.browser) throw new NetError('conflict', 'Browser unavailable')
-      const id = botId(p)
-      return botBrowserView(options.browser, id, p.tabId as string | undefined, context, () => {
-        admit(context.caller.node, 'bots.browser.view')
-        reachable(id, context)
-        return options.reach?.level(context.caller.node) === 'full'
-      })
-    }),
     method('bots.chat.list', async (p, port, context) =>
       fittedPage(
         // Pictures described only as this device may read them: in the bot's files folder, through its checks.
@@ -1898,6 +1855,11 @@ export function remoteBotMethods(options: {
     method('bots.secrets.share', async (p, port) => refusing(() => port.secretsShare(botId(p), { fields: p.fields, values: p.values, expiry: p.expiry, singleUse: p.singleUse }))),
     method('bots.secrets.list', async (p, port) => port.secretsList(botId(p))),
     method('bots.secrets.revoke', async (p, port) => refusing(() => port.secretsRevoke(botId(p), p.shareId as string))),
+    // The secrets it asks for, answered on another device as at a window here (`secretRequestsAnswer`).
+    method('bots.secrets.requests.list', async (p, port) => port.secretRequestsList(botId(p))),
+    method('bots.secrets.requests.answer', async (p, port) => refusing(() => port.secretRequestsAnswer(botId(p), p.requestId as string, { value: p.value, keep: p.keep }))),
+    method('bots.secrets.requests.useSaved', async (p, port) => refusing(() => port.secretRequestsAnswer(botId(p), p.requestId as string, 'use_saved'))),
+    method('bots.secrets.requests.decline', async (p, port) => refusing(() => port.secretRequestsAnswer(botId(p), p.requestId as string, 'decline'))),
     // About → System instructions, as the owner's window here reads and saves them; the bot's computer keeps the edit.
     method('bots.systemInstructions.get', async (p, port) => port.systemInstructionsGet(botId(p))),
     // A save made from instructions that changed since is refused as `stale`, before anything changes.

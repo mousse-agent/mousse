@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, statfsSync, type Stats } from 'node:fs'
-import { lstat, mkdir, open, realpath, rename, rm, rmdir, type FileHandle } from 'node:fs/promises'
+import { copyFile, link, lstat, mkdir, open, realpath, rename, rm, rmdir, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { MAX_STAGED_FILE_BYTES } from '../../shared/attachedFilesMarker'
+import { attachedFilesIn, MAX_STAGED_FILE_BYTES } from '../../shared/attachedFilesMarker'
 import { attachmentFileName } from '../../shared/bots/personal/attachments'
 import { ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../shared/bridge/routed'
-import { SHOWN_FILES_FOLDER } from '../../shared/handedFiles'
-import { THREAD_ATTACHMENTS_FOLDER, THREAD_ATTACHMENTS_THREAD, THREAD_SENT_FILES_FOLDER } from '../../shared/bridge/threadFiles'
+import { handedFilesOf, SHOWN_FILES_FOLDER } from '../../shared/handedFiles'
+import { FILES_REMOVED_MARK, isThreadAttachmentPath, THREAD_ATTACHMENTS_FOLDER, THREAD_ATTACHMENTS_THREAD, THREAD_SENT_FILES_FOLDER } from '../../shared/bridge/threadFiles'
+import type { ChatMessage } from '../../shared/types'
 import { fsyncDirectorySync } from '../data/AtomicFs'
 import { isInsidePath } from '../files/pathGuard'
 import { sensitiveFolderContaining } from '../files/sensitiveFolders'
@@ -14,8 +15,9 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 
 /**
  * The files of a thread's messages, kept in its own folder: a person's in `<thread folder>/sent-files/mousse-attachments/
- * <threadId>/<hash>-<name>`, an agent's (`files_attach`) in `<thread folder>/shown-files/<hash>/<name>`. They go wherever the thread's folder goes (trash, restore, delete), so nothing has to know who uses
- * them and nothing cleans them up. This is the one place that copies a file into a thread.
+ * <threadId>/<hash>-<name>`, an agent's (`files_attach`) in `<thread folder>/shown-files/<hash>/<name>`. They go
+ * wherever the thread's folder goes (trash, restore, delete), and a fork gets its own, so nothing has to know who uses
+ * them. Only the person removes them, from archived threads (`archivedFiles.ts`). This is the one place that copies a file into a thread.
  */
 
 /** How much of a file is held in memory while it is copied. */
@@ -61,6 +63,49 @@ export function diskFree(folder: string): number | undefined {
 
 /** Whether the disk of `folder` keeps its reserve after `bytes` more. */
 export const hasRoom = (folder: string, bytes: number): boolean => (diskFree(folder) ?? Infinity) - bytes >= ROUTED_STAGE_DISK_RESERVE_BYTES
+
+/** A copy the disk has no room for beside its reserve; `free` is what it has. */
+export class NoRoom extends Error {
+  constructor(readonly free: number) {
+    super('no room')
+  }
+}
+
+/**
+ * Copies a file as it is on the disk to `to`, a new name, on the disk before it has that name. Where the file system can
+ * (APFS, Btrfs, XFS, ReFS), the two share their bytes until one is changed, so the copy takes no space.
+ */
+async function copyPlain(from: string, to: string): Promise<void> {
+  const folder = dirname(to)
+  if (!hasRoom(folder, (await stat(from)).size)) throw new NoRoom(diskFree(folder) ?? 0)
+  const part = join(folder, `.${randomUUID()}.part`)
+  try {
+    await copyFile(from, part, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+    const file = await open(part, 'r+')
+    try {
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    await rename(part, to)
+  } catch (error) {
+    await rm(part, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+/**
+ * Gives a file that is never changed in place a second name, `to`: no byte is read or written however large it is, and it
+ * stays until both names are gone. Copied where the file system can't link it (exFAT, some network drives).
+ */
+export async function linkOrCopy(from: string, to: string): Promise<void> {
+  try {
+    await link(from, to)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error
+    await copyPlain(from, to)
+  }
+}
 
 /** The first `size` bytes of an open file, a piece at a time: one still growing is read as it was. */
 export async function* piecesOf(file: FileHandle, size: number): AsyncGenerator<Buffer> {
@@ -187,4 +232,69 @@ export async function keepAttachedFile(from: { threadId: string; threadDir: stri
   } finally {
     await file?.close()
   }
+}
+
+/** The file `names` leads to in the thread's folder, when it is a plain file there and nothing on the way is a link to elsewhere. */
+export async function keptFile(threadDir: string, names: readonly string[]): Promise<string | undefined> {
+  try {
+    const path = join(await realpath(threadDir), ...names)
+    return (await realpath(path)) === path && (await lstat(path)).isFile() ? path : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** A thread and its own folder. */
+interface ThreadPlace {
+  threadId: string
+  threadDir: string
+}
+
+/**
+ * Gives `fork` its own copies of the files `messages`, carried over from `source`, name in the source's folder, so either
+ * thread can be deleted and the other keeps its files. Answers the messages as the fork keeps them, or undefined when
+ * they stay as they are.
+ *
+ * An agent's file is linked: it is never changed, and its record names it within the thread's folder, so it stays as it
+ * is. A person's file is copied, since an agent of either thread may change its own, and the text names the copy instead.
+ * One that is gone, or that can't be copied (no room), keeps naming the source's, and the thread is forked all the same.
+ * Only a name found in the source's own folder is ever copied, whatever path the text of a message gives.
+ */
+export async function forkThreadFiles(source: ThreadPlace, fork: ThreadPlace, messages: readonly ChatMessage[]): Promise<ChatMessage[] | undefined> {
+  const kept = new Set(messages.flatMap((message) => handedFilesOf(message.handedFiles).flatMap((file) => file.kept ?? [])))
+  const named = new Set(messages.flatMap((message) => (message.role === 'user' ? attachedFilesIn(message.content) : [])
+    .flatMap(({ path }) => (path && isThreadAttachmentPath(source.threadId, path) ? path : []))))
+  const give = async (names: readonly string[], into: () => Promise<string>, copy: typeof linkOrCopy): Promise<string | undefined> => {
+    const from = await keptFile(source.threadDir, names)
+    if (!from) return undefined
+    try {
+      const to = join(await into(), basename(from))
+      await copy(from, to)
+      fsyncDirectorySync(dirname(to))
+      return to
+    } catch (error) {
+      console.warn('a fork goes without its own copy of a file', { threadId: fork.threadId, error: (error as NodeJS.ErrnoException).code ?? String(error) })
+      return undefined
+    }
+  }
+  for (const file of kept) {
+    const [hash, name] = file.split('/') as [string, string]
+    await give([SHOWN_FILES_FOLDER, hash, name], () => makeFolders(fork.threadDir, [SHOWN_FILES_FOLDER, hash]), linkOrCopy)
+  }
+  // The source's files that were removed to free space are gone from the fork for the same reason.
+  if (kept.size) await give([SHOWN_FILES_FOLDER, FILES_REMOVED_MARK], () => makeFolders(fork.threadDir, [SHOWN_FILES_FOLDER]), linkOrCopy)
+  const moved = new Map<string, string>()
+  for (const path of named) {
+    const name = path.trim().split(/[\\/]+/).pop()!
+    const to = await give([THREAD_SENT_FILES_FOLDER, THREAD_ATTACHMENTS_FOLDER, source.threadId, name], () => makeThreadFilesFolder(fork.threadId, fork.threadDir), copyPlain)
+    if (to) moved.set(path, to)
+  }
+  if (!moved.size) return undefined
+  // Wherever the text names the file, a reply that links to it included.
+  return messages.map((message) => {
+    if (!message.content.includes(THREAD_ATTACHMENTS_FOLDER)) return message
+    let { content } = message
+    for (const [from, to] of moved) content = content.replaceAll(from, () => to)
+    return content === message.content ? message : { ...message, content }
+  })
 }

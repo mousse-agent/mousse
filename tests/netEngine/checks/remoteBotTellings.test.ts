@@ -94,11 +94,22 @@ describe('notifications of another computer’s bots', () => {
     await vi.waitFor(() => expect(shown()).toHaveLength(1), { timeout: 30_000 })
     expect(shown()[0]).toMatchObject({ title: 'Server keeper', body: 'Restore the backup now?', sound: false, rows: [{ botId: ref(keeper), messageId: away.id }] })
 
-    // Just after it is back: told as usual, and what came while away is not told again.
-    const next = say('The disk is nearly full.', 'now')
-    await vi.waitFor(() => expect(shown()).toHaveLength(2), { timeout: 30_000 })
+    // Once it is back what follows is told as usual, and nothing is told twice. In the first moment the two computers may
+    // still move to another connection: what comes just then is caught up with too, so it has no sound either.
+    const said = [away.id]
+    let next = away
+    await vi.waitFor(async () => {
+      next = say('The disk is nearly full.', 'now')
+      said.push(next.id)
+      const telling = await vi.waitFor(() => {
+        const found = told().find((each) => each.rows.some((row) => row.messageId === next.id))
+        expect(found).toBeDefined()
+        return found!
+      }, { timeout: 30_000 })
+      expect(telling.sound).toBe(true)
+    }, { timeout: 30_000, interval: 500 })
     await quietFor()
-    expect(told().slice(count).map((telling) => [telling.rows.map((each) => each.messageId), telling.sound])).toEqual([[[away.id], false], [[next.id], true]])
+    expect(told().slice(count).map((telling) => telling.rows.map((each) => each.messageId))).toEqual(said.map((id) => [id]))
     owner.mms.personalBots!.markRead(keeper, next.seq)
     await vi.waitFor(() => expect(shown()).toEqual([]), { timeout: 30_000 })
   }, 180_000)

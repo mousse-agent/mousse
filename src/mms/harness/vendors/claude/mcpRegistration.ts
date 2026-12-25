@@ -293,6 +293,18 @@ export function promptAfter(ready: Promise<unknown>, prompt: AsyncIterable<SDKUs
   })()
 }
 
+/**
+ * The prompt of a one-shot query, kept open until `over`. The SDK closes Claude Code's input at the first result after
+ * the prompt ends, and a resumed process may first give the result of a task notification left from before: with its
+ * input closed it cannot ask Mousse about a call, and refuses every one the prompt's own turn makes.
+ */
+export function promptUntil(over: Promise<void>, prompt: AsyncIterable<SDKUserMessage>): AsyncIterable<SDKUserMessage> {
+  return (async function* () {
+    yield* prompt
+    await over
+  })()
+}
+
 type Spawn = typeof nodeSpawn
 
 /** How much of Claude Code's error stream is kept (`ClaudeStderrTail`), and how much of it an error repeats. */

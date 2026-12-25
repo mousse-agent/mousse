@@ -397,6 +397,25 @@ describe('the Mousse ID profile', () => {
     }
   })
 
+  it('passes on what the stream says of the Groups, also when it spoke before the sign-in was read, and nothing after signing out', async () => {
+    const h = helper({ 'plus.status': LINKED })
+    const plus = new EnginePlus(() => {})
+    const heard: unknown[] = []
+    plus.onLinkChange((_gen, linked) => heard.push(linked ? 'signed in' : 'signed out'))
+    plus.onGroups((word) => heard.push(word))
+    plus.attach(h.stub)
+    h.emit({ ev: 'plus.groups', state: 'connected', seq: 7 })
+    await settle()
+    // Said again after the sign-in: whoever starts over for the account hears it.
+    expect(heard.at(-2)).toBe('signed in')
+    expect(heard.at(-1)).toEqual({ live: true, seq: 7 })
+    h.emit({ ev: 'plus.groups', state: 'disconnected' })
+    expect(heard.at(-1)).toEqual({ live: false, seq: undefined })
+    h.emit({ ev: 'plus.link', state: 'unlinked' })
+    await settle()
+    expect(heard.filter((word) => typeof word === 'object')).toHaveLength(3)
+  })
+
   it('follows a newer plus.profile event and drops an older one', async () => {
     let changes = 0
     const { h, plus } = await attached({ ...LINKED, profile: PROFILE }, () => { changes++ })

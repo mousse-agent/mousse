@@ -4,7 +4,7 @@
  * Tests may use MousseMainService.create directly.
  */
 
-import { piProviderIdOf } from '../shared/providerInstances'
+import { piInstanceId, piProviderIdOf } from '../shared/providerInstances'
 import { providerEntry } from './providerSetup'
 import type { CliGlobals } from './parseArgs'
 import { resolveMousseHome } from './paths'
@@ -39,7 +39,10 @@ export async function createDaemonOwner(
   await startupPhase('create.providersAgain', () => mms.providerAuth.init())
 
   if (globals.apiKey && globals.provider) {
-    await mms.providerAuth.setApiKey(piProviderIdOf(globals.provider) ?? globals.provider, globals.apiKey)
+    const providerId = piProviderIdOf(globals.provider) ?? globals.provider
+    await mms.providerAuth.setApiKey(providerId, globals.apiKey)
+    const entry = mms.providerInstances.get(piInstanceId(providerId))
+    if (entry) mms.providerInstances.setEntry(piInstanceId(providerId), entry)
   }
   if (globals.provider || globals.model) {
     const provider = globals.provider ? providerEntry(globals.provider, (id) => mms.providerInstances.get(id)) : undefined

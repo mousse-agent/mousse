@@ -37,7 +37,7 @@ vi.mock('../src/renderer/dictation/dictationStore', () => ({
 }))
 vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
-vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, warmLocalEngine() {} }))
+vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => 'loading', warmLocalEngine() {} }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../src/renderer/voice/cueClips', async (original) => ({ ...await original<object>(), playCue: mocks.playCue }))
@@ -743,7 +743,7 @@ describe('what was not heard of a reply', () => {
     const opened = async (first: string) => {
       useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [], turnStates: {}, threadActivity: {} })
       send.mockResolvedValue(undefined)
-      session = new VoiceSession({ target: { ...createThreadVoiceTarget('thread', send), noteHeard }, onChange: vi.fn() })
+      session = new VoiceSession({ target: { ...createThreadVoiceTarget(useAppStore, 'thread', send), noteHeard }, onChange: vi.fn() })
       await expect(session.start()).resolves.toBe(true)
       say(first)
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())

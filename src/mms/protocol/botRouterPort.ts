@@ -47,7 +47,7 @@ export interface BotRouterPort {
    * as far as that computer lets this one reach the bot. `path` is its place in that folder, '' for the folder itself.
    */
   folder?(ctx: HandlerContext, botId: string, path: string): Promise<BotFolderListing>
-  /** One fresh look at another computer's bot browser (`bots.remote.browserView`). Never cached or stored. */
+  /** The picture of another computer's bot browser, once something is new (`bots.remote.browserView`). Never cached or stored. */
   browserView?(ctx: HandlerContext, botId: string, tabId?: string): Promise<RemoteBotBrowserViewResult>
   /** Ephemeral take/release/input on another computer's bot browser (`bots.remote.browserControl`). Never retried. */
   browserControl?(ctx: HandlerContext, input: RemoteBotBrowserControlParams): Promise<RemoteBotBrowserControl>

@@ -29,7 +29,7 @@ describe('the access table', () => {
   it('classes every method another device can call here, in every family, and names none that is not there', () => {
     const registered = t.owner.net.runtime().rpc.methods()
     // Each family is there: Net's own, routed rows and transport, the phone API, lists, the hub, bots and speech.
-    for (const name of ['net.info', 'authority.transfer.import', 'routed.orchestrator.send', 'routed.stage.open', 'thread.snapshot', 'bridge.dispatch', 'bots.create', 'speech.transcribe'])
+    for (const name of ['net.info', 'authority.transfer.import', 'routed.orchestrator.send', 'routed.stage.open', 'thread.snapshot', 'bridge.dispatch', 'bots.create', 'speech.listen'])
       expect(registered, name).toContain(name)
     expect(registered.filter((name) => !Object.hasOwn(METHOD_ACCESS, name))).toEqual([])
     expect(Object.keys(METHOD_ACCESS).filter((name) => !registered.includes(name))).toEqual([])
@@ -42,7 +42,7 @@ describe('speech (dictation and read-aloud)', () => {
     // Deleting a model and changing speech settings change this computer: they follow "Work on threads".
     const manage = ['speech.delete', 'speech.configure']
     const speech = Object.keys(METHOD_ACCESS).filter((name) => name.startsWith('speech.') && !manage.includes(name))
-    expect(speech).toContain('speech.transcribe')
+    expect(speech).toContain('speech.listen')
     // Its own class, which no device switch reads: not the bots class it shared before.
     for (const method of speech) expect(METHOD_ACCESS[method as keyof typeof METHOD_ACCESS], method).toBe('speech')
     for (const method of manage) expect(METHOD_ACCESS[method as keyof typeof METHOD_ACCESS], method).toBe('work')

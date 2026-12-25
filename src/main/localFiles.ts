@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { copyFile, lstat, mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { dialog, shell, type BrowserWindow } from 'electron'
+import { FILES_REMOVED_MARK, THREAD_SENT_FILES_FOLDER } from '../shared/bridge/threadFiles'
 import type { LocalFilePreview } from '../shared/filePreview'
 
 /**
@@ -78,6 +79,15 @@ export async function localFileStamp(path: unknown): Promise<{ size: number; mti
   const file = await assertLocalFile(path)
   const info = await stat(file)
   return { size: info.size, mtimeMs: info.mtimeMs }
+}
+
+/** Whether a file a person sent, kept with its thread at `path`, is gone because it was removed to free space (`archivedFiles.ts`). */
+export async function threadFileRemoved(path: unknown): Promise<boolean> {
+  if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return false
+  const folder = dirname(dirname(dirname(path)))
+  if (basename(folder) !== THREAD_SENT_FILES_FOLDER) return false
+  const isThere = (at: string) => lstat(at).then(() => true, () => false)
+  return !(await isThere(path)) && isThere(join(folder, FILES_REMOVED_MARK))
 }
 
 /**

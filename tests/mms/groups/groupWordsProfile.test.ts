@@ -16,6 +16,7 @@ import { fileBridgeStore, GroupBotBridge } from '../../../src/mms/groups/bots/Gr
 import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
 import { setSharedShellPath } from '../../../src/mms/harness/shellPath'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../../../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
 import type { ClaudeSubscriptionProviderService } from '../../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { osVault } from '../../fixtures/osVault'
@@ -35,6 +36,7 @@ let seenAnswer: string | undefined
 
 async function open() {
   main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  withBuiltInAgents(main.providerInstances)
   vi.spyOn(main.harness, 'checkPolicy').mockReturnValue({ ok: true })
   vi.spyOn(main.harness, 'nativeToolNames').mockReturnValue({ ok: true, names: [] } as never)
   // Says a note, thinks, calls a tool with more output than a row holds, and answers with the words it was given.

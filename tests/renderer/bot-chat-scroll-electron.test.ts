@@ -3,7 +3,8 @@
  * taller than the chat stops at its first line, and keeps that place once posted, as the same bubble; folding a long
  * reply from below brings it back into view; the reader's wheel stops Go to latest and a landing on their way; an older
  * page and a new reply arriving together leave the row the reader looks at where it was; with motion off Go to latest
- * is at the end at once, and there only the newest rows are drawn again.
+ * is at the end at once, and there only the newest rows are drawn again; a folded message full of quotes leaves no empty
+ * space under it.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -14,6 +15,7 @@ import { build, type Plugin } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 /** The composer's microphone loads noise-suppression audio files this test never plays: its module is left out, as in the jsdom chat tests. */
 const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
@@ -27,7 +29,7 @@ type Reply = { same: boolean; top: number | null }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; typedWrap: View; typedWrapHeight: number; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -40,7 +42,7 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
     await build({ entryPoints: [resolve('tests/fixtures/bot-chat-scroll/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_BOT_CHAT_SCROLL_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })
@@ -104,6 +106,9 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
       expect(next.fromEnd, all).toBeLessThan(2)
       expect(next.jump, all).toBeNull()
     }
+
+    // Folded, a message full of quotes leaves no empty space to scroll over under it.
+    expect(Math.abs(evidence.belowQuotes - evidence.belowReply), all).toBeLessThanOrEqual(8)
 
     // Typing past two lines and continuing on line three keeps the chat pinned to its end (no transient composer collapse).
     expect(evidence.typedWrapHeight, all).toBeGreaterThanOrEqual(80)

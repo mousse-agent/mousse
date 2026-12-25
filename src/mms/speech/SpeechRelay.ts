@@ -1,16 +1,18 @@
 import { randomBytes } from 'node:crypto'
 import {
+  PHONE_SPEECH_IDLE_MS,
   PHONE_SPEECH_MAX_JOBS,
-  PHONE_SPEECH_MAX_RECORDING_BYTES,
+  PHONE_SPEECH_MAX_UNREAD_BYTES,
   PHONE_SPEECH_MAX_UPLOADS,
-  PHONE_SPEECH_STREAM_IDLE_MS,
-  PHONE_SPEECH_UPLOAD_TTL_MS,
+  PHONE_SPEECH_UNREAD_WAIT_MS,
+  PHONE_SPEECH_WORK_MS,
   SPEECH_HOST_FRESH_MS,
   SPEECH_HOST_WAIT_MS,
   SPEECH_JOB_TAKE_TIMEOUT_MS,
   type PhoneSpeechErrorCode,
   type PhoneSpeechKind,
   type PhoneSpeechRefusal,
+  type PhoneSpeechUploaded,
   type SpeechAudioAnswer,
   type SpeechJobCaller,
   type SpeechJobInput,
@@ -34,7 +36,6 @@ export const NO_HOST_MESSAGE =
 interface Job {
   notice: SpeechJobNotice
   params: Record<string, unknown>
-  audio?: Buffer
   from?: SpeechJobCaller
   /** Connection of the window working on it, once taken. */
   host?: string
@@ -43,8 +44,8 @@ interface Job {
   progress(data: unknown): void | Promise<void>
   settle(value: unknown): void
   takeTimer?: { cancel(): void }
-  /** A `listen` job: the recording it reads while the phone sends it. */
-  upload?: Upload
+  /** A `listen` job: the recording it reads while the other device sends it. */
+  recording?: Recording
 }
 
 interface Waiter {
@@ -52,34 +53,32 @@ interface Waiter {
   timer: { cancel(): void }
 }
 
-interface Upload {
-  node: string
-  parts: Buffer[]
-  bytes: number
-  expiry: { cancel(): void }
-  /** A window transcribing the recording while it arrives. */
-  stream?: Stream
-}
-
 /**
- * A `listen` job a window runs on a recording while the phone still sends it, so that when the phone asks for the
- * text only the end of it is left to transcribe.
+ * A recording another device sends while it is made, and the window's `listen` job on it. It belongs to neither the
+ * call that asks for its words nor the link that call came over: when the link breaks, the window goes on, and the
+ * device asks again under the same name and goes on from the sound that is here.
  */
-interface Stream {
-  job: string
-  /** The model the recording's first piece named (`modelKey`); the window's own choice when it named none. */
-  model: string
-  /** The window's answer, or a refusal once the job ended without one. */
-  answer: Promise<unknown>
+interface Recording {
+  key: string
+  node: string
+  /** Sound the window has not read yet; `read` counts the pieces it has, which are let go. */
+  parts: Buffer[]
+  read: number
+  /** Bytes that came, from the recording's start. */
+  bytes: number
+  /** The device said this is all of it. */
+  end: boolean
+  /** The window's work; absent until the words are asked for. */
+  job?: { answer: Promise<unknown>; stop(): void }
+  /** The job ended, or the recording was let go: nothing reads it any more. */
   settled: boolean
-  /** Pieces in the whole recording, once the phone asked for the text; until then the window waits for more. */
-  parts?: number
-  /** Where the window's progress goes once the phone asked for the text. */
-  sink?: (data: unknown) => void | Promise<void>
-  /** Windows waiting for the next piece. */
-  readers: Set<() => void>
+  /** The last progress, for a device that asks again. */
+  words?: unknown
+  /** The call that waits for the words now. */
+  listener?: { progress(data: unknown): void | Promise<void>; left: Promise<unknown>; leave(): void }
+  /** Windows waiting for more sound, and pieces waiting for the window to read what is here. */
+  waiting: Set<() => void>
   idle: { cancel(): void }
-  cancel(): void
 }
 
 export interface SpeechWaitResult {
@@ -92,7 +91,6 @@ export interface SpeechSubmitOptions {
   signal: AbortSignal
   /** Sends interim data to the phone; rejects when it could not be sent. */
   progress(data: unknown): void | Promise<void>
-  audio?: Buffer
   /** The device that asked, for the window to tell a phone from another computer. */
   from?: SpeechJobCaller
 }
@@ -109,11 +107,14 @@ export class SpeechRelay {
   private readonly jobs = new Map<string, Job>()
   private readonly waiters = new Map<string, Waiter>()
   private readonly cancelNotices = new Map<string, Set<string>>()
-  private readonly uploads = new Map<string, Upload>()
-  private lastWaitAt = Number.NEGATIVE_INFINITY
+  private readonly recordings = new Map<string, Recording>()
+  private lastWaitAt: number
   private ended = false
 
-  constructor(private readonly clock: SpeechRelayClock) {}
+  constructor(private readonly clock: SpeechRelayClock) {
+    // A service that just started: a window that was open comes back in a moment.
+    this.lastWaitAt = clock.now()
+  }
 
   /** True while a window waits for work or waited moments ago. */
   hostAttached(): boolean {
@@ -136,7 +137,7 @@ export class SpeechRelay {
     kind: PhoneSpeechKind,
     params: Record<string, unknown>,
     options: SpeechSubmitOptions,
-    upload?: Upload
+    recording?: Recording
   ): { id?: string; answer: Promise<unknown> } {
     if (options.signal.aborted)
       return { answer: Promise.resolve(refusal('failed', 'The request was cancelled.')) }
@@ -159,9 +160,8 @@ export class SpeechRelay {
         notice: { id, op, kind },
         params,
         announced: new Set(),
-        ...(options.audio ? { audio: options.audio } : {}),
         ...(options.from ? { from: options.from } : {}),
-        ...(upload ? { upload } : {}),
+        ...(recording ? { recording } : {}),
         progress: options.progress,
         settle: (value) => {
           if (this.jobs.get(id) !== job) return
@@ -217,8 +217,7 @@ export class SpeechRelay {
     return {
       ...job.notice,
       params: job.params,
-      ...(job.from ? { from: job.from } : {}),
-      ...(job.audio ? { audioBase64: job.audio.toString('base64') } : {})
+      ...(job.from ? { from: job.from } : {})
     }
   }
 
@@ -259,58 +258,93 @@ export class SpeechRelay {
   // -------------------------------------------------------------------------------------------
 
   /**
-   * Adds piece `index` of a recording. A piece sent again is accepted again without change. The first piece also
-   * hands the recording to a window as a `listen` job, which transcribes it while the rest arrives; `from` is the
-   * device that sends it, `model` the model it names.
+   * Turns the recording `upload` into text while `node` sends it: a window's words go to `options.progress` as they
+   * come, and its text is the answer. Asked again under the same name (the link broke), the new call gets the words so
+   * far and goes on; the call before it ends. A link that breaks does not end a call here: `options.signal` does when the
+   * device loses its access, and the recording goes with it.
    */
-  appendUpload(
+  async listen(
     node: string,
     upload: string,
-    index: number,
-    data: Buffer,
-    from?: SpeechJobCaller,
-    model?: unknown
-  ): { ok: true; bytes: number } | PhoneSpeechRefusal {
+    params: Record<string, unknown>,
+    options: SpeechSubmitOptions
+  ): Promise<unknown> {
     const key = uploadKey(node, upload)
-    let entry = this.uploads.get(key)
-    if (!entry) {
-      if (index !== 0)
-        return refusal('invalid', 'This recording is no longer on the computer. Record it again.')
-      if ([...this.uploads.values()].filter((value) => value.node === node).length >= PHONE_SPEECH_MAX_UPLOADS)
-        return refusal('busy', 'Too many recordings are being sent at once.')
-      entry = { node, parts: [], bytes: 0, expiry: { cancel: () => undefined } }
-      this.uploads.set(key, entry)
+    const recording = this.recordings.get(key) ?? this.startRecording(key, node)
+    if (!recording) return refusal('busy', 'Too many recordings are being sent at once.')
+    recording.listener?.leave()
+    let leave: () => void = () => undefined
+    const left = new Promise<PhoneSpeechRefusal>((resolve) => {
+      leave = () => resolve(refusal('failed', 'The request was replaced by a newer one.'))
+    })
+    const listener = (recording.listener = { progress: options.progress, left, leave })
+    recording.job ??= this.hear(recording, params, options.from)
+    if (recording.words) void Promise.resolve(listener.progress(recording.words)).catch(() => undefined)
+    this.touch(recording)
+    const cancel = (): void => {
+      if (recording.listener === listener) this.dropUpload(recording)
     }
-    if (index < entry.parts.length) return { ok: true, bytes: entry.bytes }
-    if (index > entry.parts.length)
-      return refusal('invalid', 'A piece of the recording went missing. Record it again.')
-    if (entry.bytes + data.byteLength > PHONE_SPEECH_MAX_RECORDING_BYTES) {
-      this.dropUpload(node, upload)
-      return refusal('invalid', 'The recording is too long. Record a shorter message.')
+    options.signal.addEventListener('abort', cancel, { once: true })
+    try {
+      return await Promise.race([recording.job.answer, left])
+    } finally {
+      options.signal.removeEventListener('abort', cancel)
     }
-    entry.parts.push(data)
-    entry.bytes += data.byteLength
-    this.touchUpload(key, entry)
-    if (index === 0) this.listen(entry, from, model)
-    else if (entry.stream) this.heard(entry.stream)
-    return { ok: true, bytes: entry.bytes }
+  }
+
+  /**
+   * Adds sound that starts at byte `at` of a recording, and answers how much of it is here. What came before is
+   * accepted again without change; sound after a gap is not taken, so the sender goes on from the answer. The answer
+   * waits a little while the window has too much left to read, and never so long that the link seems broken.
+   */
+  async appendUpload(
+    node: string,
+    upload: string,
+    at: number,
+    data: Buffer,
+    end: boolean
+  ): Promise<PhoneSpeechUploaded | PhoneSpeechRefusal> {
+    const key = uploadKey(node, upload)
+    const known = this.recordings.get(key)
+    // Nothing is held for a recording whose start is not here.
+    if (!known && at > 0) return { ok: true, bytes: 0 }
+    const recording = known ?? this.startRecording(key, node)
+    if (!recording) return refusal('busy', 'Too many recordings are being sent at once.')
+    if (at > recording.bytes) return { ok: true, bytes: recording.bytes }
+    const fresh = data.subarray(recording.bytes - at)
+    if (fresh.byteLength && !recording.end) {
+      recording.bytes += fresh.byteLength
+      if (!recording.settled) recording.parts.push(fresh)
+    }
+    if (end) recording.end = true
+    this.touch(recording)
+    this.wakeReaders(recording)
+    let waited = false
+    const timer = this.clock.setTimeout(() => {
+      waited = true
+      this.wakeReaders(recording)
+    }, PHONE_SPEECH_UNREAD_WAIT_MS)
+    while (!waited && !recording.settled && recording.parts.reduce((sum, part) => sum + part.byteLength, 0) > PHONE_SPEECH_MAX_UNREAD_BYTES)
+      await new Promise<void>((resolve) => recording.waiting.add(resolve))
+    timer.cancel()
+    return { ok: true, bytes: recording.bytes }
   }
 
   /**
    * Pieces of a `listen` job's recording from `from` on, at once when there are any, else when the next arrives or
-   * after a while (none, not at the end). `end` says the window has every piece: the phone asked for the text.
+   * after a while (none, not at the end). The pieces before `from` are let go: the window has them.
    */
   audio(connection: string, id: string, from: number): Promise<SpeechAudioAnswer> {
     const job = this.jobs.get(id)
-    const entry = job?.upload
-    const stream = entry?.stream
-    if (!job || job.host !== connection || !entry || !stream || stream.job !== id)
-      return Promise.resolve({ pieces: [], end: true })
+    const recording = job?.recording
+    if (!job || job.host !== connection || !recording) return Promise.resolve({ pieces: [], end: true })
+    const known = recording.parts.splice(0, Math.max(0, from - recording.read)).length
+    recording.read += known
+    if (known) this.wakeReaders(recording)
     const ready = (): SpeechAudioAnswer | null => {
-      if (stream.settled) return { pieces: [], end: true }
-      const pieces = entry.parts.slice(from).map((piece) => piece.toString('base64'))
-      const end = stream.parts !== undefined && from + pieces.length >= stream.parts
-      return pieces.length || end ? { pieces, end } : null
+      if (recording.settled) return { pieces: [], end: true }
+      const pieces = recording.parts.map((piece) => piece.toString('base64'))
+      return pieces.length || recording.end ? { pieces, end: recording.end } : null
     }
     const now = ready()
     if (now) return Promise.resolve(now)
@@ -319,113 +353,70 @@ export class SpeechRelay {
       const wake = (): void => {
         const answer = ready()
         if (answer) done(answer)
+        else recording.waiting.add(wake)
       }
       const done = (answer: SpeechAudioAnswer): void => {
         timer.cancel()
-        stream.readers.delete(wake)
+        recording.waiting.delete(wake)
         resolve(answer)
       }
-      stream.readers.add(wake)
+      recording.waiting.add(wake)
     })
   }
 
-  /**
-   * The text of a recording a window transcribed while it arrived, once the phone asks for it with `parts` pieces:
-   * the window gets the last pieces and finishes. Null when no window did (none was open, the model takes whole
-   * recordings, that job failed or was stopped, or it listens with another model than the request names): the caller
-   * transcribes the whole recording then. A cancelled request answers as cancelled.
-   */
-  async listened(
-    node: string,
-    upload: string,
-    parts: number,
-    options: { signal: AbortSignal; progress(data: unknown): void | Promise<void>; model?: unknown }
-  ): Promise<unknown> {
-    const stream = this.uploads.get(uploadKey(node, upload))?.stream
-    if (!stream || stream.settled) return null
-    if (stream.model !== modelKey(options.model)) {
-      stream.cancel()
-      return null
-    }
-    stream.parts = parts
-    stream.sink = options.progress
-    stream.idle.cancel()
-    this.heard(stream)
-    const cancel = (): void => stream.cancel()
-    options.signal.addEventListener('abort', cancel, { once: true })
-    try {
-      const answer = await stream.answer
-      if (options.signal.aborted) return refusal('failed', 'The request was cancelled.')
-      const ok = !!answer && typeof answer === 'object' && (answer as { ok?: unknown }).ok === true
-      return ok ? answer : null
-    } finally {
-      options.signal.removeEventListener('abort', cancel)
-    }
+  /** The device threw the recording away. */
+  cancelUpload(node: string, upload: string): void {
+    const recording = this.recordings.get(uploadKey(node, upload))
+    if (recording) this.dropUpload(recording)
   }
 
-  /** Starts a window's `listen` job on a recording whose first piece just came. */
-  private listen(entry: Upload, from: SpeechJobCaller | undefined, model: unknown): void {
+  private dropUpload(recording: Recording): void {
+    if (this.recordings.get(recording.key) !== recording) return
+    this.recordings.delete(recording.key)
+    recording.idle.cancel()
+    recording.settled = true
+    recording.parts = []
+    recording.job?.stop()
+    this.wakeReaders(recording)
+  }
+
+  private startRecording(key: string, node: string): Recording | undefined {
+    const open = [...this.recordings.values()].filter((entry) => entry.node === node && !entry.settled)
+    if (open.length >= PHONE_SPEECH_MAX_UPLOADS) return undefined
+    const recording: Recording = {
+      key, node, parts: [], read: 0, bytes: 0, end: false, settled: false, waiting: new Set(), idle: { cancel: () => undefined }
+    }
+    this.recordings.set(key, recording)
+    return recording
+  }
+
+  /** Hands the recording to a window as a `listen` job. */
+  private hear(
+    recording: Recording,
+    params: Record<string, unknown>,
+    from: SpeechJobCaller | undefined
+  ): NonNullable<Recording['job']> {
     const controller = new AbortController()
-    let stream: Stream | undefined
-    const started = this.start(
-      'listen',
-      'dictation',
-      model === undefined ? {} : { model },
-      {
-        signal: controller.signal,
-        // Partial text goes to the phone only once it asked for the text.
-        progress: (data) => stream?.sink?.(data),
-        ...(from ? { from } : {})
+    const { answer } = this.start('listen', 'dictation', params, {
+      signal: controller.signal,
+      progress: async (data) => {
+        recording.words = data
+        this.touch(recording)
+        // A device whose link broke asks again; the window works on meanwhile.
+        const { listener } = recording
+        if (listener) await Promise.race([listener.progress(data), listener.left]).catch(() => undefined)
       },
-      entry
-    )
-    if (!started.id) return
-    const current: Stream = {
-      job: started.id,
-      model: modelKey(model),
-      answer: started.answer,
-      settled: false,
-      readers: new Set(),
-      idle: { cancel: () => undefined },
-      cancel: () => controller.abort()
-    }
-    stream = current
-    entry.stream = current
-    this.heard(current)
-    void started.answer.then(() => {
-      current.settled = true
-      current.idle.cancel()
-      for (const wake of [...current.readers]) wake()
+      ...(from ? { from } : {})
+    }, recording)
+    void answer.then(() => {
+      if (recording.settled) return
+      // Kept a while, so a device whose link broke still gets the answer.
+      recording.settled = true
+      recording.parts = []
+      this.touch(recording)
+      this.wakeReaders(recording)
     })
-  }
-
-  /** A piece came, or the phone asked for the text: waiting windows read on, and a stalled stream is stopped later. */
-  private heard(stream: Stream): void {
-    for (const wake of [...stream.readers]) wake()
-    stream.idle.cancel()
-    if (stream.parts === undefined && !stream.settled)
-      stream.idle = this.clock.setTimeout(() => stream.cancel(), PHONE_SPEECH_STREAM_IDLE_MS)
-  }
-
-  /** The whole recording when exactly `parts` pieces arrived. */
-  recording(node: string, upload: string, parts: number): Buffer | PhoneSpeechRefusal {
-    const key = uploadKey(node, upload)
-    const entry = this.uploads.get(key)
-    if (!entry)
-      return refusal('invalid', 'This recording is no longer on the computer. Record it again.')
-    if (entry.parts.length !== parts)
-      return refusal('invalid', 'The recording did not arrive completely. Record it again.')
-    if (entry.bytes === 0) return refusal('invalid', 'The recording is empty.')
-    this.touchUpload(key, entry)
-    return Buffer.concat(entry.parts)
-  }
-
-  dropUpload(node: string, upload: string): void {
-    const key = uploadKey(node, upload)
-    const entry = this.uploads.get(key)
-    if (!entry) return
-    this.uploads.delete(key)
-    this.forget(entry)
+    return { answer, stop: () => controller.abort() }
   }
 
   /** Ends the relay for the rest of the profile's life: open and later waits return at once. */
@@ -439,25 +430,19 @@ export class SpeechRelay {
     for (const waiter of [...this.waiters.values()]) waiter.resolve(EMPTY_WAIT)
     for (const job of [...this.jobs.values()])
       job.settle(refusal('failed', 'Mousse on the computer is shutting down.'))
-    const entries = [...this.uploads.values()]
-    this.uploads.clear()
-    for (const entry of entries) this.forget(entry)
+    for (const recording of [...this.recordings.values()]) this.dropUpload(recording)
   }
 
-  private touchUpload(key: string, entry: Upload): void {
-    entry.expiry.cancel()
-    entry.expiry = this.clock.setTimeout(() => {
-      if (this.uploads.get(key) !== entry) return
-      this.uploads.delete(key)
-      this.forget(entry)
-    }, PHONE_SPEECH_UPLOAD_TTL_MS)
+  private touch(recording: Recording): void {
+    recording.idle.cancel()
+    const ms = recording.end && !recording.settled ? PHONE_SPEECH_WORK_MS : PHONE_SPEECH_IDLE_MS
+    recording.idle = this.clock.setTimeout(() => this.dropUpload(recording), ms)
   }
 
-  /** A recording left the computer: its timers stop and a window still listening to it stops too. */
-  private forget(entry: Upload): void {
-    entry.expiry.cancel()
-    entry.stream?.idle.cancel()
-    entry.stream?.cancel()
+  private wakeReaders(recording: Recording): void {
+    const waiting = [...recording.waiting]
+    recording.waiting.clear()
+    for (const wake of waiting) wake()
   }
 
   private collect(connection: string): SpeechWaitResult {
@@ -482,13 +467,6 @@ export class SpeechRelay {
   private wakeAll(): void {
     for (const [connection, waiter] of [...this.waiters]) waiter.resolve(this.collect(connection))
   }
-}
-
-/** Tells two named models apart, whatever order their fields came in; empty for none named. */
-function modelKey(model: unknown): string {
-  if (!model || typeof model !== 'object') return ''
-  const { source, providerId, modelId } = model as Record<string, unknown>
-  return JSON.stringify([source, providerId ?? null, modelId])
 }
 
 function uploadKey(node: string, upload: string): string {

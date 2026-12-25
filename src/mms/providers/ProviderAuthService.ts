@@ -1,6 +1,6 @@
 import { createHash } from 'crypto'
 import { dirname, join } from 'path'
-import type { ApiKeyCredential, MutableModels } from '@earendil-works/pi-ai'
+import type { ApiKeyCredential, Credential, MutableModels } from '@earendil-works/pi-ai'
 import { readVercelGatewayCredits } from './vercelGatewayCredits'
 import { readOpenRouterCredits } from './openRouterCredits'
 import { planReplyProblem, UsageProblemError, usageProblemOf } from './planReplies'
@@ -22,6 +22,7 @@ import type { ProviderTranscriptionRequest, ProviderTranscriptionResult } from '
 import type { ProviderSpeechRequest, ProviderSpeechResult } from '../../shared/readAloud'
 import { onlineVoiceAbility, UNSAID_VOICE_ABILITY, voiceOf, type VoiceModel } from '../../shared/voiceModels'
 import { getMousseHomeDir } from '../data/paths'
+import { isCloudSignIn, signedInCloudOnly } from '../harness/drivers/pi/environmentKeys'
 import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
 import {
   CLAUDE_PROVIDER_ID,
@@ -33,7 +34,7 @@ import { FileModelsStore } from './FileModelsStore'
 import { LoginSession } from './LoginSession'
 import { LocalConnections } from './local/LocalConnections'
 import { enhanceProvidersWithOpenAiCompatibleFetch } from './openAiCompatibleModelFetch'
-import { PiCatalogOverlay } from './piCatalogOverlay'
+import { publicModelLists, type PublicModelLists } from './publicModelLists'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
 import { openAiVoicePlug } from './voice/openAiVoicePlug'
 import { OpenRouterVoices } from './voice/openRouterVoices'
@@ -82,6 +83,22 @@ const CATALOG_REFRESH_TIMEOUT_MS = 60_000
 /** One usage read, all its requests together, gives up after this long. */
 const USAGE_FETCH_TIMEOUT_MS = 30_000
 
+/** Whether a saved credential signs its provider in: Claude's API never takes a subscription's token. */
+export function usableCredential(providerId: string, credential: Credential): boolean {
+  if (providerId !== 'anthropic') return true
+  return credential.type === 'api_key' && Boolean(credential.key) && !isClaudeSubscriptionToken(credential.key)
+}
+
+export interface ProviderAuthOptions {
+  /** The lists every profile shares. Its own, kept beside `authPath`, when absent. */
+  lists?: PublicModelLists
+  /** Whether an API key in Mousse's environment stands in for a missing one (the default profile only). On when absent. */
+  environmentKeys?: boolean
+  /** Told of every provider signed out or removed here. */
+  forgotten?: (providerId: string) => Promise<void>
+}
+
+/** One profile's API keys, sign-ins and local servers, with the models they give. Kept beside `authPath`. */
 export class ProviderAuthService {
   /**
    * Pi providers with a subscription-usage API, by provider id, and the reader that fetches it.
@@ -104,7 +121,9 @@ export class ProviderAuthService {
   readonly local: LocalConnections
   private readonly modelsStore: FileModelsStore
   private readonly openRouterVoices: OpenRouterVoices
-  private readonly catalogOverlay: PiCatalogOverlay
+  private readonly catalogOverlay: PublicModelLists['catalog']
+  /** An API key in Mousse's environment stands in for a missing one. */
+  readonly environmentKeys: boolean
   private readonly catalogListeners = new Set<() => void>()
   private readonly credentialListeners = new Set<(providerId: string) => void>()
   private catalogSignature = ''
@@ -117,19 +136,25 @@ export class ProviderAuthService {
   private readonly voicesStop = new AbortController()
   private stopped = false
 
-  constructor(authPath = join(getMousseHomeDir(), 'auth.json')) {
+  constructor(authPath = join(getMousseHomeDir(), 'auth.json'), private readonly options: ProviderAuthOptions = {}) {
     const home = dirname(authPath)
+    const lists = options.lists ?? publicModelLists(home)
+    this.environmentKeys = options.environmentKeys ?? true
     this.credentials = new FileCredentialStore(authPath, undefined, (providerId) => {
       for (const listener of this.credentialListeners) {
         try { listener(providerId) } catch { /* a listener must not break credential persistence */ }
       }
     })
     this.modelsStore = new FileModelsStore(join(home, 'models-cache.json'))
-    this.openRouterVoices = new OpenRouterVoices(join(home, 'openrouter-voices.json'))
-    this.models = builtinModels({ credentials: this.credentials, modelsStore: this.modelsStore })
+    this.openRouterVoices = lists.voices
+    this.models = builtinModels({
+      credentials: this.credentials,
+      modelsStore: this.modelsStore,
+      ...(this.environmentKeys ? {} : { authContext: signedInCloudOnly((providerId) => this.credentials.has(providerId)) })
+    })
     for (const id of EXCLUDED_PI_PROVIDER_IDS) this.models.deleteProvider(id)
     enhanceProvidersWithOpenAiCompatibleFetch(this.models.getProviders())
-    this.catalogOverlay = new PiCatalogOverlay(join(home, 'pi-catalog-cache.json'))
+    this.catalogOverlay = lists.catalog
     for (const provider of this.models.getProviders()) {
       // Anthropic's Claude SDK provider supplies its own live catalog.
       if (provider.id !== CLAUDE_PROVIDER_ID) this.catalogOverlay.attach(provider)
@@ -148,7 +173,8 @@ export class ProviderAuthService {
       const cachedClaude = await this.modelsStore.read(CLAUDE_PROVIDER_ID).catch(() => undefined)
       await registerClaudeSdkProvider(this.models, this.credentials, {
         allowNetwork: false,
-        cached: cachedClaude?.models
+        cached: cachedClaude?.models,
+        environment: this.environmentKeys
       })
       try {
         this.local.load()
@@ -173,7 +199,7 @@ export class ProviderAuthService {
     return () => this.catalogListeners.delete(listener)
   }
 
-  /** Stop background catalog polling (called when MMS shuts down). */
+  /** Stop background catalog polling (called when the profile stops). */
   stop(): void {
     this.stopped = true
     this.refreshController?.abort()
@@ -238,7 +264,11 @@ export class ProviderAuthService {
   async refreshVoices(): Promise<void> {
     await this.init()
     const baseUrl = this.openAiBaseUrl('openrouter')
-    if (!this.stopped && baseUrl && this.getStoredApiKey('openrouter')) await this.openRouterVoices.refresh(baseUrl, this.voicesStop.signal, () => this.localChanged())
+    if (!this.stopped && baseUrl && this.getStoredApiKey('openrouter')) {
+      await this.openRouterVoices.refresh(baseUrl, this.voicesStop.signal, () => this.localChanged())
+      // Another profile may have been the one reading them.
+      this.localChanged()
+    }
   }
 
   private computeCatalogSignature(): string {
@@ -294,11 +324,8 @@ export class ProviderAuthService {
   has(providerId: string): boolean {
     if (EXCLUDED_PI_PROVIDER_IDS.has(providerId)) return false
     if (this.local.has(providerId)) return true
-    if (providerId === 'anthropic') {
-      const credential = this.credentials.get(providerId)
-      return credential?.type === 'api_key' && Boolean(credential.key) && !isClaudeSubscriptionToken(credential.key)
-    }
-    return this.credentials.has(providerId)
+    const credential = this.credentials.get(providerId)
+    return credential !== undefined && usableCredential(providerId, credential)
   }
 
   /**
@@ -336,6 +363,7 @@ export class ProviderAuthService {
           id,
           label: this.getProviderDisplayName(id),
           authType: credential?.type === 'oauth' ? 'oauth' : 'api_key',
+          ...(credential?.type === 'oauth' && this.models.getProvider(id)?.auth.oauth?.isSubscription !== true ? { billedByUse: true as const } : {}),
           source: legacyClaude ? 'unsupported credential; remove' : 'stored'
         } satisfies ConfiguredProvider
       })
@@ -354,7 +382,7 @@ export class ProviderAuthService {
   private toLlmProviderOption(id: string): LlmProviderOption | null {
     const isLocal = this.local.has(id)
     const models = this.models.getModels(id).map((model) => {
-      // A local model's window is the one the server runs it at; unknown is shown as unknown, not as the 4K plan.
+      // A local model's window is the one the server runs it at (0: unknown, shown as unknown).
       const local = isLocal ? this.local.facts(id, model.id) : undefined
       const voice = isLocal ? this.local.voiceAbility(id, model.id) : undefined
       const reasoning = local?.reasoning
@@ -367,7 +395,7 @@ export class ProviderAuthService {
         ...(efforts && efforts.length > 0 ? { efforts } : {}),
         ...(reasoning ? { defaultEffort: reasoning.default, ...(reasoning.levels.off ? {} : { thinkingOff: false as const }) } : {}),
         ...(model.input.includes('image') ? { images: true as const } : {}),
-        ...(model.contextWindow > 0 && !(local && !local.loadedWindow && !local.windowOverride) ? { contextWindow: model.contextWindow } : {}),
+        ...(model.contextWindow > 0 ? { contextWindow: model.contextWindow } : {}),
         ...(voice && voice !== UNSAID_VOICE_ABILITY && (voice.listen || voice.speak) ? { speech: true as const } : {}),
         ...(local ? { local } : {})
       }
@@ -558,7 +586,9 @@ export class ProviderAuthService {
   }
 
   async verifyAmbientProvider(providerId: string): Promise<ProviderLoginResult> {
-    const apiKey = getEnvApiKey(providerId)
+    const found = getEnvApiKey(providerId)
+    // Cloud credentials may be used where a person asks for them; a key itself stays with the default profile.
+    const apiKey = this.environmentKeys || isCloudSignIn(found) ? found : undefined
     if (providerId === 'anthropic' && isClaudeSubscriptionToken(apiKey)) {
       return { success: false, error: 'Claude subscription credentials cannot be used as an Anthropic API key.' }
     }
@@ -575,8 +605,9 @@ export class ProviderAuthService {
   }
 
   async logout(providerId: string): Promise<void> {
-    if (this.local.has(providerId)) return this.local.remove(providerId)
-    await this.credentials.delete(providerId)
+    if (this.local.has(providerId)) await this.local.remove(providerId)
+    else await this.credentials.delete(providerId)
+    await this.options.forgotten?.(providerId)
   }
 
   /** Fires when a stored provider credential identity/key changes or is deleted. */
@@ -698,6 +729,7 @@ export class ProviderAuthService {
     const signedInKey = credential?.type === 'oauth' && credential.expires === Number.MAX_SAFE_INTEGER ? readString(credential, 'access') : undefined
     const stored = signedInKey ?? (credential && readString(credential, 'key', 'apiKey', 'api_key'))
     if (stored?.trim()) return stored.trim()
+    if (!this.environmentKeys) return undefined
     try {
       const envKey = getEnvApiKey(providerId)
       if (envKey?.trim()) return envKey.trim()

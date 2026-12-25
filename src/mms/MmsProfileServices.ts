@@ -36,6 +36,7 @@ import { commandMaxMinutes, normalizeExperimentalSettings, normalizeGuardrailSet
 import { normalizeErrorReportSettings } from '../shared/bugReports'
 import { rewriteMovedDefaults } from './settings/movedDefaults'
 import { ProviderAuthService } from './providers/ProviderAuthService'
+import { withoutProviderKeys } from './harness/drivers/pi/environmentKeys'
 import { AppletStore } from './applets/AppletStore'
 import { MeetingStore } from './meetings/MeetingStore'
 import { ClaudeSubscriptionProviderService } from './harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -177,6 +178,7 @@ import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/bots/GroupBotBridge'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
+import type { GroupBotPresence } from '../shared/groups'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
 import { GroupNotes } from './bots/memory/GroupNotes'
@@ -377,8 +379,8 @@ export class MmsProfileServices {
   /** Provider instances of this profile: the agents callers pick by `{ instanceId, model }`. */
   readonly providerInstances: ProviderInstanceService
   /**
-   * The shared speech and usage calls as this profile may make them: a provider removed from the
-   * profile is refused, whatever key another profile saved. Every caller goes through it.
+   * The speech and usage calls: a provider removed from the profile is refused, whatever key is
+   * found for it. Every caller goes through it.
    */
   readonly providerAccess: ProviderAccess
   /** The harness gateway: the only way app code reaches agents and providers. */
@@ -748,12 +750,13 @@ export class MmsProfileServices {
     ownerHandle: MmsOwnerHandle | null,
     homeDir: string,
     shared: {
+      /** The profile's own keys; stopped with it. */
       providerAuth: ProviderAuthService
       domains: DomainHandlerRegistry
       installationHome: string
       personal?: boolean
       profileId?: string
-      /** The profile's integration secrets may fall back to the daemon's environment (the Default profile only). */
+      /** The profile's integration secrets and model APIs may use the daemon's environment (the Default profile only). */
       inheritProcessEnvironment?: boolean
       includeExternalCliConfigs?: boolean
       /** The installation's profiles: an agent install another profile uses counts only while it is listed. */
@@ -842,12 +845,10 @@ export class MmsProfileServices {
       saveLaunch: saveLaunchOf(CODEX_INSTANCE_ID),
       modelRoute: () => this.harnessImpl?.modelRouteFor(CODEX_INSTANCE_ID)
     })
-    // Seeded on load; a stored instance is never rewritten.
     this.providerInstances = new ProviderInstanceService({
       providerAuth: this.providerAuth,
       store: configInstanceStore(config)
     })
-    this.providerInstances.list()
     this.providerAccess = createProviderAccess(this.providerAuth, this.providerInstances)
     this.integrationContext = {
       profileId: this.profileId,
@@ -954,6 +955,7 @@ export class MmsProfileServices {
           rpc: piRpcProfileOptions({
             auth: () => this.providerAuth,
             runtime: findPiRuntime(),
+            env: this.providerAuth.environmentKeys === false ? withoutProviderKeys(process.env) : process.env,
             customModels: (instanceId) => decodeModelPrefs(config.getProvidersSection().modelPrefs?.[instanceId]).custom,
             registry: () => this.orchestrator.mcpToolRegistry(),
             // Mousse stays the only refresher of an OAuth sign-in; Pi gets the access token only.
@@ -982,8 +984,6 @@ export class MmsProfileServices {
       ],
       // Search, and the icons snapshots carry (cached under `<installationHome>/agents/icons`).
       registry: agentRegistry,
-      // A sign-in the profiles share (the pi-ai credentials) stays while another profile still uses it.
-      // With no host to ask, it is treated as in use: the credential is kept.
       questions: this.questions,
       prefs: {
         read: () => config.getProvidersSection().modelPrefs,
@@ -1241,6 +1241,7 @@ export class MmsProfileServices {
       // By hand (#673): each ready entry's models that can hold a bot here, named by the entry, with their reasoning levels,
       // shown in the app's model picker from its own listing.
       modelOptions: () => botModels.pickable(),
+      suggestedModel: () => botModels.suggested(),
       modelListing: () => harness.llmProviders({ kind: 'device' }),
       images: { options: () => botImages.options() },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
@@ -1428,6 +1429,7 @@ export class MmsProfileServices {
     }
     // `/secform` for a bot, from a window here or on another device (`bots.secrets.*`), kept in the profile's secret store.
     this.personalBots?.service.setSecretShares(() => this.secretShares)
+    this.personalBots?.service.setSecretRequests(() => this.secretRequests)
     // A bot muted or hidden on this computer tells nothing here (`bot-marks.json`); the marks are read once a row is due.
     this.personalBots?.tellings.setQuiet((botId) => {
       const marks = this.botMarks.get(botId)
@@ -2005,6 +2007,7 @@ export class MmsProfileServices {
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
       })
+      if (reason === 'list') this.groupBotRunner?.wake()
     })
     this.platform.onDispose(() => this.groups.close())
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
@@ -2044,8 +2047,10 @@ export class MmsProfileServices {
       groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account)
     })
+    const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
       offLinkChange()
+      offGroups()
       managedHosted.dispose()
     })
     // Hosted Groups are created only through the chat Group client (D3d).
@@ -3435,6 +3440,8 @@ export class MmsProfileServices {
     const blocked = engine.situationLines(botId)
     // Questions its work waits on (#1123): the chat can talk about them and pass on an answer the owner gives there.
     const questions = engine.questionLines(botId)
+    // And the ones the chat asked that are still open: the owner's other messages leave them so.
+    const openQuestions = engine.openQuestionLines(botId)
     // The owner's custom slots: the chat routes work whose job matches one to it (`work_start`'s `slot`).
     const slots = engine.customSlots(botId).map((slot) => ({ name: slot.name, ...(slot.description ? { description: slot.description } : {}) }))
     // Offered messages (issue #2490): what became of the bot's recent offers, and whether this turn's message came with
@@ -3442,7 +3449,7 @@ export class MmsProfileServices {
     const offered = engine.offerSituation(botId, activationId)
     return {
       ownerName, ...(openAsks.length ? { openAsks } : {}), ...(schedules.length ? { schedules } : {}),
-      work, ...(reminders.length ? { reminders } : {}), ...(blocked.length ? { blocked } : {}), ...(questions.length ? { questions } : {}),
+      work, ...(reminders.length ? { reminders } : {}), ...(blocked.length ? { blocked } : {}), ...(questions.length ? { questions } : {}), ...(openQuestions ? { openQuestions } : {}),
       ...(slots.length ? { slots } : {}),
       ...(offered.allowed ? { offerAllowed: true as const } : {}), ...(offered.offers.length ? { offers: offered.offers } : {})
     }
@@ -4203,7 +4210,7 @@ export class MmsProfileServices {
     await this.threads.mutateThreadDataInBackground(id, (current) => this.orchestratorThreadPatch(id, current), { skip: () => !owed() })
   }
 
-  /** Stop personal services only. Installation retains shared providers and owner lease. */
+  /** Stop the profile's services, its keys' included. The installation keeps the owner lease. */
   stop({ timeoutMs = 30_000 }: { timeoutMs?: number } = {}): Promise<void> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
       return Promise.reject(new Error('Invalid shutdown timeout'))
@@ -4303,9 +4310,15 @@ export class MmsProfileServices {
   }
 
   private groupBotBridge?: GroupBotBridge
+  private groupBotRunner?: GroupBotRunner
   /** Before a Group bot is bound: where its channels stand (`GroupBotBridge.note`). */
   async noteGroupBot(binding: GroupBotBinding): Promise<void> {
     await this.groupBotBridge?.note(binding)
+  }
+
+  /** Which Group bots this computer answers for can be reached now. */
+  groupBotPresence(): GroupBotPresence[] {
+    return this.groupBotRunner?.presence() ?? []
   }
 
   private startGroupBotBridge(): void {
@@ -4336,8 +4349,23 @@ export class MmsProfileServices {
     )
     this.groupBotBridge = bridge
     store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
+    // A hint: a window that shows the bots asks for their presence again.
+    const onPresence = () =>
+      this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'groups.botPresence', profileId: this.profileId } }
+      })
+    const answers = (botId: string) => {
+      try {
+        const bot = store.registry(botId)
+        return !!bot && !bot.deletedAt && !bot.pausedReason
+      } catch {
+        return false
+      }
+    }
     const start = () => {
-      const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
+      const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message), answers, onPresence })
+      this.groupBotRunner = runner
       void runner.start()
       return runner
     }
@@ -4346,8 +4374,14 @@ export class MmsProfileServices {
     const off = this.groupBotBindings.onChange(() => {
       runner.stop()
       runner = start()
+      // One no longer bound says nothing by itself.
+      onPresence()
     })
+    // A bot paused, resumed or deleted.
+    const onBot = () => runner.tell()
+    engine.events.on('changed', onBot)
     this.platform.onDispose(() => {
+      engine.events.off('changed', onBot)
       off()
       runner.stop()
     })
@@ -4578,6 +4612,7 @@ export class MmsProfileServices {
     // What this profile chose for worktrees is no longer Mousse's to act on through it.
     forgetWorktreeFolders(this.homeDir)
     this.forgetBranchNamer?.()
+    this.providerAuth.stop?.()
     this.started = false
     this.stopped = true
   }

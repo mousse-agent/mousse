@@ -85,7 +85,7 @@ import {
 import { SettingsStore } from '../../mms/settings/SettingsStore'
 import { listEditors, openInEditor, openRemoteInEditor } from '../editors'
 import { afterEarlierSaves } from './saveTurns'
-import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictureBytes, showFileInFolder, writeFilePreview } from '../localFiles'
+import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictureBytes, showFileInFolder, threadFileRemoved, writeFilePreview } from '../localFiles'
 import { createSiteFaviconCache } from '../siteFavicons'
 import { startFileDrag } from './fileDragIpc'
 import { nodeOfThread, remoteRoute } from '../remoteEditorFlow'
@@ -222,6 +222,7 @@ import { describeLinkError } from '../mms/guiConnectionLog'
 import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
 import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionWait'
+import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -249,6 +250,8 @@ import type {
 import type {
   GitHubCreateRepositoryInput
 } from '../../shared/github'
+
+const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update', 'groups.bots.bindings.set'])
 
 
 export interface GuiIpcServices {
@@ -280,7 +283,7 @@ export interface GuiIpcServices {
    */
   devDropTurnEnd?: boolean
   /** What each profile's window last showed, for the next launch to show before the service answers. */
-  warmStart?: Pick<WarmStartCache, 'observe' | 'noteProfile' | 'noteProjectIcon' | 'noteAppInfo' | 'view' | 'lastActiveThread' | 'forget'>
+  warmStart?: Pick<WarmStartCache, 'observe' | 'noteProfile' | 'noteAccount' | 'noteProjectIcon' | 'noteAppInfo' | 'view' | 'lastActiveThread' | 'forget'>
 }
 
 let activeGuiMms: GuiMmsController | null = null
@@ -330,6 +333,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.bots.look',
   'groups.watch',
   'groups.unwatch',
+  'groups.away',
   'groups.cached',
   ...HOSTED_GROUP_METHODS,
   ...NET_LOCAL_METHODS,
@@ -606,6 +610,7 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.instances.modelRoute': 'route',
   'providers.instances.setModelRoute': 'route',
   'providers.instances.addPreview': '.',
+  'providers.instances.computerSignIns': 'state',
   'providers.local.detect': 'rows',
   'providers.local.connect': '.',
   'providers.local.setModel': 'ok',
@@ -693,9 +698,11 @@ export function registerGuiIpc(
       try { encoded = JSON.stringify(params ?? null) } catch {
         throw new PlatformRequestError('platform_invalid_params', 'Platform parameters must be JSON')
       }
-      if (Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
+      // Who a channel or a bot is for grows with the Group. The connection to the service has its own limit.
+      if (!GROUP_ACCESS_METHODS.has(method) && Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
       }
+      const askedFor = guiMms.getWindowBinding()?.profileId
       const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined
       let value: unknown
       if (botSend?.spoken === true && typeof botSend.botId === 'string') {
@@ -703,7 +710,12 @@ export function registerGuiIpc(
         value = await sendWithSpokenHint('bots.chat.send', body, spoken)
       } else {
         value = await guiMms.request(method, params)
+        if (method.startsWith('groups.')) value = await wholeGroupReply(value, (input) => guiMms.request(GROUP_REPLY_PART, input))
       }
+      // The profile button's account, for the next start. A window's first request binds it; one that changed profile
+      // while this was asked is not noted.
+      const answeredFor = guiMms.getWindowBinding()?.profileId
+      if (method === 'netEngine.status' && (askedFor ?? answeredFor) === answeredFor) warmStart?.noteAccount(answeredFor, value)
       return {
         ok: true,
         value: method === 'chatReferences.resolve'
@@ -1624,6 +1636,7 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
+      if (change?.kind === 'groups.botPresence') target('groups:bot-presence', { profileId: binding.profileId })
       if (change?.kind === 'groups.forgotten') {
         const { groupId, channelId, before } = event.data as GroupForgotten
         target('groups:forgotten', { profileId: binding.profileId, groupId, channelId, before })
@@ -2897,6 +2910,9 @@ export function registerGuiIpc(
     return clearBrowserCache({ userDataPath: app.getPath('userData'), partitions, fromPartition: (partition) => session.fromPartition(partition) })
   })
 
+  registerStorageHandler('storage:archivedFiles', async () => guiMms.request('storage.archivedFiles', {}, 2 * 60_000))
+  registerStorageHandler('storage:removeArchivedFiles', async () => guiMms.request('storage.removeArchivedFiles', {}, 15 * 60_000))
+
   registerHandler('projects:list', async () => {
     const res = await guiMms.request<{ projects: unknown[] }>('projects.list')
     return res.projects
@@ -3125,8 +3141,12 @@ export function registerGuiIpc(
   const presentationBootstraps = new Map<string, Promise<void>>()
   registerHandler('threads:initialize', (event) => {
     if (isPillSender(event.sender.id)) throw new Error('The pill has its own thread view.')
-    const binding = guiMms.getWindowBindingForSender(event.sender.id)
-    if (!binding) throw new Error('Window MMS profile binding is unavailable')
+    if (!guiMms.getWindowBindingForSender(event.sender.id)) throw new Error('Window MMS profile binding is unavailable')
+    return guiMms.untilAnswered(() => initializeThreads(event))
+  })
+  const initializeThreads = async (event: Electron.IpcMainInvokeEvent): Promise<void> => {
+    // Asked again, the window may be on a new connection by now, with a binding of its own.
+    const binding = guiMms.getWindowBindingForSender(event.sender.id) ?? await guiMms.prepareWindow(event.sender)
     const key = `${event.sender.id}:${binding.profileId}:${binding.epoch}`
     const pending = presentationBootstraps.get(key)
     if (pending) return pending
@@ -3142,15 +3162,20 @@ export function registerGuiIpc(
       event.sender.send(channel, data)
     }
     warmStart?.noteProfile(binding.profileId)
-    const promise = bootstrapPresentation(guiMms, currentPresentation(), target, {
+    const presentation = currentPresentation()
+    presentation.enterProfile(binding.profileId)
+    const promise = bootstrapPresentation(guiMms, presentation, target, {
       isCurrent,
       onTurnSnapshot: syncDaemonTurnSnapshot,
       // A new window opens on the thread this profile's window showed last, as its warm start showed it.
       preferThreadId: warmStart?.lastActiveThread(binding.profileId) ?? undefined
     }).finally(() => presentationBootstraps.delete(key))
     presentationBootstraps.set(key, promise)
-    return promise
-  })
+    await promise
+    // A connection opened again meanwhile dropped what the old one was still sending: the window is filled from the new one.
+    const now = guiMms.getWindowBindingForSender(event.sender.id)
+    if (now?.profileId === binding.profileId && now.epoch !== binding.epoch && !event.sender.isDestroyed()) await initializeThreads(event)
+  }
 
   /** Monotonic generation so rapid switches drop stale snapshot replies. */
   let selectGeneration = 0
@@ -4047,7 +4072,7 @@ export function registerGuiIpc(
   // binding. The renderer supplies only an id/slug; daemon admission resolves
   // the owned profile root and changes the sender's session epoch.
   registerHandler('profiles:list', async () => {
-    const listed = await guiMms.request<{ profiles?: ProfilePublicDto[] }>('profiles.list')
+    const listed = await guiMms.untilAnswered(() => guiMms.request<{ profiles?: ProfilePublicDto[] }>('profiles.list'))
     // The bound profile's name, colour and avatar, for the warm start's profile button.
     const bound = guiMms.getWindowBinding()?.profileId
     const profile = bound ? listed?.profiles?.find((entry) => entry?.id === bound) : undefined
@@ -4085,7 +4110,7 @@ export function registerGuiIpc(
     }
     inviteAsks.shown(id, profileId, invitation, shown)
   })
-  registerHandler('profiles:status', () => guiMms.request('profiles.status'))
+  registerHandler('profiles:status', () => guiMms.untilAnswered(() => guiMms.request('profiles.status')))
   registerHandler('profiles:bind', async ({ sender }, profile: string) => {
     const result = await guiMms.request('profiles.bind', { profile })
     if (!sender.isDestroyed()) sender.send('meetings:activeChanged')
@@ -4673,6 +4698,7 @@ export function registerGuiIpc(
   registerHandler('localFiles:saveCopy', async (event, path: unknown) =>
     saveFileCopy(path, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
   registerHandler('localFiles:stamp', async (_e, path: unknown) => localFileStamp(path))
+  registerHandler('localFiles:removed', async (_e, path: unknown) => threadFileRemoved(path))
   registerHandler('localFiles:readPreview', async (_e, folder: unknown, path: unknown, expected: unknown) => readFilePreview(folder, path, expected))
   registerHandler('localFiles:writePreview', async (_e, folder: unknown, path: unknown, preview: unknown, expected: unknown) => { await writeFilePreview(folder, path, preview, expected) })
   registerHandler('localFiles:savePicture', async (event, bytes: unknown, name: unknown) =>
@@ -4952,6 +4978,7 @@ export function registerGuiIpc(
   const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
   const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
   const addPreview = (params: Record<string, unknown>) => guiMms.request('providers.instances.addPreview', params as never)
+  const computerSignIns = instanceCommand('providers.instances.computerSignIns', 'state')
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
   const searchRegistry = instanceCommand('providers.registry.search', 'agents')
@@ -4999,6 +5026,7 @@ export function registerGuiIpc(
       route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
     }))
   registerHandler('providers:instances:addPreview', async (_e, input: unknown) => addPreview(objectParams(input)))
+  registerHandler('providers:instances:computerSignIns', async (_e, input: unknown) => computerSignIns(objectParams(input)))
   registerHandler('providers:instances:move', async (_e, instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }) =>
     moveInstance({ instanceId, toInstanceId, copyKey: options?.copyKey === true }))
   registerHandler('providers:instances:removeInstall', async (_e, instanceId: string, force: unknown) =>

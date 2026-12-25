@@ -3,15 +3,15 @@ import { NetError } from '../../../shared/net'
 import {
   PHONE_SPEECH_AUDIO_MIME,
   PHONE_SPEECH_KINDS,
-  PHONE_SPEECH_MAX_RECORDING_BYTES,
   PHONE_SPEECH_MAX_TEXT_BYTES,
   PHONE_SPEECH_METHODS,
+  PHONE_SPEECH_PCM,
   PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
   SPEECH_SPEEDS,
   type PhoneSpeechKind
 } from '../../../shared/speechRelay'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
-import type { SpeechRelay } from '../../speech/SpeechRelay'
+import type { SpeechRelay, SpeechSubmitOptions } from '../../speech/SpeechRelay'
 
 /**
  * Speech for paired phones and other computers. Listing the choices only reads; choosing a model,
@@ -28,11 +28,13 @@ export const PHONE_SPEECH_CAPABILITIES = {
   [PHONE_SPEECH_METHODS.cancelDownload]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.deleteModel]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.configure]: { capability: 'chat', mutating: true },
-  [PHONE_SPEECH_METHODS.upload]: { capability: 'chat', mutating: true },
-  [PHONE_SPEECH_METHODS.transcribe]: { capability: 'chat', mutating: true },
+  // A recording is held in memory only, and its bytes say where they go: asking or sending again changes nothing, and
+  // neither the calls (several a second) nor what was said is written to disk.
+  [PHONE_SPEECH_METHODS.listen]: { capability: 'chat', mutating: false, ephemeral: true },
+  [PHONE_SPEECH_METHODS.upload]: { capability: 'chat', mutating: false, ephemeral: true },
   [PHONE_SPEECH_METHODS.speak]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.warm]: { capability: 'chat', mutating: true }
-} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean }>
+} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean; ephemeral?: boolean }>
 
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
@@ -40,10 +42,6 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 const MODEL_ID = /^[^\p{Cc}]{1,256}$/u
 /** Local model ids from the manifests, e.g. `kokoro-82m`. */
 const LOCAL_MODEL_ID = /^[a-z0-9][a-z0-9.-]{0,63}$/
-/** Pieces in the longest recording, with room for a short last piece. */
-const MAX_UPLOAD_PARTS =
-  Math.ceil(PHONE_SPEECH_MAX_RECORDING_BYTES / ((PHONE_SPEECH_UPLOAD_CHUNK_CHARS * 3) / 4)) + 1
-
 function bad(): never {
   throw new NetError('bad_request')
 }
@@ -73,6 +71,10 @@ function kind(value: unknown): PhoneSpeechKind {
 function modelId(value: unknown, pattern = MODEL_ID): string {
   if (typeof value !== 'string' || !pattern.test(value)) bad()
   return value
+}
+
+function uploadId(value: unknown): void {
+  if (typeof value !== 'string' || !UPLOAD_ID.test(value)) bad()
 }
 
 function integer(value: unknown, min: number, max: number): number {
@@ -147,28 +149,27 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
       return p
     }
     case PHONE_SPEECH_METHODS.upload:
-      exactKeys(p, ['upload', 'index', 'data'], ['model'])
-      namedModel(p)
-      if (typeof p.upload !== 'string' || !UPLOAD_ID.test(p.upload)) bad()
-      integer(p.index, 0, MAX_UPLOAD_PARTS - 1)
+      exactKeys(p, ['upload', 'at', 'data'], ['end', 'cancel'])
+      uploadId(p.upload)
+      integer(p.at, 0, Number.MAX_SAFE_INTEGER)
+      for (const flag of ['end', 'cancel']) if (Object.hasOwn(p, flag) && p[flag] !== true) bad()
       if (
         typeof p.data !== 'string' ||
-        p.data.length === 0 ||
+        (p.data.length === 0 && !p.end && !p.cancel) ||
         p.data.length > PHONE_SPEECH_UPLOAD_CHUNK_CHARS ||
         p.data.length % 4 !== 0 ||
         !BASE64.test(p.data)
       )
         bad()
       return p
-    case PHONE_SPEECH_METHODS.transcribe:
-      exactKeys(p, ['upload', 'parts', 'mimeType'], ['model'])
+    case PHONE_SPEECH_METHODS.listen:
+      exactKeys(p, ['upload', 'mimeType'], ['model'])
       namedModel(p)
-      if (typeof p.upload !== 'string' || !UPLOAD_ID.test(p.upload)) bad()
-      integer(p.parts, 1, MAX_UPLOAD_PARTS)
+      uploadId(p.upload)
       if (
         typeof p.mimeType !== 'string' ||
         p.mimeType.length > 128 ||
-        !PHONE_SPEECH_AUDIO_MIME.test(p.mimeType)
+        (p.mimeType !== PHONE_SPEECH_PCM && !PHONE_SPEECH_AUDIO_MIME.test(p.mimeType))
       )
         bad()
       return p
@@ -199,18 +200,17 @@ async function handlePhoneSpeech(
   isComputer: (node: string) => boolean
 ): Promise<unknown> {
   if (context.signal.aborted) throw new NetError('cancelled')
+  const { node } = context.caller
+  const options: SpeechSubmitOptions = {
+    signal: context.signal,
+    progress: (data) => context.progress(data),
+    from: { node, computer: isComputer(node) }
+  }
   const submit = (
     op: Parameters<SpeechRelay['submit']>[0],
     speechKind: PhoneSpeechKind,
-    jobParams: Record<string, unknown>,
-    audio?: Buffer
-  ) =>
-    relay.submit(op, speechKind, jobParams, {
-      signal: context.signal,
-      progress: (data) => context.progress(data),
-      from: { node: context.caller.node, computer: isComputer(context.caller.node) },
-      ...(audio ? { audio } : {})
-    })
+    jobParams: Record<string, unknown>
+  ) => relay.submit(op, speechKind, jobParams, options)
   switch (method) {
     case PHONE_SPEECH_METHODS.options:
       return submit('options', params.kind as PhoneSpeechKind, named(params))
@@ -224,38 +224,15 @@ async function handlePhoneSpeech(
       return submit('delete', params.kind as PhoneSpeechKind, { modelId: params.modelId })
     case PHONE_SPEECH_METHODS.configure:
       return submit('configure', 'readAloud', params)
-    case PHONE_SPEECH_METHODS.upload:
-      return relay.appendUpload(
-        context.caller.node,
-        params.upload as string,
-        params.index as number,
-        Buffer.from(params.data as string, 'base64'),
-        { node: context.caller.node, computer: isComputer(context.caller.node) },
-        params.model
-      )
-    case PHONE_SPEECH_METHODS.transcribe: {
+    case PHONE_SPEECH_METHODS.listen:
+      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...named(params) }, options)
+    case PHONE_SPEECH_METHODS.upload: {
       const upload = params.upload as string
-      const audio = relay.recording(context.caller.node, upload, params.parts as number)
-      if (!Buffer.isBuffer(audio)) return audio
-      // A window that transcribed the recording while it arrived has only its end left to do.
-      const listened = await relay.listened(context.caller.node, upload, params.parts as number, {
-        signal: context.signal,
-        progress: (data) => context.progress(data),
-        model: params.model
-      })
-      if (listened) {
-        relay.dropUpload(context.caller.node, upload)
-        return listened
+      if (params.cancel) {
+        relay.cancelUpload(node, upload)
+        return { ok: true, bytes: 0 }
       }
-      const result = await submit('transcribe', 'dictation', { mimeType: params.mimeType, ...named(params) }, audio)
-      // Keep the recording when no window ran it or no model was chosen, so the phone can open
-      // Mousse or choose a model and try again. The upload expires on its own.
-      const refused =
-        result && typeof result === 'object' && (result as { ok?: unknown }).ok === false
-      const code = refused ? (result as { code?: unknown }).code : undefined
-      if (code !== 'no_model' && code !== 'no_host' && code !== 'busy')
-        relay.dropUpload(context.caller.node, upload)
-      return result
+      return relay.appendUpload(node, upload, params.at as number, Buffer.from(params.data as string, 'base64'), params.end === true)
     }
     case PHONE_SPEECH_METHODS.speak:
       return submit('speak', 'readAloud', { text: params.text, ...(params.speed !== undefined ? { speed: params.speed } : {}), ...named(params) })

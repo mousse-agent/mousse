@@ -791,12 +791,8 @@ function startGuiApp(): void {
       } catch (error) {
         console.error('In-app updates could not start:', error instanceof Error ? error.message : String(error))
       }
-      // All chrome/IPC handlers must exist before the renderer's first frame.
-      // Start the service concurrently; failures reach the profile bootstrap
-      // requests and their in-window Retry action rather than a splash/modal.
-      // Restore the exact window's chats only after its renderer subscribes.
-      if (openMainOnStartup) await createWindow()
-      ensureServiceTray()
+      // The service starts before the window is made and loaded, so both start at the same time. Failures reach the
+      // profile bootstrap requests and their in-window Retry action rather than a splash/modal, and are tried again.
       const chromeSettings = settings
       void browserMms.start().then(async () => {
         if (isQuitting) return
@@ -816,6 +812,10 @@ function startGuiApp(): void {
         console.error('Workspace service startup failed:', error instanceof Error ? error.message : String(error))
         if (!openMainOnStartup) void beginQuit()
       })
+      // All chrome/IPC handlers must exist before the renderer's first frame.
+      // Restore the exact window's chats only after its renderer subscribes.
+      if (openMainOnStartup) await createWindow()
+      ensureServiceTray()
       bootstrapComplete = true
     })()
 

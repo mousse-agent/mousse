@@ -371,6 +371,9 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
       // Held, commands run with Claude Code's own scrub of credentials. Off, the scrub is off (on Linux it needs
       // bubblewrap and socat, and sandboxes every command), and Mousse's command file unsets the credentials instead.
       expect(options.env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe(policy.kind === 'held' ? '1' : '0')
+      // Its sandbox's sockets go in `TMPDIR` on Linux, and a socket's path is at most 107 bytes: never the scratch folder.
+      if (process.platform === 'linux' && policy.kind === 'held') expect(Buffer.byteLength(join(options.env!.TMPDIR!, `claude-socks-${'0'.repeat(16)}.sock`))).toBeLessThanOrEqual(76)
+      else if (process.platform !== 'win32') expect(options.env?.TMPDIR).toBe(join(dirs.scratch, 'tmp'))
       // Held, Mousse's command file sets up the tools commands run, inside the sandbox: their own settings in the turn's
       // scratch folder, and Mousse's proxy for npm, pip and Node's fetch. Read by a real shell where there is one.
       if (policy.kind === 'held') {

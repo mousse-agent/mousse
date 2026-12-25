@@ -6,6 +6,7 @@ import type { ChatMessage, ThreadData } from '../../../shared/types'
 import type { BotJournal, BotJournalInput, BotStoreTx } from '../seams'
 import { BotJournalError, type BotMemoryStore } from './BotMemoryStore'
 import { readAskComplete } from '../askComplete'
+import { startupPhase } from '../../startup/startupTiming'
 
 /**
  * Capture (docs/plans/bot-context.md §4): copies the assistant and tool rows of every bot dispatch
@@ -274,7 +275,7 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
     catchUp: async () => {
       let threads: BotThreadRef[]
       try {
-        threads = options.listThreads()
+        threads = startupPhase('start.botReconcile.threads', options.listThreads)
       } catch (error) {
         throw new BotJournalError(error)
       }

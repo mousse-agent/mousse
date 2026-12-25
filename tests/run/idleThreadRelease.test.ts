@@ -16,6 +16,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { getCliBuildOptions } from '../../scripts/build-cli.mjs'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
+import { MAX_RELEASES_PER_SWEEP, ThreadResidency } from '../../src/mms/orchestrator/ThreadResidency'
 import type { ChatMessage } from '../../src/shared/types'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 import { readOffers } from '../support/deliveryControl'
@@ -228,6 +229,15 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(w.d.store.getThread(w.thread.id)!.updatedAt).toBe(updatedAt)
     // The turn state a window reads is kept.
     expect(w.d.orch.getTurnState(w.thread.id).phase).not.toBe('streaming')
+  })
+
+  it('one sweep releases a bounded number of threads, and the next ones the rest', () => {
+    const loaded = new Set(Array.from({ length: MAX_RELEASES_PER_SWEEP * 2 + 1 }, (_, i) => `thread-${i}`))
+    let clock = 0
+    const residency = new ThreadResidency({ loadedThreadIds: () => loaded, holdReason: () => undefined, releaseIfIdle: (id) => loaded.delete(id) }, { now: () => clock })
+    for (const id of loaded) residency.touch(id)
+    clock = 11 * MINUTE
+    expect([1, 2, 3].map(() => residency.sweepNow().length)).toEqual([MAX_RELEASES_PER_SWEEP, MAX_RELEASES_PER_SWEEP, 1])
   })
 
   it('a send in the same tick as the sweep runs once, in either order', async () => {

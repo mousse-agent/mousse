@@ -58,7 +58,7 @@ describe('voice tools in a voice chat held on another computer', () => {
     })
     host = await fabric.computer('voice-host', (mms) => {
       const instances = new ProviderInstanceService({
-        store: { read: () => ({ instances: { claude: { driver: 'claude', enabled: true } }, seedVersion: 1 }), write: () => {} }
+        store: { read: () => ({ instances: { claude: { driver: 'claude', enabled: true } } }), write: () => {} }
       })
       const harness = testHarness({ profileHome: mms.config.getHomeDir(), drivers: [adapterDriver(adapter, { toolControl: 'exact', botControl: 'exact' })], instances })
       mms.harness = harness

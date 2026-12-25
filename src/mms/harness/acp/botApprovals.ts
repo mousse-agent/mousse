@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import { checkMessage } from '../../../shared/bots/personal/walls'
-import { botSandboxOsName, botSandboxRefusal } from '../../../shared/bots/personal/sandbox'
+import { BOT_COMMAND_RUN_LINE, botSandboxOsName, botSandboxRefusal } from '../../../shared/bots/personal/sandbox'
 import type { NativeToolTable, NeutralTool } from '../../../shared/harness/tools'
 import { PATH_ARGUMENTS } from '../../bots/authority/botAuthority'
 import { acpMcpToolOf, type AcpMcpServerNames } from '../../../shared/harness/mcpNames'
@@ -68,8 +68,8 @@ export function agyMcpCallOf(
 
 /**
  * Answer only once, and route calls on the attached Mousse servers to their own grant checks. A command (`execute`) runs
- * only with the bot's sandbox off: Antigravity has no command sandbox, so with it on the command is refused with the
- * words the owner's card has.
+ * only with the bot's sandbox off: Antigravity has no command sandbox, so with it on Mousse's runner runs the bot's
+ * commands (`command_run`), or, where that can't start, the command is refused with the words the owner's card has.
  */
 export function answerBotPermission(
   bot: Pick<BotAuthority, 'check' | 'sandbox'>,
@@ -122,6 +122,7 @@ export function answerBotPermission(
   }
   if (kind === 'execute' && bot.sandbox.policy.kind !== 'open') {
     const { policy, computer } = bot.sandbox
+    if (policy.kind === 'held' && policy.runner) return refuse(BOT_COMMAND_RUN_LINE)
     return refuse(botSandboxRefusal(policy.kind === 'unavailable' ? policy : { reason: 'unsupported_os', provider: 'Antigravity', os: botSandboxOsName(process.platform), repair: 'none' }, computer))
   }
   return pick('allow_once')

@@ -559,6 +559,11 @@
     "digest": "08bb84fe4d7736d0",
     "security": "6f4539c345ae2836"
   },
+  "providers.instances.computerSignIns": {
+    "version": 2,
+    "digest": "cdb439cba389f818",
+    "security": "2455464eaace895f"
+  },
   "providers.instances.configure": {
     "version": 1,
     "digest": "f952ed7ea788601d",

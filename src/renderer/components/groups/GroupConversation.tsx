@@ -8,7 +8,7 @@ import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
-import type { ProfileChat, ShownHistory } from '../../stores/profileGroups'
+import { pageHidden, type ProfileChat, type ShownHistory } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, clampBotTools, ReplyButton, SendingIcon, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
@@ -19,6 +19,7 @@ import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { useToastObstruction } from '../ui/Toast'
 import { parseWireBotLook } from './groupBotLooks'
+import { useGroupBotOnline } from './groupBotPresence'
 import { answerKey, GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import {
   formatMentionList,
@@ -357,6 +358,7 @@ function GroupChatComposer({
   useToastObstruction(composerArea)
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const sendMentions = useGroupsStore((s) => s.sendMentions)
+  const botOnline = useGroupBotOnline()
   const [sentNotice, setSentNotice] = useState<string | null>(null)
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
@@ -389,6 +391,7 @@ function GroupChatComposer({
           .filter((b) => b.name.toLowerCase().includes(wanted))
           .map((bot) => {
             const look = botLooks?.get(bot.botId) ?? parseWireBotLook(bot.look)
+            const online = botOnline(bot)
             return {
               key: bot.botId,
               insertText: bot.name,
@@ -402,10 +405,12 @@ function GroupChatComposer({
                     )}
                   </span>
                   <span className="group-mention-name">{bot.name}</span>
-                  <span
-                    className={'group-mention-dot' + (bot.online ? ' is-online' : '')}
-                    aria-label={bot.online ? 'Online' : 'Offline'}
-                  />
+                  {online !== undefined && (
+                    <span
+                      className={'group-mention-dot' + (online ? ' is-online' : '')}
+                      aria-label={online ? 'Online' : 'Offline'}
+                    />
+                  )}
                 </span>
               )
             }
@@ -413,7 +418,7 @@ function GroupChatComposer({
       },
       footer: sendMentions ? undefined : "Bot mentions aren't active in this Group build yet."
     }),
-    [channelBots, botLooks, sendMentions]
+    [channelBots, botLooks, sendMentions, botOnline]
   )
 
   const handleInputChange = useCallback(
@@ -482,11 +487,8 @@ function GroupChatComposer({
 }
 
 const NONE: readonly Outgoing[] = []
-/** While a channel has no live updates, it is read again this often. */
-const POLL_MS = 10_000
 /** The channels whose last read was refused, so their details are read once and not for every refusal. */
 const refused = new Set<string>()
-const READ_RETRY_MS = [1000, 2000, 4000, 8000, 15_000, 30_000]
 /** A reader this close to the end is reading the latest messages: new ones scroll into view. */
 const AT_END_PX = 24
 
@@ -705,6 +707,7 @@ export function GroupConversation({
   const id = chat.key(view)
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const live = useStore(chat.store, (s) => s.live)
+  const notLive = useGroupsStore((s) => live !== 'on' && !!s.notLive.get(group.groupId)?.has(channel.channelId))
   const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(id))
   // Only the message the mentions were verified against: a sequence alone may name another message.
   const mentionsOf = useCallback((message: GroupDisplayMessage) => {
@@ -717,30 +720,28 @@ export function GroupConversation({
   const composerArea = useRef<HTMLDivElement>(null)
   /** The channel refuses to be read although the Group answered: nothing is written to it either. */
   const [closed, setClosed] = useState(false)
+  const retry = useRef(() => {})
 
   useEffect(() => {
     let live = true
     let reading = false
     let again = false
-    let failures = 0
+    // A read failed: it is done once more when something says that it may work now, never by time. A refusal waits for
+    // the list or the live connection, as another request that worked says nothing about it.
+    let owed: 'words' | 'openings' | undefined
+    // Reading marks as read: while nobody can see the window it waits until it shows again, whatever asked for it.
+    let held = false
+    let refusedShown = false
     // More is new than can be joined to what is shown: the next read starts over at the latest messages.
     let latest = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    // Read as soon as the window shows again.
-    let due = false
-    const later = (ms: number) => {
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        if (document.visibilityState === 'hidden') due = true
-        else if (failures || chat.store.getState().live !== 'on') read()
-      }, ms)
-    }
     const read = () => {
       if (reading) {
         again = true
         return
       }
-      clearTimeout(timer)
+      held = pageHidden()
+      if (held) return
+      owed = undefined
       reading = true
       const startOver = latest
       latest = false
@@ -748,16 +749,22 @@ export function GroupConversation({
       void chat.open(view, startOver).then(
         () => {
           refused.delete(id)
+          refusedShown = false
           chat.outbox.admit(view.group.groupId)
           chat.outbox.admit(id)
           if (!live) return
           setClosed(false)
-          failures = 0
           setStatus('ready')
-          if (chat.store.getState().live !== 'on') later(POLL_MS)
         },
         (error) => {
           if (!live || useGroupsStore.getState().view !== view) return
+          if (error?.code === 'withdrawn' && !refusedShown) {
+            // The window was hidden before this went out. It may show again already: then once more, now.
+            latest ||= startOver
+            refusedShown = again = !pageHidden()
+            held = !again
+            return
+          }
           if (error?.code === 'access_denied' && !refused.has(id)) {
             // Lost, or refused for a moment: the Group's own details say which. Refused again although they were read,
             // it is tried again below like any other failure.
@@ -778,7 +785,7 @@ export function GroupConversation({
           if (!TRANSIENT_OPEN_ERRORS.has(error?.code)) chat.forgetHistory(view)
           setErrorMessage(openErrorMessage(error?.code))
           setStatus('error')
-          later(READ_RETRY_MS[Math.min(failures++, READ_RETRY_MS.length - 1)]!)
+          owed = error?.code === 'access_denied' ? 'openings' : 'words'
         }
       ).finally(() => {
         reading = false
@@ -788,22 +795,23 @@ export function GroupConversation({
       })
     }
     const visible = () => {
-      if (document.visibilityState === 'hidden' || !due) return
-      due = false
+      // Without live updates, coming back to the window is what brings new messages.
+      if (document.visibilityState === 'hidden' || (!held && !owed && chat.store.getState().live === 'on')) return
       read()
     }
     read()
     document.addEventListener('visibilitychange', visible)
     const stop = chat.store.subscribe((now, before) => {
       // A refused channel is read again only after its wait: MMS drops what it kept on a refusal, and says so here.
-      if (now.revision !== before.revision) {
-        if (!refused.has(id)) read()
-      }
-      else if (now.live !== 'on' && before.live === 'on') later(POLL_MS)
+      if (now.revision !== before.revision && !refused.has(id)) read()
     })
+    const stopWords = useGroupsStore.subscribe((now, before) => {
+      if (owed && (now[owed] !== before[owed] || now.openings !== before.openings)) read()
+    })
+    retry.current = read
     return () => {
       live = false
-      clearTimeout(timer)
+      stopWords()
       document.removeEventListener('visibilitychange', visible)
       stop()
     }
@@ -839,13 +847,21 @@ export function GroupConversation({
         answering={{ unanswerable, onAnswer: (botId, answer) => chat.answer(view, botId, answer) }}
         onReply={canPost ? handleReply : undefined}
       />
-      {(status !== 'ready' || live === 'reconnecting' || live === 'full') && (
+      {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (
         <div className="group-history-actions">
-          {status === 'error' && <span role="alert">{errorMessage} Trying again…</span>}
+          {status === 'error' && <span role="alert">{errorMessage}</span>}
+          {status === 'error' && (
+            <button className="settings-btn" onClick={() => retry.current()}>
+              Retry
+            </button>
+          )}
           {status === 'loading' && <span role="status">Loading messages…</span>}
           {live === 'reconnecting' && status === 'ready' && <span role="status">Reconnecting…</span>}
+          {live === 'off' && notLive && status === 'ready' && (
+            <span role="status">Not live: this Group's server needs an update. New messages show when you come back to this window.</span>
+          )}
           {live === 'full' && status === 'ready' && (
-            <span role="status">Too many Groups open for live updates. Checking for new messages…</span>
+            <span role="status">Too many Groups open for live updates. New messages show when you come back to this window.</span>
           )}
         </div>
       )}

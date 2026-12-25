@@ -807,6 +807,23 @@ export const PLUS_PHOTO_SIDE = 512
 /** The most base64 text a photo may be when the window sends it (a photo of `PLUS_PHOTO_SIDE` is far below it). */
 export const PLUS_PHOTO_MAX_TEXT = 2_000_000
 
+/** The Mousse ID account as the next start shows it before the service answers (`WarmStartView`): its name and picture. */
+export type ShownPlusAccount = Pick<NetEnginePlus, 'configured' | 'profile'> & { state: 'connected' }
+
+/** The helper states in which it may still say who is signed in. */
+const HELPER_MAY_SAY: ReadonlySet<string> = new Set(['off', 'starting', 'restarting', 'running'])
+
+/**
+ * What `status` says of this computer's Mousse ID: the signed-in account, null when signed out (or this computer has
+ * none), or undefined while it is not known: networking is on, and its helper has not said yet.
+ */
+export function shownPlusAccount(status: NetEngineStatus | undefined): ShownPlusAccount | null | undefined {
+  if (!status) return undefined
+  const plus = status.on ? status.plus : undefined
+  if (plus) return plus.configured && plusLinked(plus) ? { configured: true, state: 'connected', ...(plus.profile ? { profile: plus.profile } : {}) } : null
+  return status.enabled && !status.plusOff && HELPER_MAY_SAY.has(status.helper?.state ?? '') ? undefined : null
+}
+
 /** Whether a username is free (`netEngine.plus.checkUsername`); when it is not, why, and a free one near it. */
 export interface NetEnginePlusUsernameCheck {
   available: boolean

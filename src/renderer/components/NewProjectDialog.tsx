@@ -1,6 +1,7 @@
 import { modalBackdrop } from '../lib/modalBackdrop'
 import { coverMotion } from '../lib/offscreenMotion'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import { AlertTriangle, ArrowUp, Check, Folder, FolderOpen, FolderPlus, GitFork, GitHub, Laptop, Lock, Monitor, X } from '../lib/icons'
 import { useCommandOverlay } from '../commands/commandRegistry'
@@ -115,7 +116,8 @@ function listedProject(summary: Pick<Project, 'id' | 'name' | 'path' | 'reposito
 export function NewProjectDialog() {
   const open = useAppStore((state) => state.newProjectOpen)
   useCommandOverlay('palette', open)
-  return open ? <NewProjectPanel /> : null
+  // First-run setup's Clone opens it too, over the workspace that is hidden then.
+  return open ? createPortal(<NewProjectPanel />, document.body) : null
 }
 
 function NewProjectPanel() {

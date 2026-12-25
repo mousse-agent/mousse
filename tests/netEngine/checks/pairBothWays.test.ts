@@ -93,6 +93,7 @@ describe('phase1a.pair-both-ways', () => {
       caller = await fabric.computer('caller-again')
     const first = await fabric.pair(owner, caller)
     await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
+    await step('one_way_stuck', () => eventually(() => expect(caller.mms.netEngine.status().devices).toEqual([])))
     // Joining again is a real ceremony on both sides. The owner's row is new, as its owner removed the caller; the caller
     // heard of the removal, so the new pairing takes up the row it kept (its access, its nickname).
     const again = await step('one_way_stuck', () => fabric.pair(owner, caller))

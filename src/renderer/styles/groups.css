@@ -64,6 +64,15 @@
   color: var(--text-secondary);
   font-size: 11px;
 }
+.group-link > .group-not-live {
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+  color: var(--text-secondary);
+}
+.group-link > .group-not-live + small {
+  margin-left: 0;
+}
 .group-link > .group-pending {
   flex: none;
   margin-left: auto;

@@ -71,7 +71,7 @@ async function profile(stub: ModelStub, configs: (user: ReturnType<typeof throwa
   if (signIn) await signInWithOpencode(binary!, entryEnv, project, 'stub', signIn)
 
   let stored: unknown = { [ID]: { driver: 'opencode', enabled: true, config: { binaryPath: binary, env: entryEnv } } }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const harness = testHarness({ drivers: [opencodeDriver({ oneShotConfigContent: sealedConfig })], instances, profileHome: user.profile, cwd: () => project })
   cleanups.push(() => harness.stop())
   const titleOptions = async (title: MousseSettings['title'] = getDefaultSettings().title) => ((await dispatchMethod({

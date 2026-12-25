@@ -19,6 +19,8 @@ export const MAX_IDLE_LOADED = 8
 export const LRU_MIN_IDLE_MS = 60_000
 /** How often idle threads are looked for. */
 export const IDLE_SWEEP_MS = 60_000
+/** A sweep releases at most this many threads (about 2 ms each) in its one synchronous step; the next takes the rest. */
+export const MAX_RELEASES_PER_SWEEP = 50
 
 export interface ResidencyHost {
   /** Threads with a session now (the bound one excluded). */
@@ -215,6 +217,7 @@ export class ThreadResidency {
     const out: string[] = []
     const idle: Array<{ threadId: string; since: number }> = []
     for (const threadId of [...this.host.loadedThreadIds()]) {
+      if (out.length >= MAX_RELEASES_PER_SWEEP) break
       if (this.isWarming(threadId) || this.isViewed(threadId)) continue
       if (this.host.holdReason(threadId) !== undefined) continue
       let since = this.lastUse.get(threadId)
@@ -233,7 +236,7 @@ export class ThreadResidency {
     idle.sort((a, b) => a.since - b.since)
     let over = idle.length - this.maxIdleLoaded
     for (const { threadId, since } of idle) {
-      if (over <= 0) break
+      if (over <= 0 || out.length >= MAX_RELEASES_PER_SWEEP) break
       if (now - since < this.lruMinIdleMs) break
       if (this.host.releaseIfIdle(threadId)) {
         out.push(threadId)

@@ -74,7 +74,7 @@ import { claudeMcpToolBlocked, claudeProxiedMcpServer, type ClaudeTurnIntegratio
 import { claudeHelperFolders, withFoldersOnPath } from '../../../bots/sandbox/linuxHelpers'
 import {
   CLAUDE_MCP_POLICY_CODE, claudeInputMcpEnv, claudeLiteralServers, claudeMcpLeftOut, claudeMcpLeftOutText, claudeMcpPolicyForbidsAdded, claudeMcpPolicyText, claudeMcpRegistrationMs, claudeMcpStrings,
-  CLAUDE_MCP_START_FOLDER, claudeStartupMcpOptions, sweepClaudeMcpStartFolders, ClaudeStderrTail, dropMousseServers, promptAfter, registerClaudeMcpServers, registerUserServersLater, withoutLiteralDollar,
+  CLAUDE_MCP_START_FOLDER, claudeStartupMcpOptions, sweepClaudeMcpStartFolders, ClaudeStderrTail, dropMousseServers, promptAfter, promptUntil, registerClaudeMcpServers, registerUserServersLater, withoutLiteralDollar,
   type ClaudeMcpLeftOut, type ClaudeMcpServers, type ClaudeStartupChannel
 } from './mcpRegistration'
 import { claudeActionOf, claudeChildToolDenial, claudePermissionKey } from './childPolicy'
@@ -115,6 +115,12 @@ const ONE_SHOT_STOP_DRAIN_MS = 1_500
  * half a second) before it is closed. The turn does not wait for it; the thread's next start does (`oneShotExits`).
  */
 const ONE_SHOT_EXIT_WAIT_MS = 15_000
+/**
+ * How long a one-shot query may write nothing between turns, its prompt not begun, before its process is ended. Its input
+ * stays open for the prompt (`promptUntil`), so a Claude Code that never took it would wait for ever. It says it has a
+ * prompt within milliseconds of reading it.
+ */
+const ONE_SHOT_SILENCE_MS = 30_000
 
 export const CLAUDE_SUBSCRIPTION_PROVIDER_ID = 'claude-subscription'
 /**
@@ -430,6 +436,8 @@ type Dependencies = {
   live?: false | Partial<LiveTimings>
   /** How long a turn Claude Code holds after a rejected plan window runs before Mousse ends it (tests). */
   usageLimitHoldMs?: number
+  /** `ONE_SHOT_SILENCE_MS`, for tests. */
+  oneShotSilenceMs?: number
   /** How long Claude Code may take to switch a live process's model or effort (default `LIVE_FLAGS_SWITCH_MS`; tests). */
   liveFlagsSwitchMs?: number
   /** Reads the limits of a local proxy Claude Code's base URL points at (default `readLocalProxyClaudeUsage`; tests). */
@@ -3821,7 +3829,10 @@ export class ClaudeSubscriptionProviderService {
     // A bot turn's commands (Linux and macOS): Claude Code keeps its temporary files in a private folder, and
     // the shared one, which holds every session's command output, is closed to them (`claudeBotTemp`).
     const botTemp = locked ? claudeBotTemp(locked.authority, turnEnv, locked.cwd) : undefined
-    const env = botTemp ? { ...turnEnv, CLAUDE_CODE_TMPDIR: botTemp.dir } : turnEnv
+    // Held on Linux, Claude Code makes its sandbox's network sockets in `TMPDIR`: the scratch folder's path is longer than
+    // a socket's may be (107 bytes), and the sandbox would never start.
+    const sockets = locked?.commands.kind === 'held' && process.platform === 'linux' ? { TMPDIR: botTemp?.dir ?? '/tmp' } : {}
+    const env: NodeJS.ProcessEnv = { ...turnEnv, ...sockets, ...(botTemp ? { CLAUDE_CODE_TMPDIR: botTemp.dir } : {}) }
     // A bot turn's gate knows Claude Code's own storage for it (its saved tool output), in the home
     // this turn runs with: reading that back never needs the bot's file access.
     // Its commands are refused outright when their sandbox can't close what it must (`claudeCommandsRefusal`).
@@ -3897,7 +3908,7 @@ export class ClaudeSubscriptionProviderService {
     /** Set once Claude Code named another session than `resume` (`observe`), and what ends the wait for its answer. */
     let sessionLost: SessionMissing | undefined
     let loseSession: (error: SessionMissing) => void = () => {}
-    /** The model wrote or called something in this turn, on any of its queries: it is never sent again. */
+    /** The model worked on this turn's request, on any of its queries (`mainTurnAnswered`): it is never sent again. */
     let modelBegan = false
     let branch: { from: string; at: string; id: string; turns: SessionTurn[]; fork: boolean } | undefined
     let credentialIdentity: SavedSession['credentialIdentity']
@@ -4393,7 +4404,7 @@ export class ClaudeSubscriptionProviderService {
         // A bot's chat turn carries only what is new to the session it resumes. Claude Code names the session it is in
         // before the model writes or calls anything: another one than asked for holds none of the chat, so the turn ends
         // there and starts over in a new one. Once the model has begun, it is never sent again (`resumeLost`).
-        if (mainTurnModelOutput(message)) modelBegan = true
+        if (mainTurnAnswered(message)) modelBegan = true
         if (!modelBegan && resume && !branch && input.replacement &&
           message.type === 'system' && message.subtype === 'init' && message.session_id !== resume) {
           sessionLost = new SessionMissing(resume, 'substituted_session')
@@ -4687,7 +4698,9 @@ export class ClaudeSubscriptionProviderService {
           controller.signal.throwIfAborted()
           assertSignIn('fresh')
           // Each process the turn starts (a steer restarts it) gets the turn's MCP servers before its prompt (#358).
-          query = (await this.launch(nextPrompt, options, turnServers(), {
+          let endPrompt!: () => void
+          const promptOver = new Promise<void>((resolve) => { endPrompt = resolve })
+          query = (await this.launch(promptUntil(promptOver, nextPrompt), options, turnServers(), {
             threadId: input.threadId,
             signal: controller.signal,
             timeoutMs: claudeMcpRegistrationMs(env),
@@ -4695,6 +4708,7 @@ export class ClaudeSubscriptionProviderService {
             leftOut,
             policy
           })).query
+          const running = query
           this.queries.set(input.threadId, query)
           // A Stop while the query was being started found no query to end: it is ended now, before it reads anything.
           if (controller.signal.aborted) endOneShot(query)
@@ -4702,9 +4716,12 @@ export class ClaudeSubscriptionProviderService {
           // the frames the stopped process still writes would never be read (`drainCarried`).
           const output = query[Symbol.asyncIterator]()
           const turnOutput = new OneShotTurnOutput(carried?.id ?? promptId, Boolean(options.resume))
+          let silence: ReturnType<typeof setTimeout> | undefined
+          let silent = false
           try {
             for (;;) {
               const next = await output.next()
+              clearTimeout(silence)
               if (next.done) break
               const message = next.value
               metrics.observe(message)
@@ -4712,6 +4729,14 @@ export class ClaudeSubscriptionProviderService {
               // Seen before an older Claude Code's unlabelled frames are held back: the turn is not sent again after it.
               if (mainTurnModelOutput(message)) modelBegan = true
               const routed = turnOutput.take(message)
+              if (turnOutput.settled) endPrompt()
+              if (turnOutput.idle) silence = setTimeout(() => {
+                console.warn('[claude] Claude Code did not take the prompt it was sent; its process is ended', { threadId: input.threadId })
+                silent = true
+                // Signalled first, so that it cannot read the prompt after it is handed back; closed also without a handle.
+                endOneShot(running)
+                running.close()
+              }, this.dependencies.oneShotSilenceMs ?? ONE_SHOT_SILENCE_MS)
               // A steer is accepted before showing its answer, even if Stop arrived just after the answer.
               if (carried && routed.some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
               controller.signal.throwIfAborted()
@@ -4749,8 +4774,10 @@ export class ClaudeSubscriptionProviderService {
             // The query may end with an error of its own after the interrupt that ended a held turn.
             if (frames.rateLimits.hold && !controller.signal.aborted && !(error instanceof AppError && error.code === 'provider_usage_limit')) throw usageLimitFromWindows(frames.rateLimits)
             // The SDK throws after the error result an interrupt produces; a steer resumes from here.
-            if (sessionLost || !(interruptRequested && steers.length) || controller.signal.aborted) throw error
+            if (sessionLost || !((interruptRequested && steers.length) || silent) || controller.signal.aborted) throw error
           } finally {
+            clearTimeout(silence)
+            endPrompt()
             if (carried && turnOutput.bufferedModelOutput) carriedRead()
           }
           // The interrupt that ended a held turn may end the stream without a result.
@@ -5063,6 +5090,11 @@ export function steerContent(text: string, images: readonly ChatImageAttachment[
 function oneShotPromptRead(message: SDKMessage, id: string): boolean {
   const lifecycle = lifecycleOf(message)
   if (lifecycle) return lifecycle.id === id && lifecycle.state === 'completed'
+  return mainTurnAnswered(message)
+}
+
+/** The model worked on the request: it wrote or called something, or its answer came in a successful result alone. */
+function mainTurnAnswered(message: SDKMessage): boolean {
   if (mainTurnModelOutput(message)) return true
   return message.type === 'result' && message.subtype === 'success' && !message.is_error
 }

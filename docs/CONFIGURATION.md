@@ -2,7 +2,7 @@
 
 Mousse stores installation configuration at `$MOUSSE_HOME/mousse.conf` and personal configuration at `$MOUSSE_HOME/profiles/<profile-id>/mousse.conf`. MMS owns writes; GUI and CLI use the authenticated daemon protocol. The installation file owns `version`, `mms`, and rollout `features`. Profile files own `settings`, `providers` (personal selection), `agents`, and `scheduled`.
 
-Provider credentials in installation `auth.json` and the provider/model catalog are shared. Mousse Plus/control accounts, integration secrets, threads, projects, Agent/workflow definitions, runs, browser state, and preferences are personal. `installation.json` and each `profiles/<id>/profile.json` identify the installation and profiles. Do not copy shared provider credentials into profile roots.
+The provider/model catalog is shared. Provider credentials (`profiles/<id>/auth.json`), Mousse Plus/control accounts, integration secrets, threads, projects, Agent/workflow definitions, runs, browser state, and preferences are personal. `installation.json` and each `profiles/<id>/profile.json` identify the installation and profiles. To use an API key in two profiles, enter it in both; do not copy credential files between them.
 
 Electron encrypts provider credentials with its OS-backed vault. GUI and headless Electron use the same user-data directory for an installation, including an explicit `MOUSSE_ELECTRON_USER_DATA` override. An incompatible runtime, unavailable vault, invalid file or stale writer reports an error and preserves the original file. It never quarantines credentials on startup or silently replaces them with an empty/plaintext store. A fresh standalone Node installation may use plaintext credentials; it cannot open an Electron-encrypted store. Normal CLI clients can connect to the owning Electron daemon. See [credential recovery](PROVIDER_CREDENTIALS.md).
 
@@ -21,7 +21,7 @@ The schema examples below describe the configuration sections, whose ownership i
 
 ## Claude Subscription provider
 
-In **Settings → Providers → Add provider → Subscription**, choose **Claude Subscription**. Connect uses the official Claude Code executable and its own Claude account login. Install Claude Code first if it is unavailable. The existing Anthropic API-key provider remains a separate option.
+In **Settings → Providers → Add provider → Subscription**, choose **Claude Subscription**. Connect uses the official Claude Code executable and its own Claude account login. When Claude Code is not on this computer, **Install** runs Anthropic's own installer. The existing Anthropic API-key provider remains a separate option.
 
 Every profile uses the sign-in from your terminal: the same `claude` configuration (`~/.claude`, or an inherited `CLAUDE_CONFIG_DIR`) you use outside Mousse. Sign in with `claude auth login` in a terminal; Mousse never runs it for you. Any sign-in `claude auth status` reports counts, whatever its method (a Claude account, an OAuth token or proxy set in Claude Code's own `settings.json`, an API key). Claude Code owns credential storage and renewal; Mousse does not copy tokens into `auth.json`. Profiles that had a separate sign-in from an older version switch to the terminal sign-in; their old `providers/claude-subscription/claude-config` directory is left on disk untouched.
 
@@ -127,8 +127,7 @@ The providers this profile can pick, and its default selection. **Secrets (API k
 | `providers.llmProvider` | `string` | `""` | Provider of the default selection (kept for older readers) |
 | `providers.model` | `string` | `""` | Model of the default selection |
 | `providers.instanceId` | `string` | — | Provider instance of the default selection; wins over `llmProvider` when set |
-| `providers.instances` | `Record<string, ProviderInstanceConfig>` | the built-in entries | The provider instances of this profile, by instance id (below) |
-| `providers.instancesSeedVersion` | `number` | — | Which set of built-in entries the profile was last given |
+| `providers.instances` | `Record<string, ProviderInstanceConfig>` | `{}` | The provider instances of this profile, by instance id (below) |
 | `providers.removedInstances` | `string[]` | `[]` | Instance ids removed from this profile (below) |
 | `providers.modelPrefs` | `Record<string, object>` | `{}` | Per instance: hidden and favourite models, their order, and custom models |
 
@@ -142,7 +141,7 @@ The providers this profile can pick, and its default selection. **Secrets (API k
 
 **Launch settings live in the instance.** The executable, launch arguments and variables of every entry, and whether it is signed out in Mousse, are kept in its `config`. Earlier versions kept them for the built-in Claude Code, Codex and Antigravity entries in their own `settings.json` under the profile. Until the next release, Mousse still writes a copy there, so an older version you go back to reads the same settings. For good, Mousse also takes over a change an older version made in that file the next time it starts, and says so on the card; when both changed, it keeps its own and offers "Use the older settings".
 
-**Antigravity runs on `agy` and shares its sign-in.** The Antigravity entry runs Google's `agy` CLI as `agy acp`: a `binaryPath` you set, else your own `agy` (on PATH or in Google's install folder), else a copy Mousse installs from Google's update feed and keeps current. Its Google sign-in is the one `agy` keeps for your user on this computer, so your own `agy`, Mousse's copy and every Mousse profile share it: when `agy` is already signed in, the entry shows Signed in without a Google sign-in, and Sign out signs `agy` out on this computer too. Mousse's own settings and app data for it stay in the profile (`providers/antigravity/gemini-home`). Each Antigravity entry added after the first ("Antigravity 2") is another Google account: its sign-in stays in its own home under `harness/<id>/home`, apart from `agy`'s and every other entry's. Details: [Antigravity runtime](providers/antigravity-runtime.md).
+**Antigravity runs on `agy` and shares its sign-in.** The Antigravity entry runs Google's `agy` CLI as `agy acp`: a `binaryPath` you set, else your own `agy` (on PATH or in Google's install folder), else a copy Mousse installs from Google's update feed and keeps current. Its Google sign-in is the one `agy` keeps for your user on this computer, so your own `agy`, Mousse's copy and every Mousse profile share it: when `agy` is already signed in, the entry shows Signed in without a Google sign-in, and Sign out only stops Mousse using it in that profile. Mousse's own settings and app data for it stay in the profile (`providers/antigravity/gemini-home`). Each Antigravity entry added after the first ("Antigravity 2") is another Google account: its sign-in stays in its own home under `harness/<id>/home`, apart from `agy`'s and every other entry's. Details: [Antigravity runtime](providers/antigravity-runtime.md).
 
 ---
 
@@ -315,7 +314,7 @@ A `channels` section and a `channels/` folder left by builds that had Channels (
 
 | Path | Purpose |
 |------|---------|
-| `$MOUSSE_HOME/auth.json` | LLM provider credentials (pi-ai `FileCredentialStore`) |
+| `$MOUSSE_HOME/profiles/<id>/auth.json` | The profile's LLM provider credentials (pi-ai `FileCredentialStore`) |
 | `$MOUSSE_HOME/projects.json` | Project index |
 | `$MOUSSE_HOME/threads-index.json` | Thread metadata index |
 | `$MOUSSE_HOME/active-thread.json` | Last active thread |

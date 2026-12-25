@@ -24,6 +24,9 @@ import {
 } from '../../lib/providerSnapshots'
 import { ProvidersComputerContext, providersApi, useProvidersComputer } from '../../lib/providersComputer'
 import { UNKNOWN_COMPUTER_NAME, useComputers } from '../../lib/computers'
+import { isThreadStarted } from '../../../shared/threadTitle'
+import { useAppStore } from '../../stores/appStore'
+import { useBotsStore } from '../../stores/botsStore'
 import { showToast } from '../ui/Toast'
 import { isLocalEntry, refreshLocalModels } from '../../lib/localModels'
 import { providerComputers } from '../../lib/netDevices'
@@ -77,11 +80,11 @@ function apiMethodOf(snapshot: InstanceSnapshot, option: ProviderAddOption | und
   return option?.methods[0]
 }
 
-/** What Remove does to the entry's credential, which pi-ai keeps for every profile on this device. */
+/** What Remove does to the entry's credential, which is this profile's own. */
 function apiRemoveHint(name: string, method: AddOptionMethod | undefined): string {
   if (method === 'ambient') return `Removes ${name}. Your cloud credentials stay as they are.`
-  if (method === 'oauth') return `Removes ${name} and signs it out. Other profiles on this device that use this sign-in lose it too.`
-  return `Removes ${name} and deletes its saved key. Other profiles on this device that use the key lose it too.`
+  if (method === 'oauth') return `Removes ${name} and signs it out.`
+  return `Removes ${name} and deletes its saved key.`
 }
 
 /**
@@ -202,12 +205,23 @@ function ProvidersPage({
   }, [node])
   const [addOptions, setAddOptions] = useState<ProviderAddOption[]>([])
   // First-run setup's Add key opens Add provider here, before or after the page mounted.
-  const [addOpen, setAddOpen] = useState(() => !node && takePendingAddProvider())
+  const [asked] = useState(() => (node ? undefined : takePendingAddProvider()))
+  const [addOpen, setAddOpen] = useState(Boolean(asked))
+  /** Settings was opened for this one provider: it closes once the dialog, and the sign-in that follows, are done. */
+  const [andReturn, setAndReturn] = useState(asked?.andReturn === true)
+  const [signInStarting, setSignInStarting] = useState(false)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   useEffect(() => {
     if (node) return
     const open = () => {
-      if (!takePendingAddProvider()) return
+      const pending = takePendingAddProvider()
+      if (!pending) return
       setAddOpen(true)
+      setAndReturn(pending.andReturn)
       void providersApi(node).catalog.addOptions().then(setAddOptions).catch(() => {})
     }
     window.addEventListener('mousse:settings-add-provider', open)
@@ -241,6 +255,12 @@ function ProvidersPage({
   /** Something a finished action wants the user to know (files kept after a remove). */
   const [pageNotice, setPageNotice] = useState<string | null>(null)
   const refreshing = useAsyncAction()
+  // An error stays on the page, to be read here.
+  useEffect(() => {
+    if (!andReturn || addOpen || signIn || signInStarting) return
+    if (pageError) setAndReturn(false)
+    else useAppStore.getState().setSettingsOpen(false)
+  }, [andReturn, addOpen, signIn, signInStarting, pageError])
 
   // What Add provider offers for model APIs, and how each one signs in; a change to any entry may change `added`.
   const loadAddOptions = useCallback(async () => {
@@ -405,12 +425,22 @@ function ProvidersPage({
         throw new Error(`Could not refresh models: ${failed.map((result) => `${result.snapshot.displayName} (${result.message ?? 'failed'})`).join('; ')}`)
     })
 
+  /** Nothing runs on the entry: no default, no started thread's own model, and no bot, whose models are not read here. */
+  const replaceable = useCallback((entry: InstanceSnapshot) =>
+    !remote && settings.provider.instanceId !== entry.instanceId && useBotsStore.getState().bots.length === 0 &&
+    !useAppStore.getState().threads.some((thread) => isThreadStarted(thread) && thread.modelOverride?.instanceId === entry.instanceId),
+  [remote, settings.provider.instanceId])
+
   const addHandlers: AddProviderHandlers = {
     add: async (driver: HarnessDriverKind, config: InstanceConfigPatch, slug?: string) => {
       const snapshot = await api.instances.add({ driver, config, ...(slug ? { slug } : {}) })
       apply(snapshot)
       void loadProviderSnapshots(DEVICE_SCOPE, node)
       return snapshot.instanceId
+    },
+    remove: async (instanceId) => {
+      await api.instances.remove(instanceId)
+      removeSnapshot(instanceId, node)
     },
     // A local server is connected already (its key, if any, is saved): its entry is added and turned on.
     connectLocal: async (providerId) => {
@@ -424,17 +454,21 @@ function ProvidersPage({
       return added.instanceId
     },
     // A further entry of an agent signs in right after it is added, in the sign-in dialog.
-    signIn: (instanceId, name, options) =>
+    signIn: (instanceId, name, options) => {
+      setSignInStarting(true)
       void guard(async () => {
+        if (options?.after && (await operationOutcome(options.after)).phase !== 'completed') return
+        if (!mounted.current) return
         if (options?.unlessSignedIn) {
           const checked = await api.instances.recheck(instanceId)
           apply(checked)
           if (checked.auth.state === 'signed_in' || checked.auth.state === 'not_required') return
         }
         await startAgentSignIn(instanceId, name)
-      }),
+      }).finally(() => setSignInStarting(false))
+    },
     // Add (idempotent: a retry after a failed sign-in finds the entry), then the pasted key or the
-    // sign-in. A credential saved on this device already (by another profile) needs neither. Cloud
+    // sign-in. A credential this profile saved already needs neither. Cloud
     // credentials are checked before the entry is added, so a failed check adds nothing.
     connectApi: async (option, method, apiKey) => {
       const { instances } = api
@@ -640,6 +674,7 @@ function ProvidersPage({
         open={addOpen}
         snapshots={snapshots ?? []}
         addOptions={addOptions}
+        replaceable={replaceable}
         handlers={addHandlers}
         onClose={() => setAddOpen(false)}
         onFinished={(instanceId) => {

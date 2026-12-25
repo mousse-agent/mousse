@@ -1,3 +1,4 @@
+import { leftUnanswered } from './requestErrors'
 import { isProtocolVersionMismatch, type LocalMmsClient } from '../../mms/protocol/client'
 import { MMS_PROTOCOL_VERSION, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { BOTS_PERSONAL_V2_METHODS } from '../../shared/bots/personal/methods'
@@ -26,7 +27,7 @@ export const GUI_REQUIRED_METHODS = [
   'providers.instances.remove', 'providers.instances.configure',
   'providers.instances.setEnabled', 'providers.instances.install', 'providers.instances.cancelInstall',
   'providers.instances.update', 'providers.instances.signIn', 'providers.instances.respondSignIn',
-  'providers.instances.signOut', 'providers.instances.recheck', 'providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.addPreview', 'providers.instances.refreshModels', 'providers.instances.refreshAllModels',
+  'providers.instances.signOut', 'providers.instances.recheck', 'providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.addPreview', 'providers.instances.computerSignIns', 'providers.instances.refreshModels', 'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs', 'providers.instances.move', 'providers.instances.removeInstall',
   'providers.registry.search',
   'providers.local.detect', 'providers.local.connect', 'providers.local.setModel', 'providers.local.checkTools',
@@ -71,7 +72,11 @@ export async function assertGuiDaemonCompatible(client: LocalMmsClient, hello: P
   if (hello.protocolVersion !== MMS_PROTOCOL_VERSION) throw new Error(`${recovery} Incompatible protocol version ${hello.protocolVersion}.`)
   let result: { protocolVersion?: unknown; methods?: unknown }
   try { result = await client.request('capabilities') }
-  catch { throw new Error(`${recovery} Could not verify the service's supported APIs.`) }
+  catch (error) {
+    // No answer says nothing about what the service supports: it is asked again.
+    if (leftUnanswered(error)) throw error
+    throw new Error(`${recovery} Could not verify the service's supported APIs.`)
+  }
   if (!result || result.protocolVersion !== MMS_PROTOCOL_VERSION || !Array.isArray(result.methods) || !result.methods.every(method => typeof method === 'string')) {
     throw new Error(`${recovery} The service returned an invalid API capability description.`)
   }

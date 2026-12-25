@@ -316,6 +316,12 @@ export const BOT_SECRETS_PERMISSION = 'secrets'
 export const BOT_SECRET_TOOLS: readonly string[] = ['secret_request', 'secret_run', 'secret_fetch']
 
 /**
+ * `command_run`: a command of the bot's work, or of its subagents, run by Mousse's runner while it works, where the
+ * turn's provider can't hold commands with the network its owner chose (`BotSandboxPolicy.runner`). It is "run commands".
+ */
+export const BOT_COMMAND_TOOL = 'command_run'
+
+/**
  * Quick actions: `create_quick_action` (a button in the owner's Actions list that sends a message or runs a command when
  * the owner presses it), on main turns, with no ask. `quick_actions` names the group: it was a permission once.
  */
@@ -405,6 +411,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_SCHEDULE_READ_TOOLS,
   ...BOT_SCHEDULE_ACT_TOOLS,
   ...BOT_SECRET_TOOLS,
+  BOT_COMMAND_TOOL,
   ...BOT_QUICK_ACTION_TOOLS,
   ...BOT_WORK_TOOLS,
   BOT_OWNER_NAME_TOOL,
@@ -499,11 +506,11 @@ const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([
 
 /**
  * Whether a bot's thread lists `name` only while the turn holds it: the tools of a group (the owner's threads, the
- * computer, the profiler, themes, scheduled jobs, secrets, quick actions), a Group's memory and `automation_enable`. A turn holds them only
+ * computer, the profiler, themes, scheduled jobs, secrets, quick actions), a Group's memory, `automation_enable` and `command_run`. A turn holds them only
  * where `compileBotThread` gave them (never a consult; a subagent only what a thread's subagent may use).
  */
 export function isBotTurnHeldTool(name: string): boolean {
-  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || (GROUP_MEMORY_TOOLS as readonly string[]).includes(name) || name === BOT_AUTOMATION_ENABLE_TOOL
+  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || (GROUP_MEMORY_TOOLS as readonly string[]).includes(name) || name === BOT_AUTOMATION_ENABLE_TOOL || name === BOT_COMMAND_TOOL
 }
 
 /**

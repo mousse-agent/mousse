@@ -191,6 +191,8 @@ import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, Lo
 import type {
   AddInstanceInput,
   AddPreview,
+  ComputerSignInState,
+  HarnessDriverKind,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -381,6 +383,12 @@ const api = {
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
     },
+    /** A Group bot this computer answers for went online or offline. */
+    onGroupBotPresence: (cb: (change: { profileId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:bot-presence', handler)
+      return () => ipcRenderer.removeListener('groups:bot-presence', handler)
+    },
     /** Kept Group messages were deleted: this window drops them too. */
     onGroupsForgotten: (cb: (what: import('../shared/groups').GroupForgotten & { profileId: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, what: Parameters<typeof cb>[0]) => cb(what)
@@ -510,9 +518,9 @@ const api = {
       ipcRenderer.on('orchestrator:openQuestionsChanged', handler)
       return () => ipcRenderer.removeListener('orchestrator:openQuestionsChanged', handler)
     },
-    /** A thread's open secret cards changed (#595); read them with `secrets.requests.list`. Carries no value. */
-    onSecretRequestsChanged: (cb: (payload: { threadId: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string }) => cb(payload)
+    /** The open secret cards of a thread, or of a bot of another computer (`botId`), changed (#595): read them again. Carries no value. */
+    onSecretRequestsChanged: (cb: (payload: { threadId?: string; botId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId?: string; botId?: string }) => cb(payload)
       ipcRenderer.on('secrets:requestsChanged', handler)
       return () => ipcRenderer.removeListener('secrets:requestsChanged', handler)
     },
@@ -990,6 +998,8 @@ const api = {
     saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path),
     /** The file's size and write time. */
     stamp: (path: string): Promise<{ size: number; mtimeMs: number }> => invoke('localFiles:stamp', path),
+    /** Whether a file a person sent, kept with its thread at this path, was removed to free space. */
+    removed: (path: string): Promise<boolean> => invoke('localFiles:removed', path),
     /**
      * The drawn preview a bot's files folder keeps for the file as it is now (a PDF's first page), or null; also null
      * when the file is no longer as `expected` (its size and write time) says.
@@ -1178,6 +1188,9 @@ const api = {
     usage: (options?: { refresh?: boolean }): Promise<import('../shared/storage').StorageUsageSnapshot> => storageInvoke('storage:usage', options),
     /** Empties this computer's browser cache; sign-ins, cookies and site data stay. */
     clearBrowserCache: (): Promise<{ cleared: number; failed: number }> => storageInvoke('storage:clearBrowserCache'),
+    /** The files kept with archived threads that can be removed; and removing them for good, which answers what went. */
+    archivedFiles: (): Promise<import('../shared/storage').ArchivedThreadFiles> => storageInvoke('storage:archivedFiles'),
+    removeArchivedFiles: (): Promise<import('../shared/storage').ArchivedThreadFiles> => storageInvoke('storage:removeArchivedFiles'),
     worktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:worktreeFolder'),
     /** Opens the folder picker; null when the person cancelled it. */
     chooseWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus } | null> => storageInvoke('storage:chooseWorktreeFolder'),
@@ -1717,6 +1730,9 @@ const api = {
       /** The settings file an entry added with `input` would read, before it is added (Codex's setup choice). */
       addPreview: (input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview> =>
         invoke('providers:instances:addPreview', input),
+      /** Whether this computer's own copy of `driver` is installed and signed in. Starts it to ask: call it only for a page that shows it. */
+      computerSignIns: (input: { driver: HarnessDriverKind }): Promise<ComputerSignInState> =>
+        invoke('providers:instances:computerSignIns', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.

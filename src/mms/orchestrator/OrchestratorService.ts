@@ -4103,6 +4103,7 @@ export class OrchestratorService extends EventEmitter {
         creation.kind === 'delegation' ? this.createChildThread(creation.request) : this.createForkThread(creation),
       deleteThread: (threadId) => this.discardCreatedThread(threadId),
       waitForForkFolder: (sourceThreadId) => this.waitForForkFolder(sourceThreadId),
+      keepForkFiles: async (threadId, sourceThreadId) => this.threadStore?.keepForkFiles(threadId, sourceThreadId),
       pinForkCheckpoint: (threadId, sourceThreadId, sourceRunId) => this.pinForkCheckpoint(threadId, sourceThreadId, sourceRunId),
       publishFork: (threadId) => this.threadStore?.publishPendingFork(threadId),
       discardFork: (threadId) => this.discardPendingFork(threadId),
@@ -10829,8 +10830,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Copies of the source's visible conversation up to the fork point, as the fork shows them above its own: the
-   * messages of runs up to `sourceRunId` (and those before any run), after the last `/clear` among them, the same
-   * cut the fork's transfer hands the model (`handoffTranscript`). Each copy gets its own id and keeps no turn or
+   * messages of runs up to `sourceRunId` (and those before any run), after the last `/clear` among them. The
+   * fork's transfer hands the model the same copies. Each copy gets its own id and keeps no turn or
    * action of the source, so the fork's Undo, edit and fork never act on it. A message no model ever had keeps its
    * `notSent` mark and the line after it, so the fork shows it as not sent and never hands it to a model either.
    */
@@ -11050,9 +11051,9 @@ export class OrchestratorService extends EventEmitter {
         let branched: ProviderRef | null = null
         // A branched provider session would hand the fork an owner's answer a bot relayed into the source, which only its
         // own thread holds (docs/plans/owner-answer-relay.md); the adapters branch the whole session, so any such answer
-        // makes the fork portable.
-        const relayed = this.getMessagesForPersistence(fork.sourceThreadId).some((message) => message.ownerRelay)
-        if (!relayed && forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.instanceId === to.instanceId) {
+        // makes the fork portable, as a source deleted since does.
+        const branchable = this.titleOf(fork.sourceThreadId) !== undefined && !this.getMessagesForPersistence(fork.sourceThreadId).some((message) => message.ownerRelay)
+        if (branchable && forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.instanceId === to.instanceId) {
           try {
             branched = await this.harness.forkSession(sourceRef, fork.sourceRunOrdinal, { threadId })
             if (branched?.sessionId && input.planning) input.planning.nativeFork = true
@@ -11075,8 +11076,9 @@ export class OrchestratorService extends EventEmitter {
           }
         } else {
           transferMeta.set(fork.transferId, { forkStrategy: 'portable' })
-          const sourceMessages = this.threadMessagesInOrdinalRange(fork.sourceThreadId, { throughOrdinal: fork.sourceRunOrdinal })
-          const forkSlice = sliceRecentExchanges({ messages: sourceMessages, budgetChars })
+          // The fork's own copies, which name its own files and stay when the source is deleted.
+          const carried = this.getMessagesForPersistence(threadId).filter((message) => message.inherited)
+          const forkSlice = sliceRecentExchanges({ messages: carried, budgetChars })
           const forkBody = unwrapConversation(forkSlice.promptBlock)
           const transferBlocks: SliceTransferBlock[] = [
             ...(forkBody ? [{ label: `fork (runs 1-${fork.sourceRunOrdinal})`, body: forkBody }] : []),
@@ -12310,7 +12312,8 @@ export class OrchestratorService extends EventEmitter {
    * ("Agent · <parent>", which opens the parent) and never as a message a person typed. Only for a turn its delegation
    * started (`source` 'delegation': the first task, or a follow-up the parent sent, queued or not); a person's own message
    * on a subagent's thread stays theirs. The words shown are the task, without the guidance Mousse puts before a first
-   * task; the model still reads the whole text.
+   * task; the model still reads the whole text. A review a person started has the same origin, so it is given nothing a
+   * person's own turn is, and shows as the person's (`isPersonsReviewQuestion`).
    */
   private delegatedOrigin(source: string | undefined, runId: string | undefined, content: string): AgentOrigin | undefined {
     if (source !== 'delegation' || !runId) return undefined
@@ -14749,11 +14752,6 @@ export class OrchestratorService extends EventEmitter {
       for (const row of queue.listConsumed()) this.finishConsumedRow(row.threadId, row.messageId)
       const uncertain = queue.recoverInFlight()
       if (uncertain.length) console.warn('queued messages a stopped daemon had handed to a provider wait for a person to resend or dismiss them', { count: uncertain.length })
-      // Image files no row names (a crash between a file's write and its row's commit, a removal whose cleanup failed).
-      for (const thread of store.listAllThreads()) {
-        const dir = this.resolveThreadDir(thread.id)
-        if (dir && existsSync(join(dir, QUEUE_IMAGES_DIR))) queue.sweepImages(thread.id, dir)
-      }
     } catch (error) {
       console.warn('the queue could not be recovered at boot', { error: error instanceof Error ? error.message : String(error) })
     }
@@ -16158,6 +16156,15 @@ export class OrchestratorService extends EventEmitter {
     this.messages[index] = updated
     this.emitMessageUpdated(updated)
     this.persist()
+  }
+
+  /** The person saved these files of the thread's replies, where they were handed: they open as saved (`HandedFile.edited`). */
+  noteHandedFilesEdited(threadId: string, ids: ReadonlySet<string>, edited: NonNullable<HandedFile['edited']>): void {
+    const session = this.getOrCreateSession(threadId)
+    session.messages = session.messages.map((message) => message.handedFiles?.some((file) => ids.has(file.id))
+      ? { ...message, handedFiles: message.handedFiles.map((file) => (ids.has(file.id) ? { ...file, edited } : file)) }
+      : message)
+    this.sessionAls.run(session, () => this.persist(true))
   }
 
   /** Adds a row, saved by the timed save: a turn's end saves it with its own save, and a caller that needs it on disk now saves it. */
@@ -20283,6 +20290,11 @@ export class OrchestratorService extends EventEmitter {
       this.considerStartupDrain(thread.id)
     }
     this.pumpStartupDrainQueue()
+    // Image files no row names (a crash between a file's write and its row's commit, a removal whose cleanup failed).
+    await forEachYielding(store.listAllThreads(), (thread) => {
+      const dir = this.resolveThreadDir(thread.id)
+      if (dir && existsSync(join(dir, QUEUE_IMAGES_DIR))) this.queueStore?.sweepImages(thread.id, dir)
+    }, stopping)
   }
 
   private hasPendingNormalQueueItem(threadId: string): boolean {

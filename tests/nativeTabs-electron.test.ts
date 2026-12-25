@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import electron from 'electron'
 import { build } from 'esbuild'
 import { expect, it, vi } from 'vitest'
+import { OFF_THE_DESKTOP } from './support/offTheDesktop'
 
 /** Bundles a fixture and runs it in real Electron once per phase. */
-async function runFixture(entry: string, phases: string[]): Promise<void> {
+async function runFixture(entry: string, phases: string[], timeout = 15000): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'mousse-native-tabs-'))
   try {
     const outfile = join(directory, 'main.cjs')
@@ -15,7 +16,9 @@ async function runFixture(entry: string, phases: string[]): Promise<void> {
     const env: NodeJS.ProcessEnv = { ...process.env, TEST_BROWSER_HOME: directory }
     delete env.ELECTRON_RUN_AS_NODE
     for (const phase of phases) {
-      execFileSync(electron as unknown as string, [outfile, phase], { env, timeout: 15000, killSignal: 'SIGKILL', stdio: 'pipe' })
+      const run = spawnSync(electron as unknown as string, [outfile, phase, ...OFF_THE_DESKTOP], { env, timeout, killSignal: 'SIGKILL', encoding: 'utf8' })
+      // What it wrote, also when it was killed at the time limit.
+      if (run.status !== 0) throw new Error(`${entry} ${phase}: ${run.error?.message ?? `exit ${run.status ?? run.signal}`}\n${run.stderr}`)
     }
   } finally {
     rmSync(directory, { recursive: true, force: true, maxRetries: 3 })
@@ -63,7 +66,7 @@ it('opens a live native page through MMS before there is any desktop window', as
     const env: NodeJS.ProcessEnv = { ...process.env, TEST_BROWSER_HOME: join(root, 'electron'), TEST_OWNER: ownerToken,
       TEST_ENDPOINT: await server.start(), TEST_PROFILE: mms.getInstallationHost()!.getDefaultProfileId() }
     delete env.ELECTRON_RUN_AS_NODE
-    const child = spawn(electron as unknown as string, [outfile], { env, timeout: 15000, killSignal: 'SIGKILL' })
+    const child = spawn(electron as unknown as string, [outfile, ...OFF_THE_DESKTOP], { env, timeout: 15000, killSignal: 'SIGKILL' })
     const closed = once(child, 'close')
     let stderr = ''
     child.stderr.on('data', data => { stderr += data })
@@ -167,7 +170,7 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       TEST_URL: url
     }
     delete env.ELECTRON_RUN_AS_NODE
-    const child = spawn(electron as unknown as string, [outfile], { env, timeout: 20000, killSignal: 'SIGKILL' })
+    const child = spawn(electron as unknown as string, [outfile, ...OFF_THE_DESKTOP], { env, timeout: 20000, killSignal: 'SIGKILL' })
     const closed = once(child, 'close')
     let stderr = ''
     child.stderr.on('data', data => { stderr += data })
@@ -200,34 +203,42 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
 
       // A newer tab must not displace the agent's target for a remote viewer.
       await mms.browserHost.openTab(hiddenThread.id, { openedBy: 'agent' })
-      const { botBrowserView, botBrowserControl } = await import('../src/mms/bridge/remote/botBrowser')
-      const { createRemoteBrowserFrameAssembler } = await import('../src/shared/bots/personal/remoteBrowser')
-      const source: import('../src/mms/bridge/remote/botBrowser').BotBrowserSource = {
+      const { LegacyBotBrowsers } = await import('../src/mms/bridge/remote/legacyBotBrowser')
+      const source: import('../src/mms/bridge/remote/legacyBotBrowser').LegacyBotBrowserSource = {
         controls: mms.browserHost.controls,
         list: signal => mms.browserHost.listTabs({ signal }),
         latestTarget: tabs => agent.latestTarget(tabs),
         owns: (_, id) => id === hiddenThread.id,
         capture: (thread, tab, signal) => mms.browserHost.captureFrame(thread, tab, { signal }),
-        input: async (thread, tab, document, input, signal) => {
-          await mms.browserHost.sendInput(thread, tab, document, input, { signal })
-        }
+        input: (thread, tab, document, input, signal) => mms.browserHost.sendInput(thread, tab, document, input, { signal }),
+        close: (thread, tab, signal) => mms.browserHost.closeTab(thread, tab, { signal })
       }
+      const views = new LegacyBotBrowsers({ source: () => source, bot: () => undefined })
+      const { RemoteBrowsers } = await import('../src/mms/bridge/routed/remoteBrowsers')
+      const { fakeLink } = await import('./netEngine/fakeLink')
+      const there = 'nod_0123456789abcdefghjkmnpqrs' as import('../src/shared/net').NodeId
+      const link = fakeLink({ ownerOnCaller: there, callerOnOwner: there, grant: '1', endpoint: 'e' })
+      link.inbound.onStream(stream => views.accept(there, stream))
+      const remote = new RemoteBrowsers({
+        whose: 'bot',
+        open: () => link.outbound.open('mousse.botview'),
+        call: (_, row, p) => row === 'bots.browser.hold'
+          ? views.hold(there, 'fixture', p.viewId as string, p.request as Parameters<typeof views.hold>[3])
+          : views.send(there, 'fixture', p.viewId as string, p.holdId as string, p.inputs as Parameters<typeof views.send>[4])
+      })
       const picture = await agent.observe(caller, undefined, { mayAct: true, signal })
       expect(picture.actionable).toBe(true)
       await agent.act(caller, undefined, { kind: 'click', x: 100, y: 50 }, signal)
-      const assembler = createRemoteBrowserFrameAssembler()
-      const viewer = { signal, connection: new AbortController().signal, progress: (chunk: unknown) => {
-        expect(assembler.push(chunk)).toBe(true)
-      } } as import('../src/mms/net/contracts').RpcContext
-      const reply = await botBrowserView(source, 'fixture', undefined, viewer, () => true)
-      const frame = assembler.finish(reply)?.frame
+      const { frame } = await remote.view(there, 'fixture', undefined)
       expect(frame?.tabId).toBe(hiddenTab.id)
-      const target = { tabId: hiddenTab.id, documentVersion: version }
-      const take = await botBrowserControl(source, 'fixture', { ...target, op: 'take', epoch: frame!.control!.epoch }, viewer, () => {})
+      const target = { tabId: hiddenTab.id, documentVersion: frame!.documentVersion }
+      const taken = await remote.control(there, 'fixture', { ...target, op: 'take', epoch: frame!.control!.epoch })
+      expect(taken.held).toBe(true)
       const enter = (text: string) => agent.act(caller, undefined, { kind: 'type', text }, signal)
       await expect(enter('blocked')).rejects.toMatchObject({ code: 'person' })
-      await botBrowserControl(source, 'fixture', { ...target, op: 'input', epoch: take.epoch, input: { kind: 'text', text: 'hello' } }, viewer, () => {})
-      await botBrowserControl(source, 'fixture', { ...target, op: 'release', epoch: take.epoch }, viewer, () => {})
+      await remote.control(there, 'fixture', { ...target, op: 'input', epoch: taken.epoch, input: { kind: 'text', text: 'hello' } })
+      await remote.control(there, 'fixture', { ...target, op: 'release', epoch: taken.epoch })
+      remote.close()
       await expect(enter('stale')).rejects.toMatchObject({ code: 'observe_first' })
       await agent.observe(caller, undefined, { mayAct: true, signal })
       await enter('!')
@@ -458,6 +469,19 @@ it.skipIf(!desktopInput)('blocks the desktop page while the agent or another dev
   }
 }, 45000)
 
+it('shows someone elsewhere the whole page and nothing else, and a tap lands where it was in the picture, wherever the tab is and whatever the page\'s size and zoom', async () => {
+  await runFixture('tests/fixtures/native-tabs/phoneView.ts', ['run'], 60000)
+}, 75000)
+
+it('gives a picture of a page after its first ones were cancelled', async () => {
+  // Not every start lost it: about four in ten, on no display.
+  await runFixture('tests/fixtures/native-tabs/firstPicture.ts', ['1', '2', '3', '4', '5', '6'])
+}, 95000)
+
+it('exits without an error while a tab is in a panel, by a quit and at once', async () => {
+  await runFixture('tests/fixtures/native-tabs/exit.ts', ['quit', 'at once'], 10000)
+}, 25000)
+
 it('reads only the kind of the focused field, raises its generation on each change, and refuses text typed for a stale one', async () => {
   await runFixture('tests/fixtures/native-tabs/focus.ts', ['run'])
 }, 20000)
@@ -536,7 +560,7 @@ it('reads bounded visible page text and what its fields hold in an isolated worl
       TEST_PROFILE: mms.getInstallationHost()!.getDefaultProfileId()
     }
     delete env.ELECTRON_RUN_AS_NODE
-    const child = spawn(electron as unknown as string, [outfile], { env, timeout: 25000, killSignal: 'SIGKILL' })
+    const child = spawn(electron as unknown as string, [outfile, ...OFF_THE_DESKTOP], { env, timeout: 25000, killSignal: 'SIGKILL' })
     const closed = once(child, 'close')
     let stderr = ''
     child.stderr.on('data', data => { stderr += data })

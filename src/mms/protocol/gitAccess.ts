@@ -275,6 +275,7 @@ export const GIT_ACCESS = {
   'providers.instances.modelRoute': 'none',
   'providers.instances.setModelRoute': 'none',
   'providers.instances.addPreview': 'none',
+  'providers.instances.computerSignIns': 'none',
   'providers.instances.refreshModels': 'none',
   'providers.instances.refreshAllModels': 'none',
   'providers.instances.setModelPrefs': 'none',
@@ -304,6 +305,8 @@ export const GIT_ACCESS = {
   'storage.worktrees.remove': 'owned',
   'storage.usage': 'read',
   'storage.browserPartitions': 'none',
+  'storage.archivedFiles': 'none',
+  'storage.removeArchivedFiles': 'none',
   'files.list': 'owned',
   'files.read': 'owned',
   // Brings back a retired worktree before it saves into it, like `files.read`.

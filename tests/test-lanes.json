@@ -2,6 +2,7 @@
   "comment": "Explicit resource inventory. In-process tests are the unit complement; list new subprocess, multi-profile TLS and browser tests here. Heavy categories share a two-worker project; lightweight processes use three workers. Categories describe the real fixture, not words in its source. Tests that use the real system clipboard share one OS clipboard, so the clipboard lane runs one at a time.",
   "process": [
     "tests/profilerDescendants.test.ts",
+    "tests/newProfileStartsEmpty.test.ts",
     "tests/cliClosedOutput.test.ts",
     "tests/agentLifecycleStatus.test.ts",
     "tests/asyncFileLock.test.ts",

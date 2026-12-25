@@ -1326,9 +1326,9 @@ function threadCreateSchemas(properties: Record<string, JsonSchema>, agentOverri
 
 /**
  * What the descriptions of the five tools say about a thread on another computer. Each refusal there names its code and
- * says why in its own text, so the codes are not listed here; the one that ends all retries is.
+ * says why in its own text, so the codes are not listed here; the one a person has to change is.
  */
-const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from a mousse://thread link in a message, or thread_create, thread_list or thread_search with computer). Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer, whose person chose which threads this computer\'s agents may change (by default only the ones they started). A refusal says why; outside_agent_reach is final: tell the user, never try again.'
+const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from a mousse://thread link in a message, or thread_create, thread_list or thread_search with computer). Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer, whose person chose which threads this computer\'s agents may change (by default only the ones they started). A refusal says why; outside_agent_reach holds until the person there changes it: tell the user, and try again only when they say so, or once in a later turn.'
 
 /** What `thread_list` and `thread_search` say about `computer`. */
 /** One of the caller's subagents named the way `task_status` and `task_cancel` named it (`toolVariant`). */
@@ -3708,6 +3708,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           }
           // A personal bot: the run's final text, capped and framed as data from that thread.
           if (bot) {
+            const reader = bots?.()?.host
+            const turn = reader?.activationOf(ctx.caller.threadId)
+            if (turn) reader?.resultRead?.(turn.botId, turn.activationId, { runId: now.runId })
             const title = oneLine(titleOf(threadId) ?? threadId)
             const cut = resultText !== undefined && resultText.length > BOT_RESULT_CHARS
             return botData(`What thread «${title}» answered`, { status: 'finished', threadId, title, run: reported, ...(resultText !== undefined ? { resultText: cut ? `${resultText.slice(0, BOT_RESULT_CHARS)}…` : resultText, ...(cut ? { cut: true } : {}) } : {}) })
