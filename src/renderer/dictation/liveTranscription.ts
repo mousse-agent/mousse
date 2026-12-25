@@ -1,8 +1,8 @@
 import { joinTranscriptParts } from './postProcess'
 import { findLocalSttModel, type DictationSelection } from '../../shared/dictation'
 import { encodeWav } from '../speechRelay/audioEncoding'
-import { isSilent, MIN_SEGMENT_SECONDS } from './audio'
-import { DICTATION_CHUNKS, LiveChunker, type LiveChunkOptions } from './liveChunker'
+import { isSilent, MIN_SEGMENT_SECONDS, peakRms } from './audio'
+import { DICTATION_CHUNKS, FRAME_SECONDS, LiveChunker, SILENCE_FLOOR, type LiveChunkOptions } from './liveChunker'
 import { agreedLength, type LiveWords } from './liveWords'
 import { localEngineState, transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
@@ -11,10 +11,22 @@ import { errorText } from '../lib/errorText'
 
 /** Passes over the open piece start at least this far apart, and the first once it holds this much. */
 const PASS_SECONDS = 1
-/** Quiet this long means the speaker paused: a pass that starts now would only hold up the final text. */
+/** Quiet this long means the speaker paused: a pass that starts now hears every word, so its text can be the final text. */
 const PAUSE_SECONDS = 0.2
-/** A pause this long is worth one more pass when the last one did not hear the words before it. */
+/**
+ * Longest pass that is over before a voice turn that ends now needs its final text, 0.8 s after the last word. One that
+ * starts in a pause has longer: it is the final text, unless at least one more word and another 0.8 s follow.
+ */
+const PASS_LIMIT_MS = { talking: 600, paused: 1200 }
+/**
+ * For each model, how many seconds of sound took it longer than `PASS_LIMIT_MS`: a piece that long gets no pass until one
+ * is fast enough again. Kept between recordings, as each turn from a phone is one.
+ */
+const tooLong = new Map<string, { talking: number; paused: number }>()
+/** After a pause this long the recording is most likely over: a slow model starts too, as its pass is then the final one. */
 const LONG_PAUSE_SECONDS = 1
+/** Sound this much louder than the pause a pass ended in may be a word the pass did not hear. */
+const NEW_SOUND_RATIO = 1.5
 
 /** An online model hears pieces at this rate and of at most this length: well under what one request may carry. */
 const ONLINE = { sampleRate: 16_000, maxSegmentSeconds: 28 }
@@ -41,6 +53,15 @@ function pieceModel(selection: DictationSelection, names: boolean): PieceModel {
   const model = findLocalSttModel(selection.modelId)
   if (!model) throw new Error(`Unknown local dictation model: ${selection.modelId}`)
   return { ...model, transcribe: (samples) => transcribeLocalSamples(model.id, samples, names), ready: () => localEngineState(model.id) === 'ready' }
+}
+
+/** Whether `piece` holds only more of the same quiet after `from`, where a pass that ended in a pause stopped hearing it. */
+function onlyQuietAfter(piece: Float32Array, from: number, sampleRate: number): boolean {
+  if (from === piece.length) return true
+  // The pass may end within a window the chunker had not measured yet, where the next word may start.
+  const measured = Math.max(0, from - Math.round(FRAME_SECONDS * sampleRate))
+  const pause = piece.subarray(Math.max(0, from - Math.round(PAUSE_SECONDS * sampleRate)), measured)
+  return peakRms(piece.subarray(measured), sampleRate) <= Math.max(SILENCE_FLOOR, NEW_SOUND_RATIO * peakRms(pause, sampleRate))
 }
 
 /**
@@ -107,8 +128,10 @@ export async function startLiveTranscription(
   let waiting = 0
   let passes = onWords !== undefined
   let passing = false
-  /** How much of the open piece the last pass heard. */
-  let passedSamples = 0
+  /** The last pass over the open piece: how much it heard, whether that ended in a pause, and its text once it is there. */
+  let lastPass: { samples: number; paused: boolean; text: Promise<string> } | null = null
+  const slowFrom = tooLong.get(model.label) ?? { talking: Infinity, paused: Infinity }
+  tooLong.set(model.label, slowFrom)
   /** The recording's length at which the next pass may start: the sound is the clock. */
   let nextPass = 0
 
@@ -118,16 +141,37 @@ export async function startLiveTranscription(
     onWords?.(text ? { settled, open: text.slice(settled.length) } : null, turn === current)
   }
 
+  const transcribe = async (samples: Float32Array): Promise<string> => {
+    // The time says how fast the model is only when it is loaded and does nothing else.
+    const timed = model.ready() && !passing
+    const started = performance.now()
+    const text = await model.transcribe(samples)
+    if (timed) {
+      const took = performance.now() - started
+      const seconds = samples.length / model.sampleRate
+      for (const when of ['talking', 'paused'] as const) {
+        if (took > PASS_LIMIT_MS[when]) slowFrom[when] = Math.min(slowFrom[when], seconds)
+        else if (seconds >= slowFrom[when]) slowFrom[when] = Infinity
+      }
+    }
+    return text
+  }
+
   /** Queues a finished piece for its final pass; pieces are transcribed one at a time, in order. */
   const send = (piece: Float32Array): void => {
-    passedSamples = 0
+    const pass = lastPass
+    lastPass = null
+    const heardAll = pass?.paused && pass.samples <= piece.length && onlyQuietAfter(piece, pass.samples, model.sampleRate) ? pass.text : null
     if (piece.length < minSamples || isSilent(piece)) return
     const turn = current
     pieces++
     waiting++
     queue = queue.then(async () => {
       if (cancelled || turn.discarded) return
-      const text = await model.transcribe(piece).catch((error: unknown) => {
+      // A pass that failed or heard nothing is not taken for the final one.
+      const heard = await heardAll?.catch(() => '')
+      if (cancelled || turn.discarded) return
+      const text = heard || await transcribe(piece).catch((error: unknown) => {
         turn.failure ??= error instanceof Error ? error : new Error(errorText(error))
         return turn.heard
       })
@@ -140,21 +184,26 @@ export async function startLiveTranscription(
   }
 
   /**
-   * Hears the open piece again when there is something new in it and the model is free. After a pass the model rests as
-   * long as the pass took, so a slow model never works more than half of the time.
+   * Hears the open piece again when there is something new in it and the model is free: at each pause, and between pauses
+   * while the model is fast enough. After a pass the model rests as long as the pass took, but not into a pause.
    */
   const passAgain = async (): Promise<void> => {
     const { pendingSamples, soundEnd } = chunker
-    const pause = pendingSamples - soundEnd
-    if (!passes || passing || waiting > 0 || recordedSamples < nextPass || pendingSamples < PASS_SECONDS * model.sampleRate) return
-    if (soundEnd <= passedSamples || (pause >= PAUSE_SECONDS * model.sampleRate && pause < LONG_PAUSE_SECONDS * model.sampleRate)) return
+    const pause = (pendingSamples - soundEnd) / model.sampleRate
+    const paused = pause >= PAUSE_SECONDS
+    if (!passes || passing || waiting > 0 || !soundEnd || pendingSamples < PASS_SECONDS * model.sampleRate) return
+    if (lastPass && soundEnd <= lastPass.samples && (lastPass.paused || !paused)) return
+    if (pause < LONG_PAUSE_SECONDS && pendingSamples >= slowFrom[paused ? 'paused' : 'talking'] * model.sampleRate) return
+    // A piece long enough for its pause to end it gets its final pass right away.
+    if (paused ? pendingSamples >= chunks.minSeconds * model.sampleRate : recordedSamples < nextPass) return
     if (!model.ready()) return
     const turn = current
     const started = recordedSamples
+    const heard = transcribe(chunker.peek())
     passing = true
-    passedSamples = pendingSamples
+    lastPass = { samples: pendingSamples, paused, text: heard }
     try {
-      const text = await model.transcribe(chunker.peek())
+      const text = await heard
       if (cancelled || turn.discarded) return
       turn.agreed = agreedLength(turn.heard, text)
       turn.heard = text
@@ -195,7 +244,7 @@ export async function startLiveTranscription(
     discard: () => {
       current.discarded = true
       current = freshTurn()
-      passedSamples = 0
+      lastPass = null
       chunker.finish()
     },
     finish: () => {
