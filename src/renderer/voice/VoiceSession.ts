@@ -21,6 +21,7 @@ import { ProcessingCues, type CuePlayback } from './processingCues'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
 import { heardNote } from './unheard'
 import { startVoiceInput, type SpeechEvent, type VoiceInput } from './voiceInput'
+import { writeVoiceNames } from './voiceNames'
 import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
 import { VoiceTurn } from './voiceTurn'
 
@@ -792,7 +793,8 @@ export class VoiceSession {
         this.fail(result.reason)
         return
       }
-      const words = result.value.trim()
+      // Written now, not when it was transcribed: it may have waited, and a name may have been taken away since.
+      const words = writeVoiceNames(result.value).trim()
       // Send now is the user's choice to send: the reply already stopped, and every word goes.
       if (!words || (how !== 'now' && !answers && isListeningSound(words))) {
         this.letReplyGoOn(id)

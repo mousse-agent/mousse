@@ -975,6 +975,18 @@ describe('what was not heard of a reply', () => {
 })
 
 describe('no word is lost', () => {
+  it('words that wait for the ones before them are written with the names known when they go', async () => {
+    mocks.preferences = { vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }] }
+    await start()
+    const first = Promise.withResolvers<string>()
+    say(first.promise)
+    say('Open moose')
+    await turned()
+    mocks.preferences = { vocabulary: [] }
+    first.resolve('First')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['First', 'Open moose']))
+  })
+
   it('two quick utterances arrive in the order they were said, whichever is transcribed first', async () => {
     await start()
     const first = Promise.withResolvers<string>()

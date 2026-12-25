@@ -344,6 +344,33 @@ describe('phone speech methods', () => {
     expect(await taken(phone)).toEqual({ mimeType: 'audio/webm' })
   })
 
+  it("sends nothing more of a voice chat's recording once its device is somebody else's: not words, not the text, not on asking again", async () => {
+    for (const moment of ['words', 'text', 'again'] as const) {
+      const relay = new SpeechRelay(new ManualClock())
+      let mine = true
+      const listen = phoneSpeechMethods(relay, undefined, () => mine).find((row) => row.method === 'speech.listen')!
+      const sent: unknown[] = []
+      const ask = (params: object = { voice: true }) => listen.handle({ upload: 'rec_moves1234', mimeType: 'audio/webm', ...params }, context({ progress: (data) => void sent.push(data) }))
+      const waiting = nextJobs(relay)
+      const answer = ask()
+      const { jobs } = await waiting
+      relay.take('window-a', jobs[0].id)
+      await relay.progress('window-a', jobs[0].id, { type: 'words', settled: 'Mousse', open: '' })
+      if (moment === 'again') {
+        relay.finish('window-a', jobs[0].id, { ok: true, text: 'Mousse' })
+        expect(await answer).toEqual({ ok: true, text: 'Mousse' })
+      }
+      mine = false
+      if (moment === 'words') await relay.progress('window-a', jobs[0].id, { type: 'words', settled: 'Mousse again', open: '' })
+      if (moment === 'text') relay.finish('window-a', jobs[0].id, { ok: true, text: 'Mousse' })
+      const last = moment === 'again' ? await ask({}) : await answer
+      expect(last, moment).toMatchObject({ ok: false, code: 'failed' })
+      expect(JSON.stringify(last), moment).not.toContain('Mousse')
+      expect(sent, moment).toEqual([{ type: 'words', settled: 'Mousse', open: '' }])
+      relay.shutdown()
+    }
+  })
+
   it('answers progress only once the phone link took it, so the window paces to the link', async () => {
     const relay = new SpeechRelay(new ManualClock())
     const waiting = nextJobs(relay)

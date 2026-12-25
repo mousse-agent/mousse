@@ -226,14 +226,17 @@ async function handlePhoneSpeech(
       return submit('delete', params.kind as PhoneSpeechKind, { modelId: params.modelId })
     case PHONE_SPEECH_METHODS.configure:
       return submit('configure', 'readAloud', params)
-    case PHONE_SPEECH_METHODS.listen:
+    case PHONE_SPEECH_METHODS.listen: {
+      const voice = params.voice === true && isOwners(node)
       return relay.listen(node, params.upload as string, {
         mimeType: params.mimeType,
         ...(params.model !== undefined ? { model: params.model } : {}),
         // Voice chat's names include what was learned from the owner's own voice: somebody else's words neither get them
         // nor show them.
-        ...(params.voice === true && isOwners(node) ? { voice: true } : {})
-      }, options)
+        ...(voice ? { voice: true } : {})
+        // Asked again for all it is sent: the device can become somebody else's meanwhile.
+      }, { ...options, ...(voice ? { stillMay: () => isOwners(node) } : {}) })
+    }
     case PHONE_SPEECH_METHODS.upload: {
       const upload = params.upload as string
       if (params.cancel) {
