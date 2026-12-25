@@ -37,6 +37,7 @@ const PARAKEET: DictationSelection = { source: 'local', modelId: 'parakeet-tdt-1
 beforeEach(() => {
   transcribeLocalSamples.mockReset()
   engine.state = 'loading'
+  vi.restoreAllMocks()
   vi.spyOn(console, 'info').mockImplementation(() => undefined)
 })
 
@@ -173,6 +174,8 @@ describe('words while the user speaks', () => {
     return { live, passes, shown, hear }
   }
 
+  type Dictation = Awaited<ReturnType<typeof dictate>>
+
   it('words two passes agree on are settled, and the final text is the final pass alone', async () => {
     const { live, passes, shown, hear } = await dictate()
     hear(speech(1.1))
@@ -208,18 +211,84 @@ describe('words while the user speaks', () => {
     expect(passes).toHaveLength(3)
   })
 
-  it('starts no pass in a pause, so the stop waits for the final pass alone; a long pause gets its last words once', async () => {
-    const { passes, hear } = await dictate()
-    hear(speech(1.1))
-    await passes[0]!.answer('one')
-    hear(speech(0.5))
-    hear(silence(0.9))
-    expect(passes).toHaveLength(1)
+  it('the pass at a pause is the final text when only quiet follows', async () => {
+    const { live, passes, shown, hear } = await dictate()
+    hear(speech(1.5))
+    await passes[0]!.answer('Ask not')
+    hear(silence(0.8))
+    expect(passes).toHaveLength(2)
+    const text = live.flush()
+    await passes[1]!.answer('Ask not what.')
+    expect(await text).toBe('Ask not what.')
+    expect(passes).toHaveLength(2)
+    expect(shown.at(-1)).toEqual(['Ask not what.', ''])
+  })
+
+  it.each([
+    // Too quiet to end the pause, yet louder than the pause: it may be a word.
+    ['a soft word follows', (test: Dictation) => test.hear(speech(0.3).map((sample) => sample * 0.08))],
+    ['the speaker goes on', (test: Dictation) => test.hear(speech(0.5))],
+    ['the pass failed', (test: Dictation) => test.passes[1]!.fail()],
+    ['the pass heard nothing', (test: Dictation) => test.passes[1]!.answer('')]
+  ])('the final text is heard again when %s', async (_when, then) => {
+    const test = await dictate()
+    const { live, passes, hear } = test
+    hear(speech(1.5))
+    await passes[0]!.answer('Ask not')
     hear(silence(0.3))
     expect(passes).toHaveLength(2)
-    await passes[1]!.answer('one two')
-    hear(silence(5))
+    await then(test)
+    const text = live.flush()
+    await passes[1]!.answer('Ask not what.')
+    await vi.waitFor(() => expect(passes).toHaveLength(3))
+    await passes[2]!.answer('Ask not what it is.')
+    expect(await text).toBe('Ask not what it is.')
+  })
+
+  it('a turn cut before the pause, or after a dropped one, never gets the pass of other sound', async () => {
+    const { live, passes, hear } = await dictate()
+    hear(speech(1.6))
+    await passes[0]!.answer('dropped')
+    hear(silence(0.3))
+    live.discard()
+    hear(speech(1.6))
+    hear(silence(0.3))
+    await passes[1]!.answer('dropped too')
+    hear(silence(0.1))
+    const text = live.flush(Math.round(2.9 * RATE))
+    await passes[2]!.answer('Both halves.')
+    await vi.waitFor(() => expect(passes).toHaveLength(4))
+    await passes[3]!.answer('The first half.')
+    expect(await text).toBe('The first half.')
+  })
+
+  it('a model too slow for a piece makes no pass over one as long, until it is fast again or a long pause comes', async () => {
+    let now = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const { live, passes, hear } = await dictate()
+    hear(speech(1.1))
+    now += 2000
+    await passes[0]!.answer('one')
+    hear(speech(3))
+    hear(silence(0.9))
+    expect(passes).toHaveLength(1)
+    hear(silence(0.2))
     expect(passes).toHaveLength(2)
+    now += 2000
+    await passes[1]!.answer('one two')
+    expect(await live.flush()).toBe('one two')
+
+    // A turn from a phone is a recording of its own: the model is still known to be slow.
+    const next = await dictate()
+    next.hear(speech(2))
+    expect(next.passes).toHaveLength(0)
+    const text = next.live.flush()
+    await vi.waitFor(() => expect(next.passes).toHaveLength(1))
+    now += 100
+    await next.passes[0]!.answer('three')
+    expect(await text).toBe('three')
+    next.hear(speech(1.5))
+    expect(next.passes).toHaveLength(2)
   })
 
   it('makes no pass once the stop is asked', async () => {
