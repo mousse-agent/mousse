@@ -64,7 +64,7 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
 
     const first = d.orch.send('first', false, { threadId: thread.id, clientRequestId: 'turn-1' })
     await waitFor(() => cli.processes.length === 1 && cli.last.inputs.length === 1, 'the first prompt to be read')
-    expect(d.orch.steerThreadOrEnqueue(thread.id, 'STEER', { source: 'gui-steer' })).toMatchObject({ steered: true })
+    expect(d.orch.steerThreadOrEnqueue(thread.id, 'STEER', { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: true })
     await waitFor(() => cli.last.inputs.length === 2, 'the steer to be pushed')
     const claude = cli.last
     expect(claude.inputs[1]).toMatchObject({ priority: 'now' })

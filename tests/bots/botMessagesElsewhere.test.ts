@@ -311,7 +311,7 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
   ]
   const deskRuns = async (send: Record<string, unknown>) => {
     const { runs } = laptop.f
-    const sent = await runs.dispatch({ kind: 'send', threadId: 'desk', ...send } as never)
+    const sent = await runs.dispatch({ kind: 'send', starter: 'local', threadId: 'desk', ...send } as never)
     if (sent.status !== 'accepted') throw new Error(sent.status)
     runs.markStarting(sent.runId)
     runs.markRunning(sent.runId)

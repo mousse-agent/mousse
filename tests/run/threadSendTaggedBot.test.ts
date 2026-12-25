@@ -40,7 +40,7 @@ describe('thread_send to one of the owner\'s bots', () => {
     fx = delegationFixture()
     const f = fx
     const run = async (threadId: string, source: string, origin: string) => {
-      const sent = await f.engine.dispatch({ kind: 'send', threadId, clientRequestId: `send:${threadId}:${Math.random()}`, source, ...(source === 'remote' ? { sentByOwner: true as const } : {}) })
+      const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `send:${threadId}:${Math.random()}`, source, ...(source === 'remote' ? { sentByOwner: true as const } : {}) })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       f.engine.markStarting(sent.runId)
       const running = f.engine.markRunning(sent.runId)

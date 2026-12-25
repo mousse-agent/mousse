@@ -259,7 +259,7 @@ describe('a password lookup', () => {
     await finish(f, run.payload)
     // What its run told another bot, whose turn sets the wake: only a chat sets one.
     const told = 'act_told'
-    f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, 'botmsg:b1:m1', 'Look at the request.', told, undefined, { webhookRooted: true }) })
+    f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, 'botmsg:b1:m1', 'Look at the request.', told, undefined, { starter: 'local', webhookRooted: true }) })
     await f.bots.startQueuedChat(t.botId, told)
     await flush()
     const chat = await start(f, told)
@@ -267,7 +267,7 @@ describe('a password lookup', () => {
     const dueAt = new Date(f.clock.now + 20 * 60_000).toISOString()
     const { wakeId } = await f.bots.tools.wakes!.add(t.botId, told, { brief: 'Look again.', dueAt })
     // As `watch_start` keeps it: which turn started the command, and no mark of its own.
-    f.store.insertReminder({ id: 'rem_command', botId: t.botId, dueAt, text: 'Say how it went.', work: null, replyTo: null, createdAt: f.store.now(), wake: true, event: { kind: 'watcher', title: 'Build', command: 'make', startedBy: told, minutes: 10 } })
+    f.store.insertReminder({ starter: 'local', id: 'rem_command', botId: t.botId, dueAt, text: 'Say how it went.', work: null, replyTo: null, createdAt: f.store.now(), wake: true, event: { kind: 'watcher', title: 'Build', command: 'make', startedBy: told, minutes: 10 } })
     await finish(f, chat.payload)
     f.clock.now += 20 * 60_000
     await f.bots.deliverDueReminders()
@@ -289,7 +289,7 @@ describe('a password lookup', () => {
   it('runs a webhook request\'s chain apart from other notices, its held call\'s result and its question\'s default too, which get no password and hand out no work', async () => {
     const t = await setup()
     const told = async (id: string, rooted: boolean) => {
-      f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, `botmsg:b1:${id}`, `Look at ${id}.`, id, undefined, rooted ? { webhookRooted: true } : {}) })
+      f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, `botmsg:b1:${id}`, `Look at ${id}.`, id, undefined, rooted ? { starter: 'local', webhookRooted: true } : { starter: 'local' }) })
       await f.bots.startQueuedChat(t.botId, id)
       await flush()
     }

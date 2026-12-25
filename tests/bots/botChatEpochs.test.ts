@@ -80,7 +80,7 @@ describe('a bot chat on epochs', () => {
   /** A chat turn a wake-up started: it runs on the notices' side of the chat, never the owner's. */
   async function noticeTurn(key: string) {
     const id = `act_wake_${key}`
-    f.store.db.transaction(() => f.bots.queueChatInTx(botId, `wake:${key}`, 'Wake-up is due.', id))
+    f.store.db.transaction(() => f.bots.queueChatInTx(botId, `wake:${key}`, 'Wake-up is due.', id, undefined, { starter: 'local' }))
     await f.bots.startQueuedChat(botId, id)
     return { activation: f.store.activation(id)!, ...(await start(f, id)) }
   }

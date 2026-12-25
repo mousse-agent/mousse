@@ -173,7 +173,7 @@ describe('/compact beside work in progress', () => {
     const headEntryId = latestModelHeadEntryId(s.orch.getMessagesForPersistence(s.thread.id))
 
     await expect(compactRequest(s, s.thread.id)).rejects.toMatchObject({ code: 'thread_busy', message: 'Wait for the turn to finish before compacting.' })
-    await expect(s.orch.compactConversationContext(s.thread.id)).rejects.toThrow('Wait for the turn to finish before compacting.')
+    await expect(s.orch.compactConversationContext(s.thread.id, 'local')).rejects.toThrow('Wait for the turn to finish before compacting.')
     nothingStarted(s, s.thread.id, headEntryId, runtime)
 
     reply()
@@ -197,7 +197,7 @@ describe('/compact beside work in progress', () => {
     const runtime = recordRuntime(s)
     const child = s.store.createThread('Reviewer', s.thread.projectId)
     s.engine.delegations.createLineage({ threadId: child.id, parentThreadId: s.thread.id, parentRunId: 'run-parent', relationship: 'subagent' })
-    const childRun = s.engine.store.createRun({ threadId: child.id, source: 'delegation' })
+    const childRun = s.engine.store.createRun({ starter: 'local', threadId: child.id, source: 'delegation' })
     s.engine.delegations.create({ parentRunId: 'run-parent', parentThreadId: s.thread.id, childThreadId: child.id, childRunId: childRun.runId, prompt: 'Review it', wake: 'always' })
     if (status !== 'queued')
       s.engine.store.casRunStatus({ runId: childRun.runId, expectedEpoch: childRun.epoch, status, ...(status === 'cancelled' ? { patch: { completedAt: new Date().toISOString() } } : {}) })
@@ -209,7 +209,7 @@ describe('/compact beside work in progress', () => {
     }
     const refusal = "Wait for this thread's subagents to finish before compacting."
     await expect(compactRequest(s, s.thread.id)).rejects.toMatchObject({ code: 'thread_busy', message: refusal })
-    await expect(s.orch.compactConversationContext(s.thread.id)).rejects.toThrow(refusal)
+    await expect(s.orch.compactConversationContext(s.thread.id, 'local')).rejects.toThrow(refusal)
     nothingStarted(s, s.thread.id, headEntryId, runtime)
   }, 30_000)
 })
@@ -219,7 +219,7 @@ describe('/compact that is stopped or runs out of time', () => {
     const { orch, thread, harness } = await setup()
     const before = longThread(orch, thread.id)
     hangs(harness as never)
-    const running = orch.compactConversationContext(thread.id)
+    const running = orch.compactConversationContext(thread.id, 'local')
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(lastRow(orch, thread.id)).toMatchObject({ kind: 'context_compaction', streaming: true, compaction: { manual: true } })
     expect(orch.stopCompaction(thread.id)).toBe(true)
@@ -235,12 +235,12 @@ describe('/compact that is stopped or runs out of time', () => {
     const before = longThread(orch, thread.id)
     hangs(harness as never)
     ;(orch as unknown as { nativeCompactTimeoutMs: number }).nativeCompactTimeoutMs = 30
-    expect(await orch.compactConversationContext(thread.id)).toBe('stopped')
+    expect(await orch.compactConversationContext(thread.id, 'local')).toBe('stopped')
     expect(latestModelHeadEntryId(orch.getMessagesForPersistence(thread.id))).toBe(before.headEntryId)
     expect(lastRow(orch, thread.id)).toMatchObject({ content: 'Compaction stopped · full history kept', compaction: { kept: 'stopped' } })
 
     ;(orch as unknown as { nativeCompactTimeoutMs: number }).nativeCompactTimeoutMs = 60_000
-    const running = orch.compactConversationContext(thread.id)
+    const running = orch.compactConversationContext(thread.id, 'local')
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect((await orch.stopThread(thread.id, 'user')).ok).toBe(true)
     expect(await running).toBe('stopped')
@@ -275,7 +275,7 @@ describe('a message sent while the context compacts', () => {
   }
   /** `threads.compact`: serialized directly through `RunEngine.runCompaction`. */
   const compactNow = (orch: OrchestratorService, threadId: string) =>
-    orch.compactConversationContext(threadId)
+    orch.compactConversationContext(threadId, 'local')
   const settle = (ms = 300) => new Promise((resolve) => setTimeout(resolve, ms))
   const sentWith = (prompts: Array<{ text: string }>, text: string) => prompts.find((prompt) => prompt.text.includes(text))
   /** Whether the thread's transcript head is intact with no `/clear` or compaction checkpoint published. */
@@ -322,18 +322,18 @@ describe('a message sent while the context compacts', () => {
     const before = longThread(orch, thread.id)
     // ACP has no native compactConversation: reported in usage and refused directly.
     expect((await orch.getContextUsage('', thread.id)).canCompact).toBe(false)
-    await expect(orch.compactConversationContext(thread.id)).rejects.toThrow('Compaction is not supported for this provider.')
+    await expect(orch.compactConversationContext(thread.id, 'local')).rejects.toThrow('Compaction is not supported for this provider.')
 
     // Native provider returns null (nothing to compact yet): unchanged, no synthetic compaction.
     ;(harness as unknown as { canCompactConversation: () => boolean }).canCompactConversation = () => true
     ;(harness as unknown as { compactConversation: () => Promise<null> }).compactConversation = async () => null
     expect((await orch.getContextUsage('', thread.id)).canCompact).toBe(true)
-    expect(await orch.compactConversationContext(thread.id)).toBe('unchanged')
+    expect(await orch.compactConversationContext(thread.id, 'local')).toBe('unchanged')
     expect(fullHistory(orch, thread.id, before)).toBe(true)
 
     // Native provider throws: fails visibly, no synthetic compaction fallback.
     ;(harness as unknown as { compactConversation: () => Promise<null> }).compactConversation = async () => { throw new Error('provider compact failed') }
-    await expect(orch.compactConversationContext(thread.id)).rejects.toThrow('provider compact failed')
+    await expect(orch.compactConversationContext(thread.id, 'local')).rejects.toThrow('provider compact failed')
     expect(fullHistory(orch, thread.id, before)).toBe(true)
   }, 30_000)
 

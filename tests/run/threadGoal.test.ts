@@ -86,7 +86,7 @@ describe('a thread goal', () => {
     d = boot(newHome(), scripted)
     const { id } = thread(d)
 
-    d.orch.threadGoal(id, 'set', 'Ship it')
+    d.orch.threadGoal(id, 'set', 'local', 'Ship it')
     await waitFor(() => goalOf(d, id)?.state !== 'working' && idle(d, id), 'the goal ended')
     await settle()
     expect(scripted.turns).toHaveLength(turns)
@@ -105,7 +105,7 @@ describe('a thread goal', () => {
     d = boot(newHome(), scripted)
     const { id } = thread(d)
 
-    d.orch.threadGoal(id, 'set', 'Ship it')
+    d.orch.threadGoal(id, 'set', 'local', 'Ship it')
     await waitFor(() => scripted.turns.length === 1, 'the first turn')
     await d.orch.stopThread(id, 'user')
     release()
@@ -134,7 +134,7 @@ describe('a thread goal', () => {
     await waitFor(() => !d.orch.isActiveTurnRunning(id), 'the stopped turn to end')
     d.orch.replaceConversationState(id, [])
 
-    d.orch.threadGoal(id, 'set', 'Ship it')
+    d.orch.threadGoal(id, 'set', 'local', 'Ship it')
     await waitFor(() => goalOf(d, id)?.state === 'met' && !d.engine.getActiveRun(id), 'the goal met')
     await settle()
     expect(scripted.turns.map((entry) => entry.prompt)).not.toContain('Later')
@@ -159,9 +159,9 @@ describe('a thread goal', () => {
     d = boot(newHome(), scripted)
     const { id } = thread(d)
 
-    d.orch.threadGoal(id, 'set', 'Ship it')
+    d.orch.threadGoal(id, 'set', 'local', 'Ship it')
     await waitFor(() => scripted.turns.length === 1, 'the first turn')
-    await d.orch.enqueueAndDrain(id, { content: 'Also update the README', mode: 'agent' }, { source: 'gui' })
+    await d.orch.enqueueAndDrain(id, { content: 'Also update the README', mode: 'agent' }, { starter: 'local', source: 'gui' })
     release()
     await waitFor(() => goalOf(d, id)?.state === 'met' && idle(d, id), 'the goal met')
     await settle()
@@ -175,7 +175,7 @@ describe('a thread goal', () => {
     const d = boot(home, piAdapter(() => 'unused'))
     const { id } = thread(d)
     d.store.updateThreadMeta(id, { goal: newGoal('Ship it', 20, new Date().toISOString(), 'goal-before-restart') }, { touch: false })
-    d.orch.enqueueForThread(id, { content: CONTINUE_TEXT, mode: 'agent' }, { source: 'goal', internal: true })
+    d.orch.enqueueForThread(id, { content: CONTINUE_TEXT, mode: 'agent' }, { starter: 'local', source: 'goal', internal: true })
     // The thread list writes its entry changes within a second (`STANDALONE_INDEX_WRITE_MS`); a goal that has been
     // working longer than that is in the list a restart reads.
     d.store.flushStandaloneIndex()
@@ -207,7 +207,7 @@ describe('a thread goal', () => {
     expect(again.engine.queue.list(id).filter((item) => item.source === 'goal')).toEqual([])
     expect(second.turns).toHaveLength(0)
 
-    again.orch.threadGoal(id, 'continue')
+    again.orch.threadGoal(id, 'continue', 'local')
     await waitFor(() => second.turns.length >= 1, 'Continue runs a goal turn')
     expect(second.turns[0]!.prompt).toContain('<mousse_goal>')
     expect(second.turns[0]!.prompt).toContain(CONTINUE_TEXT)
@@ -233,9 +233,9 @@ describe('a thread goal', () => {
     d = boot(newHome(), scripted)
     const { id } = thread(d)
 
-    d.orch.threadGoal(id, 'set', 'Goal A')
+    d.orch.threadGoal(id, 'set', 'local', 'Goal A')
     await waitFor(() => scripted.turns.length === 1, 'goal A\'s turn')
-    d.orch.threadGoal(id, 'set', 'Goal B')
+    d.orch.threadGoal(id, 'set', 'local', 'Goal B')
     releaseFirst()
     await waitFor(() => goalOf(d, id)?.state === 'met' && idle(d, id), 'goal B met')
     await settle()

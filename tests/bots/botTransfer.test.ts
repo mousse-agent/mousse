@@ -336,6 +336,7 @@ describe('personal bot transfer engine', () => {
     src.fixture.scheduler.pauseJob(sched2.jobId)
     const reminderId = 'rem_00000000-0000-0000-0000-000000000042'
     src.fixture.store.insertReminder({
+      starter: 'local',
       id: reminderId,
       botId,
       dueAt: '2026-11-08T09:00:00.000Z',

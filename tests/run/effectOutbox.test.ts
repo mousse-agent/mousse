@@ -40,7 +40,7 @@ describe('EffectOutbox', () => {
 
   it('enqueues with a deterministic id and spec-derived fields, idempotently by id', () => {
     const { store, outbox } = open()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     const first = outbox.enqueue({
       threadId: 't',
       runId: run.runId,
@@ -154,7 +154,7 @@ describe('EffectOutbox', () => {
 
   it('keeps a waiting run.resume in a lane of its own: it never blocks the thread lane, and the thread lane never blocks it', () => {
     const { store, outbox } = open()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     const timer = outbox.enqueue({ threadId: 't', runId: run.runId, kind: 'run.resume', payload: { kind: 'resume' }, availableAt: at(3_600_000) })
     const turn = outbox.enqueue({ threadId: 't', kind: 'turn.start' })
     // The timer is pending and earlier than the turn, but a pending row in another lane blocks nothing.
@@ -167,7 +167,7 @@ describe('EffectOutbox', () => {
 
   it('gives run.resume a deterministic id per run, replay-safe, and an own lane class', () => {
     const { store, outbox } = open()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     const first = outbox.enqueue({ threadId: 't', runId: run.runId, kind: 'run.resume', availableAt: at(1_000) })
     const second = outbox.enqueue({ threadId: 't', runId: run.runId, kind: 'run.resume', availableAt: at(2_000) })
     expect([first.effectId, second.effectId]).toEqual([`effect:${run.runId}:run.resume:1`, `effect:${run.runId}:run.resume:2`])

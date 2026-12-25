@@ -82,9 +82,9 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       const w = await finished()
       const { engine, orch } = w.d
       const mine = engine.delegations.get(w.out.first.delegationId)!.parentRunId
-      const hooked = engine.store.createRun({ threadId: w.parent.id, source: 'schedule', clientRequestId: scheduledReceiptId('job-1', webhookOccurrenceKey('delivery-1')) }).runId
+      const hooked = engine.store.createRun({ starter: 'local', threadId: w.parent.id, source: 'schedule', clientRequestId: scheduledReceiptId('job-1', webhookOccurrenceKey('delivery-1')) }).runId
       engine.markTerminal(hooked, 'completed')
-      const wakeUp = postNote(engine, 'wake-1', { kind: 'thread_wake', wakeId: 'w1', label: 'At 10:00', brief: 'Look again.', text: 'Look again.', attention: 'needed', setByRun: hooked }, w.parent.id).row
+      const wakeUp = postNote(engine, 'wake-1', { kind: 'thread_wake', wakeId: 'w1', label: 'At 10:00', brief: 'Look again.', text: 'Look again.', attention: 'needed', setByRun: hooked }, w.parent.id, 'local').row
       /** The turn that delivers the notices of `rows`, or another agent's message, sent into the turn of a person's message `typed`. */
       const delivered = async (typed: string, rows: string[], origin?: AgentOrigin) => {
         const steer = () => {
@@ -114,7 +114,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
     w.d.engine.inbox.markDelivered([w.row.inboxId], effect.effectId)
     const session = w.d.orch.getOrCreateSession(w.parent.id)
     session.turnAdmitted = true
-    ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [w.row.inboxId], effectId: effect.effectId })
+    ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [w.row.inboxId], effectId: effect.effectId }, undefined, undefined, undefined, undefined, { starter: 'local' })
     const [item] = w.d.engine.queue.list(w.parent.id)
     expect(item.internal).toBe(true)
     expect(w.d.orch.listQueue(w.parent.id)).toEqual([])
@@ -124,7 +124,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
   describe('a row is delivered by one delivery at a time', () => {
     it('a queued steer drops the rows another delivery took over, and delivers only its own', async () => {
       const w = await finished()
-      ;(w.d.orch as any).enqueueForThread(w.parent.id, { content: 'queued text' }, { source: 'steer-late', inboxIds: [w.row.inboxId] })
+      ;(w.d.orch as any).enqueueForThread(w.parent.id, { content: 'queued text' }, { starter: 'local', source: 'steer-late', inboxIds: [w.row.inboxId] })
       // The row went back to pending and a wake took it: the queue item no longer owns it.
       const wake = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: w.d.engine.listRuns(w.parent.id)[0].runId, kind: 'turn.steer', payload: { text: 'x' } })
       w.d.engine.inbox.markDelivered([w.row.inboxId], wake.effectId)
@@ -137,7 +137,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
     it('user queue mutations refuse an internal notice item, leaving it queued and owning its rows', async () => {
       const w = await queuedWithRow()
       expect(w.d.orch.removeQueuedItem(w.parent.id, w.item.id)).toBeNull()
-      expect(() => w.d.orch.editQueuedItem(w.parent.id, w.item.id, { content: 'tampered' })).toThrow(/internal/)
+      expect(() => w.d.orch.editQueuedItem(w.parent.id, w.item.id, { content: 'tampered' }, { starter: 'local' })).toThrow(/internal/)
       expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: `queue:${w.item.id}` })
       expect(w.d.engine.queue.list(w.parent.id).map((item) => item.id)).toEqual([w.item.id])
       expect(w.d.orch.listQueue(w.parent.id)).toEqual([])
@@ -239,9 +239,9 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
 
     it('unread steers go on in the order they arrived: the user\'s text before and after a result steer', async () => {
       const w = await held('completed', { manual: true })
-      expect(w.d.orch.steerThread(w.parent.id, 'first plain')).toBe(true)
+      expect(w.d.orch.steerThread(w.parent.id, 'first plain', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       ;(w.d.orch as any).executeTurnSteerEffect(w.steer)
-      expect(w.d.orch.steerThread(w.parent.id, 'last plain')).toBe(true)
+      expect(w.d.orch.steerThread(w.parent.id, 'last plain', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       await w.finish()
       await waitFor(() => w.adapter.turns.filter((turn) => turn.threadId === w.parent.id).length >= 5, 'the three follow-ups')
       expect(w.adapter.turns.filter((turn) => turn.threadId === w.parent.id).slice(2).map((turn) => (turn.prompt.startsWith(RESULT_NOTICE) ? 'result' : turn.prompt))).toEqual(['first plain', 'result', 'last plain'])

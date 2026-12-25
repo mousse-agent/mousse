@@ -87,7 +87,7 @@ describe('bots.db from its starting schema', () => {
     }
     store.run('UPDATE bot_actions SET exec_args = NULL, expires_at = NULL')
     expect(store.get('SELECT exec_args, nudges, message_id, expires_at FROM bot_actions')).toEqual({ exec_args: null, nudges: 0, message_id: null, expires_at: null })
-    store.insertReminder({ id: 'r', botId: 'b', dueAt: T, text: 'Timer', createdAt: T, work: null, replyTo: null })
+    store.insertReminder({ starter: 'local', id: 'r', botId: 'b', dueAt: T, text: 'Timer', createdAt: T, work: null, replyTo: null })
     expect(store.reminder('r')?.workId).toBeNull()
     expect(store.all('PRAGMA foreign_key_list(bot_actions)')).toEqual([])
     expect(store.all('PRAGMA index_list(bot_actions)').map((r) => r.name)).toEqual(expect.arrayContaining(['bot_actions_due', 'bot_actions_bot', 'bot_actions_activation']))

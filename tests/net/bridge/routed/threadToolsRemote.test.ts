@@ -107,7 +107,7 @@ function standInForTurns(): void {
 async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'ask'; localOnly?: boolean; webhook?: boolean; bot?: boolean } = {}) {
   const project = t.caller.projects.openProject(repo.path)
   const thread = t.caller.threads.createThread(`Launcher ${++seq}`, project.id, project.path, { permissionMode: options.mode ?? 'auto', ...(options.localOnly ? { localOnly: true } : {}) } as never)
-  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, ...(options.webhook
+  const sent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, ...(options.webhook
     ? { clientRequestId: scheduledReceiptId(`job-${seq}`, webhookOccurrenceKey('delivery-1')), source: 'schedule' }
     : { clientRequestId: `launcher-send-${seq}`, source: options.bot === undefined ? 'gui' : 'bot' }) })
   if (sent.status !== 'accepted') throw new Error('launcher run not accepted')
@@ -149,7 +149,7 @@ async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'as
 
 /** A run there that a person on the owner started, running in `mode`. */
 async function personRun(farThreadId: string, mode: 'accept_edits' | 'auto' | 'full' = 'accept_edits'): Promise<string> {
-  const person = await t.owner.runEngine.dispatch({ kind: 'send', threadId: farThreadId, clientRequestId: `person-${++seq}`, source: 'gui' })
+  const person = await t.owner.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: farThreadId, clientRequestId: `person-${++seq}`, source: 'gui' })
   if (person.status !== 'accepted') throw new Error('not accepted')
   t.owner.runEngine.markStarting(person.runId)
   t.owner.runEngine.markRunning(person.runId)
@@ -518,7 +518,7 @@ describe('what the other computer records of a webhook request that started the 
     expect(said(queued.body.runId), 'a message that waits').toBe(webhook)
     // A message kept there with no run yet, such as a note its turn ended before it read, runs as its sender's.
     const waiting = t.owner.runEngine.queue.list(far).find((item) => item.runId === queued.body.runId)!
-    const kept = enqueueMessage([], { threadId: far, content: waiting.content, source: 'steer-late', origin: waiting.origin }).items[0]!
+    const kept = enqueueMessage([], { starter: 'local', threadId: far, content: waiting.content, source: 'steer-late', origin: waiting.origin }).items[0]!
     const late = await (t.owner.orchestrator as unknown as { ensureQueueItemRun(item: unknown): Promise<string> }).ensureQueueItemRun(kept)
     expect(said(late), 'a note kept with no run').toBe(webhook)
     expect(said((await farSubagent(tool)).farRunId), 'a subagent\'s task').toBe(webhook)

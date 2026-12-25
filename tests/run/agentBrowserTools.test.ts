@@ -260,7 +260,7 @@ describe('agent browser tools', () => {
     const start = async (threadId: string, webhook = false) => {
       const run = webhook
         ? await (async () => {
-            const sent = await fx!.engine.dispatch({ kind: 'send', threadId, clientRequestId: scheduledReceiptId('job-1', webhookOccurrenceKey('delivery-1')), source: 'schedule' })
+            const sent = await fx!.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: scheduledReceiptId('job-1', webhookOccurrenceKey('delivery-1')), source: 'schedule' })
             if (sent.status !== 'accepted') throw new Error('send rejected')
             fx!.engine.markStarting(sent.runId)
             return fx!.engine.markRunning(sent.runId)

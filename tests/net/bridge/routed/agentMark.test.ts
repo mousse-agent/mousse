@@ -140,7 +140,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     // A restart reads the queue back from disk: the sender is still there.
     expect(normalizeQueuedMessages(JSON.parse(JSON.stringify([item])), id)[0].origin).toEqual(item.origin)
     // A person's edit of the words takes them over: the item is the person's from then on.
-    const edited = t.owner.orchestrator.editQueuedItem(id, item.id, { content: 'my words now' })
+    const edited = t.owner.orchestrator.editQueuedItem(id, item.id, { content: 'my words now' }, { starter: 'local' })
     expect(edited.origin).toBeUndefined()
     // A second one drains into a turn that runs as the agent's.
     await call('queue.enqueue', { threadId: id, content: 'and this', mode: 'agent', requestId: 'q-2', agent: mark() })
@@ -355,7 +355,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
 
 describe('a Stop of a subagent\'s thread by the computer that started it', () => {
   const notice = (engine: typeof t.owner.runEngine, threadId: string) =>
-    engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { kind: 'agent_note', senderThreadId: 'below', senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'subagent', text: 'Done', attention: 'needed' } })
+    engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { kind: 'agent_note', senderThreadId: 'below', senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'subagent', text: 'Done', attention: 'needed' } })
   /** A subagent's thread here whose task, sent by the caller's agent, runs. */
   const subagent = async () => {
     standInForTurns()
@@ -372,7 +372,7 @@ describe('a Stop of a subagent\'s thread by the computer that started it', () =>
     if (engine.getRun(sent.runId)!.status === 'starting') engine.markRunning(sent.runId)
     const waits = () => (t.owner.orchestrator as unknown as { monitors: { keepWorking(input: { threadId: string; reason: string }): unknown } }).monitors.keepWorking({ threadId: id, reason: 'the build' })
     const run = (source: string, threadId = id) => {
-      const { runId } = engine.store.createRun({ threadId, source })
+      const { runId } = engine.store.createRun({ starter: 'local', threadId, source })
       engine.markStarting(runId)
       engine.markRunning(runId)
       return runId
@@ -430,8 +430,8 @@ describe('a Stop of a subagent\'s thread by the computer that started it', () =>
     const { id, engine, runId, stop, endTurns } = await subagent()
     endTurns()
     engine.markTerminal(runId, 'completed')
-    onTestFinished(() => { t.owner.orchestrator.threadGoal(id, 'clear') })
-    t.owner.orchestrator.threadGoal(id, 'set', 'Finish the docs')
+    onTestFinished(() => { t.owner.orchestrator.threadGoal(id, 'clear', 'local') })
+    t.owner.orchestrator.threadGoal(id, 'set', 'local', 'Finish the docs')
     const goal = await vi.waitFor(() => {
       const live = engine.listRuns(id, { limit: 5 }).find((run) => run.source === 'goal')
       expect(live).toBeDefined()

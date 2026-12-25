@@ -47,8 +47,8 @@ function setup(options: { ceiling?: PermissionMode } = {}) {
     update: (id, patch) => service.updateJob(id, patch),
     remove: (id) => service.deleteJob(id),
     pause: (id, reason, until) => service.pauseJob(id, reason, until),
-    resume: (id) => service.resumeJob(id),
-    updateBotSchedule: (job, patch, editor) => book.update(job, patch, editor),
+    resume: (id, starter) => service.resumeJob(id, starter),
+    updateBotSchedule: (job, patch, starter, editor) => book.update(job, patch, starter, editor),
     projects: () => [{ id: 'p1', name: 'mousse' }],
     thread: (id) => threads.get(id),
     botExists: (id) => id === 'bot_1',
@@ -81,7 +81,7 @@ describe('automation drafts', () => {
     expect(stored).toMatchObject({ enabled: false, nextRunAt: null, draft: { draft: true, draftId: saved.draftId, managerThreadId: 'manager' } })
     // Held to what the person holds, even before Turn on.
     expect(stored.permissionMode).toBe('accept_edits')
-    expect(() => drafts.turnOn(saved.draftId)).toThrow('Which project should it run in?')
+    expect(() => drafts.turnOn(saved.draftId, 'local')).toThrow('Which project should it run in?')
 
     expect(drafts.ask({ draftId: saved.draftId, question: 'How often?' }, { managerThreadId: 'manager' })).toEqual({ draftId: saved.draftId })
     // The card shows one question, so the asker is told which open one this took the place of.
@@ -91,7 +91,7 @@ describe('automation drafts', () => {
     expect(service.getJob(saved.draftId)!.draft!.ask).toBeUndefined()
 
     expect(drafts.save({ draftId: saved.draftId, project: 'Mousse' }, { managerThreadId: 'manager' }).problems).toEqual([])
-    const on = drafts.turnOn(saved.draftId)
+    const on = drafts.turnOn(saved.draftId, 'local')
     expect(on).toMatchObject({ enabled: true, state: 'scheduled', projectId: 'p1', createThread: true, tellMe: 'look', permissionCeiling: 'accept_edits', permissionMode: 'accept_edits' })
     expect(on.draft).toBeUndefined()
     // A person's creation: no agent label, no end.
@@ -135,7 +135,7 @@ describe('automation drafts', () => {
       expect(drafts.save({ draftId: pip.draftId, trigger }, { managerThreadId: 'manager' }).problems).toEqual([])
     expect(drafts.save({ draftId: pip.draftId, trigger: { kind: 'thread_event', threadId: 't-pr', events: ['review'] } }, { managerThreadId: 'manager' }).problems).toContainEqual(expect.stringMatching(/does not wake on a pull request/))
     drafts.save({ draftId: pip.draftId, trigger: PR_CHECK.trigger }, { managerThreadId: 'manager' })
-    const on = drafts.turnOn(pip.draftId)
+    const on = drafts.turnOn(pip.draftId, 'local')
     expect(botSchedules).toEqual([expect.objectContaining({ botId: 'bot_1', name: 'PR check', prompt: PR_CHECK.prompt })])
     expect(on.bot).toMatchObject({ botId: 'bot_1' })
     expect(service.getJob(pip.draftId)).toBeUndefined()
@@ -151,7 +151,7 @@ describe('automation drafts', () => {
   it('updates the clock of a live automation under its existing grant', () => {
     const { drafts, service } = setup({ ceiling: 'auto' })
     const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1', permissionMode: 'accept_edits' }, {})
-    const before = drafts.turnOn(draftId)
+    const before = drafts.turnOn(draftId, 'local')
     const editor = { threadId: 'manager' }
     const trigger = { kind: 'time', schedule: { kind: 'interval', minutes: 1 } }
     expect(drafts.update({ id: draftId, trigger, permissionMode: 'full' }, editor)).toMatchObject({
@@ -166,7 +166,7 @@ describe('automation drafts', () => {
     const { drafts, service, store } = setup()
     const trigger = { kind: 'thread_event', threadId: 't-pr', events: ['review'] }
     const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1', trigger }, {})
-    drafts.turnOn(draftId)
+    drafts.turnOn(draftId, 'local')
     expect(store.queueThreadEvent(draftId, ['review'])).toBe('started')
     expect(drafts.update({ id: draftId, trigger: { kind: 'cli' } }, { threadId: 'manager' })).toMatchObject({ enabled: true, paused: false })
     expect(store.claimDueJobs()).toEqual([])
@@ -177,7 +177,7 @@ describe('automation drafts', () => {
     const { drafts, service } = setup()
     drafts.nextWho({}, { kind: 'bot', botId: 'bot_1' })
     const { draftId } = drafts.save(PR_CHECK, {})
-    const job = drafts.turnOn(draftId)
+    const job = drafts.turnOn(draftId, 'local')
     const editor = { botId: 'bot_1', device: { limit: 'ask' as const, node: 'phone' }, ownerBegan: true }
     const other = { botId: 'bot_2', ownerBegan: true }
     const id = job.id
@@ -197,7 +197,7 @@ describe('automation drafts', () => {
     for (const ownerBegan of [true, false]) {
       drafts.nextWho({}, { kind: 'bot', botId: 'bot_1' })
       const { draftId } = drafts.save(PR_CHECK, {})
-      const { id } = drafts.turnOn(draftId, undefined, ownerBegan)
+      const { id } = drafts.turnOn(draftId, 'local', undefined, ownerBegan)
       expect(botSchedules.at(-1)).toMatchObject({ ownerBegan })
       drafts.update({ id, prompt: `Review draft PRs (${ownerBegan}).` }, { botId: 'bot_1', ownerBegan })
       expect(service.getJob(id)!.bot!.ownerBegan === true).toBe(ownerBegan)
@@ -212,7 +212,7 @@ describe('automation drafts', () => {
     const remove = (drafts as unknown as { deps: { remove: (id: string) => boolean } }).deps
     const real = remove.remove
     remove.remove = (id) => { if (id === draftId) throw new Error('disk full'); return real(id) }
-    expect(() => drafts.turnOn(draftId)).toThrow(/disk full/)
+    expect(() => drafts.turnOn(draftId, 'local')).toThrow(/disk full/)
     expect(service.getJob(draftId)?.draft).toBeDefined()
     expect(service.listJobs().filter((job) => job.bot)).toEqual([])
   })
@@ -221,7 +221,7 @@ describe('automation drafts', () => {
     const { drafts, service } = setup()
     const mine = drafts.save({ ...PR_CHECK, project: 'p1' }, { managerThreadId: 'manager' }).draftId
     const persons = drafts.save({ ...PR_CHECK, name: 'Nightly build', project: 'p1', permissionMode: 'accept_edits' }, {}).draftId
-    drafts.turnOn(persons)
+    drafts.turnOn(persons, 'local')
     const botDraft = drafts.save({ ...PR_CHECK, name: 'Bot idea', project: 'p1' }, { botId: 'bot_1' }).draftId
     expect(drafts.update({ id: mine, name: 'PR check weekly' }, { threadId: 'manager' }).name).toBe('PR check weekly')
     expect(drafts.update({ id: persons, prompt: 'Check the nightly build.' }, { threadId: 'chat-1' })).toMatchObject({ prompt: 'Check the nightly build.', enabled: true, paused: false })
@@ -242,9 +242,9 @@ describe('automation drafts', () => {
     const unasked = store.drafts.save({ ...PR_CHECK, name: 'Other', project: 'p1' }, { originThreadId: 'chat-1' })
     expect(store.service.getJob(unasked.draftId)!.permissionCeiling).toBe('ask')
     // Turn on holds it there too; a manager's draft takes what the person holds.
-    expect(store.drafts.turnOn(unasked.draftId)).toMatchObject({ permissionCeiling: 'ask' })
+    expect(store.drafts.turnOn(unasked.draftId, 'local')).toMatchObject({ permissionCeiling: 'ask' })
     const managers = store.drafts.save({ ...PR_CHECK, name: 'Manager', project: 'p1' }, { managerThreadId: 'manager' })
-    expect(store.drafts.turnOn(managers.draftId)).toMatchObject({ permissionCeiling: 'full' })
+    expect(store.drafts.turnOn(managers.draftId, 'local')).toMatchObject({ permissionCeiling: 'full' })
   })
 })
 
@@ -279,7 +279,7 @@ describe('the automation tools', () => {
     const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: () => undefined, ordinaryThread: (id) => id === 'chat-1' }
     const named = (name: string) => automationTools({ automations: () => tools } as unknown as AppToolHost).find((tool) => tool.name === name)!
     const persons = drafts.save({ ...PR_CHECK, name: 'Nightly build', project: 'p1' }, {}).draftId
-    drafts.turnOn(persons)
+    drafts.turnOn(persons, 'local')
     expect((await named('automation_update').handler({ id: persons, prompt: 'Run the full suite.' }, ctx('chat-1'))).isError).toBeFalsy()
     expect(service.getJob(persons)).toMatchObject({ prompt: 'Run the full suite.', enabled: true, permissionCeiling: 'accept_edits' })
     expect((await named('automation_pause').handler({ id: persons }, ctx('chat-1'))).isError).toBeFalsy()

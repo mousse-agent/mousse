@@ -21,7 +21,7 @@ function makeEngine() {
 }
 
 function startRun(engine: RunEngine, threadId: string, clientRequestId: string) {
-  const created = engine.store.createRun({ threadId, source: 'gui', clientRequestId })
+  const created = engine.store.createRun({ starter: 'local', threadId, source: 'gui', clientRequestId })
   engine.markStarting(created.runId)
   const running = engine.markRunning(created.runId)
   return running
@@ -124,7 +124,7 @@ describe('attempt-checkpoint publication and compaction', () => {
 
       // Compaction returns a replacement session ID (Claude scenario); headEntryId & runtimeKey are preserved.
       const compacted = await engine.runCompaction(
-        { threadId: 't1', instanceId: 'claude', clientRequestId: 'compact-1' },
+        { starter: 'local', threadId: 't1', instanceId: 'claude', clientRequestId: 'compact-1' },
         async ({ prior }) => {
           expect(prior?.sessionId).toBe('sess-1')
           return { provider: 'claude-subscription', instanceId: 'claude', sessionId: 'sess-2' }
@@ -141,7 +141,7 @@ describe('attempt-checkpoint publication and compaction', () => {
 
       // Compaction interrupted in SQLite before returning a replacement session ID: late result is rejected!
       const stopped = await engine.runCompaction(
-        { threadId: 't1', instanceId: 'claude', clientRequestId: 'compact-2' },
+        { starter: 'local', threadId: 't1', instanceId: 'claude', clientRequestId: 'compact-2' },
         async ({ run }) => {
           // Simulate concurrent Stop ending the compact run in SQLite while provider finishes.
           engine.markTerminal(run.runId, 'interrupted', { interruptedBy: 'user' })
@@ -154,7 +154,7 @@ describe('attempt-checkpoint publication and compaction', () => {
 
       // Returning null leaves checkpoint unchanged.
       const unchanged = await engine.runCompaction(
-        { threadId: 't1', instanceId: 'claude', clientRequestId: 'compact-3' },
+        { starter: 'local', threadId: 't1', instanceId: 'claude', clientRequestId: 'compact-3' },
         async () => null
       )
       expect(unchanged.status).toBe('unchanged')
