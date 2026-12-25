@@ -39,11 +39,11 @@ const FOCUSABLE = 'input:not(:disabled), textarea:not(:disabled), button:not(:di
  * What it does (an optional name, one sentence and the model, always shown), where Create bot opens its chat. The model
  * starts as the owner's last bot's, else one that is never billed by use (`suggested`); with only an API key it is left
  * for the owner to pick, and with no AI at all the row is Connect an AI, which comes back here. The rest has defaults and
- * sits under More options: where it runs, a model of its own for its work, pictures, the sandbox, and which devices reach
- * it (this computer always, each other one only when turned on).
- * Where this computer has Full bot access on another computer, More options starts with Lives on (this computer by
- * default): a bot made there lives there, with that computer's models and devices, and this computer always reaches it. That
- * computer stays picked while it is offline, leaves the list or does not answer: Create bot waits for it (#2746).
+ * sits under More options: a model of its own for its work, pictures, the sandbox, and which devices reach it (this
+ * computer always, each other one only when turned on).
+ * Where this computer has Full bot access on another computer, Lives on sits above the model (this computer by
+ * default), as it decides which models there are: a bot made there lives there, with that computer's models and devices,
+ * and this computer always reaches it. That computer stays picked while it is offline, leaves the list or does not answer: Create bot waits for it (#2746).
  * What the owner puts in, and the step, are the store's draft, so closing, a click beside the dialog or a remount never
  * loses them; once anything is put in, only Close or Escape closes the dialog. A refused create returns to the step
  * that can fix it. A create whose answer never came stays on its step as unconfirmed, through closing and opening
@@ -130,6 +130,8 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   if (target) lastHome.current = target.name
   const home = node ? target?.name ?? lastHome.current ?? 'The computer picked' : undefined
   const reachable = !node || Boolean(target && !target.offline)
+  // Lives on is asked only while there is another computer to pick, or one is picked.
+  const homes = Boolean(node) || livesOn.some((computer) => !computer.offline)
   // The computer picked as the reads below name it: its node, or '' for this computer.
   const here = node ?? ''
   // The computer picked whose models could not be read just now.
@@ -305,6 +307,14 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
           <textarea id="bot-new-text" className="bot-new-text" maxLength={500} value={draft.description} placeholder="For example: every morning, tell me which emails need a reply."
             onChange={(event) => editDraft({ description: event.target.value })} />
           <div className="bot-new-runs-on bot-new-model" data-testid="bot-new-model">
+            {homes && <div className="bot-new-row">
+              <span title="The computer that keeps the bot and does its work">Lives on</span>
+              <Select ariaLabel="Computer the new bot lives on" size="small" value={node ?? ''} disabled={busy} onChange={(value) => pickHome(value || null)}
+                title="Other computers show here where this computer has Full control"
+                options={[{ value: '', label: 'This computer' }, ...livesOn.map((computer) => ({ value: computer.node, label: computer.offline ? `${computer.name} · offline` : computer.name, ...(computer.offline ? { disabled: true } : {}) })),
+                  // The computer picked stays shown when it leaves the list.
+                  ...(node && !target ? [{ value: node, label: `${home} · no access`, disabled: true }] : [])]} />
+            </div>}
             {(!noAi || Boolean(choices.unavailableProviders?.length)) && <BotModelRows {...modelRows} rows={NEW_BOT_MODEL_ROW} />}
             {noAi && <div className="bot-new-row"><span>{choices.unavailableProviders?.length ? '' : 'Model'}</span><button type="button" className="bot-ghost-button" onClick={connectAi}>Connect an AI</button></div>}
           </div>
@@ -328,15 +338,11 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
         </>}
         {step === 'more' && <div className="bot-new-more" data-testid="bot-new-more">
           <div className="bot-new-runs-on" data-testid="bot-new-runs-on">
-            {(livesOn.length > 0 || node) && <div className="bot-new-row">
-              <span title="The computer that keeps the bot and does its work">Lives on</span>
-              <Select ariaLabel="Computer the new bot lives on" size="small" value={node ?? ''} disabled={busy} onChange={(value) => pickHome(value || null)}
-                title="Other computers show here where this computer has Full control"
-                options={[{ value: '', label: 'This computer' }, ...livesOn.map((computer) => ({ value: computer.node, label: computer.offline ? `${computer.name} · offline` : computer.name, ...(computer.offline ? { disabled: true } : {}) })),
-                  // The computer picked stays shown when it leaves the list.
-                  ...(node && !target ? [{ value: node, label: `${home} · no access`, disabled: true }] : [])]} />
+            {/* Computers this one can't make a bot on are listed greyed, with why. */}
+            {choices && !homes && choices.computers.length > 1 && <div className="bot-new-row">
+              <span>Computer</span>
+              <BotComputerSelect ariaLabel="New bot's computer" title="A bot runs on the computer it is made on" choices={choices} />
             </div>}
-            {choices && !(livesOn.length > 0 || node) && <NewBotComputer choices={choices} />}
             {choices && <BotModelRows {...modelRows} rows={NEW_BOT_WORK_ROW}
               {...(choices.imageProviders ? { image: { providers: choices.imageProviders, pick: draft.image, ...(choices.imagesMissing ? { missing: choices.imagesMissing } : {}), onPick: (image: BotModelPick | null) => editDraft({ image }) } } : {})} />}
           </div>
@@ -429,17 +435,6 @@ function NewBotSentSummary({ sent, providers }: { sent: NewBotSent; providers?: 
   return <dl className="bot-new-sent-summary" aria-label="What was sent">
     {rows.map(([term, value]) => <div key={term} className="bot-new-row"><dt>{term}</dt><dd title={value}>{value}</dd></div>)}
   </dl>
-}
-
-/** The computer the new bot runs on: this one (a picker once there are two or more, the others greyed). */
-function NewBotComputer({ choices }: { choices: BotRunsOnChoices }) {
-  const here = choices.computers.find((computer) => computer.id === choices.computer)
-  return <div className="bot-new-row">
-    <span>Computer</span>
-    {choices.computers.length > 1
-      ? <BotComputerSelect ariaLabel="New bot's computer" title="A bot runs on the computer it is made on" choices={choices} />
-      : <span className="bot-new-runs-on-computer" title="This computer. A bot runs on the computer it is made on.">{here?.name ?? 'This computer'}</span>}
-  </div>
 }
 
 /** New bot wherever it is opened from: it stays mounted whichever pane shows. */
