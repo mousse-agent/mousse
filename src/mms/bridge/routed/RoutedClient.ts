@@ -1,13 +1,14 @@
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
+import { busyError } from '../../../shared/net/busy'
 import {
   ROUTED_AGENT_KEY,
-  ROUTED_LARGE_READS,
   ROUTED_RUN_WAIT_DEADLINE_MS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_METHODS,
   ROUTED_REPLY_BLOB_VERSION,
   ROUTED_STAGE_PART_BYTES,
   ROUTED_STAGED_KEY,
+  isRoutedLargeRead,
   isRoutedPagedReply,
   isRoutedReply,
   routedKeysAt,
@@ -213,10 +214,7 @@ function versionsIn(value: unknown): Record<string, number> | undefined {
 
 export class RoutedClient {
   private readonly infoCache = new WeakMap<BridgeClient, Promise<PeerVersions | undefined>>()
-  private readonly large = new Map<
-    NodeId,
-    { running: number; waiting: Array<{ wake: () => void; busy: (error: unknown) => void }> }
-  >()
+  private readonly large = new Map<NodeId, { running: number; waiting: Array<() => void> }>()
   /** The last message call to each thread of each computer (`ORDERED_SENDS`): the next one waits for it. */
   private readonly lastSend = new Map<string, Promise<void>>()
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
@@ -397,17 +395,18 @@ export class RoutedClient {
     asked: AbortSignal
   ): Promise<RoutedReply> {
     const signal = AbortSignal.any([asked, AbortSignal.timeout(totalMs(method))])
-    const release = ROUTED_LARGE_READS.includes(method) ? await remoteCallWaiting('largeRead', () => this.enterLargeRead(node, signal, computer)) : undefined
+    const release = isRoutedLargeRead(method, sent) ? await remoteCallWaiting('largeRead', () => this.enterLargeRead(node, signal, computer)) : undefined
     try {
       const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true, ...(options.noRetry ? { noRetry: true } : {}) }
       return await this.invoke(node, computer, method, wire, sent, { ...options, signal })
-    } catch (error) {
-      // The computer said it is busy: the big reads waiting behind this one are told so now, not one pair at a time.
-      if (error instanceof DomainRpcError && error.code === 'rate_limited') release?.(error)
-      throw error
     } finally {
       release?.()
     }
+  }
+
+  /** Whether a message to the thread, or a person's answer in it, is on its way (`inOrder`). */
+  sending(node: NodeId, threadId: string): boolean {
+    return this.lastSend.has(`${node}\n${threadId}`)
   }
 
   /**
@@ -736,14 +735,13 @@ export class RoutedClient {
   }
 
   /**
-   * At most two big reads at once per computer: the owner refuses the third, so the third waits here. The release
-   * given the busy error of a read that ended so tells every read still waiting, which then fails with it.
+   * At most `ROUTED_LARGE_READS_PER_CALLER` big reads at once per computer: the owner refuses one more, so it waits here.
    */
   private async enterLargeRead(
     node: NodeId,
     signal: AbortSignal,
     computer: ComputerRef
-  ): Promise<(busy?: unknown) => void> {
+  ): Promise<() => void> {
     let entry = this.large.get(node)
     if (!entry) this.large.set(node, (entry = { running: 0, waiting: [] }))
     const slots = entry
@@ -754,13 +752,8 @@ export class RoutedClient {
           signal.removeEventListener('abort', give)
           resolve()
         }
-        const busy = (error: unknown): void => {
-          signal.removeEventListener('abort', give)
-          reject(error)
-        }
-        const waiter = { wake, busy }
         const give = (): void => {
-          const at = slots.waiting.indexOf(waiter)
+          const at = slots.waiting.indexOf(wake)
           if (at >= 0) slots.waiting.splice(at, 1)
           reject(
             this.deps.signal.aborted
@@ -776,17 +769,16 @@ export class RoutedClient {
         }
         if (signal.aborted) return give()
         signal.addEventListener('abort', give, { once: true })
-        slots.waiting.push(waiter)
+        slots.waiting.push(wake)
       })
     }
     slots.running += 1
     let released = false
-    return (busy?: unknown) => {
+    return () => {
       if (released) return
       released = true
       slots.running -= 1
-      if (busy !== undefined) for (const waiter of slots.waiting.splice(0)) waiter.busy(busy)
-      else slots.waiting.shift()?.wake()
+      slots.waiting.shift()?.()
       if (!slots.running && !slots.waiting.length) this.large.delete(node)
     }
   }
@@ -1039,9 +1031,9 @@ export class RoutedClient {
     try {
       return await readPagedReply(reply.paged, fetchPage, readWhole)
     } catch (error) {
+      // It gave way to newer answers before it was read: the read is asked again, as one refused as busy is (`invoke`).
       if (error instanceof DomainRpcError && error.code === 'page_expired')
-        // Held for a minute only; the caller asks for it again.
-        throw new DomainRpcError('result_expired', `The answer from ${computer.name} expired before it was read. Try again.`, { method, node })
+        throw busyError({ limit: 'routedPagesCallerBytes', side: 'other_computer' })
       throw error
     }
   }

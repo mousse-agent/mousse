@@ -711,7 +711,7 @@ export class EngineClient implements BridgeClient {
         waitingToReopen = false
         retried?.()
         const openedAt = Date.now()
-        const opened = new Channel(on.open(label, method))
+        const opened = new Channel(on.open(label, method, header.params))
         channel = opened
         let answered = false
         opened.onEnd((reason) => {

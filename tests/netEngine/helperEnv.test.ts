@@ -19,6 +19,10 @@ describe('helperEnv', () => {
     expect(Number(env.MOUSSE_NET_APP_CREDIT_BOT_RESERVE_BYTES)).toBeGreaterThanOrEqual(BOT_STREAMS * STREAM_CREDIT)
   })
 
+  it('has as many places on each connection as the app counts, so neither side is refused one the other sees free', () => {
+    expect(Number(helperEnv({}).MOUSSE_NET_STREAMS_PER_CONNECTION)).toBe(engineLimits().appStreamsPerConnection)
+  })
+
   it('keeps a limit set in the service environment', () => {
     expect(helperEnv({ MOUSSE_NET_APP_CREDIT_BUDGET_BYTES: '8388608' }).MOUSSE_NET_APP_CREDIT_BUDGET_BYTES).toBe('8388608')
   })

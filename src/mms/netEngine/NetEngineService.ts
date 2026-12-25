@@ -3535,7 +3535,12 @@ export class NetEngineService implements EngineDirectoryPort {
           }
         }
       },
-      attach: (connection) => this.attach(connection),
+      attach: (connection) => {
+        connection.onFull = () => {
+          for (const listener of [...this.fullListeners]) listener(connection.peer)
+        }
+        return this.attach(connection)
+      },
       name: () => this.selfName(),
       profile: () => helperProfileId(this.options.profileId)
     })
@@ -4166,6 +4171,12 @@ export class NetEngineService implements EngineDirectoryPort {
   onComputerStatus(listener: (node: NodeId) => void): () => void {
     return this.statuses.onChange((node) => listener(node))
   }
+  /** Hears each computer to which something that stays open waits for a place (`EngineConnection.onFull`). */
+  onFull(listener: (node: NodeId) => void): () => void {
+    this.fullListeners.add(listener)
+    return () => this.fullListeners.delete(listener)
+  }
+  private readonly fullListeners = new Set<(node: NodeId) => void>()
   online(node: NodeId): boolean {
     return this.computerStatus(node)?.kind === 'online'
   }

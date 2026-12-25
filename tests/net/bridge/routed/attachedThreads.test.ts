@@ -35,6 +35,7 @@ function setup(options: { row?: Loose; idleMs?: number; maxPerComputer?: number 
   const views = scriptedViews(() => world.online)
   const kept = new Map<string, { savedAt: number; data: string }>()
   const extras: Loose = {}
+  const sending = new Set<string>()
   const call = vi.fn(async (_node: NodeId, _method: string, _params: Loose): Promise<Loose> => {
     if (!world.online) throw computerOffline({ node: NODE, name: 'Studio' })
     return { agents: [], tasks: [], ...extras }
@@ -42,7 +43,7 @@ function setup(options: { row?: Loose; idleMs?: number; maxPerComputer?: number 
   const make = () =>
     new AttachedThreads({
       services: { events: { emit: (event: Loose) => events.push(event.data) }, protocolSequence: () => events.length } as never,
-      client: { follow: views.follow, call } as never,
+      client: { follow: views.follow, call, sending: (_node: NodeId, id: string) => sending.has(id) } as never,
       copies: {
         copy: (_node, of) => kept.get((of as { thread: string }).thread),
         saveCopy: (_node, of, data) => void kept.set((of as { thread: string }).thread, { savedAt: Date.now(), data }),
@@ -61,6 +62,7 @@ function setup(options: { row?: Loose; idleMs?: number; maxPerComputer?: number 
     events,
     kept,
     extras,
+    sending,
     call,
     views,
     turn,
@@ -69,13 +71,22 @@ function setup(options: { row?: Loose; idleMs?: number; maxPerComputer?: number 
     },
     read: () => state.attached.snapshot(NODE, 't1') as Promise<Loose>,
     /** A window opens the thread and is given it live. */
-    async open(messages: Loose[] = [message('m1')], more: Loose = {}): Promise<Loose> {
-      state.attached.focus('window', NODE, 't1')
-      const reading = state.attached.snapshot(NODE, 't1') as Promise<Loose>
+    async open(messages: Loose[] = [message('m1')], more: Loose = {}, id = 't1'): Promise<Loose> {
+      state.attached.focus('window', NODE, id)
+      const reading = state.attached.snapshot(NODE, id) as Promise<Loose>
       await turn()
       views.opened.at(-1)!.full(thread(messages, more))
       return reading
     },
+    /** Opens each of these in turn, as a person who clicks through them: only the last is left in view. */
+    async visit(...threads: string[]): Promise<void> {
+      for (const id of threads) {
+        await this.open([message(`in-${id}`)], {}, id)
+        await vi.advanceTimersByTimeAsync(1_000)
+        if (id !== threads.at(-1)) state.attached.unfocus('window', NODE, id)
+      }
+    },
+    followed: () => state.attached.state().map((row) => row.threadId),
     last: () => views.opened.at(-1)!,
     /** The events since the last call, without the freshness ones. */
     heard: (): Array<[string, Loose]> =>
@@ -229,12 +240,61 @@ describe('a thread of another computer in view', () => {
     expect(t.attached.state()).toEqual([])
   })
 
-  it('makes room by letting go of the thread used longest ago, one in view last', async () => {
+  it('makes room by letting go of the thread used longest ago, never of one in view', async () => {
     const t = setup({ maxPerComputer: 2 })
-    t.attached.focus('window', NODE, 't1')
-    void t.attached.snapshot(NODE, 't2').catch(() => undefined)
+    await t.visit('t1', 't2')
     t.attached.focus('window', NODE, 't3')
-    expect(t.attached.state().map((row) => row.threadId)).toEqual(['t1', 't3'])
+    expect(t.followed()).toEqual(['t2', 't3'])
+    // All of them are in view: one more is followed too, and none of them stops being live without a word.
+    t.attached.focus('window', NODE, 't4')
+    expect(t.followed()).toEqual(['t2', 't3', 't4'])
+  })
+})
+
+describe('a connection with no place left for something that stays open', () => {
+  it('is given the place of the thread used longest ago that nobody has in view', async () => {
+    const t = setup()
+    await t.visit('t1', 't2', 't3')
+    t.attached.givePlace(NODE)
+    expect(t.followed()).toEqual(['t2', 't3'])
+    expect(t.views.opened[0]!.closed).toBe(true)
+    t.attached.givePlace(NODE)
+    // The one in view stays, however often a place is asked for.
+    t.attached.givePlace(NODE)
+    expect(t.followed()).toEqual(['t3'])
+  })
+
+  it('is not given the place of a thread a message is on its way to, or of one a window waits for', async () => {
+    const t = setup()
+    await t.visit('t1', 't2', 't3')
+    t.sending.add('t1')
+    t.attached.givePlace(NODE)
+    expect(t.followed()).toEqual(['t1', 't3'])
+    const waited = t.attached.snapshot(NODE, 't4').catch(() => undefined)
+    t.attached.givePlace(NODE)
+    expect(t.followed()).toEqual(['t1', 't3', 't4'])
+    t.sending.clear()
+    t.attached.givePlace(NODE)
+    expect(t.followed()).toEqual(['t3', 't4'])
+    t.attached.close()
+    await waited
+  })
+
+  it('shows the thread that gave way from its copy when it is opened again, then all that came meanwhile', async () => {
+    const t = setup()
+    await t.visit('t1', 't2')
+    t.attached.givePlace(NODE)
+    expect(t.followed()).toEqual(['t2'])
+    t.heard()
+    t.attached.focus('window', NODE, 't1')
+    const shown = await t.read()
+    expect(shown).toMatchObject({ savedCopy: true })
+    expect(ids(shown.messages)).toEqual(['in-t1'])
+    await t.turn()
+    t.last().full(thread([message('in-t1'), message('meanwhile-1', 1), message('meanwhile-2', 2)]))
+    expect(t.freshness()).toEqual({ threadId: ID, cached: false })
+    const all = t.heard().find(([type]) => type === 'thread.messages')![1]
+    expect(ids(all.messages)).toEqual(['in-t1', 'meanwhile-1', 'meanwhile-2'])
   })
 })
 

@@ -22,7 +22,6 @@ import {
   routedKeyForbidden,
   ROUTED_INBOX_ID_KEYS,
   ROUTED_JOB_ID_KEYS,
-  ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_LEDGER_RESULT_MAX_BYTES,
   ROUTED_LOCAL_LIST_FIELDS,
@@ -38,6 +37,7 @@ import {
   ROUTED_STAGE_ITEM_BYTES,
   ROUTED_STAGE_PART_BYTES,
   ROUTED_TRANSPORT_METHODS,
+  isRoutedLargeRead,
   isSendId,
   isStageId,
   routedNetMethod,
@@ -653,8 +653,8 @@ export class OwnerRoutes {
       // Nothing has run yet: a call that was cancelled before it started is a refusal, not an unknown outcome.
       if (context.signal.aborted)
         throw new DomainRpcError('cancelled', 'The request was cancelled before it started.')
-      // Reads whose result can be megabytes build several copies of it; a computer may have two under way.
-      if (ROUTED_LARGE_READS.includes(method)) {
+      // Reads whose result can be megabytes build several copies of it; a computer may have a few under way.
+      if (isRoutedLargeRead(method, params)) {
         this.enterLargeRead(node)
         entered = true
       }

@@ -26,8 +26,8 @@ interface Held {
 /**
  * Results of routed reads that did not fit one RPC reply. The owner serializes the reply once,
  * keeps it in memory (a read leaves nothing on disk) for a minute, and the caller fetches it in
- * pages with `routed.page`. Each caller holds at most four results and 32 MiB; a newer result
- * pushes out its oldest, so a caller that walks away cannot block itself.
+ * pages with `routed.page`. Each caller holds at most eight results and 36 MiB; a newer result
+ * pushes out its oldest that is not being read, so a caller that walks away cannot block itself.
  */
 export class ReplyPages {
   private readonly held = new Map<string, Held>()
@@ -39,25 +39,22 @@ export class ReplyPages {
     const bytes = Buffer.from(JSON.stringify(reply))
     if (bytes.length > ROUTED_PAGES_CALLER_BYTES) throw new NetError('too_large')
     this.expire()
-    const mine = (): Array<[string, Held]> =>
-      [...this.held].filter(([, entry]) => entry.caller === caller)
+    const mine = (): Held[] => [...this.held.values()].filter((entry) => entry.caller === caller)
     // A result let go while a whole read still has it (`read`) counts until that read ends.
-    const kept = (): number =>
-      [...this.reads.values()].reduce((sum, read) => sum + (read.dropped && read.caller === caller ? read.bytes : 0), 0)
-    let own = mine()
-    while (
-      own.length >= ROUTED_PAGES_PER_CALLER ||
-      own.reduce((sum, [, entry]) => sum + entry.bytes.length, 0) + kept() + bytes.length >
-        ROUTED_PAGES_CALLER_BYTES
-    ) {
-      if (!own.length) throw busyError({ limit: 'routedPagesCallerBytes', value: ROUTED_PAGES_CALLER_BYTES, side: 'this_computer' })
-      this.drop(own[0][0])
-      own = mine()
+    const kept = [...this.reads.values()].reduce((sum, read) => sum + (read.dropped && read.caller === caller ? read.bytes : 0), 0)
+    // The oldest gives way, but never one being read whole: letting go of it frees nothing until that read ends, and
+    // cuts the read off.
+    const giveWay = (limit: string, value: number, of: (entry: Held) => boolean): void => {
+      const oldest = [...this.held].find(([id, entry]) => of(entry) && !this.reads.has(id))
+      if (!oldest) throw busyError({ limit, value, side: 'this_computer' })
+      this.drop(oldest[0])
     }
-    while (this.total + bytes.length > ALL_CALLERS_BYTES && this.held.size)
-      this.drop(this.held.keys().next().value!)
-    if (this.total + bytes.length > ALL_CALLERS_BYTES)
-      throw busyError({ limit: 'routedPagesAllBytes', value: ALL_CALLERS_BYTES, side: 'this_computer' })
+    while (
+      mine().length >= ROUTED_PAGES_PER_CALLER ||
+      mine().reduce((sum, entry) => sum + entry.bytes.length, kept) + bytes.length > ROUTED_PAGES_CALLER_BYTES
+    )
+      giveWay('routedPagesCallerBytes', ROUTED_PAGES_CALLER_BYTES, (entry) => entry.caller === caller)
+    while (this.total + bytes.length > ALL_CALLERS_BYTES) giveWay('routedPagesAllBytes', ALL_CALLERS_BYTES, () => true)
     const id = randomUUID()
     this.held.set(id, { caller, bytes, expiresAt: this.clock.now() + ROUTED_PAGES_TTL_MS })
     this.total += bytes.length
@@ -98,7 +95,7 @@ export class ReplyPages {
    * One read of a result `caller` holds, whole (`whole`), for a stream on the bulk lane: `held()` says whether it is
    * still held as it was, and `release()` ends the read. A caller has at most `ROUTED_REPLY_READS_PER_CALLER` under way;
    * one more is refused busy (it reads in pages). The bytes of a read stay in memory until it ends, held or not, and stay
-   * counted in the caller's 32 MiB and the computer's total until then: a newer result that does not fit is refused busy.
+   * counted in the caller's 36 MiB and the computer's total until then: a newer result that does not fit is refused busy.
    */
   read(caller: NodeId, id: string): { bytes: Buffer; held(): boolean; release(): void } | undefined {
     const bytes = this.whole(caller, id)
@@ -157,9 +154,10 @@ export class ReplyPages {
     return [...this.held.values()].filter((entry) => !caller || entry.caller === caller).length
   }
 
+  /** A result being read whole is held until that read ends, however slow the link. */
   private expire(): void {
     const now = this.clock.now()
-    for (const [id, entry] of [...this.held]) if (entry.expiresAt <= now) this.drop(id)
+    for (const [id, entry] of [...this.held]) if (entry.expiresAt <= now && !this.reads.has(id)) this.drop(id)
   }
   private drop(id: string): void {
     const entry = this.held.get(id)

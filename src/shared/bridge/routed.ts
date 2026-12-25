@@ -1257,9 +1257,10 @@ export const ROUTED_PAGES_TTL_MS = 60_000
 /**
  * Results held for one caller at once, and their bytes. A newer one pushes out the oldest. Eight, so a caller that reads
  * several pictures ahead (a thread's replies, a chat's attachments) still finds the first when it comes to fetch it.
+ * The bytes hold as many of the largest answers (8 MiB, a third more as text) as there are large reads at once.
  */
 export const ROUTED_PAGES_PER_CALLER = 8
-export const ROUTED_PAGES_CALLER_BYTES = 32 * 1024 * 1024
+export const ROUTED_PAGES_CALLER_BYTES = 36 * 1024 * 1024
 
 /**
  * Staged values: one at most 25 MiB (the blob store's bound), per caller and in total, and how long each is kept. A
@@ -1324,7 +1325,18 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'review.turnFile',
   'runs.events'
 ]
-export const ROUTED_LARGE_READS_PER_CALLER = 2
+/**
+ * Three: many small pictures from far away come sooner than with two, and one read held up by slow work there leaves two
+ * more. They share one link, so with more than three the first large picture comes much later on a slow one.
+ */
+export const ROUTED_LARGE_READS_PER_CALLER = 3
+/**
+ * Whether a call is one of them. A thread's snapshot without its transcript is small: it is what a window reads beside
+ * the thread's view when it opens one, which never waits behind pictures, files and diffs.
+ */
+export const isRoutedLargeRead = (method: string, params: unknown): boolean =>
+  ROUTED_LARGE_READS.includes(method) &&
+  !(method === 'thread.snapshot' && (params as { transcript?: unknown } | null)?.transcript === false)
 
 /**
  * What a computer says when this device's terminals are off there. A window cannot read the reason of an
@@ -1406,10 +1418,9 @@ export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply =>
 export const ROUTED_REPLY_BLOB_VERSION = 1
 /**
  * Whole reads of held replies one caller has under way at once. A read keeps its bytes until it ends, even once they
- * are let go, so this bounds them; one more is refused busy and read in pages. Each stream already takes the link's
- * whole bandwidth.
+ * are let go; one more is refused busy and read in pages. As many as the large reads, so none of those is.
  */
-export const ROUTED_REPLY_READS_PER_CALLER = 2
+export const ROUTED_REPLY_READS_PER_CALLER = ROUTED_LARGE_READS_PER_CALLER
 
 /** What `routed.page` answers: one page of a paged reply. */
 export interface RoutedPage {

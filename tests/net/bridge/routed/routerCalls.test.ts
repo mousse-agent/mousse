@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NetError, newId, type NodeId, type RpcId } from '../../../../src/shared/net'
+import { ROUTED_LARGE_READS_PER_CALLER as atOnce } from '../../../../src/shared/bridge/routed'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../../../src/mms/protocol/types'
 import { atomicWriteJsonSync } from '../../../../src/mms/data/AtomicFs'
@@ -791,34 +792,33 @@ describe('a call that takes too long', () => {
       rpc: (method: string, params: unknown, options: { signal?: AbortSignal }) => {
         if (method !== 'routed.files.read') return real.rpc(method, params, options)
         reads += 1
-        if (reads > 2) return Promise.resolve({ ok: true, result: { content: 'later' } })
-        // The first two never answer; they end only when their call is cancelled.
+        if (reads > atOnce) return Promise.resolve({ ok: true, result: { content: 'later' } })
+        // The first ones never answer; they end only when their call is cancelled.
         return new Promise((_resolve, reject) =>
           options.signal?.addEventListener('abort', () => reject(new NetError('cancelled')), { once: true })
         )
       }
     }))
     await withClient(stuck, async () => {
-      const windows = [new AbortController(), new AbortController(), new AbortController()]
+      const windows = Array.from({ length: atOnce + 1 }, () => new AbortController())
       const call = (n: number) =>
         t.dispatch(
           'files.read',
           { threadId: id, path: 'a.txt' },
           { ...t.connection(`slot-${n}`), lifetime: windows[n].signal }
         )
-      const first = t.refused(call(0)),
-        second = t.refused(call(1))
-      await vi.waitFor(() => expect(reads).toBe(2), { timeout: 10_000 })
-      // The third waits for a slot; it is not sent while the two are stuck.
-      const third = call(2)
+      const held = windows.slice(0, atOnce).map((_window, n) => t.refused(call(n)))
+      await vi.waitFor(() => expect(reads).toBe(atOnce), { timeout: 10_000 })
+      // The next waits for a slot; it is not sent while they are stuck.
+      const next = call(atOnce)
       await new Promise((resolve) => setTimeout(resolve, 300))
-      expect(reads).toBe(2)
-      windows[0].abort()
-      windows[1].abort()
-      expect((await first).code).toBe('cancelled')
-      expect((await second).code).toBe('cancelled')
-      await expect(third).resolves.toMatchObject({ content: 'later' })
-      expect(reads).toBe(3)
+      expect(reads).toBe(atOnce)
+      // Opening a thread does not wait behind them: what is read beside its view is small.
+      await expect(t.dispatch('thread.snapshot', { threadId: id, transcript: false })).resolves.toBeDefined()
+      for (const window of windows.slice(0, atOnce)) window.abort()
+      expect((await Promise.all(held)).map((error) => error.code)).toEqual(held.map(() => 'cancelled'))
+      await expect(next).resolves.toMatchObject({ content: 'later' })
+      expect(reads).toBe(atOnce + 1)
     })
   }, 60_000)
 
@@ -834,19 +834,18 @@ describe('a call that takes too long', () => {
           : real.rpc(method, params, options)
     }))
     await withClient(stuck, async () => {
-      const windows = [new AbortController(), new AbortController(), new AbortController()]
+      const windows = Array.from({ length: atOnce + 1 }, () => new AbortController())
       const calls = windows.map((window, n) =>
         t.refused(
           t.dispatch('files.read', { threadId: id, path: 'a.txt' }, { ...t.connection(`wait-${n}`), lifetime: window.signal })
         )
       )
       await new Promise((resolve) => setTimeout(resolve, 300))
-      windows[2].abort()
+      windows[atOnce].abort()
       // It gave up waiting for one of this computer's own slots for that computer: busy, not an unanswered call.
-      expect((await calls[2]).code).toBe('rate_limited')
-      windows[0].abort()
-      windows[1].abort()
-      await Promise.all(calls.slice(0, 2))
+      expect((await calls[atOnce]).code).toBe('rate_limited')
+      for (const window of windows) window.abort()
+      await Promise.all(calls)
     })
   }, 60_000)
 })
