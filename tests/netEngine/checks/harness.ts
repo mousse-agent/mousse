@@ -43,7 +43,6 @@ import { fingerprintOf } from '../../../src/mms/netEngine/pairing'
 import type { EnginePeerRow, EnginePeerStore } from '../../../src/mms/netEngine/store'
 import type { NodeId } from '../../../src/shared/net'
 import type { Whose } from '../../../src/shared/people'
-import { mine, peopleOf } from '../../access/people'
 import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
@@ -942,9 +941,8 @@ export class Fabric {
 
   /**
    * Pairs two computers through their windows and waits for both rows to read Connected. By default the caller
-   * also pairs back. Each says the other is `whose` (one of its owner's own when
-   * nobody is named). Answers each computer's
-   * local id for the other.
+   * says the owner's computer is mine, so it pairs back; without `back` it is somebody's with Off, and only used. The
+   * owner says the caller's is `whose` (its own when nobody is named). Answers each computer's local id for the other.
    */
   async pair(
     owner: Computer,
@@ -958,7 +956,7 @@ export class Fabric {
     try {
       joined = await caller.dispatch(
         'netEngine.join',
-        { ticket: invite.uri, ...(back ? {} : { back, share: [] }) },
+        { ticket: invite.uri, ...(back ? { whose: 'me' } : { whose: { name: 'Lee', level: 'off' } }) },
         true
       )
     } finally {
@@ -967,7 +965,6 @@ export class Fabric {
     let callerOnOwner: NodeId
     if (back) {
       callerOnOwner = await connectedBothWays(owner, caller)
-      mine(peopleOf(caller.mms), joined.node)
     } else {
       await eventually(() => {
         const row = rowFor(owner, caller)

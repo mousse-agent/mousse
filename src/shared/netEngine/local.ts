@@ -482,8 +482,9 @@ export interface NetEngineNeedsUpdate {
 }
 
 /**
- * Another computer asks this owner for `level` here (`netEngine.access.answer {node, request, yes, whose?}`):
- * one that does nothing here yet, or one that wants more. Without `whose` the person who has it gets that level.
+ * Another computer asks this owner for `level` here: one that does nothing here yet, or one that wants more.
+ * `netEngine.access.answer {node, request, yes, whose}` says whose it is; for a person who has it already,
+ * `{node, request, yes, level?, projects?}` gives them that level, and without `level` the one asked for.
  */
 export interface NetEngineAccessAsk {
   node: string
@@ -1024,7 +1025,7 @@ export interface NetEngineJoinPreview {
   destinations: TicketDestination[]
   /**
    * This computer's routes of the kinds the link reaches the other computer by (a tailnet address for a link over
-   * Tailscale): with "Also let" the other computer reaches this one the same way, so pairback sends them unticked.
+   * Tailscale): when it may use this one, the other computer reaches this one the same way, so pairback sends them unticked.
    * Absent from an older service.
    */
   sameWay?: Array<{ route: string; label: string; cls: RouteClass }>

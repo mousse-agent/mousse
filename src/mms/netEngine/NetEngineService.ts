@@ -1483,16 +1483,15 @@ export class NetEngineService implements EngineDirectoryPort {
   /**
    * Connect on a ticket (§1.3): its destinations are approved, and `share` (some of `shareable()`, ticked under
    * "Also share") goes in pairback beside this computer's LAN routes. `arrival: 'link'`: it came as a Send link
-   * (§5.3), whatever its kind says. `back: false` pairs one way: this computer uses the other and lets nothing in.
+   * (§5.3), whatever its kind says. `whose` the other computer is says whether it is let in too (`letsIn`).
    */
   async join(
     ticket: string,
-    share: readonly string[] = [],
-    arrival?: 'link',
-    back = true,
-    confirmed?: string
+    { share = [], arrival, confirmed, whose }: { share?: readonly string[]; arrival?: 'link'; confirmed?: string; whose?: Whose } = {}
   ): Promise<EnginePeerRow> {
     const started = this.require()
+    const { host, routes } = readTicket(ticket)
+    const back = this.letsIn(whose, host)
     const allowed = this.shareable()
     const unknown = share.find((route) => !allowed.includes(route))
     if (unknown !== undefined)
@@ -1500,14 +1499,43 @@ export class NetEngineService implements EngineDirectoryPort {
         details: { reason: 'bad_share' }
       })
     // Both ways: the other computer reaches this one the way this one reaches it, without a tick.
-    const shared = back ? [...new Set([...this.sameWays(ticket), ...share])] : [...share]
+    const shared = back ? [...new Set([...this.sameWays(routes), ...share])] : []
     await this.tellName()
     return started.pairing.join(ticket, {
       share: shared,
       ...(arrival ? { arrival } : {}),
       ...(confirmed ? { confirmed } : {}),
-      ...(back ? {} : { back: false })
+      back,
+      ...(whose !== undefined ? { whose } : {})
     })
+  }
+
+  /** Connect on Pair with IP: as `join`, but the address names no computer yet. Without `whose` it may do here what it could. */
+  async joinDirect(address: string, code: string, whose: Whose | undefined): Promise<string> {
+    const { pairing } = this.require()
+    const back = whose === undefined ? ('stays' as const) : this.letsIn(whose)
+    await this.tellName()
+    return pairing.joinDirect(address, code, {
+      back,
+      ...(back === true ? { share: this.sameWays([`tcp://${address}`]) } : {}),
+      ...(whose !== undefined ? { whose } : {})
+    })
+  }
+
+  /**
+   * Whether a computer joined now may use this one too: it is let in for somebody who may do something here, and only
+   * used when it is somebody's with Off. Without `whose` that is whoever has the computer `host` already; nobody does nothing.
+   */
+  private letsIn(whose: Whose | undefined, host?: string): boolean {
+    if (whose !== undefined && typeof whose !== 'string') return whose.level !== 'off'
+    const { peers, rt } = this.require()
+    if (whose === undefined) {
+      const node = host && peers.placedBefore(host)
+      return !!node && rt.people.personOf(node).level !== 'off'
+    }
+    const person = rt.people.list().find(({ id }) => id === whose)
+    if (!person) throw new NetError('bad_request', 'There is no such person here.')
+    return person.level !== 'off'
   }
 
   /** "How will it connect?": each way and whether a code made for it now would work (`routes.available`). */
@@ -1665,6 +1693,7 @@ export class NetEngineService implements EngineDirectoryPort {
       now: () => Date.now() / 1000,
       exclusive: (endpoint, work) => (this.sshHost ? this.sshHost.locked(endpoint, work) : work()),
       settled: async (endpoint) => this.started?.pairing.settled(endpoint),
+      place: (node, whose) => this.place(node, whose),
       joined: (row) => {
         this.started?.pairing.unpark(row.localId)
         if (!this.started?.sessions.online(row.localId))
@@ -1688,6 +1717,7 @@ export class NetEngineService implements EngineDirectoryPort {
    */
   async sshConnect(choice: Parameters<SshAdd['connect']>[0]): Promise<EnginePeerRow> {
     const started = this.require()
+    this.letsIn(choice.whose)
     // Route setup, whichever way it goes: a computer already paired gets only the SSH route.
     // The list session 1 answered in this add: Connect signs in once more only for prepare (§3.4: four
     // connections per add).
@@ -1711,6 +1741,7 @@ export class NetEngineService implements EngineDirectoryPort {
       }
       const { ssh: _on, ...waysOff } = paired.waysOff ?? {}
       started.peers.update(paired.localId, { ssh, waysOff })
+      if (choice.whose !== undefined) this.place(paired.localId, choice.whose)
       await this.setAddresses({ ...paired, ssh, waysOff }, paired.addresses ?? [])
       return started.peers.get(paired.localId)!
     }
@@ -1930,9 +1961,9 @@ export class NetEngineService implements EngineDirectoryPort {
         const mapped = loopbackClass(item.route)
         return { ...item, ...(mapped ? { cls: mapped } : {}), automatic: automatic(item.route) }
       }),
-      sameWay: this.sameWays(ticket).flatMap((route) => this.shareEntry(route)),
+      sameWay: this.sameWays(facts.routes).flatMap((route) => this.shareEntry(route)),
       shareable: this.shareable()
-        .filter((route) => !this.sameWays(ticket).includes(route))
+        .filter((route) => !this.sameWays(facts.routes).includes(route))
         .flatMap((route) => this.shareEntry(route))
     }
   }
@@ -1945,17 +1976,11 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * This computer's routes of the kinds the ticket reaches the other computer by (§1.3): a computer reached over
-   * Tailscale reaches this one over Tailscale too. With "Also let" they go in pairback without a tick, beside the LAN
+   * This computer's routes of the kinds the other computer is reached by (§1.3): one reached over
+   * Tailscale reaches this one over Tailscale too. When it may use this computer they go in pairback without a tick, beside the LAN
    * routes that always go; the other kinds stay under "Also share".
    */
-  private sameWays(ticket: string): string[] {
-    let hints: string[]
-    try {
-      hints = readTicket(ticket).routes
-    } catch {
-      return []
-    }
+  private sameWays(hints: readonly string[]): string[] {
     const kinds = new Set<string>(
       ticketDestinations(hints, !packagedBuild())
         .map((item) => loopbackClass(item.route) ?? item.cls)
@@ -3060,10 +3085,10 @@ export class NetEngineService implements EngineDirectoryPort {
       helper: () => this.helper,
       level: (node) => rt.people.personOf(node).level,
       place: (node, whose) => this.place(node, whose),
-      raise: (node, level) => {
+      raise: (node, level, chosen) => {
         const person = rt.people.personOf(node)
         if (isUnplaced(person, node)) return false
-        if (person.level !== 'full') rt.people.change(person.id, { level })
+        if (person.id !== ME && (chosen || person.level !== 'full')) rt.people.change(person.id, chosen ?? { level })
         return true
       },
       granted: (node) => this.granted(node),

@@ -369,7 +369,7 @@ export const NET_ENGINE_HELP = `Usage:
   mousse-cli net-engine status
   mousse-cli net-engine devices
   mousse-cli net-engine invite --way lan|tailnet|public|tunnel|relay
-  mousse-cli net-engine join <link> [--both] [--yes]
+  mousse-cli net-engine join <link> [--yes]
   mousse-cli net-engine remove <device>
   mousse-cli net-engine addresses <device> <route>...
   mousse-cli net-engine routes [--lan on|off] [--tailnet on|off] [--public <host:port>] [--tunnel <url>] [--port <N>] [--test]
@@ -390,9 +390,8 @@ join opens a link from Add a device: it shows the other computer's name (as the 
 whether that id is the one on the other computer's screen. A link with a six-digit code, made by an older version,
 asks for that code instead. It lists the addresses it will contact and asks before dialling. The id and the code are
 checked at the terminal only, never from an argument or a pipe; without a terminal join refuses. --yes skips only
-the address question and also needs a terminal. join pairs one
-way, as Mousse does by default: this computer uses the other one, and the other one can't use this one. --both also
-lets the other computer use this one.
+the address question and also needs a terminal. It asks whose the other computer is, which says what it may do here:
+nothing typed, or somebody with Off, and only this computer uses the other one. ssh add asks it too.
 remove ends a pairing on both computers.
 addresses sets the addresses this computer dials a device at, replacing the ones set before: tcp://host:port,
 wss://host/.../mousse-net/1, ws://127.0.0.1:port/.../mousse-net/1 for a tunnel client on this computer, or ssh://.

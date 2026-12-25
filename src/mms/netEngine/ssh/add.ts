@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { NetError } from '../../../shared/net/errors'
 import { isSshParked, type NetEngineSshParked } from '../../../shared/netEngine/local'
+import type { Whose } from '../../../shared/people'
 import { HELPER_FAILED, helperCode, helperWhy } from '../helper/appChannel'
 import type { EngineHelper } from '../helper/connections'
 import { engineLimits } from '../limits'
@@ -69,6 +70,8 @@ export interface SshAddPort {
   exclusive?<T>(endpoint: string, work: () => Promise<T>): Promise<T>
   /** Waits for the removals of `endpoint` under way here, before that lock is taken. */
   settled?(endpoint: string): Promise<void>
+  /** Saves whose the computer of `node` is, once it is added. */
+  place(node: EnginePeerRow['localId'], whose: Whose): void
   /** A device paired already took the SSH route (`row`): it may be dialled again now. */
   joined?(row: EnginePeerRow): void
   /** The owner trusted the host key of `routeId` (`host`): parked logins to that host may be tried again. */
@@ -190,6 +193,8 @@ export interface SshChoice {
   newLabel?: string
   /** The shell session 1 learned; this add's own when not given. */
   shell?: SshShell
+  /** Whose that computer is; unset, it stays whose it was. */
+  whose?: Whose
 }
 
 /** Whether an unfinished add is for the same login and profile as this Connect. */
@@ -353,7 +358,7 @@ export class SshAdd {
       const under = this.preparings.get(open.localId)
       if (under) return under
       const { routeId } = open.ssh!
-      const row = this.port.peers.update(open.localId, { ssh: { ...open.ssh!, ...routeOf(choice, this.shellFor(choice.routeId)) } })!
+      const row = this.port.peers.update(open.localId, { ssh: { ...open.ssh!, ...routeOf(choice, this.shellFor(choice.routeId)), whose: choice.whose } })!
       if (routeId !== choice.routeId) this.forgetRoute(routeId)
       try {
         return await this.prepare(row)
@@ -377,7 +382,8 @@ export class SshAdd {
         requestId,
         issuedAt: Math.floor(this.port.now()),
         ...(choice.selector ? { selector: choice.selector } : { newLabel: choice.newLabel }),
-        ...routeOf(choice, this.shellFor(choice.routeId))
+        ...routeOf(choice, this.shellFor(choice.routeId)),
+        whose: choice.whose
       },
       pairedAt: Date.now()
     })
@@ -482,15 +488,16 @@ export class SshAdd {
     if (!/^[0-9a-f]{2,}$/i.test(identity)) throw refusal('remote_failed', 'It named no computer.', ssh.host)
     const name = typeof reply.name === 'string' && reply.name ? reply.name : (ssh.host ?? row.name)
     const selector = typeof reply.selector === 'string' ? reply.selector : ssh.selector
+    const { whose, ...asked } = ssh
     const journal: EngineSshJournal = {
-      ...ssh,
+      ...asked,
       ...(selector ? { selector } : {}),
       shell,
       startsAtLogin: reply.starts_at_login === true
     }
     // A removal of that computer here takes the same lock: neither undoes the other.
     await this.port.settled?.(identity)
-    const work = () => this.record(row, identity, name, journal)
+    const work = () => this.record(row, identity, name, journal, whose)
     return this.port.exclusive ? this.port.exclusive(identity, work) : work()
   }
 
@@ -502,7 +509,8 @@ export class SshAdd {
     row: EnginePeerRow,
     identity: string,
     name: string,
-    journal: EngineSshJournal
+    journal: EngineSshJournal,
+    whose: Whose | undefined
   ): Promise<EnginePeerRow> {
     const { peers } = this.port
     // The owner removed this row here while B answered: nothing is recorded over the removal.
@@ -537,6 +545,11 @@ export class SshAdd {
     const saved = now
       ? peers.absorb([row.localId], now.localId, joinedOverSsh(now, journal))!
       : this.recordNew(row, identity, name, journal)
+    try {
+      if (whose !== undefined) this.port.place(saved.localId, whose)
+    } catch {
+      // That person went while B answered: its owner here is asked again, on the Devices page.
+    }
     if (now?.ssh?.routeId && now.ssh.routeId !== journal.routeId) this.forgetRoute(now.ssh.routeId)
     this.port.changed()
     helper.claim(identity)

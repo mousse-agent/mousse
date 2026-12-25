@@ -88,7 +88,7 @@ describe('phase1a.pair-offline', () => {
     const ticket = await step(undefined, () => link.ask('invite', { name: 'mac' }))
     const started = Date.now()
     const joined = await step('not_paired', () =>
-      pc.dispatch('netEngine.join', { ticket }, true).catch((error: unknown) => {
+      pc.dispatch('netEngine.join', { ticket, whose: 'me' }, true).catch((error: unknown) => {
         throw Object.assign(new Error(`join: ${String(error)}`), { code: codeOf(error) })
       })
     )
