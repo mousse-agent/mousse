@@ -16,6 +16,7 @@ import { EnginePlusGroup, EnginePlusOffGroup, PlusSignInError } from './EnginePl
 import { legacyOn, useLegacyNet } from './legacyRows'
 import { takeOfferedPairLink, useOfferedPairLink } from './PairLinkHost'
 import { hostLabel } from './plusRows'
+import { useAskOnPage } from './AskHost'
 import { useEngineStatus } from './useEngineStatus'
 import { plusWhenOn } from './usePlusAccount'
 import { AddDevice } from './page/AddDevice'
@@ -73,6 +74,7 @@ const FEW = 5
  * may do here, or a device face to face with this computer. What needs the owner is listed above everything.
  */
 export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNode } = {}) {
+  useAskOnPage()
   const { status, read } = useEngineStatus()
   const legacy = useLegacyNet()
   const v1On = legacyOn(legacy.status)

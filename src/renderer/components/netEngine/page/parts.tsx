@@ -1,5 +1,4 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { ChevronLeft } from '../../../lib/icons'
 import type { BotLook } from '../../../../shared/bots/personal/look'
 import { BotFace } from '../../bots/face/BotFace'
 import { hasOpenDialog } from '../../ui/Modal'

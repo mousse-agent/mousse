@@ -790,8 +790,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   font-weight: 500;
 }
 
-.dp-head,
-.dp-page-head {
+.dp-head {
   display: flex;
   flex: none;
   align-items: center;
@@ -800,18 +799,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   padding-bottom: 7px;
   border-bottom: 1px solid var(--ui-line);
   box-sizing: border-box;
-}
-
-.dp-page-head {
-  gap: 6px;
-}
-
-.dp-page-head > .dp-icon:last-child {
-  margin-right: -5px;
-}
-
-.dp-page-head > .dp-icon:first-child {
-  margin-left: -6px;
 }
 
 .dp-head-icon {

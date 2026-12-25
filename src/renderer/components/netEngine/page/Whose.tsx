@@ -120,7 +120,11 @@ export function LevelQuestion({
         disabled={disabled}
         onChange={(level) => level && onChange({ ...value, level })}
       />
-      {value.level === 'full' && <p className="who-full">{FULL_WORDS}</p>}
+      {value.level === 'full' && (
+        <p className="who-full" title="Two people who don’t trust each other need two user accounts on their computer.">
+          {FULL_WORDS}
+        </p>
+      )}
       {value.level === 'read' && (
         <ProjectTicks value={value.projects} tickable={tickable} disabled={disabled} onChange={(projects) => onChange({ ...value, projects })} />
       )}

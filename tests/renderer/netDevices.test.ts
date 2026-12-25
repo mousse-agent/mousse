@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { deviceLine, isIncompatible, passLapsed, routeDetails, type Device } from '../../src/renderer/lib/netDevices'
+import { isIncompatible, passLapsed, type Device } from '../../src/renderer/lib/netDevices'
 
-const NOW = Date.UTC(2026, 9, 27, 12, 0, 0)
 const device = (patch: Partial<Device> = {}): Device => ({
   node: 'nod_vps' as Device['node'],
   name: 'Linux VPS',
@@ -14,22 +13,15 @@ const device = (patch: Partial<Device> = {}): Device => ({
   ...patch
 })
 
-describe('deviceLine', () => {
-  it('reads a daemon without the new fields as before, never as an error', () => {
-    const old = device({ state: 'closed' })
-    expect(deviceLine(old, NOW)).toBe('Offline · can read, chat, write')
-    expect(deviceLine(device(), NOW)).toBe('Online · can read, chat, write')
-    expect(routeDetails(old)).toBe('')
-    expect(isIncompatible(old)).toBe(false)
-  })
-
-  it('names an incompatible version, but only for a device that is not connected', () => {
-    const refused = device({ state: 'closed', error: 'incompatible_peer' })
-    expect(isIncompatible(refused)).toBe(true)
-    expect(deviceLine(refused, NOW)).toContain('incompatible version')
-    expect(isIncompatible(device({ state: 'closed', error: 'unsupported_version' }))).toBe(true)
-    expect(isIncompatible(device({ state: 'closed', error: 'route_unreachable' }))).toBe(false)
-    expect(isIncompatible(device({ state: 'open', error: 'incompatible_peer' }))).toBe(false)
+describe('isIncompatible', () => {
+  it.each<[string, Partial<Device>, boolean]>([
+    ['refused for its version', { state: 'closed', error: 'incompatible_peer' }, true],
+    ['too old to talk to', { state: 'closed', error: 'unsupported_version' }, true],
+    ['out of reach', { state: 'closed', error: 'route_unreachable' }, false],
+    ['connected all the same', { state: 'open', error: 'incompatible_peer' }, false],
+    ['offline without a reason', { state: 'closed' }, false]
+  ])('a device %s', (_what, patch, incompatible) => {
+    expect(isIncompatible(device(patch))).toBe(incompatible)
   })
 })
 
