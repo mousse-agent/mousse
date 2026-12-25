@@ -3551,7 +3551,7 @@ export class OrchestratorService extends EventEmitter {
         ...((item.mode ?? mode) !== undefined ? { mode: normalizeChatMode(item.mode ?? mode) } : {}),
         ...(item.subagentNotice?.length ? { subagentNotice: item.subagentNotice } : {}),
         steered: true,
-        ...(item.spoken && origin?.kind !== 'agent' ? { spoken: true, saidAt: item.enqueuedAt } : {}),
+        ...(item.spoken && origin?.kind !== 'agent' && this.isOwners(item.starter) ? { spoken: true, saidAt: item.enqueuedAt } : {}),
         ...(origin?.kind === 'agent' ? { origin } : {})
       }
       const write = { msgId: item.id, transcript: [message] }
@@ -16319,6 +16319,11 @@ export class OrchestratorService extends EventEmitter {
     if (state === 'dispatched') this.releaseSessionClaim(session, itemId, ownerToken)
   }
 
+  /** Whether what `starter` started is this computer's owner's own; not known is no. */
+  private isOwners(starter: Starter | undefined): boolean {
+    return starter !== undefined && this.runEngine.store.sameStarter('local', starter)
+  }
+
   /**
    * Coherently accept user input into messages + native context with a single persist.
    * On failure without durable provenance: roll back in-memory mutations and resync observers.
@@ -16397,7 +16402,7 @@ export class OrchestratorService extends EventEmitter {
     const silentNotice: ChatMessage | null = scheduled && displayUserMessage
       ? { id: uuidv4(), role: 'user', content: this.scheduledNotice(scheduled), timestamp: new Date().toISOString(), hidden: true }
       : null
-    const said = spoken && displayUserMessage && !agent && !scheduled
+    const said = spoken && displayUserMessage && !agent && !scheduled && runId !== undefined && this.isOwners(this.runEngine.store.starterOf(runId))
     const waited = said && queueItemId ? (this.queueStore?.list(session.threadId) ?? session.queue).find((item) => item.id === queueItemId) : undefined
     const addedMessage: ChatMessage = {
       id: uuidv4(),

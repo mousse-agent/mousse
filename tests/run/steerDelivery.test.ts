@@ -26,6 +26,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, DeliveryTrigger, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { ChatMessage } from '../../src/shared/types'
+import type { Starter } from '../../src/shared/accessByPerson'
+import { newId } from '../../src/shared/net'
 import { putTakeaway } from '../../src/mms/run/delegation/forkedSubagent'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -293,6 +295,18 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
       const row = w.userRows().find((message) => message.content === text)!
       expect(Date.parse(row.saidAt!)).toBeLessThan(Date.parse(row.timestamp))
     }
+  })
+
+  it("keeps as said only what the owner said, on any device of theirs: not a guest's words, nor those of nobody known", async () => {
+    const w = world()
+    const [phone, guest] = [newId('node'), newId('node')]
+    const mine: Starter[] = ['local', phone]
+    w.d.engine.store.setStarterAccess({ mayStart: () => true, sameStarter: (a, b) => a === b || (mine.includes(a) && mine.includes(b)) })
+    for (const starter of ['local', phone, guest, 'unknown'] as Starter[]) {
+      await w.d.orch.send({ content: starter, spoken: true }, false, { starter, threadId: w.thread.id, clientRequestId: `said-${starter}` })
+      await w.idle(starter)
+    }
+    expect(w.userRows().map((message) => [message.content, message.spoken === true])).toEqual([['local', true], [phone, true], [guest, false], ['unknown', false]])
   })
 
   it('what was not heard waits for the next words again when the steer it went with was refused or stopped', async () => {

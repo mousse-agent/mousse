@@ -1469,7 +1469,7 @@ export class BotChatService {
           clientRequestId: input.clientRequestId,
           activationId,
           lane: 'chat',
-          ...(input.spoken ? { spoken: true as const } : {}),
+          ...(input.spoken && this.engine.isOwners(starterOfOwner(owner)) ? { spoken: true as const } : {}),
           ...(replyTo ? { replyTo: replyTo.id } : {}),
           ...(answers ? { questionId: answers.id } : {})
         })

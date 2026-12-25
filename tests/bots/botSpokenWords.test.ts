@@ -97,6 +97,9 @@ it('keeps which of the owner\'s messages were said in voice chat, after bots.db 
   const kept = (text: string) => f.store.message(rowOf(text)!.id)
   expect(kept('Said this')).toMatchObject({ spoken: true })
   expect(kept('Typed this')).not.toHaveProperty('spoken')
+  // A device nobody has said is the owner's.
+  await say('A guest said this', 'v3', { from: { node: 'nod_guest' } })
+  expect(kept('A guest said this')).not.toHaveProperty('spoken')
 })
 
 describe('words said over a question', () => {

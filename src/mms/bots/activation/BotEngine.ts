@@ -14744,6 +14744,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     else this.store.setStarter(workId, next)
   }
 
+  /** Whether what `starter` sent is this computer's owner's own, from any computer of theirs; not known is no. */
+  isOwners(starter: Starter): boolean {
+    return this.host.runs()?.store.sameStarter('local', starter) ?? starter === 'local'
+  }
+
   /** Whose the work is from its next turn on: only what they add may join it. */
   private starterOfWork(work: BotActivationRow): Starter {
     return readStarter(work.trigger.nextStarter ?? work.trigger.starter)
