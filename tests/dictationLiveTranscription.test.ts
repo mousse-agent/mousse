@@ -262,6 +262,20 @@ describe('words while the user speaks', () => {
     expect(await text).toBe('one two')
   })
 
+  it('a turn that ends where its pause pass ended is not heard twice, whatever its last milliseconds hold', async () => {
+    const { live, passes, hear } = await dictate()
+    const sound = new Float32Array(1.216 * RATE)
+    sound.set(speech(1))
+    sound.set(speech(0.016), 1.2 * RATE)
+    hear(sound.subarray(0, 1024 * 16))
+    await passes[0]!.answer('one')
+    hear(sound.subarray(1024 * 16))
+    const text = live.flush()
+    await passes[1]!.answer('one two')
+    expect(await Promise.race([text, new Promise((done) => setTimeout(done, 50))])).toBe('one two')
+    expect(passes).toHaveLength(2)
+  })
+
   it('a turn cut before the pause does not get the pass over the whole', async () => {
     const { live, passes, hear } = await dictate()
     hear(speech(1.6))
