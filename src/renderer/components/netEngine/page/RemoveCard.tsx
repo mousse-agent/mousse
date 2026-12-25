@@ -21,7 +21,8 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
   const hand = !!view.engine && !view.fromAccount
   const [hosts, setHosts] = useState<Array<NetEngineRemovalHost & { grant: number }>>([])
   const [also, setAlso] = useState(true)
-  const identity = !!page.status?.identity
+  const { place } = page
+  const identity = !!page.status?.identity && page.can('netEngine.removeEverywhere.plan')
   useEffect(() => {
     if (!hand || !identity) return
     let live = true
@@ -69,7 +70,7 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
     <>
       <b>Remove {name}?</b>
       <p className="dp-muted">
-        {view.online ? 'It disconnects now, here and on it.' : 'It’s gone from here now. It drops this computer when it’s next online.'} To use it again, pair it
+        {view.online ? `It disconnects now, ${place.at} and on it.` : `It’s gone from ${place.other ? place.name : 'here'} now. It drops ${place.name} when it’s next online.`} To use it again, pair it
         again.
       </p>
       {hosts.length > 0 && (
