@@ -26,6 +26,8 @@ export const world = {}
 
 /** `id` on `to` as `from` names it (`<node>:<id>`). */
 const qualified = (from, to, id) => `${ids[from][to]}:${id}`
+/** On pc, laptop belongs to somebody with `level`, or for `full` to its owner as before. */
+const place = (level) => sessions.pc.must('people.place', { device: ids.pc.laptop, whose: level === 'full' ? 'me' : { name: 'Guest', level } })
 const local = (id) => id.slice(id.indexOf(':') + 1)
 /** One answer in a few words: `ok 12 ms`, or its kind, code and time. */
 /** A call waiting on a link that went silent says "no answer" within this: the engine's liveness bound (1 s + 13 s), plus slack. */
@@ -328,11 +330,12 @@ export const CHECKS = [
   },
   {
     id: 'terminal-files',
-    title: "Terminal and Files on a pc thread from laptop; denied while pc's Terminal switch is off",
+    title: "Terminal and Files on a pc thread from laptop; denied while laptop's person is Read-only on pc",
     async run() {
+      await place('read')
       const denied = await sessions.laptop.call('pty.create', { threadId: world.thread, agentId: SHELL })
-      expectKind('pty.create with terminal off', denied, ['denied'])
-      await sessions.pc.must('bridge.policy', { node: ids.pc.laptop, terminal: true })
+      expectKind('pty.create at Read-only', denied, ['denied'])
+      await place('full')
       const opened = await untilWorks('laptop', 'pty.create', { threadId: world.thread, agentId: SHELL }, 15_000)
       const ptyId = opened.answer.result.ptyId
       const marker = `xdev-${randomBytes(4).toString('hex')}`
@@ -349,7 +352,7 @@ export const CHECKS = [
       if (!entries.some((entry) => (entry.name ?? entry.path) === 'README.md')) fail(`files.list has no README.md: ${JSON.stringify(entries).slice(0, 200)}`)
       const read = await sessions.laptop.call('files.read', { threadId: world.thread, path: 'README.md' })
       if (!JSON.stringify(expectOk('files.read', read)).includes('hello')) fail(`files.read did not return the file: ${JSON.stringify(read.result).slice(0, 200)}`)
-      return { result: 'PASS', detail: `off: ${said(denied)}; open ${opened.ms} ms, output ${echoed.ms} ms, close ${killed.ms} ms; files.list ${list.ms} ms, files.read ${read.ms} ms` }
+      return { result: 'PASS', detail: `Read-only: ${said(denied)}; open ${opened.ms} ms, output ${echoed.ms} ms, close ${killed.ms} ms; files.list ${list.ms} ms, files.read ${read.ms} ms` }
     }
   },
   {
@@ -372,23 +375,20 @@ export const CHECKS = [
   },
   {
     id: 'bot-access-level',
-    title: "Bot access level on laptop's feed: Use, then Full",
+    title: "Bot access level on laptop's feed: Read-only, then Full",
     async run() {
       const row = async () => (await sessions.laptop.must('bots.remote.list')).bots.find((bot) => bot.id === qualified('laptop', 'pc', world.pcBot.id))
-      await sessions.pc.must('bridge.policy', { node: ids.pc.laptop, bots: 'use' })
-      const atUse = await until(async () => {
-        const found = await row()
-        return found && found.lives?.level !== 'full' && found
-      }, 20_000, 250)
-      if (atUse.timedOut) fail(`at Use the feed row is ${JSON.stringify(await row())}`)
-      const refused = await sessions.laptop.call('bots.update', { botId: qualified('laptop', 'pc', world.pcBot.id), description: 'changed at Use' })
-      expectKind('bots.update at Use', refused, ['denied'])
-      await sessions.pc.must('bridge.policy', { node: ids.pc.laptop, bots: 'full' })
+      await place('read')
+      const atRead = await until(async () => (await row())?.lives?.level !== 'full', 20_000, 250)
+      if (atRead.timedOut) fail(`at Read-only the feed row is ${JSON.stringify(await row())}`)
+      const refused = await sessions.laptop.call('bots.update', { botId: qualified('laptop', 'pc', world.pcBot.id), description: 'changed at Read-only' })
+      expectKind('bots.update at Read-only', refused, ['denied'])
+      await place('full')
       const atFull = await until(async () => (await row())?.lives?.level === 'full', 20_000, 250)
       if (atFull.timedOut) fail(`at Full the feed row is ${JSON.stringify(await row())}`)
       const allowed = await sessions.laptop.call('bots.update', { botId: qualified('laptop', 'pc', world.pcBot.id), description: 'The xdev-e2e bot on pc, changed at Full.' })
       expectOk('bots.update at Full', allowed)
-      return { result: 'PASS', detail: `Use shown ${atUse.ms} ms, update refused (${said(refused)}); Full shown ${atFull.ms} ms, update ${allowed.ms} ms` }
+      return { result: 'PASS', detail: `Read-only shown ${atRead.ms} ms, update refused (${said(refused)}); Full shown ${atFull.ms} ms, update ${allowed.ms} ms` }
     }
   },
   {

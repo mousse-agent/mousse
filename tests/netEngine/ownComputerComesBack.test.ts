@@ -6,7 +6,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { give, own, personHere } from '../access/people'
 import { accountReservation, type EnginePeerStore } from '../../src/mms/netEngine/store'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
 import { Account, computer, fabricOf, sleep } from './linkStateKit'
@@ -30,15 +30,11 @@ afterAll(async () => {
   await fabric.close()
 }, 60_000)
 
-const VIEW = accessPreset('view').fields
-const WORK = accessPreset('work').fields
-const FULL = accessPreset('full').fields
 const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
 const nodeOf = (on: Computer, other: Computer) => rowFor(on, other)!.localId
 const recordOf = (on: Computer, other: Computer) => network.peersOf(on.endpoint).includes(other.endpoint)
 const grantOf = (on: Computer, other: Computer) => network.grantsAt(on.endpoint).find((grant) => grant.caller === other.endpoint)?.grant
 const opens = (from: Computer, on: Computer) => from.dispatch('projects.open', { node: nodeOf(from, on), path: fabric.folder() })
-const saved = (on: Computer, node: NodeId) => on.mms.net.runtime().policy.saved(node)
 
 async function two(name: string): Promise<{ desk: Computer; attic: Computer; account: Account }> {
   const desk = await computer(fabric, `${name}-desk`), attic = await computer(fabric, `${name}-attic`)
@@ -60,7 +56,7 @@ async function bothWork(a: Computer, b: Computer): Promise<void> {
 /** The owner of `on` lets `other` in, which the Mousse ID only links. */
 async function lets(on: Computer, other: Computer): Promise<void> {
   await eventually(() => expect(rowFor(on, other)).toMatchObject({ state: 'connected' }))
-  await on.dispatch('bridge.policy', { node: nodeOf(on, other), blocked: false }, true)
+  own(on, nodeOf(on, other))
 }
 
 /** `desk` let `attic` in by an Allow and uses it too: the row such a pairing has, and the helper's record for it. */
@@ -72,6 +68,8 @@ async function allowedAndUsed(name: string) {
   await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account', state: 'connected' }))
   expect(rowFor(desk, attic)?.computerBinding).toBeUndefined()
   peersOf(desk).update(nodeOf(desk, attic), { ways: null })
+  // An Allow through the account says nothing of whose it is: its owner does.
+  await lets(desk, attic)
   await lets(attic, desk)
   await bothWork(desk, attic)
   return pair
@@ -110,9 +108,9 @@ describe('a computer of the Mousse ID that signs out and in again', { timeout: 6
         account.answers()
       }
       account.signIn(attic)
-      // That version dropped what its owner had given it.
+      // That version dropped whose it was.
       await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
-      expect(saved(desk, nodeOf(desk, attic)).blocked).toBe(true)
+      expect(personHere(desk, nodeOf(desk, attic))).toMatchObject({ name: '', level: 'off' })
       await lets(desk, attic)
       await bothWork(desk, attic)
     }
@@ -130,48 +128,40 @@ describe('a computer of the Mousse ID that signs out and in again', { timeout: 6
     await bothWork(desk, attic)
   })
 
-  it('blocked here before, it comes back blocked, and is let in once its owner unblocks it', async () => {
-    const { desk, attic, account } = await signedOutTheOldWay('blocked', (on, node) =>
-      on.dispatch('bridge.policy', { node, ...FULL, blocked: true }, true))
+  it('that was Off here before comes back Off, and is let in once its owner says so', async () => {
+    const { desk, attic, account } = await signedOutTheOldWay('blocked', async (on, node) => give(on, node, 'off'))
     await fabric.restartEngine(desk)
     account.answers()
     account.signIn(attic)
     await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
     const node = nodeOf(desk, attic)
     await sleep(500)
-    expect(saved(desk, node).blocked).toBe(true)
+    expect(personHere(desk, node).level).toBe('off')
     await expect(opens(attic, desk)).rejects.toBeDefined()
-    await desk.dispatch('bridge.policy', { node, blocked: false }, true)
+    own(desk, node)
     await bothWork(desk, attic)
   })
 
-  it.each([
-    ['less than the default', VIEW, VIEW],
-    ['settings of its own', { ...WORK, maxPermissionMode: 'ask', agentReach: 'none' }, { ...WORK, maxPermissionMode: 'ask', agentReach: 'none' }],
-    ['more than the default', FULL, WORK]
-  ] as const)('let in by an Allow with %s, it comes back with no more than that, or the default', async (name, given, back) => {
-    const { desk, attic, account } = await allowedAndUsed(`level-${name.split(' ')[0]}`)
-    await desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), ...given }, true)
+  it.each(['off', 'read', 'full'] as const)('let in by an Allow for somebody who has %s, it comes back as that person\'s', async (level) => {
+    const { desk, attic, account } = await allowedAndUsed(`level-${level}`)
+    give(desk, nodeOf(desk, attic), level)
+    const kim = personHere(desk, nodeOf(desk, attic))
     account.signOut(attic)
     await eventually(() => expect(rowFor(desk, attic)).toBeUndefined())
     await fabric.restartEngine(desk)
     account.answers()
     account.signIn(attic)
     await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
-    expect(saved(desk, nodeOf(desk, attic))).toMatchObject(back)
+    expect(personHere(desk, nodeOf(desk, attic))).toEqual(kim)
   })
 
-  it.each([
-    ['blocked as well', { ...VIEW, blocked: true }, VIEW],
-    ['that was picked and not used yet', VIEW, VIEW],
-    ['above the default', FULL, WORK]
-  ] as const)('a level still saved for its Allow holds: %s', async (name, given, back) => {
-    const { desk, attic, account } = await signedOutTheOldWay(`saved-${name.split(' ')[0]}`)
+  it('whose an Allow not used yet said it is still holds', async () => {
+    const { desk, attic, account } = await signedOutTheOldWay('saved')
     const kept = peersOf(desk).pendingAccess(accountReservation(attic.endpoint))
-    desk.mms.net.runtime().policy.set(kept, given)
+    give(desk, kept, 'read')
     account.signIn(attic)
     await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
-    expect(saved(desk, nodeOf(desk, attic))).toMatchObject({ ...back, blocked: 'blocked' in given })
+    expect(personHere(desk, nodeOf(desk, attic))).toMatchObject({ name: 'Kim', level: 'read' })
     expect(peersOf(desk).reserved(accountReservation(attic.endpoint))).toBeUndefined()
   })
 })

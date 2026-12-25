@@ -95,7 +95,7 @@ describe('threads answered as a bot', () => {
       onChange: (listener) => { listeners.add(listener); return () => listeners.delete(listener) }
     }
     const list = (reader: string) => readLists(mms, reader).threads.find((row) => row.id === thread.id)
-    const source = () => new ThreadSource(mms, new MmsRemoteBackend(mms), thread.id, { of: () => 'ask', onChange: () => () => undefined })
+    const source = () => new ThreadSource(mms, new MmsRemoteBackend(mms), thread.id)
     const snapshot = (reader: string) => (readSource(source(), reader) as { thread: Thread }).thread
     for (const read of [list, snapshot]) {
       expect(read('reached')).toMatchObject({ answeredAs: thread.answeredAs })

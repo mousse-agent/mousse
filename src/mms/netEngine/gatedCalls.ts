@@ -66,7 +66,7 @@ export async function reachForEditor(gate: StatusGate, node: NodeId, signal?: Ab
     if (!(error instanceof DomainRpcError)) throw error
     const reason = (error.details as { reason?: unknown } | undefined)?.reason
     const failure =
-      error.code === 'computer_forbidden' && (reason === 'capability' || reason === 'setting_off')
+      error.code === 'computer_forbidden' && reason === 'capability'
         ? reason
         : EDITOR_FAILURES[error.code]
     if (failure) throw new TunnelError(failure, error.message)

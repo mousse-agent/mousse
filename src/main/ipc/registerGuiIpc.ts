@@ -32,14 +32,13 @@ import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
-import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD, BOTS_FOR_DEVICE_METHODS } from '../../shared/bots/personal/deviceAccess'
 import { BOT_GRANT_METHODS, BOT_OFFER_METHODS } from '../../shared/bots/personal/offers'
 import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
 import { SECRET_METHODS } from '../../shared/secretRequests'
 import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
 import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
-import { REMOTE_DEVICES_METHODS } from '../../shared/bridge/remoteDevices'
+import { PEOPLE_METHODS } from '../../shared/people'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
 /**
  * Phase 3 GUI IPC: protocol-backed agent-chat/project/thread/queue + Electron-local UI.
@@ -89,8 +88,7 @@ import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictu
 import { createSiteFaviconCache } from '../siteFavicons'
 import { startFileDrag } from './fileDragIpc'
 import { nodeOfThread, remoteRoute } from '../remoteEditorFlow'
-import { EDITOR_PROXY_READY, type RemoteAskResult, type RemoteOpenResult, type RemoteRoute } from '../../shared/remoteEditor'
-import { askForEditorAccess } from '../remoteEditorAsk'
+import { EDITOR_PROXY_READY, type RemoteOpenResult, type RemoteRoute } from '../../shared/remoteEditor'
 import { refreshApplicationMenu } from '../applicationMenu'
 import { setGuestShortcuts } from '../menu/guestShortcutForward'
 import type { ShortcutOverrides } from '../../shared/commands'
@@ -342,15 +340,13 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...ROLLOUT_METHOD_LIST,
   ...BRIDGE_HUB_LOCAL_METHODS,
   ...BRIDGE_ACTIVITY_METHODS,
+  'threads.senders',
   ...BRIDGE_LISTS_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
   ...BOTS_ELSEWHERE_METHODS,
   ...REMOTE_THREAD_BROWSER_METHODS,
   ...BOT_MARK_METHODS,
   ...BOTS_WORK_METHODS,
-  ...BOT_DEVICE_METHODS,
-  BOT_OFFERS_SWITCH_METHOD,
-  ...BOTS_FOR_DEVICE_METHODS,
   ...BOT_OFFER_METHODS,
   ...BOT_GRANT_METHODS,
   ...AUTOMATIONS_METHODS,
@@ -362,7 +358,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'quickActions.get',
   'quickActions.change',
   'projects.open',
-  ...REMOTE_DEVICES_METHODS,
+  ...PEOPLE_METHODS,
+  'devices.read',
   ...BUG_REPORT_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,
@@ -1169,24 +1166,6 @@ export function registerGuiIpc(
     notification.show()
   }
 
-  /** Another of the user's computers asks to open its editor here (shell access): a desktop notification; the window holds the Allow / Not now prompt. */
-  const notifyRemoteEditorAsk = (device: string): void => {
-    if (!Notification.isSupported()) return
-    const notification = new Notification({
-      title: 'Mousse',
-      body: `Let ${device}’s editor connect to this computer? Gives shell access.`
-    })
-    notification.on('click', () => {
-      const win = getMainWindow()
-      if (win && !win.isDestroyed()) {
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
-      }
-    })
-    notification.show()
-  }
-
   /** Another of the user's computers opened its first terminal on this one: said in a desktop notification. */
   const notifyRemoteTerminal = (device: string, threadName: string): void => {
     if (!Notification.isSupported()) return
@@ -1560,7 +1539,6 @@ export function registerGuiIpc(
       const threadName = typeof info?.threadName === 'string' ? info.threadName : ''
       if (info?.kind === 'remote-terminal') notifyRemoteTerminal(device, threadName)
       if (info?.kind === 'remote-editor') notifyRemoteEditor(device)
-      if (info?.kind === 'remote-editor-ask') notifyRemoteEditorAsk(device)
       if (info?.kind === 'remote-work') notifyRemoteWork(device, threadName)
       if (info?.kind === 'remote-project') notifyRemoteProject(device, typeof info.projectName === 'string' ? info.projectName : '')
     }
@@ -4774,11 +4752,6 @@ export function registerGuiIpc(
     const { kind } = await remoteRoute((method, params) => guiMms.request(method, params), node, { proxyReady: EDITOR_PROXY_READY })
     return { kind }
   })
-  // Asks the computer that runs the thread to allow editor connections from this one. A person there answers.
-  registerHandler('editors:askAccess', async (_e, threadId: string): Promise<RemoteAskResult> =>
-    askForEditorAccess((method, params) => guiMms.request(method, params), threadId)
-  )
-
   registerHandler('github:status', async () => {
     const response = await guiMms.request<{ availability: unknown }>('github.status')
     return response.availability

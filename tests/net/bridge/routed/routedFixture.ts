@@ -21,7 +21,6 @@ import {
   type RoutedReply
 } from '../../../../src/shared/bridge/routed'
 import { newId, type NodeId } from '../../../../src/shared/net'
-import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { fixture, resources } from '../hub/fixture'
 import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { botFixture, createBot, type BotFixture } from '../../../bots/botFixture'
@@ -65,7 +64,6 @@ export function testClock(
 }
 
 export interface RoutedOwnerOptions {
-  maxMode?: PermissionMode
   /** Offers staged uploads, with these limits (bytes); `freeBytes` stands for the disk's free space. */
   staging?: { item?: number; caller?: number; total?: number; ttlMs?: number; diskReserve?: number; freeBytes?: () => number | undefined }
   clock?: Clock
@@ -91,9 +89,8 @@ export interface RoutedOwnerOptions {
 export async function routedOwner(options: RoutedOwnerOptions = {}) {
   const f = await fixture()
   const clock = options.clock ?? systemClock
-  const { policy } = f
+  const { people } = f
   const audit = new SqliteBridgeAudit(f.targetDb, systemClock)
-  if (options.maxMode) policy.set(f.callerNode, { maxPermissionMode: options.maxMode })
   const folder = options.staging ? stagingFolder() : undefined
   const staging = options.staging
     ? new RoutedStaging({
@@ -109,7 +106,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
   const routes = new OwnerRoutes({
     services: f.mms,
     rpc: f.targetRpc,
-    policy,
+    people,
     audit,
     clock,
     track: (work) => work,
@@ -194,7 +191,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
   return {
     f,
     routes,
-    policy,
+    people,
     audit,
     staging,
     /** Where `staging` keeps values sent a part at a time, for a second `RoutedStaging` that stands for a restart. */

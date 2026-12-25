@@ -21,8 +21,8 @@
  *   `consumed`, before it is dropped. The rows' states then are written to `at-kill.json`;
  * - `steer-held`: as `tool`; `next` is steered and waits for a compaction the turn runs, never offered. An offer would
  *   be written to `cuts.log`;
- * - `steer-held-device`: as `steer-held`, but `next` is a steer with no queue item of its own (a device's limited
- *   steer, `steerThread` with a permission limit stricter than the turn's): the turn may not take it, so it waits in
+ * - `steer-held-stricter`: as `steer-held`, but `next` is a steer with no queue item of its own (an agent's in a
+ *   stricter mode than the turn's, `steerThread`): the turn may not take it, so it waits in
  *   the queue as a turn of its own when the process dies;
  * - `approval`: the provider waits for a saved approval;
  * - `question`: the provider waits for an answer to a question.
@@ -46,7 +46,7 @@ import { isOpenActivityRow } from '../../src/mms/run/restartNote'
 import type { ChatMessage } from '../../src/shared/types'
 import { phase6Daemon } from '../run/phase6Fixture'
 
-type Scenario = 'starting' | 'accepted' | 'accepted-switched' | 'streaming' | 'tool' | 'uncertain' | 'steer' | 'steer-taken' | 'steer-two-drains' | 'steer-two-drains-ack' | 'steer-held' | 'steer-held-device' | 'approval' | 'question'
+type Scenario = 'starting' | 'accepted' | 'accepted-switched' | 'streaming' | 'tool' | 'uncertain' | 'steer' | 'steer-taken' | 'steer-two-drains' | 'steer-two-drains-ack' | 'steer-held' | 'steer-held-stricter' | 'approval' | 'question'
 const [mode, home, scenario] = process.argv.slice(2) as ['first' | 'restart', string, Scenario | undefined]
 const accepted = scenario === 'accepted' || scenario === 'accepted-switched'
 const twoDrains = scenario === 'steer-two-drains' || scenario === 'steer-two-drains-ack'
@@ -83,7 +83,7 @@ class KillAdapter implements ProviderAdapter {
       sink.text({ phase: 'start', content: '', contentIndex: 0 })
       sink.text({ phase: 'delta', content: 'partial reply', contentIndex: 0 })
       sink.progress()
-      if (scenario === 'tool' || scenario === 'uncertain' || scenario === 'steer-held' || scenario === 'steer-held-device') {
+      if (scenario === 'tool' || scenario === 'uncertain' || scenario === 'steer-held' || scenario === 'steer-held-stricter') {
         host.tools.toolLedger?.start({ id: 'call-read', name: scenario === 'uncertain' ? 'bash' : 'read_file', arguments: { path: 'a.txt' } } as never)
         sink.tool({
           kind: 'mcp_tool_call', phase: 'start', callId: 'call-read', title: 'Read', summary: 'Read a.txt', details: [],
@@ -91,7 +91,7 @@ class KillAdapter implements ProviderAdapter {
         } as never)
       }
       if (scenario === 'approval' || scenario === 'question') this.ask?.(input.threadId, scenario === 'approval')
-      if (scenario === 'steer-held' || scenario === 'steer-held-device') {
+      if (scenario === 'steer-held' || scenario === 'steer-held-stricter') {
         // A person's steer goes in at once and waits only for a compaction (#1456): one runs for the rest of the turn.
         sink.compaction('start')
       }
@@ -112,7 +112,7 @@ class KillAdapter implements ProviderAdapter {
             return
           }
           // Offered while the compaction runs: it should have waited.
-          if (scenario === 'steer-held' || scenario === 'steer-held-device') appendFileSync(marker('cuts.log'), `${batch.text}\n`)
+          if (scenario === 'steer-held' || scenario === 'steer-held-stricter') appendFileSync(marker('cuts.log'), `${batch.text}\n`)
           // Taken at the turn's end, which never comes.
           delivery.rejected(batch.token, { until: 'turn_end' })
         }
@@ -201,9 +201,9 @@ async function first(): Promise<void> {
   void d.orch.send('cut', false, { starter: 'local', threadId: thread.id, clientRequestId: 'c-1' })
   await waitFor(() => existsSync(marker('at-point')), 'the turn at its point')
   if (scenario === 'approval' || scenario === 'question') await waitFor(() => d.questions.listPendingForThread(thread.id).length === 1, 'the pending question')
-  if (scenario === 'steer-held-device') {
-    // A device's limited steer: no queue item of its own when it is sent. The turn may not take it: it waits as a turn.
-    if (!d.orch.steerThreadOrEnqueue(thread.id, 'next', { starter: 'local', permissionMode: 'ask' }).steered) throw new Error('the steer was refused')
+  if (scenario === 'steer-held-stricter') {
+    // An agent's steer in a stricter mode: no queue item of its own when it is sent. The turn may not take it: it waits as a turn.
+    if (!d.orch.steerThread(thread.id, 'next', undefined, undefined, undefined, 'ask', { starter: 'local' })) throw new Error('the steer was refused')
     await waitFor(() => d.engine.queue.list(thread.id).some((item) => item.content === 'next' && item.intent !== 'steer' && item.state === 'pending'), 'the steer queued as a turn')
     await new Promise<void>((resolve) => setTimeout(resolve, 200))
     d.save(thread.id)

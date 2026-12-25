@@ -5,7 +5,6 @@ import { asCreateScheduledJobInput } from '../protocol/validators'
 import { computeNextRun, cronProblem } from '../scheduled/computeNextRun'
 import { botScheduleProblem, botWhenOf } from '../scheduled/botJobs'
 import { isExpired } from '../scheduled/agentJobLimits'
-import type { SavedDevice } from '../../shared/bots/personal/definition'
 
 /**
  * Automation drafts: what the Automation manager (or a bot) builds from a person's words, in the contract of the v4
@@ -69,7 +68,7 @@ export interface DraftAuthor extends DraftWriter {
 }
 
 /** Who calls `automation_update` or `automation_pause`: a bot, or any other agent's thread (the manager's included). */
-export type AutomationEditor = { starter: Starter } & ({ botId: string; device?: SavedDevice; ownerBegan: boolean } | { threadId: string; permissionMode?: PermissionMode })
+export type AutomationEditor = { starter: Starter } & ({ botId: string; ownerBegan: boolean } | { threadId: string; permissionMode?: PermissionMode })
 
 /** What the drafts keep beside a job: the chat it was made from and what "this" meant there (`AutomationRuns`). */
 export interface DraftMetaPort {
@@ -87,7 +86,7 @@ export interface AutomationDraftsDeps {
   remove(id: string): boolean
   pause(id: string, reason?: string, until?: string): ScheduledJob | null
   resume(id: string, starter: Starter): ScheduledJob | null
-  updateBotSchedule?(job: ScheduledJob, patch: ScheduledJobPatch, starter: Starter, editor: { device?: SavedDevice; ownerBegan: boolean }): ScheduledJob | null
+  updateBotSchedule?(job: ScheduledJob, patch: ScheduledJobPatch, starter: Starter, editor: { ownerBegan: boolean }): ScheduledJob | null
   projects(): Array<{ id: string; name: string }>
   thread(id: string): Pick<Thread, 'id' | 'projectId' | 'pullRequest' | 'archivedAt' | 'botOwned'> | undefined
   /** Whether the bot exists (and is not deleted). */
@@ -536,11 +535,11 @@ export class AutomationDrafts {
     }
     if (resume && isExpired(job, this.now())) fail('This automation has ended.')
     let updated: ScheduledJob | null = job
-    if (job.bot && 'botId' in editor && (changes.length || (resume && editor.device))) {
+    if (job.bot && 'botId' in editor && changes.length) {
       if (fields.project !== undefined || fields.permissionMode !== undefined || fields.result !== undefined) fail('Where the bot runs and what it may do are set by its grant.')
       if (fields.trigger && fields.trigger.kind !== 'time') fail('Only a time trigger can be changed here for a bot.')
       if (!this.deps.updateBotSchedule) fail('Bot schedules are not available now.')
-      updated = this.deps.updateBotSchedule(job, { name: fields.name, prompt: fields.prompt, schedule: fields.trigger?.schedule }, editor.starter, { device: editor.device, ownerBegan: editor.ownerBegan })
+      updated = this.deps.updateBotSchedule(job, { name: fields.name, prompt: fields.prompt, schedule: fields.trigger?.schedule }, editor.starter, { ownerBegan: editor.ownerBegan })
     } else if ('threadId' in editor && (changes.length || resume)) {
       const patch: Partial<ScheduledJob> = { starter: editor.starter }
       if (changes.length) {

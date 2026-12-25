@@ -2,9 +2,14 @@
  * The lists and a thread of a real computer, followed by two devices while anything happens there and to their
  * connections: each ends up with what a fresh read says, and is never sent a private thread or one of a bot's.
  */
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { ReaderView } from '../../../../src/mms/access/readerView'
 import type { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
 import { ListsSource, type ListsServices } from '../../../../src/mms/bridge/live/lists'
+import { LiveViews } from '../../../../src/mms/bridge/live/LiveViews'
+import { readerSources } from '../../../../src/mms/bridge/live/reader'
 import { ThreadSource } from '../../../../src/mms/bridge/live/thread'
 import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
 import type { PeerDirectory } from '../../../../src/mms/bridge/peers'
@@ -14,6 +19,7 @@ import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRoute
 import { RemoteThreadView } from '../../../../src/mms/bridge/routed/threadView'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
+import type { Person, ReaderLists, ReaderThreadState } from '../../../../src/shared/accessByPerson'
 import type { LiveBatch, LiveChange, LiveSubject } from '../../../../src/shared/bridge/live'
 import { applyLists, type ListsState } from '../../../../src/shared/bridge/liveLists'
 import { LiveReader } from '../../../../src/shared/bridge/liveReader'
@@ -30,22 +36,24 @@ beforeAll(async () => {
 }, 120_000)
 afterAll(cleanupAll)
 
+type OpenView = (caller: unknown, ...rest: any[]) => Promise<void>
+/** As the owner's bridge opens a view for a device now: every device is Full. */
+const asToday: OpenView = (caller, ...rest) =>
+  (t.owner.bridge as unknown as { openView(...args: unknown[]): ReturnType<BridgeProfileService['openView']> }).openView(caller, ...rest)
+
 /** A device's connection to the owner, as its engine serves one; `client` opens a new one after a drop. */
-function connection() {
+function connection(openView: OpenView) {
   let current: EngineClient | undefined
   const connect = async () => {
     const link = fakeLink({ ownerOnCaller: t.node, callerOnOwner: t.callerNode, grant: 'grant', endpoint: 'e' })
     new EngineHost(link.inbound, {
       gate: () => undefined,
+      allowed: () => ({ level: 'full', isMe: true }),
       check: () => undefined,
       caller: () => ({ node: t.callerNode, grant: 'grant' }) as never,
       revoked: () => new AbortController().signal,
       name: () => 'owner',
-      view: (_caller: unknown, ...rest: unknown[]) =>
-        (t.owner.bridge as unknown as { openView(...args: unknown[]): ReturnType<BridgeProfileService['openView']> }).openView(
-          t.callerHere,
-          ...rest
-        )
+      view: (_caller: unknown, ...rest: unknown[]) => openView(t.callerHere, ...rest)
     } as never)
     await sayHello(link.outbound)
     return link.outbound
@@ -61,8 +69,8 @@ function connection() {
   }
 }
 
-function follow(subject: LiveSubject, apply: (batch: LiveBatch) => void) {
-  const link = connection()
+function follow(subject: LiveSubject, apply: (batch: LiveBatch) => void, openView = asToday) {
+  const link = connection(openView)
   let received = ''
   let fulls = 0
   const reader = new LiveReader({
@@ -106,7 +114,6 @@ async function agree(fresh: () => unknown, shown: Array<() => unknown>, readers:
 }
 
 it('gives a terminal back soon after a device stopped showing it, also when a size of that device arrives late', async () => {
-  await t.policy({ terminal: true })
   const { ptyManager, threads } = t.owner
   const shells = fakeShells(ptyManager, cleanups)
   const thread = threads.createThread('A terminal', undefined, undefined, { started: true })
@@ -119,34 +126,6 @@ it('gives a terminal back soon after a device stopped showing it, also when a si
   await pause(50)
   ptyManager.resize(ptyId, 55, 20, t.callerNode)
   await vi.waitFor(() => expect(shells[0]!.pty.resizes).toEqual([[55, 40], [55, 20], [120, 30]]), 3_000)
-})
-
-it('says its Devices page changed when a bot is made, renamed or given to a device there, not when a bot does something', async () => {
-  const bots = t.owner.personalBots!
-  vi.spyOn(bots, 'enqueueChat').mockResolvedValue(undefined as never)
-  let state: ListsState | undefined
-  const said: Array<string | undefined> = []
-  const device = follow({ kind: 'lists' }, (batch) => {
-    state = 'full' in batch ? (batch.full as ListsState) : applyLists(state!, batch.changes)
-    if (state.devices !== said.at(-1)) said.push(state.devices)
-  })
-  /** Waits until the revision is still, after it moved past `count`. */
-  const moved = async (count: number) => {
-    await vi.waitFor(() => expect(said.length).toBeGreaterThan(count), 5_000)
-    await pause(150)
-    return said.length
-  }
-  let at = await moved(0)
-  const { id } = (await bots.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Ada', description: 'Ada', clientRequestId: 'devices-ada', access: { mode: 'this_computer' } })).bot
-  at = await moved(at)
-  await bots.service.update(id, { name: 'Eve' })
-  at = await moved(at)
-  t.owner.botDeviceAccess.set(id, { mode: 'chosen', nodes: [t.callerNode] })
-  at = await moved(at)
-  for (let i = 0; i < 5; i++) bots.events.emit('changed', { botId: id })
-  await pause(300)
-  expect(said.length).toBe(at)
-  device.reader.close()
 })
 
 describe.each([1, 2, 3])('anything happening there (seed %i)', (seed) => {
@@ -245,18 +224,115 @@ describe.each([1, 2, 3])('anything happening there (seed %i)', (seed) => {
     const shownOf = (state: { thread: unknown; messages: unknown; queue: unknown; pendingQuestions: unknown } | undefined) =>
       state && { thread: state.thread, messages: state.messages, queue: state.queue, pendingQuestions: state.pendingQuestions }
     const fresh = () =>
-      shownOf(readSource(new ThreadSource(t.owner, new MmsRemoteBackend(t.owner), thread.id, { of: () => 'full', onChange: () => () => undefined }), t.callerNode) as never)
+      shownOf(readSource(new ThreadSource(t.owner, new MmsRemoteBackend(t.owner), thread.id), t.callerNode) as never)
     await agree(fresh, views.map((view) => () => shownOf(view.read())), devices.map((device) => device.reader))
     for (const device of devices) device.reader.close()
   }, 60_000)
 })
 
-it('a page of a reply held for a device goes when the bots devices reach change, so it is read again with what they reach now', () => {
+describe.each([1, 2])('somebody who may read one of two projects (seed %i)', (seed) => {
+  it('ends up with what a fresh read says, and is never sent anything of the other', async () => {
+    const { threads, orchestrator, projects } = t.owner
+    const next = random(seed)
+    const folder = (name: string) => {
+      const path = join(t.owner.getProfileHomeDir(), `${name}-${seed}`)
+      mkdirSync(path)
+      return projects.openProject(path)
+    }
+    const [mine, others] = [folder('ticked'), folder('Hidden project')]
+    let person: Person = { id: 'sam', name: 'Sam', level: 'read', projects: [mine.id] }
+    const views = new LiveViews({
+      source: () => {
+        throw new Error('A reader was given the owner’s view.')
+      },
+      readers: readerSources(t.owner, () => person)
+    })
+    const open: OpenView = (caller, channel, subject, after, current) => views.open(subject, (caller as { node: never }).node, channel, after, current)
+    const view = new ReaderView(t.owner, () => person)
+    const make = (name: string, project: typeof mine, below?: string) => {
+      const { id } = threads.createThread(name, project.id, project.path, { started: true, worktreeEnabled: false })
+      if (below) threads.updateThreadMeta(id, { lineage: { parentThreadId: below, rootThreadId: below, relationship: 'subagent' } })
+      return id
+    }
+    const says = (id: string, content: string) =>
+      threads.mutateThreadData(id, () => ({ messages: [{ id: `m-${id}`, role: 'user', content, timestamp: new Date().toISOString() }] as never }))
+    const [followed, hidden] = [make('Followed', mine), make('Hidden thread', others)]
+    says(followed, 'A pelican was seen')
+    says(hidden, 'Hidden pelican')
+    const helper = make('Helper', others, followed)
+    make('Hidden helper', mine, hidden)
+
+    let shown: ReaderLists | undefined
+    let thread: ReaderThreadState | undefined
+    const lists = follow({ kind: 'lists' }, (batch) => {
+      shown = 'full' in batch ? (batch.full as ReaderLists) : (applyLists(shown as never, batch.changes) as never)
+    }, open)
+    const one = follow({ kind: 'thread', threadId: followed }, (batch) => {
+      if ('full' in batch) thread = batch.full as ReaderThreadState
+      else
+        for (const { type, data } of batch.changes as Array<{ type: string; data: any }>) {
+          if (type === 'thread.metadata') thread = { ...thread!, thread: data.thread }
+          else thread = { ...thread!, messages: [...thread!.messages.filter((row) => row.id !== data.message.id), data.message] }
+        }
+    }, open)
+    const ids = { mine: [followed], others: [hidden] }
+    for (let step = 0; step < 100; step++) {
+      const what = next(9)
+      const own = next(2) === 0
+      const list = own ? ids.mine : ids.others
+      const id = list[next(list.length)]!
+      const name = `${own ? 'Open' : 'Hidden'} ${seed}.${step}`
+      if (what < 2) list.push(make(name, own ? mine : others))
+      else if (what === 2) make(`${name} helper`, own ? others : mine, id)
+      else if (what === 3) threads.setThreadArchived(id, next(2) === 0)
+      else if (what === 4 && id !== followed && id !== hidden) says(id, `${name} pelican`)
+      else if (what === 5) lists.drop()
+      else if (what === 6) await one.move()
+      else if (what === 7)
+        orchestrator.emit('thread-message', {
+          threadId: own ? followed : hidden,
+          message: { id: `said-${step}`, role: 'assistant', content: name, timestamp: new Date().toISOString() }
+        })
+      else threads.updateThreadMeta(id, { name })
+      if (next(3) === 0) await pause(next(30))
+    }
+    threads.setThreadArchived(followed, false)
+    const sorted = (state: ReaderLists | undefined) => state && { ...state, threads: [...state.threads].sort((a, b) => (a.id < b.id ? -1 : 1)) }
+    const fresh = () => sorted({ kind: 'reader', projects: view.projects(), threads: view.threads() })
+    // The times that moved alone go with the next look around, so they are left out here.
+    const untimed = (state: ReaderLists | undefined) => state && { ...state, threads: state.threads.map((row) => ({ ...row, updatedAt: '' })) }
+    await agree(() => untimed(fresh()), [() => untimed(sorted(shown))], [lists.reader])
+    await agree(() => view.thread(followed), [() => thread?.thread], [one.reader])
+    expect(shown!.threads.length).toBeGreaterThan(3)
+    expect(shown!.projects).toEqual([{ id: mine.id, name: mine.name, order: 0 }])
+    expect(view.subagents(followed).map((row) => [row.id, row.projectId])).toContainEqual([helper, mine.id])
+
+    const found = await view.search('pelican', 200)
+    expect(found.map((hit) => hit.threadId)).toContain(followed)
+    expect(await view.messages(followed, `m-${followed}`)).toEqual({ messages: [] })
+    const received = lists.received() + one.received() + JSON.stringify(found)
+    for (const secret of ['Hidden', others.id, ...ids.others]) expect(received).not.toContain(secret)
+
+    // The project is unticked: both views end, and only the list is there again.
+    person = { ...person, projects: [others.id] }
+    views.recheck(true)
+    await agree(() => untimed(fresh()), [() => untimed(sorted(shown))], [lists.reader])
+    await vi.waitFor(() => {
+      if (one.reader.state !== 'refused') one.reader.retry()
+      expect(one.reader.state).toBe('refused')
+    }, 5_000)
+    for (const each of [lists, one]) each.reader.close()
+    views.close()
+  }, 60_000)
+})
+
+it('a page of a reply held for a device goes when a bot is made private, so it is read again with what they reach now', () => {
   const { pages } = (t.owner.bridge as unknown as { routes: OwnerRoutes }).routes
   const { id } = pages.hold(t.callerNode, { ok: true, result: 'names a bot'.repeat(10_000) })
   expect(pages.page(t.callerNode, id, 0)).toBeDefined()
-  t.owner.botDeviceAccess.set('b1', { mode: 'chosen', nodes: [t.callerNode] })
+  t.owner.botPrivacy.set('b1', true)
   expect(pages.page(t.callerNode, id, 0)).toBeUndefined()
+  t.owner.botPrivacy.set('b1', false)
 })
 
 it('a computer that is added is listed as soon as it connects, not at the next look around', () => {

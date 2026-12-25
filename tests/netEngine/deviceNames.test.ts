@@ -65,7 +65,7 @@ describe('a row takes the name its device says in hello', () => {
     const stop = approveAll(owner)
     let host: NodeId
     try {
-      host = ((await device.dispatch('netEngine.join', { ticket: invite.uri, back: false }, true)) as { node: NodeId }).node
+      host = ((await device.dispatch('netEngine.join', { ticket: invite.uri }, true)) as { node: NodeId }).node
     } finally {
       stop()
     }

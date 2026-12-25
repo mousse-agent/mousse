@@ -24,7 +24,6 @@ import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import { isBotTurnPayload, type BotTurnPayload, type RunOutcome } from '../../src/mms/run/types'
 import type { BotChip, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import type { BotModelPick } from '../../src/shared/bots/personal/definition'
-import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
 import type { ProviderSelection } from '../../src/shared/harness/types'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { BotInternet } from '../../src/mms/bots/activation/connectivity'
@@ -119,7 +118,7 @@ function migratedDatabases(): Array<[file: string, bytes: Buffer]> {
   return migrated
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'applets' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet'> & { realWipe?: boolean; realPurge?: boolean; codec?: () => SecretCodec } = {}): BotFixture {
+export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'privacy' | 'deviceReaches' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'applets' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet'> & { realWipe?: boolean; realPurge?: boolean; codec?: () => SecretCodec } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
@@ -431,8 +430,8 @@ export async function runDispatch(f: BotFixture, activationId: string, n = 1, op
  * A new bot through `bots.create`, its first chat message answered with `reply`. `commands: false`: a bot without Run
  * commands (removed in About), for tests that ask for them.
  */
-export async function createBot(f: BotFixture, options: { name?: string; description?: string; look?: Parameters<BotFixture['bots']['service']['create']>[0]['look']; reply?: string; access?: BotDeviceAccess; clientRequestId?: string; commands?: false } = {}): Promise<{ botId: string; firstActivation: string }> {
-  const { bot } = await f.bots.service.create({ look: options.look ?? { colour: 'teal', accessory: 'cap' },...(options.name ? { name: options.name } : {}), description: options.description ?? 'Check my inbox every morning and tell me what matters.', clientRequestId: options.clientRequestId ?? `create-${Math.random().toString(16).slice(2)}`, ...(options.access ? { access: options.access } : {}) })
+export async function createBot(f: BotFixture, options: { name?: string; description?: string; look?: Parameters<BotFixture['bots']['service']['create']>[0]['look']; reply?: string; clientRequestId?: string; commands?: false } = {}): Promise<{ botId: string; firstActivation: string }> {
+  const { bot } = await f.bots.service.create({ look: options.look ?? { colour: 'teal', accessory: 'cap' },...(options.name ? { name: options.name } : {}), description: options.description ?? 'Check my inbox every morning and tell me what matters.', clientRequestId: options.clientRequestId ?? `create-${Math.random().toString(16).slice(2)}` })
   const first = f.store.listActivations(bot.id).find((activation) => activation.lane === 'chat')!
   if (options.reply !== undefined) await runDispatch(f, first.id, 1, { text: options.reply })
   if (options.commands === false) removeCommands(f, bot.id)

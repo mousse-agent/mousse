@@ -1,5 +1,5 @@
 import { NetError, forbiddenReason, newId, type RpcId } from '../../shared/net'
-import { isBotLevel, type BridgeAccessMine, type BridgeAccessThere } from '../../shared/net/local'
+import type { BridgeAccessMine, BridgeAccessThere } from '../../shared/net/local'
 import { readReach } from '../../shared/netEngine/reach'
 
 /** One call to the other computer, over whichever connection it is on. */
@@ -16,8 +16,7 @@ export async function askAccessThere(rpc: AskRpc): Promise<BridgeAccessThere> {
     if (answer?.v !== 1) return { state: 'unknown', reason: 'older' }
     const { reach: said, ...access } = answer
     const reach = readReach(said)
-    // An answer without a bot level gives no bot access.
-    return { state: 'known', access: { ...access, bots: isBotLevel(answer.bots) ? answer.bots : 'off', ...(reach ? { reach } : {}) } }
+    return { state: 'known', access: { ...access, ...(reach ? { reach } : {}) } }
   } catch (error) {
     if (!(error instanceof NetError) || error.code !== 'forbidden') return { state: 'unknown', reason: 'offline' }
     const reason = forbiddenReason(error.details)

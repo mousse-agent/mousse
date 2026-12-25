@@ -59,7 +59,7 @@ function connect(
   link: string,
   fields: { share?: string[] } = {}
 ): Promise<{ node?: NodeId; error?: unknown }> {
-  return joiner.dispatch('netEngine.join', { ticket: link, arrival: 'link', ...fields }, true).then(
+  return joiner.dispatch('netEngine.join', { ticket: link, arrival: 'link', whose: 'me', ...fields }, true).then(
     (answer: { node: NodeId }) => ({ node: answer.node }),
     (error: unknown) => ({ error })
   )

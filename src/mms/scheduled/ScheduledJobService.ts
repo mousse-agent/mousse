@@ -24,8 +24,7 @@ import {
   starterOfOccurrence
 } from './ScheduledJobStore'
 import type { BackgroundWorkflowTurnResult, ScheduledJobIngress } from '../platform/MmsWorkflowChat'
-import { savedDevice } from '../../shared/bots/personal/definition'
-import { narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import type { PermissionMode } from '../../shared/permissionMode'
 import { hasPlaceholders, renderPrompt } from './promptPlaceholders'
 import { requestRefusal } from '../../shared/requestTrigger'
 import { eventNouns, threadEventsOfOccurrence } from '../../shared/threadEvents'
@@ -50,17 +49,12 @@ export interface ScheduledBotRunner {
   editSchedule?(botId: string, save: () => ScheduledJob | null): ScheduledJob | null
   /** The run already inserted for this claim, before a crash interrupted the hand-over. */
   findOccurrence(input: { botId: string; scheduleId: string; occurrenceKey: string }): { activationId: string; occurrenceAt: string } | { messageId: string; occurrenceAt: string } | { kind: 'skipped'; reason: string } | undefined
-  runOccurrence(input: { jobId: string; starter: Starter; botId: string; scheduleId: string; prompt: string; say?: string; ownerAsked?: boolean; ownerBegan?: true; occurrenceAt: string; occurrenceKey?: string; missed?: ScheduledMissedRuns; now: Date; model?: string; pick?: NonNullable<ScheduledJob['bot']>['pick']; device?: NonNullable<ScheduledJob['bot']>['device'] }):
+  runOccurrence(input: { jobId: string; starter: Starter; botId: string; scheduleId: string; prompt: string; say?: string; ownerAsked?: boolean; ownerBegan?: true; occurrenceAt: string; occurrenceKey?: string; missed?: ScheduledMissedRuns; now: Date; model?: string; pick?: NonNullable<ScheduledJob['bot']>['pick'] }):
     | { kind: 'checked'; failure?: string }
     | { kind: 'said'; messageId: string }
     | { kind: 'started'; activationId: string }
     | { kind: 'skipped'; reason: string }
     | { kind: 'not_ready' }
-  /**
-   * Another device's limit here now, for a bot (`BotEngineHost.deviceLimit`): null once it no longer reaches the bot,
-   * undefined while that can't be read (Bridge is off).
-   */
-  deviceLimit?(botId: string, node: string): PermissionMode | null | undefined
 }
 
 /**
@@ -142,6 +136,10 @@ const LASTING_BOT_SKIPS: Record<string, string | undefined> = {
   bot_deleted: 'Its bot was deleted.',
 }
 
+/** Whether a job will run with nobody asking: it is on, or its pause ends by itself. */
+export const runsByItself = (job: ScheduledJob): boolean =>
+  job.enabled || job.resumeAt !== undefined || (!!job.bot && job.pausedReason === LASTING_BOT_SKIPS.bots_unavailable)
+
 export class ScheduledJobService extends EventEmitter {
   private readonly lifecycle = new OwnedWorkBarrier()
   private shutdownPromise?: Promise<void>
@@ -203,34 +201,9 @@ export class ScheduledJobService extends EventEmitter {
     })
   }
 
-  /**
-   * The mode a run of `job` asks for now (`jobPermissionRequest`), with its ceiling held to the device it was made for
-   * (`heldCeiling`): what a queued run narrows to before it starts, and what Run now and Resume from another device
-   * are checked against.
-   */
-  permissionRequestNow(job: Pick<ScheduledJob, 'permissionMode' | 'permissionCeiling' | 'heldTo'>): PermissionMode | undefined {
-    const ceiling = this.heldCeiling(job)
-    return jobPermissionRequest({ ...(job.permissionMode ? { permissionMode: job.permissionMode } : {}), ...(ceiling ? { permissionCeiling: ceiling } : {}) })
-  }
-
-  /**
-   * The widest mode a run of `job` may have now: its ceiling, and for a job a bot made in a turn held to another device
-   * (`ScheduledJobHeldTo`) the narrower of that and the device's limit, saved and now. Ask once the device no longer
-   * reaches the bot, when it can't be read safely, or when what was saved can't be read; while Bridge is off (the
-   * limit now is unknown) the saved limit holds.
-   */
-  private heldCeiling(job: Pick<ScheduledJob, 'permissionCeiling' | 'heldTo'>): PermissionMode | undefined {
-    if (!job.heldTo) return job.permissionCeiling
-    const device = savedDevice(job.heldTo)
-    if (!device || device.readOnly || typeof job.heldTo.botId !== 'string' || !job.heldTo.botId) return 'ask'
-    let now: PermissionMode | null | undefined
-    try {
-      now = device.node ? this.botRunner?.deviceLimit?.(job.heldTo.botId, device.node) : undefined
-    } catch {
-      return 'ask'
-    }
-    if (now === null) return 'ask'
-    return narrowPermissionMode(job.permissionCeiling, device.limit, now)
+  /** The mode a run of `job` asks for now (`jobPermissionRequest`): what a queued run narrows to before it starts. */
+  permissionRequestNow(job: Pick<ScheduledJob, 'permissionMode' | 'permissionCeiling'>): PermissionMode | undefined {
+    return jobPermissionRequest({ ...(job.permissionMode ? { permissionMode: job.permissionMode } : {}), ...(job.permissionCeiling ? { permissionCeiling: job.permissionCeiling } : {}) })
   }
 
   /**
@@ -577,9 +550,9 @@ export class ScheduledJobService extends EventEmitter {
     return job
   }
 
-  /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`, which `options` passes to). */
-  keepJob(id: string, starter: Starter, options?: Parameters<ScheduledJobStore['keepJob']>[2]): ScheduledJob | null {
-    this.store.keepJob(id, starter, options)
+  /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`). */
+  keepJob(id: string, starter: Starter): ScheduledJob | null {
+    this.store.keepJob(id, starter)
     const job = this.store.getJob(id) ?? null
     this.emitUpdated()
     return job
@@ -978,7 +951,7 @@ export class ScheduledJobService extends EventEmitter {
         const missedReason = `Missed ${new Date(occurrenceAt).toLocaleDateString('en-US', { weekday: 'short' })} ${clockTime(occurrenceAt)} (computer off)`
         const rendered = this.promptFor(job, claim)
         outcome = expired ? { kind: 'skipped', reason: missedReason } : rendered.error !== undefined ? { kind: 'skipped', reason: rendered.error } : this.botRunner
-          ? this.botRunner.runOccurrence({ jobId: job.id, starter: starterOfOccurrence(job, claim.occurrenceKey), botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}), ...(savedDevice(job.bot.device) ? { device: savedDevice(job.bot.device) } : {}) })
+          ? this.botRunner.runOccurrence({ jobId: job.id, starter: starterOfOccurrence(job, claim.occurrenceKey), botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}) })
           : { kind: 'skipped', reason: 'bots_unavailable' }
       }
     } catch (error) {
@@ -1070,7 +1043,7 @@ export class ScheduledJobService extends EventEmitter {
         ...(job.agent ? { agent: job.agent } : {}),
         workspace: job.workspace,
         permissionMode: job.permissionMode,
-        permissionCeiling: this.heldCeiling(job),
+        permissionCeiling: job.permissionCeiling,
         starter: starterOfOccurrence(job, occurrenceKey),
         claim: { threadId: claim?.threadId, runId: claim?.runId },
         resumeWaiting: job.runClaim?.resumedWaiting === true,

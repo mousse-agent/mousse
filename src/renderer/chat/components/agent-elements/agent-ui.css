@@ -1024,6 +1024,16 @@ html[data-theme='light'] .chat-user-bubble {
   font-weight: 450;
 }
 
+/* Who else started the turn. */
+.permission-request-from {
+  flex-shrink: 0;
+  max-width: 12em;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .permission-request-target {
   min-width: 0;
   overflow: hidden;

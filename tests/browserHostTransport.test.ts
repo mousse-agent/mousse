@@ -623,7 +623,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
               capabilities: new Set([PROFILES_V1_CAPABILITY, BROWSER_HOST_CAPABILITY]),
               lifetime: new AbortController().signal,
               emitConnectionEvent: async () => undefined,
-              bridgeCaller: { node: 'nod_other', user: 'usr_1', maxPermissionMode: 'default' }
+              bridgeCaller: { node: 'nod_other', user: 'usr_1' }
             }
           } as never,
           'browser.host.attach',

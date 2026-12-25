@@ -60,7 +60,7 @@ describe('a bot wake on a thread on another computer', () => {
     threads.stop()
   })
   it('a computer that refuses this one makes the thread unreachable, with its reason, and is never followed', async () => {
-    const { threads } = follower([refusal('outside_agent_reach', 'The wait was refused: the person on Mac mini does not let this computer\'s agents change any thread there.')])
+    const { threads } = follower([refusal('computer_not_used', 'This computer does not use Mac mini.')])
     expect(await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'local')).toMatchObject({ state: 'unreachable', problem: expect.stringContaining('Mac mini') })
     expect(threads.following()).toEqual([])
   })

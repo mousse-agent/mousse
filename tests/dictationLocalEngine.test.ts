@@ -85,6 +85,45 @@ it('disposing a meeting worker leaves the shared dictation worker running', asyn
   engine.disposeLocalEngine()
 })
 
+describe('warming a model up for a phone', () => {
+  const samples = () => new Float32Array(SAMPLE_RATE)
+
+  it('leaves another model alone while it transcribes, and replaces it once it is done', async () => {
+    const text = engine.transcribeLocalSamples('moonshine-base', samples())
+    const [transcribing] = FakeWorker.all
+    engine.warmLocalEngine('parakeet-unified-en-0.6b')
+    expect(transcribing.terminated).toBe(false)
+    transcribing.answer(0, 'kept')
+    await expect(text).resolves.toBe('kept')
+
+    engine.warmLocalEngine('parakeet-unified-en-0.6b')
+    expect(transcribing.terminated).toBe(true)
+    expect(FakeWorker.all[1].warms).toHaveLength(1)
+    engine.disposeLocalEngine()
+  })
+
+  it('replaces a model that is only being warmed, so the last choice wins', () => {
+    engine.warmLocalEngine('moonshine-base')
+    engine.warmLocalEngine('parakeet-unified-en-0.6b')
+    expect(FakeWorker.all.map((worker) => worker.terminated)).toEqual([true, false])
+    engine.disposeLocalEngine()
+  })
+
+  it('keeps the model for five minutes after the last warm-up, then unloads it', async () => {
+    vi.useFakeTimers()
+    engine.warmLocalEngine('moonshine-base')
+    const [loaded] = FakeWorker.all
+    loaded.finishWarm(0)
+    await vi.advanceTimersByTimeAsync(4 * 60_000)
+    engine.warmLocalEngine('moonshine-base')
+    await vi.advanceTimersByTimeAsync(4 * 60_000)
+    expect(loaded.terminated).toBe(false)
+    expect(loaded.warms).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(loaded.terminated).toBe(true)
+  })
+})
+
 describe('local dictation that the phone cancels', () => {
   it('stops sending segments to the worker once aborted', async () => {
     // 61 seconds at 30 seconds a segment is three segments of speech-like noise.

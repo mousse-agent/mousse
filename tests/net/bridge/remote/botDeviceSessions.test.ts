@@ -1,21 +1,19 @@
 /**
- * Which devices reach a bot, over real sessions: an owner computer with its real profile services and Bridge, and two
- * phones that joined it. What crosses the wire is checked here: an earlier build's "every device" reaches no phone
- * until the one-time snapshot, which gives it the devices linked then (none on a computer with no networking set up); a
- * bot left out of a phone's list is not there for that phone, nor in its lists, and a phone whose switch is off reaches
- * no bot.
+ * Who sees a bot, over real sessions: an owner computer with its real profile services and Bridge, and two phones that
+ * joined it. What crosses the wire is checked here: a private bot is not there for any phone, nor in its lists; a phone
+ * of somebody without Full finds none; and an old profile's bots are private or not by the lists it was left with.
  */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { PeerDirectory } from '../../../../src/mms/bridge/peers'
 import { MmsProfileServices } from '../../../../src/mms/MmsProfileServices'
 import { MousseConfigStore } from '../../../../src/mms/config/MousseConfigStore'
 import { ProviderAuthService } from '../../../../src/mms/providers/ProviderAuthService'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import { NetService } from '../../../../src/mms/net/NetService'
+import { letThem, mine } from '../../../access/people'
 import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { EventEmitter } from 'node:events'
@@ -54,9 +52,8 @@ async function oldBot(home: string, profileId: string, name: string): Promise<st
   vi.spyOn(services.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
   const made = await services.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: 'Keep the servers up', clientRequestId: `old-${name}` })
   await services.stop()
-  // What the earlier build stored for it: every device.
-  mkdirSync(join(home, 'bots'), { recursive: true })
-  writeFileSync(join(home, 'bots', 'device-access.json'), JSON.stringify({ version: 1, bots: { [made.bot.id]: { mode: 'all' } } }))
+  // The earlier build knew no private bots.
+  rmSync(join(home, 'bots', 'private.json'), { force: true })
   return made.bot.id
 }
 
@@ -77,6 +74,7 @@ async function owner(at?: { home: string; profileId: string }) {
     cleanup.push(() => device.shutdown())
     const invite = net.runtime().enrollment.issueNodeInvite({ name, kind: 'phone' }).text
     const joined = (await device.request('bridge.join', { invite, name })) as { node: NodeId }
+    mine(net.runtime().people, joined.node)
     await vi.waitFor(() => expect(net.status().peers).toContainEqual({ node: joined.node, state: 'open' }), { timeout: 15_000 })
     await vi.waitFor(() => expect(device.status().peers).toContainEqual({ node: self.node, state: 'open' }), { timeout: 15_000 })
     const rpc = (method: string, params: unknown) => device.session(self.node).rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 })
@@ -93,7 +91,7 @@ async function owner(at?: { home: string; profileId: string }) {
   return { services, net, phone, bridge: () => bridge! }
 }
 
-it('a phone left out of a bot\'s list finds no such bot, a phone switched off finds none, and each phone\'s lists carry the bots it reaches', async () => {
+it('a private bot is not there for any phone, one shown again is, and a phone of somebody without Full finds none', async () => {
   // The profile's bots as the bridge reads them, with one bot. A real bot would start its first turn on the computer's
   // own providers; what is tested here is what crosses the wire, not the bot.
   const bot = { id: 'bot-0123456789ab', name: 'Server keeper' }
@@ -115,24 +113,21 @@ it('a phone left out of a bot\'s list finds no such bot, a phone switched off fi
     withdrawQueued: async () => 0
   }
   Object.defineProperty(o.services, 'personalBots', { value: { service, liveActivity: () => undefined, events: new EventEmitter() }, configurable: true })
-  const mine = await o.phone('pocket')
+  const own = await o.phone('pocket')
   const sisters = await o.phone('tablet')
 
-  // A bot without a choice reaches this computer alone: neither phone finds it.
+  o.services.botPrivacy.set(bot.id, true)
   const missing = await sisters.answer('bots.get', { botId: 'bot-ffffffffffff' })
   expect(missing).toMatchObject({ code: 'stream_unknown' })
-  expect(await mine.answer('bots.get', { botId: bot.id })).toEqual(missing)
+  expect(await own.answer('bots.get', { botId: bot.id })).toEqual(missing)
   expect(await sisters.answer('bots.get', { botId: bot.id })).toEqual(missing)
 
-  // About → Devices: both phones turned on.
-  o.services.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [mine.node, sisters.node] })
-  expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id, name: 'Server keeper' } } })
+  o.services.botPrivacy.set(bot.id, false)
+  expect(await own.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id, name: 'Server keeper' } } })
   expect(await sisters.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id } } })
 
-  // About → Devices: only the owner's phone.
-  o.services.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [mine.node] })
+  o.services.botPrivacy.set(bot.id, true)
   // With Full access here, so even a Full row (renaming) answers as for a bot that is not there.
-  await o.net.request('bridge.policy', { node: sisters.node, maxPermissionMode: 'full' })
   const before = reached.length
   for (const [method, params] of [
     ['bots.get', { botId: bot.id }],
@@ -142,47 +137,33 @@ it('a phone left out of a bot\'s list finds no such bot, a phone switched off fi
     ['bots.update', { botId: bot.id, name: 'Mine now' }]
   ] as const)
     expect(await sisters.answer(method, params), method).toEqual(missing)
-  // Nothing the hidden bot holds was read or changed for the tablet: no call reached the bot at all.
+  // Nothing the private bot holds was read or changed for the tablet: no call reached the bot at all.
   expect(reached.length).toBe(before)
-  expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { name: 'Server keeper' } } })
-
-  // The owner's own phone turned off here: it reaches no bot either. On again, below Full access, it reads the bot, but
-  // may not rename it.
-  await o.net.request('bridge.policy', { node: mine.node, blocked: true })
-  expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ code: 'forbidden' })
-  await o.net.request('bridge.policy', { node: mine.node, blocked: false, maxPermissionMode: 'accept_edits' })
-  expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id } } })
-  expect(await mine.answer('bots.update', { botId: bot.id, name: 'Mine now' })).toMatchObject({ code: 'forbidden', details: { reason: 'bots_full_needed' } })
-
-  // The lists each phone is sent carry the bots it reaches.
-  expect(readLists(o.services, mine.node).bots.map((row) => row.id)).toEqual([bot.id])
   expect(readLists(o.services, sisters.node).bots).toEqual([])
+  o.services.botPrivacy.set(bot.id, false)
+  expect(await own.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { name: 'Server keeper' } } })
+
+  // A phone of somebody who is Off or may only read reaches no bot either; with Full again it does.
+  for (const [level, reason] of [['off', 'off'], ['read', 'read_only']] as const) {
+    letThem(o.net.runtime().people, own.node, level)
+    expect(await own.answer('bots.get', { botId: bot.id }), level).toMatchObject({ code: 'forbidden', details: { reason } })
+  }
+  letThem(o.net.runtime().people, own.node, 'full')
+  expect(await own.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id } } })
+
+  letThem(o.net.runtime().people, own.node, 'read')
+  expect([own, sisters].map((phone) => readLists(o.services, phone.node).bots.map((row) => row.id))).toEqual([[], [bot.id]])
 }, 120_000)
 
-const storedAt = (home: string) => JSON.parse(readFileSync(join(home, 'bots', 'device-access.json'), 'utf8')) as { version: number; bots: Record<string, unknown> }
-
-it('on a computer with networking set up, an old bot reaches no phone until the account\'s devices can be read, then the devices linked then', async () => {
+it('at the update, a bot kept to its computer is private and one on other devices isn\'t, from the first call on', async () => {
   const home = directory('bot-devices-owner-')
   const profileId = randomUUID()
-  const botId = await oldBot(home, profileId, 'Server keeper')
-  // Networking was set up before the update.
-  const earlier = new NetService({ profileDir: home })
-  await earlier.request('net.init', { name: 'desk', listen: true, port: 0 })
-  await earlier.shutdown()
-  // The engine is still starting: the account's devices can't be read yet.
-  const unread = vi.spyOn(PeerDirectory.prototype, 'accountDevices').mockReturnValue(undefined)
+  const [shown, hidden] = [await oldBot(home, profileId, 'Server keeper'), await oldBot(home, profileId, 'Diary')]
+  const lists = join(home, 'bots', 'device-access.json')
+  writeFileSync(lists, JSON.stringify({ version: 2, bots: { [shown]: { mode: 'chosen', nodes: [newId('node')] } } }))
   const o = await owner({ home, profileId })
-  const mine = await o.phone('pocket')
-  const missing = await mine.answer('bots.get', { botId: 'bot-ffffffffffff' })
-  expect(missing).toMatchObject({ code: 'stream_unknown' })
-  expect(storedAt(home).version).toBe(1)
-  expect(await mine.answer('bots.get', { botId })).toEqual(missing)
-
-  // The devices can be read: the next time Bridge reads them (here a second phone joining), every old bot gets them.
-  unread.mockRestore()
-  const sisters = await o.phone('tablet')
-  await vi.waitFor(() => expect(storedAt(home).version).toBe(2))
-  expect((storedAt(home).bots[botId] as { nodes: string[] }).nodes.sort()).toEqual([mine.node, sisters.node].sort())
-  expect(await mine.answer('bots.get', { botId })).toMatchObject({ ok: { summary: { id: botId } } })
-  expect(await sisters.answer('bots.get', { botId })).toMatchObject({ ok: { summary: { id: botId } } })
+  const phone = await o.phone('pocket')
+  expect(await phone.answer('bots.get', { botId: shown })).toMatchObject({ ok: { summary: { id: shown } } })
+  expect(await phone.answer('bots.get', { botId: hidden })).toEqual(await phone.answer('bots.get', { botId: 'bot-ffffffffffff' }))
+  expect(existsSync(lists)).toBe(false)
 }, 120_000)

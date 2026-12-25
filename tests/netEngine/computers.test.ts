@@ -56,7 +56,7 @@ describe('own enrollments', () => {
     expect(new EnginePeerStore(database(dir)).all().map((r) => r.ownEnrollment)).toEqual(first)
   })
 
-  it('an upgraded phone is still a phone, and only one whose bots the owner had answered about has them picked', () => {
+  it('an upgraded phone is still a phone, whatever the owner had answered about its bots', () => {
     const dir = profile()
     const old = database(dir)
     old.database.exec(OLD_TABLE)
@@ -68,9 +68,9 @@ describe('own enrollments', () => {
     old.close()
     const read = () => {
       const peers = new EnginePeerStore(database(dir))
-      return rows.map(([id]) => peers.get(id as NodeId)).map((row) => [row?.deviceKind, row?.botsPicked])
+      return rows.map(([id]) => peers.get(id as NodeId)).map((row) => row?.deviceKind)
     }
-    const expected = [['phone', true], ['phone', undefined], [undefined, undefined]]
+    const expected = ['phone', 'phone', undefined]
     expect(read()).toEqual(expected)
     expect(read()).toEqual(expected)
   })
