@@ -124,7 +124,8 @@ function asWritten(text: string, part: string): string | undefined {
   for (let index = 0; index + count <= at.length; index += 1) {
     const last = at[index + count - 1]!
     const written = source.slice(at[index]!.index, last.index + last[0].length)
-    if (phrase(written) === part) return cleanVocabularyText(written)
+    // "C++", "C#" and "Notepad++" end in what is no word.
+    if (phrase(written) === part) return cleanVocabularyText(written + (/^[+#]+/.exec(source.slice(last.index + last[0].length))?.[0] ?? ''))
   }
   return undefined
 }

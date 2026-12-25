@@ -24,6 +24,7 @@ describe("a person's own correction", () => {
     ['Check the most site repo', 'I meant mousse-site', 'most site', 'mousse-site'],
     ['Ask clawed about it', 'I said Claude', 'clawed', 'Claude'],
     ['Call O’Conner', 'I said O’Connor', "o'conner", 'O’Connor'],
+    ['Open note pad', 'I said Notepad++.', 'note pad', 'Notepad++'],
     ['Book a flight to Istanbul', 'I said İstanbul', 'istanbul', 'İstanbul']
   ])('"%s", then "%s": hears %s, writes %s', (said, message, heard, meant) => {
     expect(correctionOf(message, said)).toEqual({ heard, meant })
