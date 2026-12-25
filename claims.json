@@ -171,6 +171,20 @@
       "expiresAt": "2026-12-25T16:36:40.168Z"
     },
     {
+      "task": "room-for-open-threads",
+      "session": "pc-0db3bc-99dc7b",
+      "machine": "pc-0db3bc",
+      "branch": "room-for-open-threads",
+      "paths": [
+        "src/mms/bridge/routed/attachedThreads.ts",
+        "src/mms/netEngine/helper/connections.ts",
+        "src/mms/netEngine/limits.ts",
+        "src/mms/bridge/routed/RoutedClient.ts"
+      ],
+      "claimedAt": "2026-12-25T15:55:40.775Z",
+      "expiresAt": "2026-12-25T17:55:40.775Z"
+    },
+    {
       "task": "start-service-first",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
