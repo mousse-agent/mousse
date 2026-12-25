@@ -34,7 +34,7 @@ const CAPITAL = /^\p{Lu}/u
 const BEFORE = /(?:^|[\s(["'“‘–—])$/u
 const AFTER = /^(?:['’]s)?[,.;:!?)\]"'”’…]*(?:[\s–—]|$)/u
 /** German writes every noun with a capital, so there a capital does not say "name". */
-const GERMAN = /(?:^|[^\p{L}])(?:und|der|ist|nicht|ich|ein|eine|einen|mit|auf|wir|sie|zu)(?=$|[^\p{L}])/u
+const GERMAN = /(?:^|[^\p{L}])(?:und|der|das|ist|nicht|ich|ein|eine|einen|mit|auf|wir|sie|zu)(?=$|[^\p{L}])/u
 
 export function writeSoundAlikeNames(text: string, vocabulary: readonly DictationVocabularyTerm[]): string {
   const listed = new Set(vocabulary.map(({ term }) => letters(term)))
