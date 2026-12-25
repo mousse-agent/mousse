@@ -38,7 +38,7 @@ const answer = { type: 'stream_event', event: { type: 'content_block_delta', ind
 
 /** The Claude Code process behind a fake query, as the SDK's transport holds it: Mousse's handle signals it. */
 type FakeProcess = { pid: number; exitCode: number | null; signalCode: string | null; kill: ReturnType<typeof vi.fn> }
-type FakeQuery = { close: ReturnType<typeof vi.fn>; interrupt: ReturnType<typeof vi.fn>; process: FakeProcess }
+type FakeQuery = { close: ReturnType<typeof vi.fn>; interrupt: ReturnType<typeof vi.fn>; process: FakeProcess; /** The prompt ended: the SDK closes Claude Code's input at the next result. */ promptEnded: boolean }
 /** One query's frames: given the prompt it was started with and its own fake. */
 type Script = (prompt: AsyncIterable<SDKUserMessage>, query: FakeQuery) => AsyncGenerator<unknown>
 
@@ -78,12 +78,15 @@ function cappedTurn(scripts: Script[], steersQueued: { text: string; images?: Ch
         return true
       })
     }
-    const fake: FakeQuery = { close: vi.fn(() => { events.push(`close ${index}`) }), interrupt: vi.fn(async () => {}), process }
+    const fake: FakeQuery = { close: vi.fn(() => { events.push(`close ${index}`) }), interrupt: vi.fn(async () => {}), process, promptEnded: false }
     queries.push(fake)
-    const read = firstMessage(prompt).then((message) => {
-      prompts.push(message)
+    const input = prompt[Symbol.asyncIterator]()
+    const read = input.next().then(({ value, done }) => {
+      if (done) throw new Error('the query had no prompt')
+      prompts.push(value)
       order.push(`prompt ${index}`)
-      return message
+      void input.next().then((next) => { fake.promptEnded = next.done === true })
+      return value
     })
     const replay = (async function* (): AsyncGenerator<SDKUserMessage> {
       yield await read
@@ -269,6 +272,35 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     ], TWO)
     await expect(turn.run()).rejects.toThrow()
     expect(turn.fates()).toEqual([['consumed', 'batch-1'], ['consumed', 'batch-2']])
+  })
+
+  // Hand-authored frames, in the order Claude Code 2.1.358 wrote them when a note cut in on a run with a background command:
+  // the resumed process first ends the turn of the notification the interrupt left. At the first result after the prompt
+  // has ended the SDK closes Claude Code's input, and every later call is refused as Mousse's hook cannot answer.
+  it.each([
+    ['answers the steer', (uuid: string | undefined) => [{ ...done, user_message_uuids: [uuid] }]],
+    ['drops the steer', (uuid: string | undefined) => [{ type: 'command_lifecycle', command_uuid: uuid, state: 'cancelled', session_id: SESSION }]]
+  ])('a leftover task notification answered first leaves the input open until Claude Code %s', async (_name, over) => {
+    let turn!: ReturnType<typeof cappedTurn>
+    let openAfterLeftover: boolean | undefined
+    turn = cappedTurn([
+      interruptedByTheSteers(() => turn.offer()),
+      async function* (prompt, query) {
+        const { uuid } = await firstMessage(prompt)
+        yield init
+        yield { ...done, result: '', num_turns: 0, origin: { kind: 'task-notification' } }
+        yield started(uuid)
+        openAfterLeftover = !query.promptEnded
+        yield answer
+        yield* over(uuid)
+        // The process exits once its input is closed.
+        await vi.waitFor(() => expect(query.promptEnded).toBe(true), { timeout: 2_000, interval: 10 })
+      }
+    ], ONE)
+    await turn.run().catch(() => undefined)
+    expect(openAfterLeftover).toBe(true)
+    await vi.waitFor(() => expect(turn.queries[1]!.promptEnded).toBe(true))
+    expect(turn.fates()).toEqual([['consumed', 'batch-1']])
   })
 
   it('each query a steer restarts the turn with gets the MCP servers over its input before it reads its prompt (#358)', async () => {

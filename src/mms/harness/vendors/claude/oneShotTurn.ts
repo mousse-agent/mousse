@@ -5,6 +5,11 @@ import { echoedIds, isTaskOrigin, lifecycleOf, mainTurnModelOutput } from './liv
 export class OneShotTurnOutput {
   private root: 'unknown' | 'current' | 'other' = 'unknown'
   private pending: SDKMessage[] = []
+  /**
+   * Nothing more answers the prompt, so the process may lose its input (`promptUntil`): its own result came, or Claude
+   * Code said it is over. A result that names no turn counts too: from an older Claude Code it may be the prompt's own.
+   */
+  settled = false
 
   constructor(private readonly promptId: string, private readonly resumed: boolean) {}
 
@@ -30,7 +35,7 @@ export class OneShotTurnOutput {
       if (lifecycle.state === 'started') {
         this.root = 'current'
         this.pending = []
-      }
+      } else if (lifecycle.state === 'completed' || lifecycle.state === 'cancelled') this.settled = true
       return [message]
     }
 
@@ -40,6 +45,7 @@ export class OneShotTurnOutput {
       const owned = ids.includes(this.promptId)
       if (owned) {
         this.root = result ? 'unknown' : 'current'
+        if (result) this.settled = true
         const pending = this.pending
         this.pending = []
         // The matching result can identify a legacy stream whose earlier frames did not carry an ID.
@@ -62,6 +68,7 @@ export class OneShotTurnOutput {
       return []
     }
     if (result) {
+      this.settled = true
       const pending = this.pending
       this.pending = []
       if (message.subtype === 'success' && !message.is_error && message.num_turns === 0 && !message.result?.trim() && this.root !== 'current') return []

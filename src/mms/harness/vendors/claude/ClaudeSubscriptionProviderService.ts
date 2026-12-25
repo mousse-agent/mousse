@@ -74,7 +74,7 @@ import { claudeMcpToolBlocked, claudeProxiedMcpServer, type ClaudeTurnIntegratio
 import { claudeHelperFolders, withFoldersOnPath } from '../../../bots/sandbox/linuxHelpers'
 import {
   CLAUDE_MCP_POLICY_CODE, claudeInputMcpEnv, claudeLiteralServers, claudeMcpLeftOut, claudeMcpLeftOutText, claudeMcpPolicyForbidsAdded, claudeMcpPolicyText, claudeMcpRegistrationMs, claudeMcpStrings,
-  CLAUDE_MCP_START_FOLDER, claudeStartupMcpOptions, sweepClaudeMcpStartFolders, ClaudeStderrTail, dropMousseServers, promptAfter, registerClaudeMcpServers, registerUserServersLater, withoutLiteralDollar,
+  CLAUDE_MCP_START_FOLDER, claudeStartupMcpOptions, sweepClaudeMcpStartFolders, ClaudeStderrTail, dropMousseServers, promptAfter, promptUntil, registerClaudeMcpServers, registerUserServersLater, withoutLiteralDollar,
   type ClaudeMcpLeftOut, type ClaudeMcpServers, type ClaudeStartupChannel
 } from './mcpRegistration'
 import { claudeActionOf, claudeChildToolDenial, claudePermissionKey } from './childPolicy'
@@ -4690,7 +4690,9 @@ export class ClaudeSubscriptionProviderService {
           controller.signal.throwIfAborted()
           assertSignIn('fresh')
           // Each process the turn starts (a steer restarts it) gets the turn's MCP servers before its prompt (#358).
-          query = (await this.launch(nextPrompt, options, turnServers(), {
+          let endPrompt!: () => void
+          const promptOver = new Promise<void>((resolve) => { endPrompt = resolve })
+          query = (await this.launch(promptUntil(promptOver, nextPrompt), options, turnServers(), {
             threadId: input.threadId,
             signal: controller.signal,
             timeoutMs: claudeMcpRegistrationMs(env),
@@ -4715,6 +4717,7 @@ export class ClaudeSubscriptionProviderService {
               // Seen before an older Claude Code's unlabelled frames are held back: the turn is not sent again after it.
               if (mainTurnModelOutput(message)) modelBegan = true
               const routed = turnOutput.take(message)
+              if (turnOutput.settled) endPrompt()
               // A steer is accepted before showing its answer, even if Stop arrived just after the answer.
               if (carried && routed.some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
               controller.signal.throwIfAborted()
@@ -4754,6 +4757,7 @@ export class ClaudeSubscriptionProviderService {
             // The SDK throws after the error result an interrupt produces; a steer resumes from here.
             if (sessionLost || !(interruptRequested && steers.length) || controller.signal.aborted) throw error
           } finally {
+            endPrompt()
             if (carried && turnOutput.bufferedModelOutput) carriedRead()
           }
           // The interrupt that ended a held turn may end the stream without a result.
