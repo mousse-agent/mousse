@@ -1,26 +1,20 @@
-import { normalizeVocabulary, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
+import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import type { LiveWords } from '../dictation/liveWords'
 import { applyVocabularyReplacements } from '../dictation/postProcess'
 import { writeSoundAlikeNames } from '../dictation/soundAlikeNames'
+import { letters } from '../dictation/vocabularyRescoring'
 import { currentSpeechPreferences } from '../speech/speechPreferences'
 
 /**
- * The names a voice turn may write: the person's own list, then `learned`, names found in earlier voice turns. The own
- * list wins where both have a name or a spelling. Dictation never uses `learned`.
- */
-export function voiceNames(learned: readonly DictationVocabularyTerm[] = []): DictationVocabularyTerm[] {
-  const own = currentSpeechPreferences().vocabulary
-  const taken = new Set(own.flatMap(({ term, soundsLike }) => [term, ...soundsLike]).map((spelling) => spelling.toLowerCase()))
-  const more = learned.map(({ term, soundsLike }) => ({ term, soundsLike: soundsLike.filter((spelling) => !taken.has(spelling.toLowerCase())) }))
-  return normalizeVocabulary([...own, ...more])
-}
-
-/**
- * A voice turn's text with those names. Nothing else changes: it is what the person said, not a dictated text. Only the
- * person's own names also replace names that sound the same; a learned one replaces just the spellings it was learned from.
+ * A voice turn's text with the names the person listed, then with `learned` ones, found in earlier voice turns. Nothing
+ * else changes: it is what the person said, not a dictated text. A learned name replaces only the spellings it was learned
+ * from, and none that the person's own list has, as a name or as a spelling. Dictation never uses `learned`.
  */
 export function writeVoiceNames(text: string, learned: readonly DictationVocabularyTerm[] = []): string {
-  return writeSoundAlikeNames(applyVocabularyReplacements(text, voiceNames(learned)), voiceNames())
+  const own = currentSpeechPreferences().vocabulary
+  const taken = new Set(own.flatMap(({ term, soundsLike }) => [term, ...soundsLike]).map(letters))
+  const more = learned.map(({ term, soundsLike }) => ({ term, soundsLike: soundsLike.filter((spelling) => !taken.has(letters(spelling))) }))
+  return writeSoundAlikeNames(applyVocabularyReplacements(text, own, more), own)
 }
 
 /** The words so far with the same names, so they do not change once more when the turn ends. */
