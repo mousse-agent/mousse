@@ -145,10 +145,11 @@ function computer() {
   return {
     services: services as unknown as ReaderLiveServices,
     projects,
-    change(id: string, fields: Partial<Thread>): void {
+    /** `told`: whether the store says so. Another process may have changed the thread. */
+    change(id: string, fields: Partial<Thread>, told = true): void {
       const index = threads.findIndex((row) => row.id === id)
       threads[index] = thread(id, { ...(threads[index] as Thread), ...fields })
-      store.emit('updated', threads[index])
+      if (told) store.emit('updated', threads[index])
     },
     add(row: Thread): void {
       threads.push(row)
@@ -395,6 +396,27 @@ it('ends every view with the next thing that is sent, when nobody said that the 
   await s.settle()
   expect(s.sent.slice(before).map((each) => each.header)).toEqual([{ t: 'end', error: expect.objectContaining({ code: 'cancelled' }) }])
   expect(view.isOpen()).toBe(false)
+})
+
+it('gives a view opened again the whole state, also while another device of the same person keeps it open', async () => {
+  const s = setup()
+  await s.open(LISTS)
+  const second = await s.open(LISTS)
+  await s.settle()
+  second.drop()
+  const sent = await s.step('back', () => s.open(LISTS, second.position()))
+  expect(sent).toMatchObject([{ header: { t: 'batch', full: true }, data: { kind: 'reader' } }])
+})
+
+it('says nothing more of a thread that moved out before anything told of it', async () => {
+  const s = setup()
+  await s.open({ kind: 'thread', threadId: 'fix' })
+  await s.settle()
+  const sent = await s.step('said after', () => {
+    s.change('fix', { projectId: 'other-project' }, false)
+    s.say('fix', message('m8', 1, { content: 'other words' }))
+  })
+  expect(sent).toMatchObject([{ header: { t: 'end', error: { code: 'stream_unknown' } } }])
 })
 
 it('takes back a message that is hidden later, with the whole state', async () => {
