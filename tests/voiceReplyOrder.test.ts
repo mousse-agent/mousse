@@ -196,6 +196,19 @@ it.each([
   expect(spoken).toEqual([])
 })
 
+it.each([
+  { how: 'replaced', last: 'No.' },
+  { how: 'moved into a part the chat only shows', last: '```chat-only\nYes.\n```' }
+])('words $how just before their message is finished are not sent to the voice as finished', async ({ last }) => {
+  await ask()
+  show(writes('a1', 'Yes.'))
+  await wait(100)
+  show(writes('a1', last))
+  show(wrote('a1', last))
+  await wait(VOICE_MS + 'Yes.'.length * CHAR_MS + 100)
+  expect(spoken).toEqual([])
+})
+
 it('a finished message written before the words just said is not read as their answer', async () => {
   await ask()
   show(writes('a1', FULL))

@@ -30,7 +30,7 @@ export interface VoiceReply {
   rowId: string
   /** The full text of this row so far. Rows arrive in conversation order. */
   text: string
-  /** Its text will not change any more: the message is written to its end. Never of a cut reply, or of a bot's draft. */
+  /** The message is written to its end: its words do not change any more (an applet may still be added). Never of a cut reply, or of a bot's draft. */
   final?: true
   kind?: 'text' | 'tool'
   /** For a tool row: what kind of tool, so a wait cue can say what it is doing. */

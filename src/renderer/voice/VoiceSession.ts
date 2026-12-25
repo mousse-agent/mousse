@@ -76,6 +76,8 @@ interface Reply {
   lastProse: string
   /** Row ID and highlight key currently attached to `speaker` (independent of `rows`, which may store empty strings). */
   activeRowId?: string
+  /** What the voice was given of that row: not the row's text once that was rewritten. */
+  activeRowGiven?: string
   activeHighlightKey?: string
 }
 
@@ -899,6 +901,7 @@ export class VoiceSession {
       reply.speaker.append('', 'tool')
       reply.speaker.setHighlightKey?.(highlightKey)
     }
+    reply.activeRowGiven = (reply.activeRowId === update.rowId ? reply.activeRowGiven ?? '' : '') + delta
     reply.activeRowId = update.rowId
     reply.activeHighlightKey = highlightKey
     reply.speaker!.append(delta)
@@ -908,10 +911,13 @@ export class VoiceSession {
 
   /**
    * A message written to its end says its last sentence now, with no wait for more of it. One closed in the middle of a
-   * sentence may go on in the next message, so it still waits for that.
+   * sentence may go on in the next message, so it still waits for that; so does one rewritten after its first words went
+   * to the voice, which are not what it says now.
    */
   private finishRow(rowId: string): void {
-    if (!this.closed && this.reply?.activeRowId === rowId && this.reply.speaker?.whole()) this.finishStretch()
+    const { reply } = this
+    if (this.closed || !reply || reply.activeRowId !== rowId) return
+    if (reply.activeRowGiven === withoutChatOnly(reply.rows.get(rowId) ?? '') && reply.speaker?.whole()) this.finishStretch()
   }
 
   /** The first sound of `speaker`. */
