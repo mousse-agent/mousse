@@ -606,6 +606,7 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.instances.modelRoute': 'route',
   'providers.instances.setModelRoute': 'route',
   'providers.instances.addPreview': '.',
+  'providers.instances.computerSignIns': 'agents',
   'providers.local.detect': 'rows',
   'providers.local.connect': '.',
   'providers.local.setModel': 'ok',
@@ -4968,6 +4969,7 @@ export function registerGuiIpc(
   const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
   const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
   const addPreview = (params: Record<string, unknown>) => guiMms.request('providers.instances.addPreview', params as never)
+  const computerSignIns = instanceCommand('providers.instances.computerSignIns', 'agents')
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
   const searchRegistry = instanceCommand('providers.registry.search', 'agents')
@@ -5015,6 +5017,7 @@ export function registerGuiIpc(
       route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
     }))
   registerHandler('providers:instances:addPreview', async (_e, input: unknown) => addPreview(objectParams(input)))
+  registerHandler('providers:instances:computerSignIns', async () => computerSignIns({}))
   registerHandler('providers:instances:move', async (_e, instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }) =>
     moveInstance({ instanceId, toInstanceId, copyKey: options?.copyKey === true }))
   registerHandler('providers:instances:removeInstall', async (_e, instanceId: string, force: unknown) =>

@@ -26,6 +26,13 @@ A run on a provider the profile has no sign-in for is refused before anything st
 
 A sign-out never reaches past its profile. An entry on the profile's own sign-in (a key, a home of its own) is signed out for real. An entry on this computer's sign-in only stops being used there: `sharedSignIn` marks the agents that have one per computer, and Mousse never runs their own sign-out. Signing in again first tries the computer's sign-in.
 
+## This computer's sign-ins
+
+`providers.instances.computerSignIns` says for Claude Code, Codex and Antigravity whether the computer's own copy is installed and signed in, so a page can offer that sign-in before any entry exists. Each answer is the agent's own, asked when a page needs it. Nothing is added, recorded or signed in, and the rest of Mousse never uses the answer.
+
+- Claude Code: `claude auth status`. Codex: `codex login status`, where only a ChatGPT sign-in counts.
+- Antigravity: a session opened in an empty home, which works only on a sign-in in the system keyring. Without a keyring (many Linux servers) `agy` keeps the sign-in inside one home, so that computer has none to offer.
+
 ## The one-time update
 
 `moveKeysToProfiles` runs after the service holds the installation and before any profile starts, so nothing can refresh a sign-in meanwhile.

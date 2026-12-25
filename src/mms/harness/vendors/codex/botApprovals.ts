@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from 'node:path'
 import type { BotAuthority, BotCheck, BotCommandSandbox, NormalisedCall } from '../../../../shared/bots/personal/authority'
-import { botSandboxRefusal } from '../../../../shared/bots/personal/sandbox'
+import { BOT_COMMAND_RUN_LINE, botSandboxRefusal } from '../../../../shared/bots/personal/sandbox'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
 import type { NativeToolTable } from '../../../../shared/harness/tools'
 import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../../shared/harness/mcpNames'
@@ -58,6 +58,7 @@ export const CODEX_BOT_UNSANDBOXED_REFUSAL = "This bot's commands run only in it
  */
 export function codexBotCommand(bot: Pick<BotAuthority, 'check'> & { sandbox?: Pick<BotCommandSandbox, 'policy' | 'computer'> }, request: { command: string | undefined; cwd: string; reason?: string | null; additionalPermissions?: unknown }): CodexBotDecision {
   const policy = bot.sandbox?.policy
+  if (policy?.kind === 'held' && policy.runner) return { decision: 'decline', reason: BOT_COMMAND_RUN_LINE }
   if (policy?.kind === 'unavailable') return { decision: 'decline', reason: botSandboxRefusal(policy, bot.sandbox!.computer) }
   if (policy?.kind !== 'open' && (request.reason?.trim() || request.additionalPermissions != null)) return { decision: 'decline', reason: CODEX_BOT_UNSANDBOXED_REFUSAL }
   const call: NormalisedCall = { kind: 'builtin', tool: 'shell', nativeName: 'shell', args: { ...(request.command !== undefined ? { command: request.command } : {}), cwd: request.cwd } }

@@ -168,6 +168,7 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   automation_ask: ["ask", "you a question"],
   secret_request: ["ask", "you for a secret"],
   secret_run: ["run", "a command with a secret"],
+  command_run: ["run", "a command"],
   // A bot's settings
   consult: ["ask", "a context thread"],
   use_model: ["change", "the model"],

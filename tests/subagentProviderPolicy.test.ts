@@ -113,6 +113,14 @@ describe('policy table: permission decisions', () => {
     })
   })
 
+  it('on Linux with Direct a held bot reads the folder the computer looks up names in, so its commands reach a site by name; never with the network blocked', () => {
+    const readable = (platform: NodeJS.Platform, network: 'direct' | 'blocked') =>
+      Object.keys((codexBotSandboxConfig(codexBotSandbox({ tools: SHELL, workspace, sandbox: held(network) }, { platform, codexPackage: '/opt/codex', exists: (path) => path === '/run/systemd/resolve' }))[`permissions.${CODEX_BOT_PROFILE}`] as { filesystem: Record<string, string> }).filesystem).filter((path) => path.startsWith('/run/'))
+    expect(readable('linux', 'direct')).toEqual(['/run/systemd/resolve'])
+    expect(readable('linux', 'blocked')).toEqual([])
+    expect(readable('darwin', 'direct')).toEqual([])
+  })
+
   it("on macOS a held bot also reads Homebrew's folders where they are, so its programs (gh, git) start, and the shared temporary folders are denied; never elsewhere", () => {
     const filesystem = (platform: NodeJS.Platform, present: readonly string[]) =>
       (codexBotSandboxConfig(codexBotSandbox({ tools: SHELL, workspace, sandbox: held('blocked') }, { platform, codexPackage: '/opt/codex', exists: (path) => present.includes(path) }))[`permissions.${CODEX_BOT_PROFILE}`] as { filesystem: Record<string, string> }).filesystem

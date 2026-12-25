@@ -275,6 +275,7 @@ export const GIT_ACCESS = {
   'providers.instances.modelRoute': 'none',
   'providers.instances.setModelRoute': 'none',
   'providers.instances.addPreview': 'none',
+  'providers.instances.computerSignIns': 'none',
   'providers.instances.refreshModels': 'none',
   'providers.instances.refreshAllModels': 'none',
   'providers.instances.setModelPrefs': 'none',

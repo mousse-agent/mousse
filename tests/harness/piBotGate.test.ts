@@ -320,6 +320,12 @@ describe("a bot's bash runs as its command sandbox says (Pi RPC engine, real chi
     expect(existsSync(join(ran.files, 'made.txt'))).toBe(false)
   }, 120_000)
 
+  it("held by Mousse's runner (a network Pi can't give): its bash is not there, and nothing runs in it", async () => {
+    const ran = await turnUnder(() => sandboxOf({ kind: 'held', revision: 3, network: { kind: 'public' }, runner: true }), () => 'echo made > made.txt')
+    expect(ran.results.map(refused)).toEqual([true, false])
+    expect(existsSync(join(ran.files, 'made.txt'))).toBe(false)
+  }, 120_000)
+
   it.runIf(HELD_HERE)('held: it changes its own folder, and nothing outside its folders', async () => {
     let outside = ''
     const ran = await turnUnder(

@@ -511,6 +511,7 @@ export const PROTOCOL_METHODS = [
   'providers.instances.modelRoute',
   'providers.instances.setModelRoute',
   'providers.instances.addPreview',
+  'providers.instances.computerSignIns',
   'providers.instances.refreshModels',
   'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs',
