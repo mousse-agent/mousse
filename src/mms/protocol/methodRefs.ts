@@ -257,6 +257,7 @@ const DECLARED = {
   'providers.snapshots': AS_ROUTED,
   'providers.events': AS_ROUTED,
   'devices.read': AS_ROUTED,
+  'devices.let': AS_ROUTED,
   'devices.policy': AS_ROUTED,
   'devices.block': AS_ROUTED,
   'devices.remove': AS_ROUTED,

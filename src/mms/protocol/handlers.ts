@@ -20,7 +20,7 @@ import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
 import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
 import { isRestoreReview, PROMPT_HISTORY_VIEW, promptHistoryOf, type RestoreReview } from '../../shared/promptHistory'
-import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused } from '../worktree/worktreeLayout'
+import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { listSpares, removeSpare, turnSpares } from '../worktree/spareWorktree'
 import { chooseWorktreeFolder, recordedWorktreePaths, worktreeFolderStatus } from '../worktree/worktreeFolderSetting'
 import { userAction, withGitAccess, withUserRequest, type UserAction } from '../git/gitPolicy'
@@ -1081,7 +1081,7 @@ async function fileCall<T>(ctx: HandlerContext, run: () => Promise<T>): Promise<
 
 /**
  * The folder the Files panel shows for a thread or project of this computer's own window:
- * - a thread's ready worktree, which wins over the primary checkout;
+ * - a thread's ready worktree, which wins over the primary checkout (one that cannot be used now is refused);
  * - else the project folder (the named project, or the thread's own);
  * - else the home folder, for an existing thread without a project and for a window with nothing selected.
  * A thread or project that is named but unknown is refused (`thread_not_found`, `project_not_found`).
@@ -1095,17 +1095,24 @@ async function localFilesRoot(ctx: HandlerContext, params: Record<string, unknow
   if (projectId && !ctx.mms.projects.getProject(projectId)) throw new DomainRpcError('project_not_found', 'Project not found', { projectId })
   const threadProject = threadId ? resolveThreadProjectPath(ctx.mms.projects, ctx.mms.threads, threadId) : undefined
   if (threadId && threadProject) {
-    const manager = new ThreadWorkspaceManager(ctx.mms.threads.getThreadDir(threadId))
+    const directory = ctx.mms.threads.getThreadDir(threadId)
+    const manager = new ThreadWorkspaceManager(directory)
     const stored = manager.load()
     if (stored?.prepared) return threadProject
     // A worktree in a worktree folder the person chose is never stood in for by the project folder: while its drive is
     // not connected the panel says so, and a save can never land in the person's own checkout instead.
     const chosen = stored && !isProjectFolderWorkspace(stored) && chosenFolderHolding(stored.worktreePath)
     if (chosen) await assertWorktreeFolderConnected(stored!.worktreePath)
-    const verified = stored ? await manager.verify(stored) : undefined
+    // The end of every turn records its files under the thread's lease: the worktree is there meanwhile.
+    const inFlight = liveCheckpointTest(directory)
+    const verified = stored ? await manager.verify(stored, { inFlight }) : undefined
     // A ready workspace's folder, as `executionContext` names it; without a record there is none to use.
     if (verified?.lifecycle === 'ready') return manager.workingFolder(threadProject, verified)
-    if (chosen) throw new DomainRpcError('workspace_not_ready', `Task workspace is ${verified?.lifecycle ?? 'missing'}; recovery is required.`)
+    // A worktree that is still there but cannot be used now is refused, never stood in for by the project folder. Only
+    // one that was removed or emptied by someone else is, as for a turn (`WorkspaceResolver`).
+    const unusable = verified && verified.lifecycle !== 'provisioning' && !isProjectFolderWorkspace(verified) &&
+      (await manager.ownOperationUnfinished(verified, inFlight) || !('problem' in await worktreeRegistrationOf(verified.worktreePath)))
+    if (chosen || unusable) throw new DomainRpcError('workspace_not_ready', `Task workspace is ${verified?.lifecycle ?? 'missing'}; recovery is required.`)
   }
   if (projectId) return ctx.mms.projects.getProject(projectId)!.path
   return threadProject ?? homedir()
