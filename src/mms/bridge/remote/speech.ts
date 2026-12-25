@@ -226,7 +226,10 @@ async function handlePhoneSpeech(
     case PHONE_SPEECH_METHODS.configure:
       return submit('configure', 'readAloud', params)
     case PHONE_SPEECH_METHODS.listen:
-      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...named(params) }, options)
+      // Written with the owner's names, so asked again for all it is sent: the device can become somebody else's meanwhile.
+      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...named(params) }, {
+        ...options, ...(options.from?.owner ? { stillMay: () => isOwners(node) } : {})
+      })
     case PHONE_SPEECH_METHODS.upload: {
       const upload = params.upload as string
       if (params.cancel) {

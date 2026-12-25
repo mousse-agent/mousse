@@ -326,6 +326,39 @@ describe('phone speech methods', () => {
     expect(await asked(phone, unsure)).toEqual({ node: phone.node, computer: true })
   })
 
+  it("sends nothing more of the owner's recording once its device is somebody else's: not words, not the text, not on asking again", async () => {
+    for (const moment of ['words', 'text', 'again', 'again, still theirs'] as const) {
+      const relay = new SpeechRelay(new ManualClock())
+      let mine = true
+      const listen = phoneSpeechMethods(relay, undefined, () => mine).find((row) => row.method === 'speech.listen')!
+      const sent: unknown[] = []
+      const ask = () => listen.handle({ upload: 'rec_moves1234', mimeType: 'audio/webm' }, context({ progress: (data) => void sent.push(data) }))
+      const waiting = nextJobs(relay)
+      const answer = ask()
+      const { jobs } = await waiting
+      expect(relay.take('window-a', jobs[0].id)?.from).toMatchObject({ owner: true })
+      const words = { type: 'words', settled: 'Xorblatt', open: '' }
+      await relay.progress('window-a', jobs[0].id, words)
+      if (moment.startsWith('again')) {
+        relay.finish('window-a', jobs[0].id, { ok: true, text: 'Xorblatt' })
+        expect(await answer).toEqual({ ok: true, text: 'Xorblatt' })
+      }
+      if (moment === 'again, still theirs') {
+        expect(await ask()).toEqual({ ok: true, text: 'Xorblatt' })
+        relay.shutdown()
+        continue
+      }
+      mine = false
+      if (moment === 'words') await relay.progress('window-a', jobs[0].id, { ...words, settled: 'Xorblatt again' })
+      if (moment === 'text') relay.finish('window-a', jobs[0].id, { ok: true, text: 'Xorblatt' })
+      const last = moment === 'again' ? await ask() : await answer
+      expect(last, moment).toMatchObject({ ok: false, code: 'failed' })
+      expect(JSON.stringify(last), moment).not.toContain('Xorblatt')
+      expect(sent, moment).toEqual([words])
+      relay.shutdown()
+    }
+  })
+
   it('answers progress only once the phone link took it, so the window paces to the link', async () => {
     const relay = new SpeechRelay(new ManualClock())
     const waiting = nextJobs(relay)
