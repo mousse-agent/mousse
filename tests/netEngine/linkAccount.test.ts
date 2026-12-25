@@ -245,6 +245,15 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
     expect(fabric.network.grantsAt(owner.endpoint)).toEqual([])
   }, 60_000)
 
+  it('stays as it was when another computer asks for the Remove', async () => {
+    const { owner, node, allow } = await signedIn('from-afar')
+    const grant = await allow()
+    const before = stored(owner, node)
+    await expect(owner.mms.netEngine.removeDevice(node)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
+    expect(stored(owner, node)).toEqual(before)
+    expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ grant })])
+  }, 60_000)
+
   it('stays as it was, paired by hand and on the account, when the server can’t be reached', async () => {
     const { owner, node, allow } = await signedIn('stays')
     const grant = await allow()

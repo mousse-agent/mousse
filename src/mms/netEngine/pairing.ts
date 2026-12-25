@@ -75,8 +75,9 @@ export type PairingStep =
   | 'pairback'
   /** Either: the row is `removing`, `grant.remove` not sent. */
   | 'removing'
-  /** Either: `grant.remove` answered, `peer.forget` not sent. */
+  /** Either: the server took it off the Mousse ID, the row is not marked so. */
   | 'left-account'
+  /** Either: `grant.remove` answered, `peer.forget` not sent. */
   | 'grant-removed'
   /** Either: one direction's grant is journaled as revoking and no longer served, `grant.revoke_local` not sent. */
   | 'revoking'
@@ -3921,7 +3922,7 @@ const ACCOUNT_LEAVE_MS = 60_000
 /** The server's answers to `account.device.remove` that asking again does not change. */
 const REFUSED_BY_ACCOUNT = new Set(['forbidden', 'not_found', 'invalid', 'version', 'own_device', 'bad_request', 'unknown_op'])
 
-/** Remove refused for a phone let in from the Mousse ID account (`managed_by_account`). */
-function managedByAccount(): NetError {
+/** Remove refused for a device of the Mousse ID account (`managed_by_account`). */
+export function managedByAccount(): NetError {
   return new NetError('forbidden', MANAGED_BY_ACCOUNT_TEXT, { details: { reason: 'managed_by_account' } })
 }

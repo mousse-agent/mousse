@@ -121,11 +121,17 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     await staysGone(desk, attic)
   })
 
-  it('ends only the pairing, and never the account’s link, when another computer asks for the Remove', async () => {
-    const { desk, attic } = await linked('other', false)
+  it.each([
+    ['linked by it alone', false],
+    ['also paired by hand', true]
+  ])('refuses a Remove that another computer asks for, and changes nothing, %s', async (_, byHand) => {
+    const { desk, attic } = await linked(byHand ? 'other-both' : 'other-only', byHand)
     const node = nodeOf(desk, attic)
+    const before = stored(desk, node)
+    // Ending only the pairing made by hand would tell that person it is gone, and the Mousse ID links it again.
     await expect(desk.mms.netEngine.removeDevice(node)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
     expect(asked(desk)).toBe(0)
+    expect(stored(desk, node)).toEqual({ ...before, name: expect.any(String) })
     expect(listed(desk)).toEqual([node])
   })
 
