@@ -200,7 +200,7 @@ it('goes on after a refusal, and names a refused Group without its id', async ()
   expect(await w.list()).toEqual(['Design', 'Launch'])
 })
 
-it('asks no other server while one does not answer, and catches up when Plus says something or the person comes back', async () => {
+it('asks no other server while one does not answer, and goes on when Plus says something', async () => {
   const w = world()
   w.server.set(A, 'down')
   await w.word()
@@ -212,20 +212,25 @@ it('asks no other server while one does not answer, and catches up when Plus say
   await w.word()
   expect(w.joins()).toEqual([A, B, A])
   expect(await w.list()).toEqual([UNREAD_GROUP_NAME, 'Launch'])
-  w.server.clear()
-  w.managed.heardFromPlus({ live: true })
+})
+
+it('goes on with the others when a window comes back, while Plus stays connected with nothing new to say', async () => {
+  const w = world()
+  w.server.set(A, 'down')
+  await w.word()
+  await w.list()
   await w.quiet()
-  const before = w.joins().length
-  w.told.mockClear()
-  // Coming back right away asks nothing.
-  w.managed.requestSync()
+  expect(w.joins()).toEqual([A])
+  // What `groups.hosted.sync` of a window that comes back calls. Right away it asks nothing.
+  await w.managed.syncShared()
   await w.quiet()
-  expect(w.joins()).toHaveLength(before)
+  expect(w.joins()).toEqual([A])
   const later = Date.now() + 61_000
   vi.spyOn(Date, 'now').mockImplementation(() => later)
-  w.managed.requestSync()
+  await w.managed.syncShared()
   await w.quiet()
-  expect(await w.list()).toEqual(['Design', 'Launch'])
+  expect(w.joins()).toEqual([A, B, A])
+  expect(await w.list()).toEqual([UNREAD_GROUP_NAME, 'Launch'])
 })
 
 it('does not ask over and over while a server is down and Plus can tell nothing', async () => {
@@ -233,12 +238,13 @@ it('does not ask over and over while a server is down and Plus can tell nothing'
   w.asks = true
   w.server.set(A, 'down')
   w.server.set(B, 'refuses')
+  // Never quiet while it goes round.
   w.managed.requestSync()
-  await new Promise((resolve) => setTimeout(resolve, 400))
-  expect(w.joins().length).toBeLessThanOrEqual(2)
+  await w.quiet()
+  expect(w.joins()).toEqual([A])
   w.told('list')
   await w.quiet()
-  expect(w.joins().length).toBeLessThanOrEqual(2)
+  expect(w.joins()).toEqual([A])
 })
 
 it('drops a name that comes in after another account signed in, and joins none of the Groups listed before', async () => {
