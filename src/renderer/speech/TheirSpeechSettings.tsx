@@ -87,7 +87,7 @@ export function TheirSpeechSettings({ computer }: { computer: SpeechComputer }) 
       <TheirModel kind="dictation" title="Listening" anchor="speech-dictation" icon={<Mic size={15} strokeWidth={1.8} />} computer={computer} offer={listening.offer} saving={listening.saving} error={listening.error} />
       <TheirModel kind="readAloud" title="Speaking" anchor="speech-read-aloud" icon={<VolumeHigh size={15} strokeWidth={1.8} />} computer={computer} offer={speaking.offer} saving={speaking.saving} error={speaking.error} />
       {/* An answer about the model this computer asks for has that model's voices, not those of its own choice. */}
-      {speaking.offer.selection && <TheirVoice computer={computer} offer={speaking.offer} selection={speaking.offer.selection} voicesRead={!speaking.answer?.model && !speaking.offer.runsOn} saving={speaking.saving} />}
+      {speaking.offer.selection && <TheirVoice computer={computer} offer={speaking.offer} selection={speaking.offer.selection} voicesRead={!speaking.answer?.model && !speaking.offer.runsElsewhere} saving={speaking.saving} />}
     </SettingsGroup>
   )
 }
@@ -106,7 +106,7 @@ function TheirModel({ kind, title, anchor, icon, computer, offer, saving, error 
   const { node, name } = computer
   const options = modelOptions(name, offer)
   // Its own model is idle while another computer runs speech for it; choosing one here makes it run its own again.
-  const value = offer.selection && !offer.runsOn ? modelKey(choiceOf(offer.selection)) : undefined
+  const value = offer.selection && !offer.runsElsewhere ? modelKey(choiceOf(offer.selection)) : undefined
   const warning = !options.length
     ? `No model is ready on ${name}. Download one onto it from Browse all models, under This device.`
     : options.some((option) => option.value === value && !option.ready)
@@ -125,7 +125,7 @@ function TheirModel({ kind, title, anchor, icon, computer, offer, saving, error 
           id={id}
           className="sp-select"
           align="end"
-          placeholder={offer.runsOn ? `Runs on ${offer.runsOn}` : 'Choose a model'}
+          placeholder={offer.runsElsewhere ? 'Runs on another computer' : 'Choose a model'}
           filterAfter={FILTER_AFTER}
           disabled={saving || !options.length}
           value={value}
@@ -134,7 +134,7 @@ function TheirModel({ kind, title, anchor, icon, computer, offer, saving, error 
             const picked = options.find((option) => option.value === next)
             if (!picked || next === value) return
             // Its voices belong to the model before; the read after the change brings the new ones.
-            void change(kind, computer, async () => ({ selection: await chooseRemoteSpeechModel(node, kind, picked.choice), runsOn: undefined, voice: undefined, modelVoices: undefined }))
+            void change(kind, computer, async () => ({ selection: await chooseRemoteSpeechModel(node, kind, picked.choice), runsElsewhere: undefined, voice: undefined, modelVoices: undefined }))
           }}
         />
       }

@@ -209,13 +209,12 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
   // Only dictation has a first model a phone picks by itself; for reading aloud it asks the person.
   // After the chosen one was deleted, or the computer it is on was unpaired, it picks no online model by itself either (dictation/firstModel.ts).
   const apart = kind === 'dictation' && !selection ? offered.filter((model) => preferences.gone.dictation || deps.dictationWasChosen?.() || listsItsVoiceModels(model.providerId)) : []
-  const node = speechNode(kind, preferences, selection)
   return {
     ok: true,
     takesModel: true,
     kind,
     selection: publicSelection(selection),
-    ...(node ? { runsOn: preferences.names[node] ?? 'another computer' } : {}),
+    ...(speechNode(kind, preferences, selection) ? { runsElsewhere: true as const } : {}),
     ...(voice ? { voice } : {}),
     ...(voiceIds.length && new TextEncoder().encode(JSON.stringify(voiceIds)).length <= MAX_VOICE_BYTES ? { modelVoices: voiceIds } : {}),
     ...(kind === 'readAloud'
