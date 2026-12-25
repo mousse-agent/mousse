@@ -3,7 +3,7 @@
  * Inputs: each mode on each kind of agent; the profile default changed after a thread started; a model without the
  * mode, on create, first message, fork and model change; the one-time write for threads from before, run twice.
  */
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -45,7 +45,7 @@ afterEach(async () => {
   if (home) rmSync(home, { recursive: true, force: true })
 })
 
-function world() {
+function world(limitsIn?: (folder?: string) => PermissionLimits | undefined) {
   const root = home = mkdtempSync(join(tmpdir(), 'mousse-thread-modes-'))
   vi.stubEnv('MOUSSE_HOME', root)
   const instances = withBuiltInAgents()
@@ -55,7 +55,7 @@ function world() {
     drivers: AGENTS.map(({ kind, caps, limits }) => {
       const { contextUsage: _derived, ...own } = caps
       const adapter = new ScriptedAdapter(kind, { ...PI_TEST_CAPABILITIES, containment: caps.containment } as ProviderCapabilities, () => 'Done')
-      return adapterDriver(adapter, { ...own, ...(limits ? { runtime: { permissionLimits: () => limits } } : {}) })
+      return adapterDriver(adapter, { ...own, runtime: { permissionLimits: (folder) => limits ?? limitsIn?.(folder) } })
     })
   })
   // The first message saved is what ends a thread's choice, as in the profile.
@@ -175,6 +175,22 @@ describe('the first message of a chat made early', () => {
     const looser = await w.create({ model: agent('claude').model, permissionMode: 'full' })
     expect(() => note(looser.id)).toThrow('That thread may do more than this one.')
     expect(await w.ranIn(looser.id, 'accept_edits')).toBe('accept_edits')
+  })
+
+  it('has one its model has in its project, when an agent\'s work fixes it', async () => {
+    const w = world((folder) => (folder?.endsWith('no-auto') ? { unavailable: { auto: 'This project turns auto mode off' } } : undefined))
+    mkdirSync(join(w.root, 'no-auto'))
+    const project = w.d.projects.openProject(join(w.root, 'no-auto'))
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'auto' }
+    const asker = await w.create({ model: agent('claude').model })
+    expect(await w.ranIn(asker.id)).toBe('auto')
+    const actor = { kind: 'agent' as const, threadId: asker.id, runId: w.d.engine.listRuns(asker.id).at(-1)!.runId, toolCallId: 'mcp:t' }
+    const target = w.d.store.createThread('New Chat', project.id, undefined, { modelOverride: agent('claude').model })
+    w.d.orch.mcpToolHost().admitAgentNote!(target.id, 'note', {
+      kind: 'agent_note', senderThreadId: asker.id, senderRunId: actor.runId, senderTitle: null, senderAccess: 'agent', from: 'sibling', text: 'look at this', attention: 'needed'
+    }, actor)
+    expect(w.mode(target.id)).toBe('accept_edits')
+    expect(await w.ranIn(target.id)).toBe('accept_edits')
   })
 
   it('has it from a slash workflow sent first, before the workflow is admitted', async () => {

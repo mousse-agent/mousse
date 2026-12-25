@@ -7512,13 +7512,18 @@ export class OrchestratorService extends EventEmitter {
   private assertMayGiveWork(actor: AgentActor, threadId: string): void {
     const mode = this.senderMode(actor)
     if (isStricter(mode, this.threadPermissionMode(threadId))) throw new DomainRpcError('ceiling_exceeded', LOOSER_THREAD)
+    if (mode !== 'full') this.fixPermissionMode(threadId)
+  }
+
+  /** Ends the choice of the thread's mode, for work it takes before its first message, and returns the mode. */
+  fixPermissionMode(threadId: string): PermissionMode {
     const thread = this.threadStore?.getThread(threadId)
-    if (mode === 'full' || !thread || permissionModeFixed(thread)) return
-    this.markThreadStartedAndNotify(threadId)
-    this.threadStore!.updateThreadMeta(threadId, {
-      firstSendPending: undefined,
-      ...(thread.permissionMode ? {} : { permissionMode: this.fitPermissionMode(this.threadPermissionMode(), thread.modelOverride) })
-    }, { touch: false })
+    if (thread && !permissionModeFixed(thread)) {
+      this.settlePermissionMode(this.getOrCreateSession(threadId), 'agent')
+      this.markThreadStartedAndNotify(threadId)
+      this.threadStore!.updateThreadMeta(threadId, { firstSendPending: undefined }, { touch: false })
+    }
+    return this.threadPermissionMode(threadId)
   }
 
   /** Why an agent in `mode` may not make, change or start `job` (`jobMode.ts`), or undefined when it may. */
@@ -7766,7 +7771,7 @@ export class OrchestratorService extends EventEmitter {
       worktreeEnabled: input.workspace === 'new_worktree',
       gitBacked,
       modelOverride,
-      permissionMode: this.fitPermissionMode(permissionMode, modelOverride ?? undefined),
+      permissionMode: this.fitPermissionMode(permissionMode, project?.path, modelOverride ?? undefined),
       // Its launcher: for a bot, the bot's chat thread, which is how the app shows "Started by <bot>".
       createdByThreadId: options.actor.threadId,
       // An agent in a private thread only ever starts private threads.
@@ -10071,9 +10076,9 @@ export class OrchestratorService extends EventEmitter {
     this.harness.requirePermissionMode((model ?? this.defaultAgentModel()).instanceId, mode, this.getOrCreateSession(threadId).projectCwd)
   }
 
-  /** `mode`, or the nearest stricter one `model` (absent: the default one) has: for a mode nobody picked for it. */
-  fitPermissionMode(mode: PermissionMode, model: ModelOverride = this.defaultAgentModel()): PermissionMode {
-    return this.harness.fitPermissionMode(model.instanceId, mode)
+  /** `mode`, or the nearest stricter one `model` (absent: the default one) has in `folder`: for a mode nobody picked for it. */
+  fitPermissionMode(mode: PermissionMode, folder: string | undefined, model: ModelOverride = this.defaultAgentModel()): PermissionMode {
+    return this.harness.fitPermissionMode(model.instanceId, mode, folder)
   }
 
   /** Once per profile, as it starts: threads from before modes were written get theirs (`writeExistingThreadModes`). */
@@ -20949,7 +20954,7 @@ export class OrchestratorService extends EventEmitter {
     // The job holds the mode of the threads it opens.
     const thread = store.createThread('Scheduled: ' + (ingress.jobName ?? 'job'), ingress.projectId, projectPath, {
       ...(ingress.selection ? { modelOverride: ingress.selection } : {}),
-      permissionMode: this.fitPermissionMode(ingress.permissionMode ?? this.threadPermissionMode(), ingress.selection),
+      permissionMode: this.fitPermissionMode(ingress.permissionMode ?? this.threadPermissionMode(), projectPath, ingress.selection),
       scheduledJobId: ingress.jobId,
       ...(ingress.projectId && ingress.workspace?.kind !== 'newWorktree' ? { workspaceBinding: { policy: 'primary' as const } } : {})
     })
