@@ -604,6 +604,13 @@ ALTER TABLE bot_reminders ADD COLUMN webhook_rooted INTEGER NOT NULL DEFAULT 0 C
     sql: `
 ALTER TABLE bot_reminders ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
 `
+  },
+  {
+    // Whether the owner said a message in voice chat (`BotMessageRow.spoken`); one from before: not known, so 0.
+    version: 30,
+    sql: `
+ALTER TABLE bot_messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0 CHECK(spoken IN (0, 1));
+`
   }
 ]
 
@@ -780,6 +787,8 @@ export interface BotMessageRow {
   toldAt?: string | null
   /** Held while the owner types (v26): not in the chat yet; how it is told once it posts, `quiet` for not at all. */
   held?: 'now' | 'soon' | 'later' | 'quiet'
+  /** The owner said it in voice chat (v30). Dictated text is sent as typed and never carries it. */
+  spoken?: true
 }
 
 /** One of a bot's questions to its owner (`bot_questions`, v8). */
@@ -965,7 +974,8 @@ function messageOf(row: Row): BotMessageRow {
     ...(str(row.held) ? { held: row.held as NonNullable<BotMessageRow['held']> } : {}),
     ...(str(row.owner_reaction) && str(row.owner_reaction_at) ? { ownerReaction: { emoji: row.owner_reaction as string, at: row.owner_reaction_at as string } } : {}),
     ...(str(row.question_id) ? { questionId: row.question_id as string } : {}),
-    ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {})
+    ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {}),
+    ...(row.spoken === 1 ? { spoken: true as const } : {})
   }
 }
 
@@ -2933,10 +2943,10 @@ export class BotStore {
     // A tool's chip can quote what was asked. No window shows a Group turn's row, so it keeps none.
     const group = isGroupMentionRow(row.id) || this.ofGroup(row.activationId) !== undefined
     const inserted = this.run(
-      'INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      'INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
       row.id, row.botId, row.at, row.author, row.kind, group ? '' : row.text, JSON.stringify(group ? [] : row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
-      row.cards?.length ? JSON.stringify(row.cards) : null
+      row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0
     ) > 0
     if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), this.forgetful(row.activationId, row.text))
     return inserted

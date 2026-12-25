@@ -198,7 +198,9 @@ import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal, type 
 import { notUsedMessage } from '../../shared/bridge/computerErrors'
 import { deviceModeLimit, deviceModeLimitNote, deviceModeLimitResult, deviceModeLimitToolNote, type DeviceModeLimit } from '../../shared/bridge/deviceLimit'
 import { RemoteHeldSends } from './remoteHeldSends'
-import { ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_THREAD_MODEL_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ParentMessages, parentMessageId, type ParentMessage } from '../run/ParentMessages'
+import { StartedThreadMessages, fromStartedThread } from './StartedThreadMessages'
+import { ROUTED_AGENT_BODY_MAX, ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_THREAD_MODEL_SINCE, ROUTED_PARENT_MESSAGE_METHOD, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
 import { REMOTE_THREAD_COMMAND, remoteThreadFingerprint, remoteThreadRefusal } from './remoteThreadRequest'
 
@@ -208,7 +210,7 @@ import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
 import { RemoteSubagents } from './RemoteSubagents'
 import { RunTimeLimits } from './RunTimeLimits'
 import { outgoingTo, type ComputerNames, type RemoteComputersPort } from '../protocol/remoteComputersPort'
-import { outgoingThreadName } from '../../shared/bridge/routedIds'
+import { outgoingThreadName, qualifyRoutedResult } from '../../shared/bridge/routedIds'
 import { isRunningSubagent, isWorkingSubagent, SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type BackgroundTaskNoticeItem, type RunStanding, type SubagentForkRefusalCode, type SubagentForkRequest, type SubagentForkResult, type SubagentHoldReason, type SubagentNoticeItem, type SubagentSummary, type SubagentTakeawayCancelRequest, type SubagentTakeawayCancelResult, type SubagentTakeawayRequest, type SubagentTakeawayResult } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
 import type { DelegationFork, DelegationRequest, SubagentRunsOn, ThreadCreation } from '../run/RunEngine'
@@ -1942,6 +1944,10 @@ export class OrchestratorService extends EventEmitter {
   private remoteThreads?: RemoteLaunchedThreads
   /** Messages agents here sent that another computer holds for a person there, followed until they answer (#2045). */
   private remoteHeldSends?: RemoteHeldSends
+  /** What threads here ask the threads on other computers that started them; present while a run engine is attached. */
+  parentMessages?: ParentMessages
+  /** What threads on other computers ask the threads here that started them; likewise. */
+  startedThreadMessages?: StartedThreadMessages
   private threadRefPlaces?: ThreadRefPlaces
 
   /** Where a thread reference opens (`threadRefPlacesOf`), so the agent tools take one as a window does. */
@@ -3557,6 +3563,7 @@ export class OrchestratorService extends EventEmitter {
         ...((item.mode ?? mode) !== undefined ? { mode: normalizeChatMode(item.mode ?? mode) } : {}),
         ...(item.subagentNotice?.length ? { subagentNotice: item.subagentNotice } : {}),
         steered: true,
+        ...(item.spoken && origin?.kind !== 'agent' ? { spoken: true } : {}),
         ...(origin?.kind === 'agent' ? { origin } : {})
       }
       const write = { msgId: item.id, transcript: [message] }
@@ -3650,7 +3657,9 @@ export class OrchestratorService extends EventEmitter {
     const ids = [...new Set(holds.flatMap((hold) => [hold.senderThreadId, hold.targetThreadId]))]
     // A sender on another computer has no thread here: its title as it came, and the computer's name (issue #2045).
     const remote = new Map(holds.flatMap((hold) => {
-      const sender = hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor?.remote : undefined
+      const node = hold.kind === 'note' ? parseQualifiedId(hold.senderThreadId)?.node : undefined
+      const sender = node ? { title: (hold.payload as AgentNotePayload).senderTitle, computer: this.computerCalled(node) }
+        : hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor?.remote : undefined
       return sender ? [[hold.senderThreadId, `${sender.title || 'An agent'} (on ${sender.computer})`] as const] : []
     }))
     return { chainId: chain.chainId, holdId: holds[0].holdId, used: chain.used, held: holds.length, between: ids.map((id) => ({ threadId: id, title: remote.get(id) ?? this.titleOf(id) ?? null })) }
@@ -4019,6 +4028,9 @@ export class OrchestratorService extends EventEmitter {
     this.remoteThreads = undefined
     void this.remoteHeldSends?.close()
     this.remoteHeldSends = undefined
+    this.startedThreadMessages?.close()
+    this.startedThreadMessages = undefined
+    this.parentMessages = undefined
   }
 
   private bindRunEngine(engine: RunEngine): void {
@@ -4115,6 +4127,20 @@ export class OrchestratorService extends EventEmitter {
       senderLive: (threadId) => Boolean(this.threadStore?.getThread(threadId)) && !this.isExpired(threadId)
     })
     this.remoteHeldSends.start()
+    this.parentMessages = new ParentMessages(
+      engine.store,
+      { listAllThreads: () => this.threadStore!.listAllThreads(), getThread: (id) => this.threadStore?.getThread(id) },
+      (message, why) => this.tellAskerLost(message, why)
+    )
+    this.startedThreadMessages = new StartedThreadMessages({
+      engine,
+      exit: () => this.workExit,
+      names: () => this.computerNames,
+      takes: (threadId) => this.takesNotes(threadId),
+      titleOf: (threadId) => this.titleOf(threadId),
+      arrived: (threadId) => void this.wakeThreadNow(threadId),
+      held: (rootThreadId) => this.showChainHold(rootThreadId)
+    })
     this.installTitleGuard()
     this.attachInFlightCanceller()
     // Input (4) of the hold predicate: synchronous, in memory, never throws (it is read inside transactions).
@@ -6585,6 +6611,13 @@ export class OrchestratorService extends EventEmitter {
       recordAgentAction: (target, actor, action, details) => this.recordAgentAction(target, actor, action, details),
       showAgentAction: (target, actor, summary, options) => this.showAgentAction(target.threadId, actor, summary, options),
       sendToThread: (threadId, input, options) => this.sendToThreadAsAgent(threadId, input, options),
+      starterThread: {
+        of: (threadId, runId) => {
+          const starter = this.parentMessages?.starterOf(threadId, runId)
+          return starter && { ...starter, computer: this.computerCalled(starter.node) }
+        },
+        ask: (node, content, options) => this.askStarterThread(node, content, options)
+      },
       guardrails: () => normalizeGuardrailSettings(this.settingsStore.get().guardrails),
       // A note that asks for attention is one message of its sender's chain; a bot's notes are counted by its own engine.
       admitAgentNote: (threadId, requestKey, payload, actor) => {
@@ -7444,6 +7477,8 @@ export class OrchestratorService extends EventEmitter {
             // Its sender's watch, and those of repeats that joined it until it was sent.
             this.makeHoldWatches(current.holdId, sent.runId)
           } else {
+            // Its sender is on another computer, and the thread may be gone since it was held.
+            if (fromStartedThread(current.requestKey) && !this.takesNotes(current.targetThreadId)) throw new Error('The thread is deleted or archived.')
             engine.store.db.transaction(() => {
               if (!chains.settleHold(current.holdId, 'continued')) return
               chains.count(chainId)
@@ -7467,6 +7502,7 @@ export class OrchestratorService extends EventEmitter {
     } finally {
       this.answeringChains.delete(chainId)
       this.showChainHold(threadId)
+      this.startedThreadMessages?.lookAgain()
     }
   }
 
@@ -7488,10 +7524,50 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /** `message_parent` to the thread on `node` that started the caller's: one message of its chain, and kept for that computer. */
+  private askStarterThread(node: string, content: string, { requestKey, actor }: { requestKey: string; actor: AgentActor }): { messageId: string; replayed: boolean; chainNote?: string } {
+    const messages = this.parentMessages!
+    const { threadId, runId } = actor
+    const messageId = parentMessageId(requestKey)
+    if (messages.find(threadId, messageId)) return { messageId, replayed: true }
+    // That computer writes itself into each thread link, and the whole of it has to fit there.
+    const { length } = (qualifyRoutedResult(ROUTED_PARENT_MESSAGE_METHOD, { text: content }, { node: `nod_${'0'.repeat(26)}` }) as { text: string }).text
+    if (length > ROUTED_AGENT_BODY_MAX)
+      throw new Error(`This message is ${length.toLocaleString('en-US')} characters with its links written out for the other computer; at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} fit. Nothing was sent: make it shorter.`)
+    // It cannot be held here for a person: at the pause limit it is refused, as a steer is.
+    const step = this.admitChainStep(this.withAgentHops(actor), threadId, 'note', requestKey, null, false)
+    messages.add({ messageId, threadId, runId, node, text: content })
+    return { messageId, replayed: false, ...(step?.nudge ? { chainNote: chainNudgeNote(step.nudge) } : {}) }
+  }
+
+  /** Whether a thread here still takes notes from threads elsewhere: not deleted, expired, archived or a bot's own. */
+  private takesNotes(threadId: string): boolean {
+    const thread = this.threadStore?.getThread(threadId)
+    return thread !== undefined && !thread.archivedAt && !thread.botOwned && !this.isExpired(threadId)
+  }
+
+  /** Tells a thread here why the thread it asked answers nothing, in the transaction that drops its message. */
+  private tellAskerLost({ threadId, runId, node, messageId, text }: ParentMessage, why: 'gone' | 'stopped'): void {
+    const { store } = this.runEngine
+    postNote(this.runEngine, `parent_message_lost:${threadId}:${messageId}`, {
+      kind: 'agent_note', senderThreadId: threadId, senderRunId: runId, senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'needed',
+      text: why === 'gone'
+        ? `The thread on ${this.computerCalled(node)} that started this one is deleted or archived, so it did not get your message and answers nothing. Do not send it again: tell the user what you need.`
+        : `Your message was not delivered: the person on ${this.computerCalled(node)} stopped it there. Nothing answers it. Do not send it again unless the user asks.`,
+      quote: { from: 'your message', text: text.slice(0, 500) }
+    }, threadId, store.starterOf(runId))
+    store.db.afterCommit(() => void this.wakeThreadNow(threadId))
+  }
+
+  private computerCalled(node: string): string {
+    return this.computerNames?.computers()?.find((entry) => entry.node === node)?.name ?? 'the other computer'
+  }
+
   /** Tells a held message's sender what became of it, with a quiet note from Mousse it reads with its next turn. */
   private tellHoldSender(hold: ChainHoldRecord, outcome: string): void {
-    // A sender on another computer has no thread here to tell: it was told its message is held, and ended its turn.
-    if (hold.kind === 'work' && (hold.payload as HeldWork).actor.remote) return
+    // A sender on another computer has no thread here to tell: it was told its message is held, and ended its turn, or
+    // its computer is told (`StartedThreadMessages`).
+    if (fromStartedThread(hold.requestKey) || (hold.kind === 'work' && (hold.payload as HeldWork).actor.remote)) return
     const text = hold.kind === 'work' ? (hold.payload as HeldWork).input.content : (hold.payload as AgentNotePayload).text
     const title = this.titleOf(hold.targetThreadId)
     const payload: AgentNotePayload = {
@@ -7538,6 +7614,7 @@ export class OrchestratorService extends EventEmitter {
       if (root) roots.add(root)
     }
     for (const root of roots) this.showChainHold(root)
+    if (stopped) this.startedThreadMessages?.lookAgain()
     return stopped
   }
 
@@ -8509,6 +8586,8 @@ export class OrchestratorService extends EventEmitter {
   private endArchivedThreadWork(threadId: string, by: Starter): Promise<void> {
     // The watch ends as archived, not as stopped.
     this.emit('thread-archived', { threadId })
+    // A thread on another computer whose question waits for a person here is told that nobody answers it.
+    this.startedThreadMessages?.lookAgain()
     const stopped = this.stopThread(threadId, 'archived', { starter: by })
       .catch((error: unknown) => {
         console.warn('archiving a thread could not stop its work', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -13850,6 +13929,7 @@ export class OrchestratorService extends EventEmitter {
     this.emitQueueUpdated(threadId, [])
     this.setTurnPhase(threadId, 'idle')
     this.turnStates.delete(threadId)
+    this.startedThreadMessages?.lookAgain()
   }
 
   /** A restored task starts from durable conversation state without replaying old work. */
@@ -16419,7 +16499,9 @@ export class OrchestratorService extends EventEmitter {
     /** The dispatch token the queue item was claimed under (`QueuedMessage.claim.ownerToken`). */
     claimToken?: string,
     /** The model the turn runs on, and the line that says it changed: saved with the message, in the same write. */
-    ranOn?: { selection: MessageModelSelection; marker?: ChatMessage }
+    ranOn?: { selection: MessageModelSelection; marker?: ChatMessage },
+    /** Said in voice chat (`ChatMessage.spoken`). */
+    spoken?: true
   ): { claimAccepted: boolean } {
     const messagesBefore = this.messages.length
     // A mid-chat mode switch must reach the model even though the transcript UI
@@ -16483,6 +16565,7 @@ export class OrchestratorService extends EventEmitter {
       ...(scheduled ? { scheduled: { jobId: scheduled.jobId, ...(scheduled.jobName ? { jobName: scheduled.jobName } : {}) } } : {}),
       // A message another thread's agent wrote is stored as that agent's, never as something a person typed.
       ...(agent ? { origin: agentOriginOf(agent) } : {}),
+      ...(spoken && displayUserMessage && !agent && !scheduled ? { spoken: true } : {}),
       hidden: displayUserMessage ? undefined : true,
       ...(runId ? { turnId: runId } : {}),
       ...(ranOn ? { modelSelection: ranOn.selection } : {}),
@@ -18731,7 +18814,8 @@ export class OrchestratorService extends EventEmitter {
             opts?.backgroundNotice,
             opts?.settleNotice,
             claimOwnerToken,
-            ranOn
+            ranOn,
+            request.spoken
           )
           admission.accepted = true
           this.takeRetried(session.threadId, opts?.runId)

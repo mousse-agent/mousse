@@ -55,6 +55,7 @@ const ANY_TURN = Symbol('any turn')
 export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendOptions, 'after'> & { requestId: string }) => Promise<void>,
   { read, subscribe, conversation }: ReplySource): VoiceTarget {
   const replyListeners = new Set<(reply: VoiceReply) => void>()
+  const finalListeners = new Set<(rowId: string) => void>()
   const endListeners = new Set<(turnId: string, error?: string, attachments?: SpeechAttachments) => void>()
   const statusListeners = new Set<() => void>()
   /** What was said and not read yet, in order. The answer is the one written after the last of them. */
@@ -116,6 +117,7 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
     const completed = new Set<string>()
     if (initial.settledTurnId) completed.add(initial.settledTurnId)
     const visible = new Map<string, string>()
+    const finals = new Set<string>()
     /** The answer a turn's rows belong to now, once words were read in the middle of it. */
     const answers = new Map<string, string>()
     let answerCount = 0
@@ -197,6 +199,12 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
         ended.set(turnId, error)
       }
       const emit = (row: VoiceReply): void => {
+        emitText(row)
+        if (!row.final || finals.has(row.rowId)) return
+        finals.add(row.rowId)
+        for (const listener of finalListeners) listener(row.rowId)
+      }
+      const emitText = (row: VoiceReply): void => {
         if (visible.get(row.rowId) === row.text) return
         visible.set(row.rowId, row.text)
         const answerId = answerOf(row.turnId)
@@ -246,7 +254,7 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
     if (!stopFollowing) follow()
     return () => {
       listeners.delete(listener)
-      if (replyListeners.size || endListeners.size || statusListeners.size) return
+      if (replyListeners.size || finalListeners.size || endListeners.size || statusListeners.size) return
       stopFollowing?.()
       stopFollowing = undefined
       refresh = undefined
@@ -279,6 +287,7 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
       }
     },
     onReply: (listener) => listen(replyListeners, listener),
+    onRowFinal: (listener) => listen(finalListeners, listener),
     onTurnEnd: (listener) => listen(endListeners, listener),
     status: () => status,
     onStatus: (listener) => listen(statusListeners, listener),
