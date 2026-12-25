@@ -152,10 +152,7 @@ export class DevicesHost {
     }
   }
 
-  /**
-   * This computer's bots now, as `caller` may know them: only the ones it reaches, so one kept from it is neither named
-   * nor changed by it. Without a caller, all of them.
-   */
+  /** This computer's bots now, as `caller` may know them: only the ones it reaches. Without a caller, all of them. */
   private botsFor(caller: NodeId | undefined): BotsForDeviceSource | undefined {
     const source = this.ports.bots()
     const reach = source?.reach()
@@ -346,8 +343,9 @@ export class DevicesHost {
     // A pairing being removed takes no other change.
     if (row.link?.state === 'removing') throw refused('removing', 'That device is being removed. Remove it again to finish.')
     if (operation.kind === 'bots') {
-      // Nothing waits since the check, and only the bots the caller reaches are given: the others stay as they are.
-      setBotsForDevice(this.botsFor(caller)!, device, operation.botIds)
+      // Nothing waits since the check. Only the bots the caller reaches are given, so the others stay as they are; but none
+      // at all means none, also of the ones it can't see.
+      setBotsForDevice(this.botsFor(operation.botIds.length ? caller : undefined)!, device, operation.botIds)
     } else {
       const saved =
         operation.kind === 'let'

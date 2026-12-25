@@ -204,7 +204,7 @@ export type RemoteDevicesOperation =
   | { kind: 'let'; device: string; access: AccessPresetFields }
   | { kind: 'policy'; device: string; change: RemoteDevicePolicyChange }
   | { kind: 'block'; device: string; blocked: boolean }
-  /** Exactly `botIds`, of the bots the caller reaches, are on for the device from here on. */
+  /** Exactly `botIds`, of the bots the caller reaches, are on for the device from here on; with none, no bot at all is. */
   | { kind: 'bots'; device: string; botIds: string[] }
   | { kind: 'remove'; device: string }
   | { kind: 'workOnThreads'; enabled: boolean }

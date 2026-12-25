@@ -207,6 +207,12 @@ describe('Settings → Devices of another computer', () => {
     expect(t.owner.net.runtime().audit.has(t.callerNode, 'devices.bots')).toBe(true)
     expect((await t.refused(write('devices.bots', { device, botIds: [shared, kept], revision: receipt.device!.bots!.revision }))).code).toBe('bot_not_found')
 
+    // All off is every bot there, also the one the caller is never told of.
+    const none = await write('devices.bots', { device, botIds: [], revision: receipt.device!.bots!.revision })
+    expect(none).toMatchObject({ applied: true, device: { bots: { on: [] } } })
+    const after = (await t.ownerComputer.dispatch('bots.forDevice.get', { node: device }, true)) as BotsForDeviceView
+    expect(after.bots.filter((bot) => bot.on)).toEqual([])
+
     // Below Full control the gate refuses it, before the page's own rules are asked.
     await level('work')
     const reached = vi.spyOn(t.insideOwner.routes.devices, 'write')

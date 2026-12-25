@@ -299,7 +299,7 @@ describe('Settings → Devices from another computer, on the target', () => {
     expect(t.saves).toEqual([{ device: LAPTOP, change: { terminal: false } }])
   })
 
-  it("tells Full control only of the bots it reaches itself, and leaves every other one as it was", async () => {
+  it("tells Full control only of the bots it reaches itself, and leaves every other one as it was until all are turned off", async () => {
     const t = setup()
     const { bots } = await t.host.read(CALLER)
     expect(bots?.map(({ botId, every }) => [botId, every])).toEqual([[OURS, undefined], [THIRD, true]])
@@ -317,8 +317,13 @@ describe('Settings → Devices from another computer, on the target', () => {
     expect(t.botsOf(LAPTOP)).toEqual([OURS, HIDDEN])
     // Someone else changed them since they were read.
     await expect(set([])).rejects.toMatchObject({ code: 'changed_there' })
-    await set([], device!.bots!.revision)
-    expect(t.botsOf(LAPTOP)).toEqual([HIDDEN])
+    const both = await set([OURS, THIRD], device!.bots!.revision)
+    const one = await set([THIRD], both.device!.bots!.revision)
+    expect(t.botsOf(LAPTOP)).toEqual([HIDDEN, THIRD])
+    // None is none: also not the one it was never told of, and still isn't.
+    const none = await set([], one.device!.bots!.revision)
+    expect(t.botsOf(LAPTOP)).toEqual([])
+    expect(JSON.stringify([both, one, none])).not.toMatch(new RegExp(`Secret bot|${HIDDEN}`))
   })
 
   it('sets no bots for someone who may only look, nor the bots of the computer that asks', async () => {
