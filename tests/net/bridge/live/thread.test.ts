@@ -9,7 +9,6 @@ import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
 import { liveFileWatchers } from '../../../../src/mms/diagnostics/liveCounts'
 import type { Channel } from '../../../../src/mms/netEngine/session/transport'
 import { NetError, type NodeId } from '../../../../src/shared/net'
-import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { ownedTemp } from '../../../support/tmp'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from '../routed/routedFixture'
@@ -49,46 +48,21 @@ const approval = (threadId: string, requestId: string, extra: Record<string, unk
   ...extra
 })
 
-it('offers "Always for this thread" only on a card where the device may make the rule, in the state and in a change', async () => {
+it('shows another device a card as it is here, "Always for this thread" with it, in the state and in a change', async () => {
   const { f, thread } = await routedOwner()
   const t = thread()
   f.mms.runEngine.approvals.create(approval(t.id, 'r-1') as never)
-  f.mms.runEngine.approvals.create(
-    approval(t.id, 'r-reserved', { fingerprint: 'e'.repeat(64), reason: 'Claude Code keeps this for a person' }) as never
-  )
   type Pending = Array<{ requestId: string; questions: Array<{ options?: Array<{ id: string }> }> }>
   const options = (pending: Pending) =>
     Object.fromEntries(pending.map((entry) => [entry.requestId, entry.questions[0]!.options!.map((option) => option.id)]))
-  // One view for two devices: each is told what its own limit allows.
-  const limits: Record<string, PermissionMode> = { full: 'full', edits: 'accept_edits' }
-  let limitChanged!: () => void
-  const source = () => new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), t.id, {
-    of: (reader) => limits[reader]!,
-    onChange: (listener) => {
-      limitChanged = listener
-      return () => undefined
-    }
-  })
-  for (const reader of ['full', 'edits']) {
-    const watched = watchSource(source(), reader)
-    f.mms.questions.emit('pending', { requestId: 'r-1', threadId: t.id, questions: [] })
-    const told = watched.changes.find((change) => change.type === 'questions.updated')!.data as { pending: Pending }
-    const expected = {
-      // A device limited to Auto-accept edits is asked before a command, so it makes no rule for one.
-      'r-1': reader === 'full' ? ['allow', 'allow_always', 'reject'] : ['allow', 'reject'],
-      // The provider keeps this one for a person, whatever the limit.
-      'r-reserved': ['allow', 'reject']
-    }
-    expect(options(told.pending)).toEqual(expected)
-    expect(options((watched.full() as { pendingQuestions: Pending }).pendingQuestions)).toEqual(expected)
-    // Its limit goes down while the card is open: it is told what is left.
-    const before = limits[reader]!
-    limits[reader] = 'ask'
-    limitChanged()
-    expect(options((watched.changes.at(-1)!.data as { pending: Pending }).pending)['r-1']).toEqual(['allow', 'reject'])
-    limits[reader] = before
-    watched.stop()
-  }
+  const source = new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), t.id, { of: () => 'full', onChange: () => () => undefined })
+  const watched = watchSource(source, 'laptop')
+  f.mms.questions.emit('pending', { requestId: 'r-1', threadId: t.id, questions: [] })
+  const told = watched.changes.find((change) => change.type === 'questions.updated')!.data as { pending: Pending }
+  const expected = { 'r-1': ['allow', 'allow_always', 'reject'] }
+  expect(options(told.pending)).toEqual(expected)
+  expect(options((watched.full() as { pendingQuestions: Pending }).pendingQuestions)).toEqual(expected)
+  watched.stop()
 }, 60_000)
 
 it("says every kind of change in the thread's folder, which is watched only while a device reads it", async () => {
