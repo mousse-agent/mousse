@@ -492,7 +492,7 @@ describe('local MMS <-> Electron main browser host transport', () => {
     }
   })
 
-  it('propagates caller AbortSignal cancellation to the host handler and bounds pending work', async () => {
+  it('propagates caller AbortSignal cancellation to the host handler, and has one request too many wait its turn', async () => {
     const thread = mms.threads.createThread('Cancel and bounds')
     const gates: Array<ReturnType<typeof deferred<void>>> = []
     const signals: AbortSignal[] = []
@@ -534,23 +534,35 @@ describe('local MMS <-> Electron main browser host transport', () => {
       gates[0]!.resolve()
       await vi.waitFor(() => expect(host.inFlightCount).toBe(0))
 
-      // 2. Bounded pending work: fill all BROWSER_HOST_MAX_PENDING_REQUESTS slots; next rejects with busy.
+      // 2. Bounded work in flight: with every place taken, the next ones are not sent yet.
       const baseIndex = gates.length
       const pending: Array<Promise<BrowserHostLiveTab>> = []
       for (let i = 0; i < BROWSER_HOST_MAX_PENDING_REQUESTS; i++) {
         arrived[baseIndex + i] = deferred<void>()
         pending.push(mms.browserHost.openTab(thread.id, { openedBy: 'agent' }))
       }
-      expect(mms.browserHost.pendingCount).toBe(BROWSER_HOST_MAX_PENDING_REQUESTS)
-      await expect(mms.browserHost.openTab(thread.id, { openedBy: 'agent' })).rejects.toMatchObject({ code: 'busy' })
-
-      // Wait until all admitted requests reach the host, then release them cleanly.
       await Promise.all(arrived.slice(baseIndex, baseIndex + BROWSER_HOST_MAX_PENDING_REQUESTS).map((d) => d.promise))
-      for (let i = baseIndex; i < baseIndex + BROWSER_HOST_MAX_PENDING_REQUESTS; i++) {
-        gates[i]!.resolve()
-      }
-      const results = await Promise.all(pending)
-      expect(results).toHaveLength(BROWSER_HOST_MAX_PENDING_REQUESTS)
+      const full = baseIndex + BROWSER_HOST_MAX_PENDING_REQUESTS
+      arrived[full] = deferred<void>()
+      arrived[full + 1] = deferred<void>()
+      const giveUp = new AbortController()
+      const first = mms.browserHost.openTab(thread.id, { openedBy: 'agent', signal: giveUp.signal })
+      const second = mms.browserHost.openTab(thread.id, { openedBy: 'agent' })
+      // Its own deadline runs while it waits, and it ends without having been sent.
+      await expect(mms.browserHost.openTab(thread.id, { openedBy: 'agent', timeoutMs: 50 })).rejects.toMatchObject({ code: 'timeout' })
+      expect(gates).toHaveLength(full)
+
+      // One is answered: the first that waited goes out, and only that one.
+      gates[baseIndex]!.resolve()
+      await arrived[full]!.promise
+      expect(gates).toHaveLength(full + 1)
+      // One is given up on while the host still works on it: the next takes its place all the same.
+      giveUp.abort()
+      await expect(first).rejects.toMatchObject({ code: 'cancelled' })
+      await arrived[full + 1]!.promise
+
+      for (const gate of gates) gate.resolve()
+      expect(await Promise.all([...pending, second])).toHaveLength(BROWSER_HOST_MAX_PENDING_REQUESTS + 1)
       expect(mms.browserHost.pendingCount).toBe(0)
     } finally {
       for (const gate of gates) gate.resolve()
