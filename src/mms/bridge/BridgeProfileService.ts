@@ -914,9 +914,9 @@ export class BridgeProfileService {
   accessThereChanged(node: NodeId): void {
     if (!this.stopped) this.router.client.statusChanged(node)
   }
-  /** The method that opened the send `stage` belongs to: a message to a bot, or a call on a thread. */
-  stagedBy(stage: string): string {
-    const method = this.staging.sendMethodOf(stage)
+  /** The method that opened `caller`'s send `stage` belongs to: a message to a bot, or a call on a thread. */
+  stagedBy(stage: string, caller: RpcCaller): string {
+    const method = this.staging.sendMethodOf(stage, caller.node)
     return method !== undefined && botOfSendMethod(method) !== undefined ? 'bots.send.open' : routedNetMethod('send.open')
   }
   /**
@@ -932,7 +932,7 @@ export class BridgeProfileService {
   ): StagedWrite {
     if (this.stopped) throw new NetError('cancelled')
     const rpc = this.options.runtime.rpc
-    const method = this.staging.sendMethodOf(request.stage)
+    const method = this.staging.sendMethodOf(request.stage, caller.node)
     const botId = method === undefined ? undefined : botOfSendMethod(method)
     const allowed =
       botId === undefined

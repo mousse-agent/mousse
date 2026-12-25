@@ -576,9 +576,8 @@ export class OwnerRoutes {
       requires: ['settings'],
       // A numbered change changes something but keeps nothing in the ledger; a read keeps nothing either.
       mutating: row.durable || row.sequenced === true,
-      ...(row.sequenced
-        ? { sequenced: true }
-        : { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }),
+      ...(row.sequenced ? { sequenced: true } : {}),
+      ...(row.durable ? { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES } : {}),
       validate: (params) => validateRoutedParams(method, row, params),
       // Settings → Devices of this computer: only one of its paired computers, never a phone, may call it or look up
       // what it answered. A confirmed change that ended the caller's own Full control answers the call that made it,

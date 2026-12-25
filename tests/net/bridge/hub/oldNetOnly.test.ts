@@ -219,3 +219,14 @@ it('holds a request to the capabilities signed for the device, and gives no held
   f.callerIdentity().acceptRoster(f.targetIdentity.roster()!, f.targetKeys.rootKey()!)
   await expect(f.hub().query(id)).rejects.toMatchObject({ code: 'revoked' })
 })
+
+it('puts a list longer than one reply back together from its pages, and refuses one whose pages do not come', async () => {
+  const f = await oldNetFixture()
+  await f.connect()
+  for (let i = 0; i < 140; i++) f.mms.threads.createThread(`Thread ${i} ${'x'.repeat(480)}`)
+  const threads = () => executeBridgeHubLocal(f.hub(), 'bridge.hub.threads', { target: f.targetNode }) as Promise<{ threads: unknown[] }>
+  expect((await threads()).threads).toHaveLength(140)
+  const request = f.targetRpc.request.bind(f.targetRpc)
+  f.targetRpc.request = (header, ...rest) => request(header.method === 'reply.page' ? { ...header, params: { ...(header.params as object), id: 'gone' } } : header, ...rest)
+  await expect(threads()).rejects.toMatchObject({ code: 'snapshot_required' })
+})

@@ -41,7 +41,7 @@ import type { NetIdentityService } from '../../net/identity/NetIdentityService'
 import { decodeBase64 } from '../../net/identity/crypto'
 import { DispatchInputJournal } from './inputs'
 import type { BridgeClient } from '../peers'
-import { engineTwin, isWordedRefusal, routedResult } from './engine'
+import { engineTwin, isWordedRefusal, phoneResult, routedResult } from './engine'
 
 /** How long a usage history read on another computer may take: its first read of many logs runs for minutes. */
 const USAGE_HISTORY_DEADLINE_MS = 10 * 60_000
@@ -639,7 +639,9 @@ export class BridgeHub {
           throw this.explained(deadline.mapError(error), request.target, request.method)
         }
       )
-      if (request.state === 'completed')
+      // Nothing keeps a read's answer: asked for again, it is sent again.
+      const read = !HUB_METHODS[request.method].mutating
+      if (request.state === 'completed' && !read)
         return await this.resolve(
           request.wireResult,
           link.client,
@@ -658,7 +660,7 @@ export class BridgeHub {
       let terminalCommitted = false,
         onLink = true
       try {
-        const value = first
+        const value = first || read
           ? await link.client.rpc(link.method, link.params(request.params), {
               id: request.id,
               ...(request.idem ? { idem: request.idem } : {}),
@@ -734,9 +736,13 @@ export class BridgeHub {
         : undefined
     if (kind === 'bridge.artifact.result.v1' && !this.options.resolveResult)
       return fail('forbidden')
-    const result = this.options.resolveResult
+    const answer = this.options.resolveResult
       ? await this.options.resolveResult(value, session, request.id, request.method, signal)
       : value
+    const result = await phoneResult(answer, client, {
+      ...(signal ? { signal } : {}),
+      ...(remainingMs ? { remainingMs } : {})
+    })
     this.session(request.target, request.method)
     if (signal?.aborted) return fail('cancelled')
     if (canonicalJson(result, MAX_DISPLAY_JSON_NODES).length > 25 * 1024 * 1024) return fail('too_large')
