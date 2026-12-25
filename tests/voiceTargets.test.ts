@@ -5,6 +5,8 @@ import { clearBotLiveReplies, noteThreadMessage } from '../src/renderer/stores/b
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { setBotsClient, useBotsStore } from '../src/renderer/stores/botsStore'
 import { clearAllLiveText } from '../src/renderer/stores/liveTextStore'
+import { useSideChatsStore } from '../src/renderer/stores/sideChatsStore'
+import { threadPaneStore } from '../src/renderer/stores/threadPaneStore'
 import { createBotVoiceTarget } from '../src/renderer/voice/botVoiceTarget'
 import { createThreadVoiceTarget } from '../src/renderer/voice/threadVoiceTarget'
 import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
@@ -149,7 +151,7 @@ it('emits bot turn attachments on turn end without double-counting extracted loc
 it.each([
   ['a thread', () => {
     useAppStore.setState({ activeThreadId: 'node_pc:thread' })
-    return createThreadVoiceTarget('node_pc:thread', async () => {})
+    return createThreadVoiceTarget(useAppStore, 'node_pc:thread', async () => {})
   }, 'threads.noteHeard', { threadId: 'node_pc:thread' }],
   ['a bot', () => createBotVoiceTarget('bot'), 'bots.chat.heard', { botId: 'bot' }]
 ] as const)('tells the computer %s is on what was not heard, also once it is no longer shown', async (_where, open, method, conversation) => {
@@ -169,6 +171,29 @@ it.each([
   replies.stop()
 })
 
+it('hears the answer of a thread in the side panel, while another thread is the main one', async () => {
+  vi.stubGlobal('window', { mousse: { queue: { onUpdated: () => () => {} } } })
+  useAppStore.setState({ profileId: 'profile', activeThreadId: 'parent', messages: [assistant('p1', 'tp', 'Of the main chat.')], turnStates: {}, threadActivity: {} })
+  const show = (...messages: ChatMessage[]) => useSideChatsStore.setState({ transcripts: { helper: messages } })
+  show()
+  const send = vi.fn<VoiceTarget['send']>(async () => {})
+  const target = createThreadVoiceTarget(threadPaneStore('helper', false), 'helper', send)
+  const replies = read(target)
+  expect(target.conversation()).toEqual({ threadId: 'helper' })
+  await target.send('How far are you?', { requestId: 'r1' })
+  expect(send).toHaveBeenCalledOnce()
+  const asked: ChatMessage = { id: 'u1', role: 'user', content: 'How far are you?', turnId: 't1', timestamp: AT }
+  show(asked)
+  useAppStore.setState({ turnStates: { helper: { turnId: 't1', phase: 'streaming' } } as never })
+  show(asked, assistant('a1', 't1', 'Half way.', true))
+  expect(replies.texts()).toEqual(['Half way.'])
+  show(asked, assistant('a1', 't1', 'Half way.'))
+  useAppStore.setState({ turnStates: { helper: { turnId: 't1', phase: 'completed' } } as never })
+  expect(target.status()).toEqual({ card: false, awaiting: false })
+  replies.stop()
+  useSideChatsStore.setState({ transcripts: {} })
+})
+
 describe('a thread: one turn, one answer', () => {
   let target: VoiceTarget
   let replies: ReturnType<typeof read>
@@ -185,7 +210,7 @@ describe('a thread: one turn, one answer', () => {
     vi.stubGlobal('window', { mousse: { queue: { onUpdated: (listener: typeof queueChanged) => { queueChanged = listener; return () => {} } } } })
     useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [], turnStates: {}, threadActivity: {} })
     send = vi.fn<VoiceTarget['send']>(async () => {})
-    target = createThreadVoiceTarget('thread', send)
+    target = createThreadVoiceTarget(useAppStore, 'thread', send)
     replies = read(target)
   })
   afterEach(() => replies.stop())
@@ -448,7 +473,7 @@ describe('words refused after they held an answer back', () => {
     vi.stubGlobal('window', { mousse: { queue: { onUpdated: () => () => {} } } })
     useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [] })
     const send = vi.fn<VoiceTarget['send']>(async () => {})
-    const target = createThreadVoiceTarget('thread', send)
+    const target = createThreadVoiceTarget(useAppStore, 'thread', send)
     const replies = read(target)
     await target.send('One.')
     turn('streaming')

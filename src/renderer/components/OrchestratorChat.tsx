@@ -3149,7 +3149,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     })
     const threadId = voiceThreadId
     if (threadId && voiceKey === `thread:${threadId}`) {
-      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(threadId, send) }
+      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(pane, threadId, send) }
     }
     return {
       key: voiceKey,
@@ -3162,7 +3162,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const active = pane.getState().activeThreadId
         const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: active }
         voiceFollowRef.current = follow
-        return createNewChatVoiceTarget(() => follow.threadId, (text, options) =>
+        return createNewChatVoiceTarget(pane, () => follow.threadId, (text, options) =>
           send(text, options, (made) => { follow.threadId = made }))
       }
     }

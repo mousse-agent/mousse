@@ -1,10 +1,11 @@
+import type { StoreApi } from 'zustand'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { isThreadActivityActive, isTurnStoppable, type ChatMessage, type QueuedMessage, type ThreadActivityState, type TurnState } from '../../shared/types'
 import { assistantDisplayText } from '../chat/adapters/mousseToUI'
 import { showToast } from '../components/ui/Toast'
 import { isOutcomeUncertain } from '../lib/uncertainSend'
 import type { SpeechAttachments } from '../readAloud/speechText'
-import { useAppStore } from '../stores/appStore'
+import type { AppState } from '../stores/appStore'
 import { liveTextOver, subscribeLiveText } from '../stores/liveTextStore'
 import { observeVoiceTarget, type SentWords, type WordsRead } from './observeVoiceTarget'
 import { toolCueCategory } from './processingCues'
@@ -48,9 +49,12 @@ async function sendToLeftThread(threadId: string | null, text: string, options?:
   }
 }
 
+/** The chat voice chat runs in: the main one, or one in the side panel, whose thread and transcript are its own. */
+export type VoiceChatPane = Pick<StoreApi<AppState>, 'getState' | 'subscribe'>
+
 /** C4 passes the composer Send handler with a text override, including its admission errors. */
-export function createThreadVoiceTarget(threadId: string, send: VoiceTarget['send']): VoiceTarget {
-  return shownThreadVoiceTarget(() => threadId, send)
+export function createThreadVoiceTarget(pane: VoiceChatPane, threadId: string, send: VoiceTarget['send']): VoiceTarget {
+  return shownThreadVoiceTarget(pane, () => threadId, send)
 }
 
 /**
@@ -58,20 +62,20 @@ export function createThreadVoiceTarget(threadId: string, send: VoiceTarget['sen
  * that thread, as `createThreadVoiceTarget` follows it. The chat on screen moves to it; voice chat ends if it moves
  * anywhere else.
  */
-export function createNewChatVoiceTarget(followed: () => string | null, send: VoiceTarget['send']): VoiceTarget {
-  return shownThreadVoiceTarget(followed, send)
+export function createNewChatVoiceTarget(pane: VoiceChatPane, followed: () => string | null, send: VoiceTarget['send']): VoiceTarget {
+  return shownThreadVoiceTarget(pane, followed, send)
 }
 
-function shownThreadVoiceTarget(followed: () => string | null, send: VoiceTarget['send']): VoiceTarget {
-  const { profileId, activeThreadId: startedOn } = useAppStore.getState()
+function shownThreadVoiceTarget(pane: VoiceChatPane, followed: () => string | null, send: VoiceTarget['send']): VoiceTarget {
+  const { profileId, activeThreadId: startedOn } = pane.getState()
   // The thread followed, while it is the one shown in this profile: null before a new chat's first message made it.
   const shown = () => {
     const threadId = followed()
-    const state = useAppStore.getState()
+    const state = pane.getState()
     return threadId !== null && state.activeThreadId === threadId && state.profileId === profileId ? threadId : null
   }
   return createQuickChatVoiceTarget(async (text, options) => {
-    const state = useAppStore.getState()
+    const state = pane.getState()
     const threadId = followed()
     if (state.profileId !== profileId) throw new Error('The conversation was closed')
     if (threadId === null ? state.activeThreadId === startedOn : shown() !== null) return send(text, options)
@@ -81,13 +85,13 @@ function shownThreadVoiceTarget(followed: () => string | null, send: VoiceTarget
     getSnapshot: () => {
       const threadId = shown()
       if (threadId === null) return { threadId: null, messages: [] }
-      const state = useAppStore.getState()
+      const state = pane.getState()
       return {
         threadId, messages: state.messages, turn: state.turnStates[threadId], activity: state.threadActivity[threadId],
         offline: Boolean(state.threads.find((thread) => thread.id === threadId)?.offline)
       }
     },
-    subscribe: (refresh) => useAppStore.subscribe((state, previous) => {
+    subscribe: (refresh) => pane.subscribe((state, previous) => {
       const threadId = followed()
       if (state.messages !== previous.messages || state.activeThreadId !== previous.activeThreadId ||
         state.profileId !== previous.profileId || (threadId !== null && (state.turnStates[threadId] !== previous.turnStates[threadId] ||
