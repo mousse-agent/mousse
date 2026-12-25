@@ -80,8 +80,9 @@ export function plainReplyCap(window: number): number {
 const PI_WINDOW_MARGIN = 4096
 
 /**
- * The most tokens `messages` can be: what `modelId` counted at its last reply, then a token a byte. As in pi-ai, a count
- * from before a newer message ahead of it (a compaction's summary) covers nothing, and nor does one of the reply alone.
+ * The most tokens `messages` can be: what `modelId` counted at its last reply, then a token a byte for all it did not
+ * count, that reply included. As in pi-ai, a count from before a newer message ahead of it (a compaction's summary)
+ * covers nothing.
  */
 function mostTokens(messages: Context['messages'], modelId: string): number {
   let counted = 0
@@ -91,7 +92,7 @@ function mostTokens(messages: Context['messages'], modelId: string): number {
     if (message.role === 'assistant' && message.model === modelId && message.stopReason !== 'error' && message.stopReason !== 'aborted' && message.timestamp >= newest) {
       const { input, cacheRead, cacheWrite, output } = message.usage
       const prompt = input + cacheRead + cacheWrite
-      if (prompt > 0) [counted, from] = [prompt + output, index + 1]
+      if (prompt > 0) [counted, from] = [prompt + output, output > 0 ? index + 1 : index]
     }
     newest = Math.max(newest, message.timestamp)
   }

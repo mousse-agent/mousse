@@ -246,18 +246,22 @@ describe('a local model server in the real Pi child', () => {
         expect(caps()).toEqual([8192, 32768])
       }, 90_000)
 
-      it('is not asked for more on a count of its replies alone, with no word of the prompt', async () => {
+      // Tokens the second request holds at least, a token a character.
+      it.each<[string, string, string, object, number]>([
+        ['its replies', mixed, '', { completion_tokens: 18 }, 47_000],
+        ['its prompts', 'a1'.repeat(15_000), 'a1'.repeat(3_750), { prompt_tokens: 32_100 }, 39_600]
+      ])('is not asked for more on a count of %s alone', async (_name, prompt, note, usage, tokens) => {
         let step = 0
         const { run, project, caps } = await kobold(65536, (_body, request, res) => {
           step += 1
           if (step > 1) return script([{ text: 'hello' }])(request, res)
           res.writeHead(200, { 'content-type': 'text/event-stream' })
-          res.end(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'read', arguments: '{"path":"a.txt"}' } }] }, finish_reason: 'tool_calls' }], usage: { completion_tokens: 18 } })}\n\ndata: [DONE]\n\n`)
+          res.end(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: note, tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'read', arguments: '{"path":"a.txt"}' } }] }, finish_reason: 'tool_calls' }], usage })}\n\ndata: [DONE]\n\n`)
         })
         writeFileSync(join(project, 'a.txt'), 'a line')
-        await run(mixed)
+        await run(prompt)
         expect(caps()).toHaveLength(2)
-        expect(Math.max(...caps() as number[])).toBeLessThanOrEqual(65536 - 47_000)
+        expect(caps()[1]! + tokens).toBeLessThanOrEqual(65536)
       }, 90_000)
 
       it('is not asked for more on a count from before a compaction, whose summary that count does not hold', async () => {
