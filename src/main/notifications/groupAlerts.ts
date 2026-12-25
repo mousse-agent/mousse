@@ -37,7 +37,7 @@ type Channel = {
  */
 export class GroupAlerts<Window> {
   private readonly channels = new Map<string, Channel>()
-  private readonly due = new Map<string, { window: Window; profileId: string; groupId: string; channelId: string }>()
+  private readonly due = new Map<string, { window: Window; profileId: string; groupId: string; channelId: string; head: bigint }>()
   private working = false
 
   constructor(
@@ -62,7 +62,7 @@ export class GroupAlerts<Window> {
       if (channel) channel.head = head
       else this.channels.set(key, { head, read: 0n })
       if (event.begins || !this.wanted(window, profileId, groupId, channelId)) return
-      this.due.set(key, { window, profileId, groupId, channelId })
+      this.due.set(key, { window, profileId, groupId, channelId, head })
       void this.work()
     } else if (event.reason === 'read') {
       const channel = this.channels.get(JSON.stringify([profileId, event.groupId, event.channelId]))
@@ -94,11 +94,10 @@ export class GroupAlerts<Window> {
     this.working = true
     try {
       for (let next = this.due.entries().next(); !next.done; next = this.due.entries().next()) {
-        const [key, { window, profileId, groupId, channelId }] = next.value
+        const [key, { window, profileId, groupId, channelId, head }] = next.value
         this.due.delete(key)
         const channel = this.channels.get(key)
         if (!channel) continue
-        const { head } = channel
         try {
           const alert = await this.read(window, groupId, channelId, head)
           // Read elsewhere, opened here, switched off or no longer this person's to see, while it was being read.

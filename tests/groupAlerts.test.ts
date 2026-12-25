@@ -151,6 +151,18 @@ it('says nothing of the messages a channel had when its watch began, and alerts 
   expect(t.shown.map((s) => s.body)).toEqual(['Ana: hello 2'])
 })
 
+it('alerts the message that waited, not the later one a new watch of its channel began at', async () => {
+  const t = setup()
+  t.say(1)
+  const release = t.hold('groups.history')
+  t.hear(1, 'w1', D)
+  t.hear(1)
+  t.say(2)
+  t.alerts.heard('w1', 'p', { groupId: G, channelId: C, reason: 'message', head: '2', begins: true })
+  await release()
+  expect(t.shown.map((s) => [s.channelId, s.body])).toEqual([[D, 'Ana: hello 1'], [C, 'Ana: hello 1']])
+})
+
 it('goes on after a read that failed, and does not repeat it', async () => {
   const t = setup()
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
