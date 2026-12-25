@@ -72,6 +72,8 @@ export interface PhoneSpeechDeps {
   setReduceNoise?(reduceNoise: boolean): void
   onLocalStatus(kind: PhoneSpeechKind, listener: (status: LocalModelStatus) => void): () => void
   /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
+  /** Writes the names voice chat knows here, the learned ones too, in a text and in the words so far. */
+  voiceNames?: { text(text: string): string; words(words: LiveWords): LiveWords }
   listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void): Promise<ListeningDictation>
   /** Hands over each clip and waits for `onClip` before going on, so a slow phone holds synthesis back. */
   synthesizeLocal(
@@ -217,7 +219,7 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
     ...(voiceIds.length && new TextEncoder().encode(JSON.stringify(voiceIds)).length <= MAX_VOICE_BYTES ? { modelVoices: voiceIds } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
-      : { reduceNoise: false, warmKeepsListening: true as const }),
+      : { reduceNoise: false, warmKeepsListening: true as const, takesVoice: true as const }),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
     providers: offered.filter((model) => !apart.includes(model)),
     ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),
@@ -418,10 +420,12 @@ async function chosenModel<K extends PhoneSpeechKind>(kind: K, job: SpeechJobInp
 /** Turns the other device's recording into text while it still sends it, here or on the computer chosen under "Run on". */
 async function listen(
   io: PhoneSpeechIo,
-  start: (onWords: (words: LiveWords | null) => void) => ListeningDictation | Promise<ListeningDictation>
+  start: (onWords: (words: LiveWords | null) => void) => ListeningDictation | Promise<ListeningDictation>,
+  /** Writes voice chat's names, for a recording of voice chat; absent for dictation. */
+  names?: PhoneSpeechDeps['voiceNames']
 ): Promise<unknown> {
   const notify = latestOnly(io)
-  const listening = await start((words) => { if (words) notify({ type: 'words', ...words } satisfies PhoneSpeechWords) })
+  const listening = await start((words) => { if (words) notify({ type: 'words', ...(names ? names.words(words) : words) } satisfies PhoneSpeechWords) })
   const stop = (): void => listening.cancel()
   io.signal.addEventListener('abort', stop, { once: true })
   try {
@@ -432,7 +436,8 @@ async function listen(
       next += answer.pieces.length
       end = answer.end
     }
-    const text = await listening.finish()
+    const heard = await listening.finish()
+    const text = names ? names.text(heard) : heard
     return io.signal.aborted ? cancelled() : { ok: true, text: text.trim() }
   } catch (error) {
     stop()
@@ -448,7 +453,7 @@ async function listenHere(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneS
   if ('ok' in selection) return selection
   if (io.signal.aborted) return cancelled()
   try {
-    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords))
+    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords), job.params.voice === true ? deps.voiceNames : undefined)
   } catch (error) {
     return io.signal.aborted ? cancelled() : refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
   }
@@ -668,7 +673,7 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
         break
       case 'listen': {
         const about = { mimeType: String(job.params.mimeType), ...(named ? { model: named.model } : {}) }
-        return await listen(io, (onWords) => route.listen(node, about, onWords))
+        return await listen(io, (onWords) => route.listen(node, about, onWords), job.params.voice === true ? deps.voiceNames : undefined)
       }
       case 'warm':
         if (kind === 'dictation') {
@@ -705,7 +710,8 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
       const { serveRemoteSpeech, takesModel, providers = [], onlyWhenPicked = [] } = answer as Partial<PhoneSpeechOptions>
       // What runs is what this computer asks for there, not that computer's own choice.
       const used = mine && takesModel ? { providers: [...providers, ...onlyWhenPicked], onlyWhenPicked: undefined, selection: { ...mine.model, label: mine.label }, ...(mine.voice && !job.params.model ? { voice: mine.voice } : {}) } : {}
-      return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false }
+      // Voice chat's names are written here, whichever computer listens.
+      return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false, takesVoice: kind === 'dictation' ? true : undefined }
     }
     return answer
   } catch (error) {

@@ -218,6 +218,11 @@ export interface PhoneSpeechOptions {
   /** The computer runs the model a request names (`NamedSpeechModel`); absent from one that always uses its own choice. */
   takesModel?: true
   /**
+   * Dictation only: `speech.listen` takes `voice: true` for a recording of voice chat, which is written with the names voice
+   * chat knows here (`voiceNames.ts`). Dictation never sends it, and nothing sends it to a computer without this.
+   */
+  takesVoice?: true
+  /**
    * Dictation only: `speech.warm` never stops a transcription that is running here with another model. A phone sends no
    * dictation warm-up to a computer without this.
    */

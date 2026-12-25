@@ -163,8 +163,9 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
         bad()
       return p
     case PHONE_SPEECH_METHODS.listen:
-      exactKeys(p, ['upload', 'mimeType'], ['model'])
-      namedModel(p)
+      exactKeys(p, ['upload', 'mimeType'], ['model', 'voice'])
+      if (Object.hasOwn(p, 'voice') && p.voice !== true) bad()
+      if (Object.hasOwn(p, 'model')) selectionChoice(p.model)
       uploadId(p.upload)
       if (
         typeof p.mimeType !== 'string' ||

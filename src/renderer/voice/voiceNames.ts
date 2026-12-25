@@ -3,6 +3,7 @@ import type { LiveWords } from '../dictation/liveWords'
 import { applyVocabularyReplacements } from '../dictation/postProcess'
 import { writeSoundAlikeNames } from '../dictation/soundAlikeNames'
 import { currentSpeechPreferences } from '../speech/speechPreferences'
+import { learnedNames } from './learnedNames'
 
 /**
  * The names a voice turn may write: the person's own list, then `learned`, names found in earlier voice turns. The own
@@ -19,7 +20,7 @@ export function voiceNames(learned: readonly DictationVocabularyTerm[] = []): Di
  * A voice turn's text with those names. Nothing else changes: it is what the person said, not a dictated text. Only the
  * person's own names also replace names that sound the same; a learned one replaces just the spellings it was learned from.
  */
-export function writeVoiceNames(text: string, learned: readonly DictationVocabularyTerm[] = []): string {
+export function writeVoiceNames(text: string, learned: readonly DictationVocabularyTerm[] = learnedNames()): string {
   return writeSoundAlikeNames(applyVocabularyReplacements(text, voiceNames(learned)), voiceNames())
 }
 

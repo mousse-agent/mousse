@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest'
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
   currentSpeechPreferences: () => ({ vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }, { term: 'Cloud', soundsLike: [] }, { term: 'Tailscale', soundsLike: [] }] })
 }))
+vi.mock('../src/renderer/voice/learnedNames', () => ({ learnedNames: () => [] }))
 const { voiceNames, writeVoiceNames } = await import('../src/renderer/voice/voiceNames')
 
 it("learned names come after the person's own and never take a spelling or a name from them", () => {
