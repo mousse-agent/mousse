@@ -51,6 +51,7 @@ export function connectionFailureOf(error: unknown): EditorConnectionFailure | u
       return 'timeout'
     case 'computer_forbidden': {
       const reason = reasonOf(error)
+      if (reason === 'off' || reason === 'read_only') return 'editor_off'
       return reason === 'blocked' || reason === 'setting_off' || reason === 'capability' ? reason : undefined
     }
     default:

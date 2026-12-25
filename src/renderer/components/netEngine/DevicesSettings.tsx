@@ -5,7 +5,7 @@ import { useComputerProjectsStore } from '../../lib/computerProjects'
 import { useComputersStore } from '../../lib/computers'
 import { ComputerPicker, type PickerComputer } from '../settings/ComputerPicker'
 import { EngineDevicesSection } from './EngineDevicesSection'
-import { levelThere } from './page/levelThere'
+import { levelThere } from '../../lib/levelThere'
 import { RemoteDevicesSection } from './RemoteDevicesSection'
 
 /** Whether that computer has this page for others, from what its lists said already; `update`: its Mousse is too old for it. */

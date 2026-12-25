@@ -1,6 +1,6 @@
-import type { BridgeAccessThere } from '../../../../shared/net/local'
-import type { AccessThere } from '../../../../shared/netEngine/deviceAccess'
-import type { AskedLevel, Level } from '../../../../shared/people'
+import type { BridgeAccessThere } from '../../shared/net/local'
+import type { AccessThere } from '../../shared/netEngine/deviceAccess'
+import type { AskedLevel, Level } from '../../shared/people'
 
 /** What this computer may do on another one, as far as that is known, whatever stands in the way of using it now. */
 export const levelThere = (there: AccessThere): Level | undefined =>

@@ -16,7 +16,7 @@ import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
 import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { HandedFileNow } from '../shared/handedFiles'
-import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
+import type { RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
@@ -984,9 +984,7 @@ const api = {
     openRemote: (editorId: string, threadId: string): Promise<RemoteOpenResult> =>
       invoke('editors:openRemote', editorId, threadId),
     /** How this computer reaches the computer that runs a thread, for an editor. */
-    remoteRoute: (threadId: string): Promise<RemoteRoute> => invoke('editors:remoteRoute', threadId),
-    /** Asks the computer that runs a thread to allow editor connections from this one. A person there answers. */
-    askAccess: (threadId: string): Promise<RemoteAskResult> => invoke('editors:askAccess', threadId)
+    remoteRoute: (threadId: string): Promise<RemoteRoute> => invoke('editors:remoteRoute', threadId)
   },
   /** A file or folder of this computer by its absolute path (a bot's file chip or picture); each refuses one that is not there. */
   localFiles: {
@@ -1985,12 +1983,6 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, status: NetStatus) => cb(status)
       ipcRenderer.on('net:updated', handler)
       return () => ipcRenderer.removeListener('net:updated', handler)
-    },
-    /** Another computer asked this one for editor connections, or an ask was answered or ran out: read the waiting asks again. */
-    onEditorAsks: (cb: () => void): (() => void) => {
-      const handler = () => cb()
-      ipcRenderer.on('net:editor-asks', handler)
-      return () => ipcRenderer.removeListener('net:editor-asks', handler)
     }
   },
   netEngine: {

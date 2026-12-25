@@ -4,7 +4,7 @@ import { groupedId, type NetEngineDevice, type NetEngineStatus } from '../../../
 import type { Level } from '../../../../shared/people'
 import { connectedHere, connectStep, isIncompatible, lastSeenLabel, routeDetails, versionTag, type Device } from '../../../lib/netDevices'
 import { needsLook } from './diagnostics'
-import { levelThere } from './levelThere'
+import { levelThere } from '../../../lib/levelThere'
 import { pairFix, pairLine, STALE_MS, type PairFix, type PairLine, type Tone } from './pairState'
 import { pairWays, type PairWay } from './pairWays'
 import { platformWord, shortVersion, versionStep } from './versions'

@@ -2,7 +2,6 @@
  * Opening the folder of a thread that runs on another of the user's computers in an editor installed on
  * this one. The main process opens it (`src/main/remoteEditor*.ts`); the window words the answer.
  */
-import type { EditorAskReply } from './bridge/editorAsk'
 import type { TunnelFailure, TunnelPath } from './net/tunnel'
 
 /**
@@ -97,8 +96,3 @@ export type RemoteOpenResult =
       /** For `key_refused`: the command that puts this computer's key on the other one, to run in a terminal here. */
       command?: string
     }
-
-/** What asking another computer for editor connections answered (`editors.askAccess`). */
-export type RemoteAskResult =
-  | { ok: true; reply: EditorAskReply }
-  | { ok: false; failure: EditorConnectionFailure; message?: string }
