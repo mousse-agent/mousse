@@ -29,7 +29,7 @@ describe('method declarations', () => {
       params: { jobs: ['id'] },
       result: {
         jobs: ['job.id', 'job.draft.draftId', 'jobs[].id', 'jobs[].draft.draftId'],
-        bots: expect.arrayContaining(['job.bot.botId', 'jobs[].heldTo.botId', 'jobs[].draft.who.botId']),
+        bots: expect.arrayContaining(['job.bot.botId', 'jobs[].draft.who.botId']),
         threads: ['job.draft.managerThreadId', 'jobs[].draft.managerThreadId']
       }
     })

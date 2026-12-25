@@ -1,5 +1,5 @@
 import { actionPlace } from './BotAlone'
-import { BOT_ALONE_HOURLY_CALLS, BOT_ALONE_DAILY_CALLS } from '../../../shared/bots/personal/definition'
+import { BOT_ALONE_HOURLY_CALLS, BOT_ALONE_DAILY_CALLS, type BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { unmistakableCredential } from '../../../shared/secretShapes'
 import { botActionRefusalText, isBotActionRefusalCode, type BotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { notice, quoted } from '../../../shared/mousseContext'
@@ -10,7 +10,6 @@ export const BOT_CHAT_ACTION_MS = 60_000
 import { registerHeldCalls } from './lifecycle'
 import { randomUUID } from 'node:crypto'
 import type { MousseSettings } from '../../../shared/settings'
-import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMcpTool } from '../../../shared/bots/personal/authority'
 import type { BotActivationRow, BotStore } from '../store/BotStore'
 import { canonicalJson, shortHash } from '../../integrations/revision'
@@ -216,7 +215,7 @@ interface Host {
   settled(row: BotActivationRow): void
   publish(messageId: string): void
   /** The owner answered card `actionId` (inside its transaction), on the device `from` (absent: this computer). */
-  ownerAnswered(row: BotActivationRow, actionId: string, from: { limit: PermissionMode; node?: string } | undefined): void
+  ownerAnswered(row: BotActivationRow, actionId: string, from: BotOwnerTurn | undefined): void
   held(): void
   forgottenRequest(row: BotActivationRow): void
   /**
@@ -553,20 +552,20 @@ export class BotActions {
     return action
   }
   /**
-   * `from`: another device's tap (its limit here and its Net node id); the result turn is held to it as a message from
-   * it would be (`BotEngine.actionResultInTx`). Absent: this computer's window.
+   * `from`: another device's tap (its node); the result turn is whoever has it's, as a message from it would be
+   * (`BotEngine.actionResultInTx`). Absent: this computer's window.
    */
-  async answer(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: { limit: PermissionMode; node?: string } }): Promise<{ status: string }> {
+  async answer(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: BotOwnerTurn }): Promise<{ status: string }> {
     if (this.answering.has(input.actionId)) throw changed()
     this.answering.add(input.actionId)
     try { return await this.answerOnce(input) }
     finally { this.answering.delete(input.actionId) }
   }
   /** Saves the answering device with the answer, inside its transaction and before the call moves on. */
-  private answeredFrom(id: string, from: { limit: PermissionMode; node?: string } | undefined): void {
-    if (from) this.host.store.run("UPDATE bot_actions SET answered_from_json = ? WHERE id = ? AND status = 'open'", JSON.stringify({ limit: from.limit, ...(from.node ? { node: from.node } : {}) }), id)
+  private answeredFrom(id: string, from: BotOwnerTurn | undefined): void {
+    if (from) this.host.store.run("UPDATE bot_actions SET answered_from_json = ? WHERE id = ? AND status = 'open'", JSON.stringify({ node: from.node }), id)
   }
-  private async answerOnce(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: { limit: PermissionMode; node?: string } }): Promise<{ status: string }> {
+  private async answerOnce(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: BotOwnerTurn }): Promise<{ status: string }> {
     if (input.answer === 'send') {
       const held = this.get(input.actionId)
       if (held?.status === 'open' && held.args_digest === input.digest && await this.host.refresh(JSON.parse(held.target_json), held.bot_id) === false) {

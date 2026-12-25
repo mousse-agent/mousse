@@ -18,7 +18,6 @@ describe('phase1a.once-or-unknown', () => {
   let threadId: string
   beforeAll(async () => {
     pair = await pairProfiles()
-    await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, terminal: true })
     const node = pair.ownerOnCaller
     const project = await pair.dispatch('projects.open', { node, path: pair.folder() })
     const created = await pair.dispatch('threads.create', { node, name: 'Once', projectId: (project.project ?? project).id })

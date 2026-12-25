@@ -7,7 +7,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { personHere } from '../access/people'
 import { eventually, Fabric, REAL_HELPER, type Computer } from './checks/harness'
 
 vi.hoisted(() => {
@@ -69,26 +69,18 @@ describe.skipIf(REAL_HELPER)('a device cut off for its version', () => {
       refused = error
     }
     expect(refused).toMatchObject({ code: 'incompatible_peer' })
-    // Disabled here too: a Limits dialog opened before the refusal saves nothing, and no route or other-direction
+    // Disabled here too: no route or other-direction
     // change goes through.
-    const policyOf = async () =>
-      ((await a.dispatch('bridge.nodes', {}, true)) as { nodes: Array<{ node: string; policy: unknown }> }).nodes.find(
-        (row) => row.node === bOnA
-      )?.policy
-    const policyBefore = await policyOf()
-    expect(policyBefore).toBeTruthy()
-    await expect(a.dispatch('bridge.policy', { node: bOnA, terminal: true }, true)).rejects.toMatchObject({
-      code: 'incompatible_peer'
-    })
+    const person = personHere(a, bOnA)
     await expect(
       a.dispatch('netEngine.address.add', { node: bOnA, address: '192.168.64.9:47100' }, true)
     ).rejects.toMatchObject({ code: 'incompatible_peer' })
     await expect(
-      a.dispatch('netEngine.access.let', { node: bOnA, access: accessPreset('work').fields }, true)
+      a.dispatch('netEngine.access.let', { node: bOnA, whose: { name: 'Kim', level: 'read' } }, true)
     ).rejects.toMatchObject({
       code: 'incompatible_peer'
     })
-    expect(await policyOf()).toEqual(policyBefore)
+    expect(personHere(a, bOnA)).toEqual(person)
     const before = dials()
     await a.dispatch('netEngine.retry', { node: bOnA }, true)
     expect(dials()).toBe(before + 1)

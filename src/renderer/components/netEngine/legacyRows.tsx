@@ -3,7 +3,7 @@ import { Laptop, Server } from '../../lib/icons'
 import type { NetStatus } from '../../../shared/net'
 import type { NetAddonRecords, SshRecordView } from '../../../shared/net/local'
 import type { TransportManifest } from '../../../mms/net/contracts'
-import { allowDetail, listedDevices, readDevices, type Device } from '../../lib/netDevices'
+import { listedDevices, readDevices, type Device } from '../../lib/netDevices'
 import { SettingsRow } from '../settings/SettingsRow'
 
 /*
@@ -60,58 +60,6 @@ export const legacyOn = (status?: NetStatus): boolean => status?.enabled === tru
 export function legacyListed(devices: Device[]): Device[] {
   return listedDevices(devices).filter(
     (device) => !device.self && device.source !== 'engine' && device.connection !== 'held'
-  )
-}
-
-/** A computer that came in by a link and waits for Allow, on either side. */
-export function LegacyHeldRow({
-  device,
-  side,
-  busy,
-  canRemove,
-  onAllow,
-  onNotNow,
-  onRemove
-}: {
-  device: Device
-  side: 'maker' | 'joiner'
-  busy: boolean
-  canRemove: boolean
-  onAllow: () => void
-  onNotNow: () => void
-  onRemove: () => void
-}) {
-  return (
-    <SettingsRow
-      leading={<Laptop size={16} />}
-      title={device.name}
-      description={<span title={allowDetail(device.name, side)}>Wants to connect</span>}
-      control={
-        <>
-          {side === 'maker' ? (
-            canRemove && (
-              <button type="button" className="settings-btn" disabled={busy} onClick={onRemove}>
-                Remove…
-              </button>
-            )
-          ) : (
-            <button type="button" className="settings-btn" disabled={busy} onClick={onNotNow}>
-              Not now
-            </button>
-          )}
-          <button
-            type="button"
-            className="settings-btn ui-btn-primary"
-            data-mousse-decision=""
-            disabled={busy}
-            title={allowDetail(device.name, side)}
-            onClick={onAllow}
-          >
-            Allow
-          </button>
-        </>
-      }
-    />
   )
 }
 

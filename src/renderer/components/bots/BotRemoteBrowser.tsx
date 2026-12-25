@@ -13,9 +13,11 @@ import {
   type RemoteBotBrowserTab,
   type RemoteBotBrowserViewResult
 } from '../../../shared/bots/personal/remoteBrowser'
+import { refusedBy } from '../../lib/askAccess'
 import { RefreshCw, X } from '../../lib/icons'
 import { botsClient } from '../../stores/botsStore'
 import { NUDGE_MS } from '../../stores/nativeBrowserStore'
+import { AskFullButton } from '../AskFullButton'
 import './botRemoteBrowser.css'
 
 /**
@@ -67,6 +69,8 @@ interface ViewState {
   tabs: RemoteBotBrowserTab[]
   frame?: DisplayFrame
   message?: string
+  /** The computer whose owner gives this one too little for it. */
+  refusedBy?: string
 }
 
 type Taken = { tabId: string; epoch: number }
@@ -275,7 +279,7 @@ export function useBotRemoteBrowser(
           if (isDeniedCode(code)) {
             dropControl()
             lastSrc.current = undefined
-            setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not view this browser.') })
+            setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not view this browser.'), refusedBy: refusedBy(error) })
             return
           }
           if (code === 'rate_limited') {
@@ -409,7 +413,7 @@ export function useBotRemoteBrowser(
       dropControl()
       if (isDeniedCode(code)) {
         lastSrc.current = undefined
-        setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not control this browser.') })
+        setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not control this browser.'), refusedBy: refusedBy(error) })
         return
       }
       if (code === 'computer_outdated') {
@@ -544,6 +548,7 @@ function RemoteBrowser({
     return (
       <div className="remote-browser remote-browser-empty">
         <p>{state.message ?? `This device doesn’t have permission to view ${name}’s browser.`}</p>
+        {state.refusedBy && <AskFullButton node={state.refusedBy} className="remote-browser-btn" />}
         <button type="button" className="remote-browser-btn" onClick={refresh}>Try again</button>
       </div>
     )

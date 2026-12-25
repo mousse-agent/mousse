@@ -73,8 +73,8 @@ export interface RemoteSettleDecisions {
   ended(watchId: string, status: string, runId: string | null, details: RemoteNoticeDetails | undefined): void
 }
 
-/** Refusals that end a watch: that computer will not answer this device's reads, or agents here may not work there now. */
-const ENDS_WATCH: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_allowed', STAYS_HERE])
+/** Refusals that end a watch: that computer will not answer this device's reads. */
+const ENDS_WATCH: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', STAYS_HERE])
 /** Runs one read of that computer's runs takes: the message is followed among these. */
 export const RUNS_READ = 30
 /** One follow of the run lasts at most this long before the watch is read again (its expiry, a cancel). */

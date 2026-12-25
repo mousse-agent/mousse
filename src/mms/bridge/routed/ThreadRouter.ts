@@ -183,6 +183,7 @@ export class ThreadRouter implements ThreadRouterPort {
     this.browsers = peers.openBrowserView
       ? new RemoteBrowsers({
           whose: 'thread',
+          computer: (node) => this.computer(node),
           open: (node) => peers.openBrowserView!(node, 'thread'),
           // Sent at most once: a lost reply is never followed by the same input again.
           call: (node, method, params, signal) => this.client.call(node, method, params, { noRetry: true, ...(signal ? { signal } : {}) })

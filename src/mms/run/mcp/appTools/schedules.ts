@@ -7,7 +7,7 @@ import { isIncognitoThread, isLocalOnlyThread } from '../../../../shared/threadL
 import { INCOGNITO_AUTOMATION_REFUSAL } from '../../../lifecycle/IncognitoThreadReaper'
 import { isExpired } from '../../../scheduled/agentJobLimits'
 import { runNowRefusal } from '../../../scheduled/runNowRefusal'
-import { computeNextRun, cronProblem, minCronGapMinutes } from '../../../scheduled/computeNextRun'
+import { cronProblem, minCronGapMinutes } from '../../../scheduled/computeNextRun'
 import { asCreateScheduledJobInput, asScheduledJobPatch } from '../../../protocol/validators'
 import type { RunEngine } from '../../RunEngine'
 import type { AgentScheduleHost, AppToolHost } from './host'
@@ -90,7 +90,6 @@ const FORBIDDEN_INPUTS: Readonly<Record<string, string>> = {
   keys: 'The saved keys a job\'s runs read are chosen by a person.',
   accessCap: 'The access a job may be granted is set by Mousse from your own; you cannot choose it.',
   permissionCeiling: 'The widest mode a job may run in is set by Mousse from your own; choose permissionMode instead.',
-  heldTo: 'The widest mode a job may run in is set by Mousse from your own; choose permissionMode instead.',
   createdBy: 'createdBy is set by Mousse.',
   starter: 'starter is set by Mousse.'
 }
@@ -177,16 +176,11 @@ export interface JobCaller {
   /** A private thread's agent. Another computer's agent never is: a private thread does not reach other computers. */
   private: boolean
   /** What a job it makes or changes may run in. */
-  limits(): { permissionCeiling: PermissionMode; heldTo?: ScheduledJob['heldTo'] }
-  /** Checks beyond this tool set's own on a thread a job is bound to, or that a started job runs in. */
-  checkThread?(threadId: string, why: 'bind' | 'run'): void
+  limits(): { permissionCeiling: PermissionMode }
+  /** Checks beyond this tool set's own on a thread a job is bound to. */
+  checkThread?(threadId: string): void
   /** For another computer's agent: whether this computer shares the job with that computer at all (`jobSharedWithComputers`). */
   shares?(job: ScheduledJob): boolean
-  /**
-   * For another computer's agent: a check before a job starts running (Run now, a resume, an edit that gives it a next
-   * run), with the job as it will run: never wider than this computer lets that device run (`refuseAboveDeviceLimit`).
-   */
-  checkStart?(job: ScheduledJob): void
   /** Records a change in the caller's own thread here; nothing for another computer's agent, whose own tool result is its record. */
   record(action: string, job: Pick<ScheduledJob, 'id' | 'name'>, summaryText: string): void
   /** Who a record in the thread that made a job names. */
@@ -387,8 +381,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       limits: () => schedules.limits(ctx.caller),
       // A personal bot binds a job to one of its owner's threads it may reach (`botThreadReach`), never its own.
       ...(ctx.turn.bot ? {
-        checkThread: (threadId: string, why: 'bind' | 'run') => {
-          if (why !== 'bind') return
+        checkThread: (threadId: string) => {
           const reach = botThreadReach(host, engine, ctx.caller.threadId, threadId)
           if ('refused' in reach) throw new McpToolError('mousse_scope_denied', reach.refused)
         }
@@ -400,7 +393,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
   }
   /** A thread a job may be bound to: any thread of the profile the caller may reach; never a bot's, never an archived one. */
   const checkTarget = (threadId: string, who: JobCaller): void => {
-    who.checkThread?.(threadId, 'bind')
+    who.checkThread?.(threadId)
     const thread = host.threadMeta?.(threadId)
     const callerPrivate = who.private
     const targetPrivate = privateThread(threadId)
@@ -501,12 +494,12 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       // Read at every listing: the tool is built once, and a person may change the limits at any time.
       get description() {
         const limits = limitsNow()
-        return `Create a scheduled job that runs a prompt later or on a cadence, as a turn in a thread; it is made at once and outlives this run. It runs no wider than you do: permissionMode may be at most your own mode. Leave threadId out for a new thread per run (in projectId, else your thread's project), or bind it to any thread. You may pick a model (selection), a saved agent (agent), a workspace (an existing worktree too), a prompt that starts with "/" (a workflow), a number of runs (repeat) and an optional end (expiresAt). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. A person sets the minimum interval. Set expiresAt if the job should end at a specific time. The job is labelled as made by an agent and each change you make is recorded in your thread. Use schedule_run to start it at once. computer (a name or id from computer_list), or a qualified threadId or projectId of another of the user's computers, makes the job there: it runs on that computer, under the same rules an agent there has, no wider than the limit that computer set for this one, and names a thread or project there (a new thread per run needs projectId). Its id comes back qualified (<computer id>:<job id>).`
+        return `Create a scheduled job that runs a prompt later or on a cadence, as a turn in a thread; it is made at once and outlives this run. It runs no wider than you do: permissionMode may be at most your own mode. Leave threadId out for a new thread per run (in projectId, else your thread's project), or bind it to any thread. You may pick a model (selection), a saved agent (agent), a workspace (an existing worktree too), a prompt that starts with "/" (a workflow), a number of runs (repeat) and an optional end (expiresAt). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. A person sets the minimum interval. Set expiresAt if the job should end at a specific time. The job is labelled as made by an agent and each change you make is recorded in your thread. Use schedule_run to start it at once. computer (a name or id from computer_list), or a qualified threadId or projectId of another of the user's computers, makes the job there: it runs on that computer, under the same rules an agent there has, and names a thread or project there (a new thread per run needs projectId). Its id comes back qualified (<computer id>:<job id>).`
       },
       // A personal bot ("schedule work in your threads"): its owner allowed its jobs once, and it names where they run.
       get botDescription() {
         const limits = limitsNow()
-        return `Create a scheduled job for your owner that runs a prompt later or on a cadence, as Mousse's Scheduled jobs do: a turn in one of your owner's threads (threadId) or a new thread per run in one of their projects (projectId). Use it when your owner asks for work in their threads on a schedule; for something only you do at a time, use bot_schedule_add. Your owner allowed this, so nothing asks first. Its runs work in Full access (or no wider than the device your owner wrote from). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. Set expiresAt if the job should end at a specific time. You see and change only the jobs you made. Use schedule_run to start it at once.`
+        return `Create a scheduled job for your owner that runs a prompt later or on a cadence, as Mousse's Scheduled jobs do: a turn in one of your owner's threads (threadId) or a new thread per run in one of their projects (projectId). Use it when your owner asks for work in their threads on a schedule; for something only you do at a time, use bot_schedule_add. Your owner allowed this, so nothing asks first. Its runs work in Full access. Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. Set expiresAt if the job should end at a specific time. You see and change only the jobs you made. Use schedule_run to start it at once.`
       },
       get botInputSchema() {
         const schema = this.inputSchema as { properties: Record<string, unknown> }
@@ -599,8 +592,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           ...(input.repeat ? { repeat: input.repeat } : {}),
           createdBy: { threadId: owner, runId: who.runId, requestId: requestKey, ...(who.node ? { node: who.node } : {}) },
           permissionCeiling: held.permissionCeiling,
-          starter: starterOf(who),
-          ...(held.heldTo ? { heldTo: held.heldTo } : {})
+          starter: starterOf(who)
         }
         const created = schedules.create({ ...job, expiresAt })
         record(who, 'scheduled_job_created', created, `created scheduled job "${created.name}" (${created.id})`)
@@ -673,11 +665,6 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         const checked = touchesOptions ? schedules.validate(merged) : {}
         if (checked.threadId && checked.threadId !== threadAfter) checkTarget(checked.threadId, who)
         const executable = expiresAt !== undefined || Object.keys(patch).some((key) => key !== 'name')
-        const resumes = enabled === true && (!job.enabled || job.state === 'paused')
-        // What it sends to the thread it stays bound to changes, or it starts sending again: the caller's reach to that
-        // thread holds, as for schedule_run.
-        const boundAfter = checked.threadId ?? threadAfter
-        if (boundAfter && (executable || resumes)) who.checkThread?.(boundAfter, 'run')
         const held = executable ? who.limits() : undefined
         const changes: Partial<ScheduledJob> = {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -696,9 +683,6 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           // it had and what this caller holds. A mode the caller chose is kept when it is no wider than that.
           ...(held ? permissionFieldsAfterAgentEdit(job, held.permissionCeiling, patch.permissionMode) : {})
         }
-        // Turned on, or given a next run it did not have: it starts running, so it is checked as it will run, before anything is saved.
-        const startsRunning = resumes || (patch.schedule !== undefined && job.enabled && job.state !== 'paused' && !job.nextRunAt && computeNextRun(patch.schedule) !== null)
-        if (startsRunning) who.checkStart?.({ ...job, ...changes, threadId: boundAfter })
         let updated = Object.keys(changes).length ? schedules.update(job.id, { ...changes, starter: starterOf(who) }) : job
         if (!updated) throw new Error(`Job ${job.id} no longer exists.`)
         if (enabled === true && (!updated.enabled || updated.state === 'paused')) updated = resume(updated, who)
@@ -754,14 +738,11 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         const args = jobIdHere(given)
         const who = callerOf(ctx)
         let job = findChangeable(requiredId(args, 'jobId'), who)
-        // Starting it sends a turn to the thread it is bound to: the caller's reach to that thread holds.
-        if (job.threadId) who.checkThread?.(job.threadId, 'run')
         // A finished job (a one-time job that ran, a job that ran out of runs or time) is not brought back.
         if (job.state === 'completed' || isExpired(job)) return { text: `Job ${job.name} has ended. Update expiresAt if it expired, or create a new job.`, isError: true }
         // Refused before a paused job is resumed, so a refusal leaves it paused.
         const outstanding = runNowRefusal(job)
         if (outstanding) return { text: outstanding, isError: true }
-        who.checkStart?.(job)
         if (!job.enabled || job.state === 'paused') job = resume(job, who)
         const refusal = runNowRefusal(job)
         if (refusal) return { text: refusal, isError: true }

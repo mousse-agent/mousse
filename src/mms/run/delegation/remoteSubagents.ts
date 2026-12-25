@@ -22,8 +22,7 @@ export interface RemoteSubagentRecord {
   /** The task as the far thread receives it. Kept so a start cut off by a restart can be finished. */
   prompt: string
   /**
-   * The most the task may run in there: no looser than the run that sent it. That computer narrows it further
-   * to the limit it set for this one (`RemoteSubagents.advanceStart`), so Full access is used only when both allow it.
+   * The most the task may run in there: no looser than the run that sent it.
    */
   permissionMode: PermissionMode
   /**

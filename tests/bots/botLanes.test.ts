@@ -9,6 +9,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 
+const PHONE = `nod_${'7'.repeat(26)}`
+const LAPTOP = `nod_${'8'.repeat(26)}`
+
 let f: BotFixture
 let botId: string
 
@@ -321,18 +324,15 @@ describe('messages sent one after another', () => {
     expect(chatOf(f, botId).at(-1)).toMatchObject({ text: 'two', replyTo: { id: second.message.id } })
   })
 
-  // Identity and limit are independent: equal limits do not make two devices the same sender.
   it.each([
-    ['running', 'phone', 'ask', true],
-    ['running', 'laptop', 'ask', false],
-    ['running', 'phone', 'full', false],
-    ['queued', 'phone', 'ask', true],
-    ['queued', 'laptop', 'ask', false],
-    ['queued', 'phone', 'full', false]
-  ] as const)('%s turn: follow-up from %s with %s joins=%s', async (status, node, limit, joins) => {
+    ['running', PHONE, true],
+    ['running', LAPTOP, false],
+    ['queued', PHONE, true],
+    ['queued', LAPTOP, false]
+  ] as const)('%s turn from a phone: a follow-up from %s joins it: %s', async (status, node, joins) => {
     if (status === 'queued') await send('Hold the chat lane', 'hold')
-    const first = await f.bots.service.chatSend({ botId, text: 'first', clientRequestId: 'first', from: { node: 'phone', limit: 'ask' } })
-    const second = await f.bots.service.chatSend({ botId, text: 'second', clientRequestId: 'second', from: { node, limit } })
+    const first = await f.bots.service.chatSend({ botId, text: 'first', clientRequestId: 'first', from: { node: PHONE } })
+    const second = await f.bots.service.chatSend({ botId, text: 'second', clientRequestId: 'second', from: { node } })
     expect(second.message.activationId === first.message.activationId).toBe(joins)
     expect(f.store.activation(second.message.activationId!)?.status).toBe(joins ? status : 'queued')
   })
@@ -340,12 +340,25 @@ describe('messages sent one after another', () => {
   it("withdrawing a device reaches all its queued messages, including joined follow-ups", async () => {
     await send('Hold the chat lane', 'hold')
     const messages = []
-    for (const [id, node] of [['l1', 'laptop'], ['p1', 'phone'], ['p2', 'phone']] as const) {
-      messages.push((await f.bots.service.chatSend({ botId, text: id, clientRequestId: id, from: { node, limit: 'ask' } })).message)
+    for (const [id, node] of [['l1', LAPTOP], ['p1', PHONE], ['p2', PHONE]] as const) {
+      messages.push((await f.bots.service.chatSend({ botId, text: id, clientRequestId: id, from: { node } })).message)
     }
-    expect(await f.bots.service.withdrawQueued((_id, node) => node === 'phone')).toBe(1)
+    expect(f.bots.service.waitingFrom([PHONE])).toBe(2)
+    expect(await f.bots.service.withdrawQueued((_id, node) => node === PHONE)).toBe(2)
+    expect(f.bots.service.waitingFrom([PHONE])).toBe(0)
     expect(f.store.activation(messages[0]!.activationId!)?.status).toBe('queued')
     for (const message of messages.slice(1)) expect(f.store.activation(message.activationId!)?.status).toBe('cancelled')
+  })
+
+  it('a message that joined a running turn unread is withdrawn too, and starts no turn once that one ends', async () => {
+    const first = (await f.bots.service.chatSend({ botId, text: 'p1', clientRequestId: 'p1', from: { node: PHONE } })).message
+    const { payload } = await start(f, first.activationId!)
+    await f.bots.service.chatSend({ botId, text: 'p2', clientRequestId: 'p2', from: { node: PHONE } })
+    expect(f.bots.service.waitingFrom([PHONE])).toBe(1)
+    expect(await f.bots.service.withdrawQueued((_id, node) => node === PHONE)).toBe(1)
+    await finish(f, payload, 'interrupted')
+    expect(f.store.activation(first.activationId!)?.status).not.toBe('running')
+    expect(lane('chat', ['queued', 'running'])).toEqual([])
   })
 })
 

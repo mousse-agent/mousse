@@ -17,7 +17,7 @@ import { launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type Bo
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
 import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSettingsAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
-import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
+import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
 import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
 import { botState, PAUSED_HINT_PREFIX } from '../../../shared/bots/personal/state'
@@ -1099,7 +1099,7 @@ export class BotChatProjection {
       const grantedAt = allowed?.answeredAt ?? approvedAt
       const text = askText(permission, { budget: starterManifest().budget })
       // About's tooltip says what it gives in full, as the card's does ("use your threads": full access).
-      return [{ id, title: text.title, note: text.tip ?? text.note, grantedAt, ...('tool' in permission && permission.tool === BOT_THREADS_PERMISSION ? { needsFullAccess: true as const } : {}) }]
+      return [{ id, title: text.title, note: text.tip ?? text.note, grantedAt }]
     })
   }
 }

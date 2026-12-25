@@ -312,8 +312,8 @@ describe('registerSpeechRemoteMethods', () => {
   it.each([
     ['networking is off here', 'client', new NetError('disabled')],
     ['that computer turned it off', 'rpc', new NetError('disabled')],
-    ['it no longer works for this one', 'rpc', new NetError('forbidden', undefined, { details: { reason: 'setting_off' } })],
-    ['it takes no work from this one', 'rpc', new NetError('forbidden', undefined, { details: { reason: 'work_off' } })],
+    ['it gives this one no access', 'rpc', new NetError('forbidden', undefined, { details: { reason: 'off' } })],
+    ['it lets this one only read', 'rpc', new NetError('forbidden', undefined, { details: { reason: 'read_only' } })],
     ['its pairing was revoked', 'rpc', new NetError('revoked')]
   ])('says what is wrong with speech and where to change it, never about threads: %s', async (_name, at, error) => {
     const registry = new DomainHandlerRegistry()

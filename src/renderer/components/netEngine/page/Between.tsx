@@ -41,7 +41,7 @@ export function Between({
 }) {
   const page = usePage()
   const { fix, ways } = view
-  const report = !view.waysUnsaid && (
+  const report = (
     <IconButton label="Diagnostics" open={diagnostics} onClick={() => onDiagnostics(!diagnostics)}>
       <Gauge size={14} />
     </IconButton>
@@ -201,11 +201,9 @@ function Status({
                 )}
               </div>
             ))}
-            {!view.waysUnsaid && (
-              <TextButton onClick={onDiagnostics}>
-                <Gauge size={13} aria-hidden="true" /> Diagnostics
-              </TextButton>
-            )}
+            <TextButton onClick={onDiagnostics}>
+              <Gauge size={13} aria-hidden="true" /> Diagnostics
+            </TextButton>
           </Popup>
         )}
       </div>
