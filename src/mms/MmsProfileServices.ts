@@ -4094,6 +4094,9 @@ export class MmsProfileServices {
     await startupPhase('start.extensions', () => this.extensions?.ready)
     // Workers can start recovered turns immediately. Attach MCP before they can start a turn without it.
     await startupPhase('start.mcpServer', () => this.startMcpServer())
+    // Before any turn starts.
+    const modesWritten = startupPhase('start.threadModes', () => this.orchestrator.writeExistingThreadModes(this.homeDir))
+    if (modesWritten !== null) logInfo('startup', `${modesWritten} threads got the permission mode they ran in`)
     this.requests.assertAccepting()
     startupPhase('start.runEngineWorkers', () => this.startRunEngineWorkers())
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.

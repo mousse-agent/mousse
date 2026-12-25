@@ -3,7 +3,7 @@ import type { BotThreadRole } from '../../shared/bots/personal/authority'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../shared/harness/tools'
 import type { Enforceability, HarnessCaps, HarnessError, RunPolicy, TurnOrigin } from '../../shared/harness/types'
 import { stableStringify } from '../run/json'
-import { supportedPermissionModes, type PermissionMode } from '../../shared/permissionMode'
+import { missingPermissionMode, supportedPermissionModes, type PermissionMode } from '../../shared/permissionMode'
 
 /**
  * Capability readers for the keys the gateway adds to the run engine's eight (SPEC §13.2: every
@@ -275,7 +275,5 @@ export function checkPermissionMode(caps: Partial<Pick<HarnessCaps, 'toolControl
   if (mode === undefined) return { ok: true }
   const supported = supportedPermissionModes(caps)
   if (supported.includes(mode)) return { ok: true }
-  if (mode === 'auto' && toolControlLevel(caps) !== 'uncontrolled' && !autoPermissionModeAvailable(caps))
-    return { ok: false, error: permissionModeRefusal(`${agent} has no auto mode any more, so this turn cannot go on in Auto. Send the message again: a new turn runs as Auto-accept edits.`, supported, instanceId) }
-  return { ok: false, error: permissionModeRefusal(`${agent} approves tools itself; set this thread to Full access or pick another agent.`, supported, instanceId) }
+  return { ok: false, error: permissionModeRefusal(missingPermissionMode(agent, mode, supported), supported, instanceId) }
 }

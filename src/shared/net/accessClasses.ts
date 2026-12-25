@@ -285,7 +285,6 @@ const METHODS: Readonly<Record<string, AccessClass>> = {
     'queue.interrupt': 'work',
     'queue.resolveUncertain': 'work',
     'threads.setModel': 'work',
-    'threads.setPermissionMode': 'work',
     'threads.clearApprovalRules': 'work',
     'runs.resumeNow': 'work',
     'runs.cancelPause': 'work',

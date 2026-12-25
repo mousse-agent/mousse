@@ -172,9 +172,6 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
  */
 export const ROUTED_AGENT_KEY = 'agent'
 
-/** From this version a marked model change applies to the thread without saving a profile default. */
-export const ROUTED_AGENT_THREAD_MODEL_SINCE = 4
-
 /**
  * The schedule tools of an agent on another computer, on that computer's jobs (`schedule_*`): the rows that take `agent`
  * and the version of each that takes it as it is now. That computer runs its own schedule tools for the agent, with the rules they
@@ -198,7 +195,6 @@ export const ROUTED_AGENT_SCHEDULE_METHODS: Readonly<Record<string, number>> = O
 export const ROUTED_AGENT_METHODS: Readonly<Record<string, number>> = Object.freeze({
   'threads.create': 10,
   'threads.setModel': 5,
-  'threads.setPermissionMode': 5,
   'orchestrator.send': 15,
   'orchestrator.steer': 5,
   'queue.enqueue': 8,
@@ -711,10 +707,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 3: `agent` (`ROUTED_AGENT_KEY`). Version 4 keeps the profile default on a marked call.
   // Version 5: `agent` as `orchestrator.send` version 15.
   'threads.setModel': chat('thread', ['threadId', 'model', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { version: ROUTED_AGENT_METHODS['threads.setModel'], since: { ifRevision: 2, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.setModel'] } }),
-  // Version 2 adds the Auto permission mode.
-  // Version 4: `agent` (`ROUTED_AGENT_KEY`); a marked call never sets a mode above the one the thread was held to.
-  // Version 5: `agent` as `orchestrator.send` version 15.
-  'threads.setPermissionMode': chat('thread', ['threadId', 'mode', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { required: ['mode'], version: ROUTED_AGENT_METHODS['threads.setPermissionMode'], since: { ifRevision: 3, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.setPermissionMode'] } }),
   'threads.clearApprovalRules': chat('thread', ['threadId', 'ruleId'], KEYS),
   // Continue or Stop on a held chain of agent messages (issue #1443), on the computer whose thread it started in.
   // `window` is set by the calling computer's router, never by a window: a person at a window answers (`'person'`).
@@ -991,7 +983,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 2: `agent` (`ROUTED_AGENT_KEY`), accepted from another computer's daemon only, never from a phone.
   // Version 3: `hidden`, read only with `agent`: a thread an agent starts is out of the sidebar unless it is false.
   // Version 4: `subagent`, read only with `agent`: the thread is the sender's subagent (`ThreadStartedFrom.agent.subagent`).
-  // Version 5: `inheritDefault`, read only with `agent`: apply the owner's default at create time, within the agent's limits.
   // Version 6: `baseBranch`, a window's: the branch of the project a new worktree starts from (`threads.create` checks it
   // there). Never droppable: a caller whose owner predates it is refused, so the branch is never silently left out.
   // Version 7: `readOnly`, read only with `agent` and `subagent`: the subagent is held read-only there, in the project's
@@ -1008,14 +999,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // first message's `expect.permissionMode` is that choice.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare', 'model', 'permissionMode'],
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'baseBranch', 'readOnly', 'prepare', 'model', 'permissionMode'],
     // A window here may also say which bot answers (`answeredAs`); another computer may not (it is not a key here).
     { ...THREAD_AND_PROJECT, params: { bots: ['answeredAs.botId'] } },
     {
       via: 'backend',
       required: ['name'],
       version: ROUTED_AGENT_METHODS['threads.create'],
-      since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.create'], hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7, prepare: 8, model: 10, permissionMode: 10 }
+      since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.create'], hidden: 3, subagent: 4, baseBranch: 6, readOnly: 7, prepare: 8, model: 10, permissionMode: 10 }
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], THREAD_AND_PROJECT, { required: ['name'] }),

@@ -561,7 +561,6 @@ export class RemoteSubagents {
         effort: record.effort,
         permissionMode: record.permissionMode,
         remoteThreadId: record.remoteThreadId,
-        modelPending: !!record.instanceId,
         mark: this.markOf(record),
         message: {
           content: record.prompt,
@@ -582,9 +581,11 @@ export class RemoteSubagents {
         }
       })
       // The person sees it on the subagent and in the chat that started it; the agent, in the answer of its call.
-      const runsOn: ThreadRunsOn = { ...this.runsOn(record.node), ref: qualifyId(record.node, started.remoteThreadId), ...(started.modeLimit ? { modeLimit: started.modeLimit } : {}) }
-      this.deps.setRunsOn(record.childThreadId, runsOn)
-      this.deps.modeSet?.(record.childThreadId, runsOn)
+      if (started.modeLimit) {
+        const runsOn: ThreadRunsOn = { ...this.runsOn(record.node), ref: qualifyId(record.node, started.remoteThreadId), modeLimit: started.modeLimit }
+        this.deps.setRunsOn(record.childThreadId, runsOn)
+        this.deps.modeSet?.(record.childThreadId, runsOn)
+      }
       const runId = sentRunId(started.sent)
       if (!runId) {
         const refused = sendRefusal(started.sent, name)

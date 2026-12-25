@@ -2548,7 +2548,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   })
   if (expiresAt) ctx.mms.threadExpiry?.reschedule()
   // A named model becomes the profile's last-used model, as `threads.setModel` makes it.
-  if (namedThreadModel && !sameSelection(namedThreadModel, lastUsed)) {
+  if (namedThreadModel && !ctx.routedAgent && !sameSelection(namedThreadModel, lastUsed)) {
     ctx.mms.settings.set({ provider: { instanceId: namedThreadModel.instanceId, llmProvider: namedThreadModel.llmProvider, model: namedThreadModel.model, effort: namedThreadModel.effort, name: namedThreadModel.name } })
     ctx.emitEvent?.('settings.changed', { settings: ctx.mms.settings.get() })
   }
@@ -3920,22 +3920,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw error
       })
       if (enabled && thread.worktreeEnabled && ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller) prepareShownNewThread(ctx, threadId)
-      const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
-      ctx.emitEvent?.('threads.updated', { threads })
-      return { thread, threads: listedThreadsFor(ctx, threads), version }
-    }
-    case 'threads.setPermissionMode': {
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'mode', 'ifRevision'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      const mode = asString(p.mode, 'mode', 32)
-      if (!isPermissionMode(mode)) throw new DomainRpcError('invalid_params', `mode must be one of ${PERMISSION_MODES.join(', ')}`)
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const ifRevision = refuseStaleRevision(ctx, threadId, p.ifRevision)
-      // Applies from the next turn; a running turn and a pending question are not touched.
-      const caller = ctx.connection?.bridgeCaller
-      const thread = ctx.mms.orchestrator.setThreadPermissionMode(threadId, mode, caller ? { node: caller.node, maxPermissionMode: caller.maxPermissionMode } : undefined, ifRevision !== undefined ? { ifRevision } : {})
-      rememberPick(ctx, threadId, { permissionMode: mode })
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }

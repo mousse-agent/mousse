@@ -197,7 +197,7 @@ import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal, type 
 import { notUsedMessage } from '../../shared/bridge/computerErrors'
 import { deviceModeLimit, deviceModeLimitNote, deviceModeLimitResult, deviceModeLimitToolNote, type DeviceModeLimit } from '../../shared/bridge/deviceLimit'
 import { RemoteHeldSends } from './remoteHeldSends'
-import { ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_THREAD_MODEL_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_BOT_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
 import { REMOTE_THREAD_COMMAND, remoteThreadFingerprint, remoteThreadRefusal } from './remoteThreadRequest'
 
@@ -294,6 +294,7 @@ import {
 } from '../../shared/types'
 import { enterFolder } from '../git/agentFolders'
 import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
+import { writeExistingThreadModes } from './existingThreadModes'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { agentMessageWords } from '../../shared/agentMessageWords'
@@ -7696,11 +7697,10 @@ export class OrchestratorService extends EventEmitter {
     if (input.workspace === 'new_worktree' && !gitBacked)
       throw new Error('workspace "new_worktree" needs a Git project: this project is not backed by a Git repository, so a thread there would work in the project folder. Use workspace "project". No thread was created.')
     const modelOverride = this.agentThreadModel(input, options.actor.threadId, project?.id ?? null, options.bot !== undefined, options.workerModel)
-    const profileMode = normalizePermissionMode(this.settingsStore.get().permissions.defaultMode)
     // "Use your threads" gives a bot Full access for new threads, subject to its turn's device and delegation limits.
     const permissionMode = options.bot
       ? options.bot.limit ?? 'full'
-      : narrowPermissionMode(profileMode, this.runPermissionMode(options.actor.runId))
+      : narrowPermissionMode(this.storedPermissionMode(options.actor.threadId), this.runPermissionMode(options.actor.runId))
     // From an agent on another computer, the first message counts as the next agent message in a row: a creation cannot
     // start what the limit would stop. Here it is one message of the creator's chain: past the budget the thread is still
     // made and its first message is held (`sendFirstMessage`). A bot's is the first after its owner's (`botSenderHops`).
@@ -7712,7 +7712,7 @@ export class OrchestratorService extends EventEmitter {
       worktreeEnabled: input.workspace === 'new_worktree',
       gitBacked,
       modelOverride,
-      permissionMode,
+      permissionMode: this.harness.fitPermissionMode((modelOverride ?? this.defaultAgentModel()).instanceId, permissionMode),
       // Its launcher: for a bot, the bot's chat thread, which is how the app shows "Started by <bot>".
       createdByThreadId: options.actor.threadId,
       // An agent in a private thread only ever starts private threads.
@@ -7977,7 +7977,7 @@ export class OrchestratorService extends EventEmitter {
         }
       }
       // Earlier versions also save the pick as the owner's default.
-      if (pick && (versions?.['threads.setModel'] ?? 0) >= ROUTED_AGENT_THREAD_MODEL_SINCE) {
+      if (pick) {
         const scope: ProviderScope = project.projectId ? { kind: 'project', projectId: project.projectId } : { kind: 'device' }
         const listed = await this.remoteModelSnapshots(computer, scope)
         if (!listed.ok) return refuse(listed.code, listed.message, at)
@@ -8328,7 +8328,7 @@ export class OrchestratorService extends EventEmitter {
    * narrows the mode to that limit and nothing else, except an older launch that took that computer's own default.
    */
   private launchModeLimit(record: RemoteLaunchRecord): DeviceModeLimit | undefined {
-    return record.remoteMode && !record.inheritDefault ? deviceModeLimit(record.permissionMode, record.remoteMode) : undefined
+    return record.remoteMode ? deviceModeLimit(record.permissionMode, record.remoteMode) : undefined
   }
 
   /** What the chat of each thread last said about each computer's limit (`noteDeviceModeLimit`). */
@@ -10082,8 +10082,7 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** The mode a thread was set to, else the profile default. */
-  /** The thread's own mode: the one it stores, else the profile's default. */
+  /** The thread's own mode: the one it stores, or the profile's default while it hasn't started. */
   threadPermissionMode(threadId: string): PermissionMode {
     return this.storedPermissionMode(threadId)
   }
@@ -10098,36 +10097,11 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The narrowest permission mode on the thread's subagent lineage above it (each ancestor's own
-   * mode, not only its parent's, so tightening a grandparent narrows the grandchild on its next
-   * turn); `full` for a thread that is nobody's subagent. A fork starts a lineage of its own: it is
-   * the user's thread, set from the source's mode. A lineage that cannot be read asks.
-   */
-  permissionCeilingFor(threadId: string): PermissionMode {
-    const engine = this.runEngine
-    let ceiling: PermissionMode = 'full'
-    const seen = new Set([threadId])
-    try {
-      let lineage = engine.delegations.getLineage(threadId)
-      while (lineage && lineage.relationship === 'subagent' && !seen.has(lineage.parentThreadId)) {
-        const parentId = lineage.parentThreadId
-        seen.add(parentId)
-        ceiling = narrowPermissionMode(ceiling, this.storedPermissionMode(parentId))
-        lineage = engine.delegations.getLineage(parentId)
-      }
-    } catch (error) {
-      console.warn('permission ceiling could not be read; asking', { threadId, error: error instanceof Error ? error.message : String(error) })
-      return 'ask'
-    }
-    return ceiling
-  }
-
-  /**
-   * The mode a new turn of the thread asks for: its own, never above its lineage's ceiling, and
-   * tightened further by `override` (the internal send option a scheduled job uses; it can only tighten).
+   * The mode a new turn of the thread asks for: its own, tightened further by `override` (the internal send option a
+   * scheduled job uses; it can only tighten).
    */
   requestedPermissionMode(threadId: string, override?: PermissionMode): PermissionMode {
-    return narrowPermissionMode(this.permissionCeilingFor(threadId), this.storedPermissionMode(threadId), override)
+    return narrowPermissionMode(this.storedPermissionMode(threadId), override)
   }
 
   /**
@@ -10189,7 +10163,7 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The mode a person holds when they create or edit a scheduled job: the mode of the thread the job is
-   * bound to (its own, never above its lineage's ceiling), else the mode threads start in. Whatever
+   * bound to, else the mode threads start in. Whatever
    * cannot be read asks. The job's ceiling is this value; no request carries one.
    */
   /**
@@ -10210,29 +10184,35 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /**
-   * Sets a thread's permission mode. A subagent's mode never exceeds its lineage's ceiling. Applies
-   * from the next turn: a running turn and a pending approval are not touched.
-   */
-  setThreadPermissionMode(threadId: string, mode: PermissionMode, by?: { node: string; maxPermissionMode: PermissionMode }, opts: { ifRevision?: number } = {}): Thread {
+  /** Once per profile, as it starts: threads from before modes were written get theirs (`writeExistingThreadModes`). */
+  writeExistingThreadModes(homeDir: string): number | null {
     const store = this.threadStore
-    if (!store) throw new Error('Permission modes need the thread store')
-    const thread = store.getThread(threadId)
-    if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-    const ceiling = this.permissionCeilingFor(threadId)
-    if (isStricter(ceiling, mode))
-      throw new DomainRpcError('permission_mode_above_ceiling', `This subagent cannot run above ${describePermissionMode(ceiling)}: a thread it belongs to is set to it.`, { threadId, ceiling })
-    // A person on another of the user's computers sets modes up to the limit this computer gave that device.
-    if (by && isStricter(by.maxPermissionMode, mode))
-      throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(by.maxPermissionMode)} at most. To allow more, raise the limit for this device on that computer, in Settings, Devices.`, { threadId, limit: by.maxPermissionMode, reason: 'device_limit' })
-    const previous = thread.permissionMode
-    const updated = store.updateThreadMeta(threadId, { permissionMode: mode }, { touch: false, ...(opts.ifRevision !== undefined ? { ifRevision: opts.ifRevision } : {}) })
-    try {
-      this.runEngine.store.appendEvent({ threadId, type: 'thread.permission_mode', payload: { from: previous ?? null, to: mode, ceiling, ...(by ? { node: by.node } : {}) } })
-    } catch (error) {
-      console.warn('permission mode change could not be recorded as an event', { threadId, error: error instanceof Error ? error.message : String(error) })
-    }
-    return updated
+    if (!store) return null
+    const defaultInstance = this.defaultAgentModel()?.instanceId
+    const instanceOf = (thread: Thread): string | undefined => (thread.modelOverride ? this.harness.instanceMap.normalize(thread.modelOverride)?.instanceId : undefined) ?? defaultInstance
+    return writeExistingThreadModes({
+      homeDir,
+      threads: store.listAllThreads(),
+      defaultMode: normalizePermissionMode(this.settingsStore.get().permissions.defaultMode),
+      fit: (thread, mode) => this.harness.fitPermissionMode(instanceOf(thread), mode),
+      lastRanIn: (thread, mode) => {
+        const policy = this.runEngine.previousBinding(thread.id, '', instanceOf(thread))?.policy
+        return policy?.requestedPermissionMode === mode ? policy.permissionMode : undefined
+      },
+      write: (threadId, mode) => { store.updateThreadMeta(threadId, { permissionMode: mode }, { touch: false }) }
+    })
+  }
+
+  /**
+   * Writes the mode of a thread that starts with none picked: the profile's default as it is now, or the nearest
+   * stricter mode its model has. It stays from here.
+   */
+  private settlePermissionMode(session: ThreadSession, mode: ChatMode, modelOverride?: ModelOverride): void {
+    const thread = this.threadStore?.getThread(session.threadId)
+    if (!thread || thread.permissionMode) return
+    const { instanceId } = this.turnSelection(session, mode, modelOverride)
+    const settled = this.harness.fitPermissionMode(instanceId, this.storedPermissionMode(session.threadId), session.projectCwd)
+    this.threadStore!.updateThreadMeta(session.threadId, { permissionMode: settled }, { touch: false })
   }
 
   /**
@@ -10564,11 +10544,9 @@ export class OrchestratorService extends EventEmitter {
       ownerThreadId: parentThread.id,
       // `access` is kept whether or not the parent has a folder: a read-only child stays read-only without one.
       workspaceBinding: { policy: request.workspace === 'shared' ? 'shared' : 'isolated', ...(shared ? { sharedPath: shared.path } : {}), ...(request.workspace === 'shared' ? { access: request.readOnly ? 'read-only' as const : 'write' as const } : {}), ...(startSha ? { startSha } : {}) },
-      // A child starts at the narrowest of its lineage's ceiling, the parent's saved mode and the mode
-      // the delegating run actually enforces (its binding: a provider may have lowered the saved
-      // mode, and a per-turn option may have tightened it). It never starts wider than the run that
-      // delegated it, and it keeps that mode for its later turns and its own subagents.
-      permissionMode: narrowPermissionMode(this.requestedPermissionMode(request.parentThreadId), this.runPermissionMode(request.parentRunId)),
+      // The parent's mode, or the stricter one the run that starts it is held to; the nearest stricter one its own model
+      // has when that model doesn't have it. It keeps that mode.
+      permissionMode: this.harness.fitPermissionMode(effective.instanceId, narrowPermissionMode(this.storedPermissionMode(request.parentThreadId), this.runPermissionMode(request.parentRunId))),
       ...(model ? { modelOverride: model } : {}),
       // A subagent of a private thread is private too, and one of an incognito chat is deleted with it.
       localOnly: this.isLocalOnly(parentThread.id),
@@ -10821,13 +10799,16 @@ export class OrchestratorService extends EventEmitter {
       timestamp: inherited.at(-1)?.timestamp ?? new Date().toISOString()
     }
     const starter = creation.startedBy && !sideChat ? { ...creation.startedBy, bot: this.forkStarterBot(creation.startedBy.threadId) } : undefined
-    // An agent on another computer made it: no wider than that agent may run here, narrowed from the mode the fork carries
-    // (the source's, under its lineage's ceiling), and that agent is its starter. Both are written with the thread.
+    // An agent's fork is no wider than that agent: one on another computer by the mode it sent, one here by its thread's.
+    // Its starter and its mode are written with the thread.
     const remote = creation.remoteAgent && !sideChat ? creation.remoteAgent : undefined
-    const remoteMode = remote ? narrowPermissionMode(remote.mode, permissionMode) : undefined
+    const agentMode = remote?.mode ?? (starter && !starter.bot ? this.storedPermissionMode(starter.threadId) : undefined)
+    const forkMode = agentMode && isStricter(agentMode, permissionMode)
+      ? this.harness.fitPermissionMode((override ?? this.defaultAgentModel()).instanceId, agentMode, source.projectCwd)
+      : permissionMode
     const fork = this.threadStore.createThread(title, sourceThread.projectId, undefined, {
-      id: creation.threadId, modelOverride: override, permissionMode: remoteMode ?? permissionMode,
-      ...(remote ? { startedFrom: { node: remote.node, agent: { thread: remote.agent.thread, title: remote.agent.title, mode: remoteMode! } } } : {}),
+      id: creation.threadId, modelOverride: override, permissionMode: forkMode,
+      ...(remote ? { startedFrom: { node: remote.node, agent: { thread: remote.agent.thread, title: remote.agent.title, mode: forkMode } } } : {}),
       forkMessages: [...inherited.map(({ modelSelection: _model, ...message }) => message), marker],
       ...(sideFolder || sourceThread.worktreeEnabled === undefined ? {} : { worktreeEnabled: sourceThread.worktreeEnabled }),
       ...(sideChat ? {
@@ -18635,6 +18616,7 @@ export class OrchestratorService extends EventEmitter {
     // permission mode, and nobody is asked before its commands and edits: it gets no mode and no notice of one. (Its
     // first turn was stamped "Auto-accept edits" and its continuation "Ask before acting", so work that went on past
     // the turn cap was told, wrongly, that its edits now wait for the owner.)
+    if (!opts?.bot) this.settlePermissionMode(session, mode, opts?.modelOverride)
     const turnPermission = !reuseLastUser && displayUserMessage && !opts?.bot ? this.previewTurnPermission(session, mode, opts) : undefined
     // The approvals this run was started to deliver (a continue turn, or a message that denied them). A run started again
     // after a crash reuses its saved message, and its prompt still carries them.
@@ -19042,6 +19024,9 @@ export class OrchestratorService extends EventEmitter {
       // fails it before it binds, and it binds to the policy compiled now, never the one captured before.
       const botNow = opts?.bot?.beforeBind?.()
       if (botNow && 'refused' in botNow) throw new AppError({ code: botNow.code, message: botNow.refused, errorInfo: { category: 'unavailable', retryable: false } })
+      // A model without the thread's mode is refused, never run in another one. (What only this message is held to, a
+      // device's or a job's limit, still falls to the nearest stricter mode.)
+      if (!runBinding && !opts?.bot) this.harness.requirePermissionMode(instance.instanceId, this.storedPermissionMode(session.threadId), session.projectCwd)
       // The attempt's immutable binding; a retry of the same run keeps the one it already has.
       const binding = await this.bindTurn(engineRunId, runBinding, instance, mode, () => opts?.origin ?? this.turnOrigin(session.threadId, request.workflowInvocationId), {
         permissionMode: this.requestedPermissionMode(session.threadId, this.limitedByJob(this.limitedByContinuation(opts?.permissionMode, engineRunId, session.threadId), opts?.schedule)),
@@ -21193,8 +21178,11 @@ export class OrchestratorService extends EventEmitter {
       }
       if (!gitBacked) throw new Error('The job asks for a new worktree, but the project is no longer backed by a Git repository')
     }
+    // The schedule's mode is the mode of the threads it opens.
+    const jobMode = jobPermissionRequest(ingress)
     const thread = store.createThread('Scheduled: ' + (ingress.jobName ?? 'job'), ingress.projectId, projectPath, {
       ...(ingress.selection ? { modelOverride: ingress.selection } : {}),
+      ...(jobMode ? { permissionMode: this.harness.fitPermissionMode((ingress.selection ?? this.defaultAgentModel()).instanceId, jobMode) } : {}),
       scheduledJobId: ingress.jobId,
       ...(ingress.projectId && ingress.workspace?.kind !== 'newWorktree' ? { workspaceBinding: { policy: 'primary' as const } } : {})
     })

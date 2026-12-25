@@ -129,7 +129,6 @@ const QUEUE_EDIT: Phrase = phrase('Changed the message queue', 'changed the mess
 const ANSWER: Phrase = phrase('Answered an approval or question', 'answered an approval or question', 'answered {n} approvals or questions')
 const DISMISS: Phrase = phrase('Dismissed an approval or question', 'dismissed an approval or question', 'dismissed {n} approvals or questions')
 const MODEL: Phrase = phrase('Changed the model', 'changed the model', 'changed the model {n} times')
-const MODE: Phrase = phrase('Changed the permission mode', 'changed the permission mode', 'changed the permission mode {n} times')
 const RULES: Phrase = phrase('Cleared "Always" rules', 'cleared "Always" rules', 'cleared "Always" rules {n} times')
 const PAUSE: Phrase = phrase('Resumed or cancelled a paused turn', 'resumed or cancelled a paused turn', 'resumed or cancelled {n} paused turns')
 const AGENTS: Phrase = phrase('Stopped subagents', 'stopped subagents', 'stopped subagents {n} times')
@@ -245,7 +244,6 @@ const PHRASES: Record<string, Phrase> = {
   'queue.promoteToSteer': QUEUE_EDIT,
   'queue.resolveUncertain': QUEUE_EDIT,
   'threads.setModel': MODEL,
-  'threads.setPermissionMode': MODE,
   'threads.clearApprovalRules': RULES,
   'runs.resumeNow': PAUSE,
   'runs.cancelPause': PAUSE,

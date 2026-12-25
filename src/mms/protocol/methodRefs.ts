@@ -107,7 +107,6 @@ const DECLARED = {
   'threads.voiceAnswer': AS_ROUTED,
   'threads.setModel': AS_ROUTED,
   'threads.setWorktreeEnabled': AS_ROUTED,
-  'threads.setPermissionMode': AS_ROUTED,
   'threads.setExpiry': AS_ROUTED,
   'threads.approvalRules': AS_ROUTED,
   'threads.clearApprovalRules': AS_ROUTED,

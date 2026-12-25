@@ -396,7 +396,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     const defaultMode = create.permissionMode === undefined ? project?.threadDefaults?.permissionMode : undefined
     // A mode nobody picked for this model: the agent's own, or the project's default.
     const given = started?.permissionMode ?? (isPermissionMode(defaultMode) ? narrowPermissionMode(defaultMode, limit) : undefined)
-    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision }, 'threads.create', create)) as
+    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision, ...(started ? { routedAgent: true as const } : {}) }, 'threads.create', create)) as
       { thread: { id: string; modelOverride?: ModelOverride } } & Record<string, unknown>
     if (!caller) return result
     // A thread an agent of the device started holds who started it and its mode from this same write on. It starts in the
@@ -420,7 +420,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     const thread = agent?.subagent && agent.hidden ? this.services.threads.setThreadHidden(updated.id, true) : updated
     this.services.events.emit({ channel: 'threads:updated', data: { threads: this.services.threads.listAllThreads() } })
     if (prepare === true && !started) this.prepareFor(caller.node, thread.id)
-    return { ...result, thread }
+    return { ...result, thread, ...(started ? { limit } : {}) }
   }
 
   /** The thread whose worktree each computer's person had made while typing a first message, until it is sent. */
