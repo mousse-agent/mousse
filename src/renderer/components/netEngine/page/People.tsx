@@ -191,7 +191,7 @@ async function place(
 }
 
 /**
- * Devices nobody has placed yet, each with what it may do until then: one press for mine, the rest of the question under
+ * Devices nobody has placed yet, each with what it may do for now: one press for mine, the rest of the question under
  * the row for somebody else's. It can be left and finished later.
  */
 export function WhoseAreThese({
@@ -221,7 +221,7 @@ export function WhoseAreThese({
             <div className="pp-row">
               <div className="pp-new">
                 <DevicePill device={device} {...list} />
-                <small className="who-muted">{[platformWord(device.platform), `${LEVEL_WORDS[device.level]} until then`].filter(Boolean).join(' · ')}</small>
+                <small className="who-muted">{[platformWord(device.platform), `${LEVEL_WORDS[device.level]} for now`].filter(Boolean).join(' · ')}</small>
               </div>
               {view.mayChange && (
                 <Segmented<'mine' | 'theirs' | ''>

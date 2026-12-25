@@ -509,6 +509,14 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   padding-bottom: 30px;
 }
 
+/* Beside a phone the card is as tall as the ways between the two, not as the phone. */
+@container devices (min-width: 681px) {
+  .dp-duo:has(.dp-side.device) > .dp-side.here {
+    align-self: center;
+    min-height: var(--dp-mid);
+  }
+}
+
 .dp-duo:has(.dp-pop) {
   z-index: 2;
 }
@@ -529,7 +537,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   align-self: stretch;
   width: 248px;
   min-width: 0;
-  min-height: max(150px, var(--dp-mid));
   box-sizing: border-box;
   transition: opacity var(--dp-move);
 }
@@ -606,7 +613,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 
 /* A phone or a tablet has its own outline, in the proportions of a real one, as tall as the ways beside it. */
 .dp-side.device {
-  --tall: max(268px, var(--dp-mid));
+  --tall: max(200px, var(--dp-mid));
   align-self: start;
   width: calc(var(--tall) * 0.474);
   height: var(--tall);
@@ -618,7 +625,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 }
 
 .dp-side.device.tablet {
-  --tall: max(236px, var(--dp-mid));
+  --tall: max(184px, var(--dp-mid));
   width: calc(var(--tall) * 0.72);
 }
 
@@ -660,6 +667,10 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   padding: 0 54px 7px 0;
   border-bottom: 1px solid var(--ui-line);
   box-sizing: border-box;
+}
+
+.dp-who:has(+ .dp-uses:empty) {
+  border: 0;
 }
 
 .dp-who > b {
@@ -735,9 +746,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 
 .device > .dp-manage {
   top: calc(100% + 5px);
-  right: auto;
-  left: 50%;
-  transform: translateX(-50%);
+  right: -7px;
 }
 
 .device > .dp-manage .dp-icon {
@@ -1724,7 +1733,6 @@ button.dp-lane:hover .dp-lane-label {
   .dp-side:not(.device) {
     width: 100%;
     max-width: 320px;
-    min-height: 0;
   }
 
   .dp-mid {
@@ -1738,10 +1746,6 @@ button.dp-lane:hover .dp-lane-label {
     gap: 38px 12px;
   }
 
-  .dp-duo:has(.dp-side.device) > .dp-side.here {
-    align-self: stretch;
-  }
-
   .dp-duo:has(.dp-side.device) > .dp-mid {
     grid-column: 1 / -1;
     order: 3;
@@ -1749,6 +1753,7 @@ button.dp-lane:hover .dp-lane-label {
 }
 
 @container devices (max-width: 400px) {
+  .device > .dp-manage,
   .device > .dp-manage > .dp-pop.end {
     right: auto;
     left: 50%;
