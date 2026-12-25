@@ -341,8 +341,8 @@ export interface HarnessGateway {
    * Automatic naming's index). An instance never checked has no `checkedAt`.
    */
   cachedSnapshots?(scope: ProviderScope): InstanceSnapshot[]
-  /** Whether `model` of the instance is admitted for an Automatic title now (`oneShot/admission.ts`). */
-  admitsOneShot?(instanceId: string, model: string): boolean
+  /** Whether `model` of the instance is admitted for a single request now, an Automatic title unless `op` says (`oneShot/admission.ts`). */
+  admitsOneShot?(instanceId: string, model: string, op?: OneShotOp): boolean
   /** `admitsOneShot` for many models of one instance, reading the instance once. */
   titleAdmitter?(instanceId: string): (model: string) => boolean
   /** Whether the instance's driver has a single-request route at all, admitted or not yet (its check may admit it). */
@@ -1812,8 +1812,8 @@ export class Harness implements HarnessGateway {
     return admit(op, binding, this.admissionView)
   }
 
-  admitsOneShot(instanceId: string, model: string): boolean {
-    return isPlan(this.admitOneShot('thread_title', { kind: 'model', instanceId, model }))
+  admitsOneShot(instanceId: string, model: string, op: OneShotOp = 'thread_title'): boolean {
+    return isPlan(this.admitOneShot(op, { kind: 'model', instanceId, model }))
   }
 
   /** A view that reads one entry once, for admitting many of its models in one pass (a listing, Automatic's index). */

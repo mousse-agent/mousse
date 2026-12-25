@@ -181,7 +181,7 @@ import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, GROUP_MEMORY_TOOLS, parseMemoryRef } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
-import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, GROUP_WORDS_LOST, NOTICES_THREAD_KEY } from '../store/BotStore'
+import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, GROUP_WORDS_LOST, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { EXECUTION_THREAD_ARCHIVED } from '../../data/ThreadDataStore'
 import { GroupWordsUnreadable } from '../store/groupWords'
 import { BotCounterScope, BotSpendScope, type ActivationLimits } from '../store/scopes'
@@ -10486,6 +10486,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.publishActivity({ botId: at.botId, activationId: at.activationId, chip: this.liveChips.get(at.activationId)?.chip ?? null })
   }
 
+  /** Each bot's chat as its owner sees it: the newest `limit` messages, oldest first. No Group's messages. */
+  chats(limit: number): Array<{ id: string; messages: BotMessageRow[] }> {
+    return this.list().map(({ id }) => ({ id, messages: this.store.messages(id, { limit }) }))
+  }
+
   /**
    * The bot's working activation, its live chip and its status, chat lane first (each piece of work's come as `activity`).
    * An owner-started chat turn comes before a bot-message turn.
@@ -14737,6 +14742,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const next = others ? commonStarter([this.starterOfWork(work), starter]) : readStarter(starter)
     if (work.status === 'running') this.store.setNextStarter(workId, next)
     else this.store.setStarter(workId, next)
+  }
+
+  /** Whether what `starter` sent is this computer's owner's own, from any computer of theirs; not known is no. */
+  isOwners(starter: Starter): boolean {
+    return this.host.runs()?.store.sameStarter('local', starter) ?? starter === 'local'
   }
 
   /** Whose the work is from its next turn on: only what they add may join it. */

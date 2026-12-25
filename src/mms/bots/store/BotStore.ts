@@ -796,7 +796,7 @@ export interface BotMessageRow {
   toldAt?: string | null
   /** Held while the owner types (v26): not in the chat yet; how it is told once it posts, `quiet` for not at all. */
   held?: 'now' | 'soon' | 'later' | 'quiet'
-  /** The owner said it in voice chat (v30). Dictated text is sent as typed and never carries it. */
+  /** This computer's owner said it in voice chat (v30), not somebody else who may write here. Dictated text never carries it. */
   spoken?: true
 }
 

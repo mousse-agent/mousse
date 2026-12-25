@@ -40,6 +40,8 @@ import { ProviderAuthService } from './providers/ProviderAuthService'
 import { withoutProviderKeys } from './harness/drivers/pi/environmentKeys'
 import { AppletStore } from './applets/AppletStore'
 import { MeetingStore } from './meetings/MeetingStore'
+import { profileVoiceLearning } from './voiceLearning/profile'
+import type { VoiceLearningService } from './voiceLearning/VoiceLearningService'
 import { ClaudeSubscriptionProviderService } from './harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { ClaudeIntegrationResolver } from './harness/vendors/claude/integrations'
 import { removeClaudeBotTemp } from './harness/claude/botTurn'
@@ -391,6 +393,7 @@ export class MmsProfileServices {
   readonly projects: ProjectManager
   readonly applets: AppletStore
   readonly meetings: MeetingStore
+  readonly voiceLearning: VoiceLearningService
   readonly threads: ThreadDataStore
   readonly lifecycle: ResourceLifecycleCoordinator
   private readonly threadDeletes: ThreadDeleter
@@ -865,6 +868,7 @@ export class MmsProfileServices {
     this.meetings = new MeetingStore(homeDir, active => {
       this.events.emit({ channel: 'protocol:event', data: { type: 'meetings.activeChanged', data: { active } } })
     })
+    this.voiceLearning = profileVoiceLearning(this, homeDir)
     this.projects.setThreadStore(this.threads)
     this.platform = new MmsProfilePlatform(this)
     this.extensions = this.createExtensions(homeDir)
@@ -3342,6 +3346,7 @@ export class MmsProfileServices {
     // Ends open and late window speech waits now, even when Net never started and so never closes
     // the relay.
     this.speechRelay.shutdown()
+    this.voiceLearning.stop()
     this.browserHostInstance?.shutdown()
     this.mcpManager.beginShutdown()
     this.updateRolloutsInstance?.stop()
@@ -4088,6 +4093,7 @@ export class MmsProfileServices {
       // Bot schedules are jobs in the same scheduler: with it off, nothing starts on its own.
       startupPhase('start.scheduled', () => this.scheduled.start())
     }
+    this.voiceLearning.start()
     await startupPhase('start.net', () => this.net.start())
     this.requests.assertAccepting()
     // The network engine starts after the daemon is ready, with its helper (`ProfileHost.startNetworkedProfiles`):
