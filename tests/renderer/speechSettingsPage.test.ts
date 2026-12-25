@@ -161,10 +161,12 @@ describe('Settings, Speech', () => {
     expect(await openMenu('Speaking')).toContain('  Kokoro 82M · OpenRouter')
   })
 
-  it('leaves out a computer that is blocked', async () => {
-    useComputersStore.setState({ devices: [{ node: STUDIO, name: 'Studio', kind: 'computer', state: 'open', policy: { blocked: true } }] as never })
-    await openPage()
-    expect(await openMenu('Speaking')).toEqual(['  Browse all models'])
+  it('uses a computer that may do nothing on this one, and never calls it disconnected', async () => {
+    fakes.studio = () => studioOffer()
+    await openPage({ preferences: { dictationNode: STUDIO, names: { [STUDIO]: 'Studio' } } })
+    await act(async () => useComputersStore.setState({ devices: [{ node: STUDIO, name: 'Studio', kind: 'computer', state: 'open', policy: { blocked: true } }] as never }))
+    expect(row('Listening')!.querySelector('.settings-item-desc')).toBeNull()
+    expect(await openMenu('Listening')).toContain('Studio')
   })
 
   it('says what is missing when that computer has no model of its own, and when a provider stopped listing the one in use', async () => {

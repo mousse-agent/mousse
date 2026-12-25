@@ -393,6 +393,21 @@ describe('waitRev and Send now', () => {
     expect(w.offers[0]!.batch.messages[0]!.messageId).toBe(item.id)
   })
 
+  it('says while the provider has been offered the message and has not answered, apart from a wait Send now cannot end', async () => {
+    for (const interrupt of [true, false]) {
+      const w = world({ humanSteerMode: 'native', agentNoticeDelivery: 'native_background', interrupt })
+      w.register()
+      w.turn.tools = [TOOL_A]
+      await w.steer('stop and listen')
+      expect(w.offers.map((offer) => offer.trigger)).toEqual(['mid_turn'])
+      expect(w.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: false })
+      expect(w.wait()?.offered).toBe(interrupt || undefined)
+      w.controller.providerOwned(w.offers[0]!.batch.token)
+      expect(w.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: interrupt })
+      expect(w.wait()?.offered).toBeUndefined()
+    }
+  })
+
   it('a question or a compaction after the click was shown makes it stale and not interruptible', async () => {
     for (const next of ['approval', 'compaction'] as const) {
       const w = world({ humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true })
