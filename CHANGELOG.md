@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Closing Mousse to install an update no longer hangs on an error box when a browser page is open in the side panel.
 - Type a colon and a word in the message box, like :like or :fire, and a small row of matching emoji opens above it. Arrow keys choose, Enter puts it in.
 - The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
 - A pairing link opened during the first setup now asks which profile joins on top of the page. Before, the question was hidden behind it.

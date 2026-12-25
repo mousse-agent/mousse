@@ -15,7 +15,9 @@ async function runFixture(entry: string, phases: string[], timeout = 15000): Pro
     const env: NodeJS.ProcessEnv = { ...process.env, TEST_BROWSER_HOME: directory }
     delete env.ELECTRON_RUN_AS_NODE
     for (const phase of phases) {
-      execFileSync(electron as unknown as string, [outfile, phase], { env, timeout, killSignal: 'SIGKILL', stdio: 'pipe' })
+      const run = spawnSync(electron as unknown as string, [outfile, phase], { env, timeout, killSignal: 'SIGKILL', encoding: 'utf8' })
+      // What it wrote, also when it was killed at the time limit.
+      if (run.status !== 0) throw new Error(`${entry} ${phase}: ${run.error?.message ?? `exit ${run.status ?? run.signal}`}\n${run.stderr}`)
     }
   } finally {
     rmSync(directory, { recursive: true, force: true, maxRetries: 3 })
@@ -469,6 +471,10 @@ it.skipIf(!desktopInput)('blocks the desktop page while the agent or another dev
 it('shows someone elsewhere the whole page and nothing else, and a tap lands where it was in the picture, wherever the tab is and whatever the page\'s size and zoom', async () => {
   await runFixture('tests/fixtures/native-tabs/phoneView.ts', ['run'], 60000)
 }, 75000)
+
+it('exits without an error while a tab is in a panel, by a quit and at once', async () => {
+  await runFixture('tests/fixtures/native-tabs/exit.ts', ['quit', 'at once'], 10000)
+}, 25000)
 
 it('reads only the kind of the focused field, raises its generation on each change, and refuses text typed for a stale one', async () => {
   await runFixture('tests/fixtures/native-tabs/focus.ts', ['run'])
