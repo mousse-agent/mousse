@@ -126,6 +126,21 @@
       "expiresAt": "2026-12-25T16:36:40.168Z"
     },
     {
+      "task": "record-who-started-it",
+      "session": "pc-0db3bc-07f908",
+      "machine": "pc-0db3bc",
+      "branch": "record-who-started-it",
+      "paths": [
+        "src/mms/run",
+        "src/mms/orchestrator",
+        "src/mms/scheduled",
+        "src/mms/bots",
+        "src/mms/protocol/handlers.ts"
+      ],
+      "claimedAt": "2026-12-25T14:38:56.795Z",
+      "expiresAt": "2026-12-25T16:38:56.795Z"
+    },
+    {
       "task": "remote-access-switch",
       "session": "pc-0db3bc-200f85",
       "machine": "pc-0db3bc",
