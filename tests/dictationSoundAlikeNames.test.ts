@@ -7,6 +7,7 @@ const vocabulary = [
   { term: 'Supabase', soundsLike: [] },
   { term: 'OpenCode', soundsLike: [] },
   { term: 'Claude', soundsLike: [] },
+  { term: 'Microsoft', soundsLike: [] },
   { term: 'Marianna', soundsLike: [] },
   { term: 'Katherine', soundsLike: [] },
   { term: 'Kathrynne', soundsLike: [] }
@@ -20,9 +21,14 @@ it.each([
   ['Connect through Tailskill first.', 'Connect through Tailscale first.'],
   ['Connect through Tail Skill first.', 'Connect through Tailscale first.'],
   ['Our tables are in Superbase, not here.', 'Our tables are in Supabase, not here.'],
-  ['Open Code has a local app.', 'OpenCode has a local app.']
+  ['Open Code has a local app.', 'OpenCode has a local app.'],
+  ["Is Superbase's plan (Tailskill) fine?", "Is Supabase's plan (Tailscale) fine?"],
+  // The word beside a name stays, also when the text is cleaned up twice.
+  ['Why Superbase Is Fast', 'Why Supabase Is Fast'],
+  ['Acesse o Superbase antes das oito.', 'Acesse o Supabase antes das oito.']
 ])('a listed name is written for one that sounds the same: %s', (heard, written) => {
   expect(postProcessTranscript(heard, { vocabulary })).toBe(written)
+  expect(postProcessTranscript(written, { vocabulary })).toBe(written)
 })
 
 it.each([
@@ -31,7 +37,8 @@ it.each([
   ['a short name sounds like too many words', 'We moved it to Google Cloud.'],
   ['another last vowel is another person', 'I met Mariann and Marianno there.'],
   ['two listed names fit', 'I met Kathrine there.'],
-  ['an address or a path is written on purpose', 'See Superbase.com, /Superbase and Superbase_old.'],
+  ['an address or a path is written on purpose', 'See Superbase.com, /Superbase, Superbase_old and Superbase+ops@example.org.'],
+  ['the word beside a listed name sounds like its start or end', 'So My Microsoft account Is Supabase Is locked.'],
   ['a sentence ends between the words', 'It is Open. Code follows.'],
   ['German writes each noun with a capital', 'Wir haben eine Superbase und mehr.']
 ])('nothing changes when %s', (_why, text) => {
