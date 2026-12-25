@@ -218,9 +218,13 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       const views = new LegacyBotBrowsers({ source: () => source, bot: () => undefined })
       const { RemoteBrowsers } = await import('../src/mms/bridge/routed/remoteBrowsers')
       const { fakeLink } = await import('./netEngine/fakeLink')
+      const { Channel } = await import('../src/mms/netEngine/session/transport')
       const there = 'nod_0123456789abcdefghjkmnpqrs' as import('../src/shared/net').NodeId
       const link = fakeLink({ ownerOnCaller: there, callerOnOwner: there, grant: '1', endpoint: 'e' })
-      link.inbound.onStream(stream => views.accept(there, stream))
+      link.inbound.onStream(stream => {
+        const channel = new Channel(stream)
+        channel.onMessage(views.attach(there, channel))
+      })
       const remote = new RemoteBrowsers({
         whose: 'bot',
         open: () => link.outbound.open('mousse.botview'),

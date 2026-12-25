@@ -8,7 +8,8 @@ import { createServer, type Server, type Socket } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { TunnelMessage } from '../../src/shared/net/wire'
-import { EngineEditor, type EngineEditorRights } from '../../src/mms/netEngine/editor'
+import { PersonAccess } from '../../src/mms/access/PersonAccess'
+import { EngineEditor } from '../../src/mms/netEngine/editor'
 import { classOf } from '../../src/mms/netEngine/helper/connections'
 import type { EngineClient } from '../../src/mms/netEngine/session/client'
 import { Channel, type EngineConnection, type EngineLabel } from '../../src/mms/netEngine/session/transport'
@@ -56,14 +57,29 @@ const noEndpoint: EditorEndpointPort = {
   sweep: async () => 0
 }
 
-function editor(rights: EngineEditorRights, saysLoopback: () => boolean, audit: Array<{ method: string; outcome: string }>) {
+interface Rights {
+  on: boolean
+  blocked: boolean
+  terminal: boolean
+  work: boolean
+}
+
+function editor(rights: Rights, saysLoopback: () => boolean, rows: Array<{ method: string; outcome: string }>) {
+  const audit = {
+    record: (row: { method: string; outcome: string }) => rows.push(row),
+    refused: (_node: NodeId, method: string, outcome: string) => rows.push({ method, outcome }),
+    has: () => true,
+    countRead: () => {}
+  }
+  const policy = { get: () => ({ blocked: rights.blocked, work: true, terminal: rights.terminal, editor: false }) }
   return new EngineEditor({
     rt: {
-      audit: { record: (row: { method: string; outcome: string }) => audit.push(row), has: () => true, countRead: () => {} },
+      audit,
+      access: new PersonAccess({ policy: policy as never, audit, workOnThreads: () => rights.work }),
       keys: undefined
     } as never,
     directory: '',
-    rights,
+    rights: { on: () => rights.on, row: () => ({ grant: '1' }), connected: () => true },
     devices: () => [],
     saysLoopback,
     useSystemSsh: () => false,
@@ -82,19 +98,10 @@ function bed(options: { says?: boolean } = {}) {
     terminal: true,
     work: true
   }
-  const ownerRights: EngineEditorRights = {
-    on: () => rights.on,
-    row: () => ({ grant: '1' }),
-    blocked: () => rights.blocked,
-    connected: () => true,
-    workOnThreads: () => rights.work,
-    editor: () => false,
-    terminal: () => rights.terminal
-  }
   const audit: Array<{ method: string; outcome: string }> = []
-  const owner = editor(ownerRights, () => true, audit)
+  const owner = editor(rights, () => true, audit)
   inbound.onStream((stream) => owner.accept(inbound, stream))
-  const viewer = editor(ownerRights, () => options.says !== false, [])
+  const viewer = editor(rights, () => options.says !== false, [])
   /** The streams the viewer opened, with the class each travels in. */
   const opened: Array<{ label: EngineLabel; cls: string }> = []
   const connection: EngineConnection = Object.assign(Object.create(outbound) as EngineConnection, {

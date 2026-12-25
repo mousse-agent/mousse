@@ -478,13 +478,12 @@ export class OwnerRoutes {
         )
       }
     })
-    const common = { family: 'routed' as const, requires: ['settings'] as NodeCapability[] }
+    const common = { requires: ['settings'] as NodeCapability[] }
     rpc.register({
       ...common,
       method: routedNetMethod('page'),
       capability: ROUTED_TRANSPORT_METHODS.page.capability,
       mutating: false,
-      ephemeral: true,
       validate: (params) => {
         const value = exactKeys('page', ROUTED_TRANSPORT_METHODS.page.keys, params)
         if (
@@ -573,17 +572,13 @@ export class OwnerRoutes {
   methodFor(method: string, row: RoutedRow): RpcMethod {
     return {
       method: routedNetMethod(method),
-      family: 'routed',
       capability: row.capability as NodeCapability,
       requires: ['settings'],
-      ...(row.terminal ? { needsTerminal: true } : {}),
       // A numbered change changes something but keeps nothing in the ledger; a read keeps nothing either.
       mutating: row.durable || row.sequenced === true,
       ...(row.sequenced
         ? { sequenced: true }
-        : row.durable
-          ? { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }
-          : { ephemeral: true }),
+        : { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }),
       validate: (params) => validateRoutedParams(method, row, params),
       // Settings → Devices of this computer: only one of its paired computers, never a phone, may call it or look up
       // what it answered. A confirmed change that ended the caller's own Full control answers the call that made it,
@@ -1084,12 +1079,8 @@ export class OwnerRoutes {
     if (!text(threadId) || !this.sharedThread(threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
   }
 
-  /**
-   * Throws unless `caller` may follow `subject` here now (a live view of the lists, a thread or a terminal), as the call
-   * that reads the same would be checked. A thread this computer does not share is refused as gone.
-   */
-  admitLiveView(caller: RpcContext['caller'], subject: LiveSubject): void {
-    this.options.rpc.authorizedMethod(routedNetMethod(subject.kind === 'terminal' ? 'pty.outputSince' : 'thread.snapshot'), caller)
+  /** Throws when `subject` is of a thread this computer does not share, which is refused as gone. */
+  admitLiveView(subject: LiveSubject): void {
     if (subject.threadId !== undefined && !this.sharedThread(subject.threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
   }
 

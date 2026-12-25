@@ -126,13 +126,13 @@ describe('phase1b.editor-app', () => {
       endpoint: row.endpoint
     }
     const call = (method: string) => () =>
-      owner.mms.netEngine.authorizeEngine({ method, family: 'routed', capability: 'settings' } as never, who, 'settings')
+      owner.mms.netEngine.authorizeEngine(method, who)
     await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'policy_denied' })))
     expect(call('routed.editor.ask')).not.toThrow()
     await owner.dispatch('bridge.policy', { node: four.onOwner, editor: true }, true)
     expect(call('routed.editor.folder')).not.toThrow()
     // A grant that is not the pairing's live one is refused before any of this.
-    expect(() => owner.mms.netEngine.authorizeEngine({ method: 'routed.editor.ask', family: 'routed', capability: 'settings' } as never, { ...who, grant: 'stale' }, 'settings')).toThrow()
+    expect(() => owner.mms.netEngine.authorizeEngine('routed.editor.ask', { ...who, grant: 'stale' })).toThrow()
   }, 120_000)
 
   it.each([

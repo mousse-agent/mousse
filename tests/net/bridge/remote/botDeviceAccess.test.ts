@@ -706,6 +706,6 @@ it.each(['send', 'not_now'] as const)('held-action %s rechecks real bot Reach an
   await expect(method.handle(params, context)).rejects.toMatchObject({ code: 'stream_unknown' })
   store.set(botId, { mode: 'chosen', nodes: [PHONE] })
   switchOff(PHONE)
-  expect(await outcome(methods, 'bots.actions.answer', params, context)).toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })
+  expect(await outcome(methods, 'bots.actions.answer', params, context)).toMatchObject({ code: 'stream_unknown' })
   expect(backend).toHaveBeenCalledTimes(1)
 })

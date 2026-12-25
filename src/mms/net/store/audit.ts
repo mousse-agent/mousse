@@ -4,7 +4,7 @@ import type { NetDatabase } from './database'
 
 /**
  * `change`: a routed call that changed something here, or may have (`uncertain`).
- * `refused`: a call that was admitted and then refused (the thread was gone, the limit forbade it...).
+ * `refused`: something this computer did not let the device open or do (the gate, a thread that was gone, a limit...).
  */
 export type BridgeAuditKind = 'change' | 'refused'
 
@@ -36,7 +36,8 @@ export interface BridgeReadTotal {
  * - A change row is deleted only when it is older than this AND beyond the newest `CHANGE_ROWS_PER_NODE`
  *   rows of that device. A flood of refusals never touches it, and replacing it takes that many real changes.
  * - Refusals have a small budget of their own, newest first.
- * - Refused reads are never rows (they are counted with the reads), so a device cannot make refusals for free.
+ * - What the gate, a tunnel or an editor's connection refuses is a row once per `REFUSED_AGAIN_MS` and kind; the ones
+ *   after it are counted with the reads, as refused reads are, so a device cannot make rows for free.
  */
 export const BRIDGE_AUDIT_CHANGE_ROWS_PER_NODE = 20_000
 export const BRIDGE_AUDIT_CHANGE_KEEP_MS = 30 * 24 * 60 * 60 * 1000
@@ -45,6 +46,8 @@ export const BRIDGE_AUDIT_REFUSED_ROWS_PER_NODE = 1_000
 export const BRIDGE_READ_TOTALS_KEEP_MS = 30 * 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const PRUNE_EVERY = 50
+/** How long a refusal of the same kind is only counted after its row. */
+export const REFUSED_AGAIN_MS = HOUR_MS
 
 /**
  * What other computers did on this one (`bridge_audit`), and how much they read (`bridge_audit_reads`).
@@ -54,6 +57,8 @@ const PRUNE_EVERY = 50
  */
 export class SqliteBridgeAudit {
   private inserts = 0
+  /** When each kind of refusal of each device last became a row. */
+  private readonly refusals = new Map<string, number>()
   constructor(
     private readonly db: NetDatabase,
     private readonly clock: Clock
@@ -82,6 +87,17 @@ export class SqliteBridgeAudit {
     } catch {
       // The audit never decides whether a call runs.
     }
+  }
+
+  /** `node` was refused `method`, for `outcome`: a row the first time, then only counted for a while. */
+  refused(node: NodeId, method: string, outcome: string): void {
+    const now = this.clock.now()
+    const key = `${node}\n${method}\n${outcome}`
+    const recent = (at: number | undefined): boolean => at !== undefined && Math.abs(now - at) < REFUSED_AGAIN_MS
+    if (recent(this.refusals.get(key))) return this.countRead(node, 0)
+    if (this.refusals.size >= 512) for (const [kind, at] of this.refusals) if (!recent(at)) this.refusals.delete(kind)
+    this.refusals.set(key, now)
+    this.record({ node, method, outcome, kind: 'refused' })
   }
 
   /** Whether this computer has a change row of `method` for `node` (the first terminal a device opens is told apart by it). */

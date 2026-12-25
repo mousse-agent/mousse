@@ -87,6 +87,8 @@ async function owner(options: { reply?: string } = {}) {
   const link = fakeLink({ ownerOnCaller: node, callerOnOwner: device, grant: '1', endpoint: 'e' })
   const reads: BotFileRead[] = []
   new EngineHost(link.inbound, {
+    gate: () => undefined,
+    check: () => undefined,
     caller: () => ({ node: device, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
@@ -191,6 +193,7 @@ function hostServing(read: Omit<BotFileRead, 'release'> & { release: () => void 
       onClose: () => undefined
     } as never,
     {
+      gate: () => undefined,
       caller: () => ({}) as never,
       name: () => 'Owner',
       botFile: async () => read
