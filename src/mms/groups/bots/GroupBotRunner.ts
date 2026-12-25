@@ -1,5 +1,5 @@
-import type { GroupCalls, GroupMethod, GroupWatchEvent, GroupWatchInput, GroupWatchReply } from '../../../shared/groups'
-import type { GroupBotBinding, GroupBotBridge } from './GroupBotBridge'
+import type { GroupBotPresence, GroupCalls, GroupMethod, GroupWatchEvent, GroupWatchInput, GroupWatchReply } from '../../../shared/groups'
+import { TurnUnread, type GroupBotBinding, type GroupBotBridge } from './GroupBotBridge'
 
 /** What the runner needs of the chat Group client (`GroupService`). */
 export interface GroupBotRunnerClient {
@@ -49,6 +49,12 @@ export class GroupBotRunner {
   private readonly revoked = new Set<GroupBotBinding>()
   /** Bindings whose bot has no key here: said once. */
   private readonly unheld = new Set<GroupBotBinding>()
+  /** Groups whose watch is open now (true), or was lost or refused (false). One still being opened is in neither. */
+  private readonly connected = new Map<string, boolean>()
+  /** Bindings whose last read the Group refused: whether the bot can answer is not known. */
+  private readonly unread = new Set<GroupBotBinding>()
+  /** What `presence` said when it was last told, so only a change is told. */
+  private told = '[]'
   private bound: readonly GroupBotBinding[] = []
 
   constructor(
@@ -58,8 +64,38 @@ export class GroupBotRunner {
       groups: GroupBotRunnerClient
       timers?: { once(fn: () => void, ms: number): unknown; clear(handle: unknown): void }
       log?: (message: string) => void
+      /** Whether a bot of this computer takes messages now: not while it is paused, nor once it is deleted. */
+      answers?: (mousseBotId: string) => boolean
+      /** `presence` is different now. */
+      onPresence?: () => void
     }
   ) {}
+
+  /**
+   * Which of this computer's Group bots can be reached: the server does not say. A bot is left out while that is not
+   * known (its watch is still opening, or the client has none).
+   */
+  presence(): GroupBotPresence[] {
+    return this.bound.flatMap((binding) => {
+      const connected = this.connected.get(binding.groupId)
+      const gone = this.revoked.has(binding) || this.unheld.has(binding) || this.deps.answers?.(binding.mousseBotId) === false
+      if (this.stopped || (!gone && (connected === undefined || (connected && this.unread.has(binding))))) return []
+      return [{ groupId: binding.groupId, botId: binding.botId, online: !gone && !!connected }]
+    })
+  }
+
+  /** Tells `presence` if it is different now. Also called when a bot of this computer changed. */
+  tell(): void {
+    const now = JSON.stringify(this.presence())
+    if (this.stopped || now === this.told) return
+    this.told = now
+    this.deps.onPresence?.()
+  }
+
+  private reach(groupId: string, connected: boolean) {
+    this.connected.set(groupId, connected)
+    this.tell()
+  }
 
   private get timers() {
     return this.deps.timers ?? { once: (fn: () => void, ms: number) => setTimeout(fn, ms).unref(), clear: (h: unknown) => clearTimeout(h as NodeJS.Timeout) }
@@ -76,6 +112,8 @@ export class GroupBotRunner {
           this.deps.log?.('group bot bridge: this computer no longer has the key of a bot it answers for')
         }
         if (result === 'ok') this.unheld.delete(binding)
+        this.unread.delete(binding)
+        this.tell()
         // A refused watch still waits for its word.
         if (!this.canWatch || this.watched.has(binding.groupId)) this.refused.delete(binding)
         if (!this.retries.get(binding)?.handle) this.retries.delete(binding)
@@ -83,6 +121,9 @@ export class GroupBotRunner {
       (error: unknown) => {
         const code = (error as { code?: unknown } | null)?.code
         this.deps.log?.(`group bot bridge: ${error instanceof Error ? error.message : 'poll failed'}${typeof code === 'string' ? ` (${code})` : ''}`)
+        // A turn that goes on is a bot at work.
+        if (!(error instanceof TurnUnread)) this.unread.add(binding)
+        this.tell()
         this.failed(binding)
       }
     )
@@ -135,6 +176,8 @@ export class GroupBotRunner {
         this.watched.add(groupId)
         const reply = await this.open(groupId, channelIds)
         if (this.stopped) return 'started'
+        // It may have ended while the client answered.
+        if (this.watched.has(groupId)) this.reach(groupId, true)
         // Those from before the break may be others now.
         if (before && this.watched.has(groupId) && (reply?.revision === undefined || reply.revision !== before.revision)) await this.widen(groupId)
         return 'started'
@@ -142,12 +185,14 @@ export class GroupBotRunner {
         this.watched.delete(groupId)
         const code = (error as { code?: unknown } | null)?.code
         if (UNREACHABLE.has(code)) {
+          this.reach(groupId, false)
           this.retry(binding)
           return 'failed'
         }
         // The Group has other channels now, or refuses: these are read once.
         this.known.delete(groupId)
         if (before && !this.stopped) continue
+        this.reach(groupId, false)
         this.failed(binding)
         return 'failed'
       }
@@ -202,6 +247,7 @@ export class GroupBotRunner {
     if (event.reason !== 'ended') return
     this.watched.delete(groupId)
     this.unsure.delete(groupId)
+    this.reach(groupId, false)
     // The bot it was started for may be gone, and others still there.
     const next = this.bound.find((b) => b.groupId === groupId && !this.revoked.has(b))
     if (!next) return

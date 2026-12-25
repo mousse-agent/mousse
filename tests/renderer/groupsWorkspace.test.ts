@@ -149,6 +149,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   let pushed: ((event: GroupWatchEvent) => void) | undefined
   let changed: ((change: { profileId: string; reason: 'send' | 'list' | 'disconnect' }) => void) | undefined
   const accounts = new Set<(change: object) => void>()
+  let presence: ((change: { profileId: string }) => void) | undefined
   let forgotten: ((what: GroupForgotten & { profileId: string }) => void) | undefined
   const open = vi.fn(async (input: { groupId: string; channelId: string; after?: string }) => ({
     groupId: input.groupId,
@@ -239,6 +240,12 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
           pushed = undefined
         }
       },
+      onGroupBotPresence: (fn: typeof presence) => {
+        presence = fn
+        return () => {
+          presence = undefined
+        }
+      },
       onGroupsForgotten: (fn: typeof forgotten) => {
         forgotten = fn
         return () => {
@@ -281,6 +288,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
         pushed?.(event)
       }),
     forget: (what: GroupForgotten) => act(async () => forgotten?.({ ...what, profileId: useGroupsStore.getState().profile! })),
+    presenceChanged: (profileId = useGroupsStore.getState().profile!) => act(async () => presence?.({ profileId })),
     accountChanged: () => act(async () => accounts.forEach((fn) => fn({}))),
     relist: () => act(async () => changed?.({ profileId: useGroupsStore.getState().profile!, reason: 'list' })),
     disconnect: (profileId: string) =>
@@ -368,6 +376,75 @@ it('shows mention highlights on live-arrived messages', async () => {
   expect(articles).toHaveLength(2)
   expect(articles[0].querySelector('.chat-network-mentions')).toBeNull()
   expect(articles[1].querySelector('.chat-network-mentions')?.textContent).toBe('Build')
+})
+
+it('shows a bot of this computer as it comes and goes, says nothing of one it cannot know, and leaves the chat alone', async () => {
+  const LIST = 'groups.bots.bindings.list'
+  const { request, presenceChanged, connection, open, send } = profileClient(['groups.send.mentions', 'groups.bots.register', 'groups.bots.remove', 'groups.commands.status', LIST], [], { watch: true })
+  // As the server reports every bot.
+  for (const bot of api.group.bots) bot.online = false
+  type Reply = { bindings: never[]; presence?: { groupId: string; botId: string; online: boolean }[] }
+  const reply = (online?: boolean): Reply => ({ bindings: [], ...(online === undefined ? {} : { presence: [{ groupId: 'atlas', botId: 'notes', online }, { groupId: 'second', botId: 'build', online: false }] }) })
+  let answer: () => Promise<Reply> = async () => reply(true)
+  Object.assign(api, { [LIST]: () => answer() })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  await settle()
+  await act(async () => useGroupsStore.getState().show('group'))
+  await settle()
+  const status = (name: string) =>
+    [...document.body.querySelectorAll('aside .settings-item:not(.group-bot-row)')]
+      .filter((row) => row.querySelector('.settings-item-title')?.textContent === name)
+      .map((row) => /Online|Offline/.exec(row.textContent ?? '')?.[0])
+  expect(status('Notes')).toEqual(['Online'])
+  expect(status('Build')).toEqual([undefined])
+
+  await typeMessage('half a thought')
+  const textarea = document.body.querySelector('textarea')!
+  textarea.focus()
+  textarea.setSelectionRange(2, 6)
+  const reads = [open.mock.calls.length, watchCalls(request, 'groups.info').length, watchCalls(request, 'groups.watch').length]
+  answer = async () => reply(false)
+  await presenceChanged('another-profile')
+  expect(status('Notes')).toEqual(['Online'])
+  await presenceChanged()
+  expect(status('Notes')).toEqual(['Offline'])
+
+  // Two changes, answered out of order: the later one counts.
+  const slow = Promise.withResolvers<Reply>()
+  answer = () => slow.promise
+  await presenceChanged()
+  answer = async () => reply(true)
+  await presenceChanged()
+  await act(async () => slow.resolve(reply(false)))
+  expect(status('Notes')).toEqual(['Online'])
+
+  // A read that failed, or a bot no longer bound here: not known, never "Offline".
+  answer = async () => { throw new Error('gone') }
+  await presenceChanged()
+  expect(status('Notes')).toEqual([undefined])
+  answer = async () => reply()
+  await presenceChanged()
+  expect(status('Notes')).toEqual([undefined])
+
+  expect([open.mock.calls.length, watchCalls(request, 'groups.info').length, watchCalls(request, 'groups.watch').length]).toEqual(reads)
+  expect(document.body.querySelector('textarea')).toBe(textarea)
+  expect(document.activeElement).toBe(textarea)
+  expect([textarea.value, textarea.selectionStart, textarea.selectionEnd]).toEqual(['half a thought', 2, 6])
+  // It can be mentioned whatever its status says.
+  await composeMessage('@Notes hello')
+  expect(send.mock.calls.at(-1)![0]).toMatchObject({ mentions: ['notes'] })
+
+  // The service went away and came back: read again, without a word from it.
+  answer = async () => reply(true)
+  await connection('disconnected')
+  expect(status('Notes')).not.toContain('Online')
+  await connection('ready')
+  await settle()
+  await act(async () => useGroupsStore.getState().show('group'))
+  await settle()
+  expect(status('Notes')).toEqual(['Online'])
 })
 
 it('requests bot looks and message metadata when the client advertises them', async () => {
@@ -1682,7 +1759,9 @@ it('opens a keyboard-selected channel, creates a subset and confirms scoped remo
   expect(panel()).not.toContain('Jo')
   await click('Group info for Atlas')
   expect(panel()).toContain('Jo')
-  expect(panel()).toContain('Offline')
+  // The server reports Build as not online, as it does every bot: that is not known to be offline.
+  expect(panel()).toContain('Build')
+  expect(panel()).not.toContain('Offline')
 })
 
 it('can grant an offline bot access without its owner', async () => {

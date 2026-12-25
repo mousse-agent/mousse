@@ -268,6 +268,11 @@ export const GROUP_BOT_RUNNER_METHODS = [
  * its owner chose (`GroupBotTool` ids); absent: nothing.
  */
 export type GroupBotBindingRecord = { groupId: string; botId: string; mousseBotId: string; allowed: string[]; tools?: string[] }
+/**
+ * Whether a Group bot this computer answers for can be reached there now. The Group's server does not report it
+ * (`online` in `GroupInfo` is always false), so a bot of another person or computer has none.
+ */
+export type GroupBotPresence = { groupId: string; botId: string; online: boolean }
 /** The web, as Mousse's own search and page tools. */
 export const GROUP_TOOL_WEB = 'web'
 /** The folders the owner allowed the bot, to read: never its own files folder, which holds their private chat's files. */
@@ -293,7 +298,7 @@ export type GroupBotTool = { id: string; kind: 'web' | 'folders' | 'app'; name: 
 /** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
 export type GroupBotBindingCalls = {
   /** `memory`: the memory choice of the account signed in now (`GROUP_TOOL_MEMORY`); any other in a binding gives nothing. */
-  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[]; memory?: string }]
+  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[]; memory?: string; presence?: GroupBotPresence[] }]
   'groups.bots.bindings.set': [GroupBotBindingRecord, { binding: GroupBotBindingRecord }]
   'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
   /** What a bot of this computer could be let use in a Group. */
