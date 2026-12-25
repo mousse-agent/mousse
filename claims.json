@@ -102,6 +102,22 @@
       "expiresAt": "2026-12-26T14:43:38.046Z"
     },
     {
+      "task": "people-and-levels",
+      "session": "pc-0db3bc-09ed9c",
+      "machine": "pc-0db3bc",
+      "branch": "people-and-levels",
+      "paths": [
+        "src/mms/access",
+        "src/mms/net/store",
+        "src/mms/netEngine/access.ts",
+        "src/mms/bridge/routed/devicesHost.ts",
+        "src/shared/net/accessClasses.ts",
+        "src/shared/people.ts"
+      ],
+      "claimedAt": "2026-12-25T15:32:09.366Z",
+      "expiresAt": "2026-12-25T17:32:09.366Z"
+    },
+    {
       "task": "pictures-stay",
       "session": "pc-0db3bc-986cbc",
       "machine": "pc-0db3bc",
