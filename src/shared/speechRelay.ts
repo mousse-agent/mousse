@@ -206,8 +206,11 @@ export interface PhoneSpeechOptions {
   ok: true
   kind: PhoneSpeechKind
   selection: PhoneSpeechSelection | null
-  /** The computer that runs this for it, by name: it does not use `selection` itself then, until a model is chosen on it. */
-  runsOn?: string
+  /**
+   * Another computer runs this for it: it does not use `selection` itself then, until a model is chosen on it. Which one
+   * is not said: the name it has here can be a nickname, which never leaves this computer.
+   */
+  runsElsewhere?: true
   /** Read aloud only: the voice the computer reads with for the selected model. */
   voice?: string
   /** Read aloud only: saved playback speed on the computer. */

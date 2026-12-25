@@ -393,7 +393,7 @@ describe('phone speech methods', () => {
       // The first link breaks before anything arrives.
       const ask = (progress: (data: unknown) => void) => listen.handle({ upload: 'rec_learned12', mimeType: 'audio/webm', voice: true }, context({ progress }))
       const waiting = nextJobs(relay)
-      const first = ask(() => { throw new Error('link broke') })
+      const first = ask(async () => { throw new Error('link broke') })
       const { jobs } = await waiting
       relay.take('window-a', jobs[0].id)
       await relay.progress('window-a', jobs[0].id, words)

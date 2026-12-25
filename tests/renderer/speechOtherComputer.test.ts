@@ -11,7 +11,7 @@ import { click, closePage, fakes, menu, openPage, page, pick, row, setUpPage, st
 
 const LAPTOP = 'node_laptop'
 type Call = RemoteCall & { node: string }
-type Settings = { runsOn?: string; dictation: string; readAloud: string; speed: number; voices: Record<string, string> }
+type Settings = { runsElsewhere?: true; dictation: string; readAloud: string; speed: number; voices: Record<string, string> }
 
 const LABELS: Record<string, string> = { 'moonshine-base': 'Moonshine Base', 'parakeet-tdt-0.6b-v3': 'Parakeet', 'kokoro-82m': 'Kokoro 82M', 'kitten-tts-nano': 'Kitten TTS Nano' }
 let saved: Record<string, Settings>
@@ -26,12 +26,12 @@ const answer = ({ node, method, params }: Call): unknown => {
     const id = there[kind]
     const ids = kind === 'dictation' ? ['moonshine-base', 'parakeet-tdt-0.6b-v3'] : ['kokoro-82m', 'kitten-tts-nano']
     const voice = there.voices[id]
-    return studioOffer({ kind, ...(there.runsOn ? { runsOn: there.runsOn } : {}), selection: { source: 'local', modelId: id, label: LABELS[id] }, local: ids.map((entry) => theirs(entry, LABELS[entry]!, 'downloaded')), ...(kind === 'readAloud' ? { speed: there.speed, voices: {}, ...(voice ? { voice } : {}) } : {}) })
+    return studioOffer({ kind, ...(there.runsElsewhere ? { runsElsewhere: true } : {}), selection: { source: 'local', modelId: id, label: LABELS[id] }, local: ids.map((entry) => theirs(entry, LABELS[entry]!, 'downloaded')), ...(kind === 'readAloud' ? { speed: there.speed, voices: {}, ...(voice ? { voice } : {}) } : {}) })
   }
   if (method === 'speech.choose') {
     const { modelId } = params.selection as { modelId: string }
     there[kind] = modelId
-    delete there.runsOn
+    delete there.runsElsewhere
     return { ok: true, selection: { source: 'local', modelId, label: LABELS[modelId] } }
   }
   if (method === 'speech.configure') {
@@ -139,10 +139,10 @@ describe('Settings, Speech for another computer', () => {
     expect(useModelStates.getState().computers[`readAloud|${STUDIO}`]!.offer).toMatchObject({ speed: 3, voice: 'one', modelVoices: ['one', 'two'] })
   })
 
-  it('says where that computer runs speech rather than show its idle model, and choosing one there takes over', async () => {
-    saved[STUDIO]!.runsOn = 'Laptop'
+  it('says that another computer runs speech for that one rather than show its idle model, and choosing one there takes over', async () => {
+    saved[STUDIO]!.runsElsewhere = true
     await set('Computer', 'Studio')
-    expect(menu('Speaking')!.textContent).toBe('Runs on Laptop')
+    expect(menu('Speaking')!.textContent).toBe('Runs on another computer')
     expect(control('Voice')).toBeNull()
     // Also the one it had before.
     await pick('Speaking', 'Kokoro 82M')
