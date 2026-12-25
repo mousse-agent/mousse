@@ -56,6 +56,12 @@ describe('learned names', () => {
     expect(writeVoiceNames('moose')).toBe('moose')
   })
 
+  it('are none after an answer that holds no list, and the turn goes on', async () => {
+    answer = async () => ({}) as never
+    const { writeVoiceNames } = await load()
+    expect(writeVoiceNames('Ask moose about open code')).toBe('Ask moose about Opencode')
+  })
+
   it('are asked for again after a read that failed', async () => {
     answer = async () => { throw new Error('not ready') }
     const { learnedNames, writeVoiceNames } = await load()

@@ -186,6 +186,10 @@
   max-width: 100%;
 }
 
+#speech .prov-scope .ui-select {
+  width: auto;
+}
+
 #speech .ui-select.sp-speed {
   width: 76px;
 }

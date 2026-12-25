@@ -12,7 +12,7 @@ async function read(): Promise<void> {
   const mine = ++reading
   try {
     const { active } = await window.mousse.platformRequest.request<VoiceLearningTerms>('voiceLearning.terms', {})
-    if (mine === reading) names = active
+    if (mine === reading) names = Array.isArray(active) ? active : []
   } catch {
     // Asked again at the next voice turn.
     if (mine === reading) following = false
