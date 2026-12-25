@@ -371,34 +371,131 @@ describe("steers the live turn has not read", () => {
     expect(interruptButton()?.textContent).toBe('Send now')
   })
 
-  it('the chord in an empty composer sends the newest message that waits: queued into the reply, then through the wait, once for a press', async () => {
-    const useAppStore = await store()
-    const chord = async (repeat = false) => {
-      const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
+  describe('the chord in an empty composer', () => {
+    const input = () => host.querySelector<HTMLTextAreaElement>('.composer-input')!
+    const press = async (init: KeyboardEventInit = { ctrlKey: true }) => {
       await act(async () => {
-        input.focus()
-        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, repeat, bubbles: true, cancelable: true }))
+        input().focus()
+        input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init }))
       })
       await settle(3)
     }
-    await running()
-    const [one, two] = [queued('q-1', 'one', { enqueuedAt: earlier(20) }), queued('q-2', 'two', { enqueuedAt: earlier(10) })]
-    await listQueue([one, two])
-    await settle()
-    await chord()
-    expect(promoteToSteer.mock.calls).toEqual([['thread-a', 'q-2']])
+    const enter = async (text: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), text)
+        input().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await press({})
+    }
+    const turn = async (state: object) => {
+      const useAppStore = await store()
+      await act(async () => { useAppStore.setState({ turnStates: { 'thread-a': { phase: 'tool_running', turnId: 'run-4', ...state } } as never }) })
+      await settle(3)
+    }
+    const one = queued('q-1', 'one', { enqueuedAt: earlier(20) })
+    const two = queued('q-2', 'two', { enqueuedAt: earlier(10) })
+    /** Types "two" and presses Enter, with "one" queued before it; its send has no answer. Gives the send's id. */
+    const sendTwo = async (): Promise<string> => {
+      const sendToThread = vi.fn((..._args: unknown[]) => new Promise(() => undefined))
+      orchestrator.sendToThread = sendToThread
+      await running()
+      await listQueue([one])
+      await settle()
+      await enter('two')
+      await settle()
+      return (sendToThread.mock.calls[0]![1] as { requestId: string }).requestId
+    }
 
-    // It waits for the running command: a held key leaves it at that, a second press cuts in.
-    await listQueue([{ ...two, intent: 'steer', state: 'steering', steerRunId: 'run-4' }, one])
-    const steerWait = { ...wait({ kind: 'tool', calls: [{ callId: 'c1', name: 'Bash' }], interruptible: true }, 5), messageIds: ['q-2'] }
-    await act(async () => { useAppStore.setState({ turnStates: { 'thread-a': { phase: 'tool_running', turnId: 'run-4', steerWait } } as never }) })
-    await settle(3)
-    await chord(true)
-    expect(interrupt).not.toHaveBeenCalled()
-    await chord()
-    expect(interrupt.mock.calls).toEqual([[{ threadId: 'thread-a', runId: 'run-4', waitRev: 5 }]])
-    expect(interruptButton()?.textContent).toBe('Sending…')
-    expect(promoteToSteer).toHaveBeenCalledTimes(1)
+    it('sends the newest message that waits: queued into the reply, then through the wait, once for a press', async () => {
+      await running()
+      await listQueue([one, two])
+      await settle()
+      await press()
+      expect(promoteToSteer.mock.calls).toEqual([['thread-a', 'q-2']])
+
+      // It waits for the running command: a held key leaves it at that, a second press cuts in.
+      await listQueue([{ ...two, intent: 'steer', state: 'steering', steerRunId: 'run-4' }, one])
+      await turn({ steerWait: { ...wait({ kind: 'tool', calls: [{ callId: 'c1', name: 'Bash' }], interruptible: true }, 5), messageIds: ['q-2'] } })
+      await press({ ctrlKey: true, repeat: true })
+      expect(interrupt).not.toHaveBeenCalled()
+      await press()
+      expect(interrupt.mock.calls).toEqual([[{ threadId: 'thread-a', runId: 'run-4', waitRev: 5 }]])
+      expect(interruptButton()?.textContent).toBe('Sending…')
+      expect(promoteToSteer).toHaveBeenCalledTimes(1)
+    })
+
+    it('pressed before the message just sent is in the queue, sends that one once it is there, never the older one', async () => {
+      const requestId = await sendTwo()
+      await press()
+      await press()
+      expect(promoteToSteer).not.toHaveBeenCalled()
+      await listQueue([one, { ...two, clientRequestId: requestId }])
+      await settle()
+      await listQueue([one, { ...two, clientRequestId: requestId }])
+      await settle()
+      expect(promoteToSteer.mock.calls).toEqual([['thread-a', 'q-2']])
+    })
+
+    it.each<[string, (requestId: string) => Promise<void>]>([
+      ['its run ended', async () => { await turn({ phase: 'completed' }) }],
+      ['another run took its place', async () => { await turn({ turnId: 'run-5' }) }],
+      ['the message left the queue', async (requestId) => { await listQueue([one, { ...two, clientRequestId: requestId, state: 'claimed' }]) }],
+      ['another thread was opened', async () => {
+        const useAppStore = await store()
+        await act(async () => { useAppStore.getState().switchToThread('thread-b') })
+        await settle(3)
+        await act(async () => { useAppStore.getState().switchToThread('thread-a') })
+        await running()
+      }]
+    ])('a press kept for a message on its way is dropped once %s', async (_name, happens) => {
+      const requestId = await sendTwo()
+      await press()
+      await happens(requestId)
+      await turn({})
+      await listQueue([one, { ...two, clientRequestId: requestId }])
+      await settle()
+      expect(promoteToSteer).not.toHaveBeenCalled()
+    })
+
+    it('pressed twice fast, sends one message: also when the turn has read it by the second press', async () => {
+      let answer!: (result: unknown) => void
+      promoteToSteer.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+      await running()
+      await listQueue([one, two])
+      await settle()
+      await press()
+      // Not answered; then a steer with no wait shown; then read, and gone from the queue.
+      await press()
+      await listQueue([{ ...two, intent: 'steer', state: 'steering', steerRunId: 'run-4' }, one])
+      await act(async () => { answer({ ok: true }) })
+      await settle(3)
+      await press()
+      await listQueue([one])
+      await settle(3)
+      await press()
+      expect(promoteToSteer.mock.calls).toEqual([['thread-a', 'q-2']])
+      // A later press is for the one that waits now.
+      const now = Date.now()
+      vi.spyOn(Date, 'now').mockReturnValue(now + 5_000)
+      await press()
+      vi.mocked(Date.now).mockRestore()
+      expect(promoteToSteer.mock.calls.at(-1)).toEqual(['thread-a', 'q-1'])
+    })
+
+    it('pressed again right after it steered the typed text, sends no older message', async () => {
+      orchestrator.steer = vi.fn(() => new Promise(() => undefined))
+      await running()
+      await listQueue([one])
+      await settle()
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), 'two')
+        input().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await press()
+      await press()
+      expect(orchestrator.steer).toHaveBeenCalledTimes(1)
+      expect(promoteToSteer).not.toHaveBeenCalled()
+    })
   })
 
   it('a message whose delivery is uncertain shows "May have been delivered" with Resend and Dismiss, and nothing sends it by itself', async () => {

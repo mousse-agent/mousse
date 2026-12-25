@@ -11,32 +11,48 @@ const wait = (messageIds: string[], patch: Partial<SteerWaitState> = {}): SteerW
 const agent = { origin: { kind: 'agent', threadId: 't2' } } as Partial<QueuedMessage>
 
 type Queue = Parameters<typeof newestToSendNow>[0]
-const pick = (queue: Partial<Queue>, steerWait?: SteerWaitState): string | undefined => {
-  const target = newestToSendNow({ items: [], steers: [], busyIds: {}, editDraft: null, interrupting: null, ...queue }, steerWait)
-  return target && ('wait' in target ? `wait ${target.wait.waitRev}` : target.itemId)
+type Turn = Parameters<typeof newestToSendNow>[1]
+const pick = (queue: Partial<Queue>, turn: Turn = {}): string | undefined => {
+  const target = newestToSendNow({ items: [], steers: [], busyIds: {}, editDraft: null, interrupting: null, ...queue }, turn)
+  if (!target || target === 'sending') return target
+  return 'wait' in target ? `wait ${target.wait.waitRev}` : 'arriving' in target ? `arriving ${target.arriving.id}` : target.itemId
 }
 
-describe('what the steer chord sends now from an empty composer', () => {
+describe('what the steer chord in an empty composer is for', () => {
   const held = wait(['s'])
   const blocked = wait(['s'], { reason: { kind: 'approval', interruptible: false } })
-  it.each<[string, Partial<Queue>, SteerWaitState | undefined, string | undefined]>([
-    ['nothing waits', {}, undefined, undefined],
-    ['the newest of several queued, not the first', { items: [item('a', 1), item('b', 2)] }, undefined, 'b'],
-    ['the newest sent, also when it was moved to the front', { items: [item('b', 2), item('a', 1)] }, undefined, 'b'],
-    ['a waiting steer newer than a queued message', { items: [item('a', 1)], steers: [steer('s', 2)] }, held, 'wait 3'],
-    ['a queued message newer than a waiting steer', { items: [item('b', 3)], steers: [steer('s', 2)] }, held, 'b'],
-    ['a wait that cannot be interrupted gives way', { items: [item('a', 1)], steers: [steer('s', 2)] }, blocked, 'a'],
-    ['only a wait that cannot be interrupted', { steers: [steer('s', 2)] }, blocked, undefined],
-    ['a wait Send now was already pressed for gives way', { items: [item('a', 1)], steers: [steer('s', 2)], interrupting: held }, held, 'a'],
-    ['a steer the turn has, or that waits for nothing yet, gives way', { items: [item('a', 1)], steers: [steer('s', 2)] }, undefined, 'a'],
-    ['one on its way', { items: [item('a', 1), item('optimistic:1', 2)] }, undefined, 'a'],
-    ['one with a change in flight', { items: [item('a', 1), item('b', 2)], busyIds: { b: true } }, undefined, 'a'],
-    ['one open in its editor', { items: [item('a', 1), item('b', 2)], editDraft: { itemId: 'b' } }, undefined, 'a'],
-    ['a fixed steer item, such as a subagent result', { items: [item('a', 1), item('b', 2, { intent: 'steer' })] }, undefined, 'a'],
-    ['a workflow command, which no reply takes', { items: [item('a', 1), item('b', 2, { workflowInvocationId: 'w1' })] }, undefined, 'a'],
-    ["an agent's newer message comes after the person's", { items: [item('b', 2, agent), item('a', 1)] }, undefined, 'a'],
-    ["an agent's message when nothing of the person's waits", { items: [item('a', 1, agent), item('b', 2, agent)] }, undefined, 'b']
-  ])('%s', (_name, queue, steerWait, expected) => {
-    expect(pick(queue, steerWait)).toBe(expected)
+  const offered = wait(['s'], { reason: { kind: 'tool', calls: [], interruptible: false }, offered: true })
+  const unanswered = { unanswered: { computer: 'Mac mini', remove: () => {}, takeBack: () => {} } } as Partial<QueuedMessage>
+  it.each<[string, Partial<Queue>, Turn, string | undefined]>([
+    ['nothing waits', {}, {}, undefined],
+    ['the newest of several queued, not the first', { items: [item('a', 1), item('b', 2)] }, {}, 'b'],
+    ['the newest sent, also when it was moved to the front', { items: [item('b', 2), item('a', 1)] }, {}, 'b'],
+    ['a waiting steer newer than a queued message', { items: [item('a', 1)], steers: [steer('s', 2)] }, { wait: held }, 'wait 3'],
+    ['a queued message newer than a waiting steer', { items: [item('b', 3)], steers: [steer('s', 2)] }, { wait: held }, 'b'],
+
+    // On its way: the press is that message's, never an older one's.
+    ['one on its way to the queue, by whatever clock', { items: [item('a', 9), item('optimistic:1', 2)] }, {}, 'arriving optimistic:1'],
+    ['one its computer has taken and not listed', { items: [item('a', 1), item('optimistic:1', 2, { taken: true } as never)] }, {}, 'arriving optimistic:1'],
+    ['one on its way as a steer', { items: [item('a', 1), item('optimistic:1', 2, { intent: 'steer', state: 'steering' })] }, {}, 'sending'],
+    ['a steer the composer just sent', { items: [item('a', 9)] }, { sendingSteers: ['2026-11-13T10:02:00.000Z'] }, 'sending'],
+    ['one whose Send now has no answer yet', { items: [item('a', 1), item('b', 2)], busyIds: { b: true } }, {}, 'sending'],
+    ['one that waits for its turn to be set up', { items: [item('a', 1), steer('b', 2)] }, {}, 'sending'],
+    ['a steer whose wait has not shown', { items: [item('a', 1)], steers: [steer('s', 2)] }, {}, 'sending'],
+    ['a steer the provider is being offered', { items: [item('a', 1)], steers: [steer('s', 2)] }, { wait: offered }, 'sending'],
+    ['a wait Send now was already pressed for', { items: [item('a', 1)], steers: [steer('s', 2)], interrupting: held }, { wait: held }, 'sending'],
+
+    // Not to be sent now for a reason that lasts: the next newest.
+    ['one its computer has not answered', { items: [item('a', 1), item('optimistic:1', 2, unanswered)] }, {}, 'a'],
+    ['a wait that cannot be interrupted', { items: [item('a', 1)], steers: [steer('s', 2)] }, { wait: blocked }, 'a'],
+    ['only a wait that cannot be interrupted', { steers: [steer('s', 2)] }, { wait: blocked }, undefined],
+    ['a steer the agent has', { items: [item('a', 1)], steers: [steer('s', 2)] }, { taken: ['s'] }, 'a'],
+    ['one open in its editor', { items: [item('a', 1), item('b', 2)], editDraft: { itemId: 'b' } }, {}, 'a'],
+    ['a fixed steer item, such as a subagent result', { items: [item('a', 1), item('b', 2, { intent: 'steer' })] }, {}, 'a'],
+    ['a workflow command, which no reply takes', { items: [item('a', 1), item('b', 2, { workflowInvocationId: 'w1' })] }, {}, 'a'],
+
+    ["an agent's newer message comes after the person's", { items: [item('b', 2, agent), item('a', 1)] }, {}, 'a'],
+    ["an agent's message when nothing of the person's waits", { items: [item('a', 1, agent), item('b', 2, agent)] }, {}, 'b']
+  ])('%s', (_name, queue, turn, expected) => {
+    expect(pick(queue, turn)).toBe(expected)
   })
 })

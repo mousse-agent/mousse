@@ -319,7 +319,7 @@ export interface ChatComposerProps {
   onSend: (skillMode?: SkillChatMode, options?: { steer?: boolean }) => void
   /**
    * The steer chord in an empty composer while a reply runs: Send now on the newest message that waits (queued, or
-   * steered and not read yet). Returns whether there was one.
+   * steered and not read yet). Returns whether the press was for one.
    */
   onSendNewestNow?: () => boolean
   /** What the send button says it does, when the parent sends somewhere other than the thread (see `ComposerFooter`). */
