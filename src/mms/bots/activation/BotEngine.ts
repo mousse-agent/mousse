@@ -15153,6 +15153,29 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
+   * Cancels what waits for its time or event, in every bot, of whoever `theirs` names (`revokePerson`): reminders, wakes,
+   * background commands, and work's own waits, whose work ends with its line. Everybody else's stay, in the same bots too.
+   */
+  cancelRemindersOf(theirs: (starter: Starter) => boolean): void {
+    let work = false
+    for (const botId of this.botIds()) {
+      for (const reminder of this.store.waitingReminders(botId)) {
+        if (!theirs(reminder.starter)) continue
+        if (!this.stopWatcher(botId, reminder.id)) this.tools.reminders.cancel(botId, reminder.id)
+        work ||= !!reminder.workId
+      }
+    }
+    if (work) this.settleStrandedWork()
+  }
+
+  /** Whether whoever set `reminder` may still start something here; it is cancelled if not. */
+  private setterMayStart(reminder: BotReminderRow): boolean {
+    if (this.host.runs()?.store.mayStart(reminder.starter) ?? true) return true
+    if (this.store.settleReminder(reminder.id, 'cancelled')) this.changed({ botId: reminder.botId })
+    return false
+  }
+
+  /**
    * Undo on a reminder row (`bots.reminders.restore`): a reminder the owner cancelled within `REMINDER_UNDO_MS` waits
    * again, and is said at its time (at once, if that passed meanwhile). Only a row's kind of reminder (`rowReminder`):
    * never a wake, work's own, or a snoozed copy. False when it can't come back.
@@ -16697,6 +16720,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.settleReminder(reminder.id, 'cancelled')
       return
     }
+    if (!this.setterMayStart(reminder)) return
     if (!reminder.wake && !reminder.work && reminder.ownerSet === false && this.pauseHolds(reminder.botId)) return 'held'
     const late = now.getTime() - Date.parse(reminder.dueAt) > REMINDER_LATE_MS
     let couldNot: string | undefined
@@ -16754,6 +16778,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const row = this.store.activation(wake.workId)
     if (!row || ENDED_ACTIVATION_STATUSES.has(row.status)) { this.store.settleReminder(wake.id, 'cancelled'); return false }
     if (row.status !== 'blocked' || row.endReason !== 'waiting') return false
+    if (!this.setterMayStart(wake)) return false
     if (!this.store.moveActivation(row.id, ['blocked'], 'blocked', { endReason: 'wait_ready' })) return false
     // What it waited for tells it what happened, in words from outside.
     if (wake.event) this.store.markReadOutside(row.id)
