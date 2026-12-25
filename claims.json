@@ -14,6 +14,18 @@
       "expiresAt": "2026-12-24T13:12:10.598Z"
     },
     {
+      "task": "bot-note-keeps-tools",
+      "session": "pc-0db3bc-d5790c",
+      "machine": "pc-0db3bc",
+      "branch": "bot-note-keeps-tools",
+      "paths": [
+        "src/mms/harness/vendors/claude/oneShotTurn.ts",
+        "tests/claudeOneShotSteerStop.test.ts"
+      ],
+      "claimedAt": "2026-12-25T09:23:56.348Z",
+      "expiresAt": "2026-12-25T11:23:56.348Z"
+    },
+    {
       "task": "bots-start-quick",
       "session": "pc-0db3bc-4624d8",
       "machine": "pc-0db3bc",
