@@ -2,7 +2,7 @@ import { joinTranscriptParts } from './postProcess'
 import { findLocalSttModel, type DictationSelection } from '../../shared/dictation'
 import { encodeWav } from '../speechRelay/audioEncoding'
 import { isSilent, MIN_SEGMENT_SECONDS, peakRms } from './audio'
-import { DICTATION_CHUNKS, LiveChunker, SILENCE_FLOOR, type LiveChunkOptions } from './liveChunker'
+import { DICTATION_CHUNKS, FRAME_SECONDS, LiveChunker, SILENCE_FLOOR, type LiveChunkOptions } from './liveChunker'
 import { agreedLength, type LiveWords } from './liveWords'
 import { localEngineState, transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
@@ -57,8 +57,10 @@ function pieceModel(selection: DictationSelection): PieceModel {
 
 /** Whether `piece` holds only more of the same quiet after `from`, where a pass that ended in a pause stopped hearing it. */
 function onlyQuietAfter(piece: Float32Array, from: number, sampleRate: number): boolean {
-  const pause = piece.subarray(Math.max(0, from - Math.round(PAUSE_SECONDS * sampleRate)), from)
-  return peakRms(piece.subarray(from), sampleRate) <= Math.max(SILENCE_FLOOR, NEW_SOUND_RATIO * peakRms(pause, sampleRate))
+  // The pass may end within a window the chunker had not measured yet, where the next word may start.
+  const measured = Math.max(0, from - Math.round(FRAME_SECONDS * sampleRate))
+  const pause = piece.subarray(Math.max(0, from - Math.round(PAUSE_SECONDS * sampleRate)), measured)
+  return peakRms(piece.subarray(measured), sampleRate) <= Math.max(SILENCE_FLOOR, NEW_SOUND_RATIO * peakRms(pause, sampleRate))
 }
 
 /**
@@ -164,7 +166,9 @@ export async function startLiveTranscription(
     queue = queue.then(async () => {
       if (cancelled || turn.discarded) return
       // A pass that failed or heard nothing is not taken for the final one.
-      const text = (await heardAll?.catch(() => '')) || await transcribe(piece).catch((error: unknown) => {
+      const heard = await heardAll?.catch(() => '')
+      if (cancelled || turn.discarded) return
+      const text = heard || await transcribe(piece).catch((error: unknown) => {
         turn.failure ??= error instanceof Error ? error : new Error(errorText(error))
         return turn.heard
       })
