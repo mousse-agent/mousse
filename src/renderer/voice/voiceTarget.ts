@@ -30,6 +30,8 @@ export interface VoiceReply {
   rowId: string
   /** The full text of this row so far. Rows arrive in conversation order. */
   text: string
+  /** Its text will not change any more: the message is written to its end. Never of a cut reply, or of a bot's draft. */
+  final?: true
   kind?: 'text' | 'tool'
   /** For a tool row: what kind of tool, so a wait cue can say what it is doing. */
   toolCategory?: ToolCueCategory
@@ -51,6 +53,8 @@ export interface VoiceTarget {
    */
   noteHeard(parts: HeardPart[]): Promise<void>
   onReply(listener: (reply: VoiceReply) => void): () => void
+  /** Called once a row handed to `onReply` is final, after its text. A bot chat never says so: its drafts can be replaced. */
+  onRowFinal?(listener: (rowId: string) => void): () => void
   /** Called after the last text update, or with an error if a turn failed or could not start. */
   onTurnEnd(listener: (turnId: string, error?: string, attachments?: SpeechAttachments) => void): () => void
   status(): VoiceTargetStatus

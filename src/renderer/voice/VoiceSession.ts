@@ -51,6 +51,7 @@ const NOTE_HEARD_WAIT_MS = 1_500
 /**
  * A line that ends a sentence and that nobody has added to for this long is whole, and its last sentence is said. Nothing
  * else tells: a tool, the next line or the turn's end can come minutes later, while the agent thinks or waits for a command.
+ * A message written to its end needs no wait (`finishRow`).
  */
 const LINE_WHOLE_MS = 1_000
 
@@ -298,6 +299,8 @@ export class VoiceSession {
       this.syncInput()
       this.unsubscribers.push(this.target.onStatus(() => this.followStatus()))
       this.unsubscribers.push(this.target.onReply((reply) => this.receiveReply(reply)))
+      const offFinal = this.target.onRowFinal?.((rowId) => this.finishRow(rowId))
+      if (offFinal) this.unsubscribers.push(offFinal)
       this.unsubscribers.push(this.target.onTurnEnd((turnId, error, attachments) => this.finishReply(turnId, error, attachments)))
       const unsubscribeAsk = window.mousse?.speech?.onVoiceAsk?.((value) => {
         const ask = voiceAskOf(value)
@@ -901,6 +904,14 @@ export class VoiceSession {
     reply.speaker!.append(delta)
     clearTimeout(this.lineTimer)
     this.lineTimer = setTimeout(() => { if (this.reply?.speaker?.whole()) this.finishStretch() }, LINE_WHOLE_MS)
+  }
+
+  /**
+   * A message written to its end says its last sentence now, with no wait for more of it. One closed in the middle of a
+   * sentence may go on in the next message, so it still waits for that.
+   */
+  private finishRow(rowId: string): void {
+    if (!this.closed && this.reply?.activeRowId === rowId && this.reply.speaker?.whole()) this.finishStretch()
   }
 
   /** The first sound of `speaker`. */
