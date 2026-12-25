@@ -554,7 +554,7 @@ describe('Lives on: a new bot made on another computer', () => {
   // picked; Create bot (and Ctrl+Enter) waits for it and never sends the bot anywhere else.
   it.each([
     ['goes offline', [{ node: 'nod_laptop', name: 'Laptop', offline: true }], 'Laptop is offline. Create bot waits until it’s back, or pick another computer.', 'Laptop · offline'],
-    ['lowers this computer to Use', [], 'Laptop no longer gives this computer Full control. Pick another computer to create the bot.', 'Laptop · no access']
+    ['lowers this computer to Use', [], 'Laptop no longer gives this computer Full. Pick another computer to create the bot.', 'Laptop · no access']
   ])('the computer picked %s before Create bot: it stays picked, Create bot waits, and nothing is made on this computer', async (_case, after, notice, shown) => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
     choicesByComputer()

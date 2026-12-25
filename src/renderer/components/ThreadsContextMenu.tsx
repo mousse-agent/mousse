@@ -453,7 +453,7 @@ export interface BotRowMenuTarget {
   offlineComputer?: string
   /**
    * What is set up on the bot itself. `off`: why it can't be from here (a bot of another computer that is offline, or
-   * where this computer has only Use bot access); the items show greyed with it as their tooltip. `builtIn`: a built-in
+   * where this computer has only Use); the items show greyed with it as their tooltip. `builtIn`: a built-in
    * bot (Mousse), which has no Delete.
    */
   setup?: { paused: boolean; wall: { on: boolean; label: string; title: string }; off?: string; builtIn?: boolean }

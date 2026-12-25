@@ -126,7 +126,7 @@ export interface NewBotDraft {
   /** The Images row (#1088): a model to make pictures with, or null (none, the default). */
   image: BotModelPick | null
   /**
-   * Lives on: another computer the bot is made on (one where this computer has Full bot access), or null for this
+   * Lives on: another computer the bot is made on (one where this computer has Full), or null for this
    * computer, the default. Picking another clears the model rows and the Images row, which are that computer's.
    */
   node: string | null
@@ -202,7 +202,7 @@ export function setNewBotRecheckForTests(timing: { everyMs: number; forMs: numbe
 interface BotsState {
   profileId: string | null
   bots: BotSummary[]
-  /** The other computers where this one has Full bot access: New bot's "Lives on" offers those online. */
+  /** The other computers where this one has Full: New bot's "Lives on" offers those online. */
   remoteComputers: BotElsewhereComputer[]
   /** Every paired other computer with online and Full-bot-access state (for moving bots between computers). */
   allComputers: BotComputerChoice[]
@@ -383,7 +383,7 @@ interface BotsState {
   setNewBotStep(step: NewBotStep): void
   /**
    * One create at a time: a second call while one is on its way gets the same answer. `node`: made on that other
-   * computer (New bot's "Lives on"), where this one has Full bot access. While a create is unconfirmed (`newBotSent`),
+   * computer (New bot's "Lives on"), where this one has Full. While a create is unconfirmed (`newBotSent`),
    * it asks again with that one instead, whatever `input` says.
    */
   create(input: NewBotCreateInput, from?: string): Promise<BotSummary | null>
@@ -818,7 +818,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       try {
         const made = await bots().create({ ...input, clientRequestId })
         if (owner !== epoch) return null
-        // Made on another computer: it lives there, where this computer has Full bot access.
+        // Made on another computer: it lives there, where this computer has Full.
         const there = input.node ? get().remoteComputers.find((computer) => computer.node === input.node) : undefined
         const bot: BotSummary = input.node && !made.lives ? { ...made, lives: { node: input.node, name: there?.name ?? again?.where ?? 'the other computer', level: 'full' } } : made
         pendingCreate = undefined

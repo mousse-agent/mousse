@@ -3,7 +3,7 @@ import type { BotSummary } from '../../../shared/bots/personal/chat'
 /**
  * Whether the bot can be set up from this window (About, Rename, Change look, Pause or Resume, Make private, Delete, its
  * models), and when not, why in words (the greyed item's tooltip). This computer's bots always can. A bot
- * of another computer can only while that computer is reached and gives this one Full bot access there; at Use it is
+ * of another computer can only while that computer is reached and gives this one Full; otherwise it is
  * only used from here.
  */
 export function botSetupBlock(bot: Pick<BotSummary, 'lives'>): string | undefined {
@@ -11,7 +11,7 @@ export function botSetupBlock(bot: Pick<BotSummary, 'lives'>): string | undefine
   if (!lives) return undefined
   if (lives.offline) return `${lives.name} is offline`
   if (lives.level === 'full') return undefined
-  return `Needs Full control on ${lives.name}`
+  return `Needs Full on ${lives.name}`
 }
 
 /** The bot shows only on its own computer. A bot of another computer never says so here. */

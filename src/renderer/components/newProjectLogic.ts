@@ -243,7 +243,7 @@ export function newProjectRows(text: string, where: { remote: false; parent: str
 /**
  * A typed path with what its computer says of it: the folders it can go on to, under "Add", and whether it is there at
  * all. The folders whose name starts with what is typed come first, then the ones that contain it; hidden ones, which
- * only a computer with Full control is told of, come last unless one is typed. `listed` is null until a list is known.
+ * only a computer with Full is told of, come last unless one is typed. `listed` is null until a list is known.
  */
 export function withFolders(
   groups: readonly RowGroup[],

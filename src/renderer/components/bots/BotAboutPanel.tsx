@@ -523,7 +523,7 @@ function automationsSummary(runs: BotRunItem[]): string {
  * closes it and the panel sets its width; on its own it has a Close.
  */
 export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPanel?: boolean }) {
-  // A bot of another computer this one can't set up (Use bot access there, or that computer away) is read, not changed.
+  // A bot of another computer this one can't set up (Use there, or that computer away) is read, not changed.
   const blocked = botSetupBlock(bot)
   return blocked ? <BotAboutRead bot={bot} why={blocked} /> : <BotAboutFull bot={bot} inPanel={inPanel} />
 }

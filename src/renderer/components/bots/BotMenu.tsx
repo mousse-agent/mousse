@@ -9,7 +9,7 @@ import { setBotChecklistHidden, useBotChecklistHidden } from './botChecklistSett
 /**
  * The bot's one menu (bot-ui §4.8): About this bot, Find in chat, Hide or Show checklist, Rename, Change look, Pause or Resume, Make private
  * or Show on my other devices, Delete bot. A bot of another computer has the same
- * items, greyed with why where this computer has only Use bot access there or that computer is offline. A built-in bot
+ * items, greyed with why where this computer has only Use there or that computer is offline. A built-in bot
  * (Mousse) has no Delete: the daemon refuses it.
  */
 export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void }) {
@@ -32,7 +32,7 @@ export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void 
   // Transfer is offered only when the user has multiple computers (hidden completely on a single-computer setup).
   const hasOtherComputers = Boolean(bot.lives) || allComputers.length > 0 || remoteComputers.length > 0
   const wall = privateEntry(bot)
-  // A bot of another computer is set up from here only with Full bot access there, while that computer is reached:
+  // A bot of another computer is set up from here only with Full there, while that computer is reached:
   // otherwise its setup items show greyed, saying why.
   const off = botSetupBlock(bot)
   const setupItem = (label: ReactNode, action: () => void, options: { title?: string; danger?: boolean } = {}) => (

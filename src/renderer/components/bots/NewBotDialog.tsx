@@ -38,7 +38,7 @@ const FOCUSABLE = 'input:not(:disabled), textarea:not(:disabled), button:not(:di
  * starts as the owner's last bot's, else one that is never billed by use (`suggested`); with only an API key it is left
  * for the owner to pick, and with no AI at all the row is Connect an AI, which comes back here. The rest has defaults and
  * sits under More options: a model of its own for its work, pictures and the sandbox.
- * Where this computer has Full bot access on another computer, Lives on sits above the model (this computer by
+ * Where this computer has Full on another computer, Lives on sits above the model (this computer by
  * default), as it decides which models there are: a bot made there lives there, with that computer's models,
  * and this computer always reaches it. That computer stays picked while it is offline, leaves the list or does not answer: Create bot waits for it (#2746).
  * What the owner puts in, and the step, are the store's draft, so closing, a click beside the dialog or a remount never
@@ -118,7 +118,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   useEffect(() => {
     if (!useBotsStore.getState().newBotDraft.look) useBotsStore.setState((state) => ({ newBotDraft: { ...state.newBotDraft, look: firstLook } }))
   }, [firstLook])
-  // Lives on: the other computers where this computer has Full bot access. The one picked stays picked while it is
+  // Lives on: the other computers where this computer has Full. The one picked stays picked while it is
   // offline, leaves the list or does not answer (#2746): Create bot waits for it, and only the owner picks another.
   const livesOn = useBotsStore((s) => s.remoteComputers)
   const node = draft.node
@@ -187,7 +187,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   // Create bot goes to the computer picked only once it is online and its own models were read since.
   const homeReady = reachable && readFrom === here
   const homeNote = homeReady ? null
-    : node && !target ? `${home} no longer gives this computer Full control. Pick another computer to create the bot.`
+    : node && !target ? `${home} no longer gives this computer Full. Pick another computer to create the bot.`
       : target?.offline ? `${home} is offline. Create bot waits until it’s back, or pick another computer.`
         : unanswered === here ? (node ? `${home} didn’t answer. Create bot waits until it does, or pick another computer.` : 'This computer’s models couldn’t be read. Create bot waits until they are.') : null
   const pickHome = (next: string | null) => {
@@ -305,7 +305,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
             {homes && <div className="bot-new-row">
               <span title="The computer that keeps the bot and does its work">Lives on</span>
               <Select ariaLabel="Computer the new bot lives on" size="small" value={node ?? ''} disabled={busy} onChange={(value) => pickHome(value || null)}
-                title="Other computers show here where this computer has Full control"
+                title="Other computers show here where this computer has Full"
                 options={[{ value: '', label: 'This computer' }, ...livesOn.map((computer) => ({ value: computer.node, label: computer.offline ? `${computer.name} · offline` : computer.name, ...(computer.offline ? { disabled: true } : {}) })),
                   // The computer picked stays shown when it leaves the list.
                   ...(node && !target ? [{ value: node, label: `${home} · no access`, disabled: true }] : [])]} />

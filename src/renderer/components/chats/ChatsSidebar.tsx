@@ -123,7 +123,7 @@ function botRowAction(bot: BotSummary, action: BotRowAction, checklistHidden: bo
 }
 
 /**
- * The setup items of a bot's menu. A bot of another computer has them where this computer has Full bot access there,
+ * The setup items of a bot's menu. A bot of another computer has them where this computer has Full there,
  * greyed with why where it has not or that computer is offline.
  */
 function botSetupTarget(bot: BotSummary): NonNullable<BotRowMenuTarget['setup']> {
