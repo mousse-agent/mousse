@@ -159,9 +159,10 @@ for (const row of aheadRows) {
     for (let at = 1; at <= 40; at += 1) outside(directory, at, `op-${at % 7}`, at % 3 ? 'running' : 'completed')
     row.before?.(directory, journal)
     const reads = syncReads()
-    const reading = journal.readAhead()
-    row.during?.(directory)
-    await reading
+    const { readFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    // Once the first record is read, the folder has been listed.
+    if (row.during) vi.mocked(readRecord).mockImplementationOnce((async (path: string) => { row.during!(directory); return readFile(path, 'utf8') }) as unknown as typeof readRecord)
+    await journal.readAhead()
     const records = journal.list()
     expect(syncReads() - reads).toBeLessThanOrEqual(row.syncReads)
     expect(records).toEqual(diskRecords(directory))
