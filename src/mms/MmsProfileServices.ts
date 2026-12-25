@@ -169,6 +169,7 @@ import { BridgeProfileService } from './bridge/BridgeProfileService'
 import { PeerDirectory } from './bridge/peers'
 import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
+import { fullDevices } from './netEngine/fullDevices'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
 import { GroupsMark } from './groups/groupsMark'
@@ -1370,7 +1371,7 @@ export class MmsProfileServices {
     // Before any call can make a bot: a choice left by a crash names a bot that was never made, and goes.
     if (opened) {
       try {
-        this.botPrivacy.convert(opened.store.listRegistry().map((row) => row.botId))
+        this.botPrivacy.convert(opened.store.listRegistry().map((row) => row.botId), () => fullDevices(homeDir))
         this.botPrivacy.dropBots((botId) => opened.store.registry(botId) !== undefined)
       } catch (error) {
         console.warn('private bots could not be read', error instanceof Error ? error.message : String(error))
@@ -1626,6 +1627,12 @@ export class MmsProfileServices {
     // A job whose Who is a saved agent runs it through the profile's agent library.
     this.orchestrator.setScheduledAgentRunner(this.platform.scheduledAgentRunner)
     this.scheduledStore = new ScheduledJobStore(config)
+    // Before anything else writes the jobs: a write keeps nothing of a limit this build doesn't know.
+    try {
+      this.scheduledStore.dropDeviceLimits()
+    } catch (error) {
+      console.warn('jobs an earlier version held to a device\'s limit could not be paused', error instanceof Error ? error.message : String(error))
+    }
     this.scheduled = new ScheduledJobService(
       {
         runIsolated: (prompt, ingress) => this.orchestrator.runIsolatedScheduledJob(prompt, ingress)
@@ -1709,11 +1716,6 @@ export class MmsProfileServices {
       this.scheduledStore.stampMissingPermissionCeilings((job) => this.orchestrator.scheduledCreatorCeiling(job.threadId))
     } catch (error) {
       console.warn('scheduled job permission ceilings could not be stamped; jobs without one follow their thread\'s mode', error instanceof Error ? error.message : String(error))
-    }
-    try {
-      this.scheduledStore.dropDeviceLimits()
-    } catch (error) {
-      console.warn('jobs an earlier version held to a device\'s limit could not be paused', error instanceof Error ? error.message : String(error))
     }
     // Agents' schedule tools: the same checks and store the protocol uses.
     const jobOptionDeps = scheduledJobOptionsDepsFrom({

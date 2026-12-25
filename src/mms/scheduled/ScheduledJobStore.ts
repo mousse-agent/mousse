@@ -658,9 +658,10 @@ export class ScheduledJobStore {
   }
 
   /**
-   * Jobs an earlier version held to a device's limit, which is gone: the limit is dropped and one that is on is paused
-   * with a note, so nothing it could not do before runs until somebody resumes it, whose job it is then. A job without
-   * one is not touched, so this is safe to run on every start. Returns how many jobs it changed.
+   * Jobs an earlier version held to a device's limit, which is gone: the limit is dropped and the job is paused with a
+   * note and no end, one that was paused already too, so nothing it could not do before runs until somebody resumes it,
+   * whose job it is then. A job without one is not touched, so this is safe to run on every start. Returns how many jobs
+   * it changed.
    */
   dropDeviceLimits(): number {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
@@ -670,7 +671,7 @@ export class ScheduledJobStore {
         if (job.heldTo === undefined && job.bot?.device === undefined) continue
         delete job.heldTo
         if (job.bot) delete job.bot.device
-        if (job.enabled) Object.assign(job, pauseFields(job, DEVICE_LIMIT_GONE))
+        if (job.enabled || job.state !== 'completed') Object.assign(job, pauseFields(job, DEVICE_LIMIT_GONE))
         changed += 1
       }
       if (changed > 0) this.saveJobs(jobs)

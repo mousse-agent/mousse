@@ -218,15 +218,16 @@ export class BotPrivacyStore {
   }
 
   /**
-   * Once, at the update that ended the lists of devices: of `botIds` (every bot of this profile), one kept to this
-   * computer is private, and one that reached any other device isn't. Where the old file can't be read, all are.
+   * Once, at the update that ended the lists of devices: of `botIds` (every bot of this profile), one that every device
+   * with Full here was let in to stays shown. One kept to this computer, or from any of those devices, is private: they
+   * would all see it now. `full` gives each of those devices by the ids the lists know it by. Where the old file or the
+   * devices can't be read, every bot is private.
    */
-  convert(botIds: Iterable<string>): void {
+  convert(botIds: Iterable<string>, full: () => readonly string[][]): void {
     const old = join(this.folder, DEVICE_LISTS_FILE)
     if (!existsSync(this.path)) {
       if (!this.deviceLists()) return
-      const keptHere = listsOf(old)
-      this.switches.start([...botIds].filter(keptHere))
+      this.switches.start([...botIds].filter(keptFromSome(old, full)))
     }
     rmSync(old, { force: true })
   }
@@ -241,21 +242,31 @@ export class BotPrivacyStore {
   }
 }
 
-/** Whether a bot was kept to this computer, by the file an earlier build left. In version 1 a bot without a list was on every device. */
-function listsOf(path: string): (botId: string) => boolean {
+/**
+ * Whether a bot was kept to this computer or from a device of `full`, by the file an earlier build left. In version 1 a
+ * bot without a list was on every device.
+ */
+function keptFromSome(path: string, full: () => readonly string[][]): (botId: string) => boolean {
   let file: unknown
+  let devices: readonly string[][]
   try {
     file = JSON.parse(readFileSync(path, 'utf8'))
+    devices = full()
   } catch {
     return () => true
   }
   if (!plain(file) || !plain(file.bots) || (file.version !== 1 && file.version !== 2)) return () => true
   const { bots } = file
-  const others = file.version === 2 || file.missing !== undefined
+  const without = file.version === 2 || file.missing !== undefined ? undefined : { mode: 'all' }
+  const on = (list: unknown): ((ids: readonly string[]) => boolean) | undefined => {
+    if (!plain(list)) return undefined
+    const named = (ids: unknown, id: string): boolean => Array.isArray(ids) && ids.includes(id)
+    if (list.mode === 'chosen' && Array.isArray(list.nodes) && list.nodes.length) return (ids) => ids.some((id) => named(list.nodes, id))
+    if (list.mode === 'every_device' || (list.mode === 'all' && file.version === 1)) return (ids) => ids.length > 0 && !ids.some((id) => named(list.except, id))
+    return undefined
+  }
   return (botId) => {
-    if (!Object.hasOwn(bots, botId)) return others
-    const list = bots[botId]
-    if (!plain(list)) return true
-    return !(list.mode === 'every_device' || (list.mode === 'all' && file.version === 1) || (list.mode === 'chosen' && Array.isArray(list.nodes) && list.nodes.length > 0))
+    const shown = on(Object.hasOwn(bots, botId) ? bots[botId] : without)
+    return !shown || !devices.every(shown)
   }
 }

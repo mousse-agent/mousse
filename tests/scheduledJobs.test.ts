@@ -959,8 +959,10 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     const held = due('Held', { createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'full' })
     const bots = due('Bot\'s', { bot: { botId: 'b1', scheduleId: 's1', createdBy: 'bot' } })
     const off = due('Off already', {})
+    const until = due('Off until later', {})
     const plain = due('Plain', {})
     store.pauseJob(off.id, 'Mine')
+    store.pauseJob(until.id, 'Back soon', new Date(Date.now() + 60_000).toISOString())
     const config = MousseConfigStore.loadProfile(tempHome)
     config.updateScheduledSection({
       jobs: config.getScheduledSection().jobs.map((job) => job.id === plain.id ? job : job.id === bots.id
@@ -968,10 +970,12 @@ describe('ScheduledJobService concurrency and occurrences', () => {
         : { ...job, heldTo: { botId: 'b1', node: 'n_phone', limit: 'ask' } }) as never
     })
     store = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome))
-    expect(store.dropDeviceLimits()).toBe(3)
-    for (const id of [held.id, bots.id]) expect(store.getJob(id)).toMatchObject({ enabled: false, state: 'paused', pausedReason: expect.stringContaining('another device') })
-    expect(store.getJob(off.id)).toMatchObject({ enabled: false, pausedReason: 'Mine' })
+    expect(store.dropDeviceLimits()).toBe(4)
+    for (const id of [held.id, bots.id, off.id, until.id]) expect(store.getJob(id)).toMatchObject({ enabled: false, state: 'paused', pausedReason: expect.stringContaining('another device') })
     expect(store.getJob(plain.id)).toMatchObject({ enabled: true })
+    // The end of its pause comes, and it stays off: only somebody's Resume brings it back.
+    store.claimDueJobs(new Date(Date.now() + 3_600_000), { skipJobIds: new Set([plain.id]) })
+    expect(store.getJob(until.id)).toMatchObject({ enabled: false, state: 'paused' })
     expect(readFileSync(join(tempHome, 'mousse.conf'), 'utf8')).not.toContain('n_phone')
 
     store.resumeJob(held.id, 'local')

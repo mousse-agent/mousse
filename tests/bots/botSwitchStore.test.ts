@@ -60,6 +60,8 @@ describe('which bots are private after the update from lists of devices', () => 
     bot_odd: { mode: 'later' }
   }
   const privateOf = (privacy: BotPrivacyStore) => BOTS.filter((id) => privacy.private(id))
+  /** Whether no device has Full here. */
+  const nobody = () => []
 
   it.each([
     ['the last build', { version: 2, bots: LISTS }, ['bot_none', 'bot_here', 'bot_empty', 'bot_odd']],
@@ -70,15 +72,37 @@ describe('which bots are private after the update from lists of devices', () => 
     writeFileSync(old(), JSON.stringify(file))
     const privacy = new BotPrivacyStore(folder)
     expect(privateOf(privacy)).toEqual(BOTS)
-    privacy.convert(BOTS)
+    privacy.convert(BOTS, nobody)
     expect(privateOf(privacy)).toEqual(kept)
     expect(privacy.private('bot_new')).toBe(false)
     expect(existsSync(old())).toBe(false)
     // An earlier build ran in between and left a file again: what is private here stays as it was.
     writeFileSync(old(), JSON.stringify({ version: 2, bots: {} }))
     const again = new BotPrivacyStore(folder)
-    again.convert(BOTS)
+    again.convert(BOTS, nobody)
     expect(privateOf(again)).toEqual(kept)
+  })
+
+  // Every device with Full sees each bot that isn't private, so one that was left out of a bot's list makes it private.
+  it.each<[string, string[][], string[]]>([
+    ['one was on the list, by its computer', [['nod_1', 'cmp_1']], ['bot_every']],
+    ['one was on the list, by its pairing', [['nod_2']], ['bot_picked']],
+    ['one of two was left out', [['nod_1', 'cmp_1'], ['nod_2', 'cmp_2']], ['bot_picked', 'bot_every']],
+    ['its bots were switched off', [[]], ['bot_picked', 'bot_every', 'bot_all']]
+  ])('of the devices with Full, %s', (_what, full, left) => {
+    const lists = { bot_picked: { mode: 'chosen', nodes: ['cmp_1'] }, bot_every: { mode: 'every_device', except: ['cmp_1'] }, bot_all: { mode: 'every_device' } }
+    if (full[0]![0] === 'nod_2') lists.bot_every.except = ['nod_3']
+    writeFileSync(old(), JSON.stringify({ version: 2, bots: lists }))
+    const privacy = new BotPrivacyStore(folder)
+    privacy.convert(Object.keys(lists), () => full)
+    expect(Object.keys(lists).filter((id) => privacy.private(id))).toEqual(left)
+  })
+
+  it('makes every bot private while the devices with Full can\'t be read', () => {
+    writeFileSync(old(), JSON.stringify({ version: 2, bots: LISTS }))
+    const privacy = new BotPrivacyStore(folder)
+    privacy.convert(BOTS, () => { throw new Error('unreadable') })
+    expect(privateOf(privacy)).toEqual(BOTS)
   })
 
   it.each([
@@ -88,14 +112,14 @@ describe('which bots are private after the update from lists of devices', () => 
     leave()
     const privacy = new BotPrivacyStore(folder)
     expect(privateOf(privacy)).toEqual(BOTS)
-    privacy.convert(BOTS)
+    privacy.convert(BOTS, nobody)
     expect(privateOf(new BotPrivacyStore(folder))).toEqual(BOTS)
     expect(privacy.private('bot_new')).toBe(false)
   })
 
   it('with no file from before, no bot is private and none is written', () => {
     const privacy = new BotPrivacyStore(folder)
-    privacy.convert(BOTS)
+    privacy.convert(BOTS, nobody)
     expect([privateOf(privacy), privacy.none(), readdirSync(folder)]).toEqual([[], true, []])
   })
 })
