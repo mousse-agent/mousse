@@ -14,7 +14,6 @@ import type {
 import { readStarter, type Starter } from '../../shared/accessByPerson'
 import { normalizeChatMode } from '../../shared/chatMode'
 import { normalizeBotLook } from '../../shared/bots/personal/look'
-import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isComputerId } from '../../shared/ref'
 import { WORKFLOW_UUID_PATTERN } from '../../shared/workflows'
 import { readSettleNotice, type SettleNoticeItem } from '../../shared/settleNotice'
@@ -56,7 +55,6 @@ export interface EnqueueMessageInput {
   settleRuns?: string[]
   heldNotice?: boolean
   stopGeneration?: number
-  permissionMode?: PermissionMode
   origin?: QueuedMessage['origin']
   sentFrom?: QueuedMessage['sentFrom']
   localSender?: true
@@ -86,7 +84,6 @@ export type QueueConflictCode =
   | 'item_steering'
   | 'run_not_active'
   | 'run_paused'
-  | 'ceiling_exceeded'
   | 'questions_pending'
   | 'run_not_ready'
   | 'item_started'
@@ -113,7 +110,6 @@ const PERSON_STEER_REFUSALS: Partial<Record<QueueConflictCode, string>> = {
   run_not_active: 'That reply has ended, so your message stays in the queue.',
   run_paused: 'The reply is paused by a usage limit, so your message stays in the queue.',
   run_not_ready: 'The reply is still starting, so your message stays in the queue.',
-  ceiling_exceeded: 'This reply runs with more access than this device may give it, so your message stays in the queue and runs as its own turn.',
   queue_item_not_found: 'That message is no longer in the queue.',
   item_steering: 'That message is already on its way into the reply.',
   item_started: 'That message has already started.',
@@ -150,7 +146,6 @@ export function queueRevision(items: QueuedMessage[]): string {
       item.intent,
       item.state,
       item.mode ?? null,
-      item.permissionMode ?? null,
       item.origin?.kind === 'agent' ? `agent:${item.origin.from ? `${item.origin.from.node}:${item.origin.from.thread}` : item.origin.threadId}` : item.origin?.kind ?? null,
       createHash('sha256').update(item.content).digest('hex')
     ])
@@ -382,7 +377,6 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
       ...(item.heldAfterStop === true && item.heldForChangedHistory === true ? { heldForChangedHistory: true as const } : {}),
       ...(item.sentNow === true ? { sentNow: true as const } : {}),
-      ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
       ...(typeof item.sentFrom?.node === 'string' && item.sentFrom.node ? { sentFrom: { node: item.sentFrom.node } } : {}),
@@ -496,7 +490,6 @@ export function enqueueMessage(
     ...(input.settleNotice?.length ? { settleNotice: input.settleNotice, settleHops: input.settleHops ?? 0, ...(input.settleChain ? { settleChain: input.settleChain } : {}), ...(input.settleRuns ? { settleRuns: input.settleRuns } : {}) } : {}),
     ...(input.settleNotice?.length && input.heldNotice ? { heldNotice: true as const } : {}),
     ...(input.stopGeneration !== undefined ? { stopGeneration: input.stopGeneration } : {}),
-    ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     ...(input.sentFrom ? { sentFrom: input.sentFrom } : {}),
     ...(input.localSender === true ? { localSender: true as const } : {}),
     ...(input.spoken === true ? { spoken: true as const } : {}),
@@ -609,8 +602,6 @@ export interface QueuedMessagePatch {
   mode?: ChatMode
   /** Who the edited text is from: set when an agent wrote it, so the item never passes for a person's; null when a person rewrote an agent's message and it is theirs now. */
   origin?: AgentOrigin | null
-  /** A mode the edited item must not exceed; it can only tighten what the item already had. */
-  permissionMode?: PermissionMode
   /** The edited text has no known sender. */
   clearSender?: true
   /** Who edited it: the message is theirs now. */
@@ -667,7 +658,6 @@ export function editQueuedMessage(
     starter: patch.starter,
     ...(patch.mode !== undefined ? { mode: normalizeChatMode(patch.mode) } : {}),
     ...(patch.origin ? { origin: patch.origin } : {}),
-    ...(patch.permissionMode ? { permissionMode: patch.permissionMode } : {}),
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
   if (content !== current.content) delete item.spoken
@@ -682,13 +672,13 @@ export function editQueuedMessage(
 
 /**
  * Promote a pending normal queue item to steer intent for a run. `steerRunId` binds the promotion to the run it was
- * checked against (its turn takes it once it runs); `permissionMode` is the (narrowed) mode the item keeps from here on.
+ * checked against (its turn takes it once it runs).
  * A Stop holds it no more, also when that run hands it back.
  */
 export function promoteQueuedMessageToSteer(
   items: QueuedMessage[],
   id: string,
-  bind?: { steerRunId?: string; permissionMode?: PermissionMode }
+  bind?: { steerRunId?: string }
 ): { items: QueuedMessage[]; item: QueuedMessage } {
   const index = items.findIndex((entry) => entry.id === id)
   if (index === -1) {
@@ -708,8 +698,7 @@ export function promoteQueuedMessageToSteer(
     intent: 'steer',
     state: 'steering',
     claim: undefined,
-    ...(bind?.steerRunId ? { steerRunId: bind.steerRunId } : {}),
-    ...(bind?.permissionMode ? { permissionMode: bind.permissionMode } : {})
+    ...(bind?.steerRunId ? { steerRunId: bind.steerRunId } : {})
   }
   const next = [...items]
   next[index] = item

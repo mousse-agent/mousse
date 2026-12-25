@@ -29,7 +29,7 @@ import type {
 } from '../../shared/types'
 import { THREAD_EVENT_KINDS } from '../../shared/types'
 import { THREAD_EVENT_MIN_GAP_MS, threadEventOccurrenceKey, threadEventsOfOccurrence } from '../../shared/threadEvents'
-import { DEFAULT_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
+import { DEFAULT_USAGE_LIMIT_PAUSE_CAP, normalizePermissionSettings } from '../../shared/settings'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { TERMINAL_RUN_STATUSES, type RunStatus } from '../run/types'
 import { jobToDefinition, type MousseConfigStore } from '../config/MousseConfigStore'
@@ -40,11 +40,11 @@ import {
   isOwnerLive,
   PROCESS_INSTANCE_ID
 } from '../queue/processLiveness'
-import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isExpired } from './agentJobLimits'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from './computeNextRun'
 import { withFileLock } from './fileLock'
-import { isWorkflowPrompt, JobPermissionRefused, permissionAboveCeiling, type JobPermissionEdit } from './jobPermission'
+import { isWorkflowPrompt, opensThreads } from '../../shared/jobMode'
 import {
   ReceiptsUnreadableError,
   appendDelivery,
@@ -523,11 +523,6 @@ export class ScheduledJobStore {
     const now = new Date().toISOString()
     // A draft is stored, never enabled and never due: Turn on gives it its first next run.
     const nextRunAt = input.draft ? null : options.nextRunAt !== undefined ? options.nextRunAt : computeNextRun(input.schedule)
-    // A mode with no ceiling to bound it gets the strictest ceiling, and the mode is brought down to it.
-    const permissionCeiling = input.permissionCeiling ?? (input.permissionMode ? 'ask' : undefined)
-    const permissionMode = input.permissionMode && !input.permissionCeiling ? narrowPermissionMode(input.permissionMode, 'ask') : input.permissionMode
-    const tooWide = permissionAboveCeiling(permissionMode, permissionCeiling)
-    if (tooWide) throw new JobPermissionRefused(tooWide)
     const job: ScheduledJob = {
       id: options.id ?? uuidv4(),
       name: input.name.trim() || 'Scheduled job',
@@ -543,8 +538,7 @@ export class ScheduledJobStore {
       ...(input.agent && !isWorkflowPrompt(input.prompt) ? { agent: { definitionId: input.agent.definitionId } } : {}),
       ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}) } } : {}),
       workspace: input.workspace,
-      permissionMode,
-      permissionCeiling,
+      permissionMode: input.permissionMode,
       starter: readStarter(input.starter),
       ...(input.tellMe ? { tellMe: input.tellMe } : {}),
       createdBy: input.createdBy,
@@ -559,6 +553,7 @@ export class ScheduledJobStore {
       createdAt: options.createdAt ?? now,
       updatedAt: now
     }
+    this.settleMode(job)
 
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
@@ -570,12 +565,18 @@ export class ScheduledJobStore {
     })
   }
 
-  /**
-   * Edits a job. `options.permissions` works out the job's mode and ceiling from the job as it is stored now, under
-   * the lock, so two edits at once cannot write back a ceiling the other had just lowered. An edit somebody makes
-   * carries their `starter`: the job is theirs from then on.
-   */
-  updateJob(id: string, patch: Partial<ScheduledJob>, options?: { permissions?: (current: ScheduledJob) => JobPermissionEdit }): ScheduledJob | null {
+  /** A job that opens a thread for each run always holds their mode, the profile's default when none was picked; no other job holds one (`opensThreads`). */
+  private settleMode(job: ScheduledJob): void {
+    if (!opensThreads(job)) delete job.permissionMode
+    else job.permissionMode = job.permissionMode === undefined ? this.defaultMode() : normalizePermissionMode(job.permissionMode)
+  }
+
+  private defaultMode(): PermissionMode {
+    return normalizePermissionSettings(this.config.getSettingsSection().permissions).defaultMode
+  }
+
+  /** Edits a job. An edit somebody makes carries their `starter`: the job is theirs from then on. */
+  updateJob(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
       const index = jobs.findIndex((job) => job.id === id)
@@ -583,28 +584,13 @@ export class ScheduledJobStore {
 
       // A draft never runs: nothing turns it on but Turn on, which clears `draft` in the same change.
       if (jobs[index].draft && patch.enabled === true && !('draft' in patch && patch.draft === undefined)) throw new Error(DRAFT_REFUSAL)
-      let applied = patch
-      if (options?.permissions) {
-        const edit = options.permissions(jobs[index])
-        if (!edit.ok) throw new JobPermissionRefused(edit.error)
-        if (edit.changed) applied = { ...patch, permissionMode: edit.permissionMode, permissionCeiling: edit.permissionCeiling }
-      }
       const updated: ScheduledJob = {
         ...jobs[index],
-        ...applied,
+        ...patch,
         id: jobs[index].id,
         updatedAt: new Date().toISOString()
       }
-      // However an edit arrives, a job's mode never exceeds its ceiling, and a mode with no ceiling gets the strictest. (A job the file already holds out of range is not made un-editable for other
-      // changes; the run narrows it anyway.)
-      if ('permissionMode' in applied || 'permissionCeiling' in applied || 'prompt' in applied) {
-        if (updated.permissionMode && !updated.permissionCeiling) {
-          updated.permissionCeiling = 'ask'
-          updated.permissionMode = narrowPermissionMode(updated.permissionMode, 'ask')
-        }
-        const tooWide = permissionAboveCeiling(updated.permissionMode, updated.permissionCeiling)
-        if (tooWide) throw new JobPermissionRefused(tooWide)
-      }
+      this.settleMode(updated)
       // A recurring schedule whose end is moved into the future (or cleared) can run again.
       if ('expiresAt' in patch && jobs[index].state === 'completed' && jobs[index].schedule.kind !== 'once' && isExpired(jobs[index]) && !isExpired(updated)) {
         if (updated.enabled) Object.assign(updated, resumeFields(updated))
@@ -632,28 +618,32 @@ export class ScheduledJobStore {
   }
 
   /**
-   * Gives every job that has no permission ceiling one (jobs saved before ceilings existed). `ceilingFor` says
-   * what a job's creator is taken to have held: the mode threads start in, or the target thread's mode. A job
-   * it cannot answer for gets `ask`. Jobs that already have a ceiling are not touched, so this is safe to run
-   * on every start. Returns how many jobs it stamped.
+   * Jobs from when a job could hold a run below its thread's mode, once: that field and its ceiling are dropped. One that
+   * opens a thread for each run keeps the strictest of them as the mode of those threads. One in a thread that they held
+   * to a stricter mode than the thread's is paused with why, so nothing runs in a looser mode until somebody resumes it.
+   * A job without the old fields is not touched, so this is safe to run on every start. Returns how many jobs it changed.
    */
-  stampMissingPermissionCeilings(ceilingFor: (job: ScheduledJob) => PermissionMode): number {
+  dropModeLimits(threadMode: (threadId: string) => PermissionMode): number {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
-      let stamped = 0
-      for (const job of jobs) {
-        if (isPermissionMode(job.permissionCeiling)) continue
-        let ceiling: PermissionMode
-        try {
-          ceiling = normalizePermissionMode(ceilingFor(job))
-        } catch {
-          ceiling = 'ask'
+      let changed = 0
+      for (const job of jobs as Array<ScheduledJob & { permissionCeiling?: unknown }>) {
+        const opens = opensThreads(job)
+        if (job.permissionCeiling === undefined && opens === (job.permissionMode !== undefined)) continue
+        const held = [job.permissionMode, job.permissionCeiling].filter((mode) => mode !== undefined).map(normalizePermissionMode)
+        delete job.permissionCeiling
+        if (opens) job.permissionMode = narrowPermissionMode(...held, this.defaultMode())
+        else {
+          delete job.permissionMode
+          const mode = job.threadId && held.length ? threadMode(job.threadId) : undefined
+          const ranIn = narrowPermissionMode(...held)
+          if (mode && !job.bot && !job.draft && job.state !== 'completed' && isStricter(ranIn, mode))
+            Object.assign(job, pauseFields(job, `It ran in ${describePermissionMode(ranIn)}, and its thread runs in ${describePermissionMode(mode)}. Resume it to run it in the thread's mode.`))
         }
-        job.permissionCeiling = ceiling
-        stamped += 1
+        changed += 1
       }
-      if (stamped > 0) this.saveJobs(jobs)
-      return stamped
+      if (changed > 0) this.saveJobs(jobs)
+      return changed
     })
   }
 

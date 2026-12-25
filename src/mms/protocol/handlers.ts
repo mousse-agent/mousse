@@ -160,7 +160,7 @@ import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadReco
 import { resolveEditorFolder } from '../workspace/editorFolder'
 import type { NodeId } from '../../shared/net/ids'
 import { scheduledJobOptionsDepsFrom, validateScheduledJobOptions, type ScheduledJobOptionsDeps } from '../scheduled/validateJobOptions'
-import { isExecutableJobEdit, JobPermissionRefused, permissionAboveCeiling, permissionsAfterEdit } from '../scheduled/jobPermission'
+import { opensThreads } from '../../shared/jobMode'
 import { ScheduledWebhookError } from '../scheduled/ScheduledJobService'
 import { runNowRefusal } from '../scheduled/runNowRefusal'
 import { BotScheduleError } from '../scheduled/botJobs'
@@ -798,7 +798,7 @@ async function prepareChatInput(ctx: HandlerContext, threadId: string, input: Or
   if (!bridge || !ctx.connection) return buildSendInput(input.content, input.mode, input.images)
   // A workflow typed on a thread runs under that thread's mode (#338).
   const prepared = await bridge.prepare(threadId, { ...input, requestId: asOptionalString(raw.requestId, 64) }, isPerson(ctx.connection) ? 'gui' : 'cli',
-    starterOfCaller(ctx.connection), ctx.mms.orchestrator.workflowPermissionMode(threadId))
+    starterOfCaller(ctx.connection))
   if (prepared.workflowInvocationId) {
     // A /workflow command typed on another computer is refused (the receipt written while preparing has no effects);
     // the owner's own windows run it.
@@ -2267,15 +2267,8 @@ async function withWebhookRefusals<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A refusal of a job's permission fields reaches the caller as a readable error. */
-function withPermissionRefusals<T>(run: () => T): T {
-  try {
-    return run()
-  } catch (error) {
-    if (error instanceof JobPermissionRefused) throw jobRefused(error.message)
-    throw error
-  }
-}
+/** Why a job that runs in a thread takes no mode of its own (`opensThreads`). */
+const THREAD_JOB_MODE = "A job in a thread runs in the thread's permission mode."
 
 /**
  * A thread-event trigger as the daemon stores it: the thread must have a pull request linked (its number is read from
@@ -4045,9 +4038,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(fromLocalWindow(ctx) && awaitMode !== 'ack' ? { fromComposer: true as const } : {}),
         ...(steer ? { steer: true, steerRunId } : {}),
         actor: questionAnswerer(ctx),
-        // A bound send runs on the model and in at most the mode that were shown, and never waits in the queue. The
+        // A bound send runs on the model and in the mode that were shown, and never waits in the queue. The
         // engine compares again inside its admission, under the thread's lock, before the run is committed.
-        ...(bound ? { permissionMode: bound.permissionMode, refuseQueue: true, bindCheck: () => { boundTurnSettings(ctx, threadId, p.expect) }, ...(bound.chosenMode ? { chosenMode: bound.chosenMode } : {}), ...(bound.model ? { modelOverride: bound.model } : {}) } : {}),
+        ...(bound ? { refuseQueue: true, bindCheck: () => { boundTurnSettings(ctx, threadId, p.expect) }, ...(bound.chosenMode ? { chosenMode: bound.chosenMode } : {}), ...(bound.model ? { modelOverride: bound.model } : {}) } : {}),
         ...turnSenderOf(ctx),
         ...(refuseWhilePaused ? { refuseWhilePaused } : {}),
         ...(continuationOfRunId ? { continuationOfRunId, acknowledgeUncertain } : {})
@@ -4086,7 +4079,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveOnSend(threadId, starterOfCaller(ctx.connection))
       if (runId) {
         const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, turnSenderOf(ctx), spoken ? true : undefined), runId)
+        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, turnSenderOf(ctx), spoken ? true : undefined), runId)
         noteSentFrom(ctx, threadId)
         showWrittenThread(ctx, threadId)
         return response
@@ -4392,7 +4385,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const itemId = asString(p.itemId, 'itemId', 256)
       const expectedRevision = asOptionalString(p.expectedRevision, 64)
       const expectedRunId = asOptionalString(p.expectedRunId, 256)
-      // A message an agent wrote keeps the mode limit it carries: a run that runs looser than that limit refuses it.
       // A thread released from memory is read off the event loop before the Steer reaches it.
       if (!ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
       // A refusal says why in plain words, with its stable code (`personSteerRefusal`).
@@ -4945,18 +4937,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const input = { ...parsed, threadEvent, ...(threadEvent && !parsed.threadId && !parsed.createThread ? { threadId: threadEvent.threadId } : {}) }
       // The selection is stored as the profile resolves it; a `worktree` workspace names the thread that owns it.
       const checked = checkJobOptions(ctx, input)
-      // The job's ceiling is the mode its creator holds now (the target thread's, else the profile's). It comes
-      // from the daemon, never from the request, and the job's own mode may not exceed it.
-      const permissionCeiling = ctx.mms.orchestrator.scheduledCreatorCeiling(checked.threadId ?? input.threadId)
-      const tooWide = permissionAboveCeiling(input.permissionMode, permissionCeiling)
-      if (tooWide) throw jobRefused(tooWide)
-      const job = withPermissionRefusals(() => ctx.mms.scheduled.createJob({
+      if (input.permissionMode && !opensThreads({ ...input, bot: undefined, threadId: checked.threadId ?? input.threadId })) throw jobRefused(THREAD_JOB_MODE)
+      const job = ctx.mms.scheduled.createJob({
         ...input,
-        permissionCeiling,
         starter: starterOfCaller(ctx.connection),
         ...(checked.selection ? { selection: checked.selection } : {}),
         ...(checked.threadId ? { threadId: checked.threadId } : {})
-      }))
+      })
       // Its pull request is read from now on (a Notify watch on the thread serves it as it is).
       if (threadEvent) ctx.mms.syncThreadEventWatch(threadEvent.threadId)
       return { job, jobs: ctx.mms.scheduled.listJobs() }
@@ -4997,19 +4984,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       const touchesOptions = ['selection', 'workspace', 'threadId', 'projectId'].some((key) => (patch as Record<string, unknown>)[key] !== undefined)
       const checked = touchesOptions ? checkJobOptions(ctx, merged) : {}
-      // An edit never raises the job's ceiling above what the editor holds now. The person editing here may raise it
-      // to their own mode by choosing a mode on purpose (see `permissionsAfterEdit`). It is worked out inside the store's
-      // lock, against the job as stored at that moment, so two edits at once cannot undo each other's lowering.
-      const executable = isExecutableJobEdit(patch)
-      const threadAfter = (current: ScheduledJob) => checked.threadId ?? (patch.threadId === undefined ? current.threadId : patch.threadId ?? undefined)
-      const permissions = (current: ScheduledJob) => permissionsAfterEdit({
-        stored: current,
-        editor: ctx.mms.orchestrator.scheduledCreatorCeiling(threadAfter(current)),
-        patchMode: patch.permissionMode,
-        executable,
-        canRaise: true
-      })
-      const job = withPermissionRefusals(() => ctx.mms.scheduled.updateJob(id, {
+      if (patch.permissionMode && !opensThreads({ ...merged, bot: undefined, threadId: checked.threadId ?? merged.threadId })) throw jobRefused(THREAD_JOB_MODE)
+      const job = ctx.mms.scheduled.updateJob(id, {
         // Turning it off alone leaves it whose it was.
         ...(patch.enabled === false && Object.keys(patch).length === 1 ? {} : { starter: starterOfCaller(ctx.connection) }),
         ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -5022,6 +4998,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(patch.selection !== undefined ? { selection: patch.selection === null ? undefined : checked.selection ?? patch.selection } : {}),
         ...(patch.agent !== undefined ? { agent: patch.agent === null ? undefined : patch.agent } : {}),
         ...(patch.workspace !== undefined ? { workspace: patch.workspace === null ? undefined : patch.workspace } : {}),
+        ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),
         ...(patch.tellMe !== undefined ? { tellMe: patch.tellMe } : {}),
         ...(patch.keys !== undefined ? { keys: patch.keys?.length ? patch.keys : undefined } : {}),
         ...(patch.threadEvent && wakesOn ? { trigger: { ...existing.trigger, threadEvent: { ...wakesOn, events: patch.threadEvent.events } } } : {}),
@@ -5035,7 +5012,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
                 }
               }
             : {})
-      }, { permissions }))
+      })
       // A draft edited by hand: Turn on reads its problems again.
       if (job?.draft) ctx.mms.automationDrafts?.recheck(id)
       return { job: job?.draft ? ctx.mms.scheduled.getJob(id) ?? job : job, jobs: ctx.mms.scheduled.listJobs() }

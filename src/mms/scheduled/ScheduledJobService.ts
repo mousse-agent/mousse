@@ -28,7 +28,7 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import { hasPlaceholders, renderPrompt } from './promptPlaceholders'
 import { requestRefusal } from '../../shared/requestTrigger'
 import { eventNouns, threadEventsOfOccurrence } from '../../shared/threadEvents'
-import { isWorkflowPrompt, jobPermissionRequest } from './jobPermission'
+import { isWorkflowPrompt } from '../../shared/jobMode'
 
 /** Runs one tick starts at most; a catch-up after downtime follows over the next ticks instead of in one second. */
 const MAX_STARTS_PER_TICK = 30
@@ -195,11 +195,6 @@ export class ScheduledJobService extends EventEmitter {
         /* a listener never breaks a delete */
       }
     })
-  }
-
-  /** The mode a run of `job` asks for now (`jobPermissionRequest`): what a queued run narrows to before it starts. */
-  permissionRequestNow(job: Pick<ScheduledJob, 'permissionMode' | 'permissionCeiling'>): PermissionMode | undefined {
-    return jobPermissionRequest({ ...(job.permissionMode ? { permissionMode: job.permissionMode } : {}), ...(job.permissionCeiling ? { permissionCeiling: job.permissionCeiling } : {}) })
   }
 
   /**
@@ -516,11 +511,11 @@ export class ScheduledJobService extends EventEmitter {
     }
   }
 
-  updateJob(id: string, patch: Partial<ScheduledJob>, options?: Parameters<ScheduledJobStore['updateJob']>[2]): ScheduledJob | null {
+  updateJob(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null {
     this.lifecycle.assertAccepting()
     // The live status is derived when listed; a patch that carries it back never stores it.
     const { liveStatus: _status, liveThreadId: _thread, ...stored } = patch
-    const job = this.editBotSchedule(id, () => this.store.updateJob(id, stored, options))
+    const job = this.editBotSchedule(id, () => this.store.updateJob(id, stored))
     if (job) this.emitUpdated()
     return job
   }
@@ -1039,7 +1034,6 @@ export class ScheduledJobService extends EventEmitter {
         ...(job.agent ? { agent: job.agent } : {}),
         workspace: job.workspace,
         permissionMode: job.permissionMode,
-        permissionCeiling: job.permissionCeiling,
         starter: starterOfOccurrence(job, occurrenceKey),
         claim: { threadId: claim?.threadId, runId: claim?.runId },
         resumeWaiting: job.runClaim?.resumedWaiting === true,

@@ -1685,11 +1685,7 @@ export class MmsProfileServices {
       })
     }
     this.orchestrator.setScheduledHooks({
-      onOccurrenceSettled: (event) => this.scheduled.occurrenceSettled(event),
-      currentPermissionRequest: (jobId) => {
-        const job = this.scheduled.getJob(jobId)
-        return job ? this.scheduled.permissionRequestNow(job) : undefined
-      }
+      onOccurrenceSettled: (event) => this.scheduled.occurrenceSettled(event)
     })
     this.scheduled.setQuestionProbe((threadId) => this.questions.listPendingForThread(threadId).length > 0)
     // An approval or a question on an automation run's thread is a Needs you item until it is answered where it was asked.
@@ -1704,13 +1700,6 @@ export class MmsProfileServices {
         notice: (jobId, jobName) => runs.notice(jobId, jobName),
         usage: ({ threadId, runId, ...usage }) => { runs.addUsage({ threadId, ...(runId ? { runId } : {}) }, usage) }
       })
-    }
-    // Jobs saved before permission ceilings existed get one now: the mode of the thread they run on, else the
-    // mode threads start in, else `ask`. Jobs that already have one are untouched, so this is safe on every start.
-    try {
-      this.scheduledStore.stampMissingPermissionCeilings((job) => this.orchestrator.scheduledCreatorCeiling(job.threadId))
-    } catch (error) {
-      console.warn('scheduled job permission ceilings could not be stamped; jobs without one follow their thread\'s mode', error instanceof Error ? error.message : String(error))
     }
     try {
       this.scheduledStore.dropDeviceLimits()
@@ -1787,8 +1776,8 @@ export class MmsProfileServices {
         const entry = this.botSchedules.add(botId, { when, prompt: input.prompt, name: input.name, tellMe: input.tellMe, ...(input.cliName ? { cliName: input.cliName } : {}) }, 'owner', { ownerBegan: input.ownerBegan, starter: input.starter })
         return this.scheduled.getJob(entry.jobId)!
       },
-      personCeiling: (threadId) => this.orchestrator.scheduledCreatorCeiling(threadId),
-      reuseThread: (jobId, name, projectId) => this.threads.ensureExecutionThread(`automation-thread:${jobId}`, name.slice(0, 120), projectId),
+      threadMode: (threadId) => this.orchestrator.threadPermissionMode(threadId),
+      reuseThread: (job, name) => this.threads.ensureExecutionThread(`automation-thread:${job.id}`, name.slice(0, 120), job.projectId, undefined, { permissionMode: job.permissionMode }),
       ...(runs ? { meta: { get: (jobId: string) => runs.meta(jobId), set: (jobId: string, meta: { originThreadId?: string; context?: string }) => runs.setMeta(jobId, meta), move: (from: string, to: string) => runs.moveMeta(from, to) } } : {})
     })
     this.orchestrator.setAutomationTools({
@@ -3104,7 +3093,7 @@ export class MmsProfileServices {
       thread: (id) => this.threads.getThread(id),
       threads: () => this.threads.listAllThreads(),
       projectName: (id) => this.projects.getProject(id)?.name,
-      threadMode: (threadId) => this.orchestrator.scheduledCreatorCeiling(threadId),
+      threadMode: (threadId) => this.orchestrator.threadPermissionMode(threadId),
       savedAgentName: (definitionId) => {
         try {
           return this.platform.agentDefinitions.get(definitionId).settings.identity.name

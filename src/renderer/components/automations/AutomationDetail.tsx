@@ -4,7 +4,7 @@ import { findListedModel, modelLabel } from '../../../shared/modelChoice'
 import type { ModelPick } from '../../../shared/modelSelection'
 import { listingServes } from '../../../shared/providerInstances'
 import { resolveModelChoice } from '../../lib/modelChoice'
-import { describePermissionMode, narrowPermissionMode, PERMISSION_MODES, isStricter, type PermissionMode } from '../../../shared/permissionMode'
+import { describePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../../shared/permissionMode'
 import { TELL_ME_LABELS, type AutomationItem, type AutomationRun } from '../../../shared/automations'
 import { TELL_ME_VALUES, type ScheduledJob, type TellMe } from '../../../shared/types'
 import { parseSimpleCron, WEEKDAY_NAMES } from '../../../shared/scheduleLabel'
@@ -14,9 +14,9 @@ import {
   cronFormOf,
   cronOfForm,
   cronParts,
-  heldPermissionMode,
+  holdsMode,
   isUnchanged,
-  loweredPermission,
+  threadModeOf,
   patchOf,
   scheduleOf,
   showsWorkspace,
@@ -32,7 +32,7 @@ import { describeScheduleLong, errorText, nameFromPrompt, scheduleCode, WEEKDAY_
 import { ownedWhenText, skippedDates, whenText, zoneName } from './automationTime'
 import { missedText, runText } from './automationList'
 import { projectsOn, type ComputerChoice } from './computerChoice'
-import { isWorkflowPrompt } from '../../../shared/jobPermissionEdit'
+import { isWorkflowPrompt } from '../../../shared/jobMode'
 import { SettingsModelPicker } from '../settings/SettingsModelPicker'
 import { severalEntries } from '../bots/BotRunsOn'
 import { BotFaceStill } from '../bots/face/BotFace'
@@ -223,20 +223,17 @@ export function AutomationDetail({
   const id = (field: string) => `${ids}-${field}`
   useEffect(() => () => { mounted.current = false }, [])
 
-  const held = heldPermissionMode(draft, catalog, job)
-  const choosingPermission = draft.permissionMode !== initial.permissionMode
   const bot = job.bot && item?.who.kind === 'bot' ? { id: job.bot.botId, name: item.who.name, look: item.who.look } : undefined
   const errors = useMemo(
     () => ({
-      ...validateDraft(draft, { hasWebhook: Boolean(job.trigger?.webhook), requireName: true, ...(choosingPermission ? { held: held.mode } : {}) }),
+      ...validateDraft(draft, { hasWebhook: Boolean(job.trigger?.webhook), requireName: true }),
       ...(job.bot ? botScheduleErrors(draft, job.bot.createdBy) : {})
     }),
-    [draft, job, choosingPermission, held.mode]
+    [draft, job]
   )
   const shown = attempted ? errors : {}
   const patch = (changes: Partial<JobDraft>) => { setDraft((current) => ({ ...current, ...changes })); setFailure(null) }
   const unchanged = isUnchanged(patchOf(initial, draft))
-  const lowered = loweredPermission(draft, initial, catalog, job)
   const builderKind: BuilderKind = draft.scheduleKind === 'cron' ? cronForm : draft.scheduleKind
   const parts = cronParts(draft.expr)
   // A bot's row is paused too while its bot is (Resume then resumes the bot).
@@ -323,13 +320,12 @@ export function AutomationDetail({
     patch({ agentId: '', selection: { instanceId, llmProvider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}), ...(name ? { name } : {}) } })
   }
 
-  // May: the effective mode a run gets, from what is chosen here, held to what the person holds.
+  // May: the mode of the threads it opens, picked here; in a thread it is that thread's.
   const workflow = isWorkflowPrompt(draft.prompt)
-  const effectiveMay: PermissionMode = narrowPermissionMode(draft.permissionMode || undefined, job.permissionCeiling, held.mode)
+  const threadMode = threadModeOf(draft, catalog, job)
   const mayOptions: SelectOption<PermissionMode>[] = PERMISSION_MODES.map((mode) => ({
     value: mode,
-    label: describePermissionMode(mode),
-    disabled: isStricter(held.mode, mode)
+    label: describePermissionMode(mode)
   }))
   const tellOptions: SelectOption<TellMe>[] = TELL_ME_VALUES.map((value) => ({ value, label: TELL_ME_LABELS[value] }))
 
@@ -527,12 +523,7 @@ export function AutomationDetail({
           />
         </FormRow>
 
-        <FormRow label="May" labelId={id('may-label')} field="permission" extra={
-          <>
-            {fieldError('permission')}
-            {lowered ? <p className="scheduled-note warn" data-testid="permission-lowered">Saving lowers May to {describePermissionMode(lowered)}, the most you hold for the thread you chose.</p> : null}
-          </>
-        }>
+        <FormRow label="May" labelId={id('may-label')}>
           {bot ? (
             <span className="automation-form-value" data-testid="automation-may-bot" title={`What ${bot.name} may do is set by asking it, in its chat`}>
               {`${bot.name}'s grant `}
@@ -540,14 +531,16 @@ export function AutomationDetail({
             </span>
           ) : draft.agentId && !workflow ? (
             <span className="automation-form-value" data-testid="automation-may-agent" title="A saved agent keeps to what it may use, set in the Library">{`What ${whoLabel} may use`}</span>
+          ) : !holdsMode(draft) ? (
+            <span className="automation-form-value" data-testid="automation-may-thread" title="The permission mode of the thread it runs in">{threadMode ? describePermissionMode(threadMode) : "Its thread's mode"}</span>
           ) : (
             <Select<PermissionMode>
               id={id('may')}
               ariaLabelledBy={id('may-label')}
               className="automation-field-select"
-              value={effectiveMay}
+              value={draft.permissionMode || catalog.defaultPermissionMode}
               options={mayOptions}
-              title={`The strictest of this automation's mode${job.permissionCeiling ? `, its limit (${describePermissionMode(job.permissionCeiling)})` : ''} and its thread's. Never more than ${describePermissionMode(held.mode)}.`}
+              title="The permission mode of the thread each run gets"
               onChange={(permissionMode) => patch({ permissionMode })}
             />
           )}

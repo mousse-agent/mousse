@@ -233,8 +233,6 @@ export class RemoteAgentCalls {
         switch (result.status) {
           case 'accepted':
             return { ok: true, ignored: false, runId }
-          case 'ceiling_exceeded':
-            throw new DomainRpcError('ceiling_exceeded', `The run works in ${result.targetMode}, looser than the agent that sent this (${result.callerMode}).`, { callerMode: result.callerMode, targetMode: result.targetMode })
           case 'rejected':
             throw new DomainRpcError(result.reason, `The steer was refused: ${result.reason}.`)
           default:

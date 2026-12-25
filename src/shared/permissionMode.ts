@@ -1,5 +1,5 @@
 import type { HarnessCaps } from './harness/types'
-import type { ChatMessage, Thread } from './types'
+import type { Thread } from './types'
 
 /**
  * How much an agent may do in a thread without asking: `ask` (commands and edits ask), `accept_edits`
@@ -107,6 +107,9 @@ export function permissionModeSettled(thread: Pick<Thread, 'startedAt' | 'firstS
   return thread.startedAt !== undefined && !thread.firstSendPending
 }
 
+/** What an agent is told when it gives work to a thread in a looser mode than its own (`ceiling_exceeded`). */
+export const LOOSER_THREAD = 'That thread may do more than this one.'
+
 /** What a refusal says of a mode the agent doesn't have, with the reason when something on its computer turned it off. */
 export function missingPermissionMode(agent: string, mode: PermissionMode, supported: readonly PermissionMode[], limits?: PermissionLimits): string {
   const why = limits?.unavailable?.[mode] ?? (mode === 'full' && limits?.bypassDisabled ? 'Claude Code settings disallow bypassing permissions' : undefined)
@@ -147,40 +150,4 @@ export function effectivePermissionMode(
     return { mode: nearest, reason }
   }
   return { refused: true, reason: missingPermissionMode(agent, requested, supported, context.limits) }
-}
-
-/**
- * Silent model-context notice for a mid-thread permission change. Persisted as a hidden user
- * message (never rendered), like the chat-mode notice.
- */
-export function buildPermissionModeChangeNotice(from: PermissionMode, to: PermissionMode): string {
-  return (
-    `[System: Permission mode changed from ${describePermissionMode(from)} to ${describePermissionMode(to)}. ` +
-    `${permissionModeSummary(to)} ` +
-    `The current user message follows.]`
-  )
-}
-
-function permissionModeSummary(mode: PermissionMode): string {
-  switch (mode) {
-    case 'ask': return 'Commands and file edits now ask the user before they run.'
-    case 'accept_edits': return 'File edits now go ahead without asking; commands ask the user before they run.'
-    case 'auto': return 'File edits now go ahead without asking; your own auto mode decides which commands are safe to run without asking and asks the user about the rest.'
-    case 'full': return 'Commands and file edits now run without asking.'
-  }
-}
-
-/**
- * The permission mode of the latest user turn, or undefined for a thread without one. Visible user
- * messages without a stored mode predate permission modes and read as the default. Hidden internal
- * wakes carry no mode and are skipped.
- */
-export function getLastUserPermissionMode(messages: Pick<ChatMessage, 'role' | 'hidden' | 'permissionMode'>[]): PermissionMode | undefined {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i]
-    if (message.role !== 'user') continue
-    if (message.permissionMode !== undefined) return normalizePermissionMode(message.permissionMode)
-    if (!message.hidden) return DEFAULT_PERMISSION_MODE
-  }
-  return undefined
 }

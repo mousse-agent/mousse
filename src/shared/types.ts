@@ -71,7 +71,7 @@ export interface ScheduledJobRunRecord {
   queueItemId?: string
   /** The model the run actually used (the run's binding), not the job's field. */
   selection?: ModelOverride
-  /** The permission mode the run's binding enforced (the stricter of the job, its ceiling and the thread). */
+  /** The permission mode the run's binding enforced (its thread's). */
   permissionMode?: PermissionMode
   workspace?: ScheduledJobWorkspace
   occurrenceKey?: string
@@ -310,13 +310,8 @@ export interface ScheduledJob {
   /** A bot's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
   botSkip?: { at: string; reason: string }
   workspace?: ScheduledJobWorkspace
-  /** How much the job's runs may do without asking; never wider than `permissionCeiling`. Absent = the thread's mode. */
+  /** The mode of the threads it opens, one for each run. Absent on a job that runs in a thread (its mode is the thread's) or is a bot's (`opensThreads`). */
   permissionMode?: PermissionMode
-  /**
-   * The widest mode a run of this job may have: the mode its creator (or last editor) held. The daemon
-   * sets it; no protocol request can. A run is the stricter of this, `permissionMode` and the thread's mode.
-   */
-  permissionCeiling?: PermissionMode
   /** Daemon-only: who made it, or edited or resumed it last. Its runs are theirs. */
   starter: Starter
   /**
@@ -423,8 +418,6 @@ export interface CreateScheduledJobInput {
   workspace?: ScheduledJobWorkspace
   permissionMode?: PermissionMode
   tellMe?: TellMe
-  /** Daemon-only: the protocol refuses it, and the daemon sets it from the creator's mode. */
-  permissionCeiling?: PermissionMode
   createdBy?: ScheduledJob['createdBy']
   accessCap?: import('./settings').AgentAccessLevel
   /** Daemon-only, like `accessCap`: the protocol refuses it. */
@@ -453,8 +446,7 @@ export interface ScheduledJobPatch {
   selection?: ModelOverride | null
   /** `null` clears it: a model (the selection, else the default agent) does the work again. */
   agent?: ScheduledJobAgent | null
-  /** `null` clears it: the run follows its thread's mode again. The job's ceiling is not part of a patch. */
-  permissionMode?: PermissionMode | null
+  permissionMode?: PermissionMode
   workspace?: ScheduledJobWorkspace | null
   tellMe?: TellMe
   /** A thread-event job: what on its pull request wakes it. */
