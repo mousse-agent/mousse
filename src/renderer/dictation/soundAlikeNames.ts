@@ -23,17 +23,18 @@ const nameSound = (text: string): string => soundKey(text.toLowerCase().replace(
 /** The vowel a name ends in is heard, and tells Maria from Mario; a silent "e" is not. */
 const lastVowel = (word: string): string => /[aiouy]$/.exec(word)?.[0] ?? ''
 
-function soundsAlike(heard: string, name: Name): boolean {
+function soundsAlike(heard: string, sound: string, name: Name): boolean {
   if (name.letters.length < MIN_SOUND_LETTERS || heard[0] !== name.letters[0] || lastVowel(heard) !== lastVowel(name.letters)) return false
-  return nameSound(heard) === name.sound && editDistance(heard, name.letters) <= Math.round(name.letters.length * 0.3)
+  return sound === name.sound && editDistance(heard, name.letters) <= Math.round(name.letters.length * 0.3)
 }
 
 const WORD = /[\p{L}\p{N}]+/gu
 const CAPITAL = /^\p{Lu}/u
-/** Part of an address, a path, a handle or a code name: written on purpose. */
-const JOINED = /[\p{L}\p{N}./@\\:_#-]/u
+/** What may stand around a name in a sentence. Anything else is an address, a path or a code name, written on purpose. */
+const BEFORE = /(?:^|[\s(["'“‘–—])$/u
+const AFTER = /^(?:['’]s)?[,.;:!?)\]"'”’…]*(?:[\s–—]|$)/u
 /** German writes every noun with a capital, so there a capital does not say "name". */
-const GERMAN = /(?:^|[^\p{L}])(?:und|der|das|ist|nicht|ich|ein|eine|einen|mit|auf|wir|sie|zu)(?=$|[^\p{L}])/u
+const GERMAN = /(?:^|[^\p{L}])(?:und|der|ist|nicht|ich|ein|eine|einen|mit|auf|wir|sie|zu)(?=$|[^\p{L}])/u
 
 export function writeSoundAlikeNames(text: string, vocabulary: readonly DictationVocabularyTerm[]): string {
   const listed = new Set(vocabulary.map(({ term }) => letters(term)))
@@ -54,13 +55,17 @@ export function writeSoundAlikeNames(text: string, vocabulary: readonly Dictatio
       const { start } = span[0]!
       const { end } = span[count - 1]!
       if (!span.every(({ word }, index) => CAPITAL.test(word) && (index === 0 || text.slice(span[index - 1]!.end, span[index]!.start) === ' '))) continue
-      if (JOINED.test(text[start - 1] ?? ' ') || /^(?:[\p{L}\p{N}/@\\_#-]|[.:][\p{L}\p{N}])/u.test(text.slice(end))) continue
+      if (!BEFORE.test(text.slice(0, start).slice(-1)) || !AFTER.test(text.slice(end, end + 12))) continue
       // Any first word has a capital: alone it is a name only when somebody is spoken to ("Musaroni, can you ...").
       if (count === 1 && startsSentence(at) && text[end] !== ',') continue
       const heard = letters(text.slice(start, end))
       // A word that is a term already stays, however much it sounds like another one.
       if (count === 1 && listed.has(heard)) continue
-      const matches = names.filter((name) => name.letters === heard || soundsAlike(heard, name))
+      const sound = nameSound(heard)
+      // A word that brings the span no nearer to the name is a neighbour: "My" in "My Microsoft".
+      const shorter = count > 1 ? [span.slice(1), span.slice(0, -1)].map((part) => letters(part.map(({ word }) => word).join(''))) : []
+      const matches = names.filter((name) => name.letters === heard || (soundsAlike(heard, sound, name) &&
+        shorter.every((part) => editDistance(part, name.letters) > editDistance(heard, name.letters))))
       if (matches.length !== 1) continue
       out += text.slice(copied, start) + matches[0]!.term
       copied = end
