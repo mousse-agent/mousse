@@ -43,7 +43,8 @@ function world() {
   const services = {
     harness: {
       oneShot,
-      listedLlmProviders: () => [{ id: 'claude', instanceId: 'p1', label: 'Claude', models: [{ id: 'small', label: 'Small' }, { id: 'big', label: 'Big' }, { id: 'mute', label: 'Mute', title: { state: 'unavailable' } }] }]
+      admitsOneShot: (_instanceId: string, model: string, op: string) => op === 'voice_learning' && model !== 'mute',
+      listedLlmProviders: () => [{ id: 'claude', instanceId: 'p1', label: 'Claude', models: [{ id: 'small', label: 'Small' }, { id: 'big', label: 'Big' }, { id: 'mute', label: 'Mute' }] }]
     },
     threads: {
       listAllThreads: () => threads,

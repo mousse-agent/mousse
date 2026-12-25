@@ -139,7 +139,8 @@ export function admit(op: OneShotOp, binding: OneShotBinding, view: AdmissionVie
   if (binding.kind === 'local_thread') {
     if (!local) return no(instanceId, 'not_local', "This thread's model is no longer a local one; the thread keeps its first line.")
     if (!binding.resident) return no(instanceId, 'local_unloaded', 'The local model is not loaded; the thread keeps its first line.')
-  } else if (local) {
+  } else if (local && op !== 'voice_learning') {
+    // Voice Learning asks only the model the person chose for it, and a local one keeps their words on their own server.
     return no(instanceId, 'local_only', 'A local model names only the threads that run on it.')
   }
   const effort = binding.kind === 'model' ? binding.effort : undefined

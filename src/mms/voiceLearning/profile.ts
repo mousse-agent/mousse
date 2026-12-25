@@ -14,7 +14,7 @@ export function profileVoiceLearning(services: MmsProfileServices, homeDir: stri
   const models = (): VoiceLearningModelOption[] =>
     (services.harness?.listedLlmProviders({ kind: 'device' }) ?? []).flatMap(({ instanceId, label, models: listed }) =>
       instanceId
-        ? listed.filter((model) => model.title?.state !== 'unavailable').map((model) => ({ providerId: instanceId, providerLabel: label, modelId: model.id, label: model.label }))
+        ? listed.filter((model) => services.harness?.admitsOneShot?.(instanceId, model.id, 'voice_learning')).map((model) => ({ providerId: instanceId, providerLabel: label, modelId: model.id, label: model.label }))
         : [])
   const service = new VoiceLearningService({
     homeDir,
