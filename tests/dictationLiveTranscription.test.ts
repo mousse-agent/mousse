@@ -245,21 +245,62 @@ describe('words while the user speaks', () => {
     expect(await text).toBe('Ask not what it is.')
   })
 
-  it('a turn cut before the pause, or after a dropped one, never gets the pass of other sound', async () => {
+  it('a word that starts in the last milliseconds the pass heard is not taken for quiet', async () => {
+    const { live, passes, hear } = await dictate()
+    // 64 ms at a time, the pass ends 16 ms into the next word, inside a 20 ms window that is not measured yet.
+    const sound = new Float32Array(Math.round(1.536 * RATE))
+    sound.set(speech(1))
+    sound.set(speech(0.336), 1.2 * RATE)
+    hear(sound.subarray(0, 1024 * 16))
+    await passes[0]!.answer('one')
+    hear(sound.subarray(1024 * 16))
+    expect(passes[1]!.seconds).toBeCloseTo(1.216)
+    const text = live.flush()
+    await passes[1]!.answer('one')
+    await vi.waitFor(() => expect(passes).toHaveLength(3))
+    await passes[2]!.answer('one two')
+    expect(await text).toBe('one two')
+  })
+
+  it('a turn cut before the pause does not get the pass over the whole', async () => {
     const { live, passes, hear } = await dictate()
     hear(speech(1.6))
+    await passes[0]!.answer('Both')
+    hear(silence(0.3))
+    const text = live.flush(RATE)
+    await passes[1]!.answer('Both halves.')
+    await vi.waitFor(() => expect(passes).toHaveLength(3))
+    await passes[2]!.answer('The first half.')
+    expect(await text).toBe('The first half.')
+  })
+
+  it('a turn after a dropped one does not get its pass', async () => {
+    const { live, passes, hear } = await dictate()
+    hear(speech(1.5))
     await passes[0]!.answer('dropped')
     hear(silence(0.3))
+    await passes[1]!.answer('dropped')
     live.discard()
-    hear(speech(1.6))
-    hear(silence(0.3))
-    await passes[1]!.answer('dropped too')
-    hear(silence(0.1))
-    const text = live.flush(Math.round(2.9 * RATE))
-    await passes[2]!.answer('Both halves.')
-    await vi.waitFor(() => expect(passes).toHaveLength(4))
-    await passes[3]!.answer('The first half.')
-    expect(await text).toBe('The first half.')
+    // No pass of its own, so only the dropped one could stand in.
+    engine.state = 'loading'
+    hear(speech(1.5))
+    hear(silence(0.8))
+    const text = live.flush()
+    await vi.waitFor(() => expect(passes).toHaveLength(3))
+    await passes[2]!.answer('The next turn.')
+    expect(await text).toBe('The next turn.')
+  })
+
+  it('a cancelled recording is not heard again when its pause pass fails', async () => {
+    const { live, passes, hear } = await dictate()
+    hear(speech(1.5))
+    await passes[0]!.answer('one')
+    hear(silence(0.8))
+    void live.flush()
+    await Promise.resolve()
+    live.cancel()
+    await passes[1]!.fail()
+    expect(passes).toHaveLength(2)
   })
 
   it('a model too slow for a piece makes no pass over one as long, until it is fast again or a long pause comes', async () => {
