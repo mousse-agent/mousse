@@ -930,6 +930,8 @@ export function profileGroups(profile: string) {
     if (event.reason === 'ended') noteCoverage(event.groupId)
     if (event.groupId !== watching) {
       others.changed(event)
+      // An answer to an ownership offer is a message there, and has to be handled within a minute.
+      if (event.reason === 'message') state().bumpTransferSignal()
       if (event.reason === 'ended' && (event.error === 'access_denied' || event.error === 'trust_failed')) showRefused(event.groupId)
       return
     }
