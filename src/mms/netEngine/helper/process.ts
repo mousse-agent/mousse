@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { engineLimits, packagedBuild } from '../limits'
+import { ENGINE_LIMIT_DEFAULTS, engineLimits, packagedBuild } from '../limits'
 import { PLUS_URL_VARIABLE, plusUrl } from '../plusAddress'
 import type { AppPipe } from './appChannel'
 
@@ -167,14 +167,16 @@ export interface LaunchedHelper {
 }
 
 /**
- * Room for many devices at once. The helper lends the app send credit from one pool, up to 256 KiB for each open stream,
- * idle ones included. Its own defaults (8 MiB, 128 streams on all connections together) run out at 32 open streams: the
- * next device's hello is then never answered, and it stays on "connecting". Each pool here covers every stream that may
- * be open: 512 for apps and 256 for control on the first, 64 for bots on the second. It is a bound, not memory set aside.
+ * Room for many devices at once, with as many places on each connection as the app counts. The helper lends the app send
+ * credit from one pool, up to 256 KiB for each open stream, idle ones included. Its own defaults (8 MiB, 128 streams on
+ * all connections together) run out at 32 open streams: the next device's hello is then never answered, and it stays on
+ * "connecting". Each pool here covers every stream that may be open: 640 for apps (ten full connections) and 256 for
+ * control on the first, 64 for bots on the second. It is a bound, not memory set aside.
  */
 const MANY_DEVICES: Readonly<Record<string, string>> = {
-  MOUSSE_NET_STREAMS_PER_ENDPOINT: String(512),
-  MOUSSE_NET_APP_CREDIT_BUDGET_BYTES: String((512 + 256) * 256 * 1024),
+  MOUSSE_NET_STREAMS_PER_CONNECTION: String(ENGINE_LIMIT_DEFAULTS.appStreamsPerConnection),
+  MOUSSE_NET_STREAMS_PER_ENDPOINT: String(640),
+  MOUSSE_NET_APP_CREDIT_BUDGET_BYTES: String((640 + 256) * 256 * 1024),
   MOUSSE_NET_APP_CREDIT_BOT_RESERVE_BYTES: String(64 * 256 * 1024)
 }
 

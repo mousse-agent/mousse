@@ -643,6 +643,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse now starts faster after an update or a restart when you have long bot chats.
 - When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 - Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
+- You can have many more threads, terminals and web pages of another computer open at once, and a thread you open no longer waits behind pictures that are still loading. Before, after about a dozen threads with a terminal the next one stayed empty.
 - A bot that waits for a key or password now reads what you write to it at once, and its card stays open. Before, your message could wait 10 minutes.
 - When you ask another model with "ask" or @, your question now shows as your own message in that review. It leaves the message box as soon as you send it, and comes back only if the review could not start.
 - A task an agent sends to a busy subagent now shows as that agent's while it waits, not as your own message.

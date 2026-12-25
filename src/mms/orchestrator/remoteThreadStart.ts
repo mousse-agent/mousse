@@ -31,7 +31,6 @@ export const REMOTE_START_TRANSIENT: ReadonlySet<string> = new Set([
   'rate_limited',
   'cancelled',
   'outcome_uncertain',
-  'result_expired',
   'bad_reply',
   'bridge_off'
 ])

@@ -81,6 +81,8 @@ export interface EngineDirectoryPort {
   computerStatus?(node: NodeId): ComputerStatus | undefined
   /** Hears each computer whose status changed, or went with its pairing. */
   onComputerStatus?(listener: (node: NodeId) => void): () => void
+  /** Hears each computer to which something that stays open waits for a place (`EngineConnection.onFull`). */
+  onFull?(listener: (node: NodeId) => void): () => void
   /** Opens one live view of a thread's or bot's browser there (a bulk stream); `peer_offline` when not connected. */
   openBrowserView?(node: NodeId, whose: 'thread' | 'bot'): EngineStream
   online(node: NodeId): boolean
@@ -345,6 +347,11 @@ export class PeerDirectory {
   /** Hears each engine pairing whose status changed. */
   onStatus(listener: (node: NodeId) => void): () => void {
     return this.options.engine()?.onComputerStatus?.(listener) ?? (() => undefined)
+  }
+
+  /** Hears each engine pairing to which something that stays open waits for a place. */
+  onFull(listener: (node: NodeId) => void): () => void {
+    return this.options.engine()?.onFull?.(listener) ?? (() => undefined)
   }
 
   /**

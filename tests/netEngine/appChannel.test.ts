@@ -15,7 +15,7 @@ import {
   type AppPipe,
   type HandleSink
 } from '../../src/mms/netEngine/helper/appChannel'
-import { EngineHelper, isDirectClient } from '../../src/mms/netEngine/helper/connections'
+import { EngineHelper, classOf, isDirectClient } from '../../src/mms/netEngine/helper/connections'
 import { engineLimits, HELPER_READ_AHEAD_BYTES } from '../../src/mms/netEngine/limits'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { encodeMessage } from '../../src/mms/netEngine/session/frame'
@@ -718,7 +718,7 @@ describe('the helper, as the app sees it', () => {
       await new Promise((resolve) => setImmediate(resolve))
     }
 
-    // Run well past `STREAMS_PER_CONNECTION` (32) views, one after another.
+    // Run well past `STREAMS_PER_CONNECTION` views, one after another.
     for (let i = 0; i < cap + 12; i += 1) {
       let caughtUp = false
       const sub = client.view({ kind: 'thread', threadId: `t${i}` }, {
@@ -965,6 +965,46 @@ describe('the helper, as the app sees it', () => {
     expect(opens().at(-1)!.label).toBe('mousse.sub')
     waiting.reset('cancelled')
     channel.close()
+  })
+
+  it('says so when something that stays open finds no place, and gives it the place that is given up for it', async () => {
+    const { appStreamsPerConnection: cap, appCallReserve: reserve, botStreamsPerConnection: botCap } = engineLimits()
+    const p = pipe()
+    const channel = new AppChannel(p.app)
+    let outbound!: EngineConnection
+    new EngineHelper(channel, {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) => void (outbound = connection),
+      name: () => 'Desk'
+    })
+    const opens = () =>
+      p.written
+        .filter((frame) => frame.type === FRAME_JSON)
+        .map((frame) => JSON.parse(frame.body.toString('utf8')) as { id: number; op: string; label?: string })
+        .filter((message) => message.op === 'stream.open')
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+    const views = Array.from({ length: cap - reserve }, () => outbound.open('mousse.sub'))
+    for (const open of opens()) p.push(jsonFrame({ re: open.id, handle: 100 + open.id }))
+    await new Promise((resolve) => setImmediate(resolve))
+    let asked = 0
+    outbound.onFull = () => {
+      asked += 1
+      views.shift()!.reset('cancelled')
+    }
+    // A bot's streams have places of their own, and a call has the ones kept for calls: neither asks for a view's.
+    for (let i = 0; i <= botCap; i += 1) outbound.open('mousse.botsub')
+    outbound.open('mousse.rpc', 'projects.list')
+    expect(asked).toBe(0)
+    outbound.open('mousse.tunnel')
+    expect(asked).toBe(1)
+    expect(opens().at(-1)!.label).toBe('mousse.tunnel')
+    channel.close()
+  })
+
+  it('sends what opening a thread reads beside its view ahead of pictures and files', () => {
+    expect(classOf('mousse.rpc', 'routed.thread.snapshot', { threadId: 't1', transcript: false })).toBe('interactive')
+    expect(classOf('mousse.rpc', 'routed.thread.snapshot', { threadId: 't1' })).toBe('bulk')
+    expect(classOf('mousse.rpc', 'routed.thread.messageImage', { threadId: 't1' })).toBe('bulk')
   })
 
   it("keeps a connection's hello out of the call places: every one of them still opens beside it", () => {

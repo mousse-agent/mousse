@@ -147,7 +147,7 @@ export const LOOPBACK_TUNNELS_MAX = 128
 export const LOOPBACK_OPENS_PER_MINUTE = 1_200
 /**
  * `loopback` tunnels this computer keeps open to one other computer at once; more wait for one to end. Each is a
- * stream of the connection, which has 32 places for calls, subscriptions and tunnels together, so the browser never
+ * stream of the connection, which has 64 places for calls, subscriptions and tunnels together, so the browser never
  * takes the places a thread's calls need.
  */
 export const LOOPBACK_CLIENT_TUNNELS_PER_NODE = 16

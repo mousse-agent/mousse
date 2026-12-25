@@ -34,6 +34,7 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
   const link = fakeLink({ ownerOnCaller: node, callerOnOwner: caller, grant: '1', endpoint: 'e' })
   const pages = new ReplyPages({ now: () => Date.now() })
   const dispatched: string[] = []
+  let forgotten = 0
   new EngineHost(link.inbound, {
     gate: () => undefined,
     check: () => undefined,
@@ -66,7 +67,7 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
           return { routed: versions, ...(options.blob ? { replyBlob: ROUTED_REPLY_BLOB_VERSION } : {}) }
         if (method === 'routed.thread.replyImage') {
           const paged = pages.hold(caller, { ok: true, result: picture } satisfies RoutedReply)
-          if (options.forget) pages.dropCaller(caller)
+          if (options.forget && (forgotten += 1) === 1) pages.dropCaller(caller)
           return { ok: true, paged }
         }
         if (method === 'routed.page') {
@@ -110,9 +111,10 @@ describe('a paged reply from a computer that reads it whole on the bulk lane', (
     expect(c.dispatched.filter((method) => method === 'routed.page').length).toBeGreaterThan(25)
   })
 
-  it('says the answer expired when the computer no longer holds it', async () => {
+  it('is asked for again when the computer let go of it before it was read', async () => {
     const c = computer({ blob: true, serves: true, forget: true })
-    await expect(c.read()).rejects.toMatchObject({ code: 'result_expired' })
+    expect(await c.read()).toEqual(picture)
+    expect(c.dispatched.filter((method) => method === 'routed.thread.replyImage')).toHaveLength(2)
   })
 })
 

@@ -4,9 +4,9 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ReplyPages } from '../../../../src/mms/bridge/routed/pages'
-import { ROUTED_PAGES_PER_CALLER, type RoutedReply } from '../../../../src/shared/bridge/routed'
+import { ROUTED_LARGE_READS_PER_CALLER, ROUTED_PAGES_PER_CALLER, ROUTED_PAGES_TTL_MS, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { cleanup } from '../hub/fixture'
-import { routedOwner } from './routedFixture'
+import { repo, routedOwner } from './routedFixture'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -55,6 +55,46 @@ describe('the owner keeps a few paged results for a minute', () => {
     expect(pages.page(a, fifth.id, fifth.pages)).toBeUndefined()
     expect(pages.page(a, fifth.id, -1)).toBeUndefined()
   })
+
+  it('never lets go of a result while it is read whole, for a newer one or for the time it takes', () => {
+    clock.t = 1_000_000
+    const pages = new ReplyPages(clock)
+    const a = 'nod_aaaaaaaaaaaaaaaaaaaaaaaaaa' as never
+    // As many of the largest pieces of a file (8 MiB, a third more as text) as there are large reads at once.
+    const largest = reply(Math.ceil((8 * MIB) / 3) * 4)
+    const reads = Array.from({ length: ROUTED_LARGE_READS_PER_CALLER }, () => pages.read(a, pages.hold(a, largest).id)!)
+    expect(() => pages.hold(a, largest)).toThrow(expect.objectContaining({ code: 'rate_limited' }))
+    // A slow link takes longer than a result is otherwise kept.
+    clock.t += ROUTED_PAGES_TTL_MS + 1
+    pages.hold(a, reply(100_000))
+    expect(reads.map((read) => read.held())).toEqual(reads.map(() => true))
+    reads[0]!.release()
+    pages.hold(a, largest)
+    expect(reads.map((read) => read.held())).toEqual([false, ...reads.slice(1).map(() => true)])
+  })
+})
+
+describe('what a computer reads from another at once', () => {
+  it('refuses one large read too many as busy, and still answers what opening a thread reads', async () => {
+    const { call, ok, thread, f } = await routedOwner()
+    const path = repo()
+    const { id: threadId } = thread('Files', f.mms.projects.openProject(path).id, path)
+    let finish = (): void => undefined
+    const slow = new Promise<void>((resolve) => (finish = resolve))
+    const reading = vi.spyOn(f.mms.fileService, 'readFileDetails').mockImplementation(async () => {
+      await slow
+      throw new Error('gone')
+    })
+    const stuck = Array.from({ length: ROUTED_LARGE_READS_PER_CALLER }, () => call('files.read', { threadId, path: 'a.txt' }))
+    try {
+      await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(ROUTED_LARGE_READS_PER_CALLER))
+      await expect(call('thread.snapshot', { threadId })).rejects.toMatchObject({ code: 'rate_limited' })
+      expect(await ok('thread.snapshot', { threadId, transcript: false })).toMatchObject({ agents: [], tasks: [] })
+    } finally {
+      finish()
+      await Promise.all(stuck)
+    }
+  }, 60_000)
 })
 
 describe('a long thread read from another computer', () => {

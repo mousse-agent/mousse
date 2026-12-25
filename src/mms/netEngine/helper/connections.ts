@@ -2,7 +2,7 @@ import { NetError } from '../../../shared/net/errors'
 import { remoteCallWait } from '../../diagnostics/remoteCallTiming'
 import { logBusy } from '../../log/busy'
 import type { NodeId } from '../../../shared/net'
-import { ROUTED_LARGE_READS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../../shared/bridge/routed'
+import { THREAD_VIEW_STREAM_METHOD, isRoutedLargeRead, routedMethodOf, routedNetMethod } from '../../../shared/bridge/routed'
 import { relayDestination } from '../../../shared/netEngine/routes'
 import { engineLimits } from '../limits'
 import {
@@ -24,13 +24,12 @@ import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice, type NetEngi
  * the helper counts as bulk whatever it is told), a thread's (`THREAD_VIEW_STREAM_METHOD`) and loopback tunnels, else
  * interactive.
  */
-export function classOf(label: EngineLabel, method?: string): StreamClass {
+export function classOf(label: EngineLabel, method?: string, params?: unknown): StreamClass {
   if (label === 'mousse.blob' || label === 'mousse.put' || label === 'mousse.botview') return 'bulk'
   if (label === 'mousse.tunnel' && method === 'loopback') return 'bulk'
-  if (label === 'mousse.rpc' && method && (LARGE.has(method) || method === THREAD_VIEW_STREAM_METHOD)) return 'bulk'
+  if (label === 'mousse.rpc' && method && (isRoutedLargeRead(routedMethodOf(method) ?? '', params) || method === THREAD_VIEW_STREAM_METHOD)) return 'bulk'
   return 'interactive'
 }
-const LARGE = new Set(ROUTED_LARGE_READS.map(routedNetMethod))
 
 type Event = { kind: 'data'; bytes: Uint8Array } | { kind: 'end'; reason?: string }
 
@@ -364,6 +363,7 @@ export class HelperConnection implements EngineConnection {
   readonly slots: ConnectionSlots
   /** A stream opened here ended because the grant it was served under is gone (`EngineHelper.grantGone`). */
   onRevoked?: () => void
+  onFull?: () => void
   constructor(
     private readonly channel: AppChannel,
     /** The helper's number for the connection: per spawn, never reused. */
@@ -384,11 +384,11 @@ export class HelperConnection implements EngineConnection {
     this.slots = slots ?? new ConnectionSlots()
   }
 
-  open(label: EngineLabel, method?: string): EngineStream {
+  open(label: EngineLabel, method?: string, params?: unknown): EngineStream {
     if (!this.open_) throw new NetError('peer_offline')
     // The wait for a place on this side, if there is one: it ends with the place, a refusal or the stream itself.
     let placed: (() => void) | undefined
-    const stream: HelperStream = new HelperStream(label, classOf(label, method), this.channel, () => {
+    const stream: HelperStream = new HelperStream(label, classOf(label, method, params), this.channel, () => {
       placed?.()
       this.released(stream)
     })
@@ -430,6 +430,7 @@ export class HelperConnection implements EngineConnection {
         placed?.()
         start()
       })
+      if (LONG_LIVED.has(label) && !isBotLabel(label)) this.onFull?.()
     }
     return stream
   }
