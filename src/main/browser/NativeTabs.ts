@@ -1753,6 +1753,9 @@ export class NativeTabs {
   }
 
   release(window: BrowserWindow): void {
+    // Mousse is exiting and the hidden window went first: no tab has anywhere to go, and an error here would hold the
+    // exit in Electron's error box.
+    if (this.host.isDestroyed()) return
     for (const [id, { mount }] of this.tabs) {
       if (mount.kind !== 'hidden' && mount.window === window) this.mount(id, { kind: 'hidden' })
     }
