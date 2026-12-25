@@ -80,6 +80,7 @@ import { budgetLimitsOf, RunCounterBook, type CounterScope, type SpendScope } fr
 import { definitionAuthorityDigest, type DefinitionAuthority } from '../agentDefinitions/definitionGate'
 import {
   effectivePermissionMode,
+  missingPermissionMode,
   normalizePermissionMode,
   supportedPermissionModes,
   type EffectivePermissionMode,
@@ -221,6 +222,16 @@ export interface HarnessGateway {
    * about a change before the turn is admitted.
    */
   previewPermissionMode(resolved: ResolvedTurnSelection, requested: PermissionMode, cwd?: string | null): EffectivePermissionMode
+  /**
+   * Refuses (`permission_mode_unenforceable`) a mode the instance doesn't have now, read as a turn reads it. An unknown
+   * instance refuses nothing here: its turn says what is wrong with it.
+   */
+  requirePermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): void
+  /**
+   * The mode itself, or the nearest stricter one the instance has: for a mode nobody named for this model (a default, or
+   * the mode of the thread that starts a subagent). With none stricter the mode stays, and its turn is refused.
+   */
+  fitPermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): PermissionMode
   /**
    * Whether the instance can enforce `policy` now (its live caps, the model's spend facts, and
    * whether its runtime holds a bot authority), as turn admission will decide: the bot editor's
@@ -2169,6 +2180,24 @@ export class Harness implements HarnessGateway {
     return this.resolvePermissionMode(record, record ? this.recordCaps(record) : resolved.caps, requested, cwd ?? undefined).effective
   }
 
+  requirePermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): void {
+    const record = this.modeRecord(instanceId)
+    if (!record) return
+    const limits = this.permissionLimitsOf(record, cwd ?? undefined)
+    const supported = supportedPermissionModes(this.recordCaps(record), limits)
+    if (!supported.includes(mode))
+      throw harnessAppError(permissionModeRefusal(missingPermissionMode(this.displayName(record), mode, supported, limits), supported, record.instanceId))
+  }
+
+  fitPermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): PermissionMode {
+    const record = this.modeRecord(instanceId)
+    return record ? this.resolvePermissionMode(record, this.recordCaps(record), mode, cwd ?? undefined).effective.mode ?? mode : mode
+  }
+
+  private modeRecord(instanceId: string | undefined): InstanceRecord | undefined {
+    return instanceId ? this.recordOrUndefined(this.movedTarget(instanceId) ?? instanceId) : undefined
+  }
+
   /** What limits the instance's permission modes right now; a runtime that reports nothing is unlimited. */
   private permissionLimitsOf(record: InstanceRecord, cwd?: string): PermissionLimits | undefined {
     try {
@@ -2866,7 +2895,7 @@ export class Harness implements HarnessGateway {
       const models = visible.models.map((model) => ({ ...model, title: this.titleListingOf(instanceId, model.id, view) }))
       const { toolControl, autoPermissionMode } = this.recordCaps(record)
       const limits = this.permissionLimitsOf(record)
-      const listed = { ...visible, models, instanceId, caps: { toolControl, autoPermissionMode }, ...(limits ? { permissionLimits: limits } : {}) }
+      const listed = { ...visible, models, instanceId, modes: supportedPermissionModes({ toolControl, autoPermissionMode }, limits), caps: { toolControl, autoPermissionMode }, ...(limits ? { permissionLimits: limits } : {}) }
       // In the order the pickers have always shown: model APIs (fixed-id entries) by name, then agents.
       ;(record.driver.instanceIdFor ? apis : agents).push(listed)
     }

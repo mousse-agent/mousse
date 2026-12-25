@@ -196,7 +196,7 @@ export const ROUTED_AGENT_SCHEDULE_METHODS: Readonly<Record<string, number>> = O
  * `threads.archive` takes it too, apart (`ROUTED_AGENT_ARCHIVE_SINCE`).
  */
 export const ROUTED_AGENT_METHODS: Readonly<Record<string, number>> = Object.freeze({
-  'threads.create': 9,
+  'threads.create': 10,
   'threads.setModel': 5,
   'threads.setPermissionMode': 5,
   'orchestrator.send': 15,
@@ -239,7 +239,7 @@ export const ROUTED_AGENT_ARCHIVE_SINCE = 4
  * that computer records as started by that agent and holds to its "agents may work here" setting. Apart from
  * `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is; a caller never sends an agent's fork to an older owner.
  */
-export const ROUTED_AGENT_FORK_SINCE = 5
+export const ROUTED_AGENT_FORK_SINCE = 6
 
 /** A row whose newest version, `version`, is the one that takes `agent` as it is now. */
 const takingMark = (version: number): RowExtra => ({ version, since: { [ROUTED_AGENT_KEY]: version } })
@@ -810,10 +810,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 3: `agent`, an agent's fork (`ROUTED_AGENT_FORK_SINCE`): the fork is that agent's there. Never a side chat.
   // Version 4: `seedFrom` removed; forks pick their checkpoint or head automatically.
   // Version 5: `agent` as `orchestrator.send` version 15.
+  // Version 6: `permissionMode` and `model`, a person's, which the fork has instead of its source's. A mode the model's agent
+  // doesn't have is refused (`permission_mode_unenforceable`) and no fork is made. Neither key is ever dropped.
   'thread.fork': write(
     'thread',
-    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', ROUTED_AGENT_KEY], { keys: 'routed', result: { threads: ['thread.id', 'fork.id'] } },
-    { threadIds: ['sourceThreadId'], version: ROUTED_AGENT_FORK_SINCE, since: { sideChat: 2, [ROUTED_AGENT_KEY]: ROUTED_AGENT_FORK_SINCE } }
+    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', 'permissionMode', 'model', ROUTED_AGENT_KEY], { keys: 'routed', result: { threads: ['thread.id', 'fork.id'] } },
+    { threadIds: ['sourceThreadId'], version: ROUTED_AGENT_FORK_SINCE, since: { sideChat: 2, permissionMode: 6, model: 6, [ROUTED_AGENT_KEY]: ROUTED_AGENT_FORK_SINCE } }
   ),
   'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], { keys: 'routed', result: { threads: ['thread.id'] } }, {
     threadIds: ['forkThreadId']
@@ -999,16 +1001,21 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // made at once (`MmsRemoteBackend.createThread`). Never droppable: an owner from before it makes nothing early, and the
   // chat is made at Send as before.
   // Version 9: `agent` as `orchestrator.send` version 15.
+  // Version 10: `model` and `permissionMode`, so a thread is made with both in one step. A mode the model's agent doesn't have
+  // is refused (`permission_mode_unenforceable`) and no thread is made. An agent's create takes a mode up to the agent's
+  // own, and the thread gets the nearest stricter one its model has. Neither key is ever dropped. A chat made early
+  // (`prepare`) may leave both out: its mode is a choice until its first turn starts (`permissionModeSettled`), and the
+  // first message's `expect.permissionMode` is that choice.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare'],
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare', 'model', 'permissionMode'],
     // A window here may also say which bot answers (`answeredAs`); another computer may not (it is not a key here).
     { ...THREAD_AND_PROJECT, params: { bots: ['answeredAs.botId'] } },
     {
       via: 'backend',
       required: ['name'],
       version: ROUTED_AGENT_METHODS['threads.create'],
-      since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.create'], hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7, prepare: 8 }
+      since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.create'], hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7, prepare: 8, model: 10, permissionMode: 10 }
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], THREAD_AND_PROJECT, { required: ['name'] }),

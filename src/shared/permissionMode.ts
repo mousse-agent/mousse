@@ -1,5 +1,5 @@
 import type { HarnessCaps } from './harness/types'
-import type { ChatMessage } from './types'
+import type { ChatMessage, Thread } from './types'
 
 /**
  * How much an agent may do in a thread without asking: `ask` (commands and edits ask), `accept_edits`
@@ -98,6 +98,23 @@ export function supportedPermissionModes(caps: Partial<Pick<HarnessCaps, 'toolCo
     !limits.unavailable?.[mode])
 }
 
+/**
+ * Whether the thread's mode is fixed: its first message was taken, or it is a fork, which has messages from the start.
+ * Before that the mode is only a choice, made with the thread or by its first message (`orchestrator.send`
+ * `expect.permissionMode`). After it, the way to another mode is a fork.
+ */
+export function permissionModeSettled(thread: Pick<Thread, 'startedAt' | 'firstSendPending'>): boolean {
+  return thread.startedAt !== undefined && !thread.firstSendPending
+}
+
+/** What a refusal says of a mode the agent doesn't have, with the reason when something on its computer turned it off. */
+export function missingPermissionMode(agent: string, mode: PermissionMode, supported: readonly PermissionMode[], limits?: PermissionLimits): string {
+  const why = limits?.unavailable?.[mode] ?? (mode === 'full' && limits?.bypassDisabled ? 'Claude Code settings disallow bypassing permissions' : undefined)
+  const has = supported.map(describePermissionMode)
+  const list = has.length > 1 ? `${has.slice(0, -1).join(', ')} and ${has.at(-1)}` : has[0]
+  return `${agent} has no ${describePermissionMode(mode)}${why ? ` (${why.replace(/\.$/, '')})` : ''}.${list ? ` It has ${list}.` : ''}`
+}
+
 export type EffectivePermissionMode =
   | { mode: PermissionMode; reason?: string; refused?: undefined }
   | { refused: true; reason: string; mode?: undefined }
@@ -129,7 +146,7 @@ export function effectivePermissionMode(
       ?? (requested === 'full' && limits?.bypassDisabled ? 'Claude Code settings disallow bypassing permissions' : `${agent} cannot enforce ${describePermissionMode(requested)}`)
     return { mode: nearest, reason }
   }
-  return { refused: true, reason: `${agent} approves tools itself; set this thread to Full access or pick another agent.` }
+  return { refused: true, reason: missingPermissionMode(agent, requested, supported, context.limits) }
 }
 
 /** The slice of a thread the lineage ceiling reads. */

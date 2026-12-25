@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { NetError, type NodeId } from '../../../shared/net'
 import { accessPresetOf } from '../../../shared/net/accessPresets'
-import { isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import {
   ROUTED_AGENT_BODY_MAX,
   ROUTED_AGENT_BOT_KEY,
@@ -95,7 +95,7 @@ export function parseRoutedAgentBot(value: unknown): { id: string; name: string;
 
 /** The keys a marked call may carry besides the target and the mark; anything else a person's call takes is refused. */
 const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
-  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'readOnly', 'inheritDefault'],
+  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'readOnly', 'inheritDefault', 'model', 'permissionMode'],
   'threads.setModel': ['threadId', 'model', 'ifRevision'],
   'threads.setPermissionMode': ['threadId', 'mode', 'ifRevision'],
   'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_JOIN_KEY],
@@ -316,10 +316,13 @@ export class RemoteAgentCalls {
     // Read-only is a kind of subagent: a thread an agent hands off is never asked to be held read-only.
     if (params.readOnly === true && params.subagent !== true) throw new DomainRpcError('invalid_params', 'readOnly is for a subagent: send subagent: true with it.')
     const title = cleanRemoteSenderTitle(call.mark.title)
-    const { subagent, inheritDefault, readOnly, ...create } = params
+    const { subagent, inheritDefault, readOnly, permissionMode: asked, ...create } = params
+    if (asked !== undefined && !isPermissionMode(asked)) throw new DomainRpcError('invalid_params', 'permissionMode is not a permission mode.')
+    if (asked && isStricter(call.mark.mode, asked))
+      throw new DomainRpcError('agent_mode_above_thread', `An agent starts a thread in ${describePermissionMode(call.mark.mode)} at most: the mode it runs in.`, { ceiling: call.mark.mode })
     const threadMode = inheritDefault
       ? narrowPermissionMode(mode, normalizePermissionMode(this.deps.services.settings.get().permissions.defaultMode))
-      : mode
+      : narrowPermissionMode(mode, asked)
     return call.createThread(create, {
       agent: { thread: call.mark.thread, title, mode: threadMode, ...(subagent === true ? { subagent: true as const } : {}) },
       permissionMode: threadMode,

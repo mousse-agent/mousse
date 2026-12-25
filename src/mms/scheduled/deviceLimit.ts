@@ -8,6 +8,10 @@ export interface DeviceLimitDeps {
   orchestrator: { scheduledCreatorCeiling(threadId?: string): PermissionMode }
 }
 
+/** The refusal of a mode a person on another computer picks above what this one lets that device use. */
+export const deviceModeRefusal = (limit: PermissionMode): DomainRpcError =>
+  new DomainRpcError('permission_mode_above_ceiling', `This computer lets your device use ${describePermissionMode(limit)} at most.`, { limit, reason: 'device_limit' })
+
 /**
  * Run now, Resume and Resend from another computer (also an update that turns it on): the job's runs may not be wider
  * than what this computer lets that device run (its limit may have been lowered since the job was made, or the job may

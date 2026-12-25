@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_PERMISSION_MODE, effectivePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, permissionCeilingOf, permissionModeAllows, supportedPermissionModes } from '../src/shared/permissionMode'
+import { DEFAULT_PERMISSION_MODE, describePermissionMode, effectivePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, permissionCeilingOf, permissionModeAllows, supportedPermissionModes } from '../src/shared/permissionMode'
 import { BRIDGE_REMOTE_METHODS } from '../src/mms/bridge/remote/capabilities'
 import type { DriverContext } from '../src/mms/harness/driver'
 import { CODEX_CAPS, CODEX_PERMISSION_LIMITS, codexDriver } from '../src/mms/harness/drivers/codex'
@@ -75,7 +75,7 @@ describe('permission modes', () => {
     for (const mode of ['ask', 'accept_edits'] as const) {
       const refused = effectivePermissionMode(mode, generic, { agent: 'Gemini' })
       expect(refused).toMatchObject({ refused: true })
-      expect(refused.reason).toBe('Gemini approves tools itself; set this thread to Full access or pick another agent.')
+      expect(refused.reason).toBe(`Gemini has no ${describePermissionMode(mode)}. It has Full access.`)
     }
   })
 

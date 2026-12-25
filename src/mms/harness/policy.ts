@@ -255,7 +255,10 @@ export function mapNeutralTools(
   return unmapped.length ? { ok: false, unmapped } : { ok: true, names }
 }
 
-/** The typed refusal of a turn whose permission mode the instance cannot enforce. */
+/**
+ * The one refusal of a permission mode the model's agent doesn't have: making a thread, forking it, changing its model,
+ * and a turn. `supportedModes` says which modes it has.
+ */
 export function permissionModeRefusal(message: string, supported: readonly PermissionMode[], instanceId?: string): HarnessError & { code: 'permission_mode_unenforceable' } {
   return { code: 'permission_mode_unenforceable', message, supportedModes: [...supported], ...(instanceId ? { instanceId } : {}) }
 }

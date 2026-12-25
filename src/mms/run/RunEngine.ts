@@ -5,6 +5,7 @@ import { commonStarter, readStarter, type Starter } from '../../shared/accessByP
 import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
 import { isStricter, type PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
+import type { ModelOverride } from '../../shared/providerInstances'
 import type { SubagentForkOrigin } from '../../shared/subagents'
 import { DaemonEpoch } from './DaemonEpoch'
 import { CommandRejection, fail, reject, RunStoreError } from './db/RunStoreError'
@@ -435,6 +436,9 @@ export interface ForkThreadRequest {
   clientRequestId: string
   /** A side chat (`ThreadLineage.relationship: 'side'`): the fork lives in the source's side panel, not in any list. */
   sideChat?: boolean
+  /** The mode and the model a person chose for the fork; absent: its source's. */
+  permissionMode?: PermissionMode
+  model?: ModelOverride
   /** The thread whose agent or bot made the fork (`ForkStarter`); absent for a person's fork. */
   startedBy?: ForkStarter
   /** An agent on another computer made the fork (`ForkRemoteAgent`): written with the fork thread itself. */
@@ -493,7 +497,7 @@ export function narrowestAccess(tasks: ReadonlyArray<Pick<DelegationRecord, 'acc
 /** A thread the engine asks its host to create: a delegated child or a fork. */
 export type ThreadCreation =
   | { kind: 'delegation'; request: DelegationRequest }
-  | { kind: 'fork'; threadId: string; sourceThreadId: string; sourceRunId: string; title?: string; sideChat?: boolean; startedBy?: ForkStarter; remoteAgent?: ForkRemoteAgent }
+  | { kind: 'fork'; threadId: string; sourceThreadId: string; sourceRunId: string; title?: string; sideChat?: boolean; permissionMode?: PermissionMode; model?: ModelOverride; startedBy?: ForkStarter; remoteAgent?: ForkRemoteAgent }
 
 /** Source runs a fork may start after (SPEC §16.2): never `running` or `uncertain`. */
 export const FORKABLE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
@@ -2358,6 +2362,8 @@ un_time_limits). */
           sourceRunId: source.runId,
           title: input.title,
           ...(input.sideChat ? { sideChat: true } : {}),
+          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+          ...(input.model ? { model: input.model } : {}),
           ...(input.startedBy ? { startedBy: input.startedBy } : {}),
           ...(input.remoteAgent ? { remoteAgent: input.remoteAgent } : {})
         }).threadId

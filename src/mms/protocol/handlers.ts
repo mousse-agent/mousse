@@ -37,7 +37,7 @@ import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
 import { waitAcquireExecutionLease, LeaseBusyError, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
-import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
+import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, permissionModeSettled, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
 import type { Answerer } from '../run/approvalRights'
 import { isLifecycleIdentity } from '../lifecycle/ResourceLifecycleStore'
 import { ARCHIVE_BEFORE_DELETE } from '../lifecycle/threadDelete'
@@ -211,7 +211,7 @@ import { browsedRootRefusal, browsedSaveRefusal, normalizedBrowsedRoot } from '.
 import type { DomainConnectionContext } from './domainRegistry'
 import { DomainRpcError } from './domainRegistry'
 import { saveSettings } from '../settings/saveSettings'
-import { refuseAboveDeviceLimit as refuseJobAboveDeviceLimit } from '../scheduled/deviceLimit'
+import { deviceModeRefusal, refuseAboveDeviceLimit as refuseJobAboveDeviceLimit } from '../scheduled/deviceLimit'
 import { cachedUsage, CLAUDE_USAGE_ID, recordLimitReading, usageSlotList, usageStore } from '../usage/UsageStore'
 import { limitReadings } from '../usageHistory/limitReadings'
 import { LIMIT_TREND_RANGES, accountTrendProviders } from '../../shared/limitTrends'
@@ -384,6 +384,19 @@ function namedModel(ctx: HandlerContext, model: unknown, projectId: string | und
   return override
 }
 
+/**
+ * A mode a person picks for a new thread or a fork. Whether its model has it is checked where the thread is made
+ * (`HarnessGateway.requirePermissionMode`).
+ */
+function namedMode(ctx: HandlerContext, raw: unknown): PermissionMode | undefined {
+  if (raw === undefined) return undefined
+  const mode = asString(raw, 'permissionMode', 32)
+  if (!isPermissionMode(mode)) throw new DomainRpcError('invalid_params', `permissionMode must be one of ${PERMISSION_MODES.join(', ')}`)
+  const limit = ctx.connection?.bridgeCaller?.maxPermissionMode
+  if (limit && isStricter(limit, mode)) throw deviceModeRefusal(limit)
+  return mode
+}
+
 async function threadAnswerBot(ctx: HandlerContext, answer: NonNullable<ReturnType<typeof asThreadAnsweredAs>>) {
   const definition = () => {
     const bot = ctx.mms.threadAnswerBot(answer.botId)
@@ -437,8 +450,11 @@ function refuseStaleRevision(ctx: HandlerContext, threadId: string, ifRevision: 
  * `thread_settings_changed` and the current values; nothing runs. Synchronous: the engine runs it again inside its admission,
  * under the thread's lock, right before the run is committed. The guarantee comes from what the turn is then given: it
  * is pinned to the compared model and capped at the compared mode, so a later change can only narrow it.
+ *
+ * A thread that hasn't started (`permissionModeSettled`) has no mode to compare: this message chooses it (`chosenMode`),
+ * and the send writes it to the thread once the message is admitted.
  */
-function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, limit: PermissionMode | undefined): { permissionMode: PermissionMode; model?: ModelOverride } {
+function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, limit: PermissionMode | undefined): { permissionMode: PermissionMode; chosenMode?: PermissionMode; model?: ModelOverride } {
   if (!isObject(raw)) throw new DomainRpcError('invalid_params', 'expect must be an object')
   rejectUnknownKeys(raw, ['model', 'permissionMode', 'settingsRevision'])
   const mode = asString(raw.permissionMode, 'expect.permissionMode', 32)
@@ -459,7 +475,9 @@ function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, 
   const thread = ctx.mms.threads.threadOnDisk(threadId)
   if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
   const settings = ctx.mms.settings.get()
-  const ownMode = thread.permissionMode ?? normalizePermissionMode(settings.permissions?.defaultMode)
+  const chosenMode = permissionModeSettled(thread) ? undefined : mode
+  if (chosenMode && limit && isStricter(limit, chosenMode)) throw deviceModeRefusal(limit)
+  const ownMode = chosenMode ?? thread.permissionMode ?? normalizePermissionMode(settings.permissions?.defaultMode)
   const runsIn = limit ? narrowPermissionMode(ownMode, limit) : ownMode
   const runsOnRaw = thread.modelOverride ?? lastUsedChatModel(settings)
   const runsOn = runsOnRaw ? storedSelection(ctx, runsOnRaw) : undefined
@@ -475,7 +493,8 @@ function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, 
       permissionMode: runsIn,
       ...(runsOn ? { modelOverride: runsOn } : {})
     })
-  return { permissionMode: limit ? narrowPermissionMode(mode, limit) : mode, ...(runsOn ? { model: runsOn } : {}) }
+  if (chosenMode) ctx.mms.orchestrator.requirePermissionMode(threadId, runsOn, chosenMode)
+  return { permissionMode: limit ? narrowPermissionMode(mode, limit) : mode, ...(chosenMode ? { chosenMode } : {}), ...(runsOn ? { model: runsOn } : {}) }
 }
 
 /** Which of a new thread's named values the person picked (`threads.create` `picked`), from a list of field names. */
@@ -2500,38 +2519,34 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   }
   // What the creator names for the new thread: the composer passes the model and permission mode it shows, so the
   // thread is made with them and its first turn needs nothing set afterwards. Both are checked before anything is made.
-  const namedMode = p.permissionMode === undefined ? undefined : asString(p.permissionMode, 'permissionMode', 32)
-  if (namedMode !== undefined && !isPermissionMode(namedMode)) throw new DomainRpcError('invalid_params', `permissionMode must be one of ${PERMISSION_MODES.join(', ')}`)
-  const creatorDevice = ctx.connection?.bridgeCaller
-  if (namedMode && creatorDevice && isStricter(creatorDevice.maxPermissionMode, namedMode))
-    throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(creatorDevice.maxPermissionMode)} at most.`, { limit: creatorDevice.maxPermissionMode, reason: 'device_limit' })
+  const pickedMode = namedMode(ctx, p.permissionMode)
   const namedThreadModel = answer || p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
   // A window uses the project's choices. Agent and CLI creates keep the values they name or the profile defaults.
   const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
   const project = projectId ? ctx.mms.projects.getProject(projectId) : undefined
   const remembered = rememberedChoiceFor(ctx.connection, project, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
   const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
+  // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
+  // either: then the thread has no model of its own, and the composer offers the first ready one.
+  const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
+  const model = botAnswer?.model ?? namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
+  // A mode the person picked is refused when the model doesn't have it. A default gives the nearest stricter one it has.
+  if (pickedMode) ctx.mms.harness?.requirePermissionMode(model?.instanceId, pickedMode, projectPath)
+  const projectMode = project?.threadDefaults?.permissionMode
+  const defaultMode = ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller && isPermissionMode(projectMode) ? projectMode : remembered.permissionMode
+  const mode = pickedMode ?? (defaultMode && (ctx.mms.harness?.fitPermissionMode(model?.instanceId, defaultMode, projectPath) ?? defaultMode))
   reservation?.check()
-  let thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
+  const thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
     id: reservation?.id,
     worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly: localOnly || incognito, expiresAt, expiryStopsRun,
     ...(incognito ? { incognito } : {}),
     ...(started ? { started, firstSendPending: true } : {}),
     ...(worktreeStart ? { worktreeStart } : {}),
-    ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {})
+    ...(botAnswer ? { answeredAs: botAnswer.answeredAs } : {}),
+    ...(model ? { modelOverride: model } : {}),
+    ...(mode ? { permissionMode: mode } : {})
   })
   if (expiresAt) ctx.mms.threadExpiry?.reschedule()
-  // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
-  // either: then the thread has no model of its own, and the composer offers the first ready one.
-  const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
-  const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
-  if (model && !botAnswer?.model) {
-    thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
-  }
-  const projectMode = project?.threadDefaults?.permissionMode
-  const defaultMode = ctx.connection?.clientType === 'gui' && !creatorDevice && isPermissionMode(projectMode) ? projectMode : undefined
-  const mode = namedMode ?? defaultMode ?? remembered.permissionMode
-  if (mode) thread = ctx.mms.orchestrator.setThreadPermissionMode(thread.id, mode, creatorDevice ? { node: creatorDevice.node, maxPermissionMode: creatorDevice.maxPermissionMode } : undefined)
   // A named model becomes the profile's last-used model, as `threads.setModel` makes it.
   if (namedThreadModel && !sameSelection(namedThreadModel, lastUsed)) {
     ctx.mms.settings.set({ provider: { instanceId: namedThreadModel.instanceId, llmProvider: namedThreadModel.llmProvider, model: namedThreadModel.model, effort: namedThreadModel.effort, name: namedThreadModel.name } })
@@ -2543,7 +2558,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   const named: NewThreadChoice = {
     ...(worktreeEnabled !== undefined && picked.has('worktreeEnabled') ? { worktreeEnabled } : {}),
     ...(namedThreadModel && picked.has('model') ? { model: namedThreadModel } : {}),
-    ...(namedMode && picked.has('permissionMode') ? { permissionMode: namedMode as PermissionMode } : {})
+    ...(pickedMode && picked.has('permissionMode') ? { permissionMode: pickedMode } : {})
   }
   if (Object.keys(named).length) rememberPick(ctx, thread.id, named)
   const { threads: inventory, version } = ctx.mms.threads.listAllThreadsVersioned()
@@ -3820,6 +3835,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       let override: ModelOverride | undefined
       if (model !== undefined && model !== null) override = namedModel(ctx, model, ctx.mms.threads.getThread(threadId)?.projectId)
       const ifRevision = refuseStaleRevision(ctx, threadId, p.ifRevision)
+      // A thread that hasn't started chooses its mode again; one that has keeps it, on a model that has it.
+      const target = ctx.mms.threads.getThread(threadId)!
+      if (permissionModeSettled(target)) ctx.mms.orchestrator.requirePermissionMode(threadId, override, ctx.mms.orchestrator.threadPermissionMode(threadId))
       const next = ctx.mms.orchestrator.setThreadModelOverride(threadId, override, ifRevision !== undefined ? { ifRevision } : {})
       if (next && !ctx.routedAgent) {
         // The global default keeps the instance, so later default turns resolve the same agent.
@@ -4060,7 +4078,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(limit ? { permissionMode: limit } : {}),
         // A bound send runs on the model and in at most the mode that were shown, and never waits in the queue. The
         // engine compares again inside its admission, under the thread's lock, before the run is committed.
-        ...(bound ? { permissionMode: bound.permissionMode, refuseQueue: true, bindCheck: () => { boundTurnSettings(ctx, threadId, p.expect, limit) }, ...(bound.model ? { modelOverride: bound.model } : {}) } : {}),
+        ...(bound ? { permissionMode: bound.permissionMode, refuseQueue: true, bindCheck: () => { boundTurnSettings(ctx, threadId, p.expect, limit) }, ...(bound.chosenMode ? { chosenMode: bound.chosenMode } : {}), ...(bound.model ? { modelOverride: bound.model } : {}) } : {}),
         ...turnSenderOf(ctx),
         ...(refuseWhilePaused ? { refuseWhilePaused } : {}),
         ...(continuationOfRunId ? { continuationOfRunId, acknowledgeUncertain } : {})
@@ -4272,7 +4290,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'thread.fork': {
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat'])
+      rejectUnknownKeys(p, ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', 'permissionMode', 'model'])
       const sourceThreadId = asString(p.sourceThreadId, 'sourceThreadId', 256)
       const atRunOrdinal = p.atRunOrdinal === 'latest_stable'
         ? 'latest_stable' as const
@@ -4288,7 +4306,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('invalid_params', 'An incognito chat can only be forked from a Mousse window on its own computer')
       // A side chat lives in its parent's panel; a side chat has no panel of its own to hold one.
       if (sideChat && isSideChatThread(source)) throw new DomainRpcError('invalid_params', 'A side chat cannot have side chats of its own.')
-      const forked = await asRpcRejection(() => ctx.mms.runEngine.forkThread({ sourceThreadId, atRunOrdinal, title, clientRequestId, ...(sideChat ? { sideChat } : {}) }))
+      const permissionMode = namedMode(ctx, p.permissionMode)
+      const model = p.model === undefined ? undefined : namedModel(ctx, p.model, source.projectId)
+      const forked = await asRpcRejection(() => ctx.mms.runEngine.forkThread({
+        sourceThreadId, atRunOrdinal, title, clientRequestId,
+        ...(sideChat ? { sideChat } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
+        ...(model ? { model } : {})
+      }))
       if (!forked.replayed) ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreads() })
       return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed }
     }

@@ -814,6 +814,8 @@ export interface OrchestratorSendOptions extends TurnSender {
    * thread's lock, right before the run is committed; it throws `thread_settings_changed` when anything changed.
    */
   bindCheck?: () => void
+  /** The mode this first message chooses: written to its thread once the message is admitted, and it stays from there. */
+  chosenMode?: PermissionMode
   /** A held message the person's Continue sends: its hold settles with the run (`chainHold` of the engine's send). */
   chainHold?: string
 }
@@ -10086,6 +10088,11 @@ export class OrchestratorService extends EventEmitter {
     return this.storedPermissionMode(threadId)
   }
 
+  /** Refuses a mode that `model` (absent: the default one) doesn't have, for a turn of this thread. */
+  requirePermissionMode(threadId: string, model: ModelOverride | undefined, mode: PermissionMode): void {
+    this.harness.requirePermissionMode((model ?? this.defaultAgentModel()).instanceId, mode, this.getOrCreateSession(threadId).projectCwd)
+  }
+
   private storedPermissionMode(threadId: string): PermissionMode {
     return normalizePermissionMode(this.threadStore?.getThread(threadId)?.permissionMode ?? this.settingsStore.get().permissions.defaultMode)
   }
@@ -10796,10 +10803,10 @@ export class OrchestratorService extends EventEmitter {
     const sideChat = creation.sideChat === true
     const sideFolder = sideChat ? this.threadCheckoutOf(sourceThread.id) : undefined
     const title = sideChat ? 'New chat' : creation.title?.trim() || `Fork of ${sourceThread.name}`.slice(0, 120)
-    const override = this.harness.instanceMap.normalize(source.modelOverride ?? sourceThread.modelOverride)
-    // A fork carries the source's mode narrowed by its lineage's ceiling. If neither is set it follows the profile default.
-    const ceiling = this.permissionCeilingFor(creation.sourceThreadId)
-    const permissionMode = sourceThread.permissionMode || ceiling !== 'full' ? this.requestedPermissionMode(creation.sourceThreadId) : undefined
+    const override = this.harness.instanceMap.normalize(creation.model ?? source.modelOverride ?? sourceThread.modelOverride)
+    // The source's mode, or the one a person chose for the fork. It has messages, so its mode stays from here.
+    const permissionMode = creation.permissionMode ?? this.requestedPermissionMode(creation.sourceThreadId)
+    if (creation.permissionMode || creation.model) this.harness.requirePermissionMode((override ?? this.defaultAgentModel()).instanceId, permissionMode, source.projectCwd)
     // The fork shows the conversation it carries, then where it starts. Its first turn fills the marker in.
     const inherited = this.forkInheritedMessages(creation.sourceThreadId, creation.sourceRunId)
     const lastModel = [...inherited].reverse().find((message) => message.role === 'user' && message.modelSelection)?.modelSelection
@@ -10817,7 +10824,7 @@ export class OrchestratorService extends EventEmitter {
     // An agent on another computer made it: no wider than that agent may run here, narrowed from the mode the fork carries
     // (the source's, under its lineage's ceiling), and that agent is its starter. Both are written with the thread.
     const remote = creation.remoteAgent && !sideChat ? creation.remoteAgent : undefined
-    const remoteMode = remote ? narrowPermissionMode(remote.mode, this.requestedPermissionMode(creation.sourceThreadId)) : undefined
+    const remoteMode = remote ? narrowPermissionMode(remote.mode, permissionMode) : undefined
     const fork = this.threadStore.createThread(title, sourceThread.projectId, undefined, {
       id: creation.threadId, modelOverride: override, permissionMode: remoteMode ?? permissionMode,
       ...(remote ? { startedFrom: { node: remote.node, agent: { thread: remote.agent.thread, title: remote.agent.title, mode: remoteMode! } } } : {}),
@@ -17334,6 +17341,7 @@ export class OrchestratorService extends EventEmitter {
           if (opts?.refuseQueue && this.busyForBoundSend(session, threadId, opts?.forceQueue === true, queueBehindPause))
             throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
           this.assertSendableSelection(session, input, opts?.modelOverride, opts?.origin === 'schedule')
+          if (opts?.chosenMode) this.threadStore?.updateThreadMeta(threadId, { permissionMode: opts.chosenMode }, { touch: false })
           if (steerRunId && this.threadStore) {
             if (expectedBranch || opts?.refuseQueue) throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
             this.assertQueueOpen(threadId)

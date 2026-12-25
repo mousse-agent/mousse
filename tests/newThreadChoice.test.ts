@@ -27,7 +27,7 @@ function daemon(options: { clientType?: 'gui' | 'cli' | 'bridge'; bridgeCaller?:
     projects,
     threads: {
       createThread: (name: string, projectId?: string, _path?: string, opts: { worktreeEnabled?: boolean } = {}) => {
-        const thread = { id: `t${++counter}`, name, projectId, createdAt: '', updatedAt: '', ...(opts.worktreeEnabled !== undefined ? { worktreeEnabled: opts.worktreeEnabled } : {}) } as Thread
+        const thread = { id: `t${++counter}`, name, projectId, createdAt: '', updatedAt: '', ...(opts.worktreeEnabled !== undefined ? { worktreeEnabled: opts.worktreeEnabled } : {}), ...(opts.modelOverride ? { modelOverride: opts.modelOverride } : {}), ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}) } as Thread
         threads.set(thread.id, thread)
         return thread
       },
