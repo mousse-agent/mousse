@@ -1,0 +1,641 @@
+[
+  {
+    "step": "first state",
+    "view": "lists",
+    "header": {
+      "t": "batch",
+      "seq": 3,
+      "full": true,
+      "run": "run-1"
+    },
+    "data": {
+      "kind": "reader",
+      "projects": [
+        {
+          "id": "shared",
+          "name": "Shared",
+          "order": 0
+        }
+      ],
+      "threads": [
+        {
+          "id": "fix",
+          "name": "Fix the login",
+          "projectId": "shared",
+          "createdAt": "2026-12-25T11:00:00.000Z",
+          "updatedAt": "2026-12-25T11:30:00.000Z",
+          "working": true
+        },
+        {
+          "id": "notes",
+          "name": "Release notes",
+          "projectId": "shared",
+          "createdAt": "2026-12-25T11:00:00.000Z",
+          "updatedAt": "2026-12-25T11:30:00.000Z",
+          "working": false
+        }
+      ]
+    }
+  },
+  {
+    "step": "first state",
+    "view": "thread fix",
+    "header": {
+      "t": "batch",
+      "seq": 0,
+      "full": true,
+      "run": "run-2"
+    },
+    "data": {
+      "kind": "reader",
+      "thread": {
+        "id": "fix",
+        "name": "Fix the login",
+        "projectId": "shared",
+        "createdAt": "2026-12-25T11:00:00.000Z",
+        "updatedAt": "2026-12-25T11:30:00.000Z",
+        "working": true
+      },
+      "messages": [
+        {
+          "id": "m1",
+          "role": "user",
+          "content": "The login fails, one word is wrong.",
+          "timestamp": "2026-12-25T11:40:00.000Z",
+          "attachments": [
+            {
+              "id": "image:0",
+              "name": "login.png",
+              "mime": "image/png",
+              "size": 5
+            },
+            {
+              "id": "file:0",
+              "name": "trace.pdf",
+              "mime": "application/pdf",
+              "size": 0
+            }
+          ]
+        },
+        {
+          "id": "m3",
+          "role": "assistant",
+          "content": "The word was spelled wrong. The report is attached.",
+          "timestamp": "2026-12-25T11:42:00.000Z",
+          "attachments": [
+            {
+              "id": "hf_1",
+              "name": "report.md",
+              "mime": "text/markdown",
+              "size": 12
+            },
+            {
+              "id": "applet:chart:rev_1",
+              "name": "Logins per day",
+              "mime": "application/x-mousse-applet",
+              "size": 0
+            }
+          ]
+        },
+        {
+          "id": "m4",
+          "role": "user",
+          "content": "Please look at the word again.",
+          "timestamp": "2026-12-25T11:43:00.000Z"
+        }
+      ]
+    }
+  },
+  {
+    "step": "first state",
+    "view": "thread helper",
+    "header": {
+      "t": "batch",
+      "seq": 0,
+      "full": true,
+      "run": "run-3"
+    },
+    "data": {
+      "kind": "reader",
+      "thread": {
+        "id": "helper",
+        "name": "Look for the cause",
+        "projectId": "shared",
+        "createdAt": "2026-12-25T11:00:00.000Z",
+        "updatedAt": "2026-12-25T11:30:00.000Z",
+        "working": false
+      },
+      "messages": [
+        {
+          "id": "h1",
+          "role": "user",
+          "content": "Find the cause.",
+          "timestamp": "2026-12-25T11:48:00.000Z"
+        }
+      ]
+    }
+  },
+  {
+    "step": "reads",
+    "view": "search",
+    "header": {
+      "t": "answer"
+    },
+    "data": [
+      {
+        "threadId": "fix",
+        "threadName": "Fix the login",
+        "projectId": "shared",
+        "matchType": "message",
+        "messageId": "m1",
+        "snippet": "The login fails, one word is wrong."
+      },
+      {
+        "threadId": "fix",
+        "threadName": "Fix the login",
+        "projectId": "shared",
+        "matchType": "message",
+        "messageId": "m3",
+        "snippet": "The word was spelled wrong. The report is attached."
+      },
+      {
+        "threadId": "fix",
+        "threadName": "Fix the login",
+        "projectId": "shared",
+        "matchType": "message",
+        "messageId": "m4",
+        "snippet": "Please look at the word again."
+      },
+      {
+        "threadId": "put-away",
+        "threadName": "An old word",
+        "projectId": "shared",
+        "matchType": "thread"
+      }
+    ]
+  },
+  {
+    "step": "reads",
+    "view": "runs",
+    "header": {
+      "t": "answer"
+    },
+    "data": [
+      {
+        "id": "run-1",
+        "status": "running",
+        "requestedAt": "2026-12-25T11:40:00.000Z",
+        "startedAt": "2026-12-25T11:40:00.000Z",
+        "completedAt": null
+      }
+    ]
+  },
+  {
+    "step": "reads",
+    "view": "subagents",
+    "header": {
+      "t": "answer"
+    },
+    "data": [
+      {
+        "id": "helper",
+        "name": "Look for the cause",
+        "projectId": "shared",
+        "createdAt": "2026-12-25T11:00:00.000Z",
+        "updatedAt": "2026-12-25T11:30:00.000Z",
+        "working": false
+      }
+    ]
+  },
+  {
+    "step": "reads",
+    "view": "tasks",
+    "header": {
+      "t": "answer"
+    },
+    "data": [
+      {
+        "id": "task-1",
+        "description": "Correct the word",
+        "status": "in_progress",
+        "createdAt": "2026-12-25T11:49:00.000Z"
+      }
+    ]
+  },
+  {
+    "step": "reads",
+    "view": "applet",
+    "header": {
+      "t": "answer"
+    },
+    "data": {
+      "applet": {
+        "title": "Logins per day",
+        "description": "A chart",
+        "html": "<p>3</p>",
+        "css": "",
+        "js": "",
+        "data": {
+          "logins": 3
+        }
+      }
+    }
+  },
+  {
+    "step": "changes",
+    "view": "thread fix",
+    "header": {
+      "t": "batch",
+      "seq": 2,
+      "run": "run-2"
+    },
+    "data": [
+      {
+        "type": "thread.metadata",
+        "data": {
+          "thread": {
+            "id": "fix",
+            "name": "Fix the login",
+            "projectId": "shared",
+            "createdAt": "2026-12-25T11:00:00.000Z",
+            "updatedAt": "2026-12-25T11:30:00.000Z",
+            "working": false
+          }
+        }
+      },
+      {
+        "type": "thread.message",
+        "data": {
+          "threadId": "fix",
+          "message": {
+            "id": "m8",
+            "role": "assistant",
+            "content": "Now",
+            "timestamp": "2026-12-25T12:01:00.000Z"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "step": "changes",
+    "view": "lists",
+    "header": {
+      "t": "batch",
+      "seq": 5,
+      "run": "run-1"
+    },
+    "data": [
+      {
+        "type": "lists.thread",
+        "data": {
+          "id": "fix",
+          "thread": {
+            "id": "fix",
+            "name": "Fix the login",
+            "projectId": "shared",
+            "createdAt": "2026-12-25T11:00:00.000Z",
+            "updatedAt": "2026-12-25T11:30:00.000Z",
+            "working": false
+          }
+        }
+      },
+      {
+        "type": "lists.thread",
+        "data": {
+          "id": "notes",
+          "thread": {
+            "id": "notes",
+            "name": "Release notes 1.2",
+            "projectId": "shared",
+            "createdAt": "2026-12-25T11:00:00.000Z",
+            "updatedAt": "2026-12-25T12:01:00.000Z",
+            "working": false
+          }
+        }
+      }
+    ]
+  },
+  {
+    "step": "changes",
+    "view": "thread fix",
+    "header": {
+      "t": "notice",
+      "type": "tasks.updated"
+    },
+    "data": {
+      "threadId": "fix"
+    }
+  },
+  {
+    "step": "changes",
+    "view": "thread helper",
+    "header": {
+      "t": "batch",
+      "seq": 1,
+      "run": "run-3"
+    },
+    "data": [
+      {
+        "type": "thread.metadata",
+        "data": {
+          "thread": {
+            "id": "helper",
+            "name": "Look for the cause",
+            "projectId": "shared",
+            "createdAt": "2026-12-25T11:00:00.000Z",
+            "updatedAt": "2026-12-25T11:30:00.000Z",
+            "working": true
+          }
+        }
+      }
+    ]
+  },
+  {
+    "step": "changes",
+    "view": "lists",
+    "header": {
+      "t": "batch",
+      "seq": 7,
+      "run": "run-1"
+    },
+    "data": [
+      {
+        "type": "lists.projects",
+        "data": [
+          {
+            "id": "shared",
+            "name": "Shared by us",
+            "order": 0
+          }
+        ]
+      },
+      {
+        "type": "lists.thread",
+        "data": {
+          "id": "new",
+          "thread": {
+            "id": "new",
+            "name": "A new one",
+            "projectId": "shared",
+            "createdAt": "2026-12-25T11:00:00.000Z",
+            "updatedAt": "2026-12-25T11:30:00.000Z",
+            "working": false
+          }
+        }
+      }
+    ]
+  },
+  {
+    "step": "changes",
+    "view": "thread fix",
+    "header": {
+      "t": "notice",
+      "type": "subagents.updated"
+    },
+    "data": {
+      "threadId": "fix"
+    }
+  },
+  {
+    "step": "changes",
+    "view": "thread fix",
+    "header": {
+      "t": "batch",
+      "seq": 3,
+      "run": "run-2"
+    },
+    "data": [
+      {
+        "type": "thread.message-updated",
+        "data": {
+          "threadId": "fix",
+          "message": {
+            "id": "m8",
+            "role": "assistant",
+            "content": "Now it works.",
+            "timestamp": "2026-12-25T12:01:00.000Z"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "step": "removals",
+    "view": "lists",
+    "header": {
+      "t": "batch",
+      "seq": 9,
+      "run": "run-1"
+    },
+    "data": [
+      {
+        "type": "lists.thread",
+        "data": {
+          "id": "notes"
+        }
+      },
+      {
+        "type": "lists.thread",
+        "data": {
+          "id": "new"
+        }
+      }
+    ]
+  },
+  {
+    "step": "a thread moves in",
+    "view": "lists",
+    "header": {
+      "t": "batch",
+      "seq": 10,
+      "run": "run-1"
+    },
+    "data": [
+      {
+        "type": "lists.thread",
+        "data": {
+          "id": "moves-in",
+          "thread": {
+            "id": "moves-in",
+            "name": "Moves in",
+            "projectId": "shared",
+            "createdAt": "2026-12-25T11:00:00.000Z",
+            "updatedAt": "2026-12-25T11:30:00.000Z",
+            "working": false
+          }
+        }
+      }
+    ]
+  },
+  {
+    "step": "a thread moves out",
+    "view": "thread fix",
+    "header": {
+      "t": "end",
+      "error": {
+        "code": "stream_unknown"
+      }
+    }
+  },
+  {
+    "step": "a thread moves out",
+    "view": "thread helper",
+    "header": {
+      "t": "end",
+      "error": {
+        "code": "stream_unknown"
+      }
+    }
+  },
+  {
+    "step": "a thread moves out",
+    "view": "lists",
+    "header": {
+      "t": "batch",
+      "seq": 11,
+      "run": "run-1"
+    },
+    "data": [
+      {
+        "type": "lists.thread",
+        "data": {
+          "id": "fix"
+        }
+      }
+    ]
+  },
+  {
+    "step": "a reconnect",
+    "view": "lists",
+    "header": {
+      "t": "batch",
+      "seq": 2,
+      "full": true,
+      "run": "run-4"
+    },
+    "data": {
+      "kind": "reader",
+      "projects": [
+        {
+          "id": "shared",
+          "name": "Shared by us",
+          "order": 0
+        }
+      ],
+      "threads": [
+        {
+          "id": "moves-in",
+          "name": "Moves in",
+          "projectId": "shared",
+          "createdAt": "2026-12-25T11:00:00.000Z",
+          "updatedAt": "2026-12-25T11:30:00.000Z",
+          "working": false
+        }
+      ]
+    }
+  },
+  {
+    "step": "a project is ticked",
+    "view": "lists",
+    "header": {
+      "t": "end",
+      "error": {
+        "code": "cancelled"
+      }
+    }
+  },
+  {
+    "step": "a project is ticked",
+    "view": "lists",
+    "header": {
+      "t": "batch",
+      "seq": 3,
+      "full": true,
+      "run": "run-5"
+    },
+    "data": {
+      "kind": "reader",
+      "projects": [
+        {
+          "id": "shared",
+          "name": "Shared by us",
+          "order": 0
+        },
+        {
+          "id": "later",
+          "name": "Later",
+          "order": 1
+        }
+      ],
+      "threads": [
+        {
+          "id": "moves-in",
+          "name": "Moves in",
+          "projectId": "shared",
+          "createdAt": "2026-12-25T11:00:00.000Z",
+          "updatedAt": "2026-12-25T11:30:00.000Z",
+          "working": false
+        },
+        {
+          "id": "later-thread",
+          "name": "A later one",
+          "projectId": "later",
+          "createdAt": "2026-12-25T11:00:00.000Z",
+          "updatedAt": "2026-12-25T11:30:00.000Z",
+          "working": false
+        }
+      ]
+    }
+  },
+  {
+    "step": "a project is unticked",
+    "view": "lists",
+    "header": {
+      "t": "end",
+      "error": {
+        "code": "cancelled"
+      }
+    }
+  },
+  {
+    "step": "a project is unticked",
+    "view": "lists",
+    "header": {
+      "t": "batch",
+      "seq": 2,
+      "full": true,
+      "run": "run-6"
+    },
+    "data": {
+      "kind": "reader",
+      "projects": [
+        {
+          "id": "later",
+          "name": "Later",
+          "order": 0
+        }
+      ],
+      "threads": [
+        {
+          "id": "later-thread",
+          "name": "A later one",
+          "projectId": "later",
+          "createdAt": "2026-12-25T11:00:00.000Z",
+          "updatedAt": "2026-12-25T11:30:00.000Z",
+          "working": false
+        }
+      ]
+    }
+  },
+  {
+    "step": "a project is unticked",
+    "view": "lists",
+    "header": {
+      "t": "end",
+      "error": {
+        "code": "cancelled"
+      }
+    }
+  }
+]

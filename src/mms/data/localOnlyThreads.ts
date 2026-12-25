@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Person } from '../../shared/accessByPerson'
 import type { Thread } from '../../shared/types'
 import { isLocalOnlyThread } from '../../shared/threadLineage'
 
@@ -44,6 +45,28 @@ export interface ThreadSharingSource {
   lifecycleStore?: { get(id: string): { location: string } | undefined }
 }
 
+/** Reads a thread's record once, listed or not: undefined when this computer has none, null when it can't be read. */
+function recordsOf(threads: ThreadSharingSource): (id: string, row?: Partial<Thread>) => Partial<Thread> | null | undefined {
+  const metas = new Map<string, Partial<Thread> | null | undefined>()
+  return (id, row) => {
+    if (metas.has(id)) return metas.get(id)
+    let meta: Partial<Thread> | null | undefined = row
+    if (!meta)
+      try {
+        const listed = threads.getThread(id)
+        if (listed) meta = listed
+        else {
+          const record = threads.lifecycleStore?.get(id)
+          meta = record ? folderMeta(record.location) : undefined
+        }
+      } catch {
+        meta = null
+      }
+    metas.set(id, meta)
+    return meta
+  }
+}
+
 /**
  * How another of the user's computers, or a phone, sees each thread here, listed, in the trash or being deleted
  * alike (`docs/plans/computer-ids.md`, "Honest failures"). The one check every path that answers them uses. Hidden: a
@@ -55,23 +78,7 @@ export interface ThreadSharingSource {
  * thread's listed row passes it, so only its lineage root is read.
  */
 export function threadSharing(threads: ThreadSharingSource): (threadId: string, row?: Partial<Thread>) => ThreadSharing {
-  const metas = new Map<string, Partial<Thread> | null | undefined>()
-  const metaOf = (id: string): Partial<Thread> | null | undefined => {
-    if (metas.has(id)) return metas.get(id)
-    let meta: Partial<Thread> | null | undefined
-    try {
-      const listed = threads.getThread(id)
-      if (listed) meta = listed
-      else {
-        const record = threads.lifecycleStore?.get(id)
-        meta = record ? folderMeta(record.location) : undefined
-      }
-    } catch {
-      meta = null
-    }
-    metas.set(id, meta)
-    return meta
-  }
+  const metaOf = recordsOf(threads)
   const hidden = (meta: Partial<Thread>, id: string): boolean => {
     if (meta.botOwned === true || meta.localOnly === true) return true
     const root = meta.lineage?.rootThreadId
@@ -83,8 +90,7 @@ export function threadSharing(threads: ThreadSharingSource): (threadId: string, 
     return rootMeta === null || rootMeta.localOnly === true || rootMeta.botOwned === true
   }
   return (threadId, row) => {
-    if (row && !metas.has(threadId)) metas.set(threadId, row)
-    const meta = metaOf(threadId)
+    const meta = metaOf(threadId, row)
     if (meta === undefined) return 'absent'
     if (meta === null || (meta.id !== undefined && meta.id !== threadId)) return 'hidden'
     return hidden(meta, threadId) ? 'hidden' : 'shared'
@@ -95,4 +101,35 @@ export function threadSharing(threads: ThreadSharingSource): (threadId: string, 
 export function otherComputersSee(threads: ThreadSharingSource): (threadId: string, row?: Partial<Thread>) => boolean {
   const sharing = threadSharing(threads)
   return (threadId, row) => sharing(threadId, row) === 'shared'
+}
+
+/**
+ * What a person may see here: `otherComputersSee`, and for somebody who may only read also the projects they were given.
+ * A subagent follows the thread at the top of its family, whatever project it says itself. For a reader a thread whose
+ * family can't be followed to its top is hidden, and in no project. Make one per request.
+ */
+export function personSees(threads: ThreadSharingSource) {
+  const see = otherComputersSee(threads)
+  const recordOf = recordsOf(threads)
+  /** The project the thread's family is in, null for none; undefined when the family's top can't be found. */
+  const projectOf = (threadId: string, row?: Partial<Thread>): string | null | undefined => {
+    const passed = new Set<string>()
+    for (let id = threadId, own = row; !passed.has(id); own = undefined) {
+      passed.add(id)
+      const record = recordOf(id, own)
+      if (!record || record.localOnly || record.botOwned || (record.id !== undefined && record.id !== id)) return undefined
+      const root = record.lineage?.rootThreadId
+      if (!record.lineage || root === id) return record.projectId ?? null
+      if (!root) return undefined
+      id = root
+    }
+    return undefined
+  }
+  const sees = (person: Person, threadId: string, row?: Partial<Thread>): boolean => {
+    if (person.level === 'off' || !see(threadId, row)) return false
+    if (person.level === 'full') return true
+    const project = projectOf(threadId, row)
+    return project !== undefined && (person.projects === null || person.projects.includes(project))
+  }
+  return { sees, projectOf }
 }
