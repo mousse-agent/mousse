@@ -1,4 +1,4 @@
-import { agentMessageWords } from '../../shared/agentMessageWords'
+import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import type { ChatImageAttachment, QueuedMessage, SteerWaitState } from '../../shared/types'
 import { IMAGE_ONLY_TEXT } from '../utils/messageAttachments'
 
@@ -113,8 +113,8 @@ export function newestToSendNow(
   // A send waits for the one before it, so what is still on its way is newer than all its computer has, by any clock.
   const waiting = [
     ...sendingSteers.map((at) => ({ target: 'sending' as const, person: true, local: true, at })),
-    ...items.map((item) => ({ target: inQueue(item), person: !item.origin, local: isOptimisticQueueItem(item), at: item.enqueuedAt })),
-    ...steers.map((item) => ({ target: inReply(item), person: !item.origin, local: false, at: item.enqueuedAt }))
+    ...items.map((item) => ({ target: inQueue(item), person: isPersons(item), local: isOptimisticQueueItem(item), at: item.enqueuedAt })),
+    ...steers.map((item) => ({ target: inReply(item), person: isPersons(item), local: false, at: item.enqueuedAt }))
   ].filter((entry) => entry.target)
   return waiting.sort((a, b) => Number(b.person) - Number(a.person) || Number(b.local) - Number(a.local) || Date.parse(b.at) - Date.parse(a.at))[0]?.target
 }
@@ -146,6 +146,19 @@ export function queuedContentWithText(content: string, text: string): string {
   const unsaid = content.trim().startsWith(IMAGE_ONLY_TEXT) && !splitQueuedContent(content).text ? IMAGE_ONLY_TEXT : ''
   return [text.trim() || unsaid, splitQueuedContent(content).markers].filter(Boolean).join('\n\n')
 }
+
+/**
+ * What a queued message is saved as once a person changed its typed text to `text`. An agent's message becomes the
+ * person's own words, with no header; the question of a review keeps the guidance its agent reads before it.
+ */
+export function editedQueuedContent(item: Pick<QueuedMessage, 'content' | 'origin'>, text: string): string {
+  const words = queuedWords(item.content, item.origin)
+  const guidance = isPersonsReviewQuestion(item.content, item.origin) ? item.content.slice(0, item.content.length - words.length) : ''
+  return guidance + queuedContentWithText(words, text)
+}
+
+/** Whether a person sent it: the question of a review they started carries the origin of a task, and is theirs. */
+const isPersons = (item: QueuedMessage): boolean => !item.origin || isPersonsReviewQuestion(item.content, item.origin)
 
 /** Whether the queue lets this item's text change: a pending message a person wrote. */
 export function canEditQueued(item: QueuedMessage): boolean {

@@ -3595,8 +3595,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ...common,
           messages: withNewestImages(page?.messages ?? []),
           ...(page?.earlier ? { earlier: page.earlier } : {}),
-          queue: withTranscript ? withImageBudget(listVisibleQueue(items)) : [],
-          claimed: withImageBudget(listClaimedQueue(items).filter((item) => !item.internal)),
+          queue: withTranscript ? withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, listVisibleQueue(items))) : [],
+          claimed: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, listClaimedQueue(items).filter((item) => !item.internal))),
           connectionFailed: rt.connectionFailed,
           ...(page ? { seq: page.seq, epoch: page.epoch } : {})
         }
@@ -3615,7 +3615,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         messages: withNewestImages(shown.messages),
         ...(shown.earlier ? { earlier: shown.earlier } : {}),
         queue: withTranscript ? withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) : [],
-        claimed: withImageBudget(listClaimedQueue(session.queue).filter((item) => !item.internal)),
+        claimed: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, listClaimedQueue(session.queue).filter((item) => !item.internal))),
         connectionFailed: session.failedConnectionRequest !== null || rt.connectionFailed,
         ...(position ?? {})
       }
@@ -4354,7 +4354,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         { source, clientRequestId: asOptionalString(p.requestId, 64), ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
       )
       noteSentFrom(ctx, threadId)
-      return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
+      return { item: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, [item]))[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'queue.edit': {
       const p = isObject(params) ? params : {}
@@ -4369,7 +4369,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const limit = deviceLimit(ctx)
       const item = queueRpc(() => ctx.mms.orchestrator.editQueuedItem(threadId, itemId, { content, mode }, { expectedRevision, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }))
       noteSentFrom(ctx, threadId)
-      return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
+      return { item: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, [item]))[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'queue.reorder': {
       const p = isObject(params) ? params : {}
@@ -4397,7 +4397,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         }
         throw new DomainRpcError('queue_item_not_found', 'Queued message was not found or is no longer removable.')
       }
-      return { outcome: 'removed', removed: withImageBudget([removed])[0] }
+      return { outcome: 'removed', removed: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, [removed]))[0] }
     }
     case 'queue.promoteToSteer': {
       const p = isObject(params) ? params : {}
