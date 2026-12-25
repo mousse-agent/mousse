@@ -184,3 +184,80 @@ describe('secret requests answered from a phone', () => {
     expect(p.mms.secretRequests.list(thread.id)).toHaveLength(1)
   })
 })
+
+/** The computer above, with bot `bot-1` whose chat is `home`; `reach` is what the device may do with its bots. */
+async function withBot(caps?: NodeDelegation['caps']) {
+  const p = await setup(caps),
+    { b } = await p.connect(),
+    home = p.mms.threads.createThread('Pip'),
+    reach = { level: 'use', bots: ['bot-1'] }
+  p.mms.botReach = { level: () => reach.level, canReach: (botId: string) => reach.bots.includes(botId), hiddenFor: () => undefined } as never
+  vi.spyOn(p.mms.personalBots!.service, 'secretHome').mockImplementation((botId) => {
+    if (botId !== 'bot-1') throw new Error('no such bot')
+    return { threadId: home.id, allowed: true }
+  })
+  return { ...p, b, home, reach, ask: (name: string) => p.mms.secretRequests.request(home.id, { label: 'Weather API key', reason: 'r', name }) }
+}
+
+describe("a bot's secret requests answered from a phone", () => {
+  it('lists, answers, declines and uses a saved one by the bot, and keeps no trace of the value', async () => {
+    const p = await withBot()
+    const logged: string[] = []
+    for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const)
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')))
+    const replies: unknown[] = []
+    const call = async (method: string, params: object) => {
+      const reply = await p.b.rpc(method, { botId: 'bot-1', ...params }, rpc(method.endsWith('list') ? undefined : newId('rpc')))
+      replies.push(reply)
+      return reply
+    }
+    const next = async () => ((await call('secrets.requests.list', {})) as { requests: Array<{ requestId: string }> }).requests[0]!.requestId
+
+    expect(await call('secrets.requests.list', {})).toEqual({ requests: [] })
+    const typed = p.ask('WEATHER_KEY')
+    expect(await call('secrets.requests.answer', { requestId: await next(), value: VALUE, keep: 'saved' })).toEqual({ ok: true, name: 'WEATHER_KEY' })
+    expect(await typed).toMatchObject({ name: 'WEATHER_KEY' })
+    expect(p.mms.secretVault.value('WEATHER_KEY')).toBe(VALUE)
+    expect(p.mms.secretVault.usableIn('WEATHER_KEY', p.home.id)).toBe(true)
+
+    void p.ask('WEATHER_KEY')
+    expect(await call('secrets.requests.useSaved', { requestId: await next() })).toEqual({ ok: true, name: 'WEATHER_KEY' })
+    void p.ask('OTHER_KEY')
+    expect(await call('secrets.requests.decline', { requestId: await next() })).toEqual({ ok: true })
+    expect(await call('secrets.requests.list', {})).toEqual({ requests: [] })
+    expect(await call('secrets.requests.answer', { requestId: 'gone', value: VALUE, keep: 'day' })).toMatchObject({ ok: false, code: 'not_found' })
+
+    expect(JSON.stringify(replies)).not.toContain(VALUE)
+    expect(ledgerText(p.aDb)).not.toContain(VALUE)
+    expect(logged.join('\n')).not.toContain(VALUE)
+  })
+
+  it('refuses a device that does not reach the bot, as it refuses an unknown bot, and one that names a thread too', async () => {
+    const p = await withBot()
+    void p.ask('WEATHER_KEY')
+    const [{ requestId }] = p.mms.secretRequests.list(p.home.id)
+    const calls = (botId: string): Array<[string, Record<string, unknown>]> => [
+      ['secrets.requests.list', { botId }],
+      ['secrets.requests.answer', { botId, requestId, value: VALUE, keep: 'day' }],
+      ['secrets.requests.useSaved', { botId, requestId }],
+      ['secrets.requests.decline', { botId, requestId }]
+    ]
+    const each = async (botId: string) => Promise.all(calls(botId).map(([method, params]) => p.b.rpc(method, params, rpc(method.endsWith('list') ? undefined : newId('rpc')))))
+    p.reach.bots = ['bot-2']
+    const outOfReach = await each('bot-1')
+    expect(outOfReach).toEqual(Array(4).fill({ ok: false, code: 'not_found', error: 'This bot is no longer here.' }))
+    // Within reach but not there: the very same words.
+    expect(await each('bot-2')).toEqual(outOfReach)
+    p.reach.bots = ['bot-1']
+    p.reach.level = 'off'
+    for (const reply of await each('bot-1')) expect(reply).toMatchObject({ ok: false, code: 'forbidden' })
+    p.reach.level = 'use'
+    for (const [method, params] of calls('bot-1')) {
+      await expect(p.b.rpc(method, { ...params, threadId: p.home.id }, rpc(newId('rpc')))).rejects.toMatchObject({ code: 'bad_request' })
+      const { botId: _none, ...neither } = params
+      await expect(p.b.rpc(method, neither, rpc(newId('rpc')))).rejects.toMatchObject({ code: 'bad_request' })
+    }
+    expect(p.mms.secretRequests.list(p.home.id)).toHaveLength(1)
+    expect(p.mms.secretVault.list()).toEqual([])
+  })
+})

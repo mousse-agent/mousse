@@ -44,6 +44,11 @@ export function validateRemoteParams(
     if (typeof p[key] !== 'string' || !(p[key] as string).trim() || (p[key] as string).length > max)
       throw new NetError('bad_request')
   }
+  /** A call about one thread or one bot, exactly one of them named. */
+  const threadOrBot = (): void => {
+    if (Object.hasOwn(p, 'threadId') === Object.hasOwn(p, 'botId')) throw new NetError('bad_request')
+    text(Object.hasOwn(p, 'threadId') ? 'threadId' : 'botId')
+  }
   const boolean = (key: string, optional = false): void => {
     if (optional && !Object.hasOwn(p, key)) return
     if (typeof p[key] !== 'boolean') throw new NetError('bad_request')
@@ -323,15 +328,15 @@ export function validateRemoteParams(
       text('threadId')
       break
     case 'secrets.requests.list':
-      keys(['threadId'])
-      text('threadId')
+      keys([], ['threadId', 'botId'])
+      threadOrBot()
       break
     case 'secrets.requests.answer':
       // A retry may leave the value out: the ledger matches it without one and answers the first call's result. A first
       // call without one is refused by the service as `invalid`. The value's own checks run there, in words that never
       // repeat it.
-      keys(['threadId', 'requestId', 'keep'], ['value'])
-      text('threadId')
+      keys(['requestId', 'keep'], ['threadId', 'botId', 'value'])
+      threadOrBot()
       text('requestId')
       if (Object.hasOwn(p, 'value') && typeof p.value !== 'string') throw new NetError('bad_request')
       if (!(SECRET_KEEPS as readonly unknown[]).includes(p.keep)) throw new NetError('bad_request')
@@ -340,14 +345,16 @@ export function validateRemoteParams(
       // The key's own checks run in `MmsBackend`, answered as `{ ok: false, code: 'invalid' }` in words that never
       // repeat it. Here only the shape of the call: one thread or one bot, a known keep.
       keys(['keep'], ['threadId', 'botId', 'value'])
-      if (Object.hasOwn(p, 'threadId') === Object.hasOwn(p, 'botId')) throw new NetError('bad_request')
-      if (Object.hasOwn(p, 'threadId')) text('threadId')
-      else text('botId')
+      threadOrBot()
       if (Object.hasOwn(p, 'value') && typeof p.value !== 'string') throw new NetError('bad_request')
       if (!(SECRET_KEEPS as readonly unknown[]).includes(p.keep)) throw new NetError('bad_request')
       break
     case 'secrets.requests.decline':
     case 'secrets.requests.useSaved':
+      keys(['requestId'], ['threadId', 'botId'])
+      threadOrBot()
+      text('requestId')
+      break
     case 'orchestrator.dismissQuestions':
       keys(['threadId', 'requestId'])
       text('threadId')

@@ -165,6 +165,9 @@ function failure(error: unknown): { ok: false; error: string } {
   return { ok: false, error: error instanceof Error ? error.message : String(error) }
 }
 
+/** A bot the device doesn't reach reads as one that isn't here. */
+const BOT_GONE = { code: 'not_found', error: 'This bot is no longer here.' } as const
+
 /** Adapts the actual profile services, never a client-supplied ingress/profile/path. */
 /** The workspace binding of a read-only subagent another computer's agent started here, in the project's own folder. */
 function readOnlyBinding(services: MmsProfileServices, projectId: string | undefined): SubagentWorkspaceBinding {
@@ -266,7 +269,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       )
         return { ok: false }
     }
-    if (method.startsWith('secrets.requests.')) return this.secretRequest(method, params)
+    if (method.startsWith('secrets.requests.')) return this.secretRequest(method, params, caller)
     if (method === 'projects.open') return mmsJson(this.openProject(params.path, caller, params.checkoutLink))
     if (method === 'projects.setPath') {
       // An expected refusal (another project's folder) reaches the device in words, as the folder checks' do.
@@ -303,13 +306,19 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     return mmsJson(await this.dispatch(method, params))
   }
   /**
-   * A thread's secret requests, answered by the device's person as at a window here. The service finds a request only
-   * in the thread named, so another thread's is `not_found`. An expected refusal comes back as `{ ok: false, code }`
+   * The secret requests of a thread, or of a bot (kept in its home thread, whichever of its turns asked), answered by
+   * the device's person as at a window here. The service finds a request only there, so another's is `not_found`. An expected refusal comes back as `{ ok: false, code }`
    * (a thrown mutating error reaches a phone only as maybe done); no reply, refusal or log line holds the value.
    */
-  private secretRequest(method: BridgeOrdinaryMethod, params: Record<string, unknown>): unknown {
+  private secretRequest(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): unknown {
     const requests = this.services.secretRequests
-    const threadId = params.threadId as string
+    let threadId = params.threadId as string
+    if (typeof params.botId === 'string') {
+      const refused = this.botOutOfReach(params.botId, caller)
+      if (refused) return refused
+      try { threadId = this.services.personalBots!.service.secretHome(params.botId).threadId }
+      catch { return { ok: false, ...BOT_GONE } }
+    }
     const requestId = params.requestId as string
     try {
       switch (method) {
@@ -326,6 +335,14 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       throw new NetError('internal', 'The secret could not be saved. Nothing was stored.')
     }
   }
+  /** Why `caller` may not reach bot `botId` here, as the bot API checks it; undefined when it may. */
+  private botOutOfReach(botId: string, caller?: { node: NodeId }): { ok: false; code: string; error: string } | undefined {
+    const reach = this.services.botReach
+    let level: string
+    try { level = caller && reach ? reach.level(caller.node) : 'off' } catch { level = 'off' }
+    if (level === 'off') return { ok: false, code: 'forbidden', error: "This computer doesn't let this device reach its bots." }
+    return reach!.canReach(botId, caller!.node) ? undefined : { ok: false, ...BOT_GONE }
+  }
   /**
    * A key pasted on the device, kept as at a window here: granted to the thread named, or to the bot's home. Every
    * refusal is `{ ok: false, code, error }` in words that never repeat the key; nothing of it is logged.
@@ -335,11 +352,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       const checked = checkPastedKey(params)
       // A bot takes a key only from a device that may reach its bots and this bot, as the bot API checks.
       if (typeof checked.botId === 'string') {
-        const reach = this.services.botReach
-        let level: string
-        try { level = caller && reach ? reach.level(caller.node) : 'off' } catch { level = 'off' }
-        if (level === 'off') return { ok: false, code: 'forbidden', error: "This computer doesn't let this device reach its bots." }
-        if (!reach!.canReach(checked.botId, caller!.node)) return { ok: false, code: 'not_found', error: 'This bot is no longer here.' }
+        const refused = this.botOutOfReach(checked.botId, caller)
+        if (refused) return refused
       }
       const bots = this.services.personalBots
       return { ok: true, name: keepPastedKey({
