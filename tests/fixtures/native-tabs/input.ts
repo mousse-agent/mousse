@@ -7,7 +7,6 @@ import { BrowserHostClient } from '../../../src/main/browser/BrowserHostClient'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 app.whenReady().then(async () => {
