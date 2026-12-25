@@ -2,13 +2,12 @@ import { useState } from 'react'
 import type { NetEngineStatus } from '../../../../shared/netEngine/local'
 import type { PeopleView } from '../../../../shared/people'
 import { isMe, LEVEL_WORDS, levelWords, personOf } from '../../../lib/people'
-import { errorCodeOf } from '../../../lib/threadSetup'
 import { errorText } from '../../devices/useDaemonCall'
 import { Checkbox } from '../../ui/Tick'
 import { showToast } from '../../ui/Toast'
 import { accountQuestion } from '../accountPhones'
 import { useShownInvitation } from '../inviteAsks'
-import { answerCalls, type AskAnswer, type DeviceAsk } from './asks'
+import { answerCall, type AskAnswer, type DeviceAsk } from './asks'
 import { DeviceIcon } from './marks'
 import { levelAnswer, LevelQuestion, useWhose, type LevelDraft } from './Whose'
 
@@ -53,24 +52,18 @@ export function AskBox({
   const known = ask.kind === 'access' ? personOf(people, [ask.node]) : undefined
   const more = known && !isMe(known.id) ? known : undefined
   const computers = ask.kind === 'account' ? (status?.account?.computers ?? []) : []
-  const change = levelAnswer(level)
-  const whose = more ? change && more.id : asked.whose
+  const change = more && levelAnswer(level)
+  const given = more ? change : asked.whose ? { whose: asked.whose } : undefined
   const answer = async (yes: AskAnswer) => {
     setBusy(true)
     setError('')
     try {
-      let raised = false
-      for (const { method, params } of answerCalls(ask, yes, computers.map(({ endpoint }) => endpoint).filter((endpoint) => !left.has(endpoint)))) {
-        await window.mousse.platformRequest.request(method, params).catch((cause) => {
-          // The new level alone gave what was asked, which ended the request.
-          if (!raised || errorCodeOf(cause) !== 'bad_request') throw cause
-        })
-        raised = method === 'people.change'
-      }
+      const call = answerCall(ask, yes, computers.map(({ endpoint }) => endpoint).filter((endpoint) => !left.has(endpoint)))
+      if (call) await window.mousse.platformRequest.request(call.method, call.params)
       const { identity } = ask
       showToast({
         key: 'devices-change',
-        message: yes ? (more ? `${more.name} has ${LEVEL_WORDS[change!.level]} now` : `${ask.name} can use this computer`) : `${ask.name} was not let in`,
+        message: yes ? (change ? `${more.name} has ${LEVEL_WORDS[change.level]} now` : `${ask.name} can use this computer`) : `${ask.name} was not let in`,
         ...(!yes && identity
           ? { action: { label: 'Undo', run: () => void window.mousse.platformRequest.request('netEngine.account.unblock', { id: identity }).then(() => onDone(false), () => undefined) } }
           : {})
@@ -142,8 +135,8 @@ export function AskBox({
         <button
           type="button"
           className="settings-btn ui-btn-primary"
-          disabled={busy || !whose}
-          onClick={() => void answer({ whose: whose!, ...(more && change ? { change: { person: more.id, ...change } } : {}) })}
+          disabled={busy || !given}
+          onClick={() => void answer(given!)}
         >
           Allow
         </button>

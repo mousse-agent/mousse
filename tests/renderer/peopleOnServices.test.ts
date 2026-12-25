@@ -89,7 +89,6 @@ describe('people, from the page to the other computer', () => {
     dismissToastByKey('devices-change')
     await click(button('Allow'))
     await until(async () => expect((await there()).access?.level).toBe('full'))
-    // The new level settles the request by itself: that is a yes like any other, and it is said.
     await until(() => expect(isToastShown('devices-change')).toBe(true))
 
     // Nothing of theirs runs, so Off is saved as soon as it is chosen.

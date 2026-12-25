@@ -1,4 +1,5 @@
-import type { AskedLevel, PeopleChange, Whose } from '../../../../shared/people'
+import type { ProjectScope } from '../../../../shared/accessByPerson'
+import type { AskedLevel, Level, Whose } from '../../../../shared/people'
 import { isStandIn } from '../../../../shared/netEngine/deviceNames'
 import { groupedId, isInviteApproval, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import type { HeldDevice } from '../../../lib/netDevices'
@@ -97,29 +98,23 @@ export function deviceAsks(status: NetEngineStatus | undefined, held: readonly H
   return asks
 }
 
-/** The answer to `ask`: a no, or whose it is; `change`: what the person it belongs to may do from now on. */
-export type AskAnswer = false | { whose: Whose; change?: PeopleChange }
+/** The answer to `ask`: a no, whose it is, or what the person who has it already may do from now on. */
+export type AskAnswer = false | { whose: Whose } | { level: Level; projects?: ProjectScope }
 
-/** The requests that answer `ask`, in order. A no to a phone of the Mousse ID blocks it, which can be taken back. */
-export function answerCalls(ask: DeviceAsk, answer: AskAnswer, computers: readonly string[] = []): PageCall[] {
+/** The request that answers `ask`. A no to a phone of the Mousse ID blocks it, which can be taken back. */
+export function answerCall(ask: DeviceAsk, answer: AskAnswer, computers: readonly string[] = []): PageCall | undefined {
   const yes = !!answer
-  const whose = answer ? { whose: answer.whose } : {}
   switch (ask.kind) {
     case 'invite':
-      return [{ method: 'netEngine.approve', params: { request: ask.request, yes, ...whose } }]
+      return { method: 'netEngine.approve', params: { request: ask.request, yes, ...answer } }
     case 'account':
-      return [
-        {
-          method: 'netEngine.account.answer',
-          params: { request: ask.request, choice: yes ? 'allow' : 'block', ...whose, ...(yes && computers.length ? { computers } : {}) }
-        }
-      ]
+      return {
+        method: 'netEngine.account.answer',
+        params: { request: ask.request, choice: yes ? 'allow' : 'block', ...answer, ...(yes && computers.length ? { computers } : {}) }
+      }
     case 'held':
-      return yes ? [{ method: 'bridge.allow', params: { node: ask.node, ...whose } }] : []
+      return yes ? { method: 'bridge.allow', params: { node: ask.node, ...answer } } : undefined
     case 'access':
-      return [
-        ...(answer && answer.change ? [{ method: 'people.change' as const, params: { ...answer.change } }] : []),
-        { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...whose } }
-      ]
+      return { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...answer } }
   }
 }
