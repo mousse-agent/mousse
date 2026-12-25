@@ -182,20 +182,6 @@
       "expiresAt": "2026-12-25T18:27:28.862Z"
     },
     {
-      "task": "remote-devices-page",
-      "session": "pc-0db3bc-59e70c",
-      "machine": "pc-0db3bc",
-      "branch": "remote-devices-page",
-      "paths": [
-        "src/renderer/components/netEngine/page",
-        "src/renderer/components/netEngine/RemoteDevicesSection.tsx",
-        "src/mms/bridge/routed/devicesHost.ts",
-        "src/shared/netEngine/pairWays.ts"
-      ],
-      "claimedAt": "2026-12-25T14:47:40.511Z",
-      "expiresAt": "2026-12-25T16:47:40.511Z"
-    },
-    {
       "task": "start-service-first",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
