@@ -181,7 +181,6 @@ class ReaderThreadSource implements LiveSource {
     }
     const mine = (heard: (payload: any) => void) => only((payload) => payload?.threadId === threadId, heard)
     const message = (type: string, value: ChatMessage): void => {
-      if (value.streaming) return
       const shown = readerMessage(threadId, value, this.view.masker(threadId))
       if (shown) {
         this.given.add(value.id)

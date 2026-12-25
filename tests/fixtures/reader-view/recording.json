@@ -268,7 +268,7 @@
     "view": "thread fix",
     "header": {
       "t": "batch",
-      "seq": 2,
+      "seq": 1,
       "run": "run-2"
     },
     "data": [
@@ -282,18 +282,6 @@
             "createdAt": "2026-12-25T11:00:00.000Z",
             "updatedAt": "2026-12-25T11:30:00.000Z",
             "working": false
-          }
-        }
-      },
-      {
-        "type": "thread.message",
-        "data": {
-          "threadId": "fix",
-          "message": {
-            "id": "m8",
-            "role": "assistant",
-            "content": "Now it ",
-            "timestamp": "2026-12-25T12:01:00.000Z"
           }
         }
       }
@@ -424,7 +412,7 @@
     "view": "thread fix",
     "header": {
       "t": "batch",
-      "seq": 3,
+      "seq": 2,
       "run": "run-2"
     },
     "data": [
