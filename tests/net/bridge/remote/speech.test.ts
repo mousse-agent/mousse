@@ -381,6 +381,38 @@ describe('phone speech methods', () => {
     }
   })
 
+  it('gives a phone that comes back words and a text without a learned name that was taken away meanwhile', async () => {
+    const names = [{ term: 'Mousse', soundsLike: ['moose'] }]
+    const words = { type: 'words', settled: '', open: 'Ask Mousse', learned: { names, without: { settled: '', open: 'Ask moose' } } }
+    const text = { ok: true, text: 'Ask Mousse now', learned: { names, without: { text: 'Ask moose now' } } }
+    for (const kept of [true, false]) {
+      const relay = new SpeechRelay(new ManualClock())
+      let learned: typeof names = names
+      const listen = phoneSpeechMethods(relay, undefined, () => true, () => learned).find((row) => row.method === 'speech.listen')!
+      const sent: unknown[] = []
+      // The first link breaks before anything arrives.
+      const ask = (progress: (data: unknown) => void) => listen.handle({ upload: 'rec_learned12', mimeType: 'audio/webm', voice: true }, context({ progress }))
+      const waiting = nextJobs(relay)
+      const first = ask(() => { throw new Error('link broke') })
+      const { jobs } = await waiting
+      relay.take('window-a', jobs[0].id)
+      await relay.progress('window-a', jobs[0].id, words)
+      if (!kept) learned = []
+      const open = kept ? 'Ask Mousse' : 'Ask moose'
+      const second = ask((data) => void sent.push(data))
+      expect(await first).toMatchObject({ ok: false })
+      // The window has not heard of the change yet.
+      await relay.progress('window-a', jobs[0].id, words)
+      relay.finish('window-a', jobs[0].id, text)
+      const said = { ok: true, text: `${open} now` }
+      expect(await second).toEqual(said)
+      expect(sent).toEqual([{ type: 'words', settled: '', open }, { type: 'words', settled: '', open }])
+      expect(await ask(() => undefined)).toEqual(said)
+      if (kept) { learned = []; expect(await ask(() => undefined)).toEqual({ ok: true, text: 'Ask moose now' }) }
+      relay.shutdown()
+    }
+  })
+
   it('answers progress only once the phone link took it, so the window paces to the link', async () => {
     const relay = new SpeechRelay(new ManualClock())
     const waiting = nextJobs(relay)

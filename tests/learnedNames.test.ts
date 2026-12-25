@@ -82,7 +82,7 @@ it('the pill, a window of its own, hears of every change too', async () => {
 })
 
 it("are written in a phone's voice chat, here and on another computer, and never in its dictation", async () => {
-  const { writeVoiceNames: text, writeVoiceWords: words } = await load()
+  const { learnedNames: learned, writeVoiceNames: text, writeVoiceWords: words } = await load()
   const { runPhoneSpeechJob } = await import('../src/renderer/speechRelay/phoneSpeechJobs')
   const hears = (onWords: (words: { settled: string; open: string }) => void) => ({
     add: () => onWords({ settled: '', open: 'Ask moose' }), finish: async () => 'Ask moose now', cancel: () => undefined
@@ -90,7 +90,7 @@ it("are written in a phone's voice chat, here and on another computer, and never
   const run = async (elsewhere: boolean, params: Record<string, unknown>) => {
     const sent: unknown[] = []
     const deps = {
-      profileId: () => 'a', voiceNames: { text, words },
+      profileId: () => 'a', voiceNames: { learned, text, words },
       dictationSelection: () => ({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }),
       preferences: () => ({ serveRemoteSpeech: true, dictationNode: elsewhere ? 'nod_studio' : null, gone: {}, remoteModels: {} }),
       onlineModels: async () => [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper' }],
@@ -112,7 +112,7 @@ it("are written in a phone's voice chat, here and on another computer, and never
     progress: (data: unknown) => { slow.push(data); return slow.length === 1 ? new Promise<boolean>((resolve) => { taken = resolve }) : Promise.resolve(true) }
   }
   const deps = {
-    profileId: () => 'a', voiceNames: { text, words }, localModels: async () => [],
+    profileId: () => 'a', voiceNames: { learned, text, words }, localModels: async () => [],
     dictationSelection: () => ({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }),
     preferences: () => ({ serveRemoteSpeech: true, dictationNode: null, gone: {}, remoteModels: {} }),
     onlineModels: async () => [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper' }],
@@ -127,13 +127,16 @@ it("are written in a phone's voice chat, here and on another computer, and never
   changed()
   taken(true)
   await flush()
-  expect(slow).toEqual([{ type: 'words', settled: '', open: 'Mousse' }, { type: 'words', settled: '', open: 'moose two' }])
+  expect(slow).toEqual([{ type: 'words', settled: '', open: 'Mousse', learned: { names: MOUSSE, without: { settled: '', open: 'moose' } } }, { type: 'words', settled: '', open: 'moose two' }])
   answer = async () => ({ active: MOUSSE })
   changed()
   await flush()
 
   for (const elsewhere of [false, true]) {
-    expect(await run(elsewhere, { voice: true }), `voice ${elsewhere}`).toEqual({ result: { ok: true, text: 'Ask Mousse now' }, words: [{ type: 'words', settled: '', open: 'Ask Mousse' }] })
+    expect(await run(elsewhere, { voice: true }), `voice ${elsewhere}`).toEqual({
+      result: { ok: true, text: 'Ask Mousse now', learned: { names: MOUSSE, without: { text: 'Ask moose now' } } },
+      words: [{ type: 'words', settled: '', open: 'Ask Mousse', learned: { names: MOUSSE, without: { settled: '', open: 'Ask moose' } } }]
+    })
     expect(await run(elsewhere, {}), `dictation ${elsewhere}`).toEqual({ result: { ok: true, text: 'Ask moose now' }, words: [{ type: 'words', settled: '', open: 'Ask moose' }] })
   }
 })

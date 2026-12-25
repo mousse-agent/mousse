@@ -1,3 +1,4 @@
+import type { DictationVocabularyTerm } from './dictationVocabulary'
 import type { LocalModelState } from './localModels'
 
 /** Supported read aloud playback speeds (25% steps up to 300%), shared by desktop settings and remote configuration. */
@@ -245,6 +246,15 @@ export interface PhoneSpeechOptions {
 export interface PhoneSpeechDownloadProgress {
   type: 'status'
   state: LocalModelState
+}
+
+/**
+ * Beside voice chat's words or text, from the window to its background service only: the learned names they were written
+ * with, and the same without them. The service takes it off, and sends the second when a name was taken away meanwhile.
+ */
+export interface LearnedWriting {
+  names: readonly DictationVocabularyTerm[]
+  without: Record<string, string>
 }
 
 /**

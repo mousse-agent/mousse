@@ -68,7 +68,7 @@ const windowDeps: PhoneSpeechDeps = {
     currentSpeechPreferences()
     return listenDictation(...args)
   },
-  voiceNames: { text: writeVoiceNames, words: writeVoiceWords },
+  voiceNames: { learned: learnedNames, text: writeVoiceNames, words: writeVoiceWords },
   synthesizeLocal: synthesizeWithLocalModel,
   synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request),
   warmLocal: (kind, modelId, voice) =>

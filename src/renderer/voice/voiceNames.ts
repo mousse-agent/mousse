@@ -19,9 +19,9 @@ export function writeVoiceNames(text: string, learned: readonly DictationVocabul
 }
 
 /** The words so far with the same names, so they do not change once more when the turn ends. */
-export function writeVoiceWords(words: LiveWords): LiveWords {
-  const text = writeVoiceNames(words.settled + words.open)
-  const settled = writeVoiceNames(words.settled)
+export function writeVoiceWords(words: LiveWords, learned: readonly DictationVocabularyTerm[] = learnedNames()): LiveWords {
+  const text = writeVoiceNames(words.settled + words.open, learned)
+  const settled = writeVoiceNames(words.settled, learned)
   // A name half settled is still open.
   return text.startsWith(settled) ? { settled, open: text.slice(settled.length) } : { settled: '', open: text }
 }

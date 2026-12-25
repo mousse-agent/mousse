@@ -6,6 +6,7 @@ import {
   type DictationSelection,
   type LocalSttModelId
 } from '../../shared/dictation'
+import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { localModelBytes, type LocalModelManifest, type LocalModelState, type LocalModelStatus } from '../../shared/localModels'
 import {
   LOCAL_TTS_MODELS,
@@ -19,6 +20,7 @@ import {
   PHONE_SPEECH_AUDIO_PART_BYTES,
   PHONE_SPEECH_METHODS,
   SPEECH_SPEEDS,
+  type LearnedWriting,
   type NamedSpeechModel,
   type PhoneSpeechAudioPart,
   type PhoneSpeechChoice,
@@ -74,8 +76,12 @@ export interface PhoneSpeechDeps {
   /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
   /** `names`: the owner speaks, whose own vocabulary is used. */
   listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void, names: boolean): Promise<ListeningDictation>
-  /** Writes the names voice chat knows here, the learned ones too, in a text and in the words so far. */
-  voiceNames?: { text(text: string): string; words(words: LiveWords): LiveWords }
+  /** Writes the names voice chat knows here in a text and in the words so far, with the `learned` ones given. */
+  voiceNames?: {
+    learned(): readonly DictationVocabularyTerm[]
+    text(text: string, learned: readonly DictationVocabularyTerm[]): string
+    words(words: LiveWords, learned: readonly DictationVocabularyTerm[]): LiveWords
+  }
   /** Hands over each clip and waits for `onClip` before going on, so a slow phone holds synthesis back. */
   synthesizeLocal(
     modelId: LocalTtsModelId,
@@ -420,6 +426,13 @@ async function chosenModel<K extends PhoneSpeechKind>(kind: K, job: SpeechJobInp
   return refuse('no_model', notReadyText(manifest?.label ?? named.modelId))
 }
 
+/** What `write` makes with the learned names, and beside it, where they changed it, the same without them. */
+function withLearned<T extends object>(names: readonly DictationVocabularyTerm[], write: (learned: readonly DictationVocabularyTerm[]) => T): T & { learned?: LearnedWriting } {
+  const written = write(names)
+  const without = write([])
+  return JSON.stringify(written) === JSON.stringify(without) ? written : { ...written, learned: { names, without: without as Record<string, string> } }
+}
+
 /** Turns the other device's recording into text while it still sends it, here or on the computer chosen under "Run on". */
 async function listen(
   io: PhoneSpeechIo,
@@ -427,7 +440,7 @@ async function listen(
   /** Writes voice chat's names, for a recording of voice chat; absent for dictation. */
   names?: PhoneSpeechDeps['voiceNames']
 ): Promise<unknown> {
-  const notify = latestOnly(io, (words) => ({ type: 'words', ...(names ? names.words(words as LiveWords) : (words as LiveWords)) }) satisfies PhoneSpeechWords)
+  const notify = latestOnly(io, (words) => ({ type: 'words', ...(names ? withLearned(names.learned(), (learned) => names.words(words as LiveWords, learned)) : (words as LiveWords)) }) satisfies PhoneSpeechWords)
   const listening = await start((words) => { if (words) notify(words) })
   const stop = (): void => listening.cancel()
   io.signal.addEventListener('abort', stop, { once: true })
@@ -440,8 +453,8 @@ async function listen(
       end = answer.end
     }
     const heard = await listening.finish()
-    const text = names ? names.text(heard) : heard
-    return io.signal.aborted ? cancelled() : { ok: true, text: text.trim() }
+    if (io.signal.aborted) return cancelled()
+    return { ok: true, ...(names ? withLearned(names.learned(), (learned) => ({ text: names.text(heard, learned).trim() })) : { text: heard.trim() }) }
   } catch (error) {
     stop()
     throw error

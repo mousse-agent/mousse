@@ -1,3 +1,4 @@
+import type { DictationVocabularyTerm } from '../../../shared/dictationVocabulary'
 import type { NodeCapability } from '../../../shared/net'
 import { NetError } from '../../../shared/net'
 import {
@@ -8,6 +9,7 @@ import {
   PHONE_SPEECH_PCM,
   PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
   SPEECH_SPEEDS,
+  type LearnedWriting,
   type PhoneSpeechKind
 } from '../../../shared/speechRelay'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
@@ -193,6 +195,17 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
   }
 }
 
+/**
+ * Voice chat's words or text as a device may have them now. The window wrote them with the learned names of that moment, and
+ * they can wait here for a device whose link broke: once a name was taken away or Voice Learning is off, it gets them without.
+ */
+function asStillLearned(data: unknown, learned: readonly DictationVocabularyTerm[]): unknown {
+  const written = (data as { learned?: LearnedWriting } | null | undefined)?.learned
+  if (!written) return data
+  const { learned: _taken, ...sent } = data as Record<string, unknown>
+  return JSON.stringify(written.names) === JSON.stringify(learned) ? sent : { ...sent, ...written.without }
+}
+
 /** Runs a validated phone speech request through the relay. Expected refusals are answers. */
 async function handlePhoneSpeech(
   relay: SpeechRelay,
@@ -200,7 +213,8 @@ async function handlePhoneSpeech(
   params: Record<string, unknown>,
   context: RpcContext,
   isComputer: (node: string) => boolean,
-  isOwners: (node: string) => boolean
+  isOwners: (node: string) => boolean,
+  learned: () => readonly DictationVocabularyTerm[]
 ): Promise<unknown> {
   if (context.signal.aborted) throw new NetError('cancelled')
   const { node } = context.caller
@@ -231,7 +245,8 @@ async function handlePhoneSpeech(
       // Written with the owner's names, so asked again for all it is sent: the device can become somebody else's meanwhile.
       // Voice chat's names include what was learned from the owner's own voice, so only the owner's recording says it is one.
       return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...(params.model !== undefined ? { model: params.model } : {}), ...(params.voice === true && options.from?.owner ? { voice: true } : {}) }, {
-        ...options, ...(options.from?.owner ? { stillMay: () => isOwners(node) } : {})
+        ...options, ...(options.from?.owner ? { stillMay: () => isOwners(node) } : {}),
+        as: (data) => asStillLearned(data, learned())
       })
     case PHONE_SPEECH_METHODS.upload: {
       const upload = params.upload as string
@@ -258,11 +273,13 @@ async function handlePhoneSpeech(
  * only for a device known to be a phone; without it every caller counts as a computer, so the window
  * never sends a request on (see `SpeechJobCaller`).
  * `isOwners`: whether the device is one of this computer's owner's; without it none is.
+ * `learned`: the names Voice Learning has now.
  */
 export function phoneSpeechMethods(
   relay: SpeechRelay,
   isComputer: (node: string) => boolean = () => true,
-  isOwners: (node: string) => boolean = () => false
+  isOwners: (node: string) => boolean = () => false,
+  learned: () => readonly DictationVocabularyTerm[] = () => []
 ): Array<RpcMethod & { validate(params: unknown): unknown }> {
   return (
     Object.keys(PHONE_SPEECH_CAPABILITIES) as Array<keyof typeof PHONE_SPEECH_CAPABILITIES>
@@ -271,6 +288,6 @@ export function phoneSpeechMethods(
     ...PHONE_SPEECH_CAPABILITIES[method],
     validate: (params) => validatePhoneSpeechParams(method, params),
     handle: (params, context) =>
-      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context, isComputer, isOwners)
+      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context, isComputer, isOwners, learned)
   }))
 }
