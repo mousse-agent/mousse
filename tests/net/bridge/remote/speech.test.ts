@@ -397,7 +397,8 @@ describe('phone speech methods', () => {
       const { jobs } = await waiting
       relay.take('window-a', jobs[0].id)
       await relay.progress('window-a', jobs[0].id, words)
-      if (!kept) learned = []
+      // Another word learned meanwhile changes nothing.
+      learned = [...(kept ? names : []), { term: 'Sprocket', soundsLike: ['sprock it'] }]
       const open = kept ? 'Ask Mousse' : 'Ask moose'
       const second = ask((data) => void sent.push(data))
       expect(await first).toMatchObject({ ok: false })

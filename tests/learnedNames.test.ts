@@ -84,8 +84,9 @@ it('the pill, a window of its own, hears of every change too', async () => {
 it("are written in a phone's voice chat, here and on another computer, and never in its dictation", async () => {
   const { learnedNames: learned, writeVoiceNames: text, writeVoiceWords: words } = await load()
   const { runPhoneSpeechJob } = await import('../src/renderer/speechRelay/phoneSpeechJobs')
+  let said = 'Ask moose now'
   const hears = (onWords: (words: { settled: string; open: string }) => void) => ({
-    add: () => onWords({ settled: '', open: 'Ask moose' }), finish: async () => 'Ask moose now', cancel: () => undefined
+    add: () => onWords({ settled: '', open: 'Ask moose' }), finish: async () => said, cancel: () => undefined
   })
   const run = async (elsewhere: boolean, params: Record<string, unknown>) => {
     const sent: unknown[] = []
@@ -104,6 +105,18 @@ it("are written in a phone's voice chat, here and on another computer, and never
     await flush()
     return { result, words: sent }
   }
+  // Many or long words never make a message too big for the service: only the names in it go along, or it goes without.
+  const many = Array.from({ length: 200 }, (_, i) => ({ term: `Name ${i} ${'n'.repeat(200)}`, soundsLike: [`naim ${i} ${'n'.repeat(200)}`] }))
+  answer = async () => ({ active: [...MOUSSE, ...many] })
+  changed()
+  await flush()
+  expect((await run(false, { voice: true })).result).toEqual({ ok: true, text: 'Ask Mousse now', learned: { names: MOUSSE, without: { text: 'Ask moose now' } } })
+  said = `Ask moose ${'so '.repeat(12_000)}now`
+  expect((await run(false, { voice: true })).result).toEqual({ ok: true, text: said })
+  said = 'Ask moose now'
+  answer = async () => ({ active: MOUSSE })
+  changed()
+  await flush()
   // Words that waited for the link are written as they go: what was learned is gone by then.
   const slow: unknown[] = []
   let taken: (value: boolean) => void = () => undefined

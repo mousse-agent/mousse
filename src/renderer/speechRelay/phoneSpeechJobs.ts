@@ -19,6 +19,7 @@ import {
 import {
   PHONE_SPEECH_AUDIO_PART_BYTES,
   PHONE_SPEECH_METHODS,
+  SPEECH_HOST_MAX_MESSAGE_BYTES,
   SPEECH_SPEEDS,
   type LearnedWriting,
   type NamedSpeechModel,
@@ -425,11 +426,17 @@ async function chosenModel<K extends PhoneSpeechKind>(kind: K, job: SpeechJobInp
   return refuse('no_model', notReadyText(manifest?.label ?? named.modelId))
 }
 
-/** What `write` makes with the learned names, and beside it, where they changed it, the same without them. */
+/**
+ * What `write` makes with the learned names, and beside it, where they changed it, the names in it and the same without
+ * them. Without them alone when both do not fit in one message.
+ */
 function withLearned<T extends object>(names: readonly DictationVocabularyTerm[], write: (learned: readonly DictationVocabularyTerm[]) => T): T & { learned?: LearnedWriting } {
   const written = write(names)
   const without = write([])
-  return JSON.stringify(written) === JSON.stringify(without) ? written : { ...written, learned: { names, without: without as Record<string, string> } }
+  if (JSON.stringify(written) === JSON.stringify(without)) return written
+  const text = Object.values(written).join('')
+  const both = { ...written, learned: { names: names.filter(({ term }) => text.includes(term)), without: without as Record<string, string> } }
+  return new TextEncoder().encode(JSON.stringify(both)).length > SPEECH_HOST_MAX_MESSAGE_BYTES - 1024 ? without : both
 }
 
 /** Turns the other device's recording into text while it still sends it, here or on the computer chosen under "Run on". */

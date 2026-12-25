@@ -252,8 +252,8 @@ export interface PhoneSpeechDownloadProgress {
 }
 
 /**
- * Beside voice chat's words or text, from the window to its background service only: the learned names they were written
- * with, and the same without them. The service takes it off, and sends the second when a name was taken away meanwhile.
+ * Beside voice chat's words or text, from the window to its background service only: the learned names in them, and
+ * the same without any. The service takes it off, and sends the second when one of the names was taken away meanwhile.
  */
 export interface LearnedWriting {
   names: readonly DictationVocabularyTerm[]

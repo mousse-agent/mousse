@@ -203,7 +203,8 @@ function asStillLearned(data: unknown, learned: readonly DictationVocabularyTerm
   const written = (data as { learned?: LearnedWriting } | null | undefined)?.learned
   if (!written) return data
   const { learned: _taken, ...sent } = data as Record<string, unknown>
-  return JSON.stringify(written.names) === JSON.stringify(learned) ? sent : { ...sent, ...written.without }
+  const now = new Set(learned.map((name) => JSON.stringify(name)))
+  return written.names.every((name) => now.has(JSON.stringify(name))) ? sent : { ...sent, ...written.without }
 }
 
 /** Runs a validated phone speech request through the relay. Expected refusals are answers. */
