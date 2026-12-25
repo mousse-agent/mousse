@@ -109,7 +109,7 @@ describe('a window’s calls about a bot of another computer', () => {
     dispatchMethod(
       {
         mms: viewer.mms,
-        connection: { id: 'bridge:n', clientType: 'bridge', capabilities: new Set(), binding: { profileId: viewer.mms.profileId, epoch: 1 }, bridgeCaller: { node: 'n', user: 'u', maxPermissionMode: 'ask' } },
+        connection: { id: 'bridge:n', clientType: 'bridge', capabilities: new Set(), binding: { profileId: viewer.mms.profileId, epoch: 1 }, bridgeCaller: { node: 'n', user: 'u' } },
         globalSequence: () => 0
       },
       method,

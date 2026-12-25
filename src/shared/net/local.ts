@@ -191,10 +191,6 @@ export type BridgeAccessThere =
   | { state: 'refused' }
   | { state: 'unknown'; reason: 'offline' | 'older' }
 
-/** What a device's agents may change on this computer. */
-export type AgentReach = 'none' | 'launched' | 'all'
-/** For `access/deviceLimits.ts`, which goes with it. */
-export type BotLevel = 'off' | 'use' | 'full'
 export interface NetStatus {
   enabled: boolean
   /**

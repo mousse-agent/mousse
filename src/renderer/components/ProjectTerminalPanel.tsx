@@ -133,7 +133,7 @@ export function ProjectTerminalPanel() {
       try {
         list = await window.mousse.pty.list(threadId)
       } catch (error) {
-        // An offline computer, or one whose terminal switch is off: the terminals opened here still work, and a line
+        // An offline computer, or one where this one doesn't have Full: the terminals opened here still work, and a line
         // says why the ones running there are missing, with Retry. The next list tries again on its own too.
         if (current()) setListNotice(terminalListNoticeFor(error))
         return

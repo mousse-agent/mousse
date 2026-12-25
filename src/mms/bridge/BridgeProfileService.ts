@@ -158,7 +158,7 @@ export class BridgeProfileService {
     })
     this.clock = options.clock ?? systemClock
     this.remote = new RemoteApi(
-      new MmsRemoteBackend(services, undefined, undefined, () => 'full', (node) => rt.people.personOf(node).level === 'full'),
+      new MmsRemoteBackend(services, undefined, undefined, (node) => rt.people.personOf(node).level === 'full'),
       this.clock,
       { services, people: rt.people }
     )

@@ -15,7 +15,7 @@ import { planWakeNotice } from '../../src/mms/run/delegation/notice'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
-const BOT: BotDelegation = { botId: 'bot-1', rootActivationId: 'act-1', access: 'ask', readOnly: false }
+const BOT: BotDelegation = { botId: 'bot-1', rootActivationId: 'act-1', readOnly: false }
 
 /** A stub of the bots' side: it records what it is asked, and answers as `answer` says. */
 function stubPort() {

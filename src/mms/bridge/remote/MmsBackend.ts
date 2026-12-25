@@ -1,6 +1,6 @@
 import { readStarter, type Starter } from '../../../shared/accessByPerson'
 import { PastedKeyError, checkPastedKey, keepPastedKey } from '../../secrets/keepPasted'
-import { checkoutLinkWithinPermission, readCheckoutLink } from '../../../shared/projectCheckoutLink'
+import { readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { turnRunOf } from './turnRun'
@@ -17,7 +17,7 @@ import { dispatchMethod, prepareNewThreadCheckout } from '../../protocol/handler
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { NetError, type NodeId } from '../../../shared/net'
 import { REMOTE_MESSAGE_IMAGES_MAX_CHARS } from './RemoteApi'
-import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { lastUsedChatModel } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
@@ -182,8 +182,6 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     private readonly revision: () => number = () => 0,
     /** Where this computer keeps credentials and settings (the user's home, the platform, tool folders). */
     private readonly folderRules: () => FolderRuleEnvironment = currentFolderEnvironment,
-    /** The highest permission mode this computer lets a device run a turn in; absent for a build without limits. */
-    private readonly deviceLimit?: (node: NodeId) => PermissionMode,
     /**
      * Whether the device's person has Full here: it already has shell
      * access as the owner here, so the hidden, credential, home and Mousse-data folder rules don't hold it back. The
@@ -388,7 +386,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       create.rememberedChoices = true
       const mode = project.threadDefaults.permissionMode
       if (create.permissionMode === undefined && isPermissionMode(mode)) {
-        create.permissionMode = narrowPermissionMode(mode, this.deviceLimit?.(caller.node) ?? 'ask')
+        create.permissionMode = mode
       }
     }
     const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision }, 'threads.create', create)) as
@@ -502,7 +500,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     const link = readCheckoutLink(rawLink)
     if (rawLink !== undefined && !link) return { ok: false, error: 'Invalid checkout link.' }
     try {
-      const project = s.projects.openProject(folder.real, checkoutLinkWithinPermission(link, caller ? this.deviceLimit?.(caller.node) ?? 'ask' : undefined))
+      const project = s.projects.openProject(folder.real, link)
       s.events.emit({ channel: 'projects:updated', data: s.projects.listProjects() })
       return { ok: true, project }
     } catch (error) {
@@ -679,12 +677,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       providers: providers ?? [],
       defaultModel: lastUsedChatModel(settings) ?? null,
       modes: REMOTE_CHAT_MODES,
-      // What a turn written from here runs in: this computer's default mode, and the most it lets the asking device
-      // have. A window shows the stricter of the two for a thread that has no mode of its own.
-      permission: {
-        defaultMode: normalizePermissionMode(settings.permissions?.defaultMode),
-        ...(caller && this.deviceLimit ? { limit: this.deviceLimit(caller.node) } : {})
-      },
+      // What a turn written from here runs in, in a thread that has no mode of its own.
+      permission: { defaultMode: normalizePermissionMode(settings.permissions?.defaultMode) },
       ...(skills ? { skills } : {}),
       commands: COMPOSER_COMMANDS.filter((command) => !command.desktopOnly).map((command) => ({
         name: command.name,
@@ -800,7 +794,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
    */
   snapshot(
     threadId: string,
-    options: { newestOnly?: boolean; deviceLimit?: PermissionMode; reader?: string } = {}
+    options: { newestOnly?: boolean; reader?: string } = {}
   ): unknown {
     const s = this.services,
       found = this.remoteThread(threadId)
@@ -824,9 +818,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         messages: kept.messages,
         ...(kept.earlier ? { earlier: kept.earlier } : {}),
         queue: queue.map(withoutImageData),
-        // A phone's cards have no "Always for this thread"; another computer's keep it where its limit allows the rule.
-        pendingQuestions: options.deviceLimit
-          ? s.questions.listPendingForDevice(threadId, options.deviceLimit)
+        // A phone's cards have no "Always for this thread".
+        pendingQuestions: options.reader
+          ? s.questions.listShownForThread(threadId)
           : s.questions.listPendingForThread(threadId).map(withoutStandingRules),
         activeTurn: {
           active: s.orchestrator.isTurnActive(threadId),

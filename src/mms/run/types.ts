@@ -15,7 +15,6 @@ export interface SteerTurnPayload {
   inboxIds?: string[]
   origin?: AgentOrigin
   permissionMode?: PermissionMode
-  deviceLimit?: PermissionMode
   sentFrom?: ThreadSentFrom
   localSender?: true
   spoken?: true
@@ -516,8 +515,6 @@ export interface DelegationRecord {
 export interface BotDelegation {
   botId: string
   rootActivationId: string
-  /** The limit of the device the owner wrote from (`BotOwnerTurn.limit`), or null: none. */
-  access: PermissionMode | null
   /** The subagent only reads the owner's threads (`threadsReadOnly` of the turn that started it). */
   readOnly: boolean
 }

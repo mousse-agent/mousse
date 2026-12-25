@@ -94,7 +94,6 @@ describe('thread_fork of a thread on another computer (#2202)', () => {
     expect(fork.startedFrom).toMatchObject({ node: t.callerNode, agent: { thread: me.id } })
     expect(t.owner.orchestrator.threadPermissionMode(ref.id)).toBe('auto')
     expect(out.body).toMatchObject({ permissionMode: 'auto' })
-    expect(out.body).not.toHaveProperty('modeLimit')
 
     // A retry answers the same fork, and nothing more is made there.
     const before = ownerThreads()
@@ -112,7 +111,6 @@ describe('thread_fork of a thread on another computer (#2202)', () => {
     t.owner.orchestrator.setThreadPermissionMode(source.thread.id, 'ask')
     const out = await tool('thread_fork', forkArgs(source.id, 'fork-source'))
     expect(out.body).toMatchObject({ permissionMode: 'ask' })
-    expect(out.body).not.toHaveProperty('modeLimit')
   }, 120_000)
 
   it('is refused there, with nothing made, when that computer lets this one only read', async () => {

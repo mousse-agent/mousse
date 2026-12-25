@@ -41,27 +41,12 @@ describe('one owning computer per automation', () => {
     expect(t.caller.scheduled.listJobs()).toHaveLength(before)
   }, 60_000)
 
-  it('holds the job to the limit the owner set for this computer', async () => {
-    // The owner lets another computer run turns in Auto-accept edits at most (the default).
-    const refused = await t.refused(t.dispatch('scheduled.create', { node: t.node, input: manual('Too wide', { permissionMode: 'full' }) }))
-    expect(refused.message).toMatch(/cannot run above/)
-    const { job } = await t.dispatch('scheduled.create', { node: t.node, input: manual('Held') })
-    expect(t.owner.scheduled.getJob(job.id.split(':')[1])?.permissionCeiling).toBe('accept_edits')
-    const wider = await t.refused(t.dispatch('scheduled.update', { id: job.id, patch: { permissionMode: 'full' } }))
-    expect(wider.message).toMatch(/cannot run above/)
-  }, 60_000)
-
-  it('checks and starts a job a bot made for a device at that device\'s limit, not the ceiling saved with it', async () => {
-    // A bot made it in a turn held to a phone at Ask, from a Full access thread.
-    const held = t.owner.scheduled.createJob({ name: 'Bot made', prompt: 'x', schedule: { kind: 'manual' }, permissionCeiling: 'full', heldTo: { botId: 'b1', node: 'n_phone', limit: 'ask' } })
-    t.owner.scheduled.pauseJob(held.id)
-    // Its runs ask for Ask, within this computer's Auto-accept edits: Resume from here is not refused.
-    expect((await t.dispatch('scheduled.resume', { id: t.qualified(held.id) })).job).toMatchObject({ enabled: true })
-    // A run already queued narrows to it before it starts, as to a job edited narrower.
-    expect((t.owner.orchestrator as unknown as { limitedByJob(limit: string, schedule: { jobId: string }): string }).limitedByJob('full', { jobId: held.id })).toBe('ask')
-    // Once what was saved can't be read, the same.
-    const unreadable = t.owner.scheduled.createJob({ name: 'Bot made, unreadable', prompt: 'x', schedule: { kind: 'manual' }, permissionCeiling: 'full', heldTo: { botId: 'b1', node: 'n_phone', limit: 'full', readOnly: true } })
-    expect((t.owner.orchestrator as unknown as { limitedByJob(limit: string, schedule: { jobId: string }): string }).limitedByJob('full', { jobId: unreadable.id })).toBe('ask')
+  it('holds the job to the mode of its thread, or the profile\'s, as one made there', async () => {
+    expect((await t.refused(t.dispatch('scheduled.create', { node: t.node, input: manual('Too wide', { permissionMode: 'full' }) }))).message).toMatch(/cannot run above/)
+    const thread = t.owner.threads.createThread('Full', undefined, undefined, { started: true })
+    t.owner.orchestrator.setThreadPermissionMode(thread.id, 'full')
+    const { job } = await t.dispatch('scheduled.create', { node: t.node, input: manual('Full', { threadId: t.qualified(thread.id), permissionMode: 'full' }) })
+    expect(t.owner.scheduled.getJob(job.id.split(':')[1])).toMatchObject({ permissionMode: 'full', permissionCeiling: 'full' })
   }, 60_000)
 
   it('is whoever\'s computer last made, reworded or resumed it; pausing it or turning it off leaves whose it is', async () => {

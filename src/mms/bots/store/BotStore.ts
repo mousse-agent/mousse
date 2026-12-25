@@ -428,9 +428,8 @@ CREATE INDEX bot_chain_holds_held ON bot_chain_holds(bot_id, status);
 `
   },
   {
-    // A reminder, wake or watcher set in a turn held to another device keeps that device and its limit (`BotOwnerTurn`),
-    // so what it starts later is held to the device too. Older rows have none and start what they started before. The
-    // other v17 columns are added by `V17_ADDED_COLUMNS`, as a build before them already wrote v17.
+    // A reminder, wake or watcher set in a turn held to another device keeps that device and its limit (`BotOwnerTurn`)
+    // until step 30 took limits away. The other v17 columns are added by `V17_ADDED_COLUMNS`, as a build before them already wrote v17.
     version: 17,
     sql: `
 ALTER TABLE bot_reminders ADD COLUMN device_json TEXT;

@@ -35,7 +35,7 @@ import type { Starter } from '../../../../src/shared/accessByPerson'
 import { parseQualifiedId, qualifyId } from '../../../../src/shared/threadRef'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
-import { RemoteLaunchedThreads, RemoteThreadRefusal, remoteReachRefusal } from '../../../../src/mms/orchestrator/RemoteLaunchedThreads'
+import { RemoteLaunchedThreads, RemoteThreadRefusal } from '../../../../src/mms/orchestrator/RemoteLaunchedThreads'
 import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSubagents'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
@@ -834,21 +834,6 @@ describe('a thread link pasted from another computer', () => {
     const staleRow = await tool('thread_read', cut.readMore.args)
     expect(staleRow.refusal).toMatchObject({ code: 'stale_cursor' })
   }, 120_000)
-})
-
-describe('a refusal of that computer\'s agent reach, as the agent reads it (issue #1160)', () => {
-  // Rows: the reach in the refusal's details, and a computer from before that detail, which says it only in words.
-  it.each([
-    ['launched, in details', { reach: 'launched' }, 'Agents on that computer may change only the threads they started here.', 'launched'],
-    ['none, in details', { reach: 'none' }, 'This computer does not let agents on that computer work here.', 'none'],
-    ['launched, in words only', undefined, 'Agents on that computer may change only the threads they started here.', 'launched'],
-    ['none, in words only', undefined, 'This computer does not let agents on that computer work here.', 'none']
-  ] as const)('%s', (_name, details, message, reach) => {
-    const refusal = remoteReachRefusal(new DomainRpcError('agent_reach', message, details), 'Linux box', 'the message')
-    expect(refusal).toMatchObject({ code: 'outside_agent_reach', computer: 'Linux box', details: { reach } })
-    expect(refusal.message).toContain(reach === 'none' ? 'any thread there' : 'only the threads they started')
-    expect(refusal.message).toContain('Settings → Devices')
-  })
 })
 
 // Last in this file: it restarts the caller's daemon, and no test after it uses the linked pair.

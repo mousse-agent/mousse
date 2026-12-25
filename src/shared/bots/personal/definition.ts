@@ -5,7 +5,6 @@ import type { BotMessageSender, BotOwnerBotMark } from './botMessages'
 import type { BotThreadSender } from './chat'
 import type { BotEscalationSummary } from './escalation'
 import type { BotLook } from './look'
-import { isPermissionMode, isStricter, type PermissionMode } from '../../permissionMode'
 
 /**
  * A personal bot (PR 6 §4): a role, the thread it works in on each activation, and the permissions
@@ -299,43 +298,6 @@ export interface BotOwnerTurn {
    * (`BOT_OFFER_RUN_KEY`): the turn's offers carry it back. Kept with `offers: 2` only.
    */
   run?: string
-}
-
-/** A device as a schedule or an automation is saved with it. */
-export type SavedDevice = { limit: PermissionMode; node?: string; readOnly?: true }
-
-/** What a device that is saved but can't be read is kept as: read-only here, the strictest limit for older builds. */
-export const UNREADABLE_DEVICE: SavedDevice = { limit: 'ask', readOnly: true }
-
-/**
- * A saved device (a trigger's `owner`, a reminder's, a schedule's) as this build reads it: undefined when none was saved.
- * One that is there but can't be read (not an object, `{}`, an unknown or empty limit) is read-only
- * (`UNREADABLE_DEVICE`): a bad value never reads as this computer's own, held to no device.
- */
-export function savedDevice(value: unknown): SavedDevice | undefined {
-  if (value === undefined || value === null) return undefined
-  const saved = (typeof value === 'object' && !Array.isArray(value) ? value : {}) as { limit?: unknown; node?: unknown; readOnly?: unknown }
-  const node = typeof saved.node === 'string' && saved.node ? { node: saved.node } : {}
-  if (!isPermissionMode(saved.limit) || saved.readOnly !== undefined) return { ...UNREADABLE_DEVICE, ...node }
-  return { limit: saved.limit, ...node }
-}
-
-/**
- * The narrower of two saved devices, for what several turns took part in (a bot's job): none is the widest (this
- * computer's own); between two, the lower limit and that device's node (the first's on a tie); read-only if either is.
- */
-export function narrowerDevice(a: SavedDevice | undefined, b: SavedDevice | undefined): SavedDevice | undefined {
-  if (!a) return b
-  if (!b) return a
-  const pick = isStricter(b.limit, a.limit) ? b : a
-  if (a.readOnly || b.readOnly) return { ...UNREADABLE_DEVICE, ...(pick.node ? { node: pick.node } : {}) }
-  return { limit: pick.limit, ...(pick.node ? { node: pick.node } : {}) }
-}
-
-/** The device to write with what a turn sets up or starts (`savedDevice` reads it back); undefined for none. */
-export function deviceToSave(owner: SavedDevice | undefined): SavedDevice | undefined {
-  if (!owner) return undefined
-  return { limit: owner.limit, ...(owner.node ? { node: owner.node } : {}), ...(owner.readOnly ? { readOnly: true as const } : {}) }
 }
 
 /**

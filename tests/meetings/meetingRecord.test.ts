@@ -188,7 +188,7 @@ describe('the local meeting record', () => {
   })
 
   it('keeps every meeting method off the remote tables and admits only the local owner', async () => {
-    const remote = { node: 'other-computer', user: 'remote-user', maxPermissionMode: 'accept_edits' } as const
+    const remote = { node: 'other-computer', user: 'remote-user' } as const
     const refused = [
       {},
       { connection: gui },

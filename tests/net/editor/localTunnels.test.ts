@@ -335,7 +335,7 @@ describe('the local methods', () => {
       registry.dispatch(
         connection({
           clientType: 'bridge',
-          bridgeCaller: { node: NODE, user: 'u', maxPermissionMode: 'ask' }
+          bridgeCaller: { node: NODE, user: 'u' }
         }),
         'net.editor.tunnel.open',
         { node: NODE }

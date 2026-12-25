@@ -337,7 +337,7 @@ describe('the starter decides', () => {
     expect(status(queued.runId!)).toBe('cancelled')
     expect(threads.getThread(both[sam]!)?.goal?.state).toBe('stopped')
     await vi.waitFor(() => expect(lastRun(both[sam]!).status).toBe('interrupted'), { timeout: 15_000 })
-    expect(scheduled.getJob(jobs.sam)?.enabled).toBe(false)
+    expect(scheduled.getJob(jobs.sam)).toMatchObject({ enabled: false, pausedReason: `${peopleOf(pc.mms).personOf(sam as NodeId).name} no longer has Full here` })
     expect(threadWakes.list(shared).map((wake) => wake.brief)).toEqual(['Mine'])
 
     await vi.waitFor(() => expect(endsOf(pc.mms, [sam as NodeId])).toEqual(NOTHING), { timeout: 15_000 })

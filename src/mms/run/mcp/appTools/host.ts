@@ -5,7 +5,6 @@ import type { ComputerStatusKind } from '../../../../shared/netEngine/computerSt
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
-import type { DeviceModeLimit } from '../../../../shared/bridge/deviceLimit'
 import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { BotChatSearchEntry, BotChatTranscript } from '../../../../shared/bots/personal/authority'
@@ -178,8 +177,6 @@ export type AgentRemoteThreadResult =
       title: string
       /** The mode it was set to there; null until that computer confirmed it. */
       permissionMode: PermissionMode | null
-      /** Set when that computer's limit for this one made the mode stricter than the caller's. */
-      modeLimit?: DeviceModeLimit
       model: { instanceId: string; model: string; effort?: string } | null
       /** The run the first message started there. */
       runId?: string
@@ -255,7 +252,7 @@ export interface RemoteThreadsHost {
    * records the fork as a thread the caller launched there. A refusal is thrown with its code (`RemoteThreadRefusal`);
    * an answer the link lost is `uncertain`, and the same `clientRequestId` learns what became of it.
    */
-  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; modeLimit?: DeviceModeLimit; replayed: boolean } | RemoteUncertain>
+  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
 }
 
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */
@@ -432,10 +429,9 @@ export interface AgentScheduleHost {
   validate(job: ScheduledJobOptionsInput): { selection?: ModelOverride; threadId?: string }
   /**
    * What a job created or changed by this caller may run in: the permission mode its run is bound to, whoever started
-   * it. `heldTo`: a bot's turn held to another
-   * device's limit, saved on the job it creates so each run is held to that device then too.
+   * it.
    */
-  limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJob['heldTo'] }
+  limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode }
   create(input: CreateScheduledJobInput & { starter: Starter }): ScheduledJob
   /** `starter`: who the change is from; the job is theirs from then on. */
   update(id: string, patch: Partial<ScheduledJob> & { starter: Starter }): ScheduledJob | null
@@ -719,10 +715,9 @@ export interface AppToolHost extends DelegationToolsHost {
    */
   steerRun?(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true; joinOnly?: true }): Promise<AgentRunCommandResult>
   /**
-   * A personal bot's note to a thread it started: throws unless its turn may message threads and the thread runs no wider
-   * than the device the owner wrote from may run (`device_limit`).
+   * A personal bot's note to a thread it started: throws unless its turn may message threads.
    */
-  assertBotMayDirect?(threadId: string, actor: AgentActor): void
+  assertBotMayDirect?(actor: AgentActor): void
   /** The profile's scheduled jobs (`schedule_*`); absent: the host registers no schedule tools. */
   schedules?: AgentScheduleHost
   /** Automation drafts (`automation_*`), read at every call: the Automation manager's and granted bots' tools. */

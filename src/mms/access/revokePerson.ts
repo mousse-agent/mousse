@@ -1,3 +1,4 @@
+import { ME } from '../../shared/accessByPerson'
 import type { NodeId } from '../../shared/net'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { remoteChainPrefix } from '../bridge/routed/remoteAgent'
@@ -55,7 +56,7 @@ export function endsOf(services: MmsProfileServices, nodes: readonly NodeId[]): 
  * Work is theirs by its starter. Everybody else's goes on, in the same threads too. Each step goes on when another fails,
  * and running it twice does no harm.
  */
-export async function revokePerson({ services, closeOpen }: RevokeParts, { after, nodes }: AccessChange): Promise<void> {
+export async function revokePerson({ services, closeOpen }: RevokeParts, { before, after, nodes }: AccessChange): Promise<void> {
   const { orchestrator, runEngine: engine, scheduled, monitors, threadWakes } = services
   const step = (what: string, work: () => void): void => {
     try {
@@ -81,10 +82,11 @@ export async function revokePerson({ services, closeOpen }: RevokeParts, { after
     for (const thread of work.goals())
       step('stop a goal', () => orchestrator.goals.stopped(thread.id))
   })
-  // Paused, not deleted: whoever resumes one makes it theirs.
+  // Paused, not deleted: whoever resumes one makes it theirs. The Automations page says why.
+  const whose = before.id === ME || !before.name ? 'The device it was made on' : before.name
   step('pause schedules', () => {
     for (const job of work.schedules())
-      step('pause a schedule', () => scheduled.pauseJob(job.id, 'access_taken_away'))
+      step('pause a schedule', () => scheduled.pauseJob(job.id, `${whose} no longer has Full here`))
   })
   step('end background work', () => {
     const setByThem = (runId: string | undefined): boolean => runId !== undefined && theirs(engine.store.starterOf(runId))

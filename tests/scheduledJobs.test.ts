@@ -6,7 +6,7 @@ import type { ScheduledJob } from '../src/shared/types'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync } from 'fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { dirname } from 'path'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -954,36 +954,29 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     expect(ingresses[0]).toMatchObject({ permissionCeiling: 'accept_edits', jobName: 'Capped' })
   })
 
-  // A job a bot made (schedule_create) in a turn held to another device's limit keeps that device: each run is held to
-  // the narrower of its ceiling, the limit saved then and the device's limit now, and runs at Ask once the device no
-  // longer reaches the bot, its limit can't be read safely, or what was saved can't be read.
-  it.each([
-    ['unchanged', 'accept_edits', {}, 'accept_edits'],
-    ['lowered since', 'ask', {}, 'ask'],
-    ['raised since: never wider than saved', 'full', {}, 'accept_edits'],
-    ['unknown now (Bridge is off): the saved limit', undefined, {}, 'accept_edits'],
-    ['no longer reaching the bot', null, {}, 'ask'],
-    ['unreadable now (the read throws)', 'throws', {}, 'ask'],
-    ['saved unreadable', 'full', { limit: 'root' }, 'ask'],
-    ['saved read-only', 'full', { readOnly: true }, 'ask']
-  ] as const)('a job a bot made for another device: its device %s', async (_name, now, saved, expected) => {
-    const ingresses: Array<Record<string, unknown>> = []
-    const asked: string[] = []
-    const job = due('Held', { createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'full', heldTo: { botId: 'b1', node: 'n_phone', limit: 'accept_edits', ...saved } as never })
-    const service = serviceOf({ runIsolated: async (_prompt, ingress) => { ingresses.push({ ...ingress }); return { text: 'ok', silent: false, transcriptWritten: true } } })
-    service.setBotRunner({
-      findOccurrence: () => undefined,
-      runOccurrence: () => ({ kind: 'not_ready' }),
-      deviceLimit: (botId, node) => {
-        asked.push(`${botId}/${node}`)
-        if (now === 'throws') throw new Error('unreadable')
-        return now
-      }
+  // Saved by an earlier version, with a limit of the device it was made from.
+  it('a job saved with a device\'s limit is paused once with a note, without the limit; resumed, it runs in its own mode', async () => {
+    const held = due('Held', { createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'full' })
+    const bots = due('Bot\'s', { bot: { botId: 'b1', scheduleId: 's1', createdBy: 'bot' } })
+    const off = due('Off already', {})
+    const plain = due('Plain', {})
+    store.pauseJob(off.id, 'Mine')
+    const config = MousseConfigStore.loadProfile(tempHome)
+    config.updateScheduledSection({
+      jobs: config.getScheduledSection().jobs.map((job) => job.id === plain.id ? job : job.id === bots.id
+        ? { ...job, bot: { ...job.bot!, device: { node: 'n_phone', limit: 'ask' } } }
+        : { ...job, heldTo: { botId: 'b1', node: 'n_phone', limit: 'ask' } }) as never
     })
-    service.start()
-    await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
-    expect(ingresses[0]).toMatchObject({ permissionCeiling: expected })
-    if (!('limit' in saved) && !('readOnly' in saved)) expect(asked).toContain('b1/n_phone')
+    store = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome))
+    expect(store.dropDeviceLimits()).toBe(3)
+    for (const id of [held.id, bots.id]) expect(store.getJob(id)).toMatchObject({ enabled: false, state: 'paused', pausedReason: expect.stringContaining('another device') })
+    expect(store.getJob(off.id)).toMatchObject({ enabled: false, pausedReason: 'Mine' })
+    expect(store.getJob(plain.id)).toMatchObject({ enabled: true })
+    expect(readFileSync(join(tempHome, 'mousse.conf'), 'utf8')).not.toContain('n_phone')
+
+    store.resumeJob(held.id, 'local')
+    expect(store.dropDeviceLimits()).toBe(0)
+    expect(store.getJob(held.id)).toMatchObject({ enabled: true, starter: 'local', permissionCeiling: 'full' })
   })
 })
 

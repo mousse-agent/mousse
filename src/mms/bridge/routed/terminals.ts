@@ -97,9 +97,8 @@ const sleep = (ms: number): Promise<void> =>
  * - **Input.** Numbered calls: each `(computer, terminal, number)` is applied once, in number order, and a
  *   resend of one that was already applied (a reply that got lost) is answered without typing it again.
  *   Calls may be sent without waiting for each reply; they are put back in order here. Held to a steady rate.
- * - **Ending.** A block, the device's terminal switch going off, the owner's switch going off, the device
- *   losing "Works on threads" and Net or Bridge being turned off end every terminal it opened. A device that goes away
- *   keeps them, and shows them again when it is back. Each end is audited with the bytes that went in and out.
+ * - **Ending.** Its person no longer having Full, the device losing "Works on threads" and Net or Bridge being
+ *   turned off end every terminal it opened. A device that goes away keeps them, and shows them again when it is back. Each end is audited with the bytes that went in and out.
  */
 export class RoutedTerminals implements RoutedTerminalsPort {
   private readonly entries = new Map<string, Entry>()

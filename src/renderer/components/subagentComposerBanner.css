@@ -49,7 +49,3 @@ button.composer-banner-row:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.composer-banner-text.wraps {
-  white-space: normal;
-}

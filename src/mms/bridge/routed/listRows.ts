@@ -142,7 +142,7 @@ export function runsOnRow(raw: unknown): Thread['runsOn'] | undefined {
     computerName: raw.computerName,
     ...(typeof raw.ref === 'string' ? { ref: raw.ref } : {}),
     ...(raw.local === true ? { local: true as const } : {}),
-    ...(raw.unpaired === true ? { unpaired: true as const } : {}),
+    ...(raw.unpaired === true ? { unpaired: true as const } : {})
   }
 }
 

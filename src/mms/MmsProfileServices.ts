@@ -1710,6 +1710,11 @@ export class MmsProfileServices {
     } catch (error) {
       console.warn('scheduled job permission ceilings could not be stamped; jobs without one follow their thread\'s mode', error instanceof Error ? error.message : String(error))
     }
+    try {
+      this.scheduledStore.dropDeviceLimits()
+    } catch (error) {
+      console.warn('jobs an earlier version held to a device\'s limit could not be paused', error instanceof Error ? error.message : String(error))
+    }
     // Agents' schedule tools: the same checks and store the protocol uses.
     const jobOptionDeps = scheduledJobOptionsDepsFrom({
       providerInstances: this.providerInstances,
