@@ -24,7 +24,7 @@ function keepMissing(missing: MissingSpeech, keep: VoiceChatSource['keep']): voi
   showToast({
     tone: 'error',
     title: 'Not sent',
-    message: `${normalizeTranscriptionError(missing).message}${heard ? ' The rest is in the message box.' : ''}`,
+    message: normalizeTranscriptionError(missing).message,
     durationMs: Infinity,
     action: {
       label: 'Retry',

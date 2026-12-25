@@ -1,3 +1,4 @@
+import { knownAppError } from '../../../shared/errors'
 import { UNSAID_VOICE_ABILITY, type VoiceModel, type VoicePrices } from '../../../shared/voiceModels'
 import { pinnedFetch } from '../local/http'
 import type { VoiceConnection, VoicePlug } from './voicePlug'
@@ -20,8 +21,9 @@ function recordingName(mimeType: string): string {
 }
 
 /**
- * `POST {baseUrl}{path}`; an error answer throws with its status and the start of its text. A redirect is refused: it
- * would take the person's text or recording to an address they did not choose.
+ * `POST {baseUrl}{path}`; an error answer throws with its status and the start of what it says, which the person sees
+ * and which decides whether a recording is sent again (`mayWorkNextTime`). A redirect is refused: it would take the
+ * person's text or recording to an address they did not choose.
  */
 async function post(connection: VoiceConnection, path: string, what: string, body: BodyInit, headers: Record<string, string> = {}): Promise<Response> {
   const url = `${connection.baseUrl.replace(/\/+$/, '')}${path}`
@@ -33,8 +35,9 @@ async function post(connection: VoiceConnection, path: string, what: string, bod
   })
   if (response.ok) return response
   const text = await response.text().catch(() => '')
-  const snippet = text.replace(/\s+/g, ' ').trim().slice(0, ERROR_SNIPPET_CHARS)
-  throw new Error(`${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}`)
+  const said = /"message"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(text)?.[1] ?? text
+  const snippet = said.replace(/\s+/g, ' ').trim().slice(0, ERROR_SNIPPET_CHARS)
+  throw knownAppError({ code: 'voice_provider_failed', message: `${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}` }, { category: 'unavailable', retryable: false })
 }
 
 /**
