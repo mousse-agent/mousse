@@ -67,6 +67,17 @@
       "expiresAt": "2026-12-25T08:15:23.204Z"
     },
     {
+      "task": "new-profile-opens",
+      "session": "pc-0db3bc-6c7edd",
+      "machine": "pc-0db3bc",
+      "branch": "new-profile-opens",
+      "paths": [
+        "src/main/mms/PresentationState.ts"
+      ],
+      "claimedAt": "2026-12-25T06:26:26.853Z",
+      "expiresAt": "2026-12-25T08:26:26.853Z"
+    },
+    {
       "task": "new-profiles-start-empty",
       "session": "pc-0db3bc-f1fb19",
       "machine": "pc-0db3bc",
