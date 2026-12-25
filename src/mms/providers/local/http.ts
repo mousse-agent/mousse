@@ -81,16 +81,17 @@ const PI_WINDOW_MARGIN = 4096
 
 /**
  * The most tokens `messages` can be: what `modelId` counted at its last reply, then a token a byte. As in pi-ai, a count
- * from before a newer message ahead of it (a compaction's summary) covers nothing.
+ * from before a newer message ahead of it (a compaction's summary) covers nothing, and nor does one of the reply alone.
  */
 function mostTokens(messages: Context['messages'], modelId: string): number {
   let counted = 0
   let from = 0
   let newest = -Infinity
   for (const [index, message] of messages.entries()) {
-    if (message.role === 'assistant' && message.model === modelId && message.stopReason !== 'error' && message.stopReason !== 'aborted' && message.timestamp >= newest && message.usage.totalTokens > 0) {
-      counted = message.usage.totalTokens
-      from = index + 1
+    if (message.role === 'assistant' && message.model === modelId && message.stopReason !== 'error' && message.stopReason !== 'aborted' && message.timestamp >= newest) {
+      const { input, cacheRead, cacheWrite, output } = message.usage
+      const prompt = input + cacheRead + cacheWrite
+      if (prompt > 0) [counted, from] = [prompt + output, index + 1]
     }
     newest = Math.max(newest, message.timestamp)
   }
@@ -120,7 +121,7 @@ export function pinnedStreams(stock: ProviderStreams, pin: () => LocalPin, optio
  * A server's refusal of a request for its `max_tokens`: over the window, the model's own limit or a quota. Only the
  * statuses that refuse before a model runs (a gateway's 504 may follow a reply that was billed).
  */
-const REFUSES_ROOM = /^(?:400|402|413|422|429)\b[^]*(?:\bmax_(?:\w+_)?tokens\b|context.(?:length|window)|\brequested:? \d)/i
+const REFUSES_ROOM = /^(?:400|402|413|422|429)\b[^]*(?:\bmax_(?:\w+_)?tokens\b|context.(?:length|window)|\brequested:? \d{4})/i
 
 /**
  * `stream`, asking once more for a plain reply's room when the server refuses what a turn asked. It goes over the

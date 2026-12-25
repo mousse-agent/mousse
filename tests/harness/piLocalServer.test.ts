@@ -246,6 +246,20 @@ describe('a local model server in the real Pi child', () => {
         expect(caps()).toEqual([8192, 32768])
       }, 90_000)
 
+      it('is not asked for more on a count of its replies alone, with no word of the prompt', async () => {
+        let step = 0
+        const { run, project, caps } = await kobold(65536, (_body, request, res) => {
+          step += 1
+          if (step > 1) return script([{ text: 'hello' }])(request, res)
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.end(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'read', arguments: '{"path":"a.txt"}' } }] }, finish_reason: 'tool_calls' }], usage: { completion_tokens: 18 } })}\n\ndata: [DONE]\n\n`)
+        })
+        writeFileSync(join(project, 'a.txt'), 'a line')
+        await run(mixed)
+        expect(caps()).toHaveLength(2)
+        expect(Math.max(...caps() as number[])).toBeLessThanOrEqual(65536 - 47_000)
+      }, 90_000)
+
       it('is not asked for more on a count from before a compaction, whose summary that count does not hold', async () => {
         let step = 0
         const { run, project, caps } = await kobold(65536, (_body, request, res) => {
@@ -264,14 +278,16 @@ describe('a local model server in the real Pi child', () => {
       }, 90_000)
     })
 
-    it.each([
+    it.each<[string, number, string, number[]?]>([
       ['a refusal over a missing model', 400, 'The model does not exist.'],
       ['a refusal over a rate limit', 400, 'Maximum max_tokens_per_minute reached.'],
+      ['a refusal over too many requests', 400, 'Too many requests. Requested 1 per second.'],
+      ['a refusal over tokens a minute, which counts the reply ahead', 413, 'Request too large on tokens per minute (TPM): Limit 30000, Requested 45000.', [32768, 8192]],
       ['a gateway that gave up, whose reply may be billed', 504, 'Upstream timed out waiting for max_tokens 32768.']
-    ])('%s is not asked again', async (_name, status, message) => {
+    ])('%s goes out once, or again only for a smaller reply', async (_name, status, message, sent = [32768]) => {
       const { run, caps } = await connected(row({ owned_by: 'vllm', max_model_len: 131072 }), (_body, _request, res) => answer(res, status, { error: { message } }))
       await expect(run()).rejects.toThrow()
-      expect(caps()).toEqual([32768])
+      expect(caps()).toEqual(sent)
     }, 90_000)
 
     it.each([4096, 4097, 6000])('a chat with no tools in a %i window has room for a reply', async (window) => {
