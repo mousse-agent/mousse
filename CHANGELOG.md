@@ -634,6 +634,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse now starts faster after an update or a restart when you have long bot chats.
 - When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 - Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
+- A bot that waits for a key or password now reads what you write to it at once, and its card stays open. Before, your message could wait 10 minutes.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
