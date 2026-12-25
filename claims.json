@@ -156,20 +156,6 @@
       "expiresAt": "2026-12-25T16:38:56.795Z"
     },
     {
-      "task": "remote-access-switch",
-      "session": "pc-0db3bc-200f85",
-      "machine": "pc-0db3bc",
-      "branch": "remote-access-switch",
-      "paths": [
-        "src/mms/bridge/routed/devicesHost.ts",
-        "src/mms/netEngine/access.ts",
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/renderer/components/netEngine/RemoteDevicesSection.tsx"
-      ],
-      "claimedAt": "2026-12-25T14:27:03.355Z",
-      "expiresAt": "2026-12-25T16:27:03.355Z"
-    },
-    {
       "task": "start-service-first",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
