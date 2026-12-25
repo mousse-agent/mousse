@@ -66,6 +66,18 @@
       "expiresAt": "2026-12-25T09:44:44.942Z"
     },
     {
+      "task": "mousse/emoji-support-text-rendering",
+      "session": "pc-0db3bc-171070",
+      "machine": "pc-0db3bc",
+      "branch": "mousse/emoji-support-text-rendering",
+      "paths": [
+        "src/renderer/components/ChatComposer.tsx",
+        "src/renderer/lib/emoji"
+      ],
+      "claimedAt": "2026-12-25T08:28:06.299Z",
+      "expiresAt": "2026-12-25T10:28:06.299Z"
+    },
+    {
       "task": "new-profile-opens",
       "session": "pc-0db3bc-6c7edd",
       "machine": "pc-0db3bc",
