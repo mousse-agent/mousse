@@ -1678,7 +1678,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         return json({ to: 'thread', computer: starter.computer, ...asked, note: `The thread on ${starter.computer} that started this one gets it as soon as the two computers are connected. Carry on unless you need its answer: then end your turn, and the answer comes as a message in this thread.` })
       }
       if (starter)
-        throw new McpToolError('mousse_scope_denied', `A person opened this thread from ${starter.computer}, so there is no thread to ask. Start this from a thread on ${starter.computer}.`)
+        throw new McpToolError('mousse_scope_denied', starter.mine
+          ? `The user opened this thread from ${starter.computer}, so no thread there started it. If you need one there, message it with thread_send.`
+          : `A person opened this thread from ${starter.computer}, so there is no thread to ask. Start this from a thread on ${starter.computer}.`)
       throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread), a thread a personal bot started (to that bot) or a thread another computer\'s thread started, in a turn from there (to that thread), has one. Ask the user with question_ask instead.')
     }
     const requestId = toolRequestId(args, ctx)
