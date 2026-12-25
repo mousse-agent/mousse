@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import electron from 'electron'
 import { afterAll, beforeAll, expect, it } from 'vitest'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 type Box = { left: number; top: number; width: number; height: number }
 /** The card's place in the chat. */
@@ -65,7 +66,7 @@ beforeAll(async () => {
     await build({ entryPoints: [resolve('tests/fixtures/bot-html-card/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_BOT_HTML_CARD_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
