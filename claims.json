@@ -39,6 +39,17 @@
       "expiresAt": "2026-12-24T22:46:58.620Z"
     },
     {
+      "task": "new-profiles-start-empty",
+      "session": "pc-0db3bc-f1fb19",
+      "machine": "pc-0db3bc",
+      "branch": "new-profiles-start-empty",
+      "paths": [
+        "src/mms/harness/instanceMap.ts"
+      ],
+      "claimedAt": "2026-12-25T05:40:56.469Z",
+      "expiresAt": "2026-12-25T07:40:56.469Z"
+    },
+    {
       "task": "parallel-step-goes-on",
       "session": "pc-0db3bc-123d85",
       "machine": "pc-0db3bc",
