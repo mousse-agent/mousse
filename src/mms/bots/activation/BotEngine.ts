@@ -9745,7 +9745,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         prompt: input.text,
         instanceId: input.spec.selection.instanceId,
         model: input.spec.selection.model,
-        bot: { botId: current.botId, rootActivationId: current.id, access: above ? above.access : owned?.limit ?? null, readOnly: above ? above.readOnly : owned === undefined || this.handedOnlyAsk(current) !== undefined },
+        bot: { botId: current.botId, rootActivationId: current.id, readOnly: above ? above.readOnly : owned === undefined || this.handedOnlyAsk(current) !== undefined },
         subagent: input.spec
       })
       this.changed({ botId: current.botId, activationId: current.id })
@@ -13433,7 +13433,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row || !this.threadsActFor(row) || held === null) return undefined
     const own = held
     // A subagent's turn holds no more than its delegation inherited when it started (`BotDelegation`), whatever its work
-    // may do now: read-only stays read-only, and a device's limit stays the narrower one. A read that fails refuses.
+    // may do now: read-only stays read-only. A read that fails refuses.
     let inherited: BotDelegation | undefined
     if (threadId !== undefined) {
       try {
@@ -13443,8 +13443,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       if (inherited && (inherited.rootActivationId !== row.id || inherited.readOnly)) return undefined
     }
-    const limit = own && inherited?.access ? (isStricter(inherited.access, own) ? inherited.access : own) : own ?? inherited?.access ?? undefined
-    return limit ? { limit } : {}
+    return own ? { limit: own } : {}
   }
 
   /**

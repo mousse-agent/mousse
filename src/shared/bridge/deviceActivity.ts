@@ -405,7 +405,6 @@ const REFUSALS: Record<string, string> = {
   forbidden: 'not allowed',
   rate_limited: 'too many at once',
   bad_request: 'not a valid request',
-  agent_reach: 'outside what its agents may change here',
   off: 'Off',
   read_only: 'Read-only',
   owner_only: 'only the owner changes that',

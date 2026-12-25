@@ -43,13 +43,7 @@ export interface BotThreads {
   ownerTurn?(activationId: string, threadId?: string): { limit?: PermissionMode } | undefined
   /** Whether the current bot turn may use this durable launch receipt. */
   ownerAskLaunchAllowed?(botId: string, activationId: string, key: string): boolean
-  ownerAskLaunchLimit?(botId: string, key: string): PermissionMode | undefined
   ownerAskRemoteAllowed?(key: string, mode: PermissionMode): boolean
-  /**
-   * The bot and other device the turn is held to, with the limit saved for it (`readOnly`: saved but unreadable), for a
-   * job it makes to keep (`ScheduledJob.heldTo`). Undefined: this computer's own turn, held to no device.
-   */
-  ownerDevice?(activationId: string): { botId: string; node?: string; limit: PermissionMode; readOnly?: true } | undefined
   /**
    * The bot's chat thread (its home) for any of its threads (its chat, its work, a subagent, a consult): what it owns as
    * one bot, whichever turn made it (the scheduled jobs it made, the secrets its owner gave it). Undefined when the thread
