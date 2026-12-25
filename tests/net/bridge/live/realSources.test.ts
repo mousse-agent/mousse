@@ -48,6 +48,7 @@ function connection(openView: OpenView) {
     const link = fakeLink({ ownerOnCaller: t.node, callerOnOwner: t.callerNode, grant: 'grant', endpoint: 'e' })
     new EngineHost(link.inbound, {
       gate: () => undefined,
+      allowed: () => ({ level: 'full', isMe: true }),
       check: () => undefined,
       caller: () => ({ node: t.callerNode, grant: 'grant' }) as never,
       revoked: () => new AbortController().signal,
@@ -113,7 +114,6 @@ async function agree(fresh: () => unknown, shown: Array<() => unknown>, readers:
 }
 
 it('gives a terminal back soon after a device stopped showing it, also when a size of that device arrives late', async () => {
-  await t.policy({ terminal: true })
   const { ptyManager, threads } = t.owner
   const shells = fakeShells(ptyManager, cleanups)
   const thread = threads.createThread('A terminal', undefined, undefined, { started: true })

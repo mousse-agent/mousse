@@ -93,6 +93,7 @@ export async function fixture() {
   })
   const port: Partial<EngineHostPort> = {
     gate: (from, name) => access.gate(from.node, name, 'engine'),
+    allowed: (from) => ({ level: people.personOf(from.node).level, isMe: people.personOf(from.node).id === 'me' }),
     check: (from, name) => access.check(from.node, name, 'engine'),
     rpc: targetRpc,
     blobs: targetBlobs,
