@@ -98,10 +98,10 @@ export interface SpeechComputer {
   online: boolean
 }
 
-/** The person's other computers, which can run speech for this one. */
+/** The person's other computers, which can run speech for this one: also one that may do nothing here (`policy.blocked`), as that says nothing about what this one may do there. */
 export function speechComputers(devices: readonly Device[]): SpeechComputer[] {
   return devices
-    .filter((device) => !device.self && !device.revoked && isComputer(device) && !device.policy?.blocked)
+    .filter((device) => !device.self && !device.revoked && isComputer(device))
     .map((device) => ({ node: device.node, name: device.name, online: device.state === 'open' }))
 }
 

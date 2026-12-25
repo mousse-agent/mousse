@@ -21,6 +21,7 @@ import { savedSessionFile } from '../src/mms/harness/vendors/claude/savedSession
 import { setup } from './harness/piRpcEngineFixture'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 
 const NO_CATALOG: ModelCatalog = { format: 1, revision: 0, models: [] }
 const scratch: string[] = []
@@ -141,6 +142,7 @@ describe('a deleted thread\'s agent sessions', () => {
   it('go with a person\'s Delete, by the sessions its runs recorded; another thread\'s and an archived thread\'s stay', async () => {
     const f = await lifecycleHarness()
     try {
+      withBuiltInAgents(f.services.providerInstances)
       const thread = f.services.threads.createThread('No project')
       const another = f.services.threads.createThread('Another thread')
       const archived = f.services.threads.createThread('Archived, not deleted')

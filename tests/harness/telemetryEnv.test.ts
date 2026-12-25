@@ -40,7 +40,7 @@ function tempDir(prefix: string): string {
 
 function store(initial: Record<string, unknown>): ProviderInstanceService {
   let stored: unknown = initial
-  return new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  return new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
 }
 
 describe('what each connection gets', () => {

@@ -18,7 +18,7 @@ describe('unsupported Pi model APIs', () => {
     const stored = { [instanceId]: { driver: 'pi', enabled: true } }
     const instances = new ProviderInstanceService({
       store: {
-        read: () => ({ instances: stored, seedVersion: 1 }),
+        read: () => ({ instances: stored }),
         write: () => { throw new Error('Unexpected write to the stored instances') }
       },
       providerAuth: auth

@@ -31,7 +31,7 @@ import { cursorDriver } from '../../../src/mms/harness/drivers/cursor'
 import { instanceStateDir } from '../../../src/mms/harness/instances'
 import { replayCursorHost } from '../../../src/mms/run/testkit/cursorHostReplay'
 import { piDriver } from '../../../src/mms/harness/drivers/pi'
-import { ProviderInstanceService } from '../../../src/mms/harness/instanceMap'
+import { withBuiltInAgents } from '../../../src/mms/run/testkit/harness'
 import { replayPiRpc, type PiRpcReplay } from '../../../src/mms/run/testkit/piRpcReplay'
 import { readTranscript, ReplayTransport } from '../../../src/mms/run/testkit/ReplayTransport'
 import { replaySdkQuery } from '../../../src/mms/run/testkit/sdkQueryReplay'
@@ -216,7 +216,7 @@ export async function runScenario(name: string, adapterId: string): Promise<Scen
   const harness = createHarnessGateway({
     profileHome: home,
     installationHome: home,
-    instanceMap: new ProviderInstanceService(),
+    instanceMap: withBuiltInAgents(),
     questions,
     shellPath: async () => ({ entries: [], source: 'failed' }),
     drivers: [

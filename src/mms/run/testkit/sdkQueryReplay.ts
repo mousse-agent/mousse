@@ -20,11 +20,11 @@ type QueryInput = { prompt: string | AsyncIterable<SDKUserMessage>; options: Opt
 const isQueryFrame = (frame: unknown): boolean =>
   Boolean(frame && typeof frame === 'object' && (frame as { kind?: unknown }).kind === 'query')
 
+/** Reads the prompt's one message and no further, as Claude Code does: its input stays open while it answers (`promptUntil`). */
 async function promptMessages(prompt: QueryInput['prompt']): Promise<unknown[]> {
   if (typeof prompt === 'string') return [{ role: 'user', content: prompt }]
-  const messages: unknown[] = []
-  for await (const message of prompt) messages.push({ role: message.message.role, content: message.message.content })
-  return messages
+  const { value, done } = await prompt[Symbol.asyncIterator]().next()
+  return done ? [] : [{ role: value.message.role, content: value.message.content }]
 }
 
 export function replaySdkQuery(transport: ReplayTransport): (input: QueryInput) => Query {

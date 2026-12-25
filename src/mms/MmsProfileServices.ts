@@ -845,12 +845,10 @@ export class MmsProfileServices {
       saveLaunch: saveLaunchOf(CODEX_INSTANCE_ID),
       modelRoute: () => this.harnessImpl?.modelRouteFor(CODEX_INSTANCE_ID)
     })
-    // Seeded on load; a stored instance is never rewritten.
     this.providerInstances = new ProviderInstanceService({
       providerAuth: this.providerAuth,
       store: configInstanceStore(config)
     })
-    this.providerInstances.list()
     this.providerAccess = createProviderAccess(this.providerAuth, this.providerInstances)
     this.integrationContext = {
       profileId: this.profileId,

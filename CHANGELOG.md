@@ -6,6 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Watching a browser page from your phone or another computer, the first picture after its size changes is now the page at its new size, so a tap lands where you see it. Before, it could be the old one.
+- On a computer without a screen, a browser page no longer stays without a picture for agents and phones when its first picture was cancelled.
+- Closing Mousse to install an update no longer hangs on an error box when a browser page is open in the side panel.
+- Type a colon and a word in the message box, like :like or :fire, and a small row of matching emoji opens above it. Arrow keys choose, Enter puts it in.
 - The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
 - A pairing link opened during the first setup now asks which profile joins on top of the page. Before, the question was hidden behind it.
 - Making a bot now takes two steps instead of five. The model is always shown and already picked, and never one on a paid API key unless you pick it. The rest is under More options.
@@ -72,6 +76,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A workflow goes on after a step inside a parallel step, a loop or a try waited for you. Before, it could stay "running" for good, lose earlier answers, or make Mousse stop responding.
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
+- Voice chat in a chat in the side panel, such as a subagent's, now reads the answers aloud. Before, it stayed on waiting.
+- When you say the same thing twice in voice chat, such as "go on", it no longer reads the answer before again or stays on waiting.
+- Settings, Speech no longer says a connected computer is "no longer connected" when that computer may do nothing on this one. Its models can be picked again.
 - Voice chat now reads each line as soon as it is written. Before, the last line before the agent used a tool or paused could be left out and read only after its next answer.
 - When you talk over a spoken reply in voice chat, the agent or bot now knows which part you heard. It no longer refers to something you never heard, or repeats what you did.
 - Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
@@ -379,6 +386,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The phone app lists archived threads under Archived again, not with the open ones.
 - Group settings now show message retention of 0 as Forever instead of 0 days, and let admins set it back to Forever.
 - When making a new thread's worktree was stopped halfway, trying again now also works in projects with symbolic links or very many files. Before, it failed every time.
+- A note sent to a bot while it works no longer sometimes makes every command it tries after that fail.
 
 - Group settings now lay out your bots with full-width names and descriptions, clear mention summaries, themed Add and Who can mention dialogs, and a confirmation before removing a bot.
 
@@ -629,11 +637,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Add provider now has a button for the sign-in this computer already has, for Claude Code, Codex, Antigravity and OpenCode. Before, "Continue with Claude" could use that sign-in without asking.
 - When Mousse opens after an update, it keeps your account and your latest threads on screen and connects by itself, even when that takes a while. Before, it could look signed out, show old threads and wait for a click on Retry.
 - Closing the last tab of the side panel no longer leaves the conversation a little too wide for a moment before it settles beside Thread details.
+- A new profile now starts with no providers, and so does a new installation. It uses a sign-in on this computer only after you add it in Add provider. Profiles you already have keep theirs.
 - A profile you just made now opens with a new chat of its own. Before, it said "Could not load workspace" until you clicked Retry.
 - With a bot's Sandbox on, Blocked, Public web and Direct now all work whichever provider the bot runs on, on Linux and macOS. Before, a bot on Antigravity could run no commands, and some choices did nothing on the others. When a command fails because the network is Blocked, the bot says it is your setting and where to change it.
 - Mousse now starts faster after an update or a restart when you have long bot chats.
 - When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 - Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
+- A bot that waits for a key or password now reads what you write to it at once, and its card stays open. Before, your message could wait 10 minutes.
+- When you ask another model with "ask" or @, your question now shows as your own message in that review. It leaves the message box as soon as you send it, and comes back only if the review could not start.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

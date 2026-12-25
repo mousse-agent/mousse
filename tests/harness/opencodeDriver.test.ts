@@ -393,7 +393,7 @@ describe('a managed OpenCode', () => {
       const fake = await fakeOpencodeServer()
       const profileHome = tempDir('mousse-opencode-gateway-')
       let stored: unknown = { [ID]: { driver: 'opencode', enabled: true } }
-      const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+      const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
       const harness = testHarness({
         drivers: [opencodeDriver({ agents: shared.agents, registry: shared.registry, startServer: (launch, signal) => fake.start(launch, signal), now: () => clock.now })],
         instances,

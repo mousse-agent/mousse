@@ -143,7 +143,7 @@ describe('the gateway with Auto', () => {
     const claude = new Recording('claude')
     const codex = new Recording('codex')
     let stored: unknown = { claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = testHarness({
       drivers: [
         adapterDriver(claude, { toolControl: 'approval_only', autoPermissionMode: true }),

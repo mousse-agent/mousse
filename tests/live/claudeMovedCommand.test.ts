@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { CLAUDE, phase6Daemon, waitFor } from '../run/phase6Fixture'
 
 const live = process.env.MOUSSE_LIVE_CLAUDE === '1'
@@ -130,7 +130,7 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     delete env.ANTHROPIC_AUTH_TOKEN
     delete env.CLAUDE_CODE_OAUTH_TOKEN
     let service!: ClaudeSubscriptionProviderService
-    const instances = new ProviderInstanceService()
+    const instances = withBuiltInAgents()
     instances.setEntry('claude', { driver: 'claude', enabled: true, config: { binaryPath: binary } })
     const d = phase6Daemon(home, [], { drivers: [claudeCodeDriver({ builtIn: () => service })], instances })
     service = new ClaudeSubscriptionProviderService(home, d.questions, {

@@ -56,7 +56,6 @@ function profileStore(): ProfileStore {
       claude: { driver: 'claude', enabled: true },
       codex: { driver: 'codex', enabled: true }
     },
-    seedVersion: 1,
     writes: []
   }
 }
@@ -162,7 +161,7 @@ describe('an added Claude instance: one service per settings file', () => {
     let stored: Record<string, { driver: string; enabled: boolean; config?: Record<string, unknown> }> = {
       'claude:work': { driver: 'claude', enabled: true, config: { home: 'private', signedOutInMousse: false } }
     }
-    const map = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances as typeof stored } } })
+    const map = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances as typeof stored } } })
     const harness = createHarnessGateway({
       profileHome: dir,
       installationHome: dir,

@@ -51,7 +51,7 @@ import { BotFacePictures } from '../facePicture'
 import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../profile'
 import { botDeviceAllowed, DEFAULT_BOT_DEVICE_ACCESS } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
-import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
+import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotOwnerWait, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { launchedActive, type BotBrowserAskCard, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
 import { endedLine, jobAskerOf, jobStateOf, jobStep, type JobThreadView } from '../jobs'
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
@@ -1214,8 +1214,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly offeredNotices = new Map<string, Set<string>>()
   /** Per chat turn, the results it read with a tool (`resultRead`). In memory only: a restart ends the turn, and an unread notice still runs. */
   private readonly resultsRead = new Map<string, Set<string>>()
-  /** Per chat turn, how many of its calls wait for its owner now (`waitsForOwner`). */
-  private readonly ownerWaits = new Map<string, number>()
+  /** Per chat turn, its calls that wait for its owner now (`waitsForOwner`): each aborts once they write. */
+  private readonly ownerWaits = new Map<string, Set<AbortController>>()
   /** Replies whose final message the executor still delivers, by `<activationId>:<n>`. */
   /** Present only after a main authority was prepared here; absent after restart means unknown. */
   private readonly deliveryWarnings = new Set<string>()
@@ -3149,19 +3149,40 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Runs `wait`, a call of chat turn `activationId` that waits for its owner (`secret_request`, up to an hour). Meanwhile
-   * the turn answers nothing, so it holds no result back (`waitsForOwnerTurn`), and one it held starts now.
+   * Runs `wait`, a call of chat turn `row` that waits for its owner (`secret_request`, up to an hour). Meanwhile the turn
+   * answers nothing, so it holds no result back (`waitsForOwnerTurn`), and one it held starts now. A message of the
+   * owner's ends the wait, one the turn has not read yet at once: they never wait for the bot while it waits for them.
    */
-  private async waitsForOwner<T>(row: Pick<BotActivationRow, 'id' | 'botId'>, wait: () => Promise<T>): Promise<T> {
-    this.ownerWaits.set(row.id, (this.ownerWaits.get(row.id) ?? 0) + 1)
+  private async waitsForOwner<T>(row: BotActivationRow, wait: (owner: BotOwnerWait) => Promise<T>): Promise<T> {
+    const wrote = new AbortController()
+    const waits = this.ownerWaits.get(row.id) ?? new Set<AbortController>()
+    this.ownerWaits.set(row.id, waits.add(wrote))
     this.pumpLater(row.botId)
+    if (this.ownerWordsWait(row)) wrote.abort()
     try {
-      return await wait()
+      return await wait({ personWrote: wrote.signal, late: (requestId, text) => this.answeredLate(row, requestId, text) })
     } finally {
-      const left = this.ownerWaits.get(row.id)! - 1
-      if (left) this.ownerWaits.set(row.id, left)
-      else this.ownerWaits.delete(row.id)
+      waits.delete(wrote)
+      if (!waits.size) this.ownerWaits.delete(row.id)
     }
+  }
+
+  /** Whether words of the owner wait on chat turn `row`: they joined it and it has not read them, or their turn follows it. */
+  private ownerWordsWait(row: BotActivationRow): boolean {
+    if (chatSideOf(row) !== 'owner') return false
+    return this.store.pendingWorkNotes(row.id).length > 0 || this.store.laneActivations(row.botId, 'chat', ['queued']).some((other) => ownerChatTurn(other) && !unattendedChatTurn(other))
+  }
+
+  /**
+   * The owner answered or declined request `requestId` once `row`, the chat turn that asked, no longer waited: a chat turn
+   * of its own is told, as for an answer they tap (`answer:`), held to what the asking turn was held to.
+   */
+  private answeredLate(row: BotActivationRow, requestId: string, text: string): void {
+    if (this.store.registry(row.botId)?.deletedAt) return
+    const activationId = newActivationId()
+    const refused = this.store.db.transaction(() => this.queueChatInTx(row.botId, `answer:secret:${requestId}`, text, activationId, this.deviceOfId(row.botId, row.id), this.webhookMark(row.id)))
+    if (refused) return
+    void this.startQueuedChat(row.botId, activationId).catch((error: unknown) => console.warn('a late answer could not start its turn', { botId: row.botId, error: error instanceof Error ? error.message : String(error) }))
   }
 
   /**
@@ -14254,13 +14275,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The owner wrote in the bot's chat (inside the transaction that wrote it), whatever its message then does: joins the
    * running chat turn (`joined`), or waits for a turn of its own (from another device, a tap, while a held call's result
    * or another turn the owner did not start runs). The owner's side's turn running now (`ChatSide`) stops its calls known
-   * to only read, so it reads the message at its next step, or ends sooner and frees the owner's side for it. A notice
+   * to only read and those that wait for the owner (`waitsForOwner`), so it reads the message at its next step, or ends
+   * sooner and frees the owner's side for it. A notice
    * turn goes on: it never holds the owner's message up.
    */
   ownerWroteInTx(botId: string, joined: string | undefined): void {
     this.store.db.afterCommit(() => {
       this.host.browser?.ownerWrote?.(botId)
-      for (const row of this.store.laneActivations(botId, 'chat', ['running'])) if (chatSideOf(row) === 'owner') this.quickCalls.get(row.id)?.calls.steered(row.id === joined)
+      for (const row of this.store.laneActivations(botId, 'chat', ['running'])) {
+        if (chatSideOf(row) !== 'owner') continue
+        this.quickCalls.get(row.id)?.calls.steered(row.id === joined)
+        for (const wait of this.ownerWaits.get(row.id) ?? []) wait.abort()
+      }
     })
   }
 

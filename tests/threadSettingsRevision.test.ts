@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
@@ -20,6 +21,7 @@ beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-settings-revision-')))
   process.env.MOUSSE_HOME = home
   mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  withBuiltInAgents(mms.providerInstances)
   await mms.start()
   ctx = { mms, globalSequence: () => 0, connection: { clientType: 'gui' } } as unknown as HandlerContext
 })

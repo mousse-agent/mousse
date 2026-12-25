@@ -36,6 +36,8 @@ const ENTRY_POINTS = [
   'tests/fixtures/native-tabs/background.ts',
   'tests/fixtures/native-tabs/browsing.ts',
   'tests/fixtures/native-tabs/composer.ts',
+  'tests/fixtures/native-tabs/exit.ts',
+  'tests/fixtures/native-tabs/firstPicture.ts',
   'tests/fixtures/native-tabs/focus.ts',
   'tests/fixtures/native-tabs/guards.ts',
   'tests/fixtures/native-tabs/host.ts',

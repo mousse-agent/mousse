@@ -13,7 +13,7 @@ import { folderAccess, type FolderAccessDeps } from '../../src/mms/files/folderA
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import type { DelegationToolHost } from '../../src/mms/run/mcp/appTools/delegation'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../src/mms/queue/ThreadExecutionLease'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
 import { PtyManager } from '../../src/mms/terminals/PtyManager'
@@ -75,7 +75,7 @@ function world(worktree: boolean) {
     await steps[input.prompt]?.(delegation!)
     return `reply to ${input.prompt}`
   })
-  const instances = new ProviderInstanceService()
+  const instances = withBuiltInAgents()
   const d = daemon = phase6Daemon(home, [pi], { instances })
   const project = d.projects.openProject(repo)
   const thread = d.store.createThread('T', project.id, repo)
