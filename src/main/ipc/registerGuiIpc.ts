@@ -48,7 +48,7 @@ import { BUG_REPORT_METHODS } from '../../shared/bugReports'
 
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
 import { clearBrowserCache } from '../browser/clearBrowserCache'
-import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { FILE_TEXT_MAX_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
 import { saveHandedFileCopy, saveHandedFileInPages, saveName } from './handedFiles'
 import type { HandedFileNow } from '../../shared/handedFiles'
@@ -4168,11 +4168,12 @@ export function registerGuiIpc(
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
 
-  // A read answers the folder and revision of the file; `folder` is the one an open file was read in.
+  // A read answers the folder and revision of the file. An open file is read again with both: `folder` must still be
+  // the one it was read in, and the text is left out while the file still holds `revision`.
   registerHandler(
     'fs:readFile',
-    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string) =>
-      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, ...(folder ? { folder } : {}) })
+    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string) =>
+      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, maxBytes: FILE_TEXT_MAX_BYTES, ...(folder ? { folder } : {}), ...(revision ? { revision } : {}) })
   )
   registerHandler(
     'fs:readAsset',

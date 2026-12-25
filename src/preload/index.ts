@@ -794,9 +794,12 @@ const api = {
     /** `root`: an absolute folder the Files panel browses instead of the thread's (this computer's window only). */
     listDir: (dirPath?: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileEntry[]> =>
       invoke('fs:listDir', dirPath, projectId, threadId, root),
-    /** `folder`: the one an open file was read in; the read is refused once the thread works in another. */
-    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string): Promise<FileText> =>
-      invoke('fs:readFile', filePath, projectId, threadId, root, folder),
+    /**
+     * `folder`: the one an open file was read in; the read is refused once the thread works in another. `revision`:
+     * what was read of it before; the text is left out (`unchanged`) while the file still holds that.
+     */
+    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string): Promise<FileText> =>
+      invoke('fs:readFile', filePath, projectId, threadId, root, folder, revision),
     readAsset: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean): Promise<FileAsset> =>
       invoke('fs:readAsset', filePath, projectId, threadId, root, details),
     /** A preview's size and write time (`mtimeMs` absent from an older daemon), without reading it. */

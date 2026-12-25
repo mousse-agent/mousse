@@ -474,8 +474,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'git.diffStats': read('folder', [...FOLDER, ...GIT_READ], KEYS, gitReadV2),
   'git.lastCommitMessage': read('folder', [...FOLDER], KEYS),
   'files.list': read('folder', [...FOLDER, 'path'], KEYS),
-  // `folder`: the one an open file was read in; the read is refused once the thread works in another.
-  'files.read': read('folder', [...FOLDER, 'path', 'folder'], KEYS, { required: ['path'], version: 2, since: { folder: 2 } }),
+  // `folder`: the one an open file was read in; the read is refused once the thread works in another. `revision`: what
+  // the caller has of it already; the text is left out while the file still holds that. `maxBytes`: the largest text it takes.
+  'files.read': read('folder', [...FOLDER, 'path', 'folder', 'revision', 'maxBytes'], KEYS, { required: ['path'], version: 3, since: { folder: 2, revision: 3, maxBytes: 3 } }),
   'files.readAsset': read('folder', [...FOLDER, 'path', 'offset', 'length'], KEYS, {
     required: ['path']
   }),

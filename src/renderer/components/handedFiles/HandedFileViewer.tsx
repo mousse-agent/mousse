@@ -25,7 +25,7 @@ import { announceHandedFileRead } from './handedFileReads'
  * stream. Anything else only offers Save as….
  */
 
-/** What the viewer shows of a long text file, as the Files panel reads at most of one. */
+/** What the viewer shows of a long text file. */
 const MAX_TEXT_BYTES = 512 * 1024
 const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 

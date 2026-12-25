@@ -53,6 +53,7 @@ import { phase6Daemon, piAdapter, PI } from './run/phase6Fixture'
 import { ipcResult } from '../src/shared/ipcFailure'
 import { REMOTE_BOT_FILE_PAGE_BYTES } from '../src/shared/bots/personal/remoteFiles'
 import { HANDED_FILE_SAVE_PIECE_BYTES } from '../src/main/ipc/handedFiles'
+import { FILE_TEXT_MAX_BYTES } from '../src/shared/fileAssets'
 
 const NODE = 'nod_0123456789abcdefghjkmnpqrs'
 const REMOTE = qualifyId(NODE, 'thread-1')
@@ -1351,7 +1352,7 @@ describe('the Files tab of a thread on another computer', () => {
     const opened = { folder: '/there/app', revision: 'v1' }
     const read = nextThroughRouter(() => ({ content: 'remote text', ...opened }))
     await expect(invoke('fs:readFile', 'src/notes.md', undefined, REMOTE)).resolves.toEqual({ content: 'remote text', ...opened })
-    expect(read).toHaveBeenCalledWith(NODE, 'files.read', { threadId: 'thread-1', path: 'src/notes.md' }, expect.any(Object))
+    expect(read).toHaveBeenCalledWith(NODE, 'files.read', { threadId: 'thread-1', path: 'src/notes.md', maxBytes: FILE_TEXT_MAX_BYTES }, expect.any(Object))
     const saved = nextThroughRouter(() => ({ path: 'src/notes.md', revision: 'v2' }))
     // A file can hold what a message would carry: thread references are written as they are, not renamed for that computer.
     const text = `notes\n[Mousse references data="${encodeURIComponent(JSON.stringify([{ id: 'r', kind: 'thread', title: 'T', threadId: 'local-1' }]))}"]\n  Thread ID: local-1\n[/Mousse references]\n`

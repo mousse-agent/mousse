@@ -94,4 +94,45 @@ describe('an open file', () => {
     expect(host.querySelector('.panel-error')).toBeNull()
     expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')?.value).toBe('restored text')
   })
+
+  const readFile = vi.fn<(path: string, ...rest: unknown[]) => Promise<object>>()
+  const type = async (text: string) => act(async () => {
+    const editor = host.querySelector<HTMLTextAreaElement>('.editor-stub')!
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, text)
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const restore = async (...paths: string[]) => {
+    ;(window as unknown as { mousse: { fs: object } }).mousse.fs = { ...(window as unknown as { mousse: { fs: object } }).mousse.fs, readFile }
+    for (const path of paths) useFileWorkspaceStore.getState().openFile(fileWorkspaceScope(useAppStore.getState().profileId, useAppStore.getState().activeThreadId, null), path)
+    await act(async () => root.render(createElement(FilesPanel)))
+    await flush()
+  }
+
+  it('is read when its tab shows, not with every other tab of the last session', async () => {
+    readFile.mockReset().mockImplementation(async () => ({ content: 'text', folder: '/repo', revision: '1' }))
+    await restore('one.txt', 'two.txt', 'three.txt')
+    expect(new Set(readFile.mock.calls.map(([path]) => path))).toEqual(new Set(['three.txt']))
+  })
+
+  it('takes no typing once a save could not carry it', async () => {
+    const large = 'a line of text\n'.repeat(300_000)
+    readFile.mockReset().mockImplementation(async () => ({ content: large, folder: '/repo', revision: '1' }))
+    await restore('large.log')
+    await type('gone')
+    expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')!.value).toHaveLength(large.length)
+    expect(saveFile).not.toHaveBeenCalled()
+  })
+
+  it('keeps its text when it is read again and still holds the same', async () => {
+    readFile.mockReset().mockImplementation(async (...asked) => asked[5] === '1' ? { content: '', unchanged: true, folder: '/repo', revision: '1' } : { content: 'text', folder: '/repo', revision: '1' })
+    await restore('one.txt')
+    // The panel leaves the screen and comes back, which reads the file again.
+    await act(async () => root.render(createElement(FilesPanel, { showing: false })))
+    await act(async () => root.render(createElement(FilesPanel, { showing: true })))
+    await flush()
+    expect(readFile.mock.calls.at(-1)![5]).toBe('1')
+    expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')!.value).toBe('text')
+    await type('typed')
+    expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')!.value).toBe('typed')
+  })
 })

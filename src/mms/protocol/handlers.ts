@@ -198,7 +198,7 @@ import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative, stat } from 'node:fs/promises'
-import { FILE_ASSET_PIECE_BYTES } from '../../shared/fileAssets'
+import { FILE_ASSET_PIECE_BYTES, FILE_TEXT_MAX_BYTES } from '../../shared/fileAssets'
 import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
 import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
 import { WebPictureError } from '../net-public/publicImageFetch'
@@ -6307,9 +6307,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'files.read': {
       const p = isObject(params) ? params : {}
       return await fileCall(ctx, async () => {
+        const maxBytes = asOptionalBoundedInt(p.maxBytes, 'maxBytes', { min: 1, max: FILE_TEXT_MAX_BYTES })
+        const known = asOptionalString(p.revision, 128)
         const opened = await openedFile(ctx, p, browsedRoot)
         const includeCanonicalPath = isLocalWindow(ctx) && !ctx.connection?.bridgeCaller
-        return { path: opened.path, folder: opened.folder, ...await ctx.mms.fileService.readFileDetails(opened.folder, opened.path, guardFor(ctx), includeCanonicalPath) }
+        return { path: opened.path, folder: opened.folder, ...await ctx.mms.fileService.readFileDetails(opened.folder, opened.path, guardFor(ctx), { includeCanonicalPath, maxBytes, known }) }
       })
     }
     case 'files.readAsset': {
