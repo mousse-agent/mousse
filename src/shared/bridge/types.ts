@@ -146,6 +146,9 @@ export interface BridgeRemoteParams {
     threadId: string
     run: RpcId
   }
+  'thread.prepare': {
+    threadId: string
+  }
   'orchestrator.isTurnActive': {
     threadId: string
   }
