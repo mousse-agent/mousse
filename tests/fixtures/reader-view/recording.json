@@ -80,7 +80,7 @@
         {
           "id": "m3",
           "role": "assistant",
-          "content": "The word was spelled wrong. The report is attached.",
+          "content": "The word was spelled wrong. The report is attached, the key is [secret LOGIN_KEY hidden].",
           "timestamp": "2026-12-25T11:42:00.000Z",
           "attachments": [
             {
@@ -98,10 +98,24 @@
           ]
         },
         {
-          "id": "m4",
+          "id": "m7a",
           "role": "user",
-          "content": "Please look at the word again.",
-          "timestamp": "2026-12-25T11:43:00.000Z"
+          "content": "Is the word right now?",
+          "timestamp": "2026-12-25T11:47:00.000Z"
+        },
+        {
+          "id": "m7b",
+          "role": "user",
+          "content": "It says:\n\n```\nwrong word\n\n[Voice message (0:05)]",
+          "timestamp": "2026-12-25T11:48:00.000Z",
+          "attachments": [
+            {
+              "id": "file:0",
+              "name": "log.txt",
+              "mime": "text/plain",
+              "size": 0
+            }
+          ]
         }
       ]
     }
@@ -119,7 +133,7 @@
       "kind": "reader",
       "thread": {
         "id": "helper",
-        "name": "Look for the cause",
+        "name": "Look for the cause of [secret SAVED_KEY hidden]",
         "projectId": "shared",
         "createdAt": "2026-12-25T11:00:00.000Z",
         "updatedAt": "2026-12-25T11:30:00.000Z",
@@ -156,15 +170,23 @@
         "projectId": "shared",
         "matchType": "message",
         "messageId": "m3",
-        "snippet": "The word was spelled wrong. The report is attached."
+        "snippet": "The word was spelled wrong. The report is attached, the key is [secret LOGIN_KEY hid…"
       },
       {
         "threadId": "fix",
         "threadName": "Fix the login",
         "projectId": "shared",
         "matchType": "message",
-        "messageId": "m4",
-        "snippet": "Please look at the word again."
+        "messageId": "m7a",
+        "snippet": "Is the word right now?"
+      },
+      {
+        "threadId": "fix",
+        "threadName": "Fix the login",
+        "projectId": "shared",
+        "matchType": "message",
+        "messageId": "m7b",
+        "snippet": "It says: ``` wrong word [Voice message (0:05)]"
       },
       {
         "threadId": "put-away",
@@ -199,7 +221,7 @@
     "data": [
       {
         "id": "helper",
-        "name": "Look for the cause",
+        "name": "Look for the cause of [secret SAVED_KEY hidden]",
         "projectId": "shared",
         "createdAt": "2026-12-25T11:00:00.000Z",
         "updatedAt": "2026-12-25T11:30:00.000Z",
@@ -216,7 +238,7 @@
     "data": [
       {
         "id": "task-1",
-        "description": "Correct the word",
+        "description": "Correct the word with [secret SAVED_KEY hidden]",
         "status": "in_progress",
         "createdAt": "2026-12-25T11:49:00.000Z"
       }
@@ -270,7 +292,7 @@
           "message": {
             "id": "m8",
             "role": "assistant",
-            "content": "Now",
+            "content": "Now it ",
             "timestamp": "2026-12-25T12:01:00.000Z"
           }
         }
@@ -341,7 +363,7 @@
         "data": {
           "thread": {
             "id": "helper",
-            "name": "Look for the cause",
+            "name": "Look for the cause of [secret SAVED_KEY hidden]",
             "projectId": "shared",
             "createdAt": "2026-12-25T11:00:00.000Z",
             "updatedAt": "2026-12-25T11:30:00.000Z",
@@ -413,7 +435,7 @@
           "message": {
             "id": "m8",
             "role": "assistant",
-            "content": "Now it works.",
+            "content": "Now it works with [secret LOGIN_KEY hidden].",
             "timestamp": "2026-12-25T12:01:00.000Z"
           }
         }

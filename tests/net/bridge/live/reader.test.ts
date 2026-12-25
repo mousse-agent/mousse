@@ -7,13 +7,18 @@
  * change of what a reader gets, run this file with `-u`.
  */
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ReaderView } from '../../../../src/mms/access/readerView'
 import { LiveViews } from '../../../../src/mms/bridge/live/LiveViews'
 import { readerSources, type ReaderLiveServices } from '../../../../src/mms/bridge/live/reader'
 import { personSees } from '../../../../src/mms/data/localOnlyThreads'
 import type { Channel } from '../../../../src/mms/netEngine/session/transport'
+import { forkedReviewPreamble } from '../../../../src/mms/run/delegation/guidance'
 import { agentMessage } from '../../../../src/mms/run/mcp/appTools/agentMessage'
+import { secretMasker } from '../../../../src/mms/secrets/secretMasking'
 import type { Person, ProjectScope, ReaderLists } from '../../../../src/shared/accessByPerson'
 import { formatAttachedFilesMarker } from '../../../../src/shared/attachedFilesMarker'
 import type { LivePosition, LiveSubject } from '../../../../src/shared/bridge/live'
@@ -25,6 +30,9 @@ import type { ChatMessage, Project, Thread, ThreadActivityState } from '../../..
 const NOW = Date.UTC(2026, 11, 25, 12)
 const at = (minutes: number): string => new Date(NOW + minutes * 60_000).toISOString()
 const SECRET = 'SECRET'
+/** The thread's own key, which its running turn may show the owner, and one saved for the whole computer. */
+const KEY = `${SECRET}-key-4242`
+const SAVED = `${SECRET}-saved-4242`
 const DEVICE = 'phone' as NodeId
 const LISTS: LiveSubject = { kind: 'lists' }
 
@@ -59,7 +67,7 @@ function computer() {
   const projects = [project('other-project', 'other project', 0), project('shared', 'Shared', 1), project('later', 'Later', 2)]
   const threads = [
     thread('fix', { name: 'Fix the login', projectId: 'shared' }),
-    thread('helper', { name: 'Look for the cause', projectId: 'other-project', ...below('fix') }),
+    thread('helper', { name: `Look for the cause of ${SAVED}`, projectId: 'other-project', ...below('fix') }),
     thread('notes', { name: 'Release notes', projectId: 'shared' }),
     thread('put-away', { name: 'An old word', projectId: 'shared', archivedAt: at(-40) }),
     thread('other-thread', { name: 'other word', projectId: 'other-project' }),
@@ -68,8 +76,11 @@ function computer() {
     thread('other-loose', { name: 'other loose', projectId: undefined }),
     thread('other-private', { name: 'other private', projectId: 'shared', localOnly: true }),
     thread('other-bot', { name: 'other bot', projectId: 'shared', botOwned: true }),
+    thread('other-manager', { name: 'other manager', projectId: 'shared', automationManager: true }),
+    thread('other-remote', { name: 'other remote', projectId: 'shared', startedFrom: { node: 'laptop', agent: { thread: 'far', title: 'other far', mode: 'default', subagent: true } } as Thread['startedFrom'] }),
     thread('moves-in', { name: 'Moves in', projectId: 'other-project' })
   ]
+  const guidance = `${forkedReviewPreamble('other word')}\n\n`
   const from = agentMessage('other-thread', 'other word', 'Please look at the word again.')
   const messages: Record<string, ChatMessage[]> = {
     fix: [
@@ -80,14 +91,18 @@ function computer() {
       message('m2', -19, { role: 'assistant', kind: 'tool_call', content: `${SECRET} command` }),
       message('m3', -18, {
         role: 'assistant',
-        content: 'The word was spelled wrong. The report is attached.',
+        content: `The word was spelled wrong. The report is attached, the key is ${KEY}.`,
         handedFiles: [full({ id: 'hf_1', name: 'report.md', path: `/home/${SECRET}/report.md`, size: 12 }, ['realPath', 'kept', 'edited'])],
         presentationParts: [{ type: 'applet', reference: full({ appletId: 'chart', revisionId: 'rev_1', title: 'Logins per day' }, ['sourceHash', 'description']) }]
       }),
       message('m4', -17, { content: from.text, origin: full({ kind: 'agent', body: { head: from.head, tail: from.tail } }, ['threadId', 'title', 'runId']) }),
       message('m5', -16, { role: 'system', content: `Changed by an agent in thread other-thread` }),
       message('m6', -15, { content: 'other word is done', settleNotice: [full({}, ['threadId', 'title'])] }),
-      message('m7', -14, { content: `${SECRET} context word`, hidden: true })
+      message('m7', -14, { content: `${SECRET} context word`, hidden: true }),
+      message('m7a', -13, { content: `${guidance}Is the word right now?`, origin: full({ kind: 'agent', body: { head: guidance.length, tail: 0 } }, ['threadId', 'title', 'runId']) }),
+      message('m7b', -12, {
+        content: `It says:\n\n\`\`\`\nwrong word\n\n${formatAttachedFilesMarker([{ name: 'log.txt', path: `/home/${SECRET}/log.txt` }])}\n\n[Voice message (0:05)]\n\n${formatChatReferences([{ id: 'r', kind: 'file', title: 'other', path: `/home/${SECRET}/other` }])}`
+      })
     ],
     'other-thread': [message('other-message', -10, { content: 'other word' })],
     helper: [message('h1', -12, { content: 'Find the cause.' })],
@@ -97,6 +112,7 @@ function computer() {
   const activity: Record<string, ThreadActivityState> = { fix: 'processing', 'other-thread': 'processing' }
   const listed = (id: string) => threads.find((row) => row.id === id)
   const store = Object.assign(new EventEmitter(), {
+    lifecycleStore: { get: (id: string) => (id === 'other-trashed' ? { location: trash } : undefined) },
     listAllThreads: () => threads.filter((row) => !row.botOwned),
     getThread: listed,
     listedThreadVersioned: (id: string) => ({ thread: listed(id) }),
@@ -123,10 +139,14 @@ function computer() {
   })
   const runtimes = Object.assign(new EventEmitter(), {
     knownActivity: (id: string) => activity[id],
-    listTasks: () => [full({ id: 'task-1', description: 'Correct the word', status: 'in_progress', createdAt: at(-11) }, ['agentId', 'summary', 'progressMessage'])]
+    listTasks: () => [full({ id: 'task-1', description: `Correct the word with ${SAVED}`, status: 'in_progress', createdAt: at(-11) }, ['agentId', 'summary', 'progressMessage'])]
   })
   const events = new EventEmitter()
   const services = {
+    secretVault: {
+      maskerFor: () => secretMasker([{ name: 'LOGIN_KEY', value: KEY }]),
+      strictMasker: () => secretMasker([{ name: 'SAVED_KEY', value: SAVED }])
+    },
     projects: { listProjects: () => projects },
     threads: store,
     orchestrator,
@@ -139,11 +159,14 @@ function computer() {
     runEngine: {
       getActiveRun: () => null,
       store: { getPausedRun: () => null },
-      listRuns: () => [full({ runId: 'run-1', status: 'running', requestedAt: at(-20), startedAt: at(-20), completedAt: null }, ['source', 'outcome', 'clientRequestId', 'accessGrant', 'starter'])]
+      listRuns: (_id: string, { limit = 9 }: { limit?: number } = {}) => [full({ runId: 'other-queued', status: 'queued', requestedAt: at(-1), startedAt: null, completedAt: null }, ['source']), full({ runId: 'run-1', status: 'running', requestedAt: at(-20), startedAt: at(-20), completedAt: null }, ['source', 'outcome', 'clientRequestId', 'accessGrant', 'starter'])].slice(0, limit)
     }
   }
   return {
     services: services as unknown as ReaderLiveServices,
+    store,
+    messages,
+    listeners: () => [store, orchestrator, runtimes, events].flatMap((each) => each.eventNames().map((name) => each.listenerCount(name))).reduce((sum, count) => sum + count, 0),
     projects,
     /** `told`: whether the store says so. Another process may have changed the thread. */
     change(id: string, fields: Partial<Thread>, told = true): void {
@@ -203,7 +226,7 @@ function setup(projects: ProjectScope = ['shared']) {
   }
   return {
     ...there,
-    view: new ReaderView(there.services),
+    view: new ReaderView(there.services, () => person),
     person: () => person,
     sent,
     settle,
@@ -251,10 +274,14 @@ function setup(projects: ProjectScope = ['shared']) {
   }
 }
 
+let trash: string
 beforeEach(() => {
+  trash = mkdtempSync(join(tmpdir(), 'reader-'))
+  writeFileSync(join(trash, 'meta.json'), JSON.stringify({ id: 'other-trashed', projectId: 'shared' }))
   vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
 })
 afterEach(() => {
+  rmSync(trash, { recursive: true })
   vi.useRealTimers()
 })
 
@@ -289,20 +316,21 @@ it('sends somebody with one of two projects nothing of the other, and only the f
   expect(shown.projects).toEqual([{ id: 'shared', name: 'Shared', order: 0 }])
   expect(shown.threads.map((row) => row.id)).toEqual(['fix', 'notes'])
   const said = first[1]!.data as { messages: Array<{ id: string; attachments?: Array<{ id: string }> }> }
-  expect(said.messages.map((row) => row.id)).toEqual(['m1', 'm3', 'm4'])
+  expect(said.messages.map((row) => row.id)).toEqual(['m1', 'm3', 'm7a', 'm7b'])
 
   await s.step('reads', async () => {
     const { view } = s
-    s.record('search', await view.search(s.person(), 'word'))
-    expect(await view.search(s.person(), 'other')).toEqual([])
-    expect(await view.search(s.person(), SECRET)).toEqual([])
-    s.record('runs', view.runs(s.person(), 'fix'))
-    s.record('subagents', view.subagents(s.person(), 'fix'))
-    s.record('tasks', view.tasks(s.person(), 'fix'))
-    s.record('applet', await view.attachment(s.person(), 'fix', 'm3', 'applet:chart:rev_1'))
+    s.record('search', await view.search('word'))
+    expect(await view.search('other')).toEqual([])
+    expect(await view.search(KEY)).toEqual([])
+    expect(await view.search('/home/')).toEqual([])
+    s.record('runs', view.runs('fix', 1))
+    s.record('subagents', view.subagents('fix'))
+    s.record('tasks', view.tasks('fix'))
+    s.record('applet', await view.attachment('fix', 'm3', 'applet:chart:rev_1'))
   })
   const hits = s.sent.find((each) => each.view === 'search')!.data as Array<{ threadId: string; messageId?: string }>
-  expect(hits.map((hit) => hit.messageId ?? hit.threadId)).toEqual(['m1', 'm3', 'm4', 'put-away'])
+  expect(hits.map((hit) => hit.messageId ?? hit.threadId)).toEqual(['m1', 'm3', 'm7a', 'm7b', 'put-away'])
 
   // Everything that can happen in what isn't shared. The next change is numbered as if none of it had been.
   const quiet = await s.step('changes elsewhere', async () => {
@@ -324,10 +352,10 @@ it('sends somebody with one of two projects nothing of the other, and only the f
   const changes = await s.step('changes', async () => {
     s.change('notes', { name: 'Release notes 1.2', updatedAt: at(1) })
     s.works('fix', 'completed')
-    s.say('fix', message('m8', 1, { role: 'assistant', content: 'Now', streaming: true }))
+    s.say('fix', message('m8', 1, { role: 'assistant', content: `Now it ${KEY.slice(0, -3)}`, streaming: true }))
     s.say('fix', message('m9', 1, { role: 'assistant', kind: 'thinking', content: `${SECRET} thought` }))
     await s.settle()
-    s.say('fix', message('m8', 1, { role: 'assistant', content: 'Now it works.' }))
+    s.say('fix', message('m8', 1, { role: 'assistant', content: `Now it works with ${KEY}.` }))
     s.add(thread('new', { name: 'A new one', projectId: 'shared' }))
     s.rename(1, 'Shared by us')
     s.tasks('fix')
@@ -350,7 +378,7 @@ it('sends somebody with one of two projects nothing of the other, and only the f
 
   for (const { view, header, data } of s.sent.slice(1))
     if (view === 'lists' && header.t === 'batch') shown = applyLists(shown as never, data as never) as never
-  expect(shown).toEqual(s.view.lists(s.person()))
+  expect(shown).toEqual({ kind: 'reader', projects: s.view.projects(), threads: s.view.threads() })
   expect(shown.threads.map((row) => row.id)).toEqual(['moves-in'])
 
   const back = await s.step('a reconnect', async () => {
@@ -383,6 +411,8 @@ it('sends somebody with one of two projects nothing of the other, and only the f
   const text = JSON.stringify(s.sent)
   expect(text).not.toMatch(/SECRET|other/)
   expect([...fieldsOf(s.sent.map((each) => each.data))].filter((field) => !FIELDS.has(field))).toEqual([])
+  // The owner's own copy says what it said.
+  expect(s.messages.fix!.find((row) => row.id === 'm3')!.content).toContain(KEY)
   await expect(`${JSON.stringify(s.sent, null, 2)}\n`).toMatchFileSnapshot('../../../fixtures/reader-view/recording.json')
 })
 
@@ -430,7 +460,7 @@ it('takes back a message that is hidden later, with the whole state', async () =
 
 it('reads no attachment a message was not shown with', async () => {
   const s = setup()
-  const read = (threadId: string, messageId: string, id: string) => s.view.attachment(s.person(), threadId, messageId, id)
+  const read = (threadId: string, messageId: string, id: string) => s.view.attachment(threadId, messageId, id)
   expect(await read('fix', 'm1', 'image:0')).toEqual({ method: 'thread.messageImage', params: { threadId: 'fix', messageId: 'm1', index: 0 } })
   expect(await read('fix', 'm1', 'file:0')).toMatchObject({ method: 'thread.attachedFile' })
   expect(await read('fix', 'm3', 'hf_1')).toEqual({ method: 'thread.handedFile', params: { threadId: 'fix', messageId: 'm3', fileId: 'hf_1' } })
@@ -443,27 +473,59 @@ it('reads no attachment a message was not shown with', async () => {
     await expect(read(threadId, messageId, id)).rejects.toMatchObject({ code: 'stream_unknown' })
 })
 
+it('gives nothing to somebody who may no longer read it once it was fetched', async () => {
+  const s = setup()
+  const { view } = s
+  const asked = [
+    view.messages('fix', 'm3'),
+    view.attachment('fix', 'm1', 'image:0'),
+    view.search('word')
+  ]
+  s.give({ projects: ['later'] })
+  expect(await Promise.allSettled(asked)).toMatchObject([
+    { status: 'rejected', reason: { code: 'stream_unknown' } },
+    { status: 'rejected', reason: { code: 'stream_unknown' } },
+    { status: 'fulfilled', value: [] }
+  ])
+})
+
+it('looks at a thread again only when it or the top of its family changed', async () => {
+  const s = setup()
+  await s.open({ kind: 'thread', threadId: 'helper' })
+  await s.settle()
+  const looks = vi.spyOn(s.store, 'getThread')
+  s.change('notes', { name: 'other name' })
+  s.store.emit('list-changed', { id: 'notes' })
+  expect(looks.mock.calls.filter(([id]) => id !== 'notes')).toEqual([])
+  s.change('fix', { name: 'Fix it' })
+  expect(looks).toHaveBeenCalledWith('helper')
+})
+
 it.each([
   ['a thread is unknown', 'nowhere'],
+  ['it is in the trash', 'other-trashed'],
+  ['it is the automation manager', 'other-manager'],
+  ['it is a subagent of another computer', 'other-remote'],
   ['its project is not ticked', 'other-thread'],
   ['the top of its family is in a project not ticked', 'other-helper'],
   ['the top of its family is gone', 'other-orphan'],
   ['it is private', 'other-private'],
   ['it is a bot’s', 'other-bot']
 ])('refuses every read of a thread the same way when %s', async (_why, threadId) => {
-  const { view, person, open } = setup()
+  const { view, open, listeners } = setup()
   const reads: Array<() => unknown> = [
-    () => view.thread(person(), threadId),
-    () => view.threadState(person(), threadId),
-    () => view.warm(person(), threadId),
-    () => view.messages(person(), threadId, 'm1'),
-    () => view.attachment(person(), threadId, 'm1', 'image:0'),
-    () => view.runs(person(), threadId),
-    () => view.subagents(person(), threadId),
-    () => view.tasks(person(), threadId),
+    () => view.thread(threadId),
+    () => view.threadState(threadId),
+    () => view.warm(threadId),
+    () => view.messages(threadId, 'm1'),
+    () => view.attachment(threadId, 'm1', 'image:0'),
+    () => view.runs(threadId),
+    () => view.subagents(threadId),
+    () => view.tasks(threadId),
     () => open({ kind: 'thread', threadId })
   ]
-  for (const read of reads) await expect((async () => read())()).rejects.toMatchObject({ code: 'stream_unknown' })
+  for (const read of reads) await expect((async () => read())()).rejects.toMatchObject({ code: 'stream_unknown', message: 'Thread not found.' })
+  expect(listeners()).toBe(0)
 })
 
 it('opens nothing but the lists and a thread', async () => {
@@ -473,7 +535,7 @@ it('opens nothing but the lists and a thread', async () => {
 })
 
 it.each<[string, Partial<Person>, string[]]>([
-  ['Full', { level: 'full' }, ['fix', 'helper', 'loose', 'orphan', 'elsewhere']],
+  ['Full', { level: 'full' }, ['fix', 'helper', 'loose', 'orphan', 'elsewhere', 'manager', 'below-manager', 'remote']],
   ['Off', { level: 'off' }, []],
   ['Read-only, all projects', { projects: null }, ['fix', 'helper', 'loose', 'elsewhere']],
   ['Read-only, one project', { projects: ['shared'] }, ['fix', 'helper']],
@@ -489,7 +551,10 @@ it.each<[string, Partial<Person>, string[]]>([
     { id: 'round', projectId: 'shared', ...below('trip'), localOnly: true },
     { id: 'private', projectId: 'shared', localOnly: true },
     { id: 'below-private', projectId: 'shared', ...below('private') },
-    { id: 'of-a-bot', botOwned: true }
+    { id: 'of-a-bot', botOwned: true },
+    { id: 'manager', automationManager: true },
+    { id: 'below-manager', projectId: 'shared', ...below('manager') },
+    { id: 'remote', projectId: 'shared', startedFrom: { node: 'laptop', agent: { thread: 'far', title: 'Far', mode: 'default', subagent: true } } }
   ] as Thread[]
   const { sees } = personSees({ getThread: (id) => rows.find((row) => row.id === id) })
   const person: Person = { id: 'p', name: 'Sam', level: 'read', projects: null, ...given }

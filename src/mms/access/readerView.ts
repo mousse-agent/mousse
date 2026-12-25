@@ -13,20 +13,20 @@ import {
   type ReaderThread,
   type ReaderThreadState
 } from '../../shared/accessByPerson'
-import { agentMessageWords } from '../../shared/agentMessageWords'
+import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import { redactAppletFences, type AppletReference } from '../../shared/applets'
-import { attachedFilesIn, replaceAttachedFilesMarkers } from '../../shared/attachedFilesMarker'
+import { appendedAttachedFilesMarker, replaceAttachedFilesMarkers, type AttachedFileEntry } from '../../shared/attachedFilesMarker'
 import { showChatOnly } from '../../shared/chatOnly'
 import { extractChatReferences } from '../../shared/chatReferences'
 import { NetError } from '../../shared/net'
 import { isSideChatThread, isSubagentThread } from '../../shared/threadLineage'
-import { isThreadActivityActive, type ChatMessage, type Project, type Task, type Thread } from '../../shared/types'
+import { isThreadActivityActive, type ChatMessage, type Thread } from '../../shared/types'
 import { remoteFileType } from '../bridge/remote/botFiles'
 import { MmsRemoteBackend } from '../bridge/remote/MmsBackend'
 import { personSees } from '../data/localOnlyThreads'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { AGENT_MESSAGE_PREFIX, BOT_MESSAGE_PREFIX } from '../run/mcp/appTools/agentMessage'
-import type { RunRecord } from '../run/types'
+import { maskedCopy, type SecretMasker } from '../secrets/secretMasking'
 
 /**
  * What somebody who may only read gets (`docs/plans/access-by-person.md`, "What a reader gets"). Each answer is written
@@ -35,14 +35,13 @@ import type { RunRecord } from '../run/types'
 
 export type ReaderServices = Pick<
   MmsProfileServices,
-  'projects' | 'threads' | 'orchestrator' | 'threadRuntimes' | 'runEngine' | 'applets'
+  'projects' | 'threads' | 'orchestrator' | 'threadRuntimes' | 'runEngine' | 'applets' | 'secretVault'
 >
 
 /** Transcripts one search reads when the index can't answer, as for any other computer. */
 const SEARCH_MESSAGE_THREADS = 100
 const SNIPPET_AROUND = 40
-const PAGE_MESSAGES = 50
-const PAGE_MESSAGES_MAX = 200
+const atMost = (limit = 50): number => Math.max(1, Math.min(limit, 200))
 
 /** Where an attachment is read: the call that reads it here, or an applet, whole. */
 export type ReaderAttachmentSource =
@@ -51,12 +50,13 @@ export type ReaderAttachmentSource =
   | { method: 'thread.handedFile'; params: { threadId: string; messageId: string; fileId: string } }
   | { applet: ReaderApplet }
 
-export const readerProject = (project: Project, order: number): ReaderProject => ({ id: project.id, name: project.name, order })
-
-/** Whether the row is something a person or the agent said. What Mousse notes on its own names other threads and bots. */
+/** Whether the row is something a person typed or the agent answered. What Mousse notes on its own names other threads and bots. */
 export function isReadersMessage(message: ChatMessage): boolean {
   if (message.role !== 'user' && message.role !== 'assistant') return false
   if (message.kind !== undefined && message.kind !== 'message' && message.kind !== 'plan_card') return false
+  // Another agent's or a bot's, by who sent it, and by its first words where it was kept before that was.
+  if (message.origin && !isPersonsReviewQuestion(message.content, message.origin)) return false
+  if (message.role === 'user' && [AGENT_MESSAGE_PREFIX, BOT_MESSAGE_PREFIX].some((prefix) => message.content.trimStart().startsWith(prefix))) return false
   return !(
     message.hidden ||
     message.error ||
@@ -69,16 +69,23 @@ export function isReadersMessage(message: ChatMessage): boolean {
   )
 }
 
-/** A person's or another agent's words, without what the composer and Mousse wrote around them; undefined when they can't be told apart. */
-function promptText(message: ChatMessage): string | undefined {
-  const words = agentMessageWords(message.content, message.origin)
-  const start = words.trimStart()
-  if (start.startsWith(AGENT_MESSAGE_PREFIX) || start.startsWith(BOT_MESSAGE_PREFIX)) return undefined
-  const text = extractChatReferences(words).text.replace(
-    /\[Selected browser element\][\s\S]*?(\[\/Selected browser element\]|$)/g,
-    ''
-  )
-  return replaceAttachedFilesMarkers(text, () => '').replace(/^\[Image attachment\]/, '').trim()
+/**
+ * A person's words and the files they attached, without what the composer wrote around them. Its own list of files goes
+ * first, last in the text but for the voice messages: a code block left open above would hide it as part of the block.
+ */
+function promptOf(message: ChatMessage): { text: string; files: AttachedFileEntry[] } {
+  const words = extractChatReferences(agentMessageWords(message.content, message.origin))
+    .text.replace(/\[Selected browser element\][\s\S]*?(\[\/Selected browser element\]|$)/g, '')
+    .trimEnd()
+  const voice = /(?:^|\n\n)\[Voice message \([^\n]*\]$/.exec(words)?.[0] ?? ''
+  const typed = words.slice(0, words.length - voice.length)
+  const own = appendedAttachedFilesMarker(typed)
+  const files: AttachedFileEntry[] = []
+  const text = replaceAttachedFilesMarkers(own ? own.text : typed, (entries) => {
+    files.push(...entries)
+    return ''
+  })
+  return { text: (text + voice).replace(/^\[Image attachment\]/, '').trim(), files: [...files, ...(own?.entries ?? [])] }
 }
 
 const appletsOf = (message: ChatMessage): AppletReference[] =>
@@ -90,7 +97,7 @@ const fileName = (path: string): string => path.split(/[\\/]/).pop() || 'file'
 
 function attachmentsOf(threadId: string, message: ChatMessage): Array<ReaderAttachment & { source: ReaderAttachmentSource | AppletReference }> {
   const messageId = message.id
-  const files = message.role === 'user' ? attachedFilesIn(agentMessageWords(message.content, message.origin)) : []
+  const files = message.role === 'user' ? promptOf(message).files : []
   return [
     ...(message.images ?? []).map((image, index) => ({
       id: `image:${index}`,
@@ -123,13 +130,17 @@ function attachmentsOf(threadId: string, message: ChatMessage): Array<ReaderAtta
   ]
 }
 
-/** The message as a reader gets it; undefined for one that isn't theirs to read, or that says nothing (yet). */
-export function readerMessage(threadId: string, message: ChatMessage): ReaderMessage | undefined {
+/**
+ * The message as a reader gets it, its secrets hidden by `mask`; undefined for one that isn't theirs to read, or that
+ * says nothing (yet).
+ */
+export function readerMessage(threadId: string, message: ChatMessage, mask: SecretMasker): ReaderMessage | undefined {
   if (!isReadersMessage(message)) return undefined
-  const content =
-    message.role === 'user' ? promptText(message) : showChatOnly(redactAppletFences(message.content), { live: message.streaming === true })
-  if (content === undefined) return undefined
-  const attachments = attachmentsOf(threadId, message).map(({ id, name, mime, size }): ReaderAttachment => ({ id, name, mime, size }))
+  const said =
+    message.role === 'user' ? promptOf(message).text : showChatOnly(redactAppletFences(message.content), { live: message.streaming === true })
+  // The word being written waits for its end: it may be the first part of a secret, which nothing knows it by yet.
+  const content = mask(message.streaming ? said.replace(/[\x21-\x7e]+$/, '') : said)
+  const attachments = attachmentsOf(threadId, message).map(({ id, name, mime, size }): ReaderAttachment => ({ id, name: mask(name), mime, size }))
   if (!content && !attachments.length) return undefined
   return {
     id: message.id,
@@ -139,21 +150,6 @@ export function readerMessage(threadId: string, message: ChatMessage): ReaderMes
     ...(attachments.length ? { attachments } : {})
   }
 }
-
-const readerRun = (run: RunRecord): ReaderRun => ({
-  id: run.runId,
-  status: run.status,
-  requestedAt: run.requestedAt,
-  startedAt: run.startedAt,
-  completedAt: run.completedAt
-})
-
-const readerTask = (task: Task): ReaderTask => ({
-  id: task.id,
-  description: task.description,
-  status: task.status,
-  createdAt: task.createdAt
-})
 
 /** The words of `query`, as the search reads them. */
 const wordsOf = (query: string): string[] => [...new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean))].slice(0, 12)
@@ -169,177 +165,179 @@ function snippetOf(content: string, words: readonly string[]): string | undefine
 }
 
 /**
- * Everything a reader may ask for, one method each. The caller says who reads; a thread that isn't theirs to see is
- * refused as one that isn't there.
+ * Everything a reader may ask for, one method each. `who` says who reads. It is asked again after everything that takes
+ * time, so nobody is given what they may no longer read. A thread that isn't theirs to see is refused as one that isn't
+ * there.
  */
 export class ReaderView {
   constructor(
     private readonly services: ReaderServices,
+    private readonly who: () => Person,
     private readonly backend = new MmsRemoteBackend(services as MmsProfileServices)
   ) {}
 
-  sees(person: Person, threadId: string): boolean {
-    return personSees(this.services.threads).sees(person, threadId)
-  }
-
-  projects(person: Person): ReaderProject[] {
-    const seen = person.level === 'off' ? [] : this.services.projects.listProjects()
-    return seen.filter(({ id }) => person.projects === null || person.projects.includes(id)).map(readerProject)
+  /** Throws unless who reads may see the thread now. */
+  check(threadId: string): void {
+    const row = this.services.threads.getThread(threadId)
+    if (!row || !personSees(this.services.threads).sees(this.who(), threadId, row)) throw new NetError('stream_unknown', 'Thread not found.')
   }
 
   /**
-   * The threads a reader's list has: started ones that aren't archived, without those below another, which
-   * `ReaderThread` couldn't mark as such. The rest is found by search, by id and through `subagents`.
+   * Hides every secret of the profile, and with `threadId` those of the thread, also one its running turn may show the
+   * owner. Only for what was written out for a reader. Throws when the secrets can't be read.
    */
-  threads(person: Person): ReaderThread[] {
-    const { read } = this.reading(person)
-    return this.services.threads.listAllThreads().flatMap((row) => (this.isListed(row) ? (read(row) ?? []) : []))
+  masker(threadId?: string): SecretMasker {
+    const { secretVault } = this.services
+    const all = secretVault.strictMasker(threadId ? [threadId] : [])
+    const own = threadId ? secretVault.maskerFor(threadId) : undefined
+    return (text) => {
+      const masked = all ? all(text) : text
+      return own ? own(masked) : masked
+    }
   }
 
-  lists(person: Person): ReaderLists {
-    return { kind: 'reader', projects: this.projects(person), threads: this.threads(person) }
+  projects(): ReaderProject[] {
+    const { level, projects } = this.who()
+    if (level === 'off') return []
+    const mask = this.masker()
+    const seen = this.services.projects.listProjects().filter(({ id }) => projects === null || projects.includes(id))
+    return seen.map(({ id, name }, order) => ({ id, name: mask(name), order }))
   }
 
-  /** The thread's row in a reader's list, if it has one. */
-  listed(person: Person, row: Thread): ReaderThread | undefined {
-    return this.isListed(row) ? this.reading(person).read(row) : undefined
+  /**
+   * The threads a reader's list has, or those of `ids` alone: started ones that aren't archived, without those below
+   * another, which `ReaderThread` couldn't mark as such. The rest is found by search, by id and through `subagents`.
+   */
+  threads(ids?: ReadonlySet<string>): ReaderThread[] {
+    const listed = (row: Thread): boolean =>
+      (!ids || ids.has(row.id)) && !row.archivedAt && !!row.startedAt && !isSubagentThread(row) && !isSideChatThread(row)
+    return this.written(this.services.threads.listAllThreads().filter(listed))
   }
 
-  thread(person: Person, threadId: string): ReaderThread {
-    const row = this.services.threads.getThread(threadId)
-    const thread = row && this.reading(person).read(row)
-    if (!thread) throw new NetError('stream_unknown', 'Thread not found.')
-    return thread
+  thread(threadId: string): ReaderThread {
+    this.check(threadId)
+    return this.written([this.services.threads.getThread(threadId)!])[0]!
   }
 
   /** Reads ahead what `threadState` needs, off the event loop. */
-  async warm(person: Person, threadId: string): Promise<void> {
-    this.thread(person, threadId)
+  async warm(threadId: string): Promise<void> {
+    this.check(threadId)
     await this.backend.warm(threadId, { newestOnly: true })
   }
 
   /** The thread and its newest messages. */
-  threadState(person: Person, threadId: string): ReaderThreadState {
-    const thread = this.thread(person, threadId)
-    const newest = this.backend.snapshot(threadId, { newestOnly: true }) as Parameters<ReaderView['page']>[1]
-    const { messages, earlier } = this.page(threadId, newest)
-    return { kind: 'reader', thread, messages, ...(earlier ? { earlier } : {}) }
+  threadState(threadId: string): ReaderThreadState {
+    const thread = this.thread(threadId)
+    return { kind: 'reader', thread, ...this.page(threadId, this.backend.snapshot(threadId, { newestOnly: true })) }
   }
 
   /** The messages before `before`. A page may be empty and still have `earlier`: what it held isn't a reader's. */
-  async messages(person: Person, threadId: string, before: string, limit = PAGE_MESSAGES): Promise<ReaderMessages> {
-    this.thread(person, threadId)
-    const page = await this.backend.messagesBefore(threadId, before, Math.max(1, Math.min(limit, PAGE_MESSAGES_MAX)))
-    // Asked again once it is read: what the person may see may have changed meanwhile.
-    this.thread(person, threadId)
-    return this.page(threadId, page as Parameters<ReaderView['page']>[1])
+  async messages(threadId: string, before: string, limit?: number): Promise<ReaderMessages> {
+    this.check(threadId)
+    const page = await this.backend.messagesBefore(threadId, before, atMost(limit))
+    this.check(threadId)
+    return this.page(threadId, page)
   }
 
   /** Where one attachment of a message is read. Only what the message was shown with. */
-  async attachment(person: Person, threadId: string, messageId: string, attachmentId: string): Promise<ReaderAttachmentSource> {
-    this.thread(person, threadId)
+  async attachment(threadId: string, messageId: string, attachmentId: string): Promise<ReaderAttachmentSource> {
+    this.check(threadId)
     const message = await this.message(threadId, messageId)
-    this.thread(person, threadId)
-    const found =
-      message && readerMessage(threadId, message) && attachmentsOf(threadId, message).find(({ id }) => id === attachmentId)
+    this.check(threadId)
+    const found = message && isReadersMessage(message) && attachmentsOf(threadId, message).find(({ id }) => id === attachmentId)
     if (!found) throw new NetError('stream_unknown', 'That attachment is not in this thread.')
     if (!('appletId' in found.source)) return found.source
     const { title, description, html, css, js, data } = this.services.applets.load(threadId, found.source.appletId, found.source.revisionId).source
-    return { applet: { title, description, html, css, js, ...(data !== undefined ? { data } : {}) } }
+    return { applet: maskedCopy({ title, description, html, css, js, ...(data !== undefined ? { data } : {}) }, this.masker(threadId)) }
   }
 
-  async search(person: Person, query: string, limit = PAGE_MESSAGES): Promise<ReaderSearchResult[]> {
-    if (person.level === 'off') return []
-    const words = wordsOf(query)
-    const { sees } = personSees(this.services.threads)
-    const hits = await this.services.threads.searchThreadsAsync(query, Math.max(1, Math.min(limit, PAGE_MESSAGES_MAX)), {
+  async search(query: string, limit?: number): Promise<ReaderSearchResult[]> {
+    const { threads } = this.services
+    const { sees } = personSees(threads)
+    const hits = await threads.searchThreadsAsync(query, atMost(limit), {
       hideSubagents: true,
       includeArchived: true,
-      allow: (thread) => sees(person, thread.id, thread),
+      allow: (thread) => sees(this.who(), thread.id, thread),
       maxMessageThreads: SEARCH_MESSAGE_THREADS
     })
-    const names = new Map(this.projects(person).map(({ id, name }) => [id, name]))
-    const results: ReaderSearchResult[] = []
-    for (const hit of hits) {
-      const message = hit.messageId === undefined ? undefined : await this.message(hit.threadId, hit.messageId)
-      const shown = message && readerMessage(hit.threadId, message)
-      if (hit.messageId !== undefined && !shown) continue
+    const found: Array<{ hit: (typeof hits)[number]; message?: ChatMessage }> = []
+    for (const hit of hits) found.push({ hit, message: hit.messageId === undefined ? undefined : await this.message(hit.threadId, hit.messageId) })
+    const words = wordsOf(query)
+    const names = new Map(this.projects().map(({ id, name }) => [id, name]))
+    const rows = new Map(this.written(found.flatMap(({ hit }) => threads.getThread(hit.threadId) ?? [])).map((row) => [row.id, row]))
+    return found.flatMap(({ hit, message }): ReaderSearchResult[] => {
+      const thread = rows.get(hit.threadId)
+      const shown = thread && message && readerMessage(thread.id, message, this.masker(thread.id))
+      if (!thread || (hit.messageId !== undefined && !shown)) return []
       // The search reads more than a reader gets: the bot that started a thread, paths, another thread's title in a
-      // message. A hit counts only if what the reader gets says it.
-      const said = [hit.threadName, hit.projectId ? names.get(hit.projectId) : undefined, shown?.content].join('\n').toLowerCase()
+      // message, a secret. A hit counts only if what the reader gets says it.
+      const said = [thread.name, thread.projectId ? names.get(thread.projectId) : undefined, shown?.content].join('\n').toLowerCase()
       const snippet = shown && snippetOf(shown.content, words)
-      if (!words.every((word) => said.includes(word)) || (shown && !snippet)) continue
-      // Asked again, once what takes time was read.
-      const row = this.services.threads.getThread(hit.threadId)
-      const thread = row && this.reading(person).read(row)
-      if (!thread) continue
-      results.push({
+      if (!words.every((word) => said.includes(word)) || (shown && !snippet)) return []
+      return [{
         threadId: thread.id,
         threadName: thread.name,
         ...(thread.projectId !== undefined ? { projectId: thread.projectId } : {}),
         matchType: hit.matchType,
         ...(shown && snippet ? { messageId: shown.id, snippet } : {})
-      })
-    }
-    return results
+      }]
+    })
   }
 
-  /** The thread's runs, newest first. */
-  runs(person: Person, threadId: string, limit = PAGE_MESSAGES): ReaderRun[] {
-    this.thread(person, threadId)
-    return this.services.runEngine.listRuns(threadId, { limit: Math.max(1, Math.min(limit, PAGE_MESSAGES_MAX)) }).map(readerRun)
+  /** The thread's runs that have started, newest first. */
+  runs(threadId: string, limit?: number): ReaderRun[] {
+    this.check(threadId)
+    return this.services.runEngine
+      .listRuns(threadId)
+      .flatMap(({ runId: id, status, requestedAt, startedAt, completedAt }) => (startedAt ? [{ id, status, requestedAt, startedAt, completedAt }] : []))
+      .slice(0, atMost(limit))
   }
 
   /** The threads right below this one. Each opens like any other. */
-  subagents(person: Person, threadId: string): ReaderThread[] {
-    this.thread(person, threadId)
-    const { read } = this.reading(person)
-    return this.services.threads
-      .listAllThreads()
-      .flatMap((row) => (isSubagentThread(row) && row.lineage!.parentThreadId === threadId ? (read(row) ?? []) : []))
+  subagents(threadId: string): ReaderThread[] {
+    this.check(threadId)
+    return this.written(this.services.threads.listAllThreads().filter((row) => isSubagentThread(row) && row.lineage!.parentThreadId === threadId))
   }
 
-  tasks(person: Person, threadId: string): ReaderTask[] {
-    this.thread(person, threadId)
-    return this.services.threadRuntimes.listTasks(threadId).map(readerTask)
+  tasks(threadId: string): ReaderTask[] {
+    this.check(threadId)
+    const mask = this.masker(threadId)
+    return this.services.threadRuntimes
+      .listTasks(threadId)
+      .map(({ id, description, status, createdAt }) => ({ id, description: mask(description), status, createdAt }))
   }
 
-  /** Writes out the rows `person` sees. Made per request, as `personSees` is. */
-  private reading(person: Person): { read(row: Thread): ReaderThread | undefined } {
+  /** Those of `rows` who reads may see, as they get them. */
+  private written(rows: readonly Thread[]): ReaderThread[] {
     const { sees, projectOf } = personSees(this.services.threads)
-    return {
-      read: (row) => {
-        if (!sees(person, row.id, row)) return undefined
-        const projectId = projectOf(row.id, row)
-        return {
-          id: row.id,
-          name: row.name,
-          ...(projectId ? { projectId } : {}),
-          createdAt: row.createdAt,
-          updatedAt: row.updatedAt,
-          working: isThreadActivityActive(this.services.threadRuntimes.knownActivity(row.id))
-        }
+    const person = this.who()
+    const mask = this.masker()
+    return rows.filter((row) => sees(person, row.id, row)).map((row) => {
+      const projectId = projectOf(row.id, row)
+      return {
+        id: row.id,
+        name: mask(row.name),
+        ...(projectId ? { projectId } : {}),
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        working: isThreadActivityActive(this.services.threadRuntimes.knownActivity(row.id))
       }
-    }
+    })
   }
 
-  private isListed(row: Thread): boolean {
-    return !row.archivedAt && !!row.startedAt && !row.automationManager && !isSubagentThread(row) && !isSideChatThread(row)
-  }
-
-  private page(threadId: string, page: { messages: ChatMessage[]; earlier?: { before: string } }): ReaderMessages {
+  private page(threadId: string, page: unknown): ReaderMessages {
+    const { messages, earlier } = page as { messages: ChatMessage[]; earlier?: { before: string } }
+    const mask = this.masker(threadId)
     return {
-      messages: page.messages.flatMap((message) => readerMessage(threadId, message) ?? []),
-      ...(page.earlier ? { earlier: { before: page.earlier.before } } : {})
+      messages: messages.flatMap((message) => readerMessage(threadId, message, mask) ?? []),
+      ...(earlier ? { earlier: { before: earlier.before } } : {})
     }
   }
 
-  /** One message, its secrets masked as a loaded thread's are, without loading the thread. */
+  /** One message, without loading the thread. */
   private async message(threadId: string, messageId: string): Promise<ChatMessage | undefined> {
     const { orchestrator, threads } = this.services
     if (orchestrator.hasSession(threadId)) return orchestrator.getMessages(threadId).find(({ id }) => id === messageId)
-    const message = await threads.readMessage(threadId, messageId).catch(() => undefined)
-    if (message) orchestrator.maskThreadMessages(threadId, [message])
-    return message
+    return threads.readMessage(threadId, messageId).catch(() => undefined)
   }
 }

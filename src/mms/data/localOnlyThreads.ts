@@ -106,7 +106,7 @@ export function otherComputersSee(threads: ThreadSharingSource): (threadId: stri
 /**
  * What a person may see here: `otherComputersSee`, and for somebody who may only read also the projects they were given.
  * A subagent follows the thread at the top of its family, whatever project it says itself. For a reader a thread whose
- * family can't be followed to its top is hidden, and in no project. Make one per request.
+ * family can't be followed to its top is hidden, and in no project, as is the automation manager. Make one per request.
  */
 export function personSees(threads: ThreadSharingSource) {
   const see = otherComputersSee(threads)
@@ -118,6 +118,8 @@ export function personSees(threads: ThreadSharingSource) {
       passed.add(id)
       const record = recordOf(id, own)
       if (!record || record.localOnly || record.botOwned || (record.id !== undefined && record.id !== id)) return undefined
+      // The automation manager, and what an agent of another computer started below its own thread there.
+      if (record.automationManager || (!record.lineage && record.startedFrom?.agent?.subagent)) return undefined
       const root = record.lineage?.rootThreadId
       if (!record.lineage || root === id) return record.projectId ?? null
       if (!root) return undefined

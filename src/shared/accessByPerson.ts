@@ -45,11 +45,12 @@ export interface ReaderThreadState extends ReaderMessages {
   thread: ReaderThread
 }
 export type ReaderSearchResult = Pick<ThreadSearchResult, 'threadId' | 'threadName' | 'projectId' | 'matchType' | 'snippet' | 'messageId'>
+/** One that has started. */
 export interface ReaderRun {
   id: string
   status: string
   requestedAt: string
-  startedAt: string | null
+  startedAt: string
   completedAt: string | null
 }
 export type ReaderTask = Pick<Task, 'id' | 'description' | 'status' | 'createdAt'>

@@ -1,8 +1,9 @@
 import type { Person, ReaderLists, ReaderThread, ReaderThreadState } from '../../../shared/accessByPerson'
 import type { LiveSubject } from '../../../shared/bridge/live'
 import { NetError, type NodeId } from '../../../shared/net'
-import type { ChatMessage, Thread } from '../../../shared/types'
+import type { ChatMessage } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
+import { MmsRemoteBackend } from '../remote/MmsBackend'
 import { isReadersMessage, readerMessage, ReaderView, type ReaderServices } from '../../access/readerView'
 import { ForReader, type LiveSink, type LiveSource } from './LiveView'
 
@@ -42,17 +43,19 @@ export interface LiveReaders {
 
 /** `personOf` says whose computer it is, asked before everything that is sent. */
 export function readerSources(services: ReaderLiveServices, personOf: (reader: NodeId) => Person): LiveReaders {
-  const view = new ReaderView(services)
+  const backend = new MmsRemoteBackend(services as MmsProfileServices)
+  // The person a view was opened for: `LiveViews` ends it once they may do something else.
+  const viewOf = (person: Person) => new ReaderView(services, () => person, backend)
   return {
     personOf,
     check: (person, subject) => {
       if (person.level !== 'read' || (subject.kind !== 'lists' && subject.kind !== 'thread')) throw new NetError('forbidden')
-      if (subject.kind === 'thread' && !view.sees(person, subject.threadId!)) throw new NetError('stream_unknown', 'This thread is gone.')
+      if (subject.kind === 'thread') viewOf(person).check(subject.threadId!)
     },
     source: (person, subject) =>
       subject.kind === 'lists'
-        ? new ReaderListsSource(services, view, person)
-        : new ReaderThreadSource(services, view, person, subject.threadId!)
+        ? new ReaderListsSource(services, viewOf(person))
+        : new ReaderThreadSource(services, viewOf(person), subject.threadId!)
   }
 }
 
@@ -67,8 +70,7 @@ class ReaderListsSource implements LiveSource {
 
   constructor(
     private readonly services: ReaderLiveServices,
-    private readonly view: ReaderView,
-    private readonly person: Person
+    private readonly view: ReaderView
   ) {}
 
   full(): ReaderLists {
@@ -78,10 +80,18 @@ class ReaderListsSource implements LiveSource {
 
   watch(sink: LiveSink): () => void {
     this.sink = sink
+    this.flush()
     const { threads, threadRuntimes, events } = this.services
     const listen = listening()
+    const look = (): void => {
+      try {
+        this.flush()
+      } catch (error) {
+        sink.fail(error)
+      }
+    }
     const soon = (): void => {
-      this.settle ??= setTimeout(() => this.flush(), SETTLE_MS)
+      this.settle ??= setTimeout(look, SETTLE_MS)
       this.settle.unref?.()
     }
     const thread = (payload?: { threadId?: string; id?: string; wholeList?: boolean }): void => {
@@ -93,14 +103,13 @@ class ReaderListsSource implements LiveSource {
     listen.on(threads, ['created', 'updated', 'list-changed', 'touched', 'bot-owned'], thread)
     listen.on(threadRuntimes, ['activity'], thread)
     listen.on(events, ['threads:updated', 'projects:updated'], () => thread())
-    const look = setInterval(() => {
+    const timer = setInterval(() => {
       this.all = true
-      this.flush()
+      look()
     }, LOOK_MS)
-    look.unref?.()
-    listen.add(() => clearInterval(look))
+    timer.unref?.()
+    listen.add(() => clearInterval(timer))
     listen.add(() => clearTimeout(this.settle))
-    this.flush()
     return () => {
       this.sink = undefined
       listen.stop()
@@ -112,20 +121,15 @@ class ReaderListsSource implements LiveSource {
     this.settle = undefined
     const { sink } = this
     if (!sink) return
-    const ids = [...this.changed]
+    const ids = this.all ? undefined : new Set(this.changed)
     this.changed.clear()
-    if (!this.all) {
-      for (const id of ids) {
-        const row = this.services.threads.listedThreadVersioned(id).thread as Thread | undefined
-        this.take(sink, id, row && this.view.listed(this.person, row), false)
-      }
-      return
+    if (!ids) {
+      const projects = this.view.projects()
+      if (JSON.stringify(projects) !== JSON.stringify(this.projects)) sink.change('projects', 'lists.projects', (this.projects = projects))
     }
+    const now = new Map(this.view.threads(ids).map((row) => [row.id, row]))
+    for (const id of ids ?? new Set([...this.rows.keys(), ...now.keys()])) this.take(sink, id, now.get(id), !ids)
     this.all = false
-    const projects = this.view.projects(this.person)
-    if (JSON.stringify(projects) !== JSON.stringify(this.projects)) sink.change('projects', 'lists.projects', (this.projects = projects))
-    const now = new Map(this.view.threads(this.person).map((row) => [row.id, row]))
-    for (const id of new Set([...this.rows.keys(), ...now.keys()])) this.take(sink, id, now.get(id), true)
   }
 
   private take(sink: LiveSink, id: string, thread: ReaderThread | undefined, times: boolean): void {
@@ -149,16 +153,15 @@ class ReaderThreadSource implements LiveSource {
   constructor(
     private readonly services: ReaderLiveServices,
     private readonly view: ReaderView,
-    private readonly person: Person,
     private readonly threadId: string
   ) {}
 
   prepare(): Promise<void> {
-    return this.view.warm(this.person, this.threadId)
+    return this.view.warm(this.threadId)
   }
 
   full(): ReaderThreadState {
-    const state = this.view.threadState(this.person, this.threadId)
+    const state = this.view.threadState(this.threadId)
     for (const { id } of state.messages) this.given.add(id)
     return state
   }
@@ -166,6 +169,8 @@ class ReaderThreadSource implements LiveSource {
   watch(sink: LiveSink): () => void {
     const { threadId } = this
     const { orchestrator, threads, threadRuntimes } = this.services
+    let last = JSON.stringify(this.view.thread(threadId))
+    const top = threads.getThread(threadId)?.lineage?.rootThreadId
     const listen = listening()
     const mine = (heard: (payload: any) => void) => (payload: any): void => {
       if (payload?.threadId === threadId) heard(payload)
@@ -178,7 +183,7 @@ class ReaderThreadSource implements LiveSource {
       this.given.add(value.id)
       // Written out when it is sent: a reply being written changes far more often than that.
       const data = new ForReader(() => {
-        const shown = readerMessage(threadId, value)
+        const shown = readerMessage(threadId, value, this.view.masker(threadId))
         return shown && { threadId, message: shown }
       })
       sink.change(`message\n${value.id}`, type, data, {
@@ -194,10 +199,9 @@ class ReaderThreadSource implements LiveSource {
       else this.restart(sink)
     }))
 
-    let last = JSON.stringify(this.view.thread(this.person, threadId))
     const row = (): void => {
       try {
-        const thread = this.view.thread(this.person, threadId)
+        const thread = this.view.thread(threadId)
         const json = JSON.stringify(thread)
         if (json === last) return
         last = json
@@ -206,8 +210,10 @@ class ReaderThreadSource implements LiveSource {
         sink.fail(error)
       }
     }
-    // Any thread's change: it follows the one at the top of its family.
-    listen.on(threads, ['updated', 'list-changed'], row)
+    // It follows the one at the top of its family. A change that names no thread may be of any.
+    listen.on(threads, ['updated', 'list-changed'], (thread) => {
+      if (!thread?.id || thread.id === threadId || thread.id === top) row()
+    })
     listen.on(threadRuntimes, ['activity'], mine(row))
 
     const again = (type: string): void => sink.notice(type, type, { threadId })
