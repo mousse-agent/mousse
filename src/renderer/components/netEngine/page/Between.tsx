@@ -8,7 +8,7 @@ import { problems, quicMiss, quicWords, wayWords } from './diagnostics'
 import { WayIcon } from './marks'
 import { usePage } from './pageApi'
 import type { PairLine } from './pairState'
-import { usableWays, waysToAdd, type PairWay, type WayToAdd } from './pairWays'
+import { usableWays, waysToAdd, type PairWay, type WayToAdd } from '../../../../shared/netEngine/pairWays'
 import { deliberate, Dot, IconButton, Popup, TextButton } from './parts'
 
 /** Where This computer sets up what a way needs on this side. */

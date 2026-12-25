@@ -2,7 +2,7 @@ import type { LinkState } from '../../../../shared/netEngine/deviceState'
 import type { NetEngineDevice, NetEngineSshParked } from '../../../../shared/netEngine/local'
 import { lastSeenLabel } from '../../../lib/netDevices'
 import { clockMessage, unreachableDetail } from '../engineRows'
-import { mayWorkAnywhere, worksAnywhere, type PairWay } from './pairWays'
+import { mayWorkAnywhere, worksAnywhere, type PairWay } from '../../../../shared/netEngine/pairWays'
 
 /** What a device's state asks for, as a colour: nothing, an answer from this person, a problem, or that it's away. */
 export type Tone = 'ok' | 'ask' | 'warn' | 'off'

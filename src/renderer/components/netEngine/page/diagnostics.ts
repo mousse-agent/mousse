@@ -3,7 +3,7 @@ import type { NetEngineDirectMiss } from '../../../../shared/netEngine/local'
 import { lastSeenLabel } from '../../../lib/netDevices'
 import { levelName } from './accessWords'
 import type { DeviceView } from './deviceView'
-import type { PairWay } from './pairWays'
+import type { PairWay } from '../../../../shared/netEngine/pairWays'
 
 /** Both ways of a device's access, each case as the page knows it (`deviceAccess`). */
 function accessLines({ there, here }: DeviceAccess): string[] {

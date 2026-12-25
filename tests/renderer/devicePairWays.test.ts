@@ -12,7 +12,7 @@ import { connectionReport } from '../../src/renderer/components/netEngine/page/d
 import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
 import { engineView, type DeviceView } from '../../src/renderer/components/netEngine/page/deviceView'
 import { pairLine } from '../../src/renderer/components/netEngine/page/pairState'
-import { pairWays, waysToAdd } from '../../src/renderer/components/netEngine/page/pairWays'
+import { pairWays, waysToAdd } from '../../src/shared/netEngine/pairWays'
 import { readTyped } from '../../src/renderer/components/netEngine/page/typedAddress'
 import type { Device } from '../../src/renderer/lib/netDevices'
 

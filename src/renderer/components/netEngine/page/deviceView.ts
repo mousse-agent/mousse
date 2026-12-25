@@ -5,7 +5,7 @@ import type { BridgeNodePolicy } from '../../../../shared/net/local'
 import { connectedHere, connectStep, isIncompatible, lastSeenLabel, routeDetails, versionTag, type Device } from '../../../lib/netDevices'
 import { needsLook } from './diagnostics'
 import { pairFix, pairLine, STALE_MS, type PairFix, type PairLine, type Tone } from './pairState'
-import { pairWays, type PairWay } from './pairWays'
+import { pairWays, type PairWay } from '../../../../shared/netEngine/pairWays'
 import { platformWord, shortVersion, versionStep } from './versions'
 
 /** Whether this computer can use the device. */
