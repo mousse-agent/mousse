@@ -51,7 +51,7 @@ async function firstMessage(prompt: AsyncIterable<SDKUserMessage>): Promise<SDKU
  * A person's turn with no live session (live queries turned off, so one query per run of the turn), each query from `scripts`
  * in order. `beforeStart(n)` runs as query `n` is being started, before the turn has it.
  */
-function cappedTurn(scripts: Script[], steersQueued: { text: string; images?: ChatImageAttachment[] }[], beforeStart?: (index: number) => void, mcp?: { url: string; token: string }) {
+function cappedTurn(scripts: Script[], steersQueued: { text: string; images?: ChatImageAttachment[] }[], beforeStart?: (index: number) => void, mcp?: { url: string; token: string }, oneShotSilenceMs?: number) {
   const home = temp('one-shot-steer-home-')
   const binary = join(home, 'claude')
   writeFileSync(binary, 'fixture')
@@ -109,6 +109,7 @@ function cappedTurn(scripts: Script[], steersQueued: { text: string; images?: Ch
     reap,
     // No live session is allowed: the turn runs as one query.
     live: { maxSessions: 0 },
+    ...(oneShotSilenceMs === undefined ? {} : { oneShotSilenceMs }),
     runAuth: async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })
   })
   const cwd = temp('one-shot-steer-cwd-')
@@ -311,6 +312,34 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     expect(openAfterLeftover).toBe(true)
     await vi.waitFor(() => expect(closed).toEqual([true, true]))
     expect(turn.fates()).toEqual([['consumed', 'batch-1']])
+  })
+
+  it.each([
+    ['is never taken: the process is ended and the steer goes back to be sent again', false, 'Claude Code ended before completing the turn', 'rejected'],
+    ['is taken and answered slowly: nothing is ended', true, 'answered', 'consumed']
+  ])('after a leftover result the steer %s', async (_name, taken, outcome, fate) => {
+    let turn!: ReturnType<typeof cappedTurn>
+    turn = cappedTurn([
+      interruptedByTheSteers(() => turn.offer()),
+      async function* (prompt, query) {
+        const { uuid } = await firstMessage(prompt)
+        yield init
+        yield leftover
+        if (taken) {
+          yield started(uuid)
+          await new Promise((resolve) => setTimeout(resolve, 300))
+          yield answered(uuid)
+        } else {
+          // Its input is open, so it waits, and its output ends only when the query is closed.
+          await vi.waitFor(() => expect(query.close).toHaveBeenCalled(), { timeout: 4_000, interval: 10 })
+        }
+      }
+    ], ONE, undefined, undefined, 100)
+    expect(await turn.run().then(() => 'answered', (error: Error) => error.message)).toBe(outcome)
+    expect(turn.fates()).toEqual([[fate, 'batch-1']])
+    // Signalled before it is closed: it must not read the steer once that is handed back.
+    if (!taken) expect(turn.events.filter((event) => /^(kill|close) 1/.test(event))[0]).toBe('kill 1 SIGTERM')
+    else expect(turn.queries[1]!.process.kill).not.toHaveBeenCalled()
   })
 
   it('each query a steer restarts the turn with gets the MCP servers over its input before it reads its prompt (#358)', async () => {

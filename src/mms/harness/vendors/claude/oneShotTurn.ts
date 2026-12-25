@@ -10,6 +10,8 @@ export class OneShotTurnOutput {
    * Code said it is over.
    */
   settled = false
+  /** A turn ended and no other has begun: a prompt still unanswered now may never have been taken. */
+  idle = false
 
   constructor(private readonly promptId: string, private readonly resumed: boolean) {}
 
@@ -24,6 +26,8 @@ export class OneShotTurnOutput {
   /** Process notices still reach the caller. Only frames of the prompt can supply its answer or its result. */
   take(message: SDKMessage): SDKMessage[] {
     const lifecycle = lifecycleOf(message)
+    if (message.type === 'result') this.idle = true
+    else if (lifecycle?.state === 'started' || (message.type === 'system' && message.subtype === 'init') || mainTurnModelOutput(message)) this.idle = false
     if (lifecycle) {
       if (lifecycle.id !== this.promptId) {
         if (lifecycle.state === 'started' && this.root !== 'current') {
