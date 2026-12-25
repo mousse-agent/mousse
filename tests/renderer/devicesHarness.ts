@@ -206,14 +206,17 @@ export const choose = async (label: string, option: string, within: ParentNode =
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim().startsWith(option)))
 }
 
+/** The choice `label` in a row of choice. */
+export const choice = (label: string, within: ParentNode = document) =>
+  [...within.querySelectorAll<HTMLElement>('[role="radio"]')].find((item) => text(item) === label)
+
 /** Answers "Whose is it?" within `within`. Somebody new takes a name and a level; `Read-only` is for all projects. */
 export const whose = async (answer: 'Mine' | { name: string; level?: 'Off' | 'Read-only' | 'Full' }, within: ParentNode | null = document) => {
-  const radio = (label: string) => [...within!.querySelectorAll<HTMLElement>('[role="radio"]')].find((item) => text(item) === label)
-  if (answer === 'Mine') return click(radio('Mine'))
-  await click(radio('Someone else’s'))
+  if (answer === 'Mine') return click(choice('Mine', within!))
+  await click(choice('Someone else’s', within!))
   await type(within!.querySelector<HTMLInputElement>('input[aria-label="Their name"]'), answer.name)
   if (!answer.level) return
-  await click(radio(answer.level))
+  await click(choice(answer.level, within!))
   if (answer.level === 'Read-only') await click(tick('All projects', within!))
 }
 
