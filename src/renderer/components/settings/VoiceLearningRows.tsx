@@ -8,6 +8,9 @@ import { showToast } from '../ui/Toast'
 import { SettingsModelPicker } from './SettingsModelPicker'
 import { SettingsRow, Switch } from './SettingsRow'
 
+/** Shown whether it is on or off, with the chosen model below it: turning it on again starts sending at once. The phone says the same. */
+const WHAT_IS_SENT = 'Once a day, messages you said in voice chat are sent as text to the model you choose. They can include sensitive things you said, and may travel over the internet. Typed messages, replies, audio and private threads are never sent.'
+
 const ask = <T,>(method: VoiceLearningMethod, params: object = {}): Promise<T> => window.mousse.platformRequest.request<T>(method, params)
 
 /**
@@ -75,33 +78,29 @@ export function VoiceLearningRows({ providers }: { providers: LlmProviderOption[
         title="Voice Learning"
         anchor="labs-voice-learning"
         htmlFor="labs-voice-learning"
-        description="Learns the words voice chat gets wrong. Dictation stays as it is."
+        description={`Learns the words voice chat gets wrong. Dictation stays as it is. ${WHAT_IS_SENT}`}
         control={<Switch id="labs-voice-learning" label="Voice Learning" checked={state.enabled} onChange={(enabled) => void change({ enabled })} />}
       />
-      {state.enabled && (
-        <SettingsRow
-          title="Model"
-          anchor="labs-voice-learning-model"
-          description={gone
-            ? <span className="settings-status-warn">{`${model.label} is not available. Nothing is sent until it is back or you choose another.`}</span>
-            : 'Once a day, messages you said in voice chat are sent as text to the model you choose. They can include sensitive things you said, and may travel over the internet. Typed messages, replies, audio and private threads are never sent.'}
-          control={
-            <SettingsModelPicker
-              id="labs-voice-learning-model"
-              ariaLabel="Voice Learning model"
-              placeholder={gone ? model.label : 'Choose a model'}
-              providers={offered}
-              providerId={gone ? '' : providers.find((provider) => provider.instanceId === model?.providerId)?.id ?? ''}
-              instanceId={gone ? undefined : model?.providerId}
-              modelId={gone ? '' : model?.modelId ?? ''}
-              selectEffort={false}
-              onSelect={(_provider, pick, instanceId) => {
-                if (instanceId) void change({ model: { providerId: instanceId, modelId: pick.model } })
-              }}
-            />
-          }
-        />
-      )}
+      <SettingsRow
+        title="Voice Learning model"
+        anchor="labs-voice-learning-model"
+        description={gone && <span className="settings-status-warn">{`${model.label} is not available. Nothing is sent until it is back or you choose another.`}</span>}
+        control={
+          <SettingsModelPicker
+            id="labs-voice-learning-model"
+            ariaLabel="Voice Learning model"
+            placeholder={gone ? model.label : 'Choose a model'}
+            providers={offered}
+            providerId={gone ? '' : providers.find((provider) => provider.instanceId === model?.providerId)?.id ?? ''}
+            instanceId={gone ? undefined : model?.providerId}
+            modelId={gone ? '' : model?.modelId ?? ''}
+            selectEffort={false}
+            onSelect={(_provider, pick, instanceId) => {
+              if (instanceId) void change({ model: { providerId: instanceId, modelId: pick.model } })
+            }}
+          />
+        }
+      />
       {(state.enabled || learned.length > 0) && (
         <SettingsRow
           title="Learned words"
