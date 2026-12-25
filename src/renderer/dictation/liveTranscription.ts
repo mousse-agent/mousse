@@ -225,7 +225,7 @@ export async function startLiveTranscription(
     finish: () => {
       passes = false
       const stopped = performance.now()
-      const captured = pcm.flush().then(() => {
+      const captured = pcm.flush(0).then(() => {
         listening = false
         pcm.close()
       })
