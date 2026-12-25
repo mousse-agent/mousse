@@ -1381,6 +1381,7 @@ export class MmsProtocolServer {
             signal
           ),
         bind: (value: TrustedProfileBinding) => {
+          if (session.binding?.profileId !== value.profileId) this.dropAnswers(session)
           if (
             session.binding &&
             (session.binding.profileId !== value.profileId || session.binding.epoch !== value.epoch)
@@ -1441,7 +1442,7 @@ export class MmsProtocolServer {
       session.inFlightIds.delete(reqId)
       session.pending = Math.max(0, session.pending - 1)
       if (response && !session.closed) {
-        this.cacheCompleted(session, response, method)
+        this.cacheCompleted(session, response, method, method === 'profiles.bind' || admittedBinding?.profileId === session.binding?.profileId)
       }
     }
   }
@@ -1541,11 +1542,13 @@ export class MmsProtocolServer {
 
   /**
    * Keep the answer of a completed change so the same id sent again gets it instead of a second run.
-   * Reads are not kept (sent again, they run again); see `replayCache.ts`.
+   * Reads are not kept (sent again, they run again); see `replayCache.ts`. Neither is an answer (`ofProfile: false`)
+   * for another profile than the connection has now: its id stays refused as already completed.
    */
-  private cacheCompleted(session: ClientSession, res: ProtocolResponse, method: string): void {
+  private cacheCompleted(session: ClientSession, res: ProtocolResponse, method: string, ofProfile = true): void {
     if (!keepsResponseForReplay(method)) return
     session.completedIds.add(res.id)
+    if (!ofProfile) return
     session.completedResponseBytes -= session.completedResponseSizes.get(res.id) ?? 0
     session.completedResponses.delete(res.id)
     session.completedResponseSizes.delete(res.id)
@@ -1562,6 +1565,13 @@ export class MmsProtocolServer {
       session.completedResponseBytes -= session.completedResponseSizes.get(first) ?? 0
       session.completedResponseSizes.delete(first)
     }
+  }
+
+  /** The answers kept for one profile are never given to another. Their ids stay, so no change runs twice. */
+  private dropAnswers(session: ClientSession): void {
+    session.completedResponses.clear()
+    session.completedResponseSizes.clear()
+    session.completedResponseBytes = 0
   }
 
   private emitToSubscribers(
@@ -1925,9 +1935,7 @@ export class MmsProtocolServer {
     session.subscribeState = 'none'
     session.eventBuffer = []
     session.inFlightIds.clear()
-    session.completedResponses.clear()
-    session.completedResponseSizes.clear()
-    session.completedResponseBytes = 0
+    this.dropAnswers(session)
     session.completedIds.clear()
     // A request still arriving in chunks is dropped with its connection.
     session.inbound.reset()
