@@ -63,6 +63,12 @@ this adapter.
 - Only a broken connection is tried again with growing pauses: the client process, and the live connection to a Group.
 - Reading a channel marks it as read. While nobody can see the window it reads none, and says so (`groups.away`), so that
   a read of it that still waits in the service is not sent either. It reads once when it shows again.
+- A new message shows a system notification with its Group, channel, writer and first words (`GroupAlerts` in
+  `src/main/notifications/groupAlerts.ts`). It follows the live updates of the windows, so there is none while no window
+  is open, and none for what came before. Its text is read with `groups.history`, which marks nothing as read. There is
+  none for your own messages, a muted channel (also when muted here while the message is being read), one you already read on any device, or the channel on screen in a focused
+  window. **Settings → General → Group messages** switches them all off. A window whose profile had Groups connects to
+  them at start, without waiting for Chats to be opened.
 - More new messages than one page holds are read as up to four older pages. If that
   does not close the gap, the channel starts over at the latest page.
 - The message being read stays in place when others arrive or are removed. New

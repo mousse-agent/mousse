@@ -597,6 +597,9 @@ export class EngineHost {
     // next one); only a revocation does.
     const deadline = AbortSignal.timeout(deadlineMs)
     const signal = AbortSignal.any([deadline, this.port.revoked(caller)])
+    const left = new AbortController()
+    channel.onEnd(() => left.abort())
+    if (!channel.isOpen()) left.abort()
     try {
       const result = await this.port.rpc.dispatch(
         h.method,
@@ -606,6 +609,7 @@ export class EngineHost {
           id,
           caller,
           signal,
+          left: left.signal,
           connection: this.lifetime.signal,
           deadlineAt: this.port.now() + deadlineMs,
           progress: (data) => {

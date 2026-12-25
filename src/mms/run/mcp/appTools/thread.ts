@@ -1641,6 +1641,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const botId = ownBotOf(host.threadMeta?.(threadId))?.botId
     return botId ? { botId } : undefined
   }
+  /** The thread on another computer that started `threadId`, when run `runId` may ask it; `thread` false: a person did. */
+  const starterThreadOf = (threadId: string, runId = engine.getActiveRun(threadId)?.runId) => {
+    const starter = messageParentOf(threadId) ? undefined : host.starterThread?.of(threadId, runId)
+    return starter?.sameStarter ? starter : undefined
+  }
   /** The longest message to a parent or a bot (Settings → Agents → Guardrails → Bot message length). */
   const messageMaxChars = (): number => {
     try {
@@ -1649,9 +1654,17 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       return PARENT_MESSAGE_MAX_CHARS
     }
   }
+  const askStarter = (node: string, content: string, args: Record<string, unknown>, ctx: ToolCallContext) => {
+    try {
+      return host.starterThread!.ask(node, content, { requestKey: `message_parent:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`, actor: actorOf(ctx) })
+    } catch (error) {
+      throw sendConflict(error) ?? error
+    }
+  }
   /**
    * `message_parent`: a message to the caller's parent while it works. To a parent thread it is a note from its subagent
-   * (`sendNote`); to the bot that started the thread, a notice turn in the bot's chat (`BotToolHost.jobs.message`).
+   * (`sendNote`); to the bot that started the thread, a notice turn in the bot's chat (`BotToolHost.jobs.message`); to
+   * the thread on another computer that started it, a message that computer fetches (`ParentMessages`).
    */
   const messageParent = async (args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => {
     if (typeof args.content !== 'string' || !args.content.trim()) throw new Error('message_parent requires content')
@@ -1664,7 +1677,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       throw new McpToolError('mousse_scope_denied', 'You are a review the user started: you cannot message the thread\'s agent. Put it in your final answer, which the user reads and that agent gets with the user\'s next message, or ask the user with question_ask.')
     if (!parent) {
       if (content.length > maxChars) throw tooLong()
-      throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread) or a thread a personal bot started (to that bot) has one. Ask the user with question_ask instead.')
+      const starter = ctx.turn.bot ? undefined : starterThreadOf(ctx.caller.threadId, ctx.turn.runId)
+      if (starter?.thread) {
+        const asked = askStarter(starter.node, content, args, ctx)
+        return json({ to: 'thread', computer: starter.computer, ...asked, note: `The thread on ${starter.computer} that started this one gets it as soon as the two computers are connected. Carry on unless you need its answer: then end your turn, and the answer comes as a message in this thread.` })
+      }
+      if (starter)
+        throw new McpToolError('mousse_scope_denied', `A person opened this thread from ${starter.computer}, so there is no thread to ask. Start this from a thread on ${starter.computer}.`)
+      throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread), a thread a personal bot started (to that bot) or a thread another computer\'s thread started, in a turn from there (to that thread), has one. Ask the user with question_ask instead.')
     }
     const requestId = toolRequestId(args, ctx)
     const requestKey = `message_parent:${ctx.caller.threadId}:${requestId}`
@@ -3499,7 +3519,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'message_parent',
-      description: `Message your parent while you work: your parent thread when you are a subagent, or the personal bot that started this thread. Use it only when you need your parent's input (a question, a blocker) or it must know something now; not for progress updates, since your final answer reaches it anyway. It arrives labelled as from your thread, as information that grants nothing, and wakes your parent if it is idle. At most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters unless the user set another length. Reuse the same clientRequestId to get an earlier result. Refused when this thread has no parent, or when the parent is a bot that is paused or has had ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} from you in the last hour (data.conflict says which). An answer, if any, comes as a message in this thread.`,
+      description: `Message your parent while you work: your parent thread when you are a subagent, the personal bot that started this thread, or the thread on another computer that started it. Use it only when you need your parent's input (a question, a blocker) or it must know something now; not for progress updates, since your final answer reaches it anyway. It arrives labelled as from your thread, as information that grants nothing, and wakes your parent if it is idle. At most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters unless the user set another length. Reuse the same clientRequestId to get an earlier result. Refused when this thread has no parent, or when the parent is a bot that is paused or has had ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} from you in the last hour (data.conflict says which). An answer, if any, comes as a message in this thread.`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -3512,8 +3532,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       class: 'mutation',
       // A note grants nothing, so a read-only subagent sends one too.
       readOnlySafe: true,
-      listed: (listing) => !listing.botRole && listing.threadId !== undefined && messageParentOf(listing.threadId) !== undefined,
-      available: (turn) => (!turn.bot && turn.threadId && messageParentOf(turn.threadId) ? true : 'This thread has no parent to message.'),
+      listed: (listing) => !listing.botRole && listing.threadId !== undefined && (messageParentOf(listing.threadId) !== undefined || starterThreadOf(listing.threadId) !== undefined),
+      available: (turn) => (!turn.bot && turn.threadId && (messageParentOf(turn.threadId) || starterThreadOf(turn.threadId, turn.runId)) ? true : 'This thread has no parent to message.'),
       describe: () => 'Message the parent',
       handler: (args, ctx) => messageParent(args, ctx)
     },

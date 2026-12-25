@@ -236,6 +236,9 @@ async function handlePhoneSpeech(
       return relay.appendUpload(node, upload, params.at as number, Buffer.from(params.data as string, 'base64'), params.end === true)
     }
     case PHONE_SPEECH_METHODS.speak:
+      // The sound goes out only while the device listens, and the voice model reads one text at a time: work for a
+      // device that left holds back the next reply.
+      if (context.left) options.signal = AbortSignal.any([context.signal, context.left])
       return submit('speak', 'readAloud', { text: params.text, ...(params.speed !== undefined ? { speed: params.speed } : {}), ...named(params) })
     case PHONE_SPEECH_METHODS.warm:
       return submit('warm', params.kind as PhoneSpeechKind, named(params))
