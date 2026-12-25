@@ -50,7 +50,10 @@ async function sendToLeftThread(threadId: string | null, text: string, options?:
 }
 
 /** The chat voice chat runs in: the main one, or one in the side panel, whose thread and transcript are its own. */
-export type VoiceChatPane = Pick<StoreApi<AppState>, 'getState' | 'subscribe'>
+export interface VoiceChatPane extends Pick<StoreApi<AppState>, 'getState' | 'subscribe'> {
+  /** It is no longer on screen. A side panel's chat always names its own thread, so nothing else tells it was left. */
+  closed?: () => boolean
+}
 
 /** C4 passes the composer Send handler with a text override, including its admission errors. */
 export function createThreadVoiceTarget(pane: VoiceChatPane, threadId: string, send: VoiceTarget['send']): VoiceTarget {
@@ -72,7 +75,7 @@ function shownThreadVoiceTarget(pane: VoiceChatPane, followed: () => string | nu
   const shown = () => {
     const threadId = followed()
     const state = pane.getState()
-    return threadId !== null && state.activeThreadId === threadId && state.profileId === profileId ? threadId : null
+    return threadId !== null && !pane.closed?.() && state.activeThreadId === threadId && state.profileId === profileId ? threadId : null
   }
   return createQuickChatVoiceTarget(async (text, options) => {
     const state = pane.getState()

@@ -4,8 +4,8 @@ import type { ChatMessage, QueuedMessage } from '../src/shared/types'
 import { clearBotLiveReplies, noteThreadMessage } from '../src/renderer/stores/botLiveReplies'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { setBotsClient, useBotsStore } from '../src/renderer/stores/botsStore'
-import { clearAllLiveText } from '../src/renderer/stores/liveTextStore'
-import { useSideChatsStore } from '../src/renderer/stores/sideChatsStore'
+import { applyStreamedUpdates, clearAllLiveText } from '../src/renderer/stores/liveTextStore'
+import { addSideThreadMessage, useSideChatsStore } from '../src/renderer/stores/sideChatsStore'
 import { threadPaneStore } from '../src/renderer/stores/threadPaneStore'
 import { createBotVoiceTarget } from '../src/renderer/voice/botVoiceTarget'
 import { createThreadVoiceTarget } from '../src/renderer/voice/threadVoiceTarget'
@@ -190,6 +190,24 @@ it('hears the answer of a thread in the side panel, while another thread is the 
   show(asked, assistant('a1', 't1', 'Half way.'))
   useAppStore.setState({ turnStates: { helper: { turnId: 't1', phase: 'completed' } } as never })
   expect(target.status()).toEqual({ card: false, awaiting: false })
+  replies.stop()
+  useSideChatsStore.setState({ transcripts: {} })
+})
+
+it('hands on a streamed answer in the side panel once: its end never takes it back to its first words', async () => {
+  vi.stubGlobal('window', { mousse: { queue: { onUpdated: () => () => {} } } })
+  const asked: ChatMessage = { id: 'u1', role: 'user', content: 'How far are you?', turnId: 't1', timestamp: AT }
+  useAppStore.setState({ profileId: 'profile', activeThreadId: 'parent', messages: [], turnStates: {}, threadActivity: {} })
+  useSideChatsStore.setState({ transcripts: { helper: [] } })
+  const target = createThreadVoiceTarget(threadPaneStore('helper', false), 'helper', async () => {})
+  const replies = read(target)
+  await target.send('How far are you?', { requestId: 'r1' })
+  addSideThreadMessage('helper', asked)
+  useAppStore.setState({ turnStates: { helper: { turnId: 't1', phase: 'streaming' } } as never })
+  addSideThreadMessage('helper', assistant('a1', 't1', 'Half', true))
+  applyStreamedUpdates([assistant('a1', 't1', 'Half way there.', true)], useSideChatsStore.getState().transcripts.helper!, () => {})
+  addSideThreadMessage('helper', assistant('a1', 't1', 'Half way there.'))
+  expect(replies.texts()).toEqual(['Half', 'Half way there.'])
   replies.stop()
   useSideChatsStore.setState({ transcripts: {} })
 })
