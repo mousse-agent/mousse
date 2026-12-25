@@ -2871,7 +2871,7 @@ export class NetEngineService implements EngineDirectoryPort {
         heldReply: (caller, id) => bridge().heldReply(caller, id),
         botFile: (caller, request) => bridge().botFile(caller, request),
         artifacts: {
-          methodOf: (stream) => rt.streams.getStream(stream)?.artifact?.method,
+          methodOf: (stream) => bridge().artifacts.methodOf(stream),
           acceptBlob: (...args) => bridge().artifacts.acceptBlob(...args),
           blobCommitted: (...args) => bridge().artifacts.blobCommitted(...args),
           append: (...args) => bridge().artifacts.append(...args),

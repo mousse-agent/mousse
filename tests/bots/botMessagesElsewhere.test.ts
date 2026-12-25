@@ -37,6 +37,7 @@ import type { BotLevel } from '../../src/shared/net/local'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import { qualifyId } from '../../src/shared/threadRef'
 import { BOT_METHODS } from '../../src/shared/bots/personal/methodTable'
+import { botGate } from '../access/botGate'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 /** One computer: its bots, its gate for the other computer, and what it keeps of the other's feed. */
@@ -120,6 +121,7 @@ async function callBot(from: Computer, to: Computer, name: string, params: Recor
     const method = to.missing.has(name) ? undefined : to.methods.find((entry) => entry.method === name)
     // Deny-default: a method a computer does not offer is refused with no reason.
     if (!method) throw new NetError('forbidden')
+    botGate((node) => to.third.get(node)?.level ?? to.level)(from.node, name)
     const valid = method.validate ? method.validate(params) : params
     method.authorize?.(valid, context)
     await method.authorizeNew?.(valid, context)

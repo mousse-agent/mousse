@@ -1704,6 +1704,8 @@ export function remoteBotMethods(options: {
       let limit = limitOf(context)
       const writers = p.from as string[] | undefined
       for (const node of writers ?? []) {
+        if (options.reach?.level(node) === 'off')
+          throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'bots_off' } })
         reachable(botId(p), { ...context, caller: { ...context.caller, node } } as RpcContext)
         let theirs: PermissionMode | null = 'ask'
         try {
