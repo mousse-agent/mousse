@@ -793,7 +793,7 @@ export function profileGroups(profile: string) {
         // Messages that arrived between the first read and the watch's start are read now, after the shown head.
         if (!details && here && covered.has(shown.channel.channelId)) chat.invalidate()
         if (!missed) return
-        if (details) void state().refresh()
+        if (details) void state().reread()
         else
           for (const { channelId, maxRead } of channels)
             if (maxRead !== undefined) changed({ groupId: target, channelId, reason: 'read', maxRead })
@@ -809,7 +809,7 @@ export function profileGroups(profile: string) {
         // Not one of these channels any more: as when a running watch ends for it.
         if (code === 'access_denied') return changed({ groupId: target, reason: 'ended', error: code })
         // The Group changed since its channels were read: the next watch asks for those it has now.
-        if (code === 'stale_revision') void state().refresh()
+        if (code === 'stale_revision') void state().reread()
         const full = code === 'limit'
         chat.store.setState({ live: full ? 'full' : 'reconnecting' })
         if (full) waitForWord()
@@ -975,7 +975,11 @@ export function profileGroups(profile: string) {
         for (const id of event.channelsRemoved ?? []) now.delete(id)
         covered = now
       }
-      void state().refresh()
+      if (view?.group.groupId === event.groupId && event.channelsRemoved?.includes(view.channel.channelId)) {
+        // Deleted, or this person is no longer let in: nothing of it is shown while the Group is read again.
+        void state().refresh()
+        chat.forgotten({ groupId: event.groupId, channelId: view.channel.channelId })
+      } else void state().reread()
     }
     else if (event.error === 'unwatched') {
       clearWatchRetry()
