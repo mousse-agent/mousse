@@ -63,6 +63,7 @@ import { ownFileDrop, startDragOut } from '../lib/fileDragOut'
 import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle } from './ReferencePill'
 import { referenceIdOf, threadIdsInText } from '../lib/threadReference'
 import { insertTranscript } from '../dictation/insertTranscript'
+import { findWords } from '../dictation/missingSpeech'
 import { useDictation } from '../dictation/useDictation'
 import { useVoiceChat, type VoiceChat, type VoiceChatSource } from '../voice/useVoiceChat'
 import type { VoiceSessionState } from '../voice/VoiceSession'
@@ -776,10 +777,10 @@ export function ChatComposer({
     const node = composerInputRef.current
     return { start: node?.selectionStart ?? current.length, end: node?.selectionEnd ?? current.length }
   }, [])
-  // The finished text goes there, and the box gets focus.
-  const insertDictation = (text: string) => {
+  // The finished text goes there, or `instead` of what was heard of it before, and the box gets focus.
+  const insertDictation = (text: string, instead?: string) => {
     const current = composerInputRef.current?.value ?? inputValueRef.current
-    const { start, end } = dictationSpot(current)
+    const { start, end } = findWords(current, instead) ?? dictationSpot(current)
     dictationRangeRef.current = null
     const inserted = insertTranscript(current, start, end, text)
     setSuggestionsDismissed(false)
@@ -792,7 +793,7 @@ export function ChatComposer({
       target.setSelectionRange(inserted.caret, inserted.caret)
     })
   }
-  const dictation = useDictation({ disabled: disabled || readOnly, onTranscript: insertDictation })
+  const dictation = useDictation({ disabled: disabled || readOnly, ...(draftKey !== undefined ? { draftKey } : {}), onTranscript: insertDictation })
   const { isRecording, recordingPending, transcribing, recordingDuration } = dictation
   const ownVoiceChat = useVoiceChat(voiceSession ? undefined : voiceChatSource)
   const voiceChat = voiceSession ?? ownVoiceChat
@@ -845,6 +846,12 @@ export function ChatComposer({
     title: dictation.error.message,
     actions: [{ label: 'Retry microphone', icon: <RefreshCw size={14} strokeWidth={1.8} />, disabled: disabled || recordingPending || transcribing, onClick: startDictation }],
     onDismiss: dictation.dismissError
+  } : null)
+  useComposerNotice(dictation.missing ? {
+    tone: 'error',
+    title: dictation.missing.message,
+    actions: [{ label: 'Retry', icon: <RefreshCw size={14} strokeWidth={1.8} />, disabled: isRecording || recordingPending || transcribing, onClick: dictation.hearMissing }],
+    onDismiss: dictation.dismissMissing
   } : null)
   // With the picker disabled, `/skills` stays literal text so it is sent to the agent as a prompt.
   const skillsPickerDisabled = disableSkillsPicker

@@ -67,7 +67,8 @@ let processorUrl: string | null = null
 
 /** Starts copying `stream`'s audio, mixed to mono at `sampleRate`, to `onSamples`. */
 export async function capturePcm(stream: MediaStream, sampleRate: number, onSamples: (samples: Float32Array) => void): Promise<PcmCapture> {
-  const context = new AudioContext({ sampleRate })
+  // With no speakers to play on, it goes on when they fail or are unplugged. Without this the words after that were lost.
+  const context = new AudioContext({ sampleRate, sinkId: { type: 'none' } } as AudioContextOptions)
   try {
     processorUrl ??= URL.createObjectURL(new Blob([PROCESSOR_SOURCE], { type: 'text/javascript' }))
     await context.audioWorklet.addModule(processorUrl)

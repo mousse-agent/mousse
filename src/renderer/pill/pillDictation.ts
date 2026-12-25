@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { KeyFailure, PasteResult } from '../../shared/pillTextDelivery'
 import type { LiveWords } from '../dictation/liveWords'
+import { findWords, hearAgain, MissingSpeech } from '../dictation/missingSpeech'
 import type { AudioLevels } from '../speech/audioLevels'
 import type { DictationCapture } from './pillDictationRuntime'
 import { meetingHoldsPill } from './pillMeeting'
@@ -47,14 +48,43 @@ export interface PillDictationState {
    * or another toast adds to it, never replaces it.
    */
   kept: string | null
+  /** Recordings of dictation and voice chat with a part that could not be heard, until it is heard or ×. */
+  missing: readonly MissingSpeech[]
+  /** That part is being tried again. */
+  hearing: boolean
 }
 
-export const usePillDictationStore = create<PillDictationState>()(() => ({ phase: null, startedAt: 0, levels: null, words: null, toast: null, kept: null }))
+const IDLE: PillDictationState = { phase: null, startedAt: 0, levels: null, words: null, toast: null, kept: null, missing: [], hearing: false }
 
-/** Holds `text` with any text already kept. */
-function keep(text: string): void {
+export const usePillDictationStore = create<PillDictationState>()(() => IDLE)
+
+/** Holds `text` with any text already kept, `instead` of part of it that is still there. */
+function keep(text: string, instead?: string): void {
   const { kept } = usePillDictationStore.getState()
-  set({ kept: kept ? `${kept}\n\n${text}` : text })
+  const place = kept && findWords(kept, instead)
+  set({ kept: place ? kept.slice(0, place.start) + text + kept.slice(place.end) : kept ? `${kept}\n\n${text}` : text })
+}
+
+/** Holds what was heard of a recording, and the rest of its sound for Retry. */
+export function keepMissing(speech: MissingSpeech): void {
+  if (speech.heard) keep(speech.heard)
+  set({ missing: [...usePillDictationStore.getState().missing, speech] })
+}
+
+/** Retry: the whole text takes the place of what was heard before. */
+export async function hearMissingPillDictation(): Promise<void> {
+  const { missing, hearing } = usePillDictationStore.getState()
+  if (hearing) return
+  set({ hearing: true })
+  for (const speech of missing) {
+    const { text, still } = await hearAgain(speech)
+    const { missing: now } = usePillDictationStore.getState()
+    // × let it go meanwhile.
+    if (!now.includes(speech)) continue
+    if (text !== speech.heard) keep(text, speech.heard)
+    set({ missing: now.flatMap((other) => other !== speech ? [other] : still ? [still] : []) })
+  }
+  set({ hearing: false })
 }
 
 export const NO_MODEL_TEXT = 'Dictation needs a dictation model. Choose one in Mousse under Settings › Speech.'
@@ -154,7 +184,6 @@ export function finishPillDictation(): void {
   capture = null
   const job: Finishing = { cancelled: false, interrupted: false, capture: running }
   finishing = job
-  const mine = generation
   set({ phase: 'transcribing', levels: null })
   void (async () => {
     let text: string
@@ -163,10 +192,9 @@ export function finishPillDictation(): void {
     } catch (error) {
       if (finishing === job) finishing = null
       if (job.cancelled) return
-      // The words heard before the failure are kept for Copy (rule 9).
-      const { words } = usePillDictationStore.getState()
-      if (words && mine === generation) keep(words.settled + words.open)
-      if (!job.interrupted) endWith({ kind: 'error', text: loaded.transcriptionErrorText(error) })
+      const missing = error instanceof MissingSpeech
+      if (missing) keepMissing(error)
+      if (!job.interrupted) endWith(missing ? null : { kind: 'error', text: loaded.transcriptionErrorText(error) })
       return
     }
     if (finishing === job) finishing = null
@@ -259,9 +287,9 @@ export async function undoPillDictation(): Promise<void> {
   set({ toast: undone ? null : { ...toast, undo: 'refused' } })
 }
 
-/** × on the toast: it goes, with any text it kept. */
+/** × on the toast: it goes, with any text and sound it kept. */
 export function dismissPillDictationToast(): void {
-  set({ toast: null, kept: null })
+  set({ toast: null, kept: null, missing: [] })
 }
 
 /** The toast's own line goes (it timed out, or another mode took the pill); kept text stays until ×. */
@@ -279,7 +307,7 @@ export function resetPillDictation(): void {
   finishing = null
   capture?.cancel()
   capture = null
-  usePillDictationStore.setState({ phase: null, startedAt: 0, levels: null, words: null, toast: null, kept: null })
+  usePillDictationStore.setState(IDLE)
 }
 
 /**

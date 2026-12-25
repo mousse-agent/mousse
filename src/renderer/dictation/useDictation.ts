@@ -12,15 +12,18 @@ import type { AudioLevels } from '../speech/audioLevels'
 import { listenLive, prepareToListen } from './listen'
 import type { LiveTranscription } from './liveTranscription'
 import type { LiveWords } from './liveWords'
-import { postProcessDictation, postProcessWords } from './transcribe'
+import { hearAgain, MissingSpeech } from './missingSpeech'
+import { finishedText, postProcessWords } from './transcribe'
 
 const NOTICE_VISIBLE_MS = 4000
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
 
 export interface UseDictationOptions {
   disabled: boolean
-  /** Receives the text of a finished recording, or what was heard of one that failed. */
-  onTranscript: (text: string) => void
+  /** The draft the text goes to: what is missing of a recording can be heard again only while its draft shows. */
+  draftKey?: string
+  /** Receives the text of a finished recording, or what was heard of one that failed. The whole text comes `instead` of that. */
+  onTranscript: (text: string, instead?: string) => void
 }
 
 /**
@@ -28,7 +31,7 @@ export interface UseDictationOptions {
  * with the dictation model. The first use picks one (a provider's, else the recommended local model,
  * downloaded first) and records; the model dialog opens only when none can be had.
  */
-export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
+export function useDictation({ disabled, draftKey, onTranscript }: UseDictationOptions) {
   /** The recording, transcribed while the user speaks. */
   const liveRef = useRef<LiveTranscription | null>(null)
   /** The model the recording runs on, so its text is cleaned up for that model even if the choice changes. */
@@ -53,17 +56,16 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
 
   /** The words so far, while the user speaks and until the final text is in. */
   const [words, setWords] = useState<LiveWords | null>(null)
-  const wordsRef = useRef<LiveWords | null>(null)
-  const showWords = (next: LiveWords | null) => {
-    wordsRef.current = next
-    setWords(next)
-  }
   const [isRecording, setIsRecording] = useState(false)
   const [recordingPending, setRecordingPending] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [recordingDuration, setRecordingDuration] = useState(0)
   const [levels, setLevels] = useState<AudioLevels | null>(null)
   const [error, setError] = useState<AppErrorShape>()
+  /** Recordings with a part that could not be heard, kept until it is heard or dismissed. */
+  const [missing, setMissing] = useState<Array<{ draftKey: string | undefined; speech: MissingSpeech }>>([])
+  const draftKeyRef = useRef(draftKey)
+  draftKeyRef.current = draftKey
   const [notice, setNotice] = useState<string | null>(null)
   /** The local model the first use is downloading before it records. */
   const [downloading, setDownloading] = useState<string | null>(null)
@@ -113,19 +115,34 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
           `(recording ready after ${Math.round(recordingReady - stopRequested)} ms)`
       )
       if (!live()) return
-      showWords(null)
+      setWords(null)
       if (text) onTranscriptRef.current(text)
       else showNotice(NO_SPEECH_MESSAGE)
     } catch (failure) {
       if (!live()) return
-      // The words already on screen stay with the person.
-      const heard = wordsRef.current
-      showWords(null)
-      if (heard) onTranscriptRef.current(heard.settled + heard.open)
-      setError(normalizeTranscriptionError(failure))
+      setWords(null)
+      if (failure instanceof MissingSpeech) {
+        if (failure.heard) onTranscriptRef.current(failure.heard)
+        setMissing((all) => [...all, { draftKey: draftKeyRef.current, speech: failure }])
+      } else setError(normalizeTranscriptionError(failure))
     } finally {
       if (live()) setTranscribing(false)
     }
+  }
+
+  const missingHere = missing.filter((entry) => entry.draftKey === draftKey)
+
+  const hearMissing = async () => {
+    setTranscribing(true)
+    for (const entry of missingHere) {
+      const { text, still } = await hearAgain(entry.speech)
+      if (!captureMounted.current) return
+      // Another draft shows by now: this one gets its words when it shows again.
+      if (draftKeyRef.current !== entry.draftKey) continue
+      if (text !== entry.speech.heard) onTranscriptRef.current(text, entry.speech.heard)
+      setMissing((all) => all.flatMap((other) => other !== entry ? [other] : still ? [{ ...entry, speech: still }] : []))
+    }
+    setTranscribing(false)
   }
 
   const begin = async (selection: DictationRoute) => {
@@ -179,7 +196,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       recordingStartRef.current = Date.now()
       setRecordingDuration(0)
       const live = await listenLive(selection, microphone.stream, (heard) => {
-        if (captureMounted.current && ticket === captureTicket.current) showWords(postProcessWords(heard, selection))
+        if (captureMounted.current && ticket === captureTicket.current) setWords(postProcessWords(heard, selection))
       })
       if (!captureMounted.current || ticket !== captureTicket.current) {
         live.cancel()
@@ -277,7 +294,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     // Until the text is here, leaving the composer ends the work on it.
     const settled = () => { if (tailRef.current === drop) tailRef.current = null }
     void text.then(settled, settled)
-    void transcribe(() => text.then((heard) => postProcessDictation(heard, liveSelection)), ticket)
+    void transcribe(() => finishedText(text, liveSelection), ticket)
   }
 
   /** Ends the recording and throws it away: no text, no notice. */
@@ -295,7 +312,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     captureMicrophone.current?.stop()
     captureMicrophone.current = null
     stopRequestedRef.current = null
-    showWords(null)
+    setWords(null)
     setIsRecording(false)
     setLevels(null)
   }
@@ -310,6 +327,10 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     levels,
     error,
     dismissError: () => setError(undefined),
+    /** Why part of a recording for this draft is missing. */
+    missing: missingHere.length ? normalizeTranscriptionError(missingHere.at(-1)!.speech) : undefined,
+    hearMissing: () => void hearMissing(),
+    dismissMissing: () => setMissing((all) => all.filter((entry) => !missingHere.includes(entry))),
     notice,
     /** The local model the first use is downloading before it records, and how to stop that. */
     downloading,

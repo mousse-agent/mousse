@@ -3,6 +3,7 @@ import { PHONE_SPEECH_PCM, PHONE_SPEECH_PCM_RATE } from '../../shared/speechRela
 import { sendRecording } from '../speech/remoteSpeechClient'
 import { pcmOfSamples } from '../speechRelay/audioEncoding'
 import type { LiveTranscription } from './liveTranscription'
+import { MissingSpeech } from './missingSpeech'
 import { capturePcm } from './pcmCapture'
 
 /** Sound goes out in pieces of at least this much, so a fast link does not get many tiny ones. */
@@ -25,16 +26,17 @@ export async function listenThere(
   stream: MediaStream,
   { onWords, capture = capturePcm, holdSeconds = 0 }: ThereOptions
 ): Promise<LiveTranscription> {
-  const freshTurn = () => ({ sender: null as ReturnType<typeof sendRecording> | null, held: [] as Float32Array[], heldSamples: 0 })
+  const freshTurn = () => ({ sender: null as ReturnType<typeof sendRecording> | null, held: [] as Float32Array[], heldSamples: 0, heard: '' })
   type Turn = ReturnType<typeof freshTurn>
   let current = freshTurn()
   let listening = true
   let cancelled = false
 
   const open = (turn: Turn) =>
-    (turn.sender ??= sendRecording(node, { mimeType: PHONE_SPEECH_PCM }, (words) =>
-      onWords(words.settled + words.open ? words : null, turn === current)
-    ))
+    (turn.sender ??= sendRecording(node, { mimeType: PHONE_SPEECH_PCM }, (words) => {
+      turn.heard = words.settled + words.open
+      onWords(turn.heard ? words : null, turn === current)
+    }))
   const send = (turn: Turn): void => {
     const sender = open(turn)
     for (const samples of turn.held.splice(0)) sender.add(pcmOfSamples(samples))
@@ -43,7 +45,11 @@ export async function listenThere(
   const finishTurn = async (turn: Turn): Promise<string> => {
     if (!turn.sender && !turn.heldSamples) return ''
     send(turn)
-    return open(turn).finish()
+    try {
+      return await open(turn).finish()
+    } catch (error) {
+      throw new MissingSpeech(error, turn.heard, () => finishTurn(turn))
+    }
   }
 
   const pcm = await capture(stream, PHONE_SPEECH_PCM_RATE, (samples) => {

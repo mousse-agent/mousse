@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
+import { MissingSpeech } from '../../src/renderer/dictation/missingSpeech'
 import { resetPillDictation } from '../../src/renderer/pill/pillDictation'
 import { resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
 import { resetPillVoice } from '../../src/renderer/pill/pillVoice'
@@ -29,7 +30,7 @@ const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
   startLiveTranscription: vi.fn(),
   /** This computer's clean-up of a finished live transcript; it passes text through as is. */
-  postProcessDictation: vi.fn((text: string) => text),
+  postProcessDictation: vi.fn((text: string, _route: unknown) => text),
   listenThere: vi.fn(),
   warmLocalEngine: vi.fn(),
   setVocabulary: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({
 }))
 vi.mock('../../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../../src/renderer/dictation/transcribe', () => ({
-  postProcessDictation: mocks.postProcessDictation,
+  finishedText: async (text: Promise<string>, route: unknown) => mocks.postProcessDictation(await text, route),
   postProcessWords: (words: unknown) => words
 }))
 vi.mock('../../src/renderer/dictation/listenThere', () => ({ listenThere: mocks.listenThere }))
@@ -521,18 +522,24 @@ describe('after Done', () => {
 })
 
 describe('text that was neither typed nor copied', () => {
-  it('keeps the words heard so far with Copy when the recording cannot be turned into text', async () => {
+  it('keeps what was heard when part of the recording cannot be turned into text, and Retry completes it', async () => {
     await mount()
+    const kept = () => toast()?.querySelector('.pill-dictation-kept')?.textContent
     await dictate()
-    const { onWords } = mocks.startLiveTranscription.mock.calls.at(-1)![2]
-    await act(async () => onWords({ settled: 'Hi Priya, the deck', open: ' is' }))
-    expect(bar()?.textContent).toContain('Hi Priya, the deck is')
     await bridge.action('dictate')
-    await act(async () => { live.fail(new Error('The local speech engine was stopped')) })
+    await act(async () => { live.fail(new MissingSpeech(new Error('Service unavailable'), 'Hi Priya, the deck is', async () => 'Hi Priya, the deck is ready.')) })
     await settle()
     expect(bridge.pill.deliverText).not.toHaveBeenCalled()
-    expect(toast()!.querySelector('.pill-dictation-kept')?.textContent).toBe('Hi Priya, the deck is')
+    expect(toastText()).toContain('Some words are missing: Service unavailable')
+    expect(kept()).toBe('Hi Priya, the deck is')
     released()
+    // A later dictation leaves it there.
+    await dictate()
+    await stopWith('Second words.')
+    await click(button('Retry'))
+    expect(kept()).toBe('Hi Priya, the deck is ready.')
+    expect(toastText()).not.toContain('missing')
+    expect(button('Retry')).toBeUndefined()
   })
 
   it('stays through the next dictation, under its result, until ×', async () => {

@@ -6,9 +6,9 @@ import { agreedLength, type LiveWords } from './liveWords'
 import { localEngineState, transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
 import { encodeOpus } from './opusRecording'
-import { transcribeWithProvider } from './providerEngine'
+import { mayWorkNextTime, transcribeWithProvider } from './providerEngine'
 import { startSpeechCheck } from './speechCheck'
-import { errorText } from '../lib/errorText'
+import { MissingSpeech } from './missingSpeech'
 
 /** Passes over the open piece start at least this far apart, and the first once it holds this much. */
 const PASS_SECONDS = 1
@@ -20,6 +20,10 @@ const LONG_PAUSE_SECONDS = 1
 /** An online model hears pieces at this rate and of at most this length: one request carries at most 32 s (`encodeOpus`). */
 const ONLINE = { sampleRate: 16_000, maxSegmentSeconds: 28 }
 
+/** A failed piece is sent again after this long, then after twice as long and so on, but not past the second time. */
+const TRY_AGAIN_MS = 500
+const TRY_AGAIN_FOR_MS = 10_000
+
 /**
  * What hears the pieces. `ready` says whether passes over the open piece may run; an online model makes none, each would
  * be paid for. With `atOnce` a piece does not wait for the one before it, which is only on its way.
@@ -28,8 +32,11 @@ interface PieceModel {
   label: string
   sampleRate: number
   maxSegmentSeconds: number
-  /** Text of a piece that starts at sample `from` of the recording. */
-  transcribe(samples: Float32Array, from: number): Promise<string>
+  transcribe(samples: Float32Array): Promise<string>
+  /** Whether the recording holds speech between two of its samples; a piece without is not transcribed. */
+  hasSpeech?(from: number, to: number): Promise<boolean>
+  /** Whether a piece that failed with `error` is worth sending again. */
+  mayWorkNextTime?(error: unknown): boolean
   /** Gets the sound as it is recorded. */
   push?(samples: Float32Array): void
   ready(): boolean
@@ -45,8 +52,9 @@ function pieceModel(selection: DictationSelection, knownSpeech: boolean): PieceM
       ...ONLINE,
       label,
       push: (samples) => check?.push(samples),
-      transcribe: async (samples, from) =>
-        check && !(await check.hasSpeech(from, from + samples.length)) ? '' : transcribeWithProvider(providerId, modelId, await encodeOpus(samples, ONLINE.sampleRate)),
+      transcribe: async (samples) => transcribeWithProvider(providerId, modelId, await encodeOpus(samples, ONLINE.sampleRate)),
+      hasSpeech: check?.hasSpeech,
+      mayWorkNextTime,
       ready: () => false,
       atOnce: true,
       close: () => check?.close()
@@ -67,7 +75,7 @@ export interface LiveTranscription {
   /**
    * Returns the turn's text through an absolute sample position from this capture's start.
    * The position must be within the buffered PCM and defaults to the latest received sample.
-   * Later samples stay buffered for the next turn.
+   * Later samples stay buffered for the next turn. Throws `MissingSpeech` when a piece of it could not be heard.
    */
   flush: (endSample?: number) => Promise<string>
   /** The stop was asked and only its tail is still to come: the final text goes before any words on the way to it. */
@@ -76,7 +84,7 @@ export interface LiveTranscription {
   discard: () => void
   /**
    * Stops listening. `captured` settles once the audio up to the stop is in, after which the
-   * microphone can be released. `text` is the transcript since the start or the latest flush.
+   * microphone can be released. `text` is the transcript since the start or the latest flush, as `flush` gives it.
    */
   finish: () => { captured: Promise<void>; text: Promise<string> }
   /** Stops listening and drops the transcript. */
@@ -109,7 +117,14 @@ export async function startLiveTranscription(
   })
   const minSamples = Math.ceil(MIN_SEGMENT_SECONDS * model.sampleRate)
   /** `heard` is the open piece's text by its last pass, `agreed` how much of it the pass before heard too. */
-  const freshTurn = () => ({ parts: [] as string[], heard: '', agreed: 0, failure: null as Error | null, discarded: false })
+  const freshTurn = () => ({
+    parts: [] as string[],
+    heard: '',
+    agreed: 0,
+    /** Pieces that could not be heard, with their place in `parts`. */
+    missing: [] as Array<{ at: number; piece: Float32Array; error: unknown }>,
+    discarded: false
+  })
   type Turn = ReturnType<typeof freshTurn>
   let current = freshTurn()
   let queue: Promise<void> = Promise.resolve()
@@ -134,6 +149,35 @@ export async function startLiveTranscription(
     onWords?.(text ? { settled, open: text.slice(settled.length) } : null, turn === current)
   }
 
+  const transcribe = async (piece: Float32Array, dropped: () => boolean): Promise<string> => {
+    let failedAt: number | undefined
+    for (let wait = TRY_AGAIN_MS; ; wait *= 2) {
+      try {
+        return await model.transcribe(piece)
+      } catch (error) {
+        failedAt ??= Date.now()
+        if (!model.mayWorkNextTime?.(error) || Date.now() + wait - failedAt > TRY_AGAIN_FOR_MS) throw error
+        await new Promise((resolve) => setTimeout(resolve, wait))
+        if (dropped()) throw error
+      }
+    }
+  }
+
+  const wholeText = (turn: Turn): string => {
+    const text = joinTranscriptParts(turn.parts)
+    if (!turn.missing.length) return text
+    throw new MissingSpeech(turn.missing[0]!.error, text, async () => {
+      await Promise.all(turn.missing.splice(0).map(async ({ at, piece }) => {
+        try {
+          turn.parts[at] = await transcribe(piece, () => false)
+        } catch (error) {
+          turn.missing.push({ at, piece, error })
+        }
+      }))
+      return wholeText(turn)
+    })
+  }
+
   /** Queues a finished piece for its final pass. Its text goes after the pieces before it, whichever is heard first. */
   const send = (piece: Float32Array): void => {
     passedSamples = 0
@@ -143,16 +187,23 @@ export async function startLiveTranscription(
     const turn = current
     pieces++
     waiting++
-    const hear = (): Promise<string> => model.transcribe(piece, from).catch((error: unknown) => {
-      turn.failure ??= error instanceof Error ? error : new Error(errorText(error))
-      return turn.heard
-    })
+    const hear = async (): Promise<{ text: string } | { error: unknown }> => {
+      try {
+        const speech = !model.hasSpeech || await model.hasSpeech(from, from + piece.length)
+        return { text: speech ? await transcribe(piece, () => cancelled || turn.discarded) : '' }
+      } catch (error) {
+        return { error }
+      }
+    }
     const early = model.atOnce ? hear() : null
     queue = queue.then(async () => {
       if (cancelled || turn.discarded) return
-      const text = await (early ?? hear())
-      if (cancelled || turn.discarded || (!text && !turn.heard)) return
-      if (text) turn.parts.push(text)
+      const result = await (early ?? hear())
+      if (cancelled || turn.discarded) return
+      if ('error' in result) turn.missing.push({ at: turn.parts.length, piece, error: result.error })
+      else if (!result.text && !turn.heard) return
+      // The words the open piece's passes heard stand in for a piece that failed.
+      turn.parts.push('error' in result ? turn.heard : result.text)
       turn.heard = ''
       turn.agreed = 0
       report(turn)
@@ -174,7 +225,7 @@ export async function startLiveTranscription(
     passing = true
     passedSamples = pendingSamples
     try {
-      const text = await model.transcribe(chunker.peek(), openSample)
+      const text = await model.transcribe(chunker.peek())
       if (cancelled || turn.discarded) return
       turn.agreed = agreedLength(turn.heard, text)
       turn.heard = text
@@ -212,8 +263,7 @@ export async function startLiveTranscription(
       const turn = current
       current = freshTurn()
       await queue
-      if (turn.failure) throw turn.failure
-      return joinTranscriptParts(turn.parts)
+      return wholeText(turn)
     },
     ending: () => { passes = false },
     discard: () => {
@@ -234,12 +284,11 @@ export async function startLiveTranscription(
         send(tail)
         await queue
         model.close?.()
-        if (current.failure) throw current.failure
         console.info(
           `[dictation] ${model.label} live: ${(recordedSamples / model.sampleRate).toFixed(1)} s of audio in ${pieces} piece(s), ` +
             `the last ${(tail.length / model.sampleRate).toFixed(1)} s done ${Math.round(performance.now() - stopped)} ms after the stop`
         )
-        return joinTranscriptParts(current.parts)
+        return wholeText(current)
       })
       return { captured, text }
     },

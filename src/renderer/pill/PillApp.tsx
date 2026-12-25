@@ -79,11 +79,13 @@ export function PillApp() {
   const dictating = state.mode === 'dictation'
   const dictationToast = usePillDictationStore((store) => store.toast)
   const keptText = usePillDictationStore((store) => store.kept)
+  const missingSpeech = usePillDictationStore((store) => store.missing.at(-1))
+  const hearingMissing = usePillDictationStore((store) => store.hearing)
   // A meeting notice takes the place of every other toast beside the pill; the start card says its own errors.
   const meetingNoticeShown = meetingNotice !== null && menu === null && !meetingCard && !dictating
   // How dictation ended, or why it could not start, shows at once in the reply's place: beside the bead at rest, above
   // Quick chat's composer or voice chat's bar otherwise (rules 7 and 14).
-  const dictationToastShown = (dictationToast !== null || keptText !== null) && !dictating && menu === null && !meetingNoticeShown
+  const dictationToastShown = (dictationToast !== null || keptText !== null || missingSpeech !== undefined) && !dictating && menu === null && !meetingNoticeShown
   // Quick chat's composer, the voice bar or the meeting bar: the toast sits beside it.
   const panelOpen = quickChat || voice !== null || meetingBar
   // The pointer or focus on the toast, or focus anywhere in the pill (the composer), keeps a reply on screen.
@@ -201,6 +203,8 @@ export function PillApp() {
           <PillDictationToast
             toast={dictationToast}
             kept={keptText}
+            missing={missingSpeech}
+            hearing={hearingMissing}
             style={toastStyle}
             placed={toastPlaced}
             seconds={look.toastSeconds}

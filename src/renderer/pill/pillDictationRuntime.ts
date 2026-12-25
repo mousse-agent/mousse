@@ -2,7 +2,7 @@ import { useDictationStore } from '../dictation/dictationStore'
 import { listenLive, prepareToListen } from '../dictation/listen'
 import { finishMicrophone, openMicrophone, type Microphone } from '../dictation/microphone'
 import type { LiveWords } from '../dictation/liveWords'
-import { postProcessDictation, postProcessWords } from '../dictation/transcribe'
+import { finishedText, postProcessWords } from '../dictation/transcribe'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimMicrophone } from '../speech/microphoneClaim'
 import { speechRoute, type DictationRoute } from '../speech/speechRoute'
@@ -87,7 +87,7 @@ export async function openDictationCapture(
           if (cancelled) return ''
           const { captured, text } = live.finish()
           void captured.then(stop, stop)
-          return text.then((raw) => postProcessDictation(raw, selection))
+          return finishedText(text, selection)
         })
       },
       cancel: () => {
