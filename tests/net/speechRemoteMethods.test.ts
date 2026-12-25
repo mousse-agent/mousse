@@ -11,6 +11,9 @@ import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
 import { LOCAL_STT_MODELS } from '../../src/shared/dictation'
 import { LOCAL_TTS_MODELS } from '../../src/shared/readAloud'
 import type { BridgeClient } from '../../src/mms/bridge/peers'
+import { EngineClient } from '../../src/mms/netEngine/session/client'
+import { EngineHost } from '../../src/mms/netEngine/session/host'
+import { fakeLink, helloFirst } from '../netEngine/fakeLink'
 
 function makeContext(
   options: {
@@ -306,6 +309,89 @@ describe('registerSpeechRemoteMethods', () => {
         params: { kind: 'dictation' }
       })
     ).rejects.toMatchObject({ code: 'computer_needs_update', message: 'LabBox needs a Mousse update.' })
+  })
+
+  describe('a dictation warm-up, which stops a running dictation on an older Mousse', () => {
+    const SAFE = { ok: true, kind: 'dictation', warmKeepsListening: true }
+    type Rpc = BridgeClient['rpc']
+
+    /** Asks for a warm-up on a computer that answers its options with `options`; gives the answer and what was sent. */
+    async function warm(options: unknown, change: { client?: Partial<BridgeClient>; then?: (client: BridgeClient, context: AbortController) => void; kind?: string } = {}) {
+      const sent: string[] = []
+      const lifetime = new AbortController()
+      const client: BridgeClient = makeClient({
+        rpc: (async (method: string) => {
+          sent.push(method)
+          if (method !== 'speech.options') return { ok: true }
+          const answer = typeof options === 'function' ? options() : options
+          change.then?.(client, lifetime)
+          return answer
+        }) as Rpc,
+        ...change.client
+      })
+      const registry = new DomainHandlerRegistry()
+      registerSpeechRemoteMethods(registry, () => ({ client: () => client, name: () => 'LabBox', cutOff: () => undefined, whereNow: () => ({}) }))
+      const params = { node: newId('node'), method: 'speech.warm', params: { kind: change.kind ?? 'dictation' } }
+      const answer = await registry.dispatch(makeContext({ lifetime: lifetime.signal }), 'speech.remote.call', params).catch((error: { code: string }) => ({ ok: false, code: error.code }))
+      return { answer, sent }
+    }
+    const refuse = (error: NetError) => () => { throw error }
+
+    it('goes out once that computer said its dictation goes on, and asks nothing for reading aloud', async () => {
+      expect(await warm(SAFE)).toEqual({ answer: { ok: true }, sent: ['speech.options', 'speech.warm'] })
+      expect(await warm(SAFE, { kind: 'readAloud' })).toEqual({ answer: { ok: true }, sent: ['speech.warm'] })
+    })
+
+    it.each([
+      ['an older one, which does not say', { ok: true, kind: 'dictation' }],
+      ['an answer about reading aloud', { ...SAFE, kind: 'readAloud' }],
+      ['an answer about nothing', { ok: true, warmKeepsListening: true }],
+      ['something else than yes', { ...SAFE, warmKeepsListening: 'yes' }],
+      ['a refusal', { ok: false, code: 'no_host', error: 'Mousse is not open.' }],
+      ['no answer', null],
+      ['permission taken away', refuse(new NetError('forbidden'))],
+      ['an ended session', refuse(new NetError('stale_generation'))],
+      ['a lost link', refuse(new NetError('peer_offline'))],
+      ['no answer in time', refuse(new NetError('deadline_exceeded'))]
+    ])('is not sent after %s', async (_name, options) => {
+      const { answer, sent } = await warm(options)
+      expect(sent).toEqual(['speech.options'])
+      expect(answer).toMatchObject({ ok: false, code: expect.any(String) })
+    })
+
+    it('is not sent when the link closed, or the window left, right after the yes', async () => {
+      let open = true
+      const closed = await warm(SAFE, { client: { state: () => (open ? 'open' : 'closed') }, then: () => { open = false } })
+      const left = await warm(SAFE, { then: (_client, lifetime) => lifetime.abort() })
+      expect([closed.sent, left.sent]).toEqual([['speech.options'], ['speech.options']])
+    })
+
+    it('is not sent over another connection than the one the yes came on, also when the link never seemed down', async () => {
+      const names = { ownerOnCaller: newId('node') as NodeId, callerOnOwner: newId('node') as NodeId, grant: '1', endpoint: 'e' }
+      /** A connection to that computer, on which it notes what it was asked. */
+      const link = (asked: string[], answer: () => Promise<unknown>) => {
+        const made = fakeLink(names)
+        new EngineHost(made.inbound, {
+          gate: () => undefined, check: () => undefined, allowed: () => true, caller: () => ({ node: names.callerOnOwner, grant: '1' }), revoked: () => new AbortController().signal, now: () => Date.now(), name: () => 'LabBox',
+          rpc: { dispatch: async (method: string) => { asked.push(method); return method === 'speech.options' ? answer() : { ok: true } }, result: async () => null, cancel: async () => undefined }
+        } as never)
+        helloFirst(made.outbound)
+        return made.outbound
+      }
+      const first: string[] = []
+      const second: string[] = []
+      const next = link(second, async () => ({ ok: true, kind: 'dictation' }))
+      const client: EngineClient = new EngineClient(link(first, async () => { await client.switchTo(next, 5_000); return SAFE }), {})
+      const registry = new DomainHandlerRegistry()
+      registerSpeechRemoteMethods(registry, () => ({ client: () => client, name: () => 'LabBox', cutOff: () => undefined, whereNow: () => ({}) }))
+      const call = () => registry.dispatch(makeContext(), 'speech.remote.call', { node: names.ownerOnCaller, method: 'speech.warm', params: { kind: 'dictation' } })
+      expect(await call()).toMatchObject({ ok: false, code: 'unavailable' })
+      expect(client.state()).toBe('open')
+      expect([first, second]).toEqual([['speech.options'], []])
+      // The next one asks what is there now.
+      expect(await call()).toMatchObject({ ok: false, code: 'unavailable' })
+      expect(second).toEqual(['speech.options'])
+    })
   })
 
   // A chosen computer whose connection, access or networking is off: what the person reads is about speech.
