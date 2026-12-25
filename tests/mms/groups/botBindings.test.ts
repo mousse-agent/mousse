@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
-import { GROUP_BOT_BINDING_METHODS, GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
+import { GROUP_BOT_BINDING_METHODS, GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, type GroupBotPresence } from '../../../src/shared/groups'
 import { BotBindings } from '../../../src/mms/groups/bots/bindings'
 import { registerGroupBotBindings, registerGroupCapabilities, registerGroupMethods } from '../../../src/mms/groups/registerMethods'
 import { GroupService } from '../../../src/mms/groups/GroupService'
@@ -18,13 +18,13 @@ const local = (clientType = 'gui') => ({
   connection: { id: 'w', clientType, capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 } }
 })
 
-function setup(note?: () => Promise<void>) {
+function setup(note?: () => Promise<void>, presence?: () => GroupBotPresence[]) {
   const dir = mkdtempSync(join(tmpdir(), 'bot-bindings-'))
   const bindings = new BotBindings(join(dir, 'bot-bindings.json'))
   const groups = { call: vi.fn(async () => ({ groupId, bots: [{ botId, name: 'Helper' }] })) }
   const localBots = vi.fn((id: string) => id === 'bot-1')
   const domains = new DomainHandlerRegistry()
-  registerGroupBotBindings(domains, async () => ({ bindings, groups: groups as never, localBot: localBots, ...(note ? { note } : {}) }))
+  registerGroupBotBindings(domains, async () => ({ bindings, groups: groups as never, localBot: localBots, ...(note ? { note } : {}), presence }))
   return { dir, bindings, groups, domains, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
@@ -41,6 +41,17 @@ describe('Group bot bindings', () => {
       await t.domains.dispatch(local() as never, 'groups.bots.bindings.remove', { groupId, botId })
       expect(t.bindings.list()).toEqual([])
       expect(JSON.parse(readFileSync(join(t.dir, 'bot-bindings.json'), 'utf8'))).toEqual({ v: 1, bindings: [] })
+    } finally {
+      t.cleanup()
+    }
+  })
+
+  it('says which bound bots can be reached, to a local window only', async () => {
+    const presence = [{ groupId, botId, online: true }]
+    const t = setup(undefined, () => presence)
+    try {
+      await expect(t.domains.dispatch(local() as never, 'groups.bots.bindings.list', {})).resolves.toEqual({ bindings: [], presence })
+      await expect(t.domains.dispatch(local('bridge') as never, 'groups.bots.bindings.list', {})).rejects.toMatchObject({ code: 'access_denied' })
     } finally {
       t.cleanup()
     }

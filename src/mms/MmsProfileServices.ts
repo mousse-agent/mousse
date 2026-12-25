@@ -178,6 +178,7 @@ import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/bots/GroupBotBridge'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
+import type { GroupBotPresence } from '../shared/groups'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
 import { GroupNotes } from './bots/memory/GroupNotes'
@@ -4315,6 +4316,14 @@ export class MmsProfileServices {
     await this.groupBotBridge?.note(binding)
   }
 
+  /** Which Group bots this computer answers for can be reached now. */
+  groupBotPresence(): GroupBotPresence[] {
+    return this.groupBotRunner?.presence().map((p) => {
+      const answers = this.groupBotBindings.list().find((b) => b.groupId === p.groupId && b.botId === p.botId)
+      return { ...p, online: p.online && !!answers && this.isLocalBot(answers.mousseBotId) }
+    }) ?? []
+  }
+
   private startGroupBotBridge(): void {
     const engine = this.personalBots
     const store = this.personalBotStore
@@ -4343,8 +4352,14 @@ export class MmsProfileServices {
     )
     this.groupBotBridge = bridge
     store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
+    // A hint: a window that shows the bots asks for their presence again.
+    const onPresence = () =>
+      this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'groups.botPresence', profileId: this.profileId } }
+      })
     const start = () => {
-      const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
+      const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message), onPresence })
       this.groupBotRunner = runner
       void runner.start()
       return runner
@@ -4354,6 +4369,8 @@ export class MmsProfileServices {
     const off = this.groupBotBindings.onChange(() => {
       runner.stop()
       runner = start()
+      // One no longer bound says nothing by itself.
+      onPresence()
     })
     this.platform.onDispose(() => {
       off()
