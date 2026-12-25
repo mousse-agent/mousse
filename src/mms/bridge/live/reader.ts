@@ -5,7 +5,7 @@ import type { ChatMessage } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { MmsRemoteBackend } from '../remote/MmsBackend'
 import { readerMessage, ReaderView, type ReaderServices } from '../../access/readerView'
-import type { LiveSink, type LiveSource } from './LiveView'
+import type { LiveSink, LiveSource } from './LiveView'
 
 /** Collects a burst into one look at what changed. */
 const SETTLE_MS = 40
