@@ -475,6 +475,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
               if ((event.target as HTMLElement).closest('.queued-agent-message')) return
               event.preventDefault()
               event.stopPropagation()
+              // A held chord sends one message, not each one the focus moves on to.
+              if (event.repeat) return
               // The chord pressed again a moment after a steer lands on the next message (focus moved there): it sends
               // nothing, as the second click of a double click does not.
               if (steerKeyRecently()) return
