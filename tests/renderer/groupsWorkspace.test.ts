@@ -310,6 +310,16 @@ it('watches nothing when the client did not advertise live updates', async () =>
   expect(watchCalls(request, 'groups.watch')).toEqual([])
 })
 
+it('looks at an open ownership offer when a message comes in a Group that is not on screen', async () => {
+  const { push } = profileClient([], [], { watch: true })
+  await openDesign()
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 30)))
+  const look = vi.fn()
+  useGroupsStore.setState({ bumpTransferSignal: look })
+  await push({ groupId: 'second', channelId: 'general', reason: 'message', head: '9' })
+  expect(look).toHaveBeenCalledTimes(1)
+})
+
 it('watches the open Group and reads again what changed', async () => {
   const { request, open, push } = profileClient(undefined, [], { watch: true })
   await mount('profile')
