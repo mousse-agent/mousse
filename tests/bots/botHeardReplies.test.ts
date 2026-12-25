@@ -152,9 +152,9 @@ describe('what was not heard of a bot\'s reply', () => {
   })
 
   it.each([
-    ['/clear', (w: Awaited<ReturnType<typeof boot>>) => w.bots.clearChat(BOT)],
-    ['/forget history', (w: Awaited<ReturnType<typeof boot>>) => w.bots.wipeMemory(BOT, 'saved')],
-    ['/reset', (w: Awaited<ReturnType<typeof boot>>) => w.bots.resetBot(BOT)]
+    ['/clear', (w: Awaited<ReturnType<typeof boot>>) => w.bots.clearChat(BOT, 'local')],
+    ['/forget history', (w: Awaited<ReturnType<typeof boot>>) => w.bots.wipeMemory(BOT, 'saved', 'local')],
+    ['/reset', (w: Awaited<ReturnType<typeof boot>>) => w.bots.resetBot(BOT, 'local')]
   ])('goes with the replies the owner removes with %s', async (_command, remove) => {
     const w = await boot('pi')
     await w.say('First')

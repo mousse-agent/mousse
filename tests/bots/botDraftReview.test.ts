@@ -103,7 +103,7 @@ it.each([
   expect(texts(one.id)).toHaveLength(0)
   const continuation = await start(f, one.id, chatN)
   if (end === 'stop') {
-    await f.bots.service.chatStop(botId)
+    await f.bots.service.chatStop(botId, undefined, 'local')
     await finish(f, continuation.payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
   } else await finish(f, continuation.payload, 'completed', { text: 'The flat is free.' })
   expect(texts(one.id).map(m => m.text)).toEqual([end === 'stop' ? 'Hi! What can I do?' : 'The flat is free.'])

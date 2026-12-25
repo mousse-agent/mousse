@@ -476,7 +476,7 @@ describe('startup pass', () => {
       if (ruleSix) runDb.statement("UPDATE tool_invocations SET status = 'outcome_unknown' WHERE invocation_id = ?").run(`edit-${ruleSix}`)
       await crash()
       expect(bots.getActivation(activation.id)).toMatchObject({ status: 'paused', endReason: 'unknown_calls', unknownCalls: [{ invocationId: `edit-${ruleSix}` }] })
-      await bots.stop(activation.id)
+      await bots.stop(activation.id, 'local')
     }
   })
 
@@ -513,7 +513,7 @@ describe('startup pass', () => {
 describe('trash and profile hooks', () => {
   it('trashing the activation thread while running or waiting ends it cancelled, with nothing sent later', async () => {
     const { activation, payload: first, prepared } = await running()
-    bots.beforeTrash([activation.threadId!])
+    bots.beforeTrash([activation.threadId!], 'local')
     expect(bots.getActivation(activation.id)).toMatchObject({ status: 'cancelled', endReason: 'thread_trashed' })
     expect(stopped).toEqual([activation.threadId])
     expect(prepared.authority.check({ kind: 'builtin', tool: 'read', nativeName: 'read', args: { path: root } })).toEqual({ ok: false, wall: { kind: 'ended' } })
@@ -529,7 +529,7 @@ describe('trash and profile hooks', () => {
     const p2 = bots.prepare(payload)
     if ('refused' in p2) throw new Error(p2.refused)
     gateWall(p2)
-    bots.afterTrash([HOME, second.threadId!])
+    bots.afterTrash([HOME, second.threadId!], 'local')
     expect(bots.getActivation(second.id)).toMatchObject({ status: 'cancelled', endReason: 'thread_trashed' })
     expect(bots.listEscalations(second.id)[0].status).toBe('cancelled')
     await expect(bots.respond({ escalationId: bots.listEscalations(second.id)[0].id, answer: 'allow_once' })).rejects.toMatchObject({ code: 'escalation_answered' })
@@ -599,7 +599,7 @@ describe('round 1: every way out of a wait starts the next activation', () => {
     gateWall(prepared)
     await endAtWall(payload)
     expect(bots.getActivation(next.id).status).toBe('queued')
-    await bots.stop(activation.id)
+    await bots.stop(activation.id, 'local')
     await tick()
     expect(bots.getActivation(next.id).status).toBe('running')
   })
@@ -637,7 +637,7 @@ describe('round 2', () => {
   it('a deleted bot\'s purge is done once: a home thread restored afterwards is left alone', async () => {
     const { payload } = await running()
     host.stopThread = () => { end(payload.runId, 'interrupted', { interruptedBy: 'user' }) }
-    await bots.remove('site-editor')
+    await bots.remove('site-editor', 'local')
     clock += 31 * DAY
     await bots.sweepDeleted()
     expect(trashed).toEqual([HOME])
@@ -661,11 +661,11 @@ describe('round 3', () => {
     bots.settle(consultPayload, { text: 'A' })
     await asked
     host.quiesceTimeoutMs = 50
-    await bots.quiesceForTrash([consult.threadId])
+    await bots.quiesceForTrash([consult.threadId], 'local')
     // The drain ended the activation; the context thread is only retired after the move.
     expect(store.contextGen('site-editor', 'docs')).toBe(1)
     expect(bots.roleOf(consult.threadId)).toBe('context')
-    bots.afterTrash([consult.threadId])
+    bots.afterTrash([consult.threadId], 'local')
     expect(store.contextGen('site-editor', 'docs')).toBe(2)
   })
 
@@ -674,7 +674,7 @@ describe('round 3', () => {
     host.quiesceTimeoutMs = 100
     const scratch = store.activation(activation.id)!.scratch!
     expect(existsSync(scratch)).toBe(true)
-    await bots.remove('site-editor')
+    await bots.remove('site-editor', 'local')
     expect(existsSync(scratch)).toBe(true)
   })
 })

@@ -5,6 +5,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
+import type { Starter } from '../../src/shared/accessByPerson'
 import type { MousseMainService } from '../../src/mms/MousseMainService'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { botTag } from '../../src/shared/botLink'
@@ -102,10 +103,17 @@ describe('what arrives at a third computer', () => {
   it('from a bot: the owner’s message, and nothing of Sam’s', async () => {
     await laptop.dispatch('bots.chat.send', { botId: qualifyId(pcOnLaptop, alpha), text: 'tell-sam2 the bot', clientRequestId: `send-${++n}` })
     expect(await heard('tell-sam2')).toMatchObject({ isError: true })
+    // Beta isn't listed to Sam's turn. Where it is all the same, the message itself is held.
+    const bots = pc.mms.personalBots as unknown as { elsewhereNow(starter: Starter): unknown }
+    const asOwner = bots.elsewhereNow.bind(bots, 'local')
+    const listed = vi.spyOn(bots, 'elsewhereNow').mockImplementation(asOwner)
+    await laptop.dispatch('bots.chat.send', { botId: qualifyId(pcOnLaptop, alpha), text: 'tell-sam3 the bot', clientRequestId: `send-${++n}` })
+    expect((await heard('tell-sam3')).text).toContain('Start this from a thread on laptop')
+    listed.mockRestore()
     await pc.dispatch('bots.chat.send', { botId: alpha, text: 'tell-me2 the bot', clientRequestId: `send-${++n}` })
     await heard('tell-me2')
     await vi.waitFor(() => expect(arrived).toContain('Said for tell-me2.'), { timeout: 15_000 })
-    expect(arrived).not.toContain('tell-sam2')
+    expect(arrived).not.toMatch(/tell-sam[23]/)
   }, 60_000)
 
   it('from a chat of a bot on the laptop: the tag the owner wrote there from the PC, and not one written on the laptop', async () => {

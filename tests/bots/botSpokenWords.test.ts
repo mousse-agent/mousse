@@ -219,7 +219,7 @@ describe('words said over a question', () => {
   it('go nowhere once the chat is cleared or the message is gone', async () => {
     await asked()
     await say('Forget this', 's1')
-    await f.bots.service.chatClear(botId)
+    await f.bots.service.chatClear(botId, 'local')
     await flush()
     expect(readIn('Forget this')).toEqual([])
     expect(f.store.spokenWaits(botId)).toEqual([])

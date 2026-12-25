@@ -111,12 +111,12 @@ it("a wake-up's turn shows as the chat's turn and its Stop ends it alone: the ow
   expect(shown.chat?.threadId).toBeUndefined()
 
   // Another bot's Stop, or one naming the work, changes nothing.
-  await f.bots.service.chatStop(other, wake)
-  await f.bots.service.chatStop(botId, workId)
+  await f.bots.service.chatStop(other, wake, 'local')
+  await f.bots.service.chatStop(botId, workId, 'local')
   expect(f.store.activation(wake)!.status).toBe('running')
   expect(f.store.activation(workId)!.status).not.toBe('cancelled')
 
-  await f.bots.service.chatStop(botId, wake)
+  await f.bots.service.chatStop(botId, wake, 'local')
   expect(f.store.activation(wake)).toMatchObject({ status: 'cancelled', endReason: 'stopped' })
   expect(f.store.activation('act_wake_2')!.status).not.toBe('cancelled')
   expect(f.store.activation(workId)!.status).not.toBe('cancelled')
@@ -126,7 +126,7 @@ it("a wake-up's turn shows as the chat's turn and its Stop ends it alone: the ow
   expect(stops[0]!.threadId).not.toBe(home)
   expect(stops[0]!.options).toEqual({ onlyLaunched: [], launchedSince: f.store.activation(wake)!.createdAt })
   // A turn that already ended is not stopped again.
-  await f.bots.service.chatStop(botId, wake)
+  await f.bots.service.chatStop(botId, wake, 'local')
   expect(stops).toHaveLength(1)
 })
 
@@ -138,7 +138,7 @@ it("the owner's Stop naming the owner's turn stops the owner's side, the turn wa
   const wake = await wakeUp(1)
   const ownerSide = f.store.laneActivations(botId, 'chat', ['running', 'queued']).filter((row) => row.id !== wake)
   expect(ownerSide.length).toBeGreaterThan(0)
-  await f.bots.service.chatStop(botId, owner.id)
+  await f.bots.service.chatStop(botId, owner.id, 'local')
   for (const row of ownerSide) expect(f.store.activation(row.id)!.status).toBe('cancelled')
   expect(f.store.activation(wake)!.status).toBe('running')
 })

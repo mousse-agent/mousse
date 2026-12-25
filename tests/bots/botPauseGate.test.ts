@@ -77,7 +77,7 @@ describe('Pause during a reply or work', () => {
     const { payload } = await start(f, turn.id)
     f.bots.service.pause(botId)
     await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
-    await f.bots.stopChat(botId)
+    await f.bots.stopChat(botId, undefined, 'local')
     await f.bots.service.resume(botId)
     await flush()
     expect(f.store.activation(turn.id)).toMatchObject({ status: 'cancelled', endReason: 'stopped' })
