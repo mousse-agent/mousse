@@ -655,3 +655,49 @@ describe('a voice chat speaks its replies instead of alerting', () => {
     expect(main.webContents.send).toHaveBeenCalledWith('notifications:openBot', 'b2')
   })
 })
+
+describe('a message in a Group', () => {
+  const at = { groupId: 'a'.repeat(32), channelId: 'b'.repeat(32) }
+  let head: number
+  beforeEach(() => {
+    head = 0
+    completedChannels.sound = true
+    request.mockImplementation(async (method: string, _params: unknown): Promise<any> => {
+      if (method === 'groups.capabilities') return { capabilities: ['groups.history', 'groups.messages.meta'] }
+      if (method === 'groups.channels.info') return { name: 'general', muted: false, unread: 1 }
+      if (method === 'groups.history') return { messages: [{ sequence: String(head), memberId: 'ana', text: 'hello' }] }
+      if (method === 'groups.info') return { name: 'Design', myMemberId: 'me', members: [], bots: [] }
+      return { connection: senderContext.getStore() }
+    })
+  })
+  const hear = async (senderId = 1) => {
+    bus.emit('window-connection-event', { senderId, event: { type: 'groups.watch', profileId: 'profile', data: { ...at, reason: 'message', head: String(++head) } } })
+    await new Promise((resolve) => setTimeout(resolve))
+  }
+
+  it('is alerted by the main window, not the pill, and a click opens its channel there', async () => {
+    await hear(2)
+    expect(electron.banners).toHaveLength(0)
+    await hear()
+    expect(electron.banners).toHaveLength(1)
+    expect(main.focus).not.toHaveBeenCalled()
+    electron.banners[0]!()
+    expect(main.restore).toHaveBeenCalled()
+    expect(main.focus).toHaveBeenCalled()
+    expect(main.webContents.send).toHaveBeenLastCalledWith('notifications:openGroup', at)
+  })
+
+  it('stays quiet only while its channel is on screen in a focused window', async () => {
+    await invoke('notifications:viewGroup', main, at)
+    main.focused = true
+    await hear()
+    expect(electron.banners).toHaveLength(0)
+    main.focused = false
+    await hear()
+    expect(electron.banners).toHaveLength(1)
+    main.focused = true
+    await invoke('notifications:viewGroup', main, null)
+    await hear()
+    expect(electron.banners).toHaveLength(2)
+  })
+})

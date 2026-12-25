@@ -36,6 +36,7 @@ export function captureChatSelection() {
 }
 export const beginChoice = () => useGroupsStore.getState().connected ? ++selection : selection
 let stopOpenBot: (() => void) | undefined
+let stopOpenGroup: (() => void) | undefined
 export const useChatsStore = create<ChatsState>((set, get) => ({
   profileId: null, activeBotId: null, openingBotId: null, botThread: null, newChatOpen: false,
   activate(profileId) {
@@ -47,6 +48,9 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     // A bot's notification was clicked: open its chat.
     stopOpenBot?.()
     stopOpenBot = window.mousse?.app?.onOpenBot?.((botId) => { void get().openBot(botId) })
+    // The same for a Group message: open its channel.
+    stopOpenGroup?.()
+    stopOpenGroup = window.mousse?.app?.onOpenGroup?.(({ groupId, channelId }) => { void get().openGroup(groupId, channelId) })
   },
   async openGroup(groupId, channelId, panel) {
     const groups = useGroupsStore.getState()
