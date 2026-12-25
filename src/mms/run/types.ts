@@ -4,8 +4,11 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { ComputerId } from '../../shared/ref'
 import type { AgentOrigin, ThreadSentFrom } from '../../shared/types'
+import type { Starter } from '../../shared/accessByPerson'
 
 export interface SteerTurnPayload {
+  /** Who the text is from. */
+  starter: Starter
   runId: string
   threadId: string
   text: string
@@ -150,6 +153,8 @@ export interface RunOutcome {
 }
 
 export interface RunRecord {
+  /** Who started it. */
+  starter: Starter
   runId: string
   threadId: string
   ordinal: number
@@ -563,6 +568,8 @@ export type InboxKind = (typeof INBOX_KINDS)[number]
 export type InboxStatus = 'pending' | 'delivered' | 'acknowledged'
 
 export interface InboxRecord {
+  /** Who started the work the row is about; the turn it starts takes it from here. */
+  starter: Starter
   inboxId: string
   threadId: string
   runId: string | null

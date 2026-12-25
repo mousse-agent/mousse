@@ -11,6 +11,7 @@ import type { BotThreadRole } from '../../../shared/bots/personal/authority'
 import type { BotAskMode, BotAskRequest, BotEscalationStatus, BotPermissionRequest, BotWallKind } from '../../../shared/bots/personal/escalation'
 import type { BotChatApplet, BotChip, BotError, BotMessageKind } from '../../../shared/bots/personal/chat'
 import type { ProviderSelection } from '../../../shared/harness/types'
+import { readStarter, type Starter } from '../../../shared/accessByPerson'
 import type { BotStuckRows } from '../../../shared/bots/personal/modelSlots'
 import type { BotGroupQuestion, BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQuestionSpec, BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
@@ -596,6 +597,13 @@ CREATE INDEX bot_messages_held ON bot_messages(bot_id, seq) WHERE held IS NOT NU
 ALTER TABLE bot_activations ADD COLUMN read_outside INTEGER NOT NULL DEFAULT 1 CHECK(read_outside IN (0, 1));
 ALTER TABLE bot_reminders ADD COLUMN webhook_rooted INTEGER NOT NULL DEFAULT 0 CHECK(webhook_rooted IN (0, 1));
 `
+  },
+  {
+    // Who started a reminder or wake (`Starter`); one from before: not known.
+    version: 29,
+    sql: `
+ALTER TABLE bot_reminders ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
+`
   }
 ]
 
@@ -876,6 +884,8 @@ export interface BotReminderRow {
    * (`BotEngine.deviceOf`). Absent: set on this computer, or before v17. `readOnly`: saved but unreadable.
    */
   device?: SavedDevice
+  /** Who started the turn that set it; what it starts is theirs too. */
+  starter: Starter
 }
 
 function jsonOf<T>(value: unknown): T | null {
@@ -928,6 +938,7 @@ function reminderOf(row: Row): BotReminderRow {
     ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1,
     ownerBegan: num(row.owner_began) === 1,
     webhookRooted: num(row.webhook_rooted) === 1,
+    starter: readStarter(row.starter),
     ...deviceOf(row.device_json)
   }
 }
@@ -1349,7 +1360,8 @@ const json = <T>(value: unknown): T | null => (typeof value === 'string' ? (JSON
 
 function activationRowOf(row: Row): BotActivationRow {
   const lane = (str(row.lane) ?? 'run') as BotLane
-  const trigger = JSON.parse(row.trigger_json as string) as BotActivationRow['trigger']
+  const read = JSON.parse(row.trigger_json as string) as BotActivationRow['trigger']
+  const trigger = { ...read, starter: readStarter(read.starter) }
   const stored = str(row.provenance)
   return {
     id: row.id as string,
@@ -1653,13 +1665,16 @@ export class BotStore {
   }
 
   /** Creation metadata shares the durable cursor namespace, so clearing memory cannot erase a request's identity. */
-  recordCreation(botId: string, key: string, input: string): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `cursor:${key}`, JSON.stringify(input))
+  recordCreation(botId: string, key: string, first: { input: string; starter: Starter }): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `cursor:${key}`, JSON.stringify({ input: first.input, starter: first.starter }))
   }
 
-  botCreation(key: string): { botId: string; input: string } | undefined {
+  botCreation(key: string): { botId: string; input: string; starter: Starter } | undefined {
     const row = this.get('SELECT bot_id, value FROM bot_memory_state WHERE key = ?', `cursor:${key}`)
-    return row ? { botId: row.bot_id as string, input: JSON.parse(row.value as string) as string } : undefined
+    if (!row) return undefined
+    // One from before kept its words alone.
+    const first = JSON.parse(row.value as string) as string | { input: string; starter?: unknown }
+    return { botId: row.bot_id as string, ...(typeof first === 'string' ? { input: first, starter: 'unknown' } : { input: first.input, starter: readStarter(first.starter) }) }
   }
 
   unfinishedCreations(): Array<{ botId: string; key: string }> {
@@ -3565,10 +3580,10 @@ export class BotStore {
   insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'snoozedFrom' | 'workId' | 'device'>>): void {
     const device = deviceToSave(row.device)
     this.run(
-      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, owner_began, webhook_rooted, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, owner_began, webhook_rooted, snoozed_from, work_id, device_json, starter) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,
       row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.exchange ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.ownerBegan ? 1 : 0, row.webhookRooted ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
-      device ? JSON.stringify(device) : null
+      device ? JSON.stringify(device) : null, row.starter
     )
   }
 

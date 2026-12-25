@@ -2672,7 +2672,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         throw sendConflict(error) ?? error
       }
     }
-    const { row, replayed } = postNote(engine, requestKey, payload, threadId)
+    const { row, replayed } = postNote(engine, requestKey, payload, threadId, engine.store.starterOf(ctx.caller.runId))
     if (!replayed) showAction(host, threadId, actorOf(ctx), 'sent a note')
     if (bot && !replayed) botChip(bot, 'thread_send', threadId, titleOf(threadId), content)
     // A message never answers, dismisses or replaces a request: the note waits until the person answers.

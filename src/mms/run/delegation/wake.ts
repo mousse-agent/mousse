@@ -1,3 +1,4 @@
+import { commonStarter } from '../../../shared/accessByPerson'
 import type { RunCapabilities as ProviderCapabilities } from '../../../shared/harness/types'
 import { steerStrategy } from '../CommandPolicy'
 import { RunStoreError } from '../db/RunStoreError'
@@ -355,6 +356,7 @@ export function wakeThreads(
           const chain = wakeChain(store, rows) ?? inheritedAgentChain(store, threadId, 'wake')
           const run = store.createRun({
             threadId,
+            starter: commonStarter(rows.map((row) => row.starter)),
             source: 'wake',
             clientRequestId: `wake:${rows[0].inboxId}`,
             ...(carriedHops !== undefined || chain ? { outcome: { ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}), ...(chain ? { agentChain: chain } : {}) } } : {})
@@ -382,7 +384,7 @@ export function wakeThreads(
           threadId,
           runId: active.runId,
           kind: 'turn.steer',
-          payload: { runId: active.runId, threadId, text, inboxIds: steering.map((row) => row.inboxId) }
+          payload: { runId: active.runId, threadId, starter: commonStarter(steering.map((row) => row.starter)), text, inboxIds: steering.map((row) => row.inboxId) }
         })
         inbox.markDelivered(steering.map((row) => row.inboxId), effect.effectId)
         store.appendEvent({

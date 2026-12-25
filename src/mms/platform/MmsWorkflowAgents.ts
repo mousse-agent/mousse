@@ -628,6 +628,8 @@ export class MmsWorkflowAgents {
         input: userMessage,
         runId: request.idempotencyKey,
         source: agentSource(context.source),
+        // A workflow run doesn't record who started it.
+        starter: 'unknown',
         // The node's workspace mutation lease is held for the whole call: its mutations run under it.
         host: writer ? withWriter(host, <T>(run: () => Promise<T>) => run()) : host,
         context: {

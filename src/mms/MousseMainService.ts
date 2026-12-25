@@ -367,16 +367,16 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       return {
         index: (viewer, signal) => viewer === 'window' ? services.automationIndexForWindow(signal) : viewer === 'computer' ? services.automationIndexForComputer() : services.automationIndex(),
-        keep: (jobId, limit) => services.scheduled.keepJob(jobId, { beforeRestart: (job) => refuseAboveDeviceLimit(services, limit, job) }),
+        keep: (jobId, starter, limit) => services.scheduled.keepJob(jobId, starter, { beforeRestart: (job) => refuseAboveDeviceLimit(services, limit, job) }),
         resend: (jobId, occurrenceId, limit) => {
           refuseAboveDeviceLimit(services, limit, services.scheduled.getJob(jobId))
           return services.scheduled.resendWebhook(jobId, occurrenceId)
         },
         keys: services.automationKeys,
         drafts: {
-          turnOn: (draftId) => services.automationDrafts.turnOn(draftId),
+          turnOn: (draftId, starter) => services.automationDrafts.turnOn(draftId, starter),
           discard: (draftId) => services.automationDrafts.discard(draftId),
-          blank: (projectId) => services.automationDrafts.blank(projectId),
+          blank: (projectId, starter) => services.automationDrafts.blank(projectId, starter),
           answered: (draftId) => services.automationDrafts.answered(draftId),
           setWho: (draftId, who) => services.automationDrafts.setWho(draftId, who),
           nextWho: (botId, who) => services.automationDrafts.nextWho(botId ? { botId } : {}, who)
@@ -410,7 +410,7 @@ export class MousseMainService extends MmsProfileServices {
           return services.personalBots.service.secretHome(botId)
         }, threadExists: threadId => Boolean(services.threads.getThread(threadId)) },
         shares: services.secretShares ? {
-          share: (input) => {
+          share: (input, starter) => {
             const { usableIn, ...share } = services.secretShares!.share(input)
             const text = secretShareNote(share)
             const bot = share.botId ? services.personalBots?.service : undefined
@@ -422,7 +422,7 @@ export class MousseMainService extends MmsProfileServices {
             }
             // An agent thread shows the chip, and its agent (when it may use them) gets the names with its next turn.
             if (share.threadId !== usableIn || !share.botId) {
-              services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text })
+              services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text }, starter)
             }
             return share
           },
