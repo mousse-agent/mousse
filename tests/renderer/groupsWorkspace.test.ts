@@ -5544,6 +5544,25 @@ it('shows the names of Groups of another device by itself, while the person writ
   expect([text.value, text.selectionStart, text.selectionEnd]).toEqual(['Not sent yet', 4, 8])
 })
 
+it('keeps one row for a Group whose server first did not answer and then refused this device', async () => {
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  const real = api['groups.list'].bind(api)
+  const name = 'Group from another device'
+  // The client lists it by its key while it can't be reached, and by its Space once it is refused.
+  let row: unknown = { groupId: 'by-key', name, unreachable: 'unavailable', channels: [] }
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => ({ groups: [...(await real(input)).groups, row as never] }))
+  const shown = () => useGroupsStore.getState().groups.filter((g) => g.name === name).map((g) => g.groupId)
+  await client.relist()
+  await settle()
+  expect(shown()).toEqual(['by-key'])
+  row = { groupId: 'by-space', spaceId: 'e'.repeat(32), name, discovered: true, owned: false, epoch: 0, channels: [] }
+  await client.relist()
+  await settle()
+  expect(shown()).toEqual(['by-space'])
+})
+
 it('does not bring back a Group whose access ended while an older list was on its way', async () => {
   const client = profileClient(undefined, [], { watch: true })
   await openDesign()

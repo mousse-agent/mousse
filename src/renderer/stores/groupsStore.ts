@@ -1587,7 +1587,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const { groups, target } = get()
       // One that could not be read shows what it is now, unless its row changed while this list was on its way.
       const kept = groups
-        .filter((g) => !g.discovered || listed.has(g.groupId) || g.groupId === target?.groupId)
+        .filter((g) => {
+          // Nothing of it was read here: the client lists it under another id once its server refused this device.
+          const bare = g.discovered || (g.unreachable && !g.channels.length && before.has(g))
+          return !bare || listed.has(g.groupId) || g.groupId === target?.groupId
+        })
         .map((g) => {
           const now = listed.get(g.groupId)
           const readable = now && !now.unreachable && !now.discovered
