@@ -154,7 +154,9 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
     if (row) return row
     if (itemId !== undefined && queue.some((item) => item.id === itemId)) return null
     const known = sent.get(words.id)?.before
-    const fresh = said.filter((entry) => !known?.has(entry.id))
+    // Not handed over yet, so nobody read them: the same words above are ones said earlier.
+    if (!known) return null
+    const fresh = said.filter((entry) => !known.has(entry.id))
     return fresh.find((entry) => sameWords(entry.text, words.text)) ?? (late ? fresh[0] ?? null : null)
   }
 

@@ -281,6 +281,23 @@ describe('a thread: one turn, one answer', () => {
     expect(new Set(ids).size).toBe(2)
   })
 
+  it('the same words said again are answered by their own turn, not taken for the ones read before', async () => {
+    const turn = async (n: number, answer: string, ...before: ChatMessage[]) => {
+      await target.send('Go on', { requestId: `r${n}` })
+      running(`t${n}`)
+      const now = [...before, user(`u${n}`, 'Go on', { turnId: `t${n}` })]
+      show(...now)
+      show(...now, assistant(`a${n}`, `t${n}`, answer))
+      ended(`t${n}`)
+      return [...now, assistant(`a${n}`, `t${n}`, answer)]
+    }
+    const first = await turn(1, 'Page one.')
+    expect(target.status().awaiting).toBe(false)
+    await turn(2, 'Page two.', ...first)
+    expect(replies.texts()).toEqual(['Page one.', 'end t1', 'Page two.', 'end t2'])
+    expect(target.status().awaiting).toBe(false)
+  })
+
   it('words its turn never read become the next turn, which is followed and read once', async () => {
     const asked = user('u1', 'What is on?', { turnId: 't1' })
     await target.send('What is on?', { requestId: 'r1' })
