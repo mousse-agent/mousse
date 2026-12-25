@@ -61,7 +61,7 @@ export class GroupAlerts<Window> {
       if (channel && head <= channel.head) return
       if (channel) channel.head = head
       else this.channels.set(key, { head, read: 0n })
-      if (!this.wanted(window, profileId, groupId, channelId)) return
+      if (event.begins || !this.wanted(window, profileId, groupId, channelId)) return
       this.due.set(key, { window, profileId, groupId, channelId })
       void this.work()
     } else if (event.reason === 'read') {
@@ -125,6 +125,9 @@ export class GroupAlerts<Window> {
     const message = page.messages.find((m) => BigInt(m.sequence) === head)
     if (!message) return undefined
     const group = await ask<GroupInfo>('groups.info', { groupId })
+    // Asked last, so it says how things are now: whether the channel is still this person's, and what they read of it.
+    const now = group.channels.find((c) => c.channelId === channelId)
+    if (!now?.unread || [now.maxRead, page.maxRead].some((read) => read !== undefined && BigInt(read) >= head)) return undefined
     // Sent by this person, here or on another device. Their bot's messages are not theirs.
     if (!message.botId && message.memberId === group.myMemberId) return undefined
     const author = message.botId

@@ -666,7 +666,7 @@ describe('a message in a Group', () => {
       if (method === 'groups.capabilities') return { capabilities: ['groups.history', 'groups.messages.meta'] }
       if (method === 'groups.channels.info') return { name: 'general', muted: false, unread: 1 }
       if (method === 'groups.history') return { messages: [{ sequence: String(head), memberId: 'ana', text: 'hello' }] }
-      if (method === 'groups.info') return { name: 'Design', myMemberId: 'me', members: [], bots: [] }
+      if (method === 'groups.info') return { name: 'Design', myMemberId: 'me', members: [], bots: [], channels: [{ channelId: at.channelId, unread: 1 }] }
       return { connection: senderContext.getStore() }
     })
   })

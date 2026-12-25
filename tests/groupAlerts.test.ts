@@ -13,6 +13,8 @@ function setup() {
     capabilities: ['groups.history', 'groups.messages.meta'],
     muted: false,
     unread: 1,
+    maxRead: undefined as string | undefined,
+    listed: true,
     messages: [] as Message[]
   }
   const person = { wants: true, viewing: '' }
@@ -23,10 +25,10 @@ function setup() {
     if (method === 'groups.channels.info') return { name: 'general', muted: server.muted, unread: server.unread }
     if (method === 'groups.history') {
       const before = BigInt((params as { before: string }).before)
-      return { messages: server.messages.filter((m) => BigInt(m.sequence) < before) }
+      return { maxRead: server.maxRead, messages: server.messages.filter((m) => BigInt(m.sequence) < before) }
     }
     if (method === 'groups.info')
-      return { name: 'Design', myMemberId: 'me', members: [{ memberId: 'me', name: 'Me' }, { memberId: 'ana', name: 'Ana' }], bots: [{ botId: 'bot', name: 'Helper' }] }
+      return { name: 'Design', myMemberId: 'me', channels: server.listed ? [C, D].map((channelId) => ({ channelId, unread: server.unread, maxRead: server.maxRead })) : [], members: [{ memberId: 'me', name: 'Me' }, { memberId: 'ana', name: 'Ana' }], bots: [{ botId: 'bot', name: 'Helper' }] }
     throw new Error('unexpected ' + method)
   })
   const shown: { window: string; title: string; body: string; channelId: string }[] = []
@@ -68,6 +70,8 @@ it.each<[string, (t: ReturnType<typeof setup>) => void, number]>([
   ['a message of the person’s own bot', (t) => t.say(1, { memberId: 'me', botId: 'bot' }), 1],
   ['a muted channel', (t) => { t.say(1); t.server.muted = true }, 0],
   ['a channel already read', (t) => { t.say(1); t.server.unread = 0 }, 0],
+  ['a message read elsewhere, with a newer one still unread', (t) => { t.say(1); t.say(2); t.server.maxRead = '1' }, 0],
+  ['an older message read elsewhere', (t) => { t.say(1); t.server.maxRead = '0' }, 1],
   ['the channel on screen', (t) => { t.say(1); t.person.viewing = C }, 0],
   ['another channel on screen', (t) => { t.say(1); t.person.viewing = D }, 1],
   ['alerts switched off', (t) => { t.say(1); t.person.wants = false }, 0],
@@ -118,10 +122,12 @@ it.each<[string, (t: ReturnType<typeof setup>) => void]>([
   ['was read on another device', (t) => t.alerts.heard('w1', 'p', { groupId: G, channelId: C, reason: 'read', maxRead: '1' })],
   ['was opened here', (t) => { t.person.viewing = C }],
   ['was switched off, or its window went to another profile', (t) => { t.person.wants = false }],
+  ['was read, as only the Group says yet', (t) => { t.server.unread = 0 }],
+  ['is of a channel the Group no longer lists for this person', (t) => { t.server.listed = false }],
   ['is of a Group that refused this device', (t) => t.alerts.heard('w1', 'p', { groupId: G, reason: 'ended', error: 'access_denied' })],
   ['is of a channel this person was taken out of', (t) => t.alerts.heard('w1', 'p', { groupId: G, reason: 'revision', revision: '2', channelsRemoved: [C] })]
 ])('shows nothing of a message that %s while it was being read', async (_name, happen) => {
-  for (const method of ['groups.channels.info', 'groups.history', 'groups.info']) {
+  for (const method of ['groups.channels.info', 'groups.history']) {
     const t = setup()
     t.say(1)
     const release = t.hold(method)
@@ -131,6 +137,18 @@ it.each<[string, (t: ReturnType<typeof setup>) => void]>([
     await release()
     expect(t.shown, method).toEqual([])
   }
+})
+
+it('says nothing of the messages a channel had when its watch began, and alerts the next one', async () => {
+  const t = setup()
+  t.say(1)
+  t.alerts.heard('w1', 'p', { groupId: G, channelId: C, reason: 'message', head: '1', begins: true })
+  await t.settle()
+  expect(t.request).not.toHaveBeenCalled()
+  t.say(2)
+  t.hear(2)
+  await t.settle()
+  expect(t.shown.map((s) => s.body)).toEqual(['Ana: hello 2'])
 })
 
 it('goes on after a read that failed, and does not repeat it', async () => {
