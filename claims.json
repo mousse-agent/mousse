@@ -14,6 +14,17 @@
       "expiresAt": "2026-12-24T13:12:10.598Z"
     },
     {
+      "task": "computer-sign-in-one-agent",
+      "session": "pc-0db3bc-a4227b",
+      "machine": "pc-0db3bc",
+      "branch": "computer-sign-in-one-agent",
+      "paths": [
+        "src/mms/harness/gateway.ts"
+      ],
+      "claimedAt": "2026-12-25T05:07:43.191Z",
+      "expiresAt": "2026-12-25T08:07:43.191Z"
+    },
+    {
       "task": "faster-bot-start",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
