@@ -51,6 +51,13 @@ export type ReaderAttachmentSource =
   | { applet: ReaderApplet }
 
 /**
+ * The record of an answer to a question or approval, which has the command it was for in it. A dismissal has no mark of
+ * its own, nor has an answer kept before `questionAnswers` was.
+ */
+const isAnswerRecord = ({ role, content, questionAnswers }: ChatMessage): boolean =>
+  role === 'user' && (!!questionAnswers || /^\s*(?:Dismissed question: |Q: [^]*\nA: )/.test(content))
+
+/**
  * Whether the row is something a person typed or the agent answered. What Mousse notes on its own names other threads and
  * bots. A reply counts once it is finished, piece by piece: half a secret can't be told from other text.
  */
@@ -69,7 +76,8 @@ function isReadersMessage(message: ChatMessage): boolean {
     message.settleNotice ||
     message.launchedThread ||
     message.secretShare ||
-    message.ownerRelay
+    message.ownerRelay ||
+    isAnswerRecord(message)
   )
 }
 

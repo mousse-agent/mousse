@@ -123,7 +123,7 @@ A test walks everything the two networks can open and fails on a name that skipp
 Leaving rows out isn't enough, because rows carry more than they show. Below Full a reader gets one fixed, small set of fields, and the snapshot, the lists, search and live changes all use it:
 
 - **Project:** id, name, order. Not its folder, repository or settings.
-- **Thread:** id, title, project, times, whether it is working, what it says and what is attached. Not its folder, its queue, what waits for approval, secrets, or which bot started it.
+- **Thread:** id, title, project, times, whether it is working, what it says and what is attached. Not its folder, its queue, what waits for approval or was answered, secrets, or which bot started it.
 - **Never:** bots, models, devices, Groups, news about files and the workspace.
 
 **Picked projects** then come down to one question, `sees(person, thread)`, asked where a call names a thread, right after its parameters are checked, and per reader in the lists, search and live changes (`ForReader`), removals included. It is `otherComputersSee`, the check used in eleven places today, with the person added. A subagent follows the thread at the top of its family. If that one can't be found, the thread is hidden; today it shows. "No project" is a line to tick like any project.

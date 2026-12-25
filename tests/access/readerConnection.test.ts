@@ -73,7 +73,11 @@ beforeAll(async () => {
       handedFiles: handed.files,
       presentationParts: [{ type: 'applet', reference: { appletId, revisionId, title: source.title, sourceHash: SECRET } }]
     },
-    { id: 'm3', role: 'user', timestamp: at(3), content: `${SECRET} context`, hidden: true }
+    { id: 'm3', role: 'user', timestamp: at(3), content: `${SECRET} context`, hidden: true },
+    // An approval answered, one answered before answers were marked, and one dismissed.
+    { id: 'a1', role: 'user', timestamp: at(3), content: `Q: Allow Pi to run this command?\n${SECRET} login\nA: Allow once`, questionAnswers: [{ prompt: `${SECRET} login`, chosen: ['Allow once'] }] },
+    { id: 'a2', role: 'user', timestamp: at(3), content: `Q: Allow Pi to run this command?\n${SECRET} login\nA: Allow once` },
+    { id: 'a3', role: 'user', timestamp: at(3), content: `Dismissed question: Allow Pi to run this command?\n${SECRET} login` }
   ] as ChatMessage[]
   mms.orchestrator.getOrCreateSession(hidden).messages = [{ id: 'h1', role: 'user', timestamp: at(0), content: `${SECRET} login` }] as ChatMessage[]
   give(owner, node, 'read', [shared])
