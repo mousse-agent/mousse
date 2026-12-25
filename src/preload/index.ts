@@ -117,6 +117,7 @@ import type {
   MainView,
   OrchestratorResponse,
   PermissionMode,
+  ThreadForkOptions,
   Project,
   PtyCreateRequest,
   PtyCreateResult,
@@ -1420,9 +1421,11 @@ const api = {
     compact: (threadId: string, focus?: string): Promise<void> => invoke('threads:compact', threadId, focus),
     /** Stops the thread's running `/compact`; the full history stays. */
     stopCompaction: (threadId: string): Promise<void> => invoke('threads:stopCompaction', threadId),
-    /** `/fork`: a new thread from the thread's latest finished turn, selected. */
-    /** Forks after the thread's latest finished turn, or after the turn `atRunId` names (a message's `turnId`). */
-    fork: (threadId: string, options?: { atRunId?: string }): Promise<{ threadId: string }> => invoke('threads:fork', threadId, options),
+    /**
+     * Forks after the thread's latest finished turn, or after the turn `atRunId` names (a message's `turnId`), and
+     * selects the fork. `permissionMode` and `model` are the fork's own, else it has the thread's.
+     */
+    fork: (threadId: string, options?: ThreadForkOptions): Promise<{ threadId: string }> => invoke('threads:fork', threadId, options),
     /** A side chat of the thread: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
     newSideChat: (threadId: string): Promise<{ threadId: string }> => invoke('threads:newSideChat', threadId),
     /** Holds a thread of another computer in view while this window shows it unselected (an open side chat), or lets go. */
@@ -1444,18 +1447,11 @@ const api = {
     setWorktreeEnabled: (threadId: string, enabled: boolean, picked?: boolean): Promise<Thread | { ok: false; code: 'worktree_locked'; message: string }> =>
       invoke('threads:setWorktreeEnabled', threadId, enabled, picked),
     /**
-     * Sets a new chat's thread's model and then its permission mode, each only while its settings revision is
-     * `ifRevision` and then the one the previous set returned. Never retried; a refusal answers with its code and the
-     * thread as it now is (`computer_outdated`: that computer is too old to set them conditionally).
+     * Sets a new chat's thread's model, only while its settings revision is `ifRevision`. Never retried; a refusal
+     * answers with its code and the thread as it now is.
      */
-    applySettings: (
-      threadId: string,
-      settings: { model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode },
-      ifRevision: number
-    ): Promise<{ ok: true; thread?: Thread } | { ok: false; code: string; message: string; thread?: Thread }> =>
-      invoke('threads:applySettings', threadId, settings, ifRevision),
-    setPermissionMode: (threadId: string, mode: PermissionMode): Promise<Thread> =>
-      invoke('threads:setPermissionMode', threadId, mode),
+    applyModel: (threadId: string, model: NonNullable<ThreadForkOptions['model']>, ifRevision: number): Promise<{ ok: true; thread: Thread } | { ok: false; code: string; message: string; thread?: Thread }> =>
+      invoke('threads:applyModel', threadId, model, ifRevision),
     /**
      * Archives (`archived`) or unarchives the thread. An archive that would stop what the thread still runs is refused
      * with what that is (`thread_busy`), unless `force` (Stop and archive).

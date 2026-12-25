@@ -81,7 +81,7 @@ export interface RemoteDefaultModel {
   name?: string
 }
 
-/** What a turn written from this computer runs in on the other one, in a thread with no mode of its own. */
+/** The mode a thread of the other computer starts in when nobody picks one. */
 export interface RemotePermission {
   defaultMode: PermissionMode
 }
@@ -102,12 +102,13 @@ export interface RemoteComposerOptions {
 }
 
 /**
- * The permission mode a thread of another computer will run its next turn in. A thread with a mode of its own has it;
- * one without follows that computer's default, not this one's. While that isn't known the mode is the strictest, since
- * showing a looser one than will run would misreport what the agent may do.
+ * The permission mode of a thread of another computer: its own, or for one that has none yet that computer's default,
+ * not this one's. While that default is not known it is the strictest, since showing a looser one than will run would
+ * misreport what the agent may do.
  */
-export const remotePermissionMode = ({ threadMode, permission }: { threadMode?: PermissionMode; permission?: RemotePermission }): PermissionMode =>
-  threadMode ?? permission?.defaultMode ?? 'ask'
+export function remotePermissionMode(threadMode: PermissionMode | undefined, permission: RemotePermission | undefined): PermissionMode {
+  return threadMode ?? permission?.defaultMode ?? 'ask'
+}
 
 /**
  * Why a file, folder or project reference can't go to a chat that runs on `node` (another computer; none for this one):

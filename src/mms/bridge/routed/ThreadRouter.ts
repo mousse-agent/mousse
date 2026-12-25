@@ -62,7 +62,6 @@ const RESULT_WITH_THREADS = new Set([
   'threads.regenerateTitle',
   'threads.setModel',
   'threads.setWorktreeEnabled',
-  'threads.setPermissionMode',
   'pullRequests.link',
   'pullRequests.startThread',
   'pullRequests.unlink',

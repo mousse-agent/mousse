@@ -713,7 +713,7 @@ Every bot has the scheduled-job tools a thread's agent has without asking (`sche
 
 - **No Allow.** A bot's jobs are made at once, as any agent's are. The profile's limits on agent jobs (how many, how often, how long they live) hold as for any agent.
 - **Whose jobs.** A bot sees and changes only the jobs it made, whichever of its turns made them: they are filed under its chat thread (`AppToolHost.botHomeOf`). A job is bound only to a thread the bot may reach (`botThreadReach`).
-- **Which turns.** `schedule_list` in every main turn; making, changing, pausing, running and removing a job only in a turn that may act on threads (`threadsActOf`); a chat turn that may not is offered them all the same and refused at the call, with why (`BOT_SCHEDULES_NOT_OWNER_TEXT`). Never a consult or a subagent. Its jobs run in Full access (`scheduledCreatorLimits`).
+- **Which turns.** `schedule_list` in every main turn; making, changing, pausing, running and removing a job only in a turn that may act on threads (`threadsActOf`); a chat turn that may not is offered them all the same and refused at the call, with why (`BOT_SCHEDULES_NOT_OWNER_TEXT`). Never a consult or a subagent. Its jobs run in Full access when they open a new thread for each run, and in the thread's mode when they run in one.
 
 ## Use secrets you give it
 

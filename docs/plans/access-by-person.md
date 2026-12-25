@@ -167,7 +167,7 @@ A thread I opened by hand on somebody else's computer has no thread to ask, so i
 
 ### A turn runs in its thread's mode
 
-**The mode is chosen when a thread starts and stays.** To go on in another mode, fork the thread. Existing threads get the mode they have now written into them once, also those that follow the profile's default. A subagent or new thread gets the mode of the thread that makes it, or a stricter one it asks for. A schedule that opens a new thread each time holds the mode for those, and it can be edited there.
+**The mode is chosen when a thread starts and stays.** To go on in another mode, fork the thread. Existing threads get the mode they have now written into them once, also those that follow the profile's default. A subagent or new thread gets the mode of the thread that makes it. A schedule that opens a new thread each time holds the mode for those, and it can be edited there.
 
 Then two things still lower a turn quietly, and both become refusals:
 
@@ -321,7 +321,7 @@ All of them are shown on one page: "Whose are these?" Until the owner answers, n
 - A blocked one stays Off. If the switch that lets other devices work here is off, all of them become Off: today it stops their reading too.
 - Any other becomes Read-only. This is the default pairing of today, so most people will see it, and one press on "Mine" gives it Full.
 - Older goals and schedules don't say who made them. One with a device's limit came from another computer: it is paused with a note, and whoever resumes it is its starter. One without counts as unknown: it goes on here, and can't use other computers until I edit or resume it.
-- Queued messages with a limit are few and short-lived. Each still runs once, in the stricter mode saved with it, or goes when its sender doesn't have Full any more.
+- Queued messages with a limit are few and short-lived. One in a stricter mode than its thread's is not sent: a note in the thread says so and gives the text back.
 
 **Size.** The 18 files that hold the machinery today have 3,034 lines. With what goes in the other 58, most of all in `OrchestratorService.ts` and `BotEngine.ts`, and each bot's list of devices, about 3,300 lines go. New code (people and their pages, the starter on every record, the reader's fields and projects, ending access, asking back) is about 1,900. So Mousse should end at least 1,000 lines smaller. These are estimates without the phone app. Each pull request says its own numbers, and after the sixth the sum has to be below today's.
 

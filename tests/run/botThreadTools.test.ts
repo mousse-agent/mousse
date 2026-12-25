@@ -264,7 +264,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
   })
 
   // What a bot's thread_send does by the thread's state and what it asks for: it joins a running turn unless it asks to
-  // queue; a running turn that can't take it (ended, not started, looser mode) gets a turn instead;
+  // queue; a running turn that can't take it (ended, not started) gets a turn instead;
   // a question waiting on the owner makes it wait in the queue behind it; what a webhook request's turn says never joins.
   const joins: Array<[string, { running: boolean; webhook?: true; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send', string?]> = [
     ['a working thread: it joins the running turn', { running: true }, 'steer'],
@@ -272,7 +272,6 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     ['an idle thread: it starts a turn', { running: false }, 'send'],
     ['the run ended meanwhile: it starts a turn', { running: true, steer: { status: 'ignored', reason: 'not_active', activeRunId: null, runStatus: 'completed' } }, 'send', 'run_not_active'],
     ['the run has not started its turn: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'steer_target_not_ready' } }, 'send', 'steer_target_not_ready'],
-    ['the run is looser than the bot\'s turn: it waits behind it', { running: true, steer: { status: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } }, 'send', 'ceiling_exceeded'],
     ['a question waits on the owner: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'send', 'questions_pending'],
     ['a working thread, from a webhook request\'s turn: it gets a turn of its own', { running: true, webhook: true }, 'send', 'started_by_webhook'],
     ['an idle thread, from a webhook request\'s turn: it starts a turn', { running: false, webhook: true }, 'send']

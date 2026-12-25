@@ -72,8 +72,6 @@ describe('saved approval requests: the store and the question service', () => {
     const policies = new Map<string, RunPolicy['approvals']>()
     /** Threads whose run no person started (a scheduled job, a webhook, a subagent, a bot, an agent's message). */
     const unattended = new Set<string>()
-    /** The thread's own mode now, when it differs from the run's (a tighter mode applies to the next turn). */
-    const currentModes = new Map<string, PermissionMode>()
     /** Threads whose run binding records no permission mode. */
     const unknownModes = new Set<string>()
     const continuations: ContinuationDue[] = []
@@ -82,7 +80,7 @@ describe('saved approval requests: the store and the question service', () => {
       context: (threadId) => {
         const run = engine.getActiveRun(threadId)
         return run
-          ? { runId: run.runId, instanceId: 'claude', provider: 'claude', origin: origins.get(threadId) ?? 'interactive', ...(unknownModes.has(threadId) ? {} : { permissionMode: modes.get(threadId) ?? 'ask' }), ...(currentModes.has(threadId) ? { currentMode: currentModes.get(threadId)! } : {}), approvals: policies.get(threadId) ?? 'ask', startedByPerson: !unattended.has(threadId) }
+          ? { runId: run.runId, instanceId: 'claude', provider: 'claude', origin: origins.get(threadId) ?? 'interactive', ...(unknownModes.has(threadId) ? {} : { permissionMode: modes.get(threadId) ?? 'ask' }), approvals: policies.get(threadId) ?? 'ask', startedByPerson: !unattended.has(threadId) }
           : null
       },
       continuationDue: (due) => continuations.push(due)
@@ -94,7 +92,7 @@ describe('saved approval requests: the store and the question service', () => {
     const worker = approvalWorker(engine, questions)
     workers.push(worker)
     if (startWorker) worker.start()
-    return { engine, store, questions, origins, modes, currentModes, unattended, unknownModes, policies, continuations, worker }
+    return { engine, store, questions, origins, modes, unattended, unknownModes, policies, continuations, worker }
   }
 
   const running = async (engine: RunEngine, threadId: string, key: string): Promise<RunRecord> => {
@@ -645,15 +643,6 @@ describe('saved approval requests: the store and the question service', () => {
       const result = await probe(f, BASH('npm test'))
       expect(result.asked).toBe(true)
       expect(result.optionIds).toEqual(['allow', 'reject'])
-    })
-
-    it('pauses at once when the thread\'s own mode is stricter than the run\'s, which a mode change only applies to the next turn', async () => {
-      const f = await asking('accept_edits')
-      await allowAlways(f, BASH('npm test'))
-      f.currentModes.set('t', 'ask')
-      expect((await probe(f, BASH('npm test'))).asked).toBe(true)
-      f.currentModes.delete('t')
-      expect((await probe(f, BASH('npm test'))).asked).toBe(false)
     })
 
     it('answering "always" allows the identical requests waiting beside it, and no other', async () => {

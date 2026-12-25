@@ -107,7 +107,7 @@ describe('what arrives at a third computer', () => {
 
   it('from a thread: the owner’s message, and nothing of Sam’s', async () => {
     const [mine, theirs] = ['Mine', 'Sam’s'].map((name) => pc.mms.threads.createThread(name).id) as [string, string]
-    for (const id of [mine, theirs]) pc.mms.orchestrator.setThreadPermissionMode(id, 'full')
+    for (const id of [mine, theirs]) pc.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
     await laptop.dispatch('orchestrator.send', { threadId: qualifyId(pcOnLaptop, theirs), content: 'tell-sam1 the thread', mode: 'agent', clientRequestId: `send-${++n}` })
     expect((await heard('tell-sam1')).text).toContain('Start this from a thread on laptop')
     await pc.dispatch('orchestrator.send', { threadId: mine, content: 'tell-me1 the thread', mode: 'agent', clientRequestId: `send-${++n}` })
@@ -124,7 +124,7 @@ describe('what arrives at a third computer', () => {
 
   it('from a thread the owner’s started on Sam’s laptop: its question, whose answer goes back; from one Sam opened there: nothing', async () => {
     const mine = pc.mms.threads.createThread('Starts one').id
-    pc.mms.orchestrator.setThreadPermissionMode(mine, 'full')
+    pc.mms.threads.updateThreadMeta(mine, { permissionMode: 'full' })
     await pc.dispatch('orchestrator.send', { threadId: mine, content: 'tell-start', mode: 'agent', clientRequestId: `send-${++n}` })
     expect(JSON.parse((await heard('tell-start')).text)).toMatchObject({ firstMessage: 'sent' })
     expect((await heard('tell-ask1')).text).toContain('"to":"thread"')

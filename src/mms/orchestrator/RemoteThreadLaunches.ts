@@ -183,11 +183,7 @@ export class RemoteThreadLaunches {
         instanceId: record.instanceId,
         model: record.model,
         effort: record.effort,
-        permissionMode: record.permissionMode,
-        ...(record.inheritDefault ? { inheritDefault: true } : {}),
-        createdMode: record.remoteMode,
         remoteThreadId,
-        modelPending: !setUp,
         mark,
         ...(sending && record.firstMessage ? { message: { ...record.firstMessage, clientRequestId: key, ...(record.senderBot ? { bot: record.senderBot } : {}) } } : {})
       }, {
@@ -210,7 +206,7 @@ export class RemoteThreadLaunches {
       const firstMessageState = !sending ? record.firstMessageState : refused ? 'failed' : 'sent'
       const updated = this.deps.records.update(key, {
         state: 'launched',
-        remoteMode: started.mode,
+        ...(started.mode ? { remoteMode: started.mode } : {}),
         firstMessageState,
         ...(runId ? { remoteRunId: runId } : {}),
         lastError: refused ? sendRefusal(started.sent, name, 'the first message').message : null

@@ -337,7 +337,6 @@ export const PROTOCOL_METHODS = [
   'threads.voiceAnswer',
   'threads.setModel',
   'threads.setWorktreeEnabled',
-  'threads.setPermissionMode',
   'threads.setExpiry',
   'threads.approvalRules',
   'threads.senders',

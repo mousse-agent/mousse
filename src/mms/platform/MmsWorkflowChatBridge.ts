@@ -27,12 +27,14 @@ interface Receipt {
   /** Who sent the command: the workflow it starts is theirs. */
   starter: Starter
   params: WorkflowRunStartParams
-  /** The mode the run is held to, worked out when the command was sent (#338). */
+  /** On a command sent before its thread alone had a mode (`savedMode`). */
   permissionMode?: PermissionMode
   integrity: string
 }
 export interface WorkflowChatExecutor {
-  prepare(threadId: string, input: OrchestratorSendRequest, source: WorkflowChatSource, starter: Starter, permissionMode?: PermissionMode): Promise<OrchestratorSendRequest>
+  prepare(threadId: string, input: OrchestratorSendRequest, source: WorkflowChatSource, starter: Starter): Promise<OrchestratorSendRequest>
+  /** The mode a waiting command was held to before its thread alone had one. */
+  savedMode(invocationId: string, threadId: string): PermissionMode | undefined
   execute(invocationId: string, threadId: string, original: string, signal: AbortSignal): Promise<WorkflowChatRun>
   observe(run: WorkflowChatRun, signal: AbortSignal, terminalOnly?: boolean): Promise<{ snapshot: WorkflowRunSnapshot; aborted: boolean }>
 }
@@ -62,12 +64,12 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
     this.canonicalRoot = realpathSync(this.root)
   }
 
-  prepare(threadId: string, input: OrchestratorSendRequest, source: WorkflowChatSource, starter: Starter, permissionMode?: PermissionMode): Promise<OrchestratorSendRequest> {
+  prepare(threadId: string, input: OrchestratorSendRequest, source: WorkflowChatSource, starter: Starter): Promise<OrchestratorSendRequest> {
     // The input reference is strictly host-owned and is never accepted from RPC.
     if (input.workflowInvocationId) throw new DomainRpcError('invalid_params', 'A workflow receipt cannot be supplied by a client')
     if (!WORKFLOW_CHAT_SOURCES.includes(source)) throw new DomainRpcError('invalid_params', 'Workflow source is not admitted by the host')
     if (!input.content.startsWith('/')) return Promise.resolve(input)
-    const task = this.preparing.then(() => this.prepareSerial(threadId, input, source, starter, permissionMode))
+    const task = this.preparing.then(() => this.prepareSerial(threadId, input, source, starter))
     this.preparing = task.catch(() => undefined)
     return task.catch((error: unknown) => {
       if (error instanceof WorkflowInvocationError) throw new DomainRpcError(error.code, error.message, error.details)
@@ -76,7 +78,7 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
     })
   }
 
-  private async prepareSerial(threadId: string, input: OrchestratorSendRequest, source: WorkflowChatSource, starter: Starter, permissionMode?: PermissionMode): Promise<OrchestratorSendRequest> {
+  private async prepareSerial(threadId: string, input: OrchestratorSendRequest, source: WorkflowChatSource, starter: Starter): Promise<OrchestratorSendRequest> {
     this.thread(threadId)
     if (input.requestId && !WORKFLOW_UUID_PATTERN.test(input.requestId)) throw new DomainRpcError('invalid_params', 'Invalid workflow request identity')
     const digest = sha256Utf8(stableStringify({ profileId: this.options.profileId, threadId, content: input.content, mode: input.mode, images: input.images, source }))
@@ -108,10 +110,14 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
     this.options.runs.validateStart(params)
     this.thread(threadId)
     const body: Omit<Receipt, 'integrity'> = { version: 2, profileId: this.options.profileId, threadId, original: input.content, digest,
-      title: invocation.record.compiled.name, source, starter, params, ...(permissionMode ? { permissionMode } : {}) }
+      title: invocation.record.compiled.name, source, starter, params }
     const receipt: Receipt = { ...body, integrity: sha256Utf8(stableStringify(body)) }
     atomicWriteJsonSync(this.path(input.requestId), receipt)
     return { ...input, workflowInvocationId: input.requestId }
+  }
+
+  savedMode(invocationId: string, threadId: string): PermissionMode | undefined {
+    return this.read(invocationId, threadId).permissionMode
   }
 
   async execute(invocationId: string, threadId: string, original: string, signal: AbortSignal): Promise<WorkflowChatRun> {
@@ -122,8 +128,7 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
     const snapshot = await this.options.runs.start(receipt.params, {
       connectionId: (receipt.source === 'remote' || receipt.source === 'schedule' ? receipt.source : 'chat') + ':' + invocationId,
       source: receipt.source,
-      starter: readStarter(receipt.starter),
-      ...(receipt.permissionMode ? { permissionMode: receipt.permissionMode } : {})
+      starter: readStarter(receipt.starter)
     })
     return { invocationId, profileId: receipt.profileId, threadId, definitionId: receipt.params.definitionId,
       revisionId: receipt.params.revisionId!, runId: snapshot.manifest.runId, title: receipt.title, state: snapshot.manifest.state }

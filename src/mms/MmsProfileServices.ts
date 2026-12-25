@@ -1629,9 +1629,9 @@ export class MmsProfileServices {
     this.scheduledStore = new ScheduledJobStore(config)
     // Before anything else writes the jobs: a write keeps nothing of a limit this build doesn't know.
     try {
-      this.scheduledStore.dropDeviceLimits()
+      this.scheduledStore.dropLimits((threadId) => this.orchestrator.threadPermissionMode(threadId))
     } catch (error) {
-      console.warn('jobs an earlier version held to a device\'s limit could not be paused', error instanceof Error ? error.message : String(error))
+      console.warn('jobs an earlier version held to a limit could not be paused', error instanceof Error ? error.message : String(error))
     }
     this.scheduled = new ScheduledJobService(
       {
@@ -1690,11 +1690,7 @@ export class MmsProfileServices {
       })
     }
     this.orchestrator.setScheduledHooks({
-      onOccurrenceSettled: (event) => this.scheduled.occurrenceSettled(event),
-      currentPermissionRequest: (jobId) => {
-        const job = this.scheduled.getJob(jobId)
-        return job ? this.scheduled.permissionRequestNow(job) : undefined
-      }
+      onOccurrenceSettled: (event) => this.scheduled.occurrenceSettled(event)
     })
     this.scheduled.setQuestionProbe((threadId) => this.questions.listPendingForThread(threadId).length > 0)
     // An approval or a question on an automation run's thread is a Needs you item until it is answered where it was asked.
@@ -1709,13 +1705,6 @@ export class MmsProfileServices {
         notice: (jobId, jobName) => runs.notice(jobId, jobName),
         usage: ({ threadId, runId, ...usage }) => { runs.addUsage({ threadId, ...(runId ? { runId } : {}) }, usage) }
       })
-    }
-    // Jobs saved before permission ceilings existed get one now: the mode of the thread they run on, else the
-    // mode threads start in, else `ask`. Jobs that already have one are untouched, so this is safe on every start.
-    try {
-      this.scheduledStore.stampMissingPermissionCeilings((job) => this.orchestrator.scheduledCreatorCeiling(job.threadId))
-    } catch (error) {
-      console.warn('scheduled job permission ceilings could not be stamped; jobs without one follow their thread\'s mode', error instanceof Error ? error.message : String(error))
     }
     // Agents' schedule tools: the same checks and store the protocol uses.
     const jobOptionDeps = scheduledJobOptionsDepsFrom({
@@ -1787,8 +1776,9 @@ export class MmsProfileServices {
         const entry = this.botSchedules.add(botId, { when, prompt: input.prompt, name: input.name, tellMe: input.tellMe, ...(input.cliName ? { cliName: input.cliName } : {}) }, 'owner', { ownerBegan: input.ownerBegan, starter: input.starter })
         return this.scheduled.getJob(entry.jobId)!
       },
-      personCeiling: (threadId) => this.orchestrator.scheduledCreatorCeiling(threadId),
-      reuseThread: (jobId, name, projectId) => this.threads.ensureExecutionThread(`automation-thread:${jobId}`, name.slice(0, 120), projectId),
+      threadMode: (threadId) => this.orchestrator.threadPermissionMode(threadId),
+      jobRefusal: (mode, job) => this.orchestrator.jobRefusal(mode, job),
+      reuseThread: (job, name) => this.threads.ensureExecutionThread(`automation-thread:${job.id}`, name.slice(0, 120), job.projectId, undefined, { permissionMode: job.permissionMode }),
       ...(runs ? { meta: { get: (jobId: string) => runs.meta(jobId), set: (jobId: string, meta: { originThreadId?: string; context?: string }) => runs.setMeta(jobId, meta), move: (from: string, to: string) => runs.moveMeta(from, to) } } : {})
     })
     this.orchestrator.setAutomationTools({
@@ -3104,7 +3094,7 @@ export class MmsProfileServices {
       thread: (id) => this.threads.getThread(id),
       threads: () => this.threads.listAllThreads(),
       projectName: (id) => this.projects.getProject(id)?.name,
-      threadMode: (threadId) => this.orchestrator.scheduledCreatorCeiling(threadId),
+      threadMode: (threadId) => this.orchestrator.threadPermissionMode(threadId),
       savedAgentName: (definitionId) => {
         try {
           return this.platform.agentDefinitions.get(definitionId).settings.identity.name
@@ -4082,6 +4072,9 @@ export class MmsProfileServices {
     await startupPhase('start.extensions', () => this.extensions?.ready)
     // Workers can start recovered turns immediately. Attach MCP before they can start a turn without it.
     await startupPhase('start.mcpServer', () => this.startMcpServer())
+    // Before any turn starts.
+    const modesWritten = startupPhase('start.threadModes', () => this.orchestrator.writeExistingThreadModes(this.homeDir))
+    if (modesWritten !== null) logInfo('startup', `${modesWritten} threads got the permission mode they ran in`)
     this.requests.assertAccepting()
     startupPhase('start.runEngineWorkers', () => this.startRunEngineWorkers())
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.

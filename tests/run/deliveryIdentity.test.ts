@@ -114,7 +114,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
     w.d.engine.inbox.markDelivered([w.row.inboxId], effect.effectId)
     const session = w.d.orch.getOrCreateSession(w.parent.id)
     session.turnAdmitted = true
-    ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [w.row.inboxId], effectId: effect.effectId }, undefined, undefined, undefined, undefined, { starter: 'local' })
+    ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [w.row.inboxId], effectId: effect.effectId }, undefined, undefined, undefined, { starter: 'local' })
     const [item] = w.d.engine.queue.list(w.parent.id)
     expect(item.internal).toBe(true)
     expect(w.d.orch.listQueue(w.parent.id)).toEqual([])
@@ -241,9 +241,9 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       const w = await held('completed', { manual: true })
       // A result is the work of the run that asked for it, so it keeps its place among that person's own.
       expect(w.row.starter).toBe('local')
-      expect(w.d.orch.steerThread(w.parent.id, 'first plain', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
+      expect(w.d.orch.steerThread(w.parent.id, 'first plain', undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       ;(w.d.orch as any).executeTurnSteerEffect(w.steer)
-      expect(w.d.orch.steerThread(w.parent.id, 'last plain', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
+      expect(w.d.orch.steerThread(w.parent.id, 'last plain', undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       await w.finish()
       await waitFor(() => w.adapter.turns.filter((turn) => turn.threadId === w.parent.id).length >= 5, 'the three follow-ups')
       expect(w.adapter.turns.filter((turn) => turn.threadId === w.parent.id).slice(2).map((turn) => (turn.prompt.startsWith(RESULT_NOTICE) ? 'result' : turn.prompt))).toEqual(['first plain', 'result', 'last plain'])

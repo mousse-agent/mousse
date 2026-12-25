@@ -1357,24 +1357,24 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     mockLlm(mms)
     const thread = mms.threads.createThread('Edit')
     mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController() }
-    const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { starter: 'local', source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
+    const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { starter: 'local', source: 'mcp', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
     const b = mms.orchestrator.enqueueForThread(thread.id, { content: 'b' }, { starter: 'local', source: 'gui' })
     const list = () => client.request<{ items: { id: string; content: string }[]; claimed: unknown[]; revision: string; open: boolean }>('queue.list', { threadId: thread.id })
     const first = await list()
     expect(first).toMatchObject({ open: true, claimed: [], revision: expect.stringMatching(/^[0-9a-f]{16}$/) })
     expect(first.items.map((item) => item.content)).toEqual(['a', 'b'])
 
-    // A change of chat mode alone leaves the message the agent's, with its limit.
-    const moded = await client.request<{ item: { mode?: string; origin?: unknown; permissionMode?: string } }>('queue.edit', {
+    // A change of chat mode alone leaves the message the agent's.
+    const moded = await client.request<{ item: { mode?: string; origin?: unknown } }>('queue.edit', {
       threadId: thread.id, itemId: a.id, mode: 'build', expectedRevision: first.revision
     })
-    expect(moded.item).toMatchObject({ mode: 'build', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other' } })
-    // New words from a person make it the person's message: no agent origin, but the limit it carried stays.
+    expect(moded.item).toMatchObject({ mode: 'build', origin: { kind: 'agent', threadId: 'other' } })
+    // New words from a person make it the person's message: no agent origin.
     const afterMode = await list()
-    const edited = await client.request<{ item: { content: string; mode?: string; origin?: unknown; permissionMode?: string }; items: unknown[] }>('queue.edit', {
+    const edited = await client.request<{ item: { content: string; mode?: string; origin?: unknown }; items: unknown[] }>('queue.edit', {
       threadId: thread.id, itemId: a.id, content: 'a, edited', expectedRevision: afterMode.revision
     })
-    expect(edited.item).toMatchObject({ content: 'a, edited', mode: 'build', permissionMode: 'ask' })
+    expect(edited.item).toMatchObject({ content: 'a, edited', mode: 'build' })
     expect(edited.item.origin).toBeUndefined()
     const second = await list()
     expect(second.revision).not.toBe(first.revision)
