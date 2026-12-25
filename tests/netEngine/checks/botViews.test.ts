@@ -98,7 +98,7 @@ describe('bots read live over an engine pairing', () => {
     const { feed, chat } = await both(callers.removed)
     const deleted = watch(callers.removed, writer)
     await vi.waitFor(() => expect(deleted.full).toBeDefined(), { timeout: 20_000 })
-    await owner.mms.personalBots!.service.delete(writer)
+    await owner.mms.personalBots!.service.delete(writer, 'local')
     await vi.waitFor(() => expect(deleted.error?.code).toBe('stream_unknown'), { timeout: 20_000 })
     await vi.waitFor(() => expect(listed(feed)).toEqual([keeper]), { timeout: 20_000 })
     expect([feed.error, chat.error]).toEqual([undefined, undefined])

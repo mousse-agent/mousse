@@ -15,7 +15,7 @@
  * - the source's lineage: a subagent of a thread held to a stricter mode.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { parseQualifiedId } from '../../../../src/shared/threadRef'
 import { appToolRegistry, appTurn, refusalOf } from '../../../run/appToolsFixture'
@@ -25,7 +25,7 @@ type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
 let seq = 0
 
-const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { remoteComputers: RemoteComputersPort }).remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => (t.caller.orchestrator as unknown as { computerNames: RemoteComputersPort & ComputerNames }).computerNames
 const nameOf = (): string => portOf().computers()!.find((entry) => entry.node === t.node)!.name
 const ownerThreads = () => t.owner.threads.listAllThreads().length
 

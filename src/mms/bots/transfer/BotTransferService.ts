@@ -53,6 +53,7 @@ import {
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
+import type { Starter } from '../../../shared/accessByPerson'
 import type { BotPrivacyStore } from '../definitions/BotSwitchStore'
 import { GROUP_WORDS_PREFIX, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
@@ -99,9 +100,9 @@ export interface BotTransferHost {
   definitionOf(botId: string): BotDefinition
   summaryOf(botId: string): BotSummary
   ensureHome(botId: string, name: string): string
-  quiesceForTransfer(botId: string): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }>
+  quiesceForTransfer(botId: string, by: Starter): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }>
   restoreAfterTransferAbort(botId: string, prior: { priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }): void
-  retireAfterTransfer(botId: string): Promise<void>
+  retireAfterTransfer(botId: string, by: Starter): Promise<void>
   purgeTombstoneForImport(botId: string): Promise<void>
   /** Removes a bot whose import committed in `bots.db` but whose setup after it failed: rows, schedules, definition, files. */
   discardImport(botId: string): Promise<void>
@@ -478,15 +479,15 @@ export class BotTransferService {
 
   // ------------------------------------------------------------------ Source side
 
-  /**
-   * Locks `botId`, stops active work/chat/watchers/browser, pauses schedules temporarily, and snapshots all bot data
-   * and file checksums for `transferId`. Idempotent when called again with the same `(botId, transferId)`.
-   */
   private privateHere(botId: string): { private?: true } {
     return this.host.privacy?.private(botId) ? { private: true } : {}
   }
 
-  async prepare(botId: string, transferId: string): Promise<BotTransferPrepared> {
+  /**
+   * Locks `botId`, stops active work/chat/watchers/browser, pauses schedules temporarily, and snapshots all bot data
+   * and file checksums for `transferId`. Idempotent when called again with the same `(botId, transferId)`.
+   */
+  async prepare(botId: string, transferId: string, by: Starter): Promise<BotTransferPrepared> {
     this.sweep()
     if (!isBotId(botId)) throw new BotTransferError('invalid_params', 'A bot id is required.')
     if (!isBotTransferId(transferId)) throw new BotTransferError('invalid_params', 'A valid transfer id is required.')
@@ -514,7 +515,7 @@ export class BotTransferService {
     this.locksByBot.set(botId, transferId)
     let priorPause: { priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null } | undefined
     try {
-      priorPause = await this.host.quiesceForTransfer(botId)
+      priorPause = await this.host.quiesceForTransfer(botId, by)
       const { bundle, files, byPath } = this.buildExportBundle(botId, transferId, priorPause.priorPausedReason)
       const bundleBytes = Buffer.from(JSON.stringify(bundle), 'utf8')
       if (bundleBytes.length > BOT_TRANSFER_MAX_BUNDLE_BYTES) {
@@ -590,7 +591,7 @@ export class BotTransferService {
    * - `commit`: permanently retires the bot on source (only called after target has committed!).
    * - `abort`: rolls back the lock and restores source pause state, leaving the bot intact.
    */
-  async finalize(botId: string, transferId: string, action: 'commit' | 'abort'): Promise<BotTransferFinalizeResult> {
+  async finalize(botId: string, transferId: string, action: 'commit' | 'abort', by: Starter): Promise<BotTransferFinalizeResult> {
     this.sweep()
     if (!isBotId(botId) || !isBotTransferId(transferId)) {
       throw new BotTransferError('invalid_params', 'Invalid bot or transfer id.')
@@ -613,7 +614,7 @@ export class BotTransferService {
       }
       return { retired: false }
     }
-    await this.host.retireAfterTransfer(botId)
+    await this.host.retireAfterTransfer(botId, by)
     this.retiredTransfers.add(transferId)
     if (this.retiredTransfers.size > 256) {
       const oldest = this.retiredTransfers.values().next().value

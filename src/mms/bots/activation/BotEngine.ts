@@ -187,7 +187,7 @@ import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification
 import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, GROUP_MEMORY_TOOLS, parseMemoryRef } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
-import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkStarted } from '../seams'
+import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
 import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, GROUP_WORDS_LOST, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { EXECUTION_THREAD_ARCHIVED } from '../../data/ThreadDataStore'
 import { GroupWordsUnreadable } from '../store/groupWords'
@@ -477,7 +477,7 @@ export interface BotEngineHost {
    * and answers `wakeThread` from what it saw. `problem`: why it can't be waited on (that computer refused this one).
    * Absent: no wakes on threads on other computers here.
    */
-  remoteWakeThread?(threadId: string): Promise<WakeThreadState & { problem?: string }>
+  remoteWakeThread?(threadId: string, starter: Starter): Promise<WakeThreadState & { problem?: string }>
   /**
    * A pull request's state, read through a project of the owner's whose repository is `repo` ("owner/name"). `none` when
    * no project is; `problem` when it could not be read. `fresh`: as read from then on. Absent: no wakes on pull requests here.
@@ -516,9 +516,10 @@ export interface BotEngineHost {
   /**
    * Stops what runs on a thread (a running dispatch). `onlyLaunched` and `launchedSince`: of the threads it launched,
    * only those named and those launched since then stop with it (recorded as stopped by their launcher, never by the
-   * owner); absent both, all of them do.
+   * owner); absent both, all of them do. `starter`: who asked for the Stop; what
+   * it reaches on other computers is stopped there only as theirs.
    */
-  stopThread?(threadId: string, opts?: { onlyLaunched?: readonly string[]; launchedSince?: string }): Promise<unknown> | void
+  stopThread?(threadId: string, starter: Starter, opts?: { onlyLaunched?: readonly string[]; launchedSince?: string }): Promise<unknown> | void
   /** `bots.changed`. */
   changed?(event: { botId?: string; activationId?: string }): void
   /**
@@ -558,7 +559,9 @@ export interface BotEngineHost {
    * The bots of the owner's other computers (`bot_list`, `bot_send`), while Bridge is on: those each computer lets this
    * one reach, and a message sent to the bot's own computer. Absent, or undefined now: only this computer's bots.
    */
-  otherComputersBots?(): OtherComputersBotsPort | undefined
+  otherComputersBots?(starter: Starter): OtherComputersBotsPort | undefined
+  /** Whether work of `starter` may reach `node`: its own computer always, any other one while it may leave. Absent: this computer's own alone. */
+  mayReach?(starter: Starter, node: string): boolean
   /**
    * A bot of another computer answered thread `threadId` here (`thread_reply`, after `receiveThreadReply` checked it):
    * the thread gets it as a note that asks for attention, so an idle thread gets a turn for it. `id` keys it: the same
@@ -1516,9 +1519,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       definitionOf: (botId) => this.definitionOf(botId),
       summaryOf: (botId) => this.service.get(botId).summary,
       ensureHome: (botId, name) => this.ensureHome(botId, name),
-      quiesceForTransfer: (botId) => this.quiesceForTransfer(botId),
+      quiesceForTransfer: (botId, by) => this.quiesceForTransfer(botId, by),
       restoreAfterTransferAbort: (botId, prior) => this.restoreAfterTransferAbort(botId, prior),
-      retireAfterTransfer: (botId) => this.retireAfterTransfer(botId),
+      retireAfterTransfer: (botId, by) => this.retireAfterTransfer(botId, by),
       purgeTombstoneForImport: (botId) => this.purgeTombstoneForImport(botId),
       discardImport: async (botId) => { this.store.markDeleted(botId); await this.purgeTombstoneForImport(botId) },
       notifyBotImported: (botId) => this.notifyBotImported(botId),
@@ -1781,7 +1784,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * grant is revoked and it leaves every list; its threads are archived (#681). Its chat, memory,
    * threads, schedules and files are kept 30 days, then `sweepDeleted` purges them.
    */
-  async remove(botId: string): Promise<{ purgeAt: string }> {
+  async remove(botId: string, by: Starter): Promise<{ purgeAt: string }> {
     const entry = this.entry(botId)
     if (isBuiltInBot(entry.published ?? entry.draft)) throw new BotEngineError('bot_built_in', 'A built-in bot cannot be deleted.')
     const live = this.store.db.transaction(() => {
@@ -1811,7 +1814,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Remove. Named now: the deleted bot's definition is no longer read.
     this.withdrawThreadMessages(botId, (entry.published ?? entry.draft).name)
     // Its runs end before its threads are archived; the stop is bounded, a hung provider stop included.
-    const quiet = await this.stopAndWait(live)
+    const quiet = await this.stopAndWait(live, by)
     // Scratch folders go only once nothing runs in them (the startup pass removes the rest).
     if (quiet) for (const activation of live) this.cleanup({ ...activation, status: 'cancelled' })
     for (const activation of live) this.postScheduleCompleted(this.store.activation(activation.id) ?? activation)
@@ -1917,7 +1920,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Stops active runs, chat turns and watchers on `botId` and pauses schedules temporarily so a consistent
    * transfer snapshot can be exported. Returns the prior pause state so aborting restores it cleanly.
    */
-  async quiesceForTransfer(botId: string): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }> {
+  async quiesceForTransfer(botId: string, by: Starter): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }> {
     this.entry(botId)
     const before = this.store.registry(botId)
     const priorPausedReason = before?.pausedReason ?? null
@@ -1935,7 +1938,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!priorPausedReason) this.store.setPaused(botId, 'owner')
       return running
     })
-    await this.stopAndWait(live)
+    await this.stopAndWait(live, by)
     for (const row of live) {
       this.cleanup({ ...row, status: 'cancelled' })
       this.dropPack(row.id)
@@ -1964,7 +1967,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Removes schedules, reminders, grants, definition, files folder, device access, memory and `bots.db` rows so there
    * is no duplicate active bot and moving the bot back later has no id collision.
    */
-  async retireAfterTransfer(botId: string): Promise<void> {
+  async retireAfterTransfer(botId: string, by: Starter): Promise<void> {
     const entry = this.host.definitions.get(botId)
     const name = entry ? (entry.published ?? entry.draft).name : undefined
     const live = this.store.db.transaction(() => {
@@ -1986,7 +1989,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     this.changed({ botId })
     if (name) this.withdrawThreadMessages(botId, name)
-    const quiet = await this.stopAndWait(live)
+    const quiet = await this.stopAndWait(live, by)
     if (quiet) for (const activation of live) this.cleanup({ ...activation, status: 'cancelled' })
     for (const row of live) this.dropPack(row.id)
     try { this.host.removeRuntimeTemp?.(this.filesFolder(botId)) } catch { /* left for the system */ }
@@ -2068,15 +2071,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * Stops the activations' runs and waits until none is live, all within one deadline that also
-   * bounds the provider stops themselves (a stop that never settles included). True when quiet.
+   * bounds the provider stops themselves (a stop that never settles included). True when quiet. `by` ends them: what they
+   * have going on another computer is stopped there in that name.
    */
-  private async stopAndWait(rows: readonly BotActivationRow[], timeoutMs = this.host.quiesceTimeoutMs ?? 15_000): Promise<boolean> {
+  private async stopAndWait(rows: readonly BotActivationRow[], by: Starter, timeoutMs = this.host.quiesceTimeoutMs ?? 15_000): Promise<boolean> {
     if (!rows.length) return true
     const until = Date.now() + timeoutMs
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs) })
     const work = (async () => {
-      await Promise.all(rows.map((row) => this.stopRun(row)))
+      await Promise.all(rows.map((row) => this.stopRun(row, by)))
       await this.untilQuiet(rows, Math.max(0, until - Date.now()))
     })()
     await Promise.race([work, deadline])
@@ -2178,7 +2182,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     this.alone.prune(botId)
     // Work the new grant did not take over (all of it, unless it widens) ends now: it never goes on under another grant.
-    this.endUnderGrant(botId, 'grant_replaced', grant.digest)
+    this.endUnderGrant(botId, 'grant_replaced', 'local', grant.digest)
     this.changed({ botId })
     return { digest: grant.digest, approvedAt: grant.approvedAt }
   }
@@ -2237,7 +2241,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.entry(botId)
     const revoked = this.store.revoke(botId)
     this.alone.clear(botId)
-    this.endUnderGrant(botId, 'grant_revoked')
+    this.endUnderGrant(botId, 'grant_revoked', 'local')
     this.changed({ botId })
     return revoked
   }
@@ -2249,9 +2253,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * of what waited are withdrawn, so no card can bring it back and its chat slot is free, and its chat says why it stopped.
    * Every narrowing ends here: `approve` of a narrower grant, and About's Remove and Allow everything off (`narrowGrant`),
    * whose running turns go on (`runningGoesOn`; each of their calls is checked against the narrower grant), and a chat
-   * turn that ran on and reached its cards after such a narrowing (`waitsUnderActiveGrant`; `only` that one).
+   * turn that ran on and reached its cards after such a narrowing (`waitsUnderActiveGrant`; `only` that one). `by` is who
+   * ended it: the owner, whose the grant is, or for a turn that ends by itself its own starter.
    */
-  private endUnderGrant(botId: string, reason: string, keep?: string, options: { runningGoesOn?: boolean; only?: string } = {}): void {
+  private endUnderGrant(botId: string, reason: string, by: Starter, keep?: string, options: { runningGoesOn?: boolean; only?: string } = {}): void {
     const waited = (row: BotActivationRow) => row.status === 'waiting_grant' || row.status === 'blocked'
     const ended = this.store.db.transaction(() => {
       const rows = this.store.activationsIn(botId, options.runningGoesOn ? ['queued', 'waiting_grant', 'blocked'] : ['queued', 'running', 'waiting_grant', 'blocked'])
@@ -2263,7 +2268,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       })
     })
     for (const row of ended) {
-      if (row.status === 'running') void this.stopRun(row)
+      if (row.status === 'running') void this.stopRun(row, by)
       else if (waited(row)) {
         // What waited had posted what it had, with its card: the card now says it is no longer needed, and a line why.
         for (const ask of this.store.escalations({ activationId: row.id, status: 'withdrawn' })) this.republishAsk(ask.id)
@@ -2904,8 +2909,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return this.activationSummary(row)
   }
 
-  /** Stops an activation: a waiting one ends now, a running one once its run has stopped. */
-  async stop(activationId: string): Promise<BotActivationSummary> {
+  /** Stops an activation: a waiting one ends now, a running one once its run has stopped. `by`: who asked, when a person or another turn did. */
+  async stop(activationId: string, by: Starter): Promise<BotActivationSummary> {
     const row = this.store.activation(activationId)
     if (!row) throw new BotEngineError('activation_not_found', 'No activation with that id.')
     if (ENDED_ACTIVATION_STATUSES.has(row.status)) return this.activationSummary(row)
@@ -2913,7 +2918,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.moveActivation(activationId, [row.status], 'cancelled', { endReason: 'stopped' })
       this.store.closeEscalations(activationId, 'cancelled')
     })
-    await this.stopRun(row)
+    await this.stopRun(row, by)
     this.postChatDraft(this.store.activation(row.id) ?? row)
     // The question waiting work had asked was withdrawn with it: its bubble shows that in every window.
     this.republishWorkQuestions(row)
@@ -2931,7 +2936,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return this.activationSummary(this.store.activation(activationId)!)
   }
 
-  private async stopRun(row: BotActivationRow): Promise<void> {
+  private async stopRun(row: BotActivationRow, by: Starter): Promise<void> {
     if (row.status !== 'running' || !row.threadId) return
     this.live.get(row.id)?.controller.abort(new Error('stopped'))
     const main = this.store.lastMainDispatch(row.id)
@@ -2946,7 +2951,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try {
       // A chat turn's Stop reaches the jobs it handed off: those it recorded, and a launch since it began whose job is
       // not recorded yet. The bot's jobs from other turns go on.
-      await this.host.stopThread?.(row.threadId, row.lane === 'chat' ? { onlyLaunched: this.jobThreadsOf(row), launchedSince: row.createdAt } : undefined)
+      await this.host.stopThread?.(row.threadId, by, row.lane === 'chat' ? { onlyLaunched: this.jobThreadsOf(row), launchedSince: row.createdAt } : undefined)
     } catch (error) {
       console.warn('bot dispatch could not be stopped', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
@@ -3086,17 +3091,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return free.find(fastNotice) ?? free[0]
   }
 
+  /** Whether one person started both, so one turn may answer both. */
+  private sameStarter(a: BotActivationRow, b: BotActivationRow): boolean {
+    return this.host.runs()?.store.sameStarter(a.trigger.starter, b.trigger.starter) ?? a.trigger.starter === b.trigger.starter
+  }
+
   /**
    * The queued notices no turn has (`noticesTaken`) that notice turn `row` may take in, oldest first. They run with its
    * rights, so only those that read as it does: of its class (`noticeClass`) and device (`noticeDeviceKey`), from the
-   * owner's own bot or not (`ownerBotOf`), and on a webhook request's chain or not (`webhookRooted`). One that waits for
+   * owner's own bot or not (`ownerBotOf`), on a webhook request's chain or not (`webhookRooted`), and of the same
+   * starter. One that waits for
    * the owner's turn (`waitsForOwnerTurn`) is taken in by none.
    */
   private noticesLike(row: BotActivationRow): BotActivationRow[] {
     const taken = this.noticesTaken(row.botId)
     const like = (other: BotActivationRow) => JSON.stringify([noticeClass(other), noticeDeviceKey(other), this.ownerBotOf(other) !== undefined, this.webhookRooted(other)])
     const own = like(row)
-    return this.store.laneActivations(row.botId, 'chat', ['queued']).filter((other) => !taken.has(other.id) && like(other) === own && !this.waitsForOwnerTurn(other))
+    return this.store.laneActivations(row.botId, 'chat', ['queued']).filter((other) => !taken.has(other.id) && like(other) === own && this.sameStarter(other, row) && !this.waitsForOwnerTurn(other))
   }
 
   /**
@@ -3140,7 +3151,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row || !result || this.noticesTaken(row.botId).has(row.id)) return
     for (const [readerId, read] of this.resultsRead) {
       const reader = read.has(result) ? this.store.activation(readerId) : undefined
-      if (!reader || reader.botId !== row.botId || reader.status === 'failed' || reader.status === 'cancelled') continue
+      if (!reader || reader.botId !== row.botId || !this.sameStarter(reader, row) || reader.status === 'failed' || reader.status === 'cancelled') continue
       if (reader.status === 'done') this.store.moveActivation(row.id, ['queued'], 'cancelled', { endReason: MERGED_END_REASON })
       else this.store.addMergedNotices(readerId, [row.id])
       return
@@ -4530,7 +4541,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const taken = new Set(outstanding.flatMap((entry) => entry.ids))
     const regive = live.compactions > live.regiven && !outstanding.some((entry) => entry.regiveFor !== undefined) ? this.regiveText(row) : undefined
     // A run's notes, or the owner's messages that joined a chat turn while it answers (`joinChatTurnInTx`).
-    const notes = live.deadline - this.now() >= 2 * ACTIVE_TIME_CHUNK_MS
+    // Once somebody else's answer waits for the next turn, notes wait with it.
+    const notes = live.deadline - this.now() >= 2 * ACTIVE_TIME_CHUNK_MS && !this.store.activation(row.id)?.trigger.nextStarter
       ? this.store.pendingWorkNotes(row.id).filter((note) => !taken.has(note.id))
       : []
     // Its subagents that ended since it last looked (`untoldSubagentRuns`, kept in bots.db), each told once.
@@ -6813,7 +6825,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Asked under more than the bot has now: the dispatch ends, and the turn with it, its card withdrawn and its chat free.
       this.live.get(activationId)?.controller.abort(new BotWallAbort())
       const row = this.store.activation(activationId)
-      if (row) this.endUnderGrant(row.botId, 'grant_replaced', undefined, { only: activationId })
+      if (row) this.endUnderGrant(row.botId, 'grant_replaced', row.trigger.starter, undefined, { only: activationId })
       return { kind: 'ended' }
     }
     this.afterWall(activationId, raised)
@@ -7984,7 +7996,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       console.warn('the bot draft was left as it was', { botId, error: error instanceof Error ? error.message : String(error) })
     }
     // After the caller's transaction (Remove forgets the switch-off in it): what still waits under the wider grant ends.
-    this.store.db.afterCommit(() => this.endUnderGrant(botId, 'grant_replaced', digest, { runningGoesOn: true }))
+    this.store.db.afterCommit(() => this.endUnderGrant(botId, 'grant_replaced', 'local', digest, { runningGoesOn: true }))
     this.changed({ botId })
   }
 
@@ -8265,7 +8277,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       if (next.status === 'waiting_grant') {
         // Asked under more than the bot has now (decided as it moved to its cards): its cards are withdrawn, and it ends.
-        if (!waits) return this.endUnderGrant(row.botId, 'grant_replaced', undefined, { only: row.id })
+        if (!waits) return this.endUnderGrant(row.botId, 'grant_replaced', row.trigger.starter, undefined, { only: row.id })
         this.changed({ botId: row.botId, activationId: row.id })
         try { for (const wall of openWalls) this.events.emit('escalation', this.escalationSummary(wall)) } catch { /* listeners never undo it */ }
         this.pumpLater(row.botId)
@@ -8813,6 +8825,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // reading updates: a failed previous turn is not a permanent ending once this path accepts it.
       // This and the dispatch insert commit together, or both roll back if prompt assembly fails.
       if (!this.store.moveActivation(row.id, [current.status], 'running', { endReason: null, ...(groupThread ? { threadId: groupThread } : {}) })) return { kind: 'none' }
+      // Somebody else's answer waited for this turn: it is theirs. A usage retry repeats the last one, without it.
+      if (current.trigger.nextStarter && !input.usageRetry) this.store.setStarter(row.id, readStarter(current.trigger.nextStarter))
       const waits = durableWork ? this.store.unreadWorkWaits(current.id) : []
       const actions = durableWork ? this.store.unreadWorkActions(current.id) : []
       const refusals = this.workRefusalUpdates(current.id)
@@ -10168,7 +10182,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
     }
     if (!runs || !TERMINAL_RUN_STATUSES.has(runs.getRun(delegation.childRunId)?.status ?? 'queued'))
-      void Promise.resolve(this.host.stopThread?.(record.threadId)).catch(() => {})
+      void Promise.resolve(this.host.stopThread?.(record.threadId, runs?.getRun(delegation.childRunId)?.starter ?? 'unknown')).catch(() => {})
     return noted({ subagent: record.spec.title, model: record.spec.model, state: 'stopped' })
   }
 
@@ -10555,7 +10569,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         try { runs!.markTerminal(run.runId, 'cancelled', { error: 'bot_dispatch_ended' }) } catch { /* it started meanwhile */ }
         continue
       }
-      void Promise.resolve(this.host.stopThread?.(consult.threadId)).catch(() => {})
+      void Promise.resolve(this.host.stopThread?.(consult.threadId, run.starter)).catch(() => {})
     }
     if (!runs) return
     for (const turn of this.subagentRecords(row.id).flatMap((record) => record.turns)) {
@@ -10566,7 +10580,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         try { runs.markTerminal(run.runId, 'cancelled', { error: 'bot_dispatch_ended' }) } catch { /* it started meanwhile */ }
         continue
       }
-      void Promise.resolve(this.host.stopThread?.(turn.delegation.childThreadId)).catch(() => {})
+      void Promise.resolve(this.host.stopThread?.(turn.delegation.childThreadId, run.starter)).catch(() => {})
     }
   }
 
@@ -10691,7 +10705,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * with `thread_trashed`, its escalations close, and its dispatch and consults stop. Idempotent,
    * so the index projection runs it again after the move. Restoring never revives an activation.
    */
-  beforeTrash(threadIds: readonly string[], options: { retireContexts?: boolean } = {}): BotActivationRow[] {
+  beforeTrash(threadIds: readonly string[], by: Starter, options: { retireContexts?: boolean } = {}): BotActivationRow[] {
     // Ordinary threads never touch bots.db, so an unreadable bots.db never blocks their trash.
     const ours = threadIds.filter((threadId) => this.known.has(threadId) || this.roleOrHomeOf(threadId))
     if (!ours.length) return []
@@ -10714,7 +10728,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return rows
     })
     for (const row of ended) {
-      void this.stopRun(row)
+      void this.stopRun(row, by)
       this.cleanup({ ...row, status: 'cancelled' })
       this.changed({ botId: row.botId, activationId: row.id })
     }
@@ -10722,23 +10736,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return ended
   }
 
-  afterTrash(threadIds: readonly string[]): void {
-    this.beforeTrash(threadIds)
+  afterTrash(threadIds: readonly string[], by: Starter): void {
+    this.beforeTrash(threadIds, by)
   }
 
   /**
    * Before a thread goes to the trash: ends the activations it belongs to and waits until their
    * runs have stopped, so the trash's own idle check does not refuse it. Never throws.
    */
-  async quiesceForTrash(threadIds: readonly string[]): Promise<boolean> {
+  async quiesceForTrash(threadIds: readonly string[], by: Starter): Promise<boolean> {
     let ended: BotActivationRow[]
     try {
-      ended = this.beforeTrash(threadIds, { retireContexts: false })
+      ended = this.beforeTrash(threadIds, by, { retireContexts: false })
     } catch (error) {
       console.warn('bot activations could not be ended for the trash', { error: error instanceof Error ? error.message : String(error) })
       return true
     }
-    return this.stopAndWait(ended)
+    return this.stopAndWait(ended, by)
   }
 
   /**
@@ -10884,9 +10898,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** `BotExecutionPort.stopBotWork`: a Stop of the work's row in the thread tree stops the work as `work_stop` does. */
-  async stopBotWork(activationId: string): Promise<'stopped' | 'ended' | 'not_found'> {
+  async stopBotWork(activationId: string, by: Starter): Promise<'stopped' | 'ended' | 'not_found'> {
     const row = this.store.activation(activationId)
-    return row ? this.stopWork(row.botId, activationId) : 'not_found'
+    return row ? this.stopWork(row.botId, activationId, by) : 'not_found'
   }
 
   /**
@@ -11240,7 +11254,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Mousse stopped after the turn reached its cards under a grant no longer in place, before it was ended (or before
       // a narrowing ended it): decided now as when it reached them, so no stale card holds the chat.
       if (!this.waitsUnderActiveGrant(row)) {
-        this.endUnderGrant(row.botId, this.store.activeGrant(row.botId) ? 'grant_replaced' : 'grant_revoked', undefined, { only: row.id })
+        this.endUnderGrant(row.botId, this.store.activeGrant(row.botId) ? 'grant_replaced' : 'grant_revoked', row.trigger.starter, undefined, { only: row.id })
         return
       }
       if (this.store.escalations({ activationId: row.id, status: 'open' }).some((ask) => ask.mode === 'wall')) return
@@ -11979,8 +11993,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         continue
       }
       // A bot not shared with this computer refuses news; it is answered through the outbox instead (`botOutbox.ts`).
-      if (this.replyRights(row.botId).some((right) => right.messageId === mark.messageId) && !this.otherBots(row.botId).some((bot) => bot.botId === sender.botId)) continue
-      const port = this.host.otherComputersBots?.()
+      if (this.replyRights(row.botId).some((right) => right.messageId === mark.messageId) && !this.otherBots(row.botId, row.trigger.starter).some((bot) => bot.botId === sender.botId)) continue
+      const port = this.host.otherComputersBots?.(row.trigger.starter)
       if (port?.news) void port.news(elsewhere.node, elsewhere.id, { from, messageId: mark.messageId, newsId, news }).catch(failed)
     }
   }
@@ -12056,7 +12070,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** The Mousse version `node` last said it runs, or undefined when it never said. */
   private computerVersionOf(node: string): string | undefined {
     try {
-      return this.host.otherComputersBots?.()?.computerVersion?.(node)
+      return this.host.otherComputersBots?.('unknown')?.computerVersion?.(node)
     } catch {
       return undefined
     }
@@ -12065,7 +12079,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** The name this computer knows `node` by, or undefined. */
   private computerNameOf(node: string): string | undefined {
     try {
-      return this.host.otherComputersBots?.()?.computerName(node) ?? this.host.deviceName?.(node)
+      return this.host.otherComputersBots?.('unknown')?.computerName(node) ?? this.host.deviceName?.(node)
     } catch {
       return undefined
     }
@@ -12097,7 +12111,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!registry || registry.deletedAt || !this.channelOpen(botId)) return { bots: [], sent: [] }
     this.expireOutbox(botId)
     const since = this.now() - REACH_KNOWN_MS
-    const listed = new Set([this.botName(botId) ?? '', ...this.otherBots(botId).map((bot) => bot.name)].map((name) => name.trim().toLowerCase()))
+    const listed = new Set([this.botName(botId) ?? '', ...this.otherBots(botId, 'local').map((bot) => bot.name)].map((name) => name.trim().toLowerCase()))
     const known = new Map<string, ReachKnown>()
     for (const local of this.store.listRegistry().filter((row) => !row.deletedAt)) {
       for (const row of this.store.all("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'reach-known:*'", local.botId) as Array<{ value: unknown }>) {
@@ -12194,6 +12208,24 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return { kind: 'tag', id: `tag:${name.replace(/\s+/g, ' ').trim()}`, name: name.replace(/\s+/g, ' ').trim() }
   }
 
+  /**
+   * The bot of another computer `named` means, listed or with a message to answer, that work of `starter` may not reach
+   * there, and why: said at once, for a message to it would wait here for a computer that may not take it.
+   */
+  private keptFrom(botId: string, starter: Starter, named: string): { id: string; name: string; why: OtherComputerBotRefusal } | undefined {
+    const port = this.host.otherComputersBots?.(starter)
+    if (!port?.stays) return undefined
+    const known = [
+      ...this.otherBots(botId, 'local').flatMap((bot) => bot.elsewhere ? [{ botId: bot.botId, name: bot.name, computer: bot.elsewhere.computer, node: bot.elsewhere.node }] : []),
+      ...this.replyTargets(botId).map((target) => ({ botId: target.id, name: target.name, computer: target.computer, node: target.right.node }))
+    ]
+    for (const { node, ...bot } of known) {
+      const why = botNamed(bot, named) ? port.stays(node) : undefined
+      if (why) return { id: bot.botId, name: bot.name, why }
+    }
+    return undefined
+  }
+
   private outboxEntry(botId: string, id: string): OutboxEntry | undefined {
     const value = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `${OUTBOX_KEY}${id}`)?.value
     return typeof value === 'string' ? this.outboxEntryOf(value) : undefined
@@ -12207,6 +12239,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return {
         id: read.id, kind: read.kind, toName: typeof read.toName === 'string' ? read.toName : '', text: read.text, at: read.at, state,
         declined: Array.isArray(read.declined) ? read.declined.filter((node): node is string => typeof node === 'string') : [],
+        starter: readStarter(read.starter),
         ...(typeof read.node === 'string' ? { node: read.node } : {}),
         ...(typeof read.to === 'string' ? { to: read.to } : {}),
         ...(typeof read.replyTo === 'string' ? { replyTo: read.replyTo } : {}),
@@ -12241,8 +12274,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return entry.state === 'waiting' && Date.parse(entry.at) + OUTBOX_WAIT_MS > this.now()
   }
 
-  /** Whether computer `node` may pull `entry`: a reply only the computer it waits for; a tag any that did not decline it. */
+  private mayReach(starter: Starter, node: string): boolean {
+    return this.host.mayReach?.(starter, node) ?? (starter === 'local' || starter === node)
+  }
+
+  /** Whether computer `node` may pull `entry`: a reply only the computer it waits for; a tag any that did not decline it. Asked at each pull whether the work of who wrote it may reach that computer. */
   private outboxFor_(entry: OutboxEntry, node: string): boolean {
+    if (!this.mayReach(entry.starter, node)) return false
     return entry.kind === 'tag' ? !entry.declined.includes(node) : entry.node === node
   }
 
@@ -12289,7 +12327,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (target.kind === 'reply' && this.repliesTo(botId, target.right.messageId) >= MAX_REPLIES_PER_MESSAGE)
       throw new BotEngineError('invalid_params', `You already answered ${target.name}'s message ${MAX_REPLIES_PER_MESSAGE} times. Nothing was sent: ${target.name} can write again, or tell your owner.`)
     const entry: OutboxEntry = {
-      id: messageId, kind: target.kind, toName: target.name, text: message, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [],
+      id: messageId, kind: target.kind, toName: target.name, text: message, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [], starter: row.trigger.starter,
       ...(target.kind === 'reply' ? { node, to, replyTo: target.right.messageId } : {}),
       // The owner's message that tagged the name, the newest the turn has read (one that joined it and is still unread is
       // not what it answers): a computer that carried that tag sends this one the same way.
@@ -12308,10 +12346,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * computer knows (`reachable`) shows its delivery as a quiet mark on the owner's message, and an `@word` that names no
    * bot (a handle, a package) leaves nothing behind. Never fails the owner's message.
    */
-  queueOwnerTags(botId: string, messageId: string, text: string): void {
+  queueOwnerTags(botId: string, messageId: string, text: string, starter: Starter): void {
     try {
       if (!text.includes('@') || !this.channelOpen(botId)) return
-      const known = [this.botName(botId) ?? '', ...this.otherBots(botId).map((bot) => bot.name)]
+      const known = [this.botName(botId) ?? '', ...this.otherBots(botId, 'local').map((bot) => bot.name)]
       // A chip of a bot of another computer (`<node>:<botId>`, no bot here by that id) waits too, though a bot here has
       // its name: another device's `@` list named exactly that one (`taggedBotIds`).
       const elsewhere = taggedBotIds(text).some((id) => {
@@ -12329,7 +12367,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const ref = reached ? parseQualifiedId(reached.id) : undefined
       const waitsFor = reached && ref ? { node: ref.node, botId: ref.id, name: reached.name } : undefined
       // The owner's message id goes with it, so a computer that carries it on can mark that message (`BotOutboxItem.messageId`).
-      this.writeOutbox(botId, { id, kind: 'tag', toName: '', text, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [], messageId, ...(waitsFor ? { waitsFor } : {}) })
+      this.writeOutbox(botId, { id, kind: 'tag', toName: '', text, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [], starter, messageId, ...(waitsFor ? { waitsFor } : {}) })
       this.changed({ botId })
     } catch (error) {
       console.warn("an owner's tag could not be kept for other computers", { botId, error: error instanceof Error ? error.message : String(error) })
@@ -12403,7 +12441,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const repeatSince = this.now() - BOT_MESSAGE_REPEAT_WINDOW_MS
     if (entries.some((entry) => entry.kind === 'thread_reply' && entry.state !== 'refused' && entry.node === ref.node && entry.thread === ref.id && entry.text === message && Date.parse(entry.at) >= repeatSince))
       throw new BotEngineError('bot_message_loop', 'You already sent that thread this same answer within the hour. Nothing was sent: that would be a loop. Tell your owner where things stand instead.')
-    this.writeOutbox(botId, { id, kind: 'thread_reply', node: ref.node, thread: ref.id, replyTo: right.messageId, toName: right.title, text: message, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [] })
+    this.writeOutbox(botId, { id, kind: 'thread_reply', node: ref.node, thread: ref.id, replyTo: right.messageId, toName: right.title, text: message, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [], starter: row.trigger.starter })
     this.changed({ botId })
     return { queued: true, replayed: false, left: left(right), until: new Date(Date.parse(right.at) + REPLY_WINDOW_MS).toISOString() }
   }
@@ -13295,8 +13333,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`OtherComputerBotRefusal`): no Bridge here, the bot not shared with this computer, its computer offline or too old,
    * its bot access for this one Off, or the bot there refusing it.
    */
-  async threadMessageElsewhere(node: string, botId: string, threadId: string, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }> {
-    const port = this.host.otherComputersBots?.()
+  async threadMessageElsewhere(node: string, botId: string, threadId: string, starter: Starter, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }> {
+    const port = this.host.otherComputersBots?.(starter)
+    const stays = port?.stays?.(node)
+    if (stays) throw stays
     const bot = port?.list().bots.find((row) => row.node === node && row.botId === botId)
     if (!port?.threadMessage || !bot) throw new OtherComputerBotRefusal('bot_not_shared', "That bot isn't shared with this computer, or its computer can't be reached from here. Nothing was sent.")
     const messageId = requestedMessageId(`thread:${threadId}`, input.requestKey)
@@ -13749,21 +13789,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * the jobs it handed off; the notices that wait, the owner's side and the bot's work go on. A turn of another bot, of
    * work, or one that already ended changes nothing.
    */
-  async stopChat(botId: string, activationId?: string): Promise<void> {
+  async stopChat(botId: string, activationId: string | undefined, by: Starter): Promise<void> {
     this.entry(botId)
     if (activationId !== undefined) {
       const row = this.store.activation(activationId)
       if (!row || row.botId !== botId || row.lane !== 'chat' || !chatTurnStoppable(row)) return
-      if (chatSideOf(row) === 'notices') return this.stopChatTurn(row.id)
+      if (chatSideOf(row) === 'notices') return this.stopChatTurn(row.id, by)
     }
     // A reply the owner's Pause cut off can be stopped too: it then never goes on at Resume.
     for (const row of this.store.laneActivations(botId, 'chat', [...CHAT_STOPPABLE]).filter((each) => chatSideOf(each) === 'owner' && chatTurnStoppable(each))) {
-      await this.stopChatTurn(row.id)
+      await this.stopChatTurn(row.id, by)
     }
   }
 
-  private async stopChatTurn(activationId: string): Promise<void> {
-    await this.stop(activationId)
+  private async stopChatTurn(activationId: string, by: Starter): Promise<void> {
+    await this.stop(activationId, by)
     const after = this.store.activation(activationId)
     if (after?.status === 'cancelled' && after.endReason === 'stopped') this.noteChatTurnEnd(after, 'stopped')
   }
@@ -13775,7 +13815,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * none starts in a freed slot meanwhile, and their runs are stopped (bounded). Scratch folders go once nothing runs in
    * them.
    */
-  private async endAll(rows: readonly BotActivationRow[], endReason: string, alsoInTx?: () => void): Promise<void> {
+  private async endAll(rows: readonly BotActivationRow[], endReason: string, by: Starter, alsoInTx?: () => void): Promise<void> {
     const ended = this.store.db.transaction(() => {
       const moved = rows.filter((row) => {
         if (!this.store.moveActivation(row.id, [row.status], 'cancelled', { endReason })) return false
@@ -13788,7 +13828,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const row of ended) {
       this.usageWaits.delete(row.id)
     }
-    const quiet = await this.stopAndWait(ended)
+    const quiet = await this.stopAndWait(ended, by)
     for (const row of ended) {
       if (quiet || row.status !== 'running') this.cleanup({ ...row, status: 'cancelled' })
       this.dropPack(row.id)
@@ -13812,15 +13852,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * ask and question is withdrawn, and every chat message is deleted. The journal and memory stay, so the bot still
    * remembers what was said. Other work goes on, and its report is posted into the cleared chat.
    */
-  async clearChat(botId: string): Promise<void> {
-    await this.clearChatBeforeResume(botId)
+  async clearChat(botId: string, by: Starter): Promise<void> {
+    await this.clearChatBeforeResume(botId, by)
     await this.pump(botId)
   }
 
-  private async clearChatBeforeResume(botId: string): Promise<void> {
+  private async clearChatBeforeResume(botId: string, by: Starter): Promise<void> {
     const ongoing = this.clearingChats.get(botId)
     if (ongoing) return ongoing
-    const clearing = Promise.resolve().then(() => this.clearChatRows(botId))
+    const clearing = Promise.resolve().then(() => this.clearChatRows(botId, by))
     this.clearingChats.set(botId, clearing)
     try {
       await clearing
@@ -13829,12 +13869,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  private async clearChatRows(botId: string): Promise<void> {
+  private async clearChatRows(botId: string, by: Starter): Promise<void> {
     this.entry(botId)
     const asking = new Set(this.store.openAsks(botId).map((ask) => ask.activationId))
     const waiting = this.store.laneActivations(botId, 'run', [...NOT_ENDED]).filter((row) =>
       row.status === 'waiting_grant' || (row.status === 'blocked' && (asking.has(row.id) || workWaitRule(row)?.waitsOnOwner(row, this.workWaitLookups))))
-    await this.endAll([...this.store.laneActivations(botId, 'chat', [...NOT_ENDED]), ...waiting], 'stopped', () => {
+    await this.endAll([...this.store.laneActivations(botId, 'chat', [...NOT_ENDED]), ...waiting], 'stopped', by, () => {
       this.store.withdrawAsks(botId)
       this.store.withdrawQuestions(botId)
       // A chat turn's held call outlived its turn: its card goes now, so nothing it holds is sent or holds back a request.
@@ -13860,7 +13900,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * journal, chat summary, search rows and run notes; the owner's entries and the bot's notes stay. The count of entries
    * that went.
    */
-  async wipeMemory(botId: string, keep?: 'saved'): Promise<number> {
+  async wipeMemory(botId: string, keep: 'saved' | undefined, by: Starter): Promise<number> {
     this.entry(botId)
     const memory = this.host.memory
     if (!memory) throw new BotEngineError('bots_unavailable', 'Bot memory is not available in this build.')
@@ -13875,7 +13915,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The answers of the owner's it relayed leave the threads they reached: their source, the history, is going.
     this.forgetAllRelayedAnswers(botId)
     // The chat turn is stopped first, so it copies nothing more into the history once it is gone.
-    await this.clearChatBeforeResume(botId)
+    await this.clearChatBeforeResume(botId, by)
     const removed = this.store.db.transaction(() => {
       const removed = memory.wipeHistory(botId)
       this.actions.forgetText(botId)
@@ -13893,12 +13933,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * leave the shared store, its chat is deleted, its memory goes, and the pause, failure count, stuck error and usage
    * limits are cleared as Resume clears them. Its name, look, permissions, model rows and custom slots stay.
    */
-  async resetBot(botId: string): Promise<void> {
+  async resetBot(botId: string, by: Starter): Promise<void> {
     this.entry(botId)
     // The answers of the owner's it relayed leave the threads they reached, and none not used yet can be used: their
     // source, the chat, is going. One a thread can't take now stays marked, and the next Forget, restore or start takes it.
     this.forgetAllRelayedAnswers(botId)
-    await this.endAll(this.store.activationsIn(botId, [...NOT_ENDED]), 'stopped', () => {
+    await this.endAll(this.store.activationsIn(botId, [...NOT_ENDED]), 'stopped', by, () => {
       this.store.withdrawAsks(botId)
       this.stopWatchersOf(botId)
       this.store.cancelReminders(botId)
@@ -13969,7 +14009,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   // -- The bot app tools' host (BotToolHost, §7.1) ----------------------------------------------
 
   /** What the bot app tools (WP3, WP6) reach the engine through. Lane and bot come from the thread, never from arguments. */
-  readonly tools: BotToolHost & { activationOf(threadId: string): ({ botId: string; activationId: string; lane: BotLane; memoryLane: BotLane; role: 'home' | BotThreadRole; outside: boolean; passwords?: string[]; dispatchId?: string }) | undefined } = {
+  readonly tools: BotToolHost & { activationOf(threadId: string): ({ botId: string; activationId: string; starter: Starter; lane: BotLane; memoryLane: BotLane; role: 'home' | BotThreadRole; outside: boolean; passwords?: string[]; dispatchId?: string }) | undefined } = {
     ownerAsks: this.ownerAskTools,
     viewChatAttachment: (botId, activationId, path) => this.service.viewChatAttachment(botId, activationId, path),
     activationOf: (threadId) => this.activationOf(threadId),
@@ -14017,7 +14057,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return row?.botId === botId && row.trigger.kind === 'work' ? this.workStarted(row, true) : undefined
       },
       list: (botId) => this.listWork(botId),
-      stop: (botId, workId) => this.stopWork(botId, workId),
+      stop: (botId, workId, starter) => this.stopWork(botId, workId, starter),
       note: (botId, workId, note, from) => this.noteWork(botId, workId, note, from),
       reach: (botId, workId) => this.noteReach(botId, workId),
       fromOwner: (botId, from) => this.noteFromOwner(botId, from)
@@ -14049,10 +14089,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
     },
     bots: {
-      list: (botId) => {
-        const listed = this.otherBots(botId)
+      list: (botId, starter) => {
+        const listed = this.otherBots(botId, starter)
         // The bots of other computers whose messages it may still answer, though they are not shared with this one.
-        const replyOnly = botId ? this.replyTargets(botId).filter((target) => !listed.some((bot) => bot.botId === target.id)) : []
+        const replyOnly = botId ? this.replyTargets(botId).filter((target) => this.mayReach(starter, target.right.node) && !listed.some((bot) => bot.botId === target.id)) : []
         return [...listed.map((bot) => ({
           botId: bot.botId,
           name: bot.name,
@@ -14068,9 +14108,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           replyOnly: { left: target.left, until: target.until }
         }))]
       },
-      elsewhere: () => this.computersElsewhere(),
+      elsewhere: (starter) => this.computersElsewhere(starter),
       channel: (botId, from, named) => {
-        const found = this.channelOf(botId, from, named)
+        const found = this.keptFrom(botId, this.starterOfId(from), named) ?? this.channelOf(botId, from, named)
         return found ? { botId: found.id, name: found.name } : undefined
       },
       send: (botId, from, input) => this.sendBotMessage(botId, from, input),
@@ -14084,7 +14124,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return job ? { jobId: job.id } : undefined
       },
       message: (botId, threadId, input) => this.threadMessage(botId, threadId, input),
-      messageElsewhere: (node, botId, threadId, input) => this.threadMessageElsewhere(node, botId, threadId, input),
+      messageElsewhere: (node, botId, threadId, starter, input) => this.threadMessageElsewhere(node, botId, threadId, starter, input),
       replyElsewhere: (botId, from, threadId, input) => this.replyToThreadElsewhere(botId, from, threadId, input)
     },
     wakes: {
@@ -14467,8 +14507,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (this.ownerAsks.currentAttempt(ask) || this.store.jobsOfOwnerAsk(botId, ask).some((job) => !job.endedAt))
           return { problem: `${ask} already has work, so it stays with you. Carry it on yourself.` }
         const named = to.replace(/\s+/g, ' ').trim()
-        const matches = this.otherBots(botId).filter((bot) => botNamed({ ...bot, computer: bot.elsewhere?.computer }, named))
-        if (matches.length !== 1) return { problem: `Name exactly one of your owner's other bots to hand it to (${this.otherBots(botId).map((bot) => botAddressName({ name: bot.name, computer: bot.elsewhere?.computer })).join(', ') || 'none'}).` }
+        const others = this.otherBots(botId, row.trigger.starter)
+        const matches = others.filter((bot) => botNamed({ ...bot, computer: bot.elsewhere?.computer }, named))
+        if (matches.length !== 1) return { problem: `Name exactly one of your owner's other bots to hand it to (${others.map((bot) => botAddressName({ name: bot.name, computer: bot.elsewhere?.computer })).join(', ') || 'none'}).` }
         const target = matches[0]!
         if (target.elsewhere)
           return { problem: `${target.name} is on ${target.elsewhere.computer}: an ask isn't handed to another computer. Tell your owner to message ${target.name} there instead.` }
@@ -14871,7 +14912,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.store.answerQuestion(questionId, answer, messageId, [question.status])) return false
     if (answer.by !== 'default') this.resetWorkWaitChain(question.activationId)
     // Work that waits goes on once every question it asked is answered: with all their answers at once.
-    if (this.deliverToRunningWorkInTx(questionId, messageId ?? undefined)) return true
+    if (this.deliverToRunningWorkInTx(questionId, messageId ?? undefined, starter)) return true
     this.workAnsweredInTx(question.activationId, questionId, starter)
     if (!this.store.workQuestionOpen(question.activationId)) this.store.wakeWork(question.activationId)
     return true
@@ -14879,29 +14920,44 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * Somebody answered what work waits on (its question, its held call `answered`): it goes on as theirs, and as nobody's
-   * known when it also goes on with an answer another gave, which it has not had yet. A Skip that took the default is an
-   * answer; a default taken because its time ran out is nobody's.
+   * known when it also goes on with an answer or a note another gave, which it has not had yet. A Skip that took the
+   * default is an answer; a default taken because its time ran out is nobody's. A turn that still runs stays whose it is.
    */
   private workAnsweredInTx(workId: string, answered: string, starter: Starter): void {
     const work = this.store.activation(workId)
     if (!work) return
-    const others = this.store.unreadWorkQuestions(workId).some((question) => question.id !== answered && (question.status === 'answered' || question.answer?.skipped))
+    const others = this.store.pendingWorkNotes(workId).length > 0
+      || this.store.unreadWorkQuestions(workId).some((question) => question.id !== answered && (question.status === 'answered' || question.answer?.skipped))
       || this.store.unreadWorkActions(workId).some((action) => action.id !== answered && action.card_json !== null && action.answered_at !== null)
-    this.store.setStarter(workId, others ? commonStarter([work.trigger.starter, starter]) : readStarter(starter))
+    const next = others ? commonStarter([this.starterOfWork(work), starter]) : readStarter(starter)
+    if (work.status === 'running') this.store.setNextStarter(workId, next)
+    else this.store.setStarter(workId, next)
+  }
+
+  /** Whose the work is from its next turn on: only what they add may join it. */
+  private starterOfWork(work: BotActivationRow): Starter {
+    return readStarter(work.trigger.nextStarter ?? work.trigger.starter)
+  }
+
+  /** Whether what `starter` adds may go into `work`'s turns. */
+  private joinsWork(work: BotActivationRow, starter: Starter): boolean {
+    const own = this.starterOfWork(work)
+    return this.host.runs()?.store.sameStarter(own, starter) ?? own === starter
   }
 
   /**
    * A question work asked without waiting (`wait: false`), answered or defaulted while that work still runs: the answer
    * goes into the running turn as a note naming the question (at its next step, or when the turn ends), and the question
    * counts as read, so the work does not stop on it at the turn's end and no continuation carries it again. Inside the
-   * caller's transaction. False when the answer goes the usual way: the work waits on the question, or is not running.
+   * caller's transaction. False when the answer goes the usual way: the work waits on the question, is not running, or
+   * somebody else (`starter`; absent: a default nobody took) answered, whose answer waits for a turn of its own.
    */
-  private deliverToRunningWorkInTx(questionId: string, messageId?: string): boolean {
+  private deliverToRunningWorkInTx(questionId: string, messageId?: string, starter?: Starter): boolean {
     const question = this.store.question(questionId)
     if (!question || question.lane !== 'run' || !keepsWorking(question.spec) || question.readAt !== null) return false
     if (question.status !== 'answered' && question.status !== 'defaulted') return false
     const work = this.store.activation(question.activationId)
-    if (work?.status !== 'running') return false
+    if (work?.status !== 'running' || (starter !== undefined && !this.joinsWork(work, starter))) return false
     const line = this.workAnswerOf(question)
     // The note goes with the owner's answer on Forget (`from_message`), and the line with the question (`answer_json.sent`).
     this.store.addWorkNote(work.id, work.botId, openQuestionAnswerNote(question.id, line), messageId)
@@ -14912,16 +14968,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * The owner answers late a work question the bot already went on with its default for, while the work still runs or
    * waits: their row belongs to the work, the answer is kept with the default (`late`), and the work gets it as a note
-   * (its steer), so it can change course; work that waits goes on for `starter`, who answered. Inside the caller's
-   * transaction; false when it can't (not defaulted, read, or answered late already).
+   * (its steer), so it can change course; work that waits goes on for `starter`, who answered, and so does running work
+   * somebody else started, with its next turn. Inside the caller's transaction; false when it can't (not defaulted, read,
+   * or answered late already).
    */
   lateWorkAnswerInTx(questionId: string, late: { choice?: string; text?: string; tapped?: true }, messageId: string, starter: Starter): boolean {
     const question = this.store.question(questionId)
     if (!question || question.lane !== 'run' || question.status !== 'defaulted' || question.readAt === null || question.answer?.late) return false
     if (!this.store.lateAnswer(questionId, late, messageId)) return false
     this.resetWorkWaitChain(question.activationId)
+    const work = this.store.activation(question.activationId)
+    if (work && (work.status !== 'running' || !this.joinsWork(work, starter))) this.workAnsweredInTx(work.id, questionId, starter)
     this.store.addWorkNote(question.activationId, question.botId, lateWorkNote(late.choice ?? late.text ?? ''), messageId)
-    if (this.store.activation(question.activationId)?.status !== 'running') this.workAnsweredInTx(question.activationId, questionId, starter)
     return true
   }
 
@@ -15138,13 +15196,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** `work_stop` (and the work line's Stop): one run of this bot ends; the chat is never stopped this way. */
-  async stopWork(botId: string, workId: string): Promise<'stopped' | 'ended' | 'not_found'> {
+  async stopWork(botId: string, workId: string, by: Starter): Promise<'stopped' | 'ended' | 'not_found'> {
     // A background command is work too: its line in the chat stops it the same way.
     if (this.watchers.has(workId)) return this.stopWatcher(botId, workId) ? 'stopped' : 'not_found'
     const row = this.store.activation(workId)
     if (!row || row.botId !== botId || row.lane !== 'run') return 'not_found'
     if (ENDED_ACTIVATION_STATUSES.has(row.status)) return 'ended'
-    await this.stop(workId)
+    await this.stop(workId, by)
     return 'stopped'
   }
 
@@ -15165,10 +15223,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * `work_note`: something the owner added, for work that runs or waits. Waiting work gets it with its request. Running
    * work gets it at its turn's next step when its runtime takes notes while it runs (`steerFor`), else when its current
-   * turn ends, before it reports (`advance`); `noteReach` says which. Ended work can't take it, nor work that waits for
-   * the owner's answer to its question: the answer is the way on (`question_answer`).
+   * turn ends, before it reports (`advance`); `noteReach` says which. Ended work can't take it, nor work somebody else
+   * started, nor work that waits for the owner's answer to its question: the answer is the way on (`question_answer`).
    */
-  noteWork(botId: string, workId: string, note: string, from?: string, requestKey?: string, own = false): 'noted' | 'held' | 'ended' | 'not_found' | 'question' | 'approval' | 'waiting' {
+  noteWork(botId: string, workId: string, note: string, from?: string, requestKey?: string, own = false): BotWorkNoteOutcome {
     const text = note.trim()
     const row = this.store.activation(workId)
     if (!row || row.botId !== botId || row.lane !== 'run' || !text) return 'not_found'
@@ -15178,6 +15236,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const noteTurn = from ? this.store.activation(from) : undefined
       const owners = !own && noteTurn?.botId === botId && ownerChatTurn(noteTurn)
       if (ENDED_ACTIVATION_STATUSES.has(current.status)) return 'ended' as const
+      if (noteTurn && !this.joinsWork(current, noteTurn.trigger.starter)) return 'other_starter' as const
       const wait = workWaitRule(current)
       if (current.status === 'blocked' && wait && !wait.takesNotes(current)) return wait.noteRefusal
       // Only work that will take it: waiting, running, or waiting to go on. Other paused or blocked work may never continue.
@@ -15391,7 +15450,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (this.store.workWait(from)?.status === 'waiting') throw new BotEngineError('invalid_params', 'This work already has a wait. End your turn; it carries on by itself.')
     }
     const chain = this.wakeAllowance(botId, from, workWait)
-    const event = input.event ? await this.checkedWakeEvent(botId, input.event) : null
+    const event = input.event ? await this.checkedWakeEvent(botId, input.event, this.starterOfId(from)) : null
     const now = this.now()
     const createdAt = new Date(now).toISOString()
     let dueAt: string
@@ -15975,7 +16034,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   // sender as news (`relayNews`).
 
   /** The owner's other bots, as `bot_list` names them: each one's name, what it does, and whether it is paused. */
-  private otherBots(botId: string): OtherBot[] {
+  private otherBots(botId: string, starter: Starter): OtherBot[] {
     const here = this.store.listRegistry().filter((row) => row.botId !== botId).flatMap((row): OtherBot[] => {
       const entry = this.host.definitions.get(row.botId)
       if (!entry) return []
@@ -15983,7 +16042,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return [{ botId: row.botId, name: definition.name, does: plainLabel(definition.description, 200), paused: Boolean(row.pausedReason) }]
     })
     // The owner's bots on their other computers that let this computer reach them, named by their qualified ids.
-    const elsewhere = this.elsewhereNow()?.bots ?? []
+    const elsewhere = this.elsewhereNow(starter)?.bots ?? []
     return [...here, ...elsewhere.map((bot): OtherBot => ({
       botId: bot.id,
       name: bot.name,
@@ -15994,9 +16053,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** What this computer keeps of the owner's other computers' bots now; undefined while Bridge is off or it can't be read. */
-  private elsewhereNow(): ReturnType<OtherComputersBotsPort['list']> | undefined {
+  private elsewhereNow(starter: Starter): ReturnType<OtherComputersBotsPort['list']> | undefined {
     try {
-      return this.host.otherComputersBots?.()?.list()
+      return this.host.otherComputersBots?.(starter)?.list()
     } catch {
       return undefined
     }
@@ -16006,8 +16065,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The owner's other computers whose bots this one's bots can't message now, and why (`bot_list`): one with bots
    * listed is left out, as its bots say it.
    */
-  private computersElsewhere(): Array<{ computer: string; status: OtherComputerBotsStatus; note: string }> {
-    return (this.elsewhereNow()?.computers ?? []).flatMap((c) => c.status === 'reached' ? [] : [{ computer: c.computer, status: c.status, note: otherComputerNote(c.status, c.computer) }])
+  private computersElsewhere(starter: Starter): Array<{ computer: string; status: OtherComputerBotsStatus; note: string }> {
+    return (this.elsewhereNow(starter)?.computers ?? []).flatMap((c) => c.status === 'reached' ? [] : [{ computer: c.computer, status: c.status, note: otherComputerNote(c.status, c.computer) }])
   }
 
   /**
@@ -16093,16 +16152,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!message) throw new BotEngineError('invalid_params', 'A message to a bot needs content.')
     const maxChars = this.guardrails().botMessageMaxChars
     if (message.length > maxChars) throw new BotEngineError('invalid_params', `A message to another bot is at most ${maxChars} characters. Shorten it; nothing was sent.`)
-    const others = this.otherBots(botId)
+    const others = this.otherBots(botId, row.trigger.starter)
     const named = input.to.replace(/\s+/g, ' ').trim()
     const matches = others.filter((bot) => botNamed({ ...bot, computer: bot.elsewhere?.computer }, named))
     if (!matches.length) {
+      const kept = this.keptFrom(botId, row.trigger.starter, named)
+      if (kept) throw new BotEngineError(kept.why.code, kept.why.message)
       // A bot whose message this one may answer, or one the owner tagged by name: it waits here for its computer to pick
       // it up (`botOutbox.ts`).
       const channel = this.channelOf(botId, from, named)
       if (channel) return this.queueOutbox(botId, row, channel, message, messageId)
       // Their other computers whose bots can't be messaged now say why, so a bot left out there is never just missing.
-      const why = this.computersElsewhere().map((c) => ` ${c.note}`).join('')
+      const why = this.computersElsewhere(row.trigger.starter).map((c) => ` ${c.note}`).join('')
       throw new BotEngineError('bot_not_found', others.length
         ? `Your owner has no other bot named "${plainLabel(named, 60)}". Their other bots: ${others.map((bot) => botAddressName({ name: bot.name, computer: bot.elsewhere?.computer })).join(', ')}.${why} Nothing was sent.`
         : `Your owner has no other bots you can message.${why} Nothing was sent: tell your owner instead.`)
@@ -16210,7 +16271,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** Sends a message to a bot of another computer; why it did not go, in words for the sending bot. */
   private async sendElsewhere(botId: string, target: NonNullable<OtherBot['elsewhere']>, message: OtherComputerBotMessage, turn?: string): Promise<{ replayed?: true }> {
-    const port = this.host.otherComputersBots?.()
+    const port = this.host.otherComputersBots?.(this.starterOfId(turn))
     if (!port) throw new BotEngineError('computer_offline', `${target.computer} can't be reached from here now. Nothing was sent: tell your owner instead.`)
     // Kept before it goes, so news from that bot there is taken however soon it comes (`receiveRelayNews`); then marked
     // with how the send went, so a send refused or cut off takes no news.
@@ -16316,15 +16377,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * The bots the owner's messages in turn `activationId` of bot `botId` tag with a chip of a bot of another computer: the
    * name, spaces folded, and whether that message waits in the outbox for its computer (`queueOwnerTags` keeps none while
-   * the bot's switch is off or its outbox is full).
+   * the bot's switch is off or its outbox is full, and one whose writer's work stays here waits in vain).
    */
   private taggedElsewhere(botId: string, activationId: string): Array<{ name: string; queued: boolean }> {
     const rows = this.store.all("SELECT id, text FROM bot_messages WHERE activation_id = ? AND author = 'owner'", activationId) as Array<{ id: string; text: unknown }>
     return rows.flatMap((row) => {
-      const queued = Boolean(this.outboxEntry(botId, uuidFrom(`owner-tag:${botId}:${row.id}`)))
+      const entry = this.outboxEntry(botId, uuidFrom(`owner-tag:${botId}:${row.id}`))
       return taggedBots(String(row.text ?? '')).flatMap((tag) => {
         const ref = parseQualifiedId(tag.id)
-        return ref && !this.store.registry(ref.id) ? [{ name: tag.name.replace(/\s+/g, ' ').trim(), queued }] : []
+        return ref && !this.store.registry(ref.id) ? [{ name: tag.name.replace(/\s+/g, ' ').trim(), queued: Boolean(entry && this.mayReach(entry.starter, ref.node)) }] : []
       })
     })
   }
@@ -16336,7 +16397,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private taggedElsewhereWords(botId: string, tagged: { name: string; queued: boolean }): string {
     const { name } = tagged
     if (!tagged.queued) return `Your owner tagged ${name} on another computer, and this computer can't pass a message to it now. Nothing was offered: tell your owner plainly that ${name} can't be reached from here.`
-    const listed = this.otherBots(botId).some((bot) => bot.name.replace(/\s+/g, ' ').trim().toLowerCase() === name.toLowerCase())
+    const listed = this.otherBots(botId, 'local').some((bot) => bot.name.replace(/\s+/g, ' ').trim().toLowerCase() === name.toLowerCase())
     const more = listed ? 'Nothing was offered: tell your owner their message went to it.' : `To add something, use thread_send to bot:${name}: it waits until that computer picks it up. Nothing was offered.`
     return `Your owner tagged ${name} on another computer, and their message goes to ${name} there by itself, so there is nothing to offer. ${more}`
   }
@@ -16370,7 +16431,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private deviceName(node: string): string {
     let name: string | undefined
     try {
-      name = this.host.otherComputersBots?.()?.computerName(node) ?? this.host.deviceName?.(node)
+      name = this.host.otherComputersBots?.('unknown')?.computerName(node) ?? this.host.deviceName?.(node)
     } catch {
       name = undefined
     }
@@ -16560,7 +16621,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return set
     }
     const message = hold.payload as HeldBotMessage
-    const target = this.otherBots(hold.botId).find((bot) => bot.botId === message.to)
+    const target = this.otherBots(hold.botId, this.starterOfId(message.turn)).find((bot) => bot.botId === message.to)
     if (!target) throw new BotEngineError('bot_not_found', `${message.toName} is no longer one of your owner's bots.`)
     if (target.paused) throw new BotEngineError('bot_paused', `${target.name} is paused.`)
     if (target.elsewhere) {
@@ -16589,7 +16650,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * A wake's event as it is kept, once it is one the bot may wait on and still to come: a thread the bot can see that is
    * working now (with its title), or an open pull request of a repository the owner has as a project.
    */
-  private async checkedWakeEvent(botId: string, event: BotWakeEvent): Promise<BotWakeEvent> {
+  private async checkedWakeEvent(botId: string, event: BotWakeEvent, starter: Starter): Promise<BotWakeEvent> {
     // A watcher is started by `watch_start`, never set as a wake.
     if (event.kind === 'watcher') throw new BotEngineError('invalid_params', 'Start a background command with watch_start.')
     let checked: BotWakeEvent | { problem: string }
@@ -16602,7 +16663,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (event.on === 'archived') throw new BotEngineError('invalid_params', 'A wake on a thread on another computer waits for its turn (turn) or for it to be done (settled); its archive there is not seen from here.')
         let seen: Awaited<ReturnType<NonNullable<BotEngineHost['remoteWakeThread']>>>
         try {
-          seen = await this.host.remoteWakeThread(event.threadId)
+          seen = await this.host.remoteWakeThread(event.threadId, starter)
         } catch (error) {
           throw new BotEngineError('invalid_params', `Thread ${event.threadId} can't be read now (${error instanceof Error ? error.message : String(error)}). Try again later, or use thread_wait.`)
         }
@@ -16629,13 +16690,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     await this.wakeEvents.check(only, now.getTime())
   }
 
-  /** Whether a bot's wake still waits on thread `threadId` (a thread on another computer is followed there only while one does). */
-  waitsOnThread(threadId: string): boolean {
-    try {
-      return this.store.waitingEventWakes().some((wake) => wake.event?.kind === 'thread' && wake.event.threadId === threadId)
-    } catch {
-      return true
-    }
+  /** Who set the wakes that still wait on thread `threadId` (one on another computer is followed there only while one does). */
+  waitingOnThread(threadId: string): Starter[] {
+    return this.store.waitingEventWakes().flatMap((wake) => wake.event?.kind === 'thread' && wake.event.threadId === threadId ? [wake.starter] : [])
   }
 
   /** A thread's run ended (`ended`: its outcome, from its terminal event): the wakes waiting on that thread look now. */
@@ -17042,7 +17099,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (question.lane === 'run') {
       const applied = this.store.db.transaction(() => {
         if (!this.store.defaultQuestion(question.id, answer)) return false
-        if (this.deliverToRunningWorkInTx(question.id)) return true
+        if (this.deliverToRunningWorkInTx(question.id, undefined, skippedBy)) return true
         if (skippedBy) this.workAnsweredInTx(question.activationId, question.id, skippedBy)
         if (!this.store.workQuestionOpen(question.activationId)) this.store.wakeWork(question.activationId)
         return true
@@ -17105,7 +17162,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * notices thread (both `role` home: a chat turn's), a run's on its own, a consult's on a context thread (`role` says
    * which thread called).
    */
-  activationOf(threadId: string): { botId: string; activationId: string; lane: BotLane; memoryLane: BotLane; role: 'home' | BotThreadRole; outside: boolean; passwords?: string[]; dispatchId?: string } | undefined {
+  activationOf(threadId: string): { botId: string; activationId: string; starter: Starter; lane: BotLane; memoryLane: BotLane; role: 'home' | BotThreadRole; outside: boolean; passwords?: string[]; dispatchId?: string } | undefined {
     try {
       const thread = this.store.get('SELECT bot_id, role, key, activation_id FROM bot_threads WHERE thread_id = ?', threadId)
       if (!thread) return undefined
@@ -17129,7 +17186,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const dispatchId = this.live.get(row.id)?.dispatchId
       const outside = this.hasReadOutside(row)
       const passwords = outside ? this.passwordsAllowed(row.id) : []
-      return { botId, activationId: row.id, lane: row.lane, memoryLane: memoryLaneOf(row), role, outside, ...(passwords.length ? { passwords } : {}), ...(dispatchId ? { dispatchId } : {}) }
+      return { botId, activationId: row.id, starter: row.trigger.starter, lane: row.lane, memoryLane: memoryLaneOf(row), role, outside, ...(passwords.length ? { passwords } : {}), ...(dispatchId ? { dispatchId } : {}) }
     } catch {
       return undefined
     }
@@ -17868,6 +17925,8 @@ interface OutboxEntry {
   state: 'waiting' | 'delivered' | 'refused' | 'expired'
   /** `tag`: the computers that said they have no such bot. */
   declined: string[]
+  /** Whoever started the turn (or wrote the message) it is from. */
+  starter: Starter
   /** Its place among the bot's messages: they go in the order they were written. */
   seq?: number
   /** The owner's `tag` of a bot this computer knows (`reachable`): which, never sent across; and the owner's message. */

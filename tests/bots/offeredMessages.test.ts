@@ -179,10 +179,10 @@ describe('the owner sends an offered message from the PC', () => {
     expect(keptOnPc(alpha)).toHaveLength(1)
     expect(keptOnPc(beta)).toEqual([])
     // Alpha's chat cleared, and even Alpha deleted: still sent once, never again to Alpha or to another bot.
-    await pc.f.bots.service.chatClear(alpha)
+    await pc.f.bots.service.chatClear(alpha, 'local')
     expect(keptOnPc(alpha)).toEqual([])
     expect(await send(window, row, card, alpha)).toMatchObject({ state: 'delivered', replayed: true })
-    await pc.f.bots.service.delete(alpha)
+    await pc.f.bots.service.delete(alpha, 'local')
     await expect(send(window, row, card, beta)).rejects.toMatchObject({ code: 'offer_sent' })
     expect(keptOnPc(beta)).toEqual([])
     // Where it stands, read here alone.

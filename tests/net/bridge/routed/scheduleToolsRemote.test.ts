@@ -16,7 +16,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { parseQualifiedId } from '../../../../src/shared/threadRef'
 import { appToolRegistry, appTurn, refusalOf } from '../../../run/appToolsFixture'
@@ -27,7 +27,7 @@ let t: Awaited<ReturnType<typeof linked>>
 let projectThere: string
 let seq = 0
 
-const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { remoteComputers: RemoteComputersPort }).remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => (t.caller.orchestrator as unknown as { computerNames: RemoteComputersPort & ComputerNames }).computerNames
 const nameOf = (): string => portOf().computers()!.find((entry) => entry.node === t.node)!.name
 const jobThere = (qualified: string) => t.owner.scheduled.getJob(parseQualifiedId(qualified)!.id)
 const manual = (name: string, extra: Record<string, unknown> = {}) => ({ name, prompt: `Do ${name}`, schedule: { kind: 'manual' }, ...extra })

@@ -1,17 +1,18 @@
 import type { NodeId } from '../../shared/net'
-import { ME } from '../../shared/accessByPerson'
+import { ME, type Starter } from '../../shared/accessByPerson'
 import { cleanDeviceName } from '../../shared/bridge/deviceName'
 import type { MessageSender, ThreadSenders } from '../../shared/people'
 import { pairingsOf } from '../bridge/routed/deviceRuns'
 import type { MmsProfileServices } from '../MmsProfileServices'
+import { senderOf as startedBy } from '../run/delegation/sources'
 
 /** Read from at most this many records of a thread, the newest. */
 const RECORDS_MAX = 5_000
 
 /**
  * Who sent the messages of a thread here, for whoever asks: `caller`, another computer, or without it a window of this
- * one. The run log says it: a turn's `run.sent_from`, and a message that joined a running turn has `run.joined_from` with
- * its id. Only names are told, and to another computer never a nickname given here.
+ * one. A turn's run says who started it; a message that joined a running turn has `run.joined_from` with its id in the run
+ * log. Only names are told, and to another computer never a nickname given here.
  */
 export function threadSenders(services: MmsProfileServices, threadId: string, caller?: NodeId): ThreadSenders {
   const people = services.net.openedRuntime()?.people
@@ -30,29 +31,25 @@ export function threadSenders(services: MmsProfileServices, threadId: string, ca
   // Somebody else's computer asks: what was sent on this one is not theirs.
   const here: MessageSender | undefined = asker === ME ? undefined : { device: cleanDeviceName(services.netEngine.ownName()) }
   const senders: Record<string, MessageSender> = {}
-  const seen = new Set<string>()
   const add = (id: string, node: unknown): void => {
-    if (seen.has(id)) return
-    seen.add(id)
     if (typeof node === 'string' && !known.has(node as NodeId)) known.set(node as NodeId, senderOf(node as NodeId))
     const sender = typeof node === 'string' ? known.get(node as NodeId) : here
     if (sender) senders[id] = sender
   }
-  const records = store
-    .statement(
-      `SELECT type, run_id AS run, json_extract(payload, '$.node') AS node, json_extract(payload, '$.message') AS message FROM
-         (SELECT seq, type, run_id, payload FROM thread_events WHERE thread_id = ? AND type IN ('run.sent_from', 'run.joined_from') AND run_id IS NOT NULL ORDER BY seq DESC LIMIT ?)
-       ORDER BY seq`
-    )
-    .all(threadId, RECORDS_MAX) as Array<{ type: string; run: string; node: string | null; message: string | null }>
-  for (const { type, run, node, message } of records) {
-    if (type === 'run.sent_from') add(run, node)
-    else if (message) add(message, node)
+  const runs = store
+    .statement("SELECT run_id, source, starter FROM runs WHERE thread_id = ? AND starter != 'unknown' ORDER BY ordinal DESC LIMIT ?")
+    .all(threadId, RECORDS_MAX) as Array<{ run_id: string; source: string; starter: Starter }>
+  for (const run of runs) {
+    const node = startedBy(run)
+    if (node) add(run.run_id, node)
+    else if (here && run.starter === 'local' && (run.source === 'gui' || run.source === 'cli')) add(run.run_id, null)
   }
-  if (here)
-    for (const { run } of store
-      .statement("SELECT run_id AS run FROM runs WHERE thread_id = ? AND starter = 'local' AND source IN ('gui', 'cli') ORDER BY rowid DESC LIMIT ?")
-      .all(threadId, RECORDS_MAX) as Array<{ run: string }>)
-      add(run, null)
+  const joined = store
+    .statement(
+      `SELECT json_extract(payload, '$.message') AS message, json_extract(payload, '$.node') AS node FROM thread_events
+       WHERE thread_id = ? AND type = 'run.joined_from' ORDER BY seq DESC LIMIT ?`
+    )
+    .all(threadId, RECORDS_MAX) as Array<{ message: string | null; node: string | null }>
+  for (const { message, node } of joined) if (message) add(message, node)
   return { senders }
 }

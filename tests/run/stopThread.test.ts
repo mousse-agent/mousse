@@ -439,7 +439,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
     // Choosing the model is not a Stop: the provider stop it makes (the old provider's process ends) is setup.
     adapter.providerStops.length = 0
     parentId = created.id
-    const sent = await d.orch.send('Delegate it', false, { threadId: parentId, clientRequestId: 'go', awaitMode: 'ack' })
+    const sent = await d.orch.send('Delegate it', false, { threadId: parentId, starter: 'local', clientRequestId: 'go', awaitMode: 'ack' })
     await waitFor(() => Boolean(out.delegation?.delegationId) && (!options.queueFollowUp || Boolean(out.queued)) && (!options.secondChild || Boolean(out.second?.delegationId)), 'the parent to start its subagent')
     const delegation = d.engine.delegations.get(out.delegation.delegationId)!
     const childThreadId = delegation.childThreadId

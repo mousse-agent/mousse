@@ -22,7 +22,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { PlannedSettleNotice, SettleNotices } from '../../../../src/mms/orchestrator/settleNotices'
 import type { RunEngine } from '../../../../src/mms/run/RunEngine'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
@@ -45,7 +45,7 @@ const folder = (): string => {
 }
 
 const callerOrch = (): Loose => t.caller.orchestrator as unknown as Loose
-const portOf = (): RemoteComputersPort => callerOrch().remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => callerOrch().computerNames
 const service = (): SettleNotices => callerOrch().settleNotices
 const watchRow = (watchId: string): Loose => t.caller.runEngine.store.db.statement('SELECT * FROM thread_watches WHERE watch_id = ?').get(watchId) as Loose
 const noticesFor = (threadId: string) => delivered.filter((entry) => entry.threadId === threadId)

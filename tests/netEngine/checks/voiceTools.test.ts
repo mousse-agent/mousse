@@ -198,7 +198,9 @@ describe('voice tools in a voice chat held on another computer', () => {
     expect(host.mms.settings.get().speech).toEqual({ speed: 0.75 })
   }, 60_000)
 
-  it('a spoken steer from another device moves the tools there', async () => {
+  it('a spoken steer from another device of the same person moves the tools there', async () => {
+    // Both are the owner's phones: a steer joins only a turn of the same person.
+    vi.spyOn(host.mms.netEngine, 'isPhone').mockReturnValue(true)
     const here = voiceChatOn(listener, { ...VOICE })
     const there = voiceChatOn(bystander, { ...VOICE, speed: 2 })
     try {
@@ -213,6 +215,7 @@ describe('voice tools in a voice chat held on another computer', () => {
       })
       expect(speeds).toEqual([1, 2])
     } finally {
+      vi.mocked(host.mms.netEngine.isPhone).mockRestore()
       here.close()
       there.close()
     }

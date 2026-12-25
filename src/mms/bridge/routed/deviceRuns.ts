@@ -3,65 +3,24 @@ import { WORK_RUNNING, type Running } from '../../../shared/bridge/workRunning'
 import type { NodeId } from '../../../shared/net'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { runEngineTreeFacts, runLineage } from '../../run/webhookProvenance'
-import { cleanUpDevice } from './deviceCleanup'
-
-/** One turn that works here now for a device. */
-export interface DeviceRun {
-  threadId: string
-  runId: string
-  /** The turn the device itself started or wrote into, which this one comes from; itself, unless it is a subagent's or a later part of that work. */
-  root: { threadId: string; runId: string }
-}
+import type { RunRecord } from '../../run/types'
 
 /** A turn paused by a usage limit goes on by itself. */
 const LIVE = new Set(['starting', 'running', 'finalizing', 'paused'])
 
-/**
- * The turns at work now for the device `nodes` are the pairings of: those it started or wrote into, as each run's own
- * log says (`run.sent_from`), and what came of them, as subagents and the turns their results start.
- */
-export function runsOfDevice(
-  services: Pick<MmsProfileServices, 'runEngine'>,
-  nodes: readonly string[]
-): DeviceRun[] {
-  const engine = services.runEngine
-  const sentFrom = engine.store.db.statement(
-    `SELECT 1 FROM thread_events WHERE thread_id = ? AND run_id = ? AND type = 'run.sent_from'
-       AND json_extract(payload, '$.node') IN (SELECT value FROM json_each(?)) LIMIT 1`
-  )
-  const facts = runEngineTreeFacts(engine)
-  const ids = JSON.stringify(nodes)
-  return engine.store
-    .listNonTerminalRuns()
-    .filter((run) => LIVE.has(run.status))
-    .flatMap(({ threadId, runId }) => {
-      const root = runLineage(facts, runId).filter((run) => sentFrom.get(run.threadId, run.runId, ids)).at(-1)
-      return root ? [{ threadId, runId, root }] : []
-    })
-}
+/** The turns at work now that the device `nodes` are the pairings of started, or that came of what it started. */
+export const runsOfDevice = ({ runEngine }: Pick<MmsProfileServices, 'runEngine'>, nodes: readonly string[]): RunRecord[] =>
+  runEngine.store.listNonTerminalRuns().filter((run) => LIVE.has(run.status) && nodes.includes(run.starter))
 
-/**
- * Stops those turns, each from the thread the device wrote in, so nothing of that work wakes it again. A turn someone
- * else runs in that thread by now goes on: only the device's own work below it stops then.
- */
-export async function stopDeviceRuns(
-  services: Pick<MmsProfileServices, 'orchestrator' | 'runEngine'>,
-  runs: readonly DeviceRun[]
-): Promise<void> {
-  const { orchestrator, runEngine } = services
-  const reached = new Set<string>()
-  const stops: Array<Promise<unknown>> = []
-  for (const threadId of new Set(runs.map(({ root }) => root.threadId))) {
-    const runId = runs.find((run) => run.threadId === threadId)?.runId
-    if (!runId && runEngine.getActiveRun(threadId)) continue
-    for (const below of runEngine.subtreeDepths(threadId).keys()) reached.add(below)
-    stops.push(orchestrator.stopThread(threadId, 'remote', runId ? { runId } : {}))
+/** The thread a person knows the work of `threadId` by: the one its subagents belong to. */
+function leadOf({ runEngine }: MmsProfileServices, threadId: string): string {
+  const seen = new Set<string>()
+  for (let at = threadId; ; ) {
+    const above = runEngine.delegations.getLineage(at)
+    if (above?.relationship !== 'subagent' || seen.has(at)) return at
+    seen.add(at)
+    at = above.parentThreadId
   }
-  for (const { threadId, runId } of runs)
-    if (!reached.has(threadId)) stops.push(orchestrator.stopThread(threadId, 'remote', { runId }))
-  const failed = (await Promise.allSettled(stops)).find((stop) => stop.status === 'rejected')
-  if (failed) throw failed.reason
 }
 
 /** Every pairing with the device `node` is one of: a change of the device is a change of them all. */
@@ -73,22 +32,21 @@ export function pairingsOf(services: MmsProfileServices, node: NodeId): NodeId[]
 }
 
 /** How an answer names a thread it was asked about: nothing another computer could read more from. */
-const mark = (runId: string): string => createHash('sha256').update(runId).digest('hex').slice(0, 8)
+const mark = (threadId: string): string => createHash('sha256').update(threadId).digest('hex').slice(0, 8)
 
 /** Refuses with `work_running` until the person answered for every thread of `runs`. */
 function requireAnswer(
   services: MmsProfileServices,
-  runs: readonly DeviceRun[],
+  runs: readonly RunRecord[],
   running: Running
 ): void {
-  const roots = [...new Map(runs.map(({ root }) => [root.runId, root])).values()]
-  const marks = roots.map((root) => mark(root.runId))
+  const leads = [...new Set(runs.map((run) => leadOf(services, run.threadId)))]
+  const marks = leads.map(mark)
   const answered = running === 'ask' ? [] : running.runs.split(' ')
   if (marks.every((each) => answered.includes(each))) return
-  const name =
-    roots.length === 1 ? services.threads.getThread(roots[0]!.threadId)?.name : undefined
+  const name = leads.length === 1 ? services.threads.getThread(leads[0]!)?.name : undefined
   throw new DomainRpcError(WORK_RUNNING, 'Threads this device started are still running here.', {
-    count: roots.length,
+    count: leads.length,
     runs: marks.join(' '),
     ...(name ? { name } : {})
   })
@@ -103,7 +61,7 @@ export interface DeviceRemoval {
 }
 
 /**
- * Removes a device, asking first about what it runs here when `running` says so, and takes away what it leaves here (`cleanUpDevice`). Also when
+ * Removes a device, asking first about what it runs here when `running` says so, and takes away what it leaves here (`revokePerson`). Also when
  * the removal has started and could not finish: the device is served nothing from then on.
  */
 export async function removeDevice(
@@ -111,6 +69,8 @@ export async function removeDevice(
   { node, running, remove }: DeviceRemoval
 ): Promise<void> {
   const nodes = pairingsOf(services, node)
+  const { access } = services.net.runtime()
+  const before = access.personOf(node)
   const ask = (): void => {
     if (running) requireAnswer(services, runsOfDevice(services, nodes), running)
   }
@@ -121,12 +81,12 @@ export async function removeDevice(
     await remove(ask)
   } catch (error) {
     if (!engine || pairingsOf(services, node).some((each) => netEngine.serving(each))) throw error
-    await cleanUp()
+    await revoke()
     throw error
   }
-  await cleanUp()
+  await revoke()
 
-  async function cleanUp(): Promise<void> {
-    for (const each of nodes) await cleanUpDevice(services, each, { runs: true })
+  async function revoke(): Promise<void> {
+    await access.revokePerson({ before, after: null, nodes })
   }
 }

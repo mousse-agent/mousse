@@ -13,6 +13,9 @@ import { createOrchestrator } from './run/testOrchestrator'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { isExecutionLeaseHeld } from '../src/mms/queue/ThreadExecutionLease'
 
+/** These sessions name a run that is no row, so nobody is known to have started it: only the like may join it. */
+const NO_RUN = 'unknown'
+
 describe('OrchestratorService concurrent threads and queue', () => {
   let home: string
   let store: ThreadDataStore
@@ -93,7 +96,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
 
-    const item = orch.enqueueForThread(thread.id, 'please prefer tests', { starter: 'local' })
+    const item = orch.enqueueForThread(thread.id, 'please prefer tests', { starter: NO_RUN })
     expect(orch.promoteQueueItemToSteer(thread.id, item.id)).toBe(true)
     // The row is the steer: it waits as `steering` until the turn's delivery takes it, never drained as a later turn,
     // and the transcript gets its row only once the turn reads it.
@@ -158,9 +161,9 @@ describe('OrchestratorService concurrent threads and queue', () => {
     // Admitted, still setting up: no active turn yet.
     session.turnAdmitted = true
     session.admissionRunId = 'run-setup'
-    orch.enqueueForThread(thread.id, 'A', { starter: 'local' })
-    orch.enqueueForThread(thread.id, 'B', { starter: 'local' })
-    const c = orch.enqueueForThread(thread.id, 'C', { starter: 'local' })
+    orch.enqueueForThread(thread.id, 'A', { starter: NO_RUN })
+    orch.enqueueForThread(thread.id, 'B', { starter: NO_RUN })
+    const c = orch.enqueueForThread(thread.id, 'C', { starter: NO_RUN })
 
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
     expect(orch.listQueue(thread.id).find((item) => item.id === c.id)).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-setup' })
@@ -176,9 +179,9 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const session = orch.getOrCreateSession(thread.id)
     session.turnAdmitted = true
     session.admissionRunId = 'run-setup'
-    orch.enqueueForThread(thread.id, 'A', { starter: 'local' })
-    const b = orch.enqueueForThread(thread.id, 'B', { starter: 'local' })
-    const c = orch.enqueueForThread(thread.id, 'C', { starter: 'local' })
+    orch.enqueueForThread(thread.id, 'A', { starter: NO_RUN })
+    const b = orch.enqueueForThread(thread.id, 'B', { starter: NO_RUN })
+    const c = orch.enqueueForThread(thread.id, 'C', { starter: NO_RUN })
     expect(orch.promoteQueueItem(thread.id, b.id)).toEqual({ ok: true })
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
     ;(orch as unknown as { clearTurnAdmission: (s: unknown, runId: string, stopped: boolean) => void }).clearTurnAdmission(session, 'run-setup', true)
@@ -220,7 +223,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
-    expect(orch.steerThread(thread.id, 'local-fast', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
+    expect(orch.steerThread(thread.id, 'local-fast', undefined, undefined, undefined, undefined, { starter: NO_RUN })).toBe(true)
     expect(orch.listQueue(thread.id).find((i) => i.content === 'local-fast')).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-live' })
     expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })

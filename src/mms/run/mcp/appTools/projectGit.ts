@@ -116,7 +116,7 @@ async function remoteGit(host: AppToolHost, name: string, threadId: string, args
     return remoteRefusal('remote_unavailable', 'Threads on other computers need Mousse to be connected to your other computers (Settings → Devices).')
   const path = typeof args.path === 'string' ? args.path : ''
   if (name === 'git_diff' && !path.trim()) return { text: 'A file path is required.', isError: true }
-  const reach = remote.reach(ctx.caller.threadId, threadId)
+  const reach = remote.reach(ctx.caller, threadId)
   if (!reach.ok) return remoteRefusal(reach.code, reach.message, reach.computer ? { computer: reach.computer } : {})
   try {
     if (name === 'git_status') return { text: JSON.stringify(remoteStatusView(await remote.gitStatus(reach), reach), null, 2) }

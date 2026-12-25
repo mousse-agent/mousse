@@ -7,6 +7,8 @@ import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoic
 import { BOT_FILE_ACCESS_REFUSALS, isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import type { BotLevel } from '../../../shared/net/local'
+import type { Starter } from '../../../shared/accessByPerson'
+import { starterOfCaller } from '../../protocol/threadVisibility'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
 import {
@@ -245,6 +247,8 @@ export interface BotRouterOptions {
    * bot of a third computer (`BotCarrier.sent`): answered here for `bots.reach.list` of that chat, never asked there.
    */
   carried?(node: string, botId: string): BotTagDelivery[]
+  /** `starter` sends a bot of another computer a message from here (`BotCarrier.sending`); `answer` is that computer's. */
+  sending?(node: string, botId: string, text: string, starter: Starter, answer: Promise<unknown>): void
   /** Calls to other computers, on the transport their threads use (`ThreadRouter.client`). */
   client: Pick<RoutedClient, 'callBot' | 'botVersions' | 'takesBotSends' | 'sendToBot'>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
@@ -501,7 +505,7 @@ export class BotRouter implements BotRouterPort {
     const transferId = `trf_${randomUUID().replaceAll('-', '')}`
     const sourcePrepare = (): Promise<BotTransferPrepared> =>
       sourceNode === 'this_computer'
-        ? wrapLocal(() => requireLocal().transferPrepare(rawBotId, transferId))
+        ? wrapLocal(() => requireLocal().transferPrepare(rawBotId, transferId, 'local'))
         : (callPeer(sourceNode, 'bots.transfer.prepare', { botId: rawBotId, transferId }, { write: true, idem: `${transferId}:prepare` }) as Promise<BotTransferPrepared>)
 
     const sourceRead = (kind: 'bundle' | 'file', path: string | undefined, offset: number): Promise<BotTransferReadChunk> =>
@@ -511,7 +515,7 @@ export class BotRouter implements BotRouterPort {
 
     const sourceFinalize = (action: 'commit' | 'abort'): Promise<BotTransferFinalizeResult> =>
       sourceNode === 'this_computer'
-        ? wrapLocal(() => requireLocal().transferFinalize(rawBotId, transferId, action))
+        ? wrapLocal(() => requireLocal().transferFinalize(rawBotId, transferId, action, 'local'))
         : (callPeer(sourceNode, 'bots.transfer.finalize', { botId: rawBotId, transferId, action }, { write: true, idem: `${transferId}:finalize:${action}` }) as Promise<BotTransferFinalizeResult>)
 
     const targetStage = (
@@ -720,14 +724,18 @@ export class BotRouter implements BotRouterPort {
     // Nothing is kept here to send later: the client refuses a call to a computer it does not reach at once.
     const signal = ctx.connection?.lifetime
     if (method === 'bots.chat.list' && ref) return { result: await this.chatList(node, ref.id, owner, signal) }
-    if (files.length && ref) return { result: await this.sendWithFiles(node, ref.id, owner, files, signal) }
+    const sent = <T>(answer: Promise<T>): Promise<T> => {
+      if (sending && ref) this.options.sending?.(node, ref.id, typeof owner.text === 'string' ? owner.text : '', starterOfCaller(ctx.connection), answer)
+      return answer
+    }
+    if (files.length && ref) return { result: await sent(this.sendWithFiles(node, ref.id, owner, files, signal)) }
     let raw: unknown
     try {
-      raw = await this.options.client.callBot(node, method, owner, {
+      raw = await sent(this.options.client.callBot(node, method, owner, {
         write,
         ...(write && typeof params.clientRequestId === 'string' && params.clientRequestId ? { idem: params.clientRequestId } : {}),
         ...(signal ? { signal } : {})
-      })
+      }))
     } catch (error) {
       const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
       // Refused there for this computer's bot level: its setup greys now, and the level is asked again.

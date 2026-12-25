@@ -3259,7 +3259,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         refuseDelete(ctx, threadId)
         const lifecycle = await deleteStep('delete', () => ctx.mms.deleteThreadForGood(threadId, {
           operationId: asOptionalString(p.operationId, 256),
-          expectedGeneration: lifecycleExpectedGeneration(p)
+          expectedGeneration: lifecycleExpectedGeneration(p),
+          by: starterOfCaller(ctx.connection)
         }))
         const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
         return { threads: listedThreadsFor(ctx, threads), version, lifecycle }
@@ -3428,7 +3429,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           })
       }
       // The answer and the list go out once it is marked archived; the Stop ends after.
-      const thread = await ctx.mms.orchestrator.archiveThread(threadId, archived)
+      const thread = await ctx.mms.orchestrator.archiveThread(threadId, archived, { by: starterOfCaller(ctx.connection) })
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
@@ -3950,7 +3951,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }, { touch: false })
       ctx.mms.threadExpiry?.reschedule()
       // Its subagents on other computers expire with it there too (issue #685).
-      ctx.mms.orchestrator.threadExpiryChanged(threadId)
+      ctx.mms.orchestrator.threadExpiryChanged(threadId, starterOfCaller(ctx.connection))
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread: updated, threads: listedThreadsFor(ctx, threads), version }
@@ -4097,10 +4098,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const runId = asOptionalString(p.runId, 256)
       if (runId) {
         const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-        return runCommandResponse(await ctx.mms.orchestrator.abortRun(runId, clientRequestId, threadId), runId)
+        return runCommandResponse(await ctx.mms.orchestrator.abortRun(runId, clientRequestId, threadId, starterOfCaller(ctx.connection)), runId)
       }
       // With or without a runId a Stop is `stopThread`: the thread and every subagent below it.
-      const stopped = await ctx.mms.orchestrator.stopThread(threadId, 'user', { clearQueue, clientRequestId: asOptionalClientRequestId(p.clientRequestId) })
+      const stopped = await ctx.mms.orchestrator.stopThread(threadId, 'user', { starter: starterOfCaller(ctx.connection), clearQueue, clientRequestId: asOptionalClientRequestId(p.clientRequestId) })
       return { ok: stopped.ok }
     }
     case 'orchestrator.steer': {
@@ -4111,7 +4112,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const runId = asOptionalString(p.runId, 256)
       const spoken = asOptionalBoolean(p.spoken, 'spoken') === true
       // A person's steer, from a window or the CLI, brings an archived thread back first.
-      if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveOnSend(threadId)
+      if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveOnSend(threadId, starterOfCaller(ctx.connection))
       if (runId) {
         const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
         const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, deviceLimit(ctx), turnSenderOf(ctx), spoken ? true : undefined), runId)
@@ -4554,7 +4555,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId'])
       const threadId = asString(p.threadId, 'threadId', 256)
-      return { threadId, ...(await ctx.mms.orchestrator.stopSubagents(threadId)) }
+      return { threadId, ...(await ctx.mms.orchestrator.stopSubagents(threadId, starterOfCaller(ctx.connection))) }
     }
     case 'subagents.fork': {
       // A person starts a forked subagent of the thread, such as a review by another model (issue #3456). It runs on

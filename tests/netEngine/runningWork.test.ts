@@ -130,11 +130,22 @@ describe('a device whose threads run here', () => {
     give(owner, node, 'read')
     expect(owner.mms.orchestrator.listQueue(threadId)).toEqual([])
     await ends(runId, 'interrupted')
+
+    // Also one still waiting there when its turn comes, as after a restart.
     own(owner, node)
-    // The person here goes on in that thread as always.
-    const mine = await begins(() => send(threadId, { from: owner }))
-    expect(turnsOf(threadId)).toEqual([runId, mine])
-    await ends(mine, 'completed')
+    const late = await withQueue()
+    const { orchestrator, runEngine } = owner.mms
+    const mayStart = vi.spyOn(runEngine.store, 'mayStart').mockImplementation((starter) => starter === 'local')
+    try {
+      await ends(late.runId, 'completed')
+      await vi.waitFor(() => expect(orchestrator.listQueue(late.threadId)).toEqual([]), { timeout: 15_000 })
+      // The person here goes on in that thread as always.
+      const mine = await begins(() => send(late.threadId, { from: owner }))
+      expect(turnsOf(late.threadId)).toEqual([late.runId, mine])
+      await ends(mine, 'completed')
+    } finally {
+      mayStart.mockRestore()
+    }
   }, 60_000)
 
   it('removing the device asks first, then stops them', async () => {

@@ -76,7 +76,7 @@ async function transferDirect(source: BotFixture, target: BotFixture, botId: str
     ...(prepared.private ? { private: true as const } : {}),
     ...(options.callerLimit ? { callerLimit: options.callerLimit } : {})
   })
-  const finalized = await source.bots.service.transferFinalize(botId, transferId, 'commit')
+  const finalized = await source.bots.service.transferFinalize(botId, transferId, 'commit', 'local')
   return { prepared, committed: importedOf(committed), finalized }
 }
 
@@ -85,7 +85,7 @@ async function transferDirect(source: BotFixture, target: BotFixture, botId: str
  * bundle as another build would have written it (staged whole, with its own size and hash).
  */
 async function stageTo(source: BotFixture, target: BotFixture, botId: string, transferId: string, rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown>) {
-  let prepared = await source.bots.service.transferPrepare(botId, transferId)
+  let prepared = await source.bots.service.transferPrepare(botId, transferId, 'local')
   // Stream bundle in chunks
   let offset = 0
   const parts: Buffer[] = []
@@ -471,7 +471,7 @@ describe('personal bot transfer engine', () => {
 
     // Case A: corrupt bundle checksum fails target commit and aborts cleanly
     const t1 = 'trf_corruptsha01'
-    const prep1 = await src.fixture.bots.service.transferPrepare(botId, t1)
+    const prep1 = await src.fixture.bots.service.transferPrepare(botId, t1, 'local')
     const chunk1 = src.fixture.bots.service.transferRead(botId, t1, 'bundle', undefined, 0)
     dst.fixture.bots.service.transferImportStage(t1, { kind: 'bundle', size: prep1.bundleSize, offset: 0, dataB64: chunk1.dataB64 })
     await expect(
@@ -482,7 +482,7 @@ describe('personal bot transfer engine', () => {
       })
     ).rejects.toMatchObject({ code: 'transfer_corrupt' })
     dst.fixture.bots.service.transferImportAbort(t1)
-    const abort1 = await src.fixture.bots.service.transferFinalize(botId, t1, 'abort')
+    const abort1 = await src.fixture.bots.service.transferFinalize(botId, t1, 'abort', 'local')
     expect(abort1.retired).toBe(false)
     // Target has no partial bot; source is intact and still paused by owner
     expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
@@ -490,7 +490,7 @@ describe('personal bot transfer engine', () => {
 
     // Case B: callerLimit 'auto' refuses importing a fullTrust bot
     const t2 = 'trf_ceilingrefuse02'
-    const prep2 = await src.fixture.bots.service.transferPrepare(botId, t2)
+    const prep2 = await src.fixture.bots.service.transferPrepare(botId, t2, 'local')
     let offset = 0
     for (;;) {
       const ch = src.fixture.bots.service.transferRead(botId, t2, 'bundle', undefined, offset)
@@ -507,7 +507,7 @@ describe('personal bot transfer engine', () => {
       })
     ).rejects.toMatchObject({ code: 'forbidden' })
     dst.fixture.bots.service.transferImportAbort(t2)
-    await src.fixture.bots.service.transferFinalize(botId, t2, 'abort')
+    await src.fixture.bots.service.transferFinalize(botId, t2, 'abort', 'local')
     expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
   })
@@ -518,7 +518,7 @@ describe('personal bot transfer engine', () => {
     const { botId } = await createBot(src.fixture, { name: 'Two Grants', reply: 'Ready' })
     src.fixture.bots.service.setPermission(botId, BOT_FULL_TRUST_PERMISSION, true)
     const tId = 'trf_twogrants01'
-    const prep = await src.fixture.bots.service.transferPrepare(botId, tId)
+    const prep = await src.fixture.bots.service.transferPrepare(botId, tId, 'local')
     const parts: Buffer[] = []
     let offset = 0
     for (;;) {
@@ -545,7 +545,7 @@ describe('personal bot transfer engine', () => {
       })
     ).rejects.toMatchObject({ code: 'forbidden' })
     dst.fixture.bots.service.transferImportAbort(tId)
-    await src.fixture.bots.service.transferFinalize(botId, tId, 'abort')
+    await src.fixture.bots.service.transferFinalize(botId, tId, 'abort', 'local')
     expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
   })
 
@@ -554,7 +554,7 @@ describe('personal bot transfer engine', () => {
     const { botId } = await createBot(src.fixture, { name: 'Orphan Bot', reply: 'Hi' })
     expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
     const tId = 'trf_orphaned01'
-    await src.fixture.bots.service.transferPrepare(botId, tId)
+    await src.fixture.bots.service.transferPrepare(botId, tId, 'local')
     expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
 
     // A read inside the time limit restarts it: a long transfer that keeps streaming does not expire.
@@ -569,7 +569,7 @@ describe('personal bot transfer engine', () => {
     expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     // The lock is released, so the owner can move it again.
-    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_orphanedretry02')).resolves.toMatchObject({ botId })
+    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_orphanedretry02', 'local')).resolves.toMatchObject({ botId })
   })
 
   it('refuses to move a files folder that is a link, or a file whose path is too long, and leaves the bot as it was', async () => {
@@ -582,7 +582,7 @@ describe('personal bot transfer engine', () => {
     const deep = join(folder, ...Array.from({ length: 6 }, () => 'd'.repeat(90)))
     mkdirSync(deep, { recursive: true })
     writeFileSync(join(deep, 'notes.txt'), 'keep me', 'utf8')
-    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_longpath01')).rejects.toMatchObject({ code: 'transfer_invalid' })
+    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_longpath01', 'local')).rejects.toMatchObject({ code: 'transfer_invalid' })
     expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
     expect(readFileSync(join(deep, 'notes.txt'), 'utf8')).toBe('keep me')
     rmSync(join(folder, 'd'.repeat(90)), { recursive: true, force: true })
@@ -594,7 +594,7 @@ describe('personal bot transfer engine', () => {
     rmSync(folder, { recursive: true, force: true })
     symlinkSync(outside, folder, 'junction')
     cleanups.push(() => rmSync(folder, { force: true, recursive: true }))
-    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_linkroot02')).rejects.toMatchObject({ code: 'transfer_invalid' })
+    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_linkroot02', 'local')).rejects.toMatchObject({ code: 'transfer_invalid' })
     expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
     expect(readFileSync(join(outside, 'private.txt'), 'utf8')).toBe('not the bot\'s')
   })

@@ -76,7 +76,6 @@ import { mmsJson } from '../remote/jsonOutput'
 import { newestMessages } from '../../protocol/transcriptPaging'
 import { jobSharedWithComputers, privateThreadOf } from '../../automations/sharedAutomations'
 import { ReplyPages } from './pages'
-import { cleanUpDevice } from './deviceCleanup'
 import { DevicesHost } from './devicesHost'
 import type { RoutedStaging } from './staging'
 import { RoutedTerminals, type TerminalClaim } from './terminals'
@@ -414,23 +413,8 @@ export class OwnerRoutes {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       this.options.rpc.register(this.methodFor(method, row))
     this.registerTransport()
-    const stops = [
-      this.options.people.onChange(({ before, after, nodes }) => {
-        for (const node of nodes) {
-          // A result held for it may say what it may no longer read: it asks again, checked anew.
-          this.pages.dropCaller(node)
-          if (before.level !== 'full' || after?.level === 'full') continue
-          // Whoever has Full no longer leaves nothing going here: their terminals, what they staged, and what they
-          // queued, made a rule of and started.
-          this.terminals.end('blocked', node)
-          this.options.staging?.dropCaller(node)
-          this.cleanUp(node)
-        }
-      })
-    ]
     // Values staged before a restart that nobody came back for are looked for now, and then every minute.
-    if (this.options.staging) stops.push(this.options.staging.start())
-    this.stops = stops
+    this.stops = this.options.staging ? [this.options.staging.start()] : []
   }
 
   /**
@@ -907,33 +891,6 @@ export class OwnerRoutes {
   private readonly largeSaves = new Set<NodeId>()
   /** The sends being taken in now, by device and request id: one may wait long for a folder, and still run after it. */
   private readonly sending = new Map<string, number>()
-  /** The clean-ups after devices under way (`cleanUpDevice`). */
-  private readonly cleanups = new Set<Promise<void>>()
-  private cleanUp(node: NodeId): void {
-    const cleanup: Promise<void> = this.options
-      .track(cleanUpDevice(this.options.services, node, { runs: true }))
-      .then(
-        () => undefined,
-        () => undefined
-      )
-      .finally(() => this.cleanups.delete(cleanup))
-    this.cleanups.add(cleanup)
-  }
-
-  /**
-   * Cleans up after every device whose person doesn't have Full now. A change made while Bridge was off, or one whose
-   * clean-up a restart cut short, is finished here when Bridge starts. Running it twice does no harm: what it removes
-   * is gone the second time.
-   */
-  cleanUpBelowFull(): void {
-    for (const node of this.options.people.belowFull()) this.cleanUp(node)
-  }
-
-  /** Resolves when every clean-up started so far is done. */
-  async cleanedUp(): Promise<void> {
-    while (this.cleanups.size) await Promise.all([...this.cleanups])
-  }
-
   private readonly largeReads = new Map<NodeId, number>()
   private enterLargeRead(node: NodeId): void {
     const running = this.largeReads.get(node) ?? 0

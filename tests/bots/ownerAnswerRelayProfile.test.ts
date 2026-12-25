@@ -180,7 +180,7 @@ describe('a relayed owner answer through the real profile', () => {
 
     await delivered('k2')
     expect(JSON.stringify(w.services.orchestrator.getMessagesForPersistence(w.job.id))).toContain('staging one k2')
-    await w.bots.resetBot(BOT)
+    await w.bots.resetBot(BOT, 'local')
     expect(w.relayRows().map((row) => row.ownerRelay!.forgotten)).toEqual([true, true])
     expect(JSON.stringify(w.services.threads.loadThreadData(w.job.id).messages)).not.toContain('staging')
   })

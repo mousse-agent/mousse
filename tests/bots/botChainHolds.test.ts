@@ -135,7 +135,7 @@ describe('a reset, a delete and the purge', () => {
     const turn = await plusyPastItsLimit()
     const { held } = await send(plusy, turn.activation.id, 'Alpha', 'The login page returns a 500.')
     await finish(f, turn.payload, 'completed', { text: 'It waits for you.' })
-    await f.bots.service.reset(plusy)
+    await f.bots.service.reset(plusy, 'local')
     expect(card(plusy)).toBeUndefined()
     await expect(answer(plusy, held!.holdId, 'continue')).rejects.toMatchObject({ code: 'hold_settled' })
     expect(received(alpha)).toEqual([])

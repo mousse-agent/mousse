@@ -126,9 +126,9 @@ describe('a thread goal', () => {
     })
     d = boot(newHome(), scripted)
     const { id } = thread(d)
-    const slow = d.orch.send('Slow', false, { threadId: id, clientRequestId: 'slow' }).catch(() => undefined)
+    const slow = d.orch.send('Slow', false, { starter: 'local', threadId: id, clientRequestId: 'slow' }).catch(() => undefined)
     await waitFor(() => scripted.turns.length === 1, 'the first turn')
-    await d.orch.send('Later', false, { threadId: id, clientRequestId: 'later' })
+    await d.orch.send('Later', false, { starter: 'local', threadId: id, clientRequestId: 'later' })
     await d.orch.stopThread(id, 'user')
     await slow
     await waitFor(() => !d.orch.isActiveTurnRunning(id), 'the stopped turn to end')
@@ -174,7 +174,7 @@ describe('a thread goal', () => {
   const crashMidGoal = async (home: string): Promise<string> => {
     const d = boot(home, piAdapter(() => 'unused'))
     const { id } = thread(d)
-    d.store.updateThreadMeta(id, { goal: newGoal('Ship it', 20, new Date().toISOString(), 'goal-before-restart') }, { touch: false })
+    d.store.updateThreadMeta(id, { goal: newGoal('Ship it', 20, new Date().toISOString(), 'goal-before-restart', 'local') }, { touch: false })
     d.orch.enqueueForThread(id, { content: CONTINUE_TEXT, mode: 'agent' }, { starter: 'local', source: 'goal', internal: true })
     // The thread list writes its entry changes within a second (`STANDALONE_INDEX_WRITE_MS`); a goal that has been
     // working longer than that is in the list a restart reads.

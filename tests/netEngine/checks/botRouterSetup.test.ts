@@ -288,11 +288,11 @@ describe('setting up a bot of another computer from a window', () => {
     const ran = { clear: vi.spyOn(service(), 'chatClear'), wipe: vi.spyOn(service(), 'memoryWipe'), reset: vi.spyOn(service(), 'reset') }
     try {
       expect(await viewer.dispatch('bots.chat.clear', { botId: q })).toEqual({})
-      expect(ran.clear).toHaveBeenCalledWith(keeper)
+      expect(ran.clear).toHaveBeenCalledWith(keeper, viewerOnOwner)
       expect(await viewer.dispatch('bots.memory.wipe', { botId: q, keep: 'saved' })).toMatchObject({ forgotten: expect.any(Number) })
-      expect(ran.wipe).toHaveBeenCalledWith(keeper, 'saved')
+      expect(ran.wipe).toHaveBeenCalledWith(keeper, 'saved', viewerOnOwner)
       expect((await viewer.dispatch('bots.reset', { botId: q })).bot).toMatchObject({ id: q })
-      expect(ran.reset).toHaveBeenCalledWith(keeper)
+      expect(ran.reset).toHaveBeenCalledWith(keeper, viewerOnOwner)
     } finally {
       for (const spy of Object.values(ran)) spy.mockRestore()
     }

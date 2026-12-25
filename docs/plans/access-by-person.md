@@ -200,7 +200,7 @@ After that a mode is written in one place, the thread. No message, queue entry, 
 
 ## 7. What it doesn't protect against
 
-- **Full is Full.** Someone with Full on my Mac can run commands as me there, so also use my Mac's key to reach my PC. Rule 4 holds as long as they stay inside Mousse. Give Full only to someone you would hand the unlocked computer to.
+- **Full is Full.** Someone with Full on my Mac can run commands as me there, so also use my Mac's key to reach my PC, or the `mousse` command. Rule 4 holds as long as they stay inside Mousse. Give Full only to someone you would hand the unlocked computer to.
 - **One macOS user is one person to macOS.** Two people who share it can't be kept out of each other's files by Mousse, only by a user account each (section 4). Of all that was asked for, this and the point above are what the plan does not reach.
 - **What a Mac thread writes back can carry a trick.** The PC thread that started it runs with Full access and reads it. It arrives quoted, as data, like every result from elsewhere. That lowers the risk and doesn't remove it.
 - **Reading is reading.** Whoever can read a project can read what its threads already contain, also things an agent fetched from elsewhere.

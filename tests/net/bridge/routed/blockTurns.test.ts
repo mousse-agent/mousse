@@ -24,21 +24,19 @@ describe('the turns a device causes', () => {
     expect(t.owner.orchestrator.listQueue(thread.id).map((row) => row.content)).toEqual(['left'])
     // Off is written straight to the table and nothing hears of it, as when Bridge was off or the daemon restarted.
     t.may('full')
-    vi.spyOn(t.insideOwner.routes as unknown as { cleanUp(node: string): void }, 'cleanUp').mockImplementationOnce(() => undefined)
+    vi.spyOn(t.owner.net.runtime().access, 'revokePerson').mockResolvedValueOnce()
     t.owner.net
       .runtime()
       .db.database.prepare("UPDATE net_person SET level='off' WHERE id=?")
       .run(peopleOf(t.owner).personOf(t.callerNode).id)
     peopleOf(t.owner).reread()
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(1)
-    t.insideOwner.routes.cleanUpBelowFull()
-    await t.insideOwner.routes.cleanedUp()
+    await t.owner.bridge.endBelowFull()
     // A thread the device left nothing in is not opened to find that out.
     expect(t.owner.orchestrator.hasSession(other.id)).toBe(false)
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(0)
     // Again: nothing is left to do and nothing fails.
-    t.insideOwner.routes.cleanUpBelowFull()
-    await expect(t.insideOwner.routes.cleanedUp()).resolves.toBeUndefined()
+    await expect(t.owner.bridge.endBelowFull()).resolves.toBeUndefined()
     vi.restoreAllMocks()
   }, 120_000)
 })

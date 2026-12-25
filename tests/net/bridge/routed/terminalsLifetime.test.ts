@@ -88,6 +88,8 @@ describe('Off that lands while a shell is starting', () => {
     const spawned = fakeShells(o.f.mms.ptyManager, resources, () => {
       // The owner turns the device's person Off while its shell is being made.
       letThem(o.f.people, o.f.callerNode, 'off')
+      // As the bridge does then (`revokePerson`).
+      o.routes.terminals.end('blocked', o.f.callerNode)
     })
     const t = folderThread(o)
     const handle = vi.spyOn(o.f.targetRpc.methodInfo(routedNetMethod('pty.create'))!, 'handle')

@@ -1,8 +1,8 @@
-import { ME, type Person } from '../../shared/accessByPerson'
+import { ME, type Person, type Starter } from '../../shared/accessByPerson'
 import { NetError, type NodeId } from '../../shared/net'
 import { REFUSAL_WORDS, type RefusalReason } from '../../shared/people'
 import type { SqliteBridgeAudit } from '../net/store/audit'
-import type { SqlitePeople } from '../net/store/people'
+import type { AccessChange, SqlitePeople } from '../net/store/people'
 import { HANDSHAKE, OWNER_ONLY, READS, REACHABLE, type AccessNetwork } from './reachable'
 
 /** `not_offered`: only the other network carries it. */
@@ -15,6 +15,19 @@ export class AccessRefused extends NetError {
   }
 }
 
+/** What the engine and the orchestrator ask about the starters of work. */
+export type StarterAccess = Pick<PersonAccess, 'mayStart' | 'sameStarter' | 'mayLeave'>
+
+/**
+ * While networking has never been on, or is closed: nobody else can ask for anything here, and nothing can leave. What
+ * was accepted before goes on, as nobody's rights change while it is closed.
+ */
+export const ONLY_ME: StarterAccess = {
+  mayStart: () => true,
+  sameStarter: (a, b) => a === b,
+  mayLeave: (starter) => starter === 'local'
+}
+
 /**
  * The one gate: whether whoever has another computer may open something here, by its name (`reachable.ts`). Everything
  * that opens passes it first, on both networks; what it opened is checked again while it lasts. Whose the computer is
@@ -23,6 +36,8 @@ export class AccessRefused extends NetError {
 export class PersonAccess {
   /** Whether `person` may read the thread. Nobody may until a profile's threads are here (`BridgeProfileService`). */
   sees: (person: Person, threadId: string) => boolean = () => false
+  /** Ends what somebody has going here that a change leaves them no right to (`revokePerson.ts`), once a profile's work is here. */
+  revokePerson: (change: AccessChange) => Promise<void> = async () => {}
 
   constructor(
     private readonly options: {
@@ -45,6 +60,27 @@ export class PersonAccess {
       this.options.audit.refused(node, known ? name.replace(/^routed\./, '') : 'unknown', error instanceof AccessRefused ? error.why : 'internal')
       throw error
     }
+  }
+
+  /** Whether work of `starter`, a bot's turn too, may begin here now. */
+  mayStart(starter: Starter): boolean {
+    return starter === 'local' || starter === 'unknown' || this.personOf(starter).level === 'full'
+  }
+
+  /** Compares the people behind two starters, not their computers. `unknown` matches only `unknown`. */
+  sameStarter(a: Starter, b: Starter): boolean {
+    if (a === b) return true
+    if (a === 'unknown' || b === 'unknown') return false
+    return this.personIdOf(a) === this.personIdOf(b)
+  }
+
+  /** Whether work of `starter` may reach another computer: only this one's owner's own. */
+  mayLeave(starter: Starter): boolean {
+    return starter !== 'unknown' && this.personIdOf(starter) === ME
+  }
+
+  private personIdOf(starter: Exclude<Starter, 'unknown'>): string {
+    return starter === 'local' ? ME : this.personOf(starter).id
   }
 
   /** The same question, of something already open, or asked by this computer itself: nothing is logged. */

@@ -98,10 +98,10 @@ describe('a provider process shared by threads', () => {
   it('keeps a later turn in its own thread while the first thread runs again', async () => {
     const a = store.createThread('A')
     const b = store.createThread('B')
-    await orch.send('opening in A', false, { threadId: a.id })
+    await orch.send('opening in A', false, { starter: 'local', threadId: a.id })
     await Promise.all([
-      orch.send('again in A', false, { threadId: a.id }),
-      orch.send('meanwhile in B', false, { threadId: b.id })
+      orch.send('again in A', false, { starter: 'local', threadId: a.id }),
+      orch.send('meanwhile in B', false, { starter: 'local', threadId: b.id })
     ])
     expect(texts(a.id).filter((text) => text.includes('meanwhile in B'))).toEqual([])
     expect(texts(b.id)).toContain('Reply to meanwhile in B')
@@ -110,7 +110,7 @@ describe('a provider process shared by threads', () => {
 
   it('drops a call a runtime makes for a turn that ended, while a newer turn runs in the thread', async () => {
     const a = store.createThread('A')
-    await orch.send('first in A', false, { threadId: a.id })
+    await orch.send('first in A', false, { starter: 'local', threadId: a.id })
     const stale = adapter.sinks.get('first in A')!
     let during: string[] = []
     adapter.during.set('second in A', () => {
@@ -123,7 +123,7 @@ describe('a provider process shared by threads', () => {
       stale.tool({ kind: 'mcp_tool_call', phase: 'start', callId: 'late-cmd', title: 'LATE command of the first turn', summary: 'Bash', details: [] })
       during = texts(a.id)
     })
-    await orch.send('second in A', false, { threadId: a.id })
+    await orch.send('second in A', false, { starter: 'local', threadId: a.id })
 
     expect(during).toContain('Partial reply')
     expect(during.filter((text) => text.includes('LATE'))).toEqual([])
@@ -220,13 +220,13 @@ describe("Cursor's one host shared by threads", () => {
   it("keeps a second thread's steer waiting during its own command on the shared host, and delivers it once, in that thread, as the command ends", async () => {
     const a = store.createThread('A')
     const b = store.createThread('B')
-    await orch.send('first in A', false, { threadId: a.id })
+    await orch.send('first in A', false, { starter: 'local', threadId: a.id })
     let runB: string | undefined
     scripted.set('work in B', (runId) => {
       runB = runId
       host.emit({ event: 'delta', runId, update: { type: 'tool-call-started', callId: 'cmd-b', toolCall: { type: 'shell', args: { command: 'npm test' } } } } as never)
     })
-    const turnB = orch.send('work in B', false, { threadId: b.id })
+    const turnB = orch.send('work in B', false, { starter: 'local', threadId: b.id })
     await waitFor(() => orch.getMessages(b.id).some((message) => message.activity?.callId === 'cmd-b'), "B's command running")
     expect(orch.steerThreadOrEnqueue(b.id, 'use pnpm', { starter: 'local' })).toMatchObject({ steered: true })
     await waitFor(() => orch.getTurnState(b.id).steerWait !== undefined, "B's steer waiting")

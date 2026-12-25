@@ -103,6 +103,12 @@ export function computerForbidden(
   })
 }
 
+/** Refusals that say this computer lost its access there: what it had started there was ended with it. */
+const LOST_THERE: ReadonlySet<unknown> = new Set<ComputerForbiddenReason>(['blocked', 'off', 'read_only', 'capability', 'not_connected'])
+export const lostThere = (error: unknown): boolean =>
+  error instanceof DomainRpcError &&
+  (error.code === 'unknown_computer' || (error.code === 'computer_forbidden' && LOST_THERE.has((error.details as { reason?: unknown } | undefined)?.reason)))
+
 /**
  * An action the other computer's version does not have: only that action says so. Files on a message (`files`, or a
  * video in them) are named, since the same message without them still goes.

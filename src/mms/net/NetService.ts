@@ -80,7 +80,7 @@ import type {
   TunnelLink
 } from './contracts'
 import { isEngineCaller, v1Caller, type RpcCaller } from './contracts'
-import { PersonAccess } from '../access/PersonAccess'
+import { ONLY_ME, PersonAccess, type StarterAccess } from '../access/PersonAccess'
 import { systemClock } from './clock'
 import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
@@ -335,11 +335,10 @@ export interface NetDomainComposition {
   store?: StreamStore
   authority?: StreamAuthority
   /**
-   * Lets go of everything held for computers that may no longer work on threads here: the results waiting to be
-   * fetched in pages, the values they staged and the terminals they opened. `granted` says which computers may; with
-   * none, every computer is let go of (the owner switch is off).
+   * Lets go of everything held for computers that lost "Works on threads" on this computer's own list: the results
+   * waiting to be fetched in pages, the values they staged and the terminals they opened. `granted` says which still may.
    */
-  releaseHeld?(granted?: (node: NodeId) => boolean): void
+  releaseHeld?(granted: (node: NodeId) => boolean): void
   session?: Pick<SyncSessionOptions, 'canReceive' | 'verifyRecord' | 'capabilities'>
   /** Starts bounded domain recovery after routes and unlocked identity are ready. */
   onActivated?(): void
@@ -475,6 +474,11 @@ export class NetService {
   /** Networking's storage if it is open now, without opening it (`runtime` makes it). */
   openedRuntime(): NetRuntime | undefined {
     return this.stopped ? undefined : this.state
+  }
+
+  /** What a piece of work may do by who started it (`PersonAccess`). */
+  get access(): StarterAccess {
+    return this.state?.access ?? ONLY_ME
   }
 
   runtime(): NetRuntime {
@@ -836,7 +840,8 @@ export class NetService {
         ...tunnelOptions
       })
       // A block ends what the device is doing here now, not only what it asks for next.
-      this.peopleListener = people.onChange(({ before, after, nodes }) => {
+      this.peopleListener = people.onChange((change) => {
+        const { after, nodes } = change
         // An editor tunnel is shell access: it ends with the Full that opened it. This
         // comes first, and cannot throw, so nothing below it that fails can leave a tunnel standing.
         this.tunnels?.reconcile()
@@ -845,7 +850,8 @@ export class NetService {
           this.config = { ...this.config, editorSystemSshNodes: kept.filter((node) => !nodes.includes(node)) }
           this.saveConfig()
         }
-        if (before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
+        if (change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
+        void access.revokePerson(change).catch(() => undefined)
       })
       // Connecting or disconnecting takes effect on the open sessions, with no redial.
       this.connectionsListener = connections.onChange((events) => this.connectionsChanged(events))
