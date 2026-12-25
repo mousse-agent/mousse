@@ -25,19 +25,6 @@
       "expiresAt": "2026-12-25T00:55:06.140Z"
     },
     {
-      "task": "fix-group-blank-on-invite-and-read",
-      "session": "pc-edd4ed-a5b7bd",
-      "machine": "pc-edd4ed",
-      "branch": "fix-group-blank-on-invite-and-read",
-      "paths": [
-        "src/renderer/components/groups/GroupInvitationDialog.tsx",
-        "src/renderer/stores/groupsStore.ts",
-        "src/renderer/stores/profileGroups.ts"
-      ],
-      "claimedAt": "2026-12-25T07:32:13.968Z",
-      "expiresAt": "2026-12-25T09:32:13.968Z"
-    },
-    {
       "task": "local-server-levels",
       "session": "pc-0db3bc-931fc6",
       "machine": "pc-0db3bc",
