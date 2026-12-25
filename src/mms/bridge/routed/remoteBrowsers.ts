@@ -157,10 +157,7 @@ export class RemoteBrowsers {
     const picture = view.picture
     if (view.browser.open === false || !picture || !isRemoteBrowserTabId(picture.tabId)) return result
     const ask = this.askOf(view, picture.tabId)
-    // A computer that lets this one only watch offers its view no Close.
-    const offered = view.browser.tabOperations
-    const mayUse = !Array.isArray(offered) || offered.includes('close')
-    return { ...result, frame: { tabId: picture.tabId, mimeType: picture.mimeType, width: picture.width, height: picture.height, documentVersion: this.version(view, picture.pageKey), data: picture.data, ...(mayUse ? { control: this.controlOf(view) } : {}), ...(ask ? { ask } : {}) } }
+    return { ...result, frame: { tabId: picture.tabId, mimeType: picture.mimeType, width: picture.width, height: picture.height, documentVersion: this.version(view, picture.pageKey), data: picture.data, control: this.controlOf(view), ...(ask ? { ask } : {}) } }
   }
 
   private call(view: View, row: 'hold' | 'send' | 'tab' | 'resume', params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {

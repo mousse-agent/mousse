@@ -49,7 +49,6 @@ export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void 
   }}>
     <button type="button" className={`bot-header-more${open ? ' is-open' : ''}`} aria-label="Bot menu" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><MoreHorizontal size={16} /></button>
     {open && <div className="bot-menu" role="menu" aria-label={`${bot.name} menu`}>
-      {/* About reads at Use too: what the bot does, and why it can't be changed from here. */}
       <button type="button" role="menuitem" onClick={pick(() => useBotsStore.setState({ aboutOpen: true }))}><Info size={14} aria-hidden />About this bot</button>
       {onFind && <button type="button" role="menuitem" onClick={pick(onFind)}><Search size={14} aria-hidden />Find in chat</button>}
       {(hasChecklist || checklistHidden) && <button type="button" role="menuitem" onClick={pick(() => setBotChecklistHidden(bot.id, !checklistHidden))}>{checklistHidden ? <Eye size={14} aria-hidden /> : <EyeOff size={14} aria-hidden />}{checklistHidden ? 'Show checklist' : 'Hide checklist'}</button>}

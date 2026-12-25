@@ -83,7 +83,6 @@ const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string>
   owner_only: (name) => `Only the owner of ${name} changes that, from one of their own computers.`,
   capability: (name) => `This computer has no access to ${name}.`,
   not_connected: (name) => `${name} hasn't connected this computer.`,
-  full_access_needed: (name) => `Allow this on ${name}.`,
   answer_on_computer: (name) => `Answer this on ${name}.`,
   not_greeted: (name) => `${name} dropped a connection that was not set up in time. Restart Mousse here to connect again.`,
   unknown: (name) => `${name} refused this request.`

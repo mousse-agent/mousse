@@ -324,6 +324,14 @@ describe('who sent the messages of a thread on another computer (`threads.sender
     await t.dispatch('orchestrator.steer', { ...asked, text: 'joined from here', clientRequestId: `senders-steer-${seq}` })
     t.owner.orchestrator.steerThreadOrEnqueue(far, 'joined there', { source: 'gui', starter: 'local', localSender: true })
     await waitFor(() => owner.read.length === 2, 'both messages in the reply')
+    // One that waits says it as well, and is from whoever edited it last.
+    await t.dispatch('orchestrator.send', { ...asked, content: 'waits', forceQueue: true, clientRequestId: `senders-wait-${seq}` })
+    const waits = t.owner.orchestrator.listQueue(far)[0]!.id
+    expect((await there())[waits]).toEqual({ device: 'caller computer' })
+    expect((await here())[waits]).toBeUndefined()
+    t.owner.orchestrator.editQueuedItem(far, waits, { content: 'edited there' }, { source: 'gui', starter: 'local', localSender: true })
+    expect((await there())[waits]).toBeUndefined()
+    emptyQueue(far)
     owner.release()
     await waitFor(() => t.owner.runEngine.getRun(first)?.status === 'completed', 'the end of the reply')
     const second = ((await t.dispatch('orchestrator.send', { ...asked, content: 'sent from here', clientRequestId: `senders-send-${seq}` })) as Loose).runId as string
@@ -335,7 +343,7 @@ describe('who sent the messages of a thread on another computer (`threads.sender
     t.may('full')
     try {
       expect(await there()).toEqual({ [mine]: { device: 'caller computer', person: 'Kim' }, [second]: { device: 'caller computer', person: 'Kim' } })
-      expect(await here()).toEqual({ [first]: { device: 'owner computer' }, [idOf('joined there')]: { device: 'owner computer' } })
+      expect(await here()).toMatchObject({ [first]: { device: 'owner computer' }, [idOf('joined there')]: { device: 'owner computer' } })
       t.may('read')
       expect(await t.refused(here())).toMatchObject({ code: 'computer_forbidden', details: { reason: 'read_only', node: t.node } })
     } finally {

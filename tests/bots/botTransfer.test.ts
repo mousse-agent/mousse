@@ -67,14 +67,13 @@ function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
   return { fixture, privacy, memory }
 }
 
-async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { callerLimit?: 'full' | 'auto' | 'ask'; rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown> } = {}) {
+async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown> } = {}) {
   const prepared = await stageTo(source, target, botId, transferId, options.rewrite)
   const committed = await target.bots.service.transferImportCommit(transferId, {
     bundleSize: prepared.bundleSize,
     bundleSha256: prepared.bundleSha256,
     fileCount: prepared.files.length,
     ...(prepared.private ? { private: true as const } : {}),
-    ...(options.callerLimit ? { callerLimit: options.callerLimit } : {})
   })
   const finalized = await source.bots.service.transferFinalize(botId, transferId, 'commit', 'local')
   return { prepared, committed: importedOf(committed), finalized }
@@ -461,7 +460,7 @@ describe('personal bot transfer engine', () => {
     expect(source.privacy.none()).toBe(true)
   })
 
-  it('rolls back cleanly on corrupt checksum or fullTrust thread-ceiling refusal, preserving source pause state', async () => {
+  it('rolls back cleanly on corrupt checksum, preserving source pause state', async () => {
     const src = makeProfile()
     const dst = makeProfile()
     const { botId } = await createBot(src.fixture, { name: 'Guard Bot', reply: 'Ready' })
@@ -469,7 +468,7 @@ describe('personal bot transfer engine', () => {
     src.fixture.bots.service.pause(botId)
     expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
 
-    // Case A: corrupt bundle checksum fails target commit and aborts cleanly
+    // A corrupt bundle checksum fails target commit and aborts cleanly
     const t1 = 'trf_corruptsha01'
     const prep1 = await src.fixture.bots.service.transferPrepare(botId, t1, 'local')
     const chunk1 = src.fixture.bots.service.transferRead(botId, t1, 'bundle', undefined, 0)
@@ -487,66 +486,6 @@ describe('personal bot transfer engine', () => {
     // Target has no partial bot; source is intact and still paused by owner
     expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
     expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
-
-    // Case B: callerLimit 'auto' refuses importing a fullTrust bot
-    const t2 = 'trf_ceilingrefuse02'
-    const prep2 = await src.fixture.bots.service.transferPrepare(botId, t2, 'local')
-    let offset = 0
-    for (;;) {
-      const ch = src.fixture.bots.service.transferRead(botId, t2, 'bundle', undefined, offset)
-      dst.fixture.bots.service.transferImportStage(t2, { kind: 'bundle', size: prep2.bundleSize, offset: ch.offset, dataB64: ch.dataB64 })
-      if (ch.done) break
-      offset = ch.offset + Buffer.from(ch.dataB64, 'base64').length
-    }
-    await expect(
-      dst.fixture.bots.service.transferImportCommit(t2, {
-        bundleSize: prep2.bundleSize,
-        bundleSha256: prep2.bundleSha256,
-        fileCount: prep2.files.length,
-        callerLimit: 'auto'
-      })
-    ).rejects.toMatchObject({ code: 'forbidden' })
-    dst.fixture.bots.service.transferImportAbort(t2)
-    await src.fixture.bots.service.transferFinalize(botId, t2, 'abort', 'local')
-    expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
-    expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
-  })
-
-  it('checks every live grant against the caller\'s ceiling, not only the first', async () => {
-    const src = makeProfile()
-    const dst = makeProfile()
-    const { botId } = await createBot(src.fixture, { name: 'Two Grants', reply: 'Ready' })
-    src.fixture.bots.service.setPermission(botId, BOT_FULL_TRUST_PERMISSION, true)
-    const tId = 'trf_twogrants01'
-    const prep = await src.fixture.bots.service.transferPrepare(botId, tId, 'local')
-    const parts: Buffer[] = []
-    let offset = 0
-    for (;;) {
-      const ch = src.fixture.bots.service.transferRead(botId, tId, 'bundle', undefined, offset)
-      parts.push(Buffer.from(ch.dataB64, 'base64'))
-      if (ch.done) break
-      offset = ch.offset + Buffer.from(ch.dataB64, 'base64').length
-    }
-    // A bundle with a safe live grant first and the Allow everything one after it: the store takes the newest.
-    const bundle = JSON.parse(Buffer.concat(parts).toString('utf8')) as { grants: Array<{ digest: string; revokedAt: string | null; manifest: Record<string, unknown> }> }
-    const full = bundle.grants.find((g) => g.revokedAt === null && g.manifest.fullTrust === true)
-    expect(full).toBeDefined()
-    const { fullTrust: _fullTrust, ...safeManifest } = full!.manifest
-    const safe = { ...full!, digest: `${full!.digest}-safe`, manifest: safeManifest }
-    bundle.grants = [safe, ...bundle.grants]
-    const bytes = Buffer.from(JSON.stringify(bundle), 'utf8')
-    dst.fixture.bots.service.transferImportStage(tId, { kind: 'bundle', size: bytes.length, offset: 0, dataB64: bytes.toString('base64') })
-    await expect(
-      dst.fixture.bots.service.transferImportCommit(tId, {
-        bundleSize: bytes.length,
-        bundleSha256: createHash('sha256').update(bytes).digest('hex'),
-        fileCount: prep.files.length,
-        callerLimit: 'auto'
-      })
-    ).rejects.toMatchObject({ code: 'forbidden' })
-    dst.fixture.bots.service.transferImportAbort(tId)
-    await src.fixture.bots.service.transferFinalize(botId, tId, 'abort', 'local')
-    expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
   })
 
   it('keeps a transfer alive while it is read, and leaves the source paused when it is never finalized', async () => {
@@ -607,10 +546,9 @@ describe('BotRouter.transfer orchestration', () => {
   const guiCtx = { connection: { id: 'win-1', clientType: 'gui' } } as unknown as HandlerContext
   const rpcCtxFor = (caller: NodeId) => ({ caller: { node: caller, user: 'usr_1' }, signal: new AbortController().signal }) as unknown as RpcContext
 
-  function makePeerRpc(profile: ReturnType<typeof makeProfile>, callerLimit: 'full' | 'auto' = 'full') {
+  function makePeerRpc(profile: ReturnType<typeof makeProfile>) {
     const methods = remoteBotMethods({
-      bots: () => profile.fixture.bots.service,
-      deviceLimit: () => callerLimit
+      bots: () => profile.fixture.bots.service
     })
     const byName = new Map<string, RpcMethod>(methods.map((m) => [m.method, m]))
     return async (method: string, params: Record<string, unknown>, caller: NodeId) => {
@@ -661,10 +599,10 @@ describe('BotRouter.transfer orchestration', () => {
         rows: () => [],
         onChange: () => () => {},
         computers: () => [
-          { node: NODE_B, name: 'Laptop', level: 'full' },
-          { node: NODE_C, name: 'Studio', level: 'full' }
+          { node: NODE_B, name: 'Laptop', reached: true },
+          { node: NODE_C, name: 'Studio', reached: true }
         ],
-        levelOn: (node) => (node === NODE_B || node === NODE_C ? 'full' : undefined),
+        reaches: (node) => node === NODE_B || node === NODE_C,
         chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
@@ -701,7 +639,7 @@ describe('BotRouter.transfer orchestration', () => {
     // 2. Local -> Remote (NODE_B)
     const toB = await router.transfer(guiCtx, botId, NODE_B)
     expect(toB.bot.id).toBe(qualifyId(NODE_B, botId))
-    expect(toB.bot.lives).toEqual({ node: NODE_B, name: 'Laptop', level: 'full' })
+    expect(toB.bot.lives).toEqual({ node: NODE_B, name: 'Laptop' })
     expect(toB.previousBotId).toBe(botId)
     expect(local.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
     expect(peerB.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
@@ -765,8 +703,8 @@ describe('BotRouter.transfer orchestration', () => {
         rows: () => [],
         onChange: () => () => {},
         // Studio is online but turned bot access off: no bot feed (`offline` in the registry) and no level.
-        computers: () => [{ node: NODE_B, name: 'Laptop', level: 'full' }, { node: NODE_C, name: 'Studio', offline: true }],
-        levelOn: (node) => (node === NODE_B ? 'full' : undefined),
+        computers: () => [{ node: NODE_B, name: 'Laptop', reached: true }, { node: NODE_C, name: 'Studio', offline: true }],
+        reaches: (node) => node === NODE_B,
         chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
@@ -778,7 +716,7 @@ describe('BotRouter.transfer orchestration', () => {
     })
     expect(router.allComputers(guiCtx)).toEqual([
       { id: NODE_B, name: 'Laptop' },
-      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full control on Studio.' }
+      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full on Studio.' }
     ])
 
     // One lost reply: asking again finds the committed bot, and the move finishes with one copy.

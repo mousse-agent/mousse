@@ -271,7 +271,6 @@ export interface BotTransferOwnerAskRow {
   ordinal: number
   activationId: string
   item: string
-  limit: string | null
   createdAt: string
 }
 
@@ -283,7 +282,6 @@ export interface BotTransferOwnerLaunchRow {
   kind: 'thread' | 'remote' | 'work' | 'send'
   key: string
   destination: string
-  limit: string | null
   state: 'launched' | 'refused' | 'failed' | 'transferred'
   threadId: string | null
   runId: string | null

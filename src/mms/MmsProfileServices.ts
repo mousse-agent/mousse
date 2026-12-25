@@ -1139,9 +1139,7 @@ export class MmsProfileServices {
         }
       },
       schedulesChanged: () => { this.scheduled?.wake() },
-      // A device's limit now, for a turn held to it; while Bridge is off it can't be read, and the saved limit holds.
-      deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
-      deviceLevel: (node) => this.botReach?.level(node),
+      deviceReaches: (botId, node) => this.botReach?.stillReaches(botId, node),
       otherComputersBots: (starter) => this.otherComputersBots?.(starter),
       mayReach: (starter, node) => this.net.access.mayLeave(starter) || this.net.access.sameStarter(starter, node as NodeId),
       // A bot of another computer, which can't send to this computer's threads, answered a thread here that messaged it:
@@ -1677,7 +1675,7 @@ export class MmsProfileServices {
       this.scheduled.on('jobRemoved', (_jobId: string, job: ScheduledJob) => {
         if (job.bot) personalBots.scheduleRemoved(job.bot.botId, job.bot.scheduleId, { tellMe: tellMeOf(job) })
       })
-      this.scheduled.setBotRunner({ editSchedule: (botId, save) => personalBots.editSchedule(botId, save), findOccurrence: (input) => personalBots.findScheduledOccurrence(input), runOccurrence: (input) => personalBots.runScheduledOccurrence(input), deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node) })
+      this.scheduled.setBotRunner({ editSchedule: (botId, save) => personalBots.editSchedule(botId, save), findOccurrence: (input) => personalBots.findScheduledOccurrence(input), runOccurrence: (input) => personalBots.runScheduledOccurrence(input) })
       // Each tick also brings the inbox's bot runs up to date, so their items appear without the page open.
       this.scheduled.setTickHook(async (now) => {
         await personalBots.maintain(now)
@@ -1792,7 +1790,6 @@ export class MmsProfileServices {
       managerWorkspace: () => automationManagerWorkspace(this.homeDir, this.automationManagerProjectId ? this.projects.getProject(this.automationManagerProjectId)?.path : undefined),
       botOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.botId,
       activationOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.activationId,
-      deviceOf: (activationId) => this.personalBots?.ownerDevice(activationId),
       ownerBegan: (threadId) => this.personalBots?.tools.activationOf(threadId)?.outside !== true,
       saveLeftOff: (activationId, text) => this.personalBots?.saveLeftOff(activationId, text),
       // "Check this daily" in an ordinary chat: a person's thread, not a run's, a bot's or the manager's.

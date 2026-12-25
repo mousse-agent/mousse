@@ -486,7 +486,7 @@ export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.r
  * (`bots.remote.appletState`). The main process's alone, as `applets.*` are: the window's request bridge does not offer them.
  */
 export const BOTS_ELSEWHERE_APPLET_METHODS = ['bots.remote.applet', 'bots.remote.appletState'] as const
-/** Another computer a new bot can live on: one where this computer has Full bot access. */
+/** Another computer a new bot can live on: one where this computer has Full. */
 export interface BotElsewhereComputer {
   node: string
   name: string
@@ -500,7 +500,7 @@ export interface BotElsewhereComputer {
 export type BotsElsewhereMethod = (typeof BOTS_ELSEWHERE_METHODS)[number] | (typeof BOTS_ELSEWHERE_APPLET_METHODS)[number]
 export interface BotsElsewhereApi {
   /**
-   * `computers`: the other computers where this one has Full bot access, for New bot's "Lives on" (offline ones marked,
+   * `computers`: the other computers where this one has Full, for New bot's "Lives on" (offline ones marked,
    * not offered). `allComputers`: every other paired computer with its online and Full-access state, for showing
    * multi-computer transfer options. Absent from an older service. `unavailable`: this service lists no other computer
    * right now (its Bridge is not running), so the lists are empty without meaning those computers have no bots.

@@ -285,19 +285,9 @@ export interface BotSchedule {
  * What started an activation: the Bots tab or a schedule occurrence. Activations saved by older
  * builds may carry other kinds (the removed Channels feature); they are read like these, by `input`.
  */
-/**
- * Where the owner wrote from in a chat turn ("use your threads"): `limit`, the narrowest permission limit of another
- * device whose message started or continued the turn (a phone or computer held below Full access). What the bot starts
- * or messages in that turn is held to it. Absent: the owner wrote in this computer's own window. Older builds ignore it.
- */
+/** The other device the owner wrote from (`node`). Absent: this computer's own window. */
 export interface BotOwnerTurn {
-  limit?: PermissionMode
-  /**
-   * The other device the message came from (its Net node id). A chat activation it queued that has not started is not
-   * delivered once that device can no longer reach the bot (`docs/bots.md`, A private bot). Older builds
-   * ignore it.
-   */
-  node?: string
+  node: string
   /**
    * The other device takes offered messages for its own bots (`BOT_OFFERS_VERSION`, issue #2490): its window's router
    * said so with the owner's message. A chat turn it started may offer it a message (`bot_offer`). `2`: it also reports
@@ -309,14 +299,9 @@ export interface BotOwnerTurn {
    * (`BOT_OFFER_RUN_KEY`): the turn's offers carry it back. Kept with `offers: 2` only.
    */
   run?: string
-  /**
-   * The device was saved but can't be read (a bad saved value): the turn, and what it sets up, only reads the owner's
-   * threads (`savedDevice`). `limit` is then the strictest, for builds that ignore this.
-   */
-  readOnly?: true
 }
 
-/** A device as it is saved (`BotOwnerTurn` with a known limit). */
+/** A device as a schedule or an automation is saved with it. */
 export type SavedDevice = { limit: PermissionMode; node?: string; readOnly?: true }
 
 /** What a device that is saved but can't be read is kept as: read-only here, the strictest limit for older builds. */
@@ -348,8 +333,8 @@ export function narrowerDevice(a: SavedDevice | undefined, b: SavedDevice | unde
 }
 
 /** The device to write with what a turn sets up or starts (`savedDevice` reads it back); undefined for none. */
-export function deviceToSave(owner: BotOwnerTurn | undefined): SavedDevice | undefined {
-  if (!owner?.limit) return undefined
+export function deviceToSave(owner: SavedDevice | undefined): SavedDevice | undefined {
+  if (!owner) return undefined
   return { limit: owner.limit, ...(owner.node ? { node: owner.node } : {}), ...(owner.readOnly ? { readOnly: true as const } : {}) }
 }
 
@@ -380,8 +365,7 @@ export type BotActivationTrigger = { starter: Starter; nextStarter?: Starter } &
    * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.
    */
   | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
-  /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
-  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
+  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
    * Work the chat handed off (`work_start`) or a reminder started (docs/plans/bot-always-free.md): a run beside the
    * chat, whose report answers `replyTo`, the owner's message that asked for it. `from`: the chat activation or

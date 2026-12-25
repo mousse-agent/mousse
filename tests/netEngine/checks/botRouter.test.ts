@@ -313,7 +313,7 @@ describe('a window’s calls about a bot of another computer', () => {
     const home = owner.mms.personalBots!.service.get(keeper).summary.homeThreadId
     expect(home).toEqual(expect.any(String))
     const { bots } = await viewer.dispatch('bots.remote.list', {})
-    expect(bots).toEqual([expect.objectContaining({ id: q, name: 'Server keeper', homeThreadId: qualifyId(ownerOnViewer, home!), lives: { node: ownerOnViewer, level: 'full', name: expect.any(String) } })])
+    expect(bots).toEqual([expect.objectContaining({ id: q, name: 'Server keeper', homeThreadId: qualifyId(ownerOnViewer, home!), lives: { node: ownerOnViewer, name: expect.any(String) } })])
     // What the feed adds for this computer's own reading stays here.
     for (const key of ['botId', 'readSeq', 'telling', 'activity']) expect(bots[0]).not.toHaveProperty(key)
     expect((await fromCli('bots.remote.list', {}) as { bots: Array<{ id: string }> }).bots.map((bot) => bot.id)).toEqual([q])
@@ -565,7 +565,7 @@ describe('a window’s calls about a bot of another computer', () => {
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)?.offline).toBe(true), { timeout: 30_000 })
     // The windows are told to list again, and list the bot as offline.
     expect(viewer.events.slice(heardFrom).some((event) => event.type === 'bots.changed' && event.data.remote === true)).toBe(true)
-    expect((await viewer.dispatch('bots.remote.list', {})).bots).toEqual([expect.objectContaining({ id: q, lives: { node: ownerOnViewer, level: 'full', name: expect.any(String), offline: true } })])
+    expect((await viewer.dispatch('bots.remote.list', {})).bots).toEqual([expect.objectContaining({ id: q, lives: { node: ownerOnViewer, name: expect.any(String), offline: true } })])
     const from = fabric.crossed.length
     const started = Date.now()
     expect(await refused(viewer.dispatch('bots.chat.send', { botId: q, text: 'while away', clientRequestId: 'router-away-1' }))).toMatchObject({ code: 'computer_offline' })
@@ -583,7 +583,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(ownerChat()).not.toContain('while away')
     const live = await viewer.dispatch('bots.chat.list', { botId: q })
     expect(live.stale).toBeUndefined()
-    await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).bots[0].lives).toEqual({ node: ownerOnViewer, level: 'full', name: expect.any(String) }), { timeout: 10_000 })
+    await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).bots[0].lives).toEqual({ node: ownerOnViewer, name: expect.any(String) }), { timeout: 10_000 })
   }, 120_000)
 
   it('answers a chat read from the copy when the owner is connected but does not answer in time', async () => {

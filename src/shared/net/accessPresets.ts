@@ -1,5 +1,5 @@
 import type { PermissionMode } from '../permissionMode'
-import type { AgentReach, BridgeNodePolicy } from './local'
+import type { AgentReach } from './local'
 
 /**
  * The sets of limits a device could have here, by name, for the code that still asks for one. Round 2 of
@@ -77,10 +77,7 @@ const PRESET_KEYS: ReadonlyArray<keyof AccessPresetFields> = ['work', 'terminal'
  * The preset `policy` matches, `custom` when it matches none, or undefined for a service that does not report every field
  * a preset sets (one from before the switches). This is what decides Full control (updates, other devices' access).
  */
-export function accessPresetOf(
-  policy: Pick<BridgeNodePolicy, 'terminal' | 'editor' | 'maxPermissionMode' | 'agentReach' | 'work'>
-): AccessPresetId | 'custom' | undefined {
-  if (policy.work === undefined || policy.agentReach === undefined) return undefined
+export function accessPresetOf(policy: AccessPresetFields): AccessPresetId | 'custom' {
   const found = ACCESS_PRESETS.find(({ fields }) => PRESET_KEYS.every((key) => policy[key] === fields[key]))
   return found?.id ?? 'custom'
 }

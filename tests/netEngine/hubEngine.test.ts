@@ -355,14 +355,14 @@ describe('the Hub over an engine pairing', () => {
       pair.caller.netEngine.client(target).rpc('bridge.access.mine', {}, { id: newId('rpc'), deadlineMs: 10_000 })
 
     it('answers what this computer lets the pairing do', async () => {
-      expect(await ask()).toMatchObject({ v: 1, blocked: false, threads: true, work: true })
+      expect(await ask()).toMatchObject({ v: 1, level: 'full' })
       letThem(peopleOf(pair.owner), pair.callerOnOwner, 'read')
       try {
-        expect(await ask()).toMatchObject({ v: 1, threads: true, work: false, level: 'read', isMe: false })
+        expect(await ask()).toMatchObject({ v: 1, level: 'read', isMe: false })
       } finally {
         letThem(peopleOf(pair.owner), pair.callerOnOwner, 'full')
       }
-      expect(await ask()).toMatchObject({ work: true })
+      expect(await ask()).toMatchObject({ level: 'full' })
     })
 
     it('refuses a stale grant', () => {

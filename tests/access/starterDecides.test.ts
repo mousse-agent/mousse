@@ -12,6 +12,7 @@ import { MousseMainService } from '../../src/mms/MousseMainService'
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools'
 import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import { testHarness } from '../../src/mms/run/testkit/harness'
+import { endsOf } from '../../src/mms/access/revokePerson'
 import type { Starter } from '../../src/shared/accessByPerson'
 import type { NodeId } from '../../src/shared/net'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
@@ -20,11 +21,12 @@ import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { appToolRegistry, appTurn, refusalOf } from '../run/appToolsFixture'
 import { PI } from '../run/phase6Fixture'
 import { ScriptedPi } from '../run/subagentWorld'
-import { give, own } from './people'
+import { give, own, peopleOf } from './people'
 
 type Asked = Record<string, string>
 /** The end of the refusal, with the way on. */
 const REFUSED = 'Refused: '
+const NOTHING = { turns: 0, messages: 0, goals: 0, schedules: 0, terminals: 0 }
 const STAYS = 'Start this from a thread on laptop computer.'
 
 describe('the starter decides', () => {
@@ -324,6 +326,10 @@ describe('the starter decides', () => {
       await from.dispatch('pty.create', { threadId: qualifyId(node, folder), agentId: `${PROJECT_SHELL_AGENT_ID}:tab-${node}` })
     const rules = vi.spyOn(orchestrator, 'clearApprovalRulesMadeBy')
 
+    // What the page says it would stop is what stops, and none of it is the owner's.
+    const going = { turns: 2, messages: 1, goals: 1, schedules: 1, terminals: 1 }
+    expect(await pc.mms.people.handle(undefined, 'people.ends', { change: { person: peopleOf(pc.mms).personOf(sam as NodeId).id, level: 'off' } })).toEqual(going)
+    expect(await pc.mms.people.handle(undefined, 'people.ends', { change: { person: peopleOf(pc.mms).personOf(sam as NodeId).id, level: 'full' } })).toEqual(NOTHING)
     give(pc, sam, 'off')
     // This agent notices a stop only when it answers.
     for (const runId of [theirs, lastRun(both[sam]!).runId]) held.get(runId)!()
@@ -334,6 +340,7 @@ describe('the starter decides', () => {
     expect(scheduled.getJob(jobs.sam)?.enabled).toBe(false)
     expect(threadWakes.list(shared).map((wake) => wake.brief)).toEqual(['Mine'])
 
+    await vi.waitFor(() => expect(endsOf(pc.mms, [sam as NodeId])).toEqual(NOTHING), { timeout: 15_000 })
     expect(shells.map((shell) => shell.pty.killed)).toEqual([true, false])
     expect(new Set(rules.mock.calls.map(([node]) => node))).toEqual(new Set([sam]))
 

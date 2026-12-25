@@ -53,14 +53,13 @@ async function owner(options: { reply?: string } = {}) {
   const { botId } = await createBot(f, { name: 'Penny', reply: options.reply ?? 'Hello.' })
   const reach = createBotReach({
     privacy: store,
-    level: (who) => (off.has(who) ? 'off' : 'full'),
+    full: (who) => !off.has(who),
     devices: () => [device],
     changes: [(listener) => store.onChange(listener)]
   })
   const methods = remoteBotMethods({
     bots: () => f.bots.service,
-    reach: { ...reach, devices: async () => [] } as BotReachPort,
-    deviceLimit: () => 'full'
+    reach: { ...reach, devices: async () => [] } as BotReachPort
   })
   // The Bridge's `botFile` over what it reads: the dispatcher's method rows and the profile's bots.
   const bridge = Object.assign(

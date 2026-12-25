@@ -20,7 +20,6 @@ import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker
 import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../memory/schema'
 import { cutJson } from '../memory/BotMemoryStore'
 import { runProvenance } from '../activation/turnKinds'
-import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_FILE_ACCESS_NONE, type BotFileAccessScope, type BotFileAccessSetting } from '../../../shared/bots/personal/fileAccess'
@@ -604,18 +603,28 @@ ALTER TABLE bot_reminders ADD COLUMN webhook_rooted INTEGER NOT NULL DEFAULT 0 C
     sql: `
 ALTER TABLE bot_reminders ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
 `
+  },
+  {
+    // What a person may do here is theirs (`PersonAccess`), so nothing saved is held to a device's limit any more. The
+    // device a reminder was kept with is who started it. `bot_jobs.device_json` stays in a `bots.db` that has it, unread.
+    version: 30,
+    sql: `
+UPDATE bot_reminders SET starter = json_extract(device_json, '$.node')
+  WHERE starter = 'unknown' AND json_valid(device_json) AND json_type(device_json, '$.node') = 'text';
+ALTER TABLE bot_reminders DROP COLUMN device_json;
+ALTER TABLE bot_owner_asks DROP COLUMN permission_limit;
+ALTER TABLE bot_owner_ask_launches DROP COLUMN device_json;
+`
   }
 ]
 
 /**
  * Columns of v17 that a first build of v17 did not add, added when missing each time `bots.db` opens (`BotStore`), so
  * a profile that build opened gets them too. Empty in an older row: none.
- * - `bot_actions.answered_from_json`: the device a held call was answered from; its result turn is held to it.
- * - `bot_jobs.device_json`: the narrowest device of the turns that took part in a job; its notices are held to it.
+ * - `bot_actions.answered_from_json`: the device a held call was answered from, whose its result turn is.
  */
 const V17_ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
-  ['bot_actions', 'answered_from_json'],
-  ['bot_jobs', 'device_json']
+  ['bot_actions', 'answered_from_json']
 ]
 
 /** The saved allowances of a sandbox row (`allowances_json`): those this build reads, in order; none for NULL or a bad value. */
@@ -641,7 +650,8 @@ export interface BotSpokenWait {
   activationId: string
   /** The turn's key, from the first message's request. */
   key: string
-  owner: Pick<BotOwnerTurn, 'limit' | 'node'>
+  /** Absent: this computer. */
+  node?: string
   messages: string[]
 }
 
@@ -879,11 +889,6 @@ export interface BotReminderRow {
   webhookRooted?: boolean
   /** The work this timer wakes (v11); existing writers leave it null. */
   workId?: string | null
-  /**
-   * The other device the turn that set it was held to (v17): the work or wake it starts is held to that device too
-   * (`BotEngine.deviceOf`). Absent: set on this computer, or before v17. `readOnly`: saved but unreadable.
-   */
-  device?: SavedDevice
   /** Who started the turn that set it; what it starts is theirs too. */
   starter: Starter
 }
@@ -895,21 +900,6 @@ function jsonOf<T>(value: unknown): T | null {
   } catch {
     return null
   }
-}
-
-/**
- * A reminder's saved device (v17). None when the column is empty (NULL); one that is there but can't be read (bad JSON,
- * `{}`, an unknown or empty limit) is read-only (`savedDevice`), never this computer's own.
- */
-function deviceOf(value: unknown): { device?: SavedDevice } {
-  if (value === null || value === undefined) return {}
-  let parsed: unknown
-  try {
-    parsed = typeof value === 'string' ? JSON.parse(value) : undefined
-  } catch {
-    parsed = undefined
-  }
-  return { device: savedDevice(parsed ?? 'unreadable') }
 }
 
 function reminderOf(row: Row): BotReminderRow {
@@ -938,8 +928,7 @@ function reminderOf(row: Row): BotReminderRow {
     ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1,
     ownerBegan: num(row.owner_began) === 1,
     webhookRooted: num(row.webhook_rooted) === 1,
-    starter: readStarter(row.starter),
-    ...deviceOf(row.device_json)
+    starter: readStarter(row.starter)
   }
 }
 
@@ -2468,10 +2457,8 @@ export class BotStore {
    * of the owner: each ask then has its own job on the thread. A follow-up the bot did not hand off (no
    * turn: `activationId` empty, opened when the thread worked again) becomes this hand-off: its turn, request and asker
    * are this one's. Returns the job's row.
-   * `device`: the device the job is held to from now on (`bot_jobs.device_json`), whichever row it is: the caller
-   * narrows it with the device of the job it joins (`BotEngine.openJob`). None for this computer's own.
    */
-  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string; device?: SavedDevice }): BotJob {
+  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string }): BotJob {
     return this.db.transaction(() => {
       const newest = this.openJobOn(row.botId, row.threadId)
       // Another of the owner's asks sent to a thread whose job works for an ask still gets a job of its own there, beside
@@ -2481,21 +2468,20 @@ export class BotStore {
         : undefined
       const open = mine ? jobOf(mine) : row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk ? undefined : newest
       const now = this.now()
-      const device = row.device ? JSON.stringify(deviceToSave(row.device)) : null
       // A job keeps the owner's ask it was opened for.
       const ask = open?.ownerAsk ?? row.ownerAsk ?? null
       if (open && open.activationId === '' && row.activationId) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, device_json = ?, owner_ask_id = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, device, ask, open.id)
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, owner_ask_id = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, ask, open.id)
         return this.job(open.id)!
       }
       if (open) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, device_json = ?, owner_ask_id = ? WHERE id = ?', now, row.title, device, ask, open.id)
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, owner_ask_id = ? WHERE id = ?', now, row.title, ask, open.id)
         return this.job(open.id)!
       }
       this.run(
-        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at, device_json, owner_ask_id)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
-        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now, device, ask
+        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at, owner_ask_id)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now, ask
       )
       return this.job(row.id)!
     })
@@ -2544,14 +2530,6 @@ export class BotStore {
   openJobOn(botId: string, threadId: string): BotJob | undefined {
     const row = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1', botId, threadId)
     return row ? jobOf(row) : undefined
-  }
-
-  /**
-   * The device job `id` is held to (`bot_jobs.device_json`); one saved that can't be read is read-only (`savedDevice`).
-   * Undefined when none is saved: this computer's own, or a job an older build opened (`BotEngine.jobDevice`).
-   */
-  jobDevice(id: string): SavedDevice | undefined {
-    return deviceOf(this.get('SELECT device_json FROM bot_jobs WHERE id = ?', id)?.device_json).device
   }
 
   job(id: string): BotJob | undefined {
@@ -3587,13 +3565,12 @@ export class BotStore {
 
   // -- Reminders (bot_reminders, v6): a bot's one-off times; repeating ones are schedules in the shared store --------
 
-  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'snoozedFrom' | 'workId' | 'device'>>): void {
-    const device = deviceToSave(row.device)
+  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'ownerBegan' | 'webhookRooted'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'snoozedFrom' | 'workId'>>): void {
     this.run(
-      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, owner_began, webhook_rooted, snoozed_from, work_id, device_json, starter) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, owner_began, webhook_rooted, snoozed_from, work_id, starter) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,
       row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.exchange ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.ownerBegan ? 1 : 0, row.webhookRooted ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
-      device ? JSON.stringify(device) : null, row.starter
+      row.starter
     )
   }
 

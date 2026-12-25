@@ -16,7 +16,7 @@ import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId } from '../../shared/net'
-import type { BridgeAccessThere, BridgeNodePolicy, BridgeReach } from '../../shared/net/local'
+import type { BridgeAccessThere, BridgeReach } from '../../shared/net/local'
 import { THREAD_VIEW_STREAM_METHOD, type RoutedReply } from '../../shared/bridge/routed'
 import type { Running } from '../../shared/bridge/workRunning'
 import { deviceAccess, heardCovers } from '../../shared/netEngine/deviceAccess'
@@ -67,7 +67,6 @@ import {
   versionStanding
 } from '../net/presence'
 import { mousseVersion } from '../appVersion'
-import type { NodePolicy } from '../access/deviceLimits'
 import { isUnplaced } from '../net/store/people'
 import {
   engineLimitProblems,
@@ -235,16 +234,6 @@ interface Started {
   /** Set when `stop` begins: the store may close (the profile's Net shuts down alongside) before the helper has. */
   ending?: boolean
 }
-
-const policyView = (policy: NodePolicy): BridgeNodePolicy => ({
-  blocked: policy.blocked,
-  maxPermissionMode: policy.maxPermissionMode,
-  terminal: policy.terminal,
-  editor: policy.editor,
-  bots: policy.bots,
-  agentReach: policy.agentReach,
-  work: policy.work
-})
 
 /**
  * The engine side of one profile's networking (Phase 1a): its pairings, their sessions and the policy for their
@@ -2408,7 +2397,6 @@ export class NetEngineService implements EngineDirectoryPort {
     const rows = started.peers.all()
     // A pairing made with this computer's old key stays until removed, unless that computer was paired again.
     const pairedAgain = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
-    const shared = new Set(this.computerConflicts().flatMap(c => [c.holder, c.refused]))
     const devices = rows
       // A replaced row is on its way out (`replace`): its newer pairing is the one shown.
       .filter(
@@ -2508,7 +2496,6 @@ export class NetEngineService implements EngineDirectoryPort {
         const device: Omit<NetEngineDevice, 'access'> = {
           node,
           deviceId: DeviceRegistry.deviceKey(row),
-          ...(shared.has(node) ? { routePolicy: policyView(started.rt.policy.get(node)) } : {}),
           name: nickname ?? row.name,
           ...(nickname && nickname !== row.name ? { realName: row.name } : {}),
           // None before it is known which computer it is (an add over SSH under way).
@@ -3888,7 +3875,6 @@ export class NetEngineService implements EngineDirectoryPort {
           name: row.name,
           caps: ['read', 'chat', 'write', 'terminal', 'settings'],
           kind: row.deviceKind ? 'phone' : 'computer',
-          policy: policyView(started.rt.policy.get(row.localId)),
           self: false,
           keeper: false,
           connection: online ? 'connected' : 'disconnected',

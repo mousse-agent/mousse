@@ -6,7 +6,6 @@ import { BOT_CHAT_STOP_TURN_VERSION, BOT_METHODS, BOT_PERSON_KEY, BOT_QUESTION_S
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
 import { BOT_FILE_ACCESS_REFUSALS, isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
-import type { BotLevel } from '../../../shared/net/local'
 import type { Starter } from '../../../shared/accessByPerson'
 import { starterOfCaller } from '../../protocol/threadVisibility'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
@@ -226,16 +225,14 @@ async function fileValue(file: BotChatAttachment, size: number): Promise<SendVal
 }
 
 /**
- * A listed bot of another computer as a window's Bots list has it: its summary, and where it lives, with this computer's
- * bot level there (`full` sets it up from here).
+ * A listed bot of another computer as a window's Bots list has it: its summary, and where it lives.
  */
-function windowRow(row: RemoteBotRow, level: BotLevel | undefined, here: BotIdsHere): BotSummary {
+function windowRow(row: RemoteBotRow, here: BotIdsHere): BotSummary {
   // What the feed adds for telling and reading is the viewing computer's own business, not the window's.
   const { botId: _botId, node, computerName, offline, readSeq: _readSeq, telling: _telling, activity: _activity, id, ...summary } = row
   const lives = {
     node,
     name: computerName,
-    ...(level === 'full' ? { level: 'full' as const } : {}),
     ...(offline ? { offline } : {})
   }
   return { ...(qualifyBotResult(node, summary, here) as Omit<BotSummary, 'id'>), id, lives }
@@ -253,7 +250,7 @@ export interface BotRouterOptions {
   client: Pick<RoutedClient, 'callBot' | 'botVersions' | 'takesBotSends' | 'sendToBot'>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
   registry: Pick<RemoteBotRegistry, 'row' | 'rows' | 'onChange'> &
-    Partial<Pick<RemoteBotRegistry, 'displayRows' | 'computers' | 'levelOn' | 'levelRefused'>> & {
+    Partial<Pick<RemoteBotRegistry, 'displayRows' | 'computers' | 'reaches'>> & {
       chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages' | 'live' | 'writing'> & Partial<Pick<RemoteBotRegistry['chats'], 'observe'>>
     }
   /** The copies here of the files those bots' chats show. Absent: none show, and none are kept of what is sent. */
@@ -303,8 +300,7 @@ export interface BotRouterOptions {
  *
  * A call names its bot by a qualified id (`<node>:<botId>`), or names a computer and no bot (`node`, for `bots.create`
  * and New bot's choices). It is sent as that computer's own remote bot method (`remoteBotMethods`), which holds it to
- * the gate every other device meets there: the device's bot level, whether the bot is private, and for a chat turn the device's
- * thread ceiling. This side never decides what a device may do; it only refuses what can't go at all:
+ * the gate every other device meets there: whether its person has Full, and whether the bot is private. This side never decides what a device may do; it only refuses what can't go at all:
  *
  * - Only a window routes (`gui`). The command line, agents and bots of this computer never reach another computer's
  *   bot through this daemon, and are refused.
@@ -387,26 +383,26 @@ export class BotRouter implements BotRouterPort {
     const registry = this.options.registry
     const here = this.here()
     const rows = registry.displayRows?.() ?? registry.rows()
-    return rows.map((row) => windowRow(row, registry.levelOn?.(row.node), here))
+    return rows.map((row) => windowRow(row, here))
   }
 
   /**
    * The other computers a window may make a bot on or set bots up on (`bots.remote.list`'s `computers`): those where
-   * this computer's bot level is Full, offline ones marked. Read from memory; it never waits on another computer.
+   * this computer has Full, offline ones marked. Read from memory; it never waits on another computer.
    */
   computers(ctx: HandlerContext): BotElsewhereComputer[] {
     if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     if (!this.options.enabled()) return []
     const self = this.selfNode()
     return (this.options.registry.computers?.() ?? []).flatMap((c) =>
-      c.level === 'full' && c.node !== self
+      c.reached && c.node !== self
         ? [{ node: c.node, name: c.name, ...(c.offline || !this.options.online(c.node) ? { offline: true as const } : {}), ...(c.models ? { models: c.models } : {}) }]
         : []
     )
   }
 
   /**
-   * Every paired computer other than this one, with online and Full-bot-access state, for the transfer computer picker.
+   * Every paired computer other than this one, with whether it is online and gives this one Full, for the transfer computer picker.
    */
   allComputers(ctx: HandlerContext): BotComputerChoice[] {
     if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
@@ -415,10 +411,10 @@ export class BotRouter implements BotRouterPort {
     const self = this.selfNode()
     return (this.options.registry.computers?.() ?? []).flatMap((c): BotComputerChoice[] => {
       if (c.node === self) return []
-      // Offline is the link alone: a computer that turned bot access off has no bot feed here either, but is online.
+      // Offline is the link alone: a computer that gives this one no Full has no bot feed here either, but is online.
       if (!this.options.online(c.node)) return [{ id: c.node, name: c.name, offline: true, unavailable: `${c.name} is offline.` }]
-      if (c.level === 'full' && !c.offline) return [{ id: c.node, name: c.name }]
-      return [{ id: c.node, name: c.name, unavailable: `Needs Full control on ${c.name}.` }]
+      if (c.reached && !c.offline) return [{ id: c.node, name: c.name }]
+      return [{ id: c.node, name: c.name, unavailable: `Needs Full on ${c.name}.` }]
     })
   }
 
@@ -429,14 +425,14 @@ export class BotRouter implements BotRouterPort {
     return (this.options.registry.computers?.() ?? []).flatMap((c) => {
       if (c.node === self) return []
       const online = !c.offline && this.options.online(c.node)
-      return [{ node: c.node, name: c.name, online, fullBotAccess: online && c.level === 'full' }]
+      return [{ node: c.node, name: c.name, online, fullBotAccess: online && c.reached === true }]
     })
   }
 
-  /** Whether this computer currently reaches `node` online with Full bot access. */
+  /** Whether `node` is online and lets this computer have its bots. */
   hasFullBotAccess(node: string): boolean {
     if (!this.options.enabled() || !isId('node', node)) return false
-    return this.options.online(node) && this.options.registry.levelOn?.(node) === 'full'
+    return this.options.online(node) && this.options.registry.reaches?.(node) === true
   }
 
   /**
@@ -496,8 +492,6 @@ export class BotRouter implements BotRouterPort {
           ...(signal ? { signal } : {})
         })
       } catch (error) {
-        const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
-        if (reason === 'read_only') this.options.registry.levelRefused?.(node)
         throw error
       }
     }
@@ -612,7 +606,7 @@ export class BotRouter implements BotRouterPort {
         : {
             ...(qualifyBotResult(resolvedTarget, imported.bot, this.here()) as BotSummary),
             id: qualifyId(resolvedTarget, rawBotId),
-            lives: { node: resolvedTarget, name: this.options.name(resolvedTarget), level: 'full' }
+            lives: { node: resolvedTarget, name: this.options.name(resolvedTarget) }
           }
 
     // Pins and mutes move before the source is retired: its removal can reach this computer's feed first and drop
@@ -738,8 +732,6 @@ export class BotRouter implements BotRouterPort {
       }))
     } catch (error) {
       const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
-      // Refused there for this computer's bot level: its setup greys now, and the level is asked again.
-      if (reason === 'read_only') this.options.registry.levelRefused?.(node)
       if (method === 'bots.fileAccess.set' && error instanceof DomainRpcError && error.code === 'conflict' && isBotFileAccessRefusalReason(reason))
         throw new DomainRpcError(error.code, BOT_FILE_ACCESS_REFUSALS[reason], error.details)
       // A pick that computer refused before it made anything (`BotCreateModelRefused`): certain, as for a bot made here.

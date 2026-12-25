@@ -163,7 +163,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
         ?? fake.remoteComputers.find((c) => c.node === targetNode)
       const moved: BotSummary = targetNode === 'this_computer'
         ? { ...existing, id: rawId, lives: undefined }
-        : { ...existing, id: `${targetNode}:${rawId}`, lives: { node: targetNode, name: targetChoice?.name ?? targetNode, level: 'full' } }
+        : { ...existing, id: `${targetNode}:${rawId}`, lives: { node: targetNode, name: targetChoice?.name ?? targetNode } }
       fake.bots = [...fake.bots.filter((entry) => entry.id !== botId && entry.id !== moved.id), moved]
       if (fake.chats[botId]) { fake.chats[moved.id] = fake.chats[botId]!; delete fake.chats[botId] }
       if (fake.details[botId]) { fake.details[moved.id] = { ...fake.details[botId]!, summary: moved }; delete fake.details[botId] }

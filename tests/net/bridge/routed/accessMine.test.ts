@@ -32,13 +32,13 @@ const refusedWith = (reason: string) => ({ code: 'forbidden', details: { reason 
 
 describe('what this computer may do there', () => {
   it.each([
-    ['full', { off: false, threads: true, work: true, terminal: true, bots: 'full' }, undefined, undefined],
-    ['read', { off: false, threads: true, work: false, terminal: false, bots: 'off' }, undefined, 'read_only'],
-    ['off', { off: false, blocked: true, threads: false, work: false, terminal: false, bots: 'off' }, 'off', 'off']
-  ] as const)('says %s as its real calls find it', async (level, said, list, rename) => {
+    ['full', undefined, undefined],
+    ['read', undefined, 'read_only'],
+    ['off', 'off', 'off']
+  ] as const)('says %s as its real calls find it', async (level, list, rename) => {
     t.may(level)
     onTestFinished(() => t.may('full'))
-    expect(await access()).toMatchObject({ v: 1, level, isMe: false, ...said })
+    expect(await access()).toMatchObject({ v: 1, level, isMe: false })
     const thread = t.thread('Plan')
     for (const [method, params, refusal] of [['routed.threads.list', {}, list], ['routed.threads.rename', { threadId: thread.id, name: 'Changed' }, rename]] as const)
       if (refusal) await expect(call(method, params), method).rejects.toMatchObject(refusedWith(refusal))

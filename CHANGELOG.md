@@ -8,7 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
 - A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer stays private.
-- A message someone else sent, or you sent from another device, now says who it is from, also when it joined a running reply and in threads on another computer.
+- A message someone else sent, or you sent from another device, now says who it is from, also while it waits, when it joined a running reply and in threads on another computer.
 - A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
 - Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
 - Taking Full away from someone, or removing their device, now also ends their goals, schedules and wake-ups here, not only their replies and queued messages.

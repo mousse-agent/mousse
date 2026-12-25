@@ -122,7 +122,7 @@ describe('work that asks without waiting', () => {
 
 describe('somebody else and work that runs', () => {
   const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
-  const from = { limit: 'full' as const, node: LAPTOP }
+  const from = { node: LAPTOP }
   const whose = (workId: string) => mainDispatches(workId).map((dispatch) => f.runs.getRun(dispatch.runId!)!.starter)
 
   it.each(['in time', 'late'])('an answer from another computer, %s, waits for the next turn, which is theirs', async (when) => {

@@ -167,14 +167,11 @@ export function isNetErrorCode(value: unknown): value is NetErrorCode {
 }
 
 /**
- * Why a routed call to another computer was refused (`forbidden`). It lets the caller say "turn on
- * Works on threads", "this computer blocked this device" or "turned the setting off" instead of a
- * bare "not permitted". Fixed words only: it is the one detail of an error that crosses the wire.
+ * Why a routed call to another computer was refused (`forbidden`). It lets the caller say what is missing
+ * instead of a bare "not permitted". Fixed words only: it is the one detail of an error that crosses the wire.
  * `not_connected`: the other computer has not connected this device (a connection it refuses for that reason is
  * tried again slowly, never given up).
  * `off`, `read_only`, `owner_only`: what whoever has this device may do there (`REFUSAL_WORDS`).
- * `full_access_needed`: a bot call that would let the bot use threads with full access (Allow on "use your threads",
- * Allow everything) needs Full access there, which this device does not have: the owner allows it on that computer.
  * `answer_on_computer`: a bot's ask that only that computer can answer (an automation let alone with a tool; a computer
  * from before a memory export could be saved from another device refuses that ask so too).
  * `not_greeted`: the connection the call came on never finished its hello there, so nothing is served on it.
@@ -186,7 +183,6 @@ export const FORBIDDEN_REASONS = [
   'owner_only',
   'blocked',
   'not_connected',
-  'full_access_needed',
   'answer_on_computer',
   'not_greeted'
 ] as const

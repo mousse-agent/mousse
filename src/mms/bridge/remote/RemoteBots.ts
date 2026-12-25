@@ -17,7 +17,7 @@ import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bo
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
-import { NetError, stageRefusalText, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
+import { NetError, stageRefusalText, isBlobId, isId, type BlobId, type NodeCapability } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
@@ -38,7 +38,6 @@ import type { BotChatService } from '../../bots/chat/BotChatService'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
 import { RpcRefusal } from '../../net/sync/rpcDispatcher'
 import { BotCreateModelRefused, BotEngineError, BotFileAccessRefusal } from '../../bots/activation/BotEngine'
-import { isStricter, type PermissionMode } from '../../../shared/permissionMode'
 import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { isReaction } from '../../bots/registerMethods'
@@ -85,13 +84,12 @@ import {
  * `BRIDGE_REMOTE_METHODS`; each one calls the same `BotChatService` method the desktop's `bots.*` handler calls, with
  * the same params (files sent with the message, `bots.send.open` and `sent`, or ahead of it with `bots.stage`, in place of
  * `attachments`, which name files on this computer)
- * and results. No result carries a path on this computer, and only Runs on's rows (at Full) name its entries and
- * models, as About shows them. Which methods these are, their keys and their levels are the `remote` rows of
+ * and results. No result carries a path on this computer, and only Runs on's rows name its entries and
+ * models, as About shows them. Which methods these are, and their keys are the `remote` rows of
  * `BOT_METHODS` (`shared/bots/personal/methodTable.ts`).
  *
  * What a device may do with which bot (`docs/bots.md`, A private bot) is checked in `remoteBotMethods`'s one
- * wrapper, so a method added here later is held to it too: a device at Off is refused every one, a device at Use every
- * row that needs Full, and a private bot answers exactly as a bot that is not there.
+ * wrapper, so a method added here later is held to it too: a private bot answers exactly as a bot that is not there.
  */
 export const REMOTE_BOT_METHODS: Readonly<Record<RemoteBotMethod, { capability: NodeCapability; mutating: boolean }>> = Object.freeze(
   Object.fromEntries(REMOTE_BOT_METHOD_NAMES.map((name) => {
@@ -186,12 +184,6 @@ function lookOf(value: unknown): boolean {
 const imagePickOf = (value: unknown): boolean =>
   modelPickProblem(value, { client: true }) === undefined && (value as { effort?: unknown }).effort === undefined
 
-/**
- * Rule 5: a grant that would let the bot use threads with full access needs Full access here, as setting a bot up at all
- * does; checked again where it matters, whatever the level says. Only the reason crosses
- * the wire, and the device says it in its own words ("Allow this on <computer>.").
- */
-const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the computer.', { details: { reason: 'full_access_needed' } })
 /** An ask a person answers, here or on a phone (an automation let alone with a tool), asked by another computer. */
 const onComputerOnly = () => new NetError('forbidden', 'Answer this on the computer.', { details: { reason: 'answer_on_computer' } })
 
@@ -1075,14 +1067,6 @@ function settingRefusal(error: unknown): never {
 }
 
 /**
- * `deviceLimit` read from this computer's device settings (Settings, Devices): the device's own limit, and for a device
- * with no limit on record the device policy's default, Accept edits, the most it may run directly.
- */
-export function botDeviceLimitFrom(policy: { get(node: NodeId): { maxPermissionMode: PermissionMode } }): (node: string) => PermissionMode {
-  return (node) => policy.get(node as NodeId).maxPermissionMode
-}
-
-/**
  * A bot's file opened whole for one stream on the bulk lane (`mousse.blob` `{ t: 'botFile' }`), as `bots.chat.file` reads
  * it a page at a time: a file of the bot's files folder up to `REMOTE_BOT_LARGE_FILE_BYTES`, or a picture a message of
  * the bot shows (`shownFileRef`, checked with `checkShownPicture`). `recheck` makes that message's check again, for each
@@ -1112,19 +1096,8 @@ export function remoteBotMethods(options: {
   bots(): RemoteBotsPort | undefined
   /** The bots' browsers, as the phone apps and other computers read and use them (`legacyBotBrowser.ts`). */
   legacyBrowser?: Pick<LegacyBotBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
-  /**
-   * The most this computer lets the calling device run a turn in (Settings, Devices). A message from it holds what the
-   * bot starts or messages in that chat turn to it, and its Allow of "use your threads" needs Full access. The service
-   * passes `botDeviceLimitFrom` (a device with none on record: Accept edits). Absent (tests only): the strictest, Ask.
-   */
-  deviceLimit?(node: string): PermissionMode
-  /**
-   * Which bots the calling device reaches and what it may do with them (`BotReachPort`): its bot level here, and each
-   * bot's being private. Absent (tests of other things only): every device reaches every bot at Full. `turnLimit`: the
-   * gate a computer named but not calling (a thread message's `from`) passes, as a bot turn held to it does: not blocked
-   * here, still on the account, reaching the bot; without it only the bot level and whether the bot is private are checked.
-   */
-  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit' | 'isPhone' | 'enrolledPhone'>>
+  /** Which bots the calling device sees (`BotReachPort`). Absent (tests of other things only): every one. */
+  reach?: Pick<BotReachPort, 'canReach'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'isPhone' | 'enrolledPhone'>>
   /**
    * Files another device sends ahead of a message (`bots.stage`), each bound to the bot and the device that sent it.
    * Absent: `bots.stage` refuses, and a message names no staged file.
@@ -1147,13 +1120,6 @@ export function remoteBotMethods(options: {
    */
   saveFolders?: { homes(): readonly string[]; rules?(): FolderRuleEnvironment }
 }): RpcMethod[] {
-  const limitOf = (context: RpcContext): PermissionMode => {
-    try {
-      return options.deviceLimit?.(context.caller.node) ?? 'ask'
-    } catch {
-      return 'ask'
-    }
-  }
   const bots = (): RemoteBotsPort => {
     const port = options.bots()
     if (!port) throw new NetError('conflict', 'Bots are unavailable on this computer.')
@@ -1204,9 +1170,6 @@ export function remoteBotMethods(options: {
     refusing(() => port.get(botId))
   }
   type Check = (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => void | Promise<void>
-  /**
-   * One remote row, behind the gate with this row's level. `firstCheck` (`first`) adds a check for a new call only.
-   */
   const phone = (context: RpcContext): boolean => {
     try {
       return options.reach?.isPhone?.(context.caller.node) === true
@@ -1534,7 +1497,6 @@ export function remoteBotMethods(options: {
           // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`), carrying back the
           // run token of a message from the window that holds that chat's grant.
           from: {
-            limit: limitOf(context),
             node: context.caller.node,
             ...(isOffersTaken(p.offers) ? { offers: p.offers } : {}),
             ...(p.offers === BOT_OFFERS_REPORTED && isRunToken(p.run) ? { run: p.run } : {})
@@ -1574,9 +1536,6 @@ export function remoteBotMethods(options: {
           message: p.message as string,
           messageId: p.clientRequestId as string,
           ...(typeof p.since === 'string' ? { since: p.since } : {}),
-          // The computer it came from: the turn it starts is held to that computer's limit here, and a message still
-          // queued when that computer loses the bot is not delivered.
-          from: { limit: limitOf(context), node: context.caller.node },
           ...(typeof p.webhookRooted === 'boolean' ? { origin: p.webhookRooted ? 'webhook' as const : 'bot' as const } : {}),
           // The sender asks that this bot may answer through this computer's outbox (`botOutbox.ts`).
           ...(p.replyChannel === true ? { replyChannel: true as const } : {})
@@ -1613,7 +1572,7 @@ export function remoteBotMethods(options: {
       }
     }),
     // A message the calling computer carries to bot `botId` from a bot of a third computer it reaches (`BotEngine.receiveCarried`):
-    // the wrapper already checked the caller reaches this bot here (its level, and that the bot isn't private).
+    // the wrapper already checked the caller sees this bot here.
     method('bots.botMessage.carry', async (p, port, context) => {
       const from = p.from as { route: string; name: string }
       try {
@@ -1628,25 +1587,10 @@ export function remoteBotMethods(options: {
     }),
     method('bots.threadMessage.send', async (p, port, context) => {
       const thread = p.thread as { id: string; title: string }
-      // A person on a third computer wrote the turn (`from`, as the calling computer's run recorded it): that computer
-      // must reach the bot here too, as a bot turn held to it must (`turnLimit`: not blocked here, still on the account,
-      // its bot level not Off, the bot not private), and the turn is held to the narrower limit. It only
-      // narrows: the calling computer was checked as it always is.
-      let limit = limitOf(context)
+      // A person on a third computer wrote the turn (`from`, as the calling computer's run recorded it): whoever
+      // has that computer needs Full here too. The calling computer was checked as it always is, so the bot isn't private.
       const writers = p.from as string[] | undefined
-      for (const node of writers ?? []) {
-        if (options.reach?.level(node) === 'off')
-          throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'off' } })
-        reachable(botId(p), { ...context, caller: { ...context.caller, node } } as RpcContext)
-        let theirs: PermissionMode | null = 'ask'
-        try {
-          theirs = options.reach?.turnLimit ? options.reach.turnLimit(botId(p), node) : options.deviceLimit?.(node) ?? 'ask'
-        } catch {
-          theirs = null
-        }
-        if (theirs === null) return absent()
-        if (isStricter(theirs, limit)) limit = theirs
-      }
+      if (options.reach && writers?.some((node) => !options.reach!.canReach(botId(p), node))) throw new NetError('forbidden', undefined, { details: { reason: 'off' } })
       try {
         // Named by the calling computer's node, which the link authenticated, never by anything the call says; a retry
         // with the same `clientRequestId` is the same message.
@@ -1655,7 +1599,7 @@ export function remoteBotMethods(options: {
           thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
           message: p.message as string,
           messageId: p.clientRequestId as string,
-          from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) },
+          from: { node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) },
           ...(p.webhookRooted ? { webhookRooted: true as const } : {})
         })
       } catch (error) {
@@ -1698,13 +1642,9 @@ export function remoteBotMethods(options: {
         // Another computer's call may come from its command line, which an agent there can run, and this row carries no
         // window's mark (`BOT_PERSON_KEY`).
         if (kind === 'let_alone' && !enrolledPhone(context)) throw onComputerOnly()
-        // "Use your threads" starts threads that run with full access: only a device this computer lets run Full access
-        // may allow it. Not now works from any device.
-        if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full') throw fullAccessNeeded()
       })
     ),
-    // A tap on a question's answer is the owner's chat message, as `bots.chat.send` is: held to the device's limit and
-    // dropped with the device. It grants nothing, so any device that may chat may answer. One already answered (on
+    // A tap on a question's answer is the owner's chat message, as `bots.chat.send` is, and dropped with the device. One already answered (on
     // another device) or no longer open is refused before anything is written.
     method(
       'bots.questions.answer',
@@ -1714,7 +1654,7 @@ export function remoteBotMethods(options: {
           questionId: p.questionId as string,
           ...(p.answers !== undefined ? { answers: p.answers as BotCardAnswer[] } : { choice: p.choice as string }),
           clientRequestId: p.clientRequestId as string,
-          from: { limit: limitOf(context), node: context.caller.node }
+          from: { node: context.caller.node }
         })
         return { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)), ...(question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}) }
       },
@@ -1725,15 +1665,14 @@ export function remoteBotMethods(options: {
     method(
       'bots.questions.skip',
       async (p, port, context) => {
-        const { question } = await port.skipQuestion({ botId: botId(p), questionId: p.questionId as string, from: { limit: limitOf(context), node: context.caller.node } })
+        const { question } = await port.skipQuestion({ botId: botId(p), questionId: p.questionId as string, from: { node: context.caller.node } })
         return question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
     ),
     method('bots.actions.answer', async (p, port, context) => {
       actionSize(p, port, context.caller.node)
-      // The tap is the owner's, from this device: the result turn is held to its limit, as a message from it would be.
-      return port.answerAction({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now', from: { limit: limitOf(context), node: context.caller.node } })
+      return port.answerAction({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now', from: { node: context.caller.node } })
     }, first((p, port, context) => {
       port.actionCheck({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
       actionSize(p, port, context.caller.node)
@@ -1892,11 +1831,9 @@ export function remoteBotMethods(options: {
     })),
     method('bots.reset', async (p, port, context) => ({ bot: remoteBotSummary((await port.reset(botId(p), readStarter(context.caller.node))).bot) })),
     // An automation the owner gives the bot from this device. It grants no permission: its runs use the permissions the
-    // bot holds, and act on the owner's threads no wider than this device may here, at each run (its limit saved now and
-    // its limit then, the narrower); once the device no longer reaches the bot, they only read them. Its time, its
-    // prompt, the bot's ceiling of schedules and a model no longer offered are refused first.
+    // bot holds. Its time, its prompt, the bot's ceiling of schedules and a model no longer offered are refused first.
     method('bots.schedules.add', async (p, port, context) =>
-      remoteBotDetail(await port.addSchedule(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined, { limit: limitOf(context), node: context.caller.node })),
+      remoteBotDetail(await port.addSchedule(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined, { node: context.caller.node })),
       first((p, port) => asked(() => port.scheduleCheck(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined)))
     ),
     method('bots.private.set', async (p, port) => ({ bot: remoteBotSummary(port.setPrivate(botId(p), p.private as boolean).bot) })),
@@ -1926,17 +1863,8 @@ export function remoteBotMethods(options: {
     method(
       'bots.permissions.set',
       async (p, port) => remoteBotDetail(port.setPermission(botId(p), p.permissionId as string, p.enabled as boolean)),
-      first((p, port, context) => {
-        // Full bot access never widens thread access: Allow everything gives "use your threads" too, so turning it on
-        // needs Full access here, as that permission does. Turning it off works from any device at Full.
-        if (p.permissionId === BOT_FULL_TRUST_PERMISSION) {
-          if (p.enabled && limitOf(context) !== 'full') throw fullAccessNeeded()
-          return
-        }
-        const permission = port.get(botId(p)).permissions.find((item) => item.id === p.permissionId)
-        if (!permission) gone('This permission')
-        // Same rule as Allow on its card. The fingerprint is the permission's canonical request.
-        if (p.enabled && limitOf(context) !== 'full' && permission?.needsFullAccess === true) throw fullAccessNeeded()
+      first((p, port) => {
+        if (p.permissionId !== BOT_FULL_TRUST_PERMISSION && !port.get(botId(p)).permissions.some((item) => item.id === p.permissionId)) gone('This permission')
       })
     ),
     method(
@@ -2006,8 +1934,7 @@ export function remoteBotMethods(options: {
             bundleSize: p.bundleSize as number,
             bundleSha256: p.bundleSha256 as string,
             fileCount: p.fileCount as number,
-            ...(p.private === true ? { private: true as const } : {}),
-            callerLimit: limitOf(context)
+            ...(p.private === true ? { private: true as const } : {})
           })
           if ('imported' in res && res.imported) {
             remember(context.execution, res.bot.id)

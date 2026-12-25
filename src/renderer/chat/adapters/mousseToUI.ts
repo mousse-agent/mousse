@@ -416,6 +416,10 @@ function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string)
 /** Who sent a message, when it wasn't sent on this device: by the `turnId` of the turn it started, or by its own id when it joined one. */
 export type TurnSenders = Readonly<ThreadSenders['senders']>
 
+/** `message` says who sent it (`user-message.tsx` shows it). */
+export const withSender = (message: UIMessage, sender: TurnSenders[string] | undefined): UIMessage =>
+  sender ? { ...message, metadata: { ...(message.metadata as object | undefined), sentFrom: sender } } : message
+
 /** A reply's text as the transcript shows it: without the "(Stopped)" line a stopped reply ends with. */
 export function assistantDisplayText(content: string): string {
   return content.replace(/(?:[ \t]*\r?\n)*[ \t]*\(Stopped\)\s*$/u, '')

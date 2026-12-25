@@ -7,10 +7,10 @@ import { levelThere } from '../lib/levelThere'
 /**
  * Who sent the messages of the open thread, so the transcript can say "from <name>" on those of another device. It is
  * asked for a thread of this computer that one of them has sent in (`sentIn`, from the thread's own record), for a thread
- * of a computer (`node`) that gives this one Full, and again when the thread has more messages. A computer without
+ * of a computer (`node`) that gives this one Full, and again when `messages`, what it has sent and waiting, changes. A computer without
  * Networking, or an older one, answers an error and the messages carry no label.
  */
-export function useTurnSenders(threadId: string | null | undefined, node: string | undefined, sentIn: boolean, messages: number): TurnSenders | undefined {
+export function useTurnSenders(threadId: string | null | undefined, node: string | undefined, sentIn: boolean, messages: string): TurnSenders | undefined {
   const [known, setKnown] = useState<{ threadId: string; senders: TurnSenders }>()
   const full = useComputersStore((state) => {
     const there = node ? state.devices.find((device) => device.node === node)?.there : undefined

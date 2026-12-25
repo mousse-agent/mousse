@@ -107,8 +107,8 @@ beforeEach(async () => {
   changes.clear()
   closings.clear()
   mac = { node: newId('node') as NodeId } as Computer
-  mac.f = botFixture({ deviceLimit: () => 'accept_edits', deviceName: (node) => (node === pc?.node ? 'ANIMATRIX' : undefined) })
-  mac.methods = remoteBotMethods({ bots: () => mac.f.bots.service, deviceLimit: () => 'accept_edits', reach: { level: () => 'use', canReach: () => true } })
+  mac.f = botFixture({ deviceName: (node) => (node === pc?.node ? 'ANIMATRIX' : undefined) })
+  mac.methods = remoteBotMethods({ bots: () => mac.f.bots.service, reach: { canReach: () => true } })
   pc = { node: newId('node') as NodeId } as Computer
   offers = new BotSwitchStore(join(mac.f.base, 'pc-bots'), BOT_OFFERS_FILE)
   pc.f = botFixture({ offerAccess: offers })
