@@ -238,6 +238,9 @@ function auditLog() {
     record(entry: Row) {
       rows.push(entry)
     },
+    refused(node: NodeId, method: string, outcome: string) {
+      rows.push({ node, method, outcome, kind: 'refused' })
+    },
     has(node: NodeId, method: string) {
       return rows.some((row) => row.node === node && row.method === method && row.kind === 'change')
     },
@@ -535,11 +538,8 @@ describe('what a tunnel refuses', () => {
       expect(t.echo.connections).toBe(0)
       expect(t.host.count(CALLER)).toBe(0)
       expect(t.firstOpens).toEqual([])
-      // Only a refusal that tells the owner something is a row; a blocked device cannot fill the audit.
-      const rows = t.hostAudit.rows.filter((row) => row.method === 'editor.open')
-      expect(rows.map((row) => `${row.kind}:${row.outcome}`)).toEqual(
-        reason === 'editor_off' ? ['refused:editor_off'] : []
-      )
+      // Access is the gate's to log.
+      expect(t.hostAudit.rows).toEqual([])
     }
   )
 

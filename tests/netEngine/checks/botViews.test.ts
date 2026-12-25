@@ -95,7 +95,7 @@ describe('bots read live over an engine pairing', () => {
     await vi.waitFor(() => expect([feed.error, chat.error].every(Boolean)).toBe(true), { timeout: 20_000 })
     await fabric.connect(computer, ownerOn)
     for (const view of [watch(callers.blocked), watch(callers.blocked, keeper)])
-      await vi.waitFor(() => expect(view.error?.code).toBe('forbidden'), { timeout: 20_000 })
+      await vi.waitFor(() => expect(view.error?.code).toBe('policy_denied'), { timeout: 20_000 })
   }, 60_000)
 
   it('loses the chat of a deleted bot, then everything once unpaired', async () => {

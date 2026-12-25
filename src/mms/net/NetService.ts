@@ -83,7 +83,7 @@ import type {
   TunnelLink
 } from './contracts'
 import { isEngineCaller, v1Caller, type RpcCaller } from './contracts'
-import { checkNodePolicy } from './checkNodePolicy'
+import { PersonAccess } from '../access/PersonAccess'
 import { systemClock } from './clock'
 import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
@@ -116,6 +116,7 @@ import {
 } from './editor/sshConfig'
 import {
   EditorTunnels,
+  refusalOf,
   TunnelError,
   type ClientTunnel,
   type EditorTunnelOptions
@@ -126,7 +127,8 @@ import type { ProcessHost } from './editor/endpoint/host'
 import type { EditorEndpointPort } from './editor/endpoint/port'
 import { systemProcessHost } from './editor/endpoint/systemHost'
 import { findSshdHelper } from './editor/endpoint/windowsHost'
-import type { EditorTunnelInfo, TunnelReason } from '../../shared/net/tunnel'
+import type { EditorTunnelInfo, TunnelKind, TunnelReason } from '../../shared/net/tunnel'
+import { TUNNEL_NAMES } from '../../shared/net/accessClasses'
 import {
   EDITOR_TUNNEL_HANDLE,
   EDITOR_TUNNEL_LOCAL_CHUNK_BYTES,
@@ -320,6 +322,8 @@ export interface NetRuntime {
   policy: SqliteNodePolicy
   /** Which devices of this user's own list are connected here (`net_connections`). */
   connections: SqliteConnections
+  /** The gate: whether another device may open something here. */
+  access: PersonAccess
   /** What other computers did on this one, and how much they read (`bridge_audit`). */
   audit: SqliteBridgeAudit
   /** What this computer remembers of its other computers' threads: row positions, openings, last lists. */
@@ -600,23 +604,32 @@ export class NetService {
       const nodeKinds = new AuthorityNodeKinds(db, this.clock)
       const policy = new SqliteNodePolicy(db, this.clock, (node) => this.kindIn({ identity, enrollment, nodeKinds }, node))
       if (retiredFieldsDropped) this.writeConfig(db)
+      const audit = new SqliteBridgeAudit(db, this.clock)
+      const access = new PersonAccess({ policy, audit, workOnThreads: () => this.config.workOnThreads !== false })
+      // A device of this user's list that is not connected here gets the keeper's control calls only; read on every
+      // call and on every lookup of a saved result.
+      const member = (method: string, peer: { node: NodeId; user: UserId }): void => {
+        this.assertEnabled()
+        if (!CONTROL_METHOD.test(method) && !this.connectedHere(peer)) throw notConnected()
+      }
       const rpc = new DurableRpcDispatcher({
           db,
           identity,
           executions,
           clock: this.clock,
-          // Engine callers (Phase 1a pairings) are held to the engine service's own policy: no v1 gate applies.
-          authorizeEngine: (method, caller, capability) => {
-            if (!this.engineAuthorizer) throw new NetError('forbidden')
-            this.engineAuthorizer(method, caller, capability)
+          gate: (name, caller) => {
+            if (isEngineCaller(caller)) return access.gate(caller.node, name, 'engine')
+            member(name, caller)
+            access.gate(caller.node, name, 'net')
           },
-          authorizeMethod: (method, peer) => {
-            this.assertEnabled()
-            // A device of this user's list that is not connected here gets the keeper's control calls only, every
-            // family and the calls with none alike; read on every call and on every lookup of a saved result.
-            if (!CONTROL_METHOD.test(method.method) && !this.connectedHere(peer))
-              throw notConnected()
-            checkNodePolicy(method, peer.node, policy, this.config)
+          // Engine callers (Phase 1a pairings) are held to the engine service's own pairings: no v1 list applies.
+          authorizeEngine: (name, caller) => {
+            if (!this.engineAuthorizer) throw new NetError('forbidden')
+            this.engineAuthorizer(name, caller)
+          },
+          authorizeMethod: ({ method }, peer) => {
+            member(method, peer)
+            access.check(peer.node, method, 'net')
           }
         }),
         transfer = new AuthorityTransferDelivery({ db, identity, keys })
@@ -625,7 +638,6 @@ export class NetService {
         method: PHONE_ENDPOINTS_METHOD,
         capability: 'read',
         mutating: false,
-        ephemeral: true,
         validate: (params) => {
           if (
             !params ||
@@ -635,10 +647,6 @@ export class NetService {
           )
             throw new NetError('bad_request')
           return params
-        },
-        // These carry no family, so the block is checked here: a blocked phone gets no endpoints.
-        authorize: (_params, context) => {
-          if (policy.isBlocked(context.caller.node)) throw new NetError('forbidden')
         },
         // Phone routes are for v1 phones only: an engine pairing is told of none.
         handle: async (_params, context) =>
@@ -672,7 +680,6 @@ export class NetService {
         method: 'net.info',
         capability: 'read',
         mutating: false,
-        ephemeral: true,
         validate: (params) => {
           if (
             !params ||
@@ -721,13 +728,12 @@ export class NetService {
         })
       })
       this.registerUpdateMethods(rpc)
-      // What the authority recorded each device is, for the owner's other computers (`AuthorityNodeKinds`). No family:
-      // a device of the account that is not blocked here may read it; another user's device never.
+      // What the authority recorded each device is, for the owner's other computers (`AuthorityNodeKinds`): another
+      // user's device never reads it.
       rpc.register({
         method: NODE_KINDS_METHOD,
         capability: 'read',
         mutating: false,
-        ephemeral: true,
         validate: (params) => {
           if (
             !params ||
@@ -739,19 +745,16 @@ export class NetService {
           return params
         },
         authorize: (_params, context) => {
-          const caller = v1Caller(context.caller)
-          if (policy.isBlocked(caller.node) || caller.user !== identity.self()?.user)
-            throw new NetError('forbidden')
+          if (v1Caller(context.caller).user !== identity.self()?.user) throw new NetError('forbidden')
         },
         handle: async () => this.recordedNodeKinds()
       })
-      // What this computer lets the caller do here, for the caller's Settings, Devices. No family, so a blocked caller
-      // is told it is blocked; one not connected here is refused above, like every call that is not control traffic.
+      // What this computer lets the caller do here, for the caller's Settings, Devices. A blocked caller is told it is
+      // blocked; one not connected here is refused above, like every call that is not control traffic.
       rpc.register({
         method: 'bridge.access.mine',
         capability: 'read',
         mutating: false,
-        ephemeral: true,
         validate: (params) => {
           if (
             !params ||
@@ -762,7 +765,7 @@ export class NetService {
             throw new NetError('bad_request')
           return params
         },
-        // An engine pairing reaches it only through `authorizeEngine` (a live owner grant, the allowlist, the policy).
+        // An engine pairing reaches it only through `authorizeEngine` (a live owner grant).
         handle: async (_params, { caller }) => {
           const access = this.accessMine(caller)
           const reach = isEngineCaller(caller) && !access.blocked ? await this.engineReach?.(caller.node) : undefined
@@ -788,7 +791,8 @@ export class NetService {
         outbox: new SqliteOutbox(db),
         policy,
         connections,
-        audit: new SqliteBridgeAudit(db, this.clock),
+        access,
+        audit,
         remoteLists: new SqliteRemoteLists(db, this.clock),
         rpc,
         nodeKinds
@@ -826,7 +830,7 @@ export class NetService {
       this.tunnels = new EditorTunnels({
         clock: this.clock,
         audit: this.state.audit,
-        refusal: (link) => this.tunnelRefusal(link),
+        refusal: (link, kind, opening) => this.tunnelRefusal(link, kind, opening),
         allowedDevices: () => this.allowedEditorDevices(),
         useSystemSsh: (node) =>
           this.config.editorSystemSsh === true ||
@@ -1456,12 +1460,8 @@ export class NetService {
     return () => this.setAsideListeners.delete(listener)
   }
   private readonly setAsideListeners = new Set<(suffix: string) => Promise<void> | void>()
-  private engineAuthorizer?: (
-    method: import('./contracts').RpcMethod,
-    caller: import('./contracts').EngineCaller,
-    capability: import('../../shared/net').NodeCapability
-  ) => void
-  /** The engine service's policy for its callers on this runtime's dispatcher; unset, engine callers are refused. */
+  private engineAuthorizer?: (name: string, caller: import('./contracts').EngineCaller) => void
+  /** The engine service's check of its callers on this runtime's dispatcher; unset, engine callers are refused. */
   setEngineAuthorizer(authorize: NetService['engineAuthorizer']): void {
     this.engineAuthorizer = authorize
   }
@@ -1545,7 +1545,7 @@ export class NetService {
       }
     }
   }
-  /** "Work on threads from other devices" (on unless this computer turned it off), read by `checkNodePolicy`. */
+  /** "Work on threads from other devices" (on unless this computer turned it off), read by the gate. */
   nodePolicyConfig(): { workOnThreads?: boolean } {
     return { workOnThreads: this.config.workOnThreads }
   }
@@ -2030,12 +2030,20 @@ export class NetService {
     const rt = this.requireEnrolled()
     const store = this.domain?.store ?? rt.streams
     const baseAuthority: StreamAuthority = this.domain?.authority ?? NO_STREAMS
-    // A device this computer blocked reads, fetches and writes none of its Bridge streams. A device of this user's
-    // list that is not connected here has none of its streams, its Spaces' included (another user's device is
-    // governed by its Space membership alone).
-    const blockedFor = (stream: StreamId, peer: { node: NodeId; user: UserId }): boolean =>
-      !this.connectedHere(peer) ||
-      (!store.getStream(stream)?.kind.startsWith('space.') && rt.policy.isBlocked(peer.node))
+    // A Bridge stream is one call's artifact, open to a device while that call is. A device of this user's list that is
+    // not connected here has none of its streams, its Spaces' included (another user's device is governed by its Space
+    // membership alone).
+    const blockedFor = (stream: StreamId, peer: { node: NodeId; user: UserId }, ask: 'gate' | 'check' = 'check'): boolean => {
+      if (!this.connectedHere(peer)) return true
+      const found = store.getStream(stream)
+      if (found?.kind.startsWith('space.')) return false
+      try {
+        rt.access[ask](peer.node, found?.artifact?.method ?? '', 'net')
+        return false
+      } catch {
+        return true
+      }
+    }
     // Sessions offer editor tunnels, unless a test stands in for a build from before them.
     const offered = this.options.editorTunnel?.offer !== false
     const session = new NetSyncSession({
@@ -2046,7 +2054,6 @@ export class NetService {
       identity: rt.identity,
       store,
       blobs: rt.blobs,
-      // Method-family policy is enforced by the dispatcher on every entry point.
       rpc: rt.rpc,
       // Editor tunnels (`tunnel.v1`). A domain that lists its capabilities gets this one added to the list.
       ...(offered ? { tunnels: this.tunnels } : {}),
@@ -2058,7 +2065,7 @@ export class NetService {
       clock: this.clock,
       // A request for a stream the device may not have is answered on that stream with `forbidden` and the
       // connection stays up: the same connection carries everything else the device does here.
-      isStreamBlocked: blockedFor,
+      isStreamBlocked: (stream, peer) => blockedFor(stream, peer, 'gate'),
       authority: {
         canRead: (...args) =>
           this.v1On() &&
@@ -2070,17 +2077,17 @@ export class NetService {
           baseAuthority.canFetchBlob(...args),
         append: (...args) => {
           this.assertEnabled()
-          if (blockedFor(args[0], args[4])) throw new NetError('forbidden')
+          if (blockedFor(args[0], args[4], 'gate')) throw new NetError('forbidden')
           return baseAuthority.append(...args)
         },
         acceptBlob: (...args) => {
           this.assertEnabled()
-          if (blockedFor(args[0], args[4])) throw new NetError('forbidden')
+          if (blockedFor(args[0], args[4], 'gate')) throw new NetError('forbidden')
           baseAuthority.acceptBlob(...args)
         },
         blobCommitted: (...args) => {
           this.assertEnabled()
-          if (blockedFor(args[0], args[4])) throw new NetError('forbidden')
+          if (blockedFor(args[0], args[4], 'gate')) throw new NetError('forbidden')
           baseAuthority.blobCommitted?.(...args)
         }
       },
@@ -2466,14 +2473,14 @@ export class NetService {
    * terminal needs and a switch of its own. Read from the live policy and roster on every open and on every
    * change, so a tunnel never outlives its permission.
    */
-  private tunnelRefusal(link: TunnelLink): TunnelReason | undefined {
+  private tunnelRefusal(link: TunnelLink, kind: TunnelKind, opening: boolean): TunnelReason | undefined {
     let node: NodeId
     try {
       node = link.peer.node
     } catch {
       return this.state && this.v1On() ? 'capability' : 'net_off'
     }
-    return this.deviceRefusal(node)
+    return this.deviceRefusal(node, kind, opening)
   }
   /**
    * The devices of the roster that may have an editor connection now, for the sweep of what the endpoint started
@@ -2498,15 +2505,15 @@ export class NetService {
     } catch {
       return undefined
     }
-    return [...new Set(subjects)].filter((node) => this.deviceRefusal(node) === undefined)
+    return [...new Set(subjects)].filter((node) => !refusalOf(() => this.deviceRefusal(node)))
   }
   /** The same checks for a device named by id, which has no session now (what it started may still be running). */
-  private deviceRefusal(node: NodeId): TunnelReason | undefined {
+  private deviceRefusal(node: NodeId, kind: TunnelKind = 'ssh', opening = false): TunnelReason | undefined {
     const rt = this.state
     if (!rt || !this.v1On()) return 'net_off'
     // A device that is not connected here is refused as a blocked one is (the reason crosses the wire, and older
     // computers know only these words).
-    if (rt.policy.isBlocked(node) || !rt.connections.connected(node)) return 'blocked'
+    if (!rt.connections.connected(node)) return 'blocked'
     let caps: readonly NodeCapability[]
     try {
       // From the roster, not from what the session last saw: a grant taken away counts at once.
@@ -2515,15 +2522,13 @@ export class NetService {
       return 'capability'
     }
     if (!caps.includes('settings')) return 'capability'
-    if (this.config.workOnThreads === false) return 'setting_off'
-    if (!rt.policy.get(node).editor) return 'editor_off'
+    rt.access[opening ? 'gate' : 'check'](node, TUNNEL_NAMES[kind], 'net')
     return undefined
   }
   /**
    * `bridge.access.mine`: what this computer lets `caller` do here now. Each answer is a real call's checks, run through
    * the dispatcher's own authorization (the grant, connected here, the block, "Let my other computers work here", the
-   * per-device switches) without running anything, plus the checks a method makes in its handler: an editor
-   * connection's (`deviceRefusal`) and the bots' (`botLevelOf`, which `remoteBotMethods` checks).
+   * per-device switches) without running anything, plus an editor connection's (`deviceRefusal`).
    */
   private accessMine(caller: RpcCaller): BridgeAccessMine {
     const rt = this.requireEnrolled(),
@@ -2541,7 +2546,7 @@ export class NetService {
       editor:
         threads &&
         passes('routed.editor.folder') &&
-        (isEngineCaller(caller) || this.deviceRefusal(caller.node) === undefined),
+        (isEngineCaller(caller) || !refusalOf(() => this.deviceRefusal(caller.node))),
       bots: this.botGrantWith(passes, policy.bots),
       maxPermissionMode: policy.maxPermissionMode,
       agentReach: policy.agentReach
@@ -3931,8 +3936,8 @@ export class NetService {
     return report.self && this.options.remoteUpdates?.accepts() ? { ...report, requests: true } : report
   }
   /**
-   * `update.*`: another of the user's computers updates this one (#476). Each call is held to Full control here and
-   * no block (`checkNodePolicy`), on both networks; the request keeps the caller and asks again before installing.
+   * `update.*`: another of the user's computers updates this one (#476). Each call is held to Full control here by the
+   * gate, on both networks; the request keeps the caller and asks again before installing.
    */
   private registerUpdateMethods(rpc: DurableRpcDispatcher): void {
     const updates = this.options.remoteUpdates
@@ -3946,7 +3951,6 @@ export class NetService {
         capability: 'write',
         requires: ['settings'],
         mutating: method !== 'update.status',
-        ...(method === 'update.status' ? { ephemeral: true } : {}),
         validate: (params) => validateUpdateParams(method, params),
         handle: async (params, context) => {
           const p = params as { job?: string; version?: string; rollout?: string; runningTurns?: number; rollback?: true }

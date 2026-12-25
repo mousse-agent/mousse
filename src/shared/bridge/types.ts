@@ -60,7 +60,7 @@ export interface BridgeRemoteParams {
     before: string
     limit?: number
   }
-  /** One page of a reply too large for one RPC reply (`{ paged }`), held for a minute for the caller that got it. */
+  /** One page of a read's reply too large for one RPC reply (`{ paged }`), held for a minute for the caller that got it. */
   'reply.page': {
     id: string
     index: number

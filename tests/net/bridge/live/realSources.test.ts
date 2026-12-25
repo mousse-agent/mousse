@@ -36,6 +36,8 @@ function connection() {
   const connect = async () => {
     const link = fakeLink({ ownerOnCaller: t.node, callerOnOwner: t.callerNode, grant: 'grant', endpoint: 'e' })
     new EngineHost(link.inbound, {
+      gate: () => undefined,
+      check: () => undefined,
       caller: () => ({ node: t.callerNode, grant: 'grant' }) as never,
       revoked: () => new AbortController().signal,
       name: () => 'owner',

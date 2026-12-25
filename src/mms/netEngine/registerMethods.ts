@@ -261,7 +261,7 @@ function sshProfileChoice(
 
 /**
  * The new networking's local methods (`NET_ENGINE_LOCAL_METHODS`), for this computer's windows only: a paired
- * computer's calls go through the engine dispatcher, which allows only `ENGINE_OWNER_METHODS`.
+ * computer's calls go through the engine dispatcher, behind the gate (`REACHABLE`).
  */
 export function registerNetEngineMethods(
   registry: DomainHandlerRegistry,

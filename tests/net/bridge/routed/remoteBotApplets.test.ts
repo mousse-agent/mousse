@@ -16,6 +16,7 @@ import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { RemoteBotApplets, type RemoteAppletIds } from '../../../../src/mms/bridge/routed/remoteBotApplets'
 import type { AppletReference, AppletSubmission } from '../../../../src/shared/applets'
 import type { BotLevel } from '../../../../src/shared/net/local'
+import { botGate } from '../../../access/botGate'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
 
 const NODE = 'n_laptop' as NodeId
@@ -99,6 +100,7 @@ describe('an applet of another computer’s bot', () => {
       call: async (_node, method, params) => {
         if (!online) throw new DomainRpcError('computer_offline', 'Laptop is offline.')
         if (!reachable) throw new DomainRpcError('computer_connecting', 'Laptop is still connecting. Try again in a moment.')
+        botGate(() => level)('n', method)
         return call(methods, method, params)
       }
     })
