@@ -7,6 +7,7 @@ import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleSt
 import { ResourceLifecycleCoordinator, type ResourceLifecycleHooks } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
+import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 
 const homes: string[] = []
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }) })
@@ -65,6 +66,27 @@ describe('reversible lifecycle moves and recovery', () => {
     expect(store.require('task').operations.at(-1)?.phase).toBe('drained')
     releaseExecutionLeaseHandle(lease)
     expect((await coordinator.recover('task')).state).toBe('trashed')
+  })
+
+  // Windows refuses to move a folder with an open file in it, and the move holds the event loop that would close them.
+  it('moves a thread whose journal is being read ahead, once that read has closed its files', async () => {
+    const reading = { ended: false }
+    const { location, coordinator } = fixture({
+      onPhase: async (_record, phase) => {
+        if (phase !== 'move-prepared') return
+        void new ThreadJournal(location, { readOnly: true }).readAhead().then(() => { reading.ended = true })
+        // Under way, with most of its files still to read.
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(reading.ended).toBe(false)
+      }
+    })
+    mkdirSync(join(location, 'journal'))
+    for (let at = 1; at <= 1000; at += 1) writeFileSync(join(location, 'journal', `${String(at).padStart(16, '0')}.json`), JSON.stringify({ schemaVersion: 1, sequence: at, operationId: `op-${at}`, operationType: 'fixture', state: 'completed', createdAt: '2026-01-01T00:00:00.000Z' }))
+    const trashed = await coordinator.trash({ taskId: 'task', operationId: 'delete' })
+    expect(trashed.state).toBe('trashed')
+    expect(reading.ended).toBe(true)
+    expect(existsSync(location)).toBe(false)
+    expect(new ThreadJournal(trashed.location, { readOnly: true }).list()).toHaveLength(1000)
   })
 
   it('recovers a rename completed before mapping publication without recreating the old path', async () => {

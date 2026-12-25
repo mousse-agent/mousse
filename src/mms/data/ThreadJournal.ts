@@ -4,6 +4,7 @@ import { readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ChangeReceipt } from '../../shared/threadActions'
 import { durableExclusiveWriteSync } from './AtomicFs'
+import { folderKey } from './backgroundSaves'
 
 export type ThreadJournalState =
   | 'planned'
@@ -87,8 +88,22 @@ const INDEXED_CHARS_MAX = 64 * 1024 * 1024
 const READ_AHEAD_FILES = 16
 /** What `readAhead` read off the event loop, for the one `index` call it makes: the folder it read, and texts by name. */
 interface AheadTexts { folder: string; texts: Map<string, string> }
-/** Reads ahead that have not finished, by folder: a second caller waits for the first one's. */
-const readingAhead = new Map<string, Promise<void>>()
+/** A read ahead that has not finished: a second caller waits for the same one. `stopped`: it opens no more files. */
+interface ReadAhead { done: Promise<void>; stopped: boolean }
+/** By journal folder (`backgroundSaves.folderKey`). */
+const readingAhead = new Map<string, ReadAhead>()
+
+/**
+ * Ends the read ahead of the thread at `threadDirectory`, if one runs, and waits until its files are closed. For what
+ * moves the folder: Windows does not move one with an open file in it, and a move that holds the event loop would keep
+ * those files open.
+ */
+export async function stopReadAhead(threadDirectory: string): Promise<void> {
+  const reading = readingAhead.get(folderKey(join(threadDirectory, 'journal')))
+  if (!reading) return
+  reading.stopped = true
+  await reading.done
+}
 
 function emptyIndex(folder: string): JournalIndex {
   return { folder, count: 0, last: '', all: [], latest: new Map(), firstAt: new Map(), unsettled: new Map(), views: new Map(), byOperation: new Map(), byType: new Map(), receipts: new Map(), receiptRecords: [], chars: 0 }
@@ -98,7 +113,7 @@ function inLatestOrder(index: JournalIndex, records: Map<string, ThreadJournalRe
   return Object.freeze([...records.values()].sort((a, b) => index.firstAt.get(a.operationId)! - index.firstAt.get(b.operationId)!))
 }
 
-function folderKey(info: { ino: number; birthtimeMs: number }): string {
+function folderIdentity(info: { ino: number; birthtimeMs: number }): string {
   return `${info.ino}:${info.birthtimeMs}`
 }
 
@@ -242,37 +257,41 @@ export class ThreadJournal {
    * throws, and whatever it did not read, `index` reads as before.
    */
   readAhead(): Promise<void> {
-    const running = readingAhead.get(this.directory)
-    if (running) return running
-    const reading = this.readMissing().catch(() => undefined).finally(() => readingAhead.delete(this.directory))
-    readingAhead.set(this.directory, reading)
-    return reading
+    const key = folderKey(this.directory)
+    const running = readingAhead.get(key)
+    if (running) return running.done
+    const reading: ReadAhead = { done: Promise.resolve(), stopped: false }
+    reading.done = this.readMissing(reading).catch(() => undefined).finally(() => readingAhead.delete(key))
+    readingAhead.set(key, reading)
+    return reading.done
   }
 
-  private async readMissing(): Promise<void> {
-    const folder = folderKey(await stat(this.directory))
+  private async readMissing(reading: ReadAhead): Promise<void> {
+    const folder = folderIdentity(await stat(this.directory))
     const names = (await readdir(this.directory)).filter((name) => JOURNAL_NAME.test(name)).sort()
     const held = indexes.get(this.directory)
     const from = held && held.folder === folder && held.count <= names.length && (held.count === 0 || names[held.count - 1] === held.last) ? held.count : 0
     const texts = new Map<string, string>()
     let next = from
     let chars = from ? held!.chars : 0
-    await Promise.all(Array.from({ length: READ_AHEAD_FILES }, async () => {
+    // Every reader is waited for, also after one failed: when this ends, no file is open.
+    const readers = await Promise.allSettled(Array.from({ length: READ_AHEAD_FILES }, async () => {
       // An index over the bound is never kept, so reading it ahead would only read it twice.
-      while (next < names.length && chars <= INDEXED_CHARS_MAX) {
+      while (next < names.length && chars <= INDEXED_CHARS_MAX && !reading.stopped) {
         const name = names[next++]!
         const text = await readFile(join(this.directory, name), 'utf8')
         chars += text.length
         texts.set(name, text)
       }
     }))
+    if (reading.stopped || readers.some((reader) => reader.status === 'rejected')) return
     if (texts.size && chars <= INDEXED_CHARS_MAX) this.index({ folder, texts })
   }
 
   private index(ahead?: AheadTexts): JournalIndex {
     let folder = 'none'
     try {
-      folder = folderKey(statSync(this.directory))
+      folder = folderIdentity(statSync(this.directory))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
