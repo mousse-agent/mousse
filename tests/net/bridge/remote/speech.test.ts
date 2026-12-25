@@ -317,6 +317,10 @@ describe('phone speech methods', () => {
     }
     expect(await asked(phone)).toEqual({ node: phone.node, computer: false })
     expect(await asked(computer)).toEqual({ node: computer.node, computer: true })
+    // The owner's own are named so; without a way to tell, nobody is the owner.
+    const mine = phoneSpeechMethods(relay, (node) => node === computer.node, (node) => node === phone.node).find((row) => row.method === 'speech.options')!
+    expect(await asked(phone, mine)).toEqual({ node: phone.node, computer: false, owner: true })
+    expect(await asked(computer, mine)).toEqual({ node: computer.node, computer: true })
     // Without a way to tell, every caller counts as a computer, so the window never sends a request on.
     const unsure = phoneSpeechMethods(relay).find((row) => row.method === 'speech.options')!
     expect(await asked(phone, unsure)).toEqual({ node: phone.node, computer: true })
