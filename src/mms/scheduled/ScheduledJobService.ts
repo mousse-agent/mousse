@@ -136,6 +136,10 @@ const LASTING_BOT_SKIPS: Record<string, string | undefined> = {
   bot_deleted: 'Its bot was deleted.',
 }
 
+/** Whether a job will run with nobody asking: it is on, or its pause ends by itself. */
+export const runsByItself = (job: ScheduledJob): boolean =>
+  job.enabled || job.resumeAt !== undefined || (!!job.bot && job.pausedReason === LASTING_BOT_SKIPS.bots_unavailable)
+
 export class ScheduledJobService extends EventEmitter {
   private readonly lifecycle = new OwnedWorkBarrier()
   private shutdownPromise?: Promise<void>
