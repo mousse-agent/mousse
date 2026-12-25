@@ -605,6 +605,8 @@ function withoutAgentFirst(item: QueuedMessage): QueuedMessage {
 
 /** What changes in an edit of a queued message; a field left out stays as it is. */
 export interface QueuedMessagePatch {
+  /** The editor is somebody else than who sent it. */
+  otherPerson?: true
   content?: string
   mode?: ChatMode
   /** Who the edited text is from: set when an agent wrote it, so the item never passes for a person's; null when a person rewrote an agent's message and it is theirs now. */
@@ -670,7 +672,8 @@ export function editQueuedMessage(
     ...(patch.permissionMode ? { permissionMode: patch.permissionMode } : {}),
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
-  if (content !== current.content) delete item.spoken
+  // It is the editor's from now on, who did not say it.
+  if (content !== current.content || patch.otherPerson) delete item.spoken
   // A person rewrote it: it is theirs, in the same place.
   if (patch.origin === null) delete item.agentFirst
   // An agent's words were not sent with Send now.

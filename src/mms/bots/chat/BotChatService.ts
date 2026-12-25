@@ -1416,6 +1416,7 @@ export class BotChatService {
     // run token of a message from the window that holds that chat's grant.
     const owner = input.from
     const starter = starterOfOwner(owner)
+    const spoken = input.spoken && this.engine.isOwners(starter) ? { spoken: true as const } : {}
     let messageId: string
     let prompt = ''
     let refused: BotEngineError | undefined
@@ -1438,7 +1439,7 @@ export class BotChatService {
           const wait = behind ?? { activationId: ownTurn, key, ...(owner ? { node: owner.node } : {}), messages: [] }
           const posted = this.engine.chat.post({
             botId: input.botId, author: 'owner', kind: 'text', text, ...(saved.length ? { attachments: saved } : {}),
-            clientRequestId: input.clientRequestId, activationId: wait.activationId, lane: 'chat', ...(replyTo ? { replyTo: replyTo.id } : {})
+            clientRequestId: input.clientRequestId, activationId: wait.activationId, lane: 'chat', ...spoken, ...(replyTo ? { replyTo: replyTo.id } : {})
           })
           this.store.holdSpoken(input.botId, { ...wait, messages: [...wait.messages, posted.id] })
           return posted.id
@@ -1469,7 +1470,7 @@ export class BotChatService {
           clientRequestId: input.clientRequestId,
           activationId,
           lane: 'chat',
-          ...(input.spoken && this.engine.isOwners(starterOfOwner(owner)) ? { spoken: true as const } : {}),
+          ...spoken,
           ...(replyTo ? { replyTo: replyTo.id } : {}),
           ...(answers ? { questionId: answers.id } : {})
         })
