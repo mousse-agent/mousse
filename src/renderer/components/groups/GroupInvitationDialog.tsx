@@ -87,6 +87,13 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
   const generation = useRef(0)
   // Pending-row revocations track dialog lifetime separately so send() cannot orphan an in-flight revoke.
   const dialogLife = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const field = useRef<HTMLInputElement>(null)
   const revoking = operation?.request.action === 'invite.revoke'
   const waiting = !!operation?.retryAt && operation.retryAt > now
@@ -108,6 +115,8 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
       : null
   }
   function close() {
+    // A copy that fails after this dialog was closed says nothing about one opened since.
+    if (!mounted.current) return
     generation.current++
     dialogLife.current++
     if (groups().view?.group.groupId === groupId && groups().panel === 'invite') groups().show(null)

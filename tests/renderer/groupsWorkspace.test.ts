@@ -6573,6 +6573,7 @@ async function inviting() {
   const log = host.querySelector('.group-transcript')
   return {
     ...client,
+    committed,
     untouched() {
       expect(composer()).toBe(field)
       expect(field.value).toBe('Half a thought')
@@ -6645,4 +6646,73 @@ it('shows nothing of the Group when an invitation is refused', async () => {
   await settle()
   expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   expect(host.textContent).not.toContain('Notes for design')
+})
+
+it('makes no invitation in the name of another membership that takes over while the dialog is open', async () => {
+  api.group.membersCanInvite = true
+  const { invite, push } = await inviting()
+  await click('Invite people')
+  await settle()
+  expect(inviteLink()).toBeTruthy()
+  // Jo may invite too, but did not ask for a link.
+  api.group.myMemberId = 'jo'
+  api.group.role = 'member'
+  api.group.revision = String(BigInt(api.group.revision) + 1n)
+  await push(revised())
+  await settle()
+  expect(useGroupsStore.getState().view!.group.myMemberId).toBe('jo')
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+  expect(invite).toHaveBeenCalledTimes(1)
+})
+
+it('copies the link after the Group changed, and leaves a newer dialog open when a copy from a closed one fails', async () => {
+  const { push } = await inviting()
+  await click('Invite people')
+  await settle()
+  await elsewhere()
+  await push(revised())
+  await settle()
+  const before = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  const copy = Promise.withResolvers<void>()
+  const writeText = vi.fn(() => copy.promise)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  try {
+    const link = inviteLink()!.value
+    await click('Copy link')
+    expect(writeText).toHaveBeenCalledWith(link)
+    await click('Done')
+    const { profile, connect } = useGroupsStore.getState()
+    api['groups.invite'] = api.enableInvitations()
+    await act(async () => connect(profile!, api))
+    await act(async () => useGroupsStore.getState().open('atlas', 'design', 'invite'))
+    await settle()
+    expect(inviteLink()).toBeTruthy()
+    await act(async () => copy.reject(new Error('denied')))
+    await settle()
+    expect(inviteLink()).toBeTruthy()
+  } finally {
+    if (before) Object.defineProperty(navigator, 'clipboard', before)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+  }
+})
+
+it('finishes revoking a pending link while the Group changes', async () => {
+  const { invite, committed, push, untouched } = await inviting()
+  await click('Invite people')
+  await settle()
+  await click('New invite link')
+  await settle()
+  const answer = Promise.withResolvers<void>()
+  invite.mockImplementationOnce(async (request) => (await answer.promise, committed(request)))
+  await click('Revoke')
+  await elsewhere()
+  await push(revised())
+  await settle()
+  expect(document.body.textContent).toContain('Revoking…')
+  await act(async () => answer.resolve())
+  await settle()
+  expect(document.body.textContent).not.toContain('Revoking…')
+  expect(document.body.textContent).not.toContain('Pending invites')
+  expect(inviteLink()).toBeTruthy()
+  untouched()
 })
