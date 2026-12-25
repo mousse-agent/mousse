@@ -90,18 +90,6 @@
       "expiresAt": "2026-12-24T22:46:58.620Z"
     },
     {
-      "task": "mode-stays",
-      "session": "pc-0db3bc-7719d0",
-      "machine": "pc-0db3bc",
-      "branch": "mode-stays",
-      "paths": [
-        "src/shared/permissionMode.ts",
-        "src/shared/bridge/routed.ts"
-      ],
-      "claimedAt": "2026-12-25T17:36:21.237Z",
-      "expiresAt": "2026-12-25T19:36:21.237Z"
-    },
-    {
       "task": "new-profile-opens",
       "session": "pc-0db3bc-6c7edd",
       "machine": "pc-0db3bc",
