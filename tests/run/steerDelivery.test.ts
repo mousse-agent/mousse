@@ -309,6 +309,27 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     expect(w.userRows().map((message) => [message.content, message.spoken === true])).toEqual([['local', true], [phone, true], [guest, false], ['unknown', false]])
   })
 
+  it.each(['starts a turn', 'is steered'])("never keeps a guest's words as said by the owner who changed only their mode, when the message %s", async (how) => {
+    const w = world()
+    const [phone, guest] = [newId('node'), newId('node')]
+    const mine: Starter[] = ['local', phone]
+    w.d.engine.store.setStarterAccess({ mayStart: () => true, sameStarter: (a, b) => a === b || (mine.includes(a) && mine.includes(b)) })
+    w.adapter.holdPrompts.add('first')
+    const first = w.send('first')
+    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
+    for (const starter of [guest, phone]) {
+      const { queueItem } = await w.d.orch.send({ content: starter, spoken: true }, false, { starter, threadId: w.thread.id, clientRequestId: `said-${starter}` })
+      w.d.orch.editQueuedItem(w.thread.id, queueItem!.id, { mode: 'plan' }, { starter: 'local' })
+      if (how === 'is steered') w.d.orch.promoteQueueItem(w.thread.id, queueItem!.id)
+    }
+    if (how === 'is steered') await waitFor(() => w.adapter.read.length > 0, 'steer read')
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+    const said = Object.fromEntries(w.userRows().map((message) => [message.content, message.spoken === true]))
+    expect(said).toEqual({ first: false, [guest]: false, [phone]: true })
+  })
+
   it('what was not heard waits for the next words again when the steer it went with was refused or stopped', async () => {
     const w = world()
     w.adapter.mode = 'refuse'

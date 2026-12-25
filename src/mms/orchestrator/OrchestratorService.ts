@@ -14763,7 +14763,7 @@ export class OrchestratorService extends EventEmitter {
       const takesOver = patch.content !== undefined && current?.origin?.kind === 'agent'
       // The text is the editor's now: an edit from another computer records where it came from.
       const anonymousEdit = patch.content !== undefined && !opts?.sentFrom && !opts?.localSender
-      const result = editQueuedMessage(items, itemId, { content: patch.content, mode: patch.mode, starter: opts.starter, ...(anonymousEdit ? { clearSender: true } : {}), ...(takesOver ? { origin: null, dropRun: true } : {}), ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}) })
+      const result = editQueuedMessage(items, itemId, { content: patch.content, mode: patch.mode, starter: opts.starter, ...(current && !this.runEngine.store.sameStarter(current.starter, opts.starter) ? { otherPerson: true } : {}), ...(anonymousEdit ? { clearSender: true } : {}), ...(takesOver ? { origin: null, dropRun: true } : {}), ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}) })
       // The message keeps the run it was queued with, which is the editor's from now on.
       if (result.item.runId) this.runEngine.store.setQueuedRunStarter(result.item.runId, opts.starter)
       edited = result.item
