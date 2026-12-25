@@ -87,6 +87,21 @@
       "expiresAt": "2026-12-25T08:24:59.679Z"
     },
     {
+      "task": "one-access-gate",
+      "session": "pc-0db3bc-e2d788",
+      "machine": "pc-0db3bc",
+      "branch": "one-access-gate",
+      "paths": [
+        "src/mms/access",
+        "src/mms/net",
+        "src/mms/netEngine",
+        "src/mms/bridge/BridgeProfileService.ts",
+        "src/shared/net/accessClasses.ts"
+      ],
+      "claimedAt": "2026-12-25T14:43:38.046Z",
+      "expiresAt": "2026-12-26T14:43:38.046Z"
+    },
+    {
       "task": "pictures-stay",
       "session": "pc-0db3bc-986cbc",
       "machine": "pc-0db3bc",
