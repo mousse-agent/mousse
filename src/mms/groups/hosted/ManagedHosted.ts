@@ -736,7 +736,7 @@ export class ManagedHosted {
    */
   requestSync(): void {
     if (this.disposed || !this.transport.linked()) return
-    if (this.stalled) this.joinAgain()
+    this.joinAgain()
     if (this.live) return void this.catchUp()
     void this.sync().then(() => this.recheck())
   }
@@ -779,7 +779,7 @@ export class ManagedHosted {
 
   /** What a window that opened or came back asks for: the last list while Plus tells every change, else a new one. */
   syncShared(): Promise<HostedSyncResult> {
-    if (this.stalled) this.joinAgain()
+    this.joinAgain()
     if (this.live && !this.behind() && this.syncLast) return this.syncLast
     return this.sync()
   }

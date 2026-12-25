@@ -233,6 +233,28 @@ it('goes on with the others when a window comes back, while Plus stays connected
   expect(await w.list()).toEqual([UNREAD_GROUP_NAME, 'Launch'])
 })
 
+it('tries a Group that refused this device again when a window comes back, and then shows its name', async () => {
+  const w = world([A])
+  w.server.set(A, 'refuses')
+  await w.word()
+  await w.list()
+  await w.quiet()
+  w.server.clear()
+  w.told.mockClear()
+  await w.managed.syncShared()
+  await w.quiet()
+  // Not right away, and the windows were told nothing.
+  expect(w.joins()).toEqual([A])
+  expect(w.told).not.toHaveBeenCalledWith('list')
+  const later = Date.now() + 61_000
+  vi.spyOn(Date, 'now').mockImplementation(() => later)
+  w.shown.clear()
+  await w.managed.syncShared()
+  await w.quiet()
+  // Read by the window itself, which was told to.
+  expect([...w.shown]).toEqual(['Design'])
+})
+
 it('does not ask over and over while a server is down and Plus can tell nothing', async () => {
   const w = world()
   w.asks = true
