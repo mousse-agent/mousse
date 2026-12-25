@@ -3161,7 +3161,9 @@ export function registerGuiIpc(
       event.sender.send(channel, data)
     }
     warmStart?.noteProfile(binding.profileId)
-    const promise = bootstrapPresentation(guiMms, currentPresentation(), target, {
+    const presentation = currentPresentation()
+    presentation.enterProfile(binding.profileId)
+    const promise = bootstrapPresentation(guiMms, presentation, target, {
       isCurrent,
       onTurnSnapshot: syncDaemonTurnSnapshot,
       // A new window opens on the thread this profile's window showed last, as its warm start showed it.
