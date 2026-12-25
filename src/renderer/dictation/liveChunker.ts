@@ -37,7 +37,7 @@ export const DICTATION_CHUNKS = {
 /** Loudness is measured over windows this long. */
 const FRAME_SECONDS = 0.02
 /** A window quieter than this (RMS) is silence however quiet the speech is. */
-const SILENCE_FLOOR = 0.003
+export const SILENCE_FLOOR = 0.003
 /** A window this much quieter than the loudest one of the piece (-20 dB) is silence. */
 const SILENCE_RATIO = 0.1
 
