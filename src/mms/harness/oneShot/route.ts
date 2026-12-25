@@ -89,7 +89,7 @@ export interface OneShotRoute {
 export type OneShotRouteDecision = { route: OneShotRoute; runsAs?: string } | { refused: string }
 
 /** The operation a single request serves. */
-export type OneShotOp = 'thread_title' | 'branch_name' | 'pr_draft' | 'commit_message' | 'bot_name' | 'bot_digest'
+export type OneShotOp = 'thread_title' | 'branch_name' | 'pr_draft' | 'commit_message' | 'bot_name' | 'bot_digest' | 'voice_learning'
 
 /** What a route's transport is handed: the runner builds it, the transport only carries it. */
 export interface OneShotWireRequest {

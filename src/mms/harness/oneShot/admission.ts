@@ -33,6 +33,7 @@ export function opOfTask(task: OneShotTask | undefined): OneShotOp {
     case 'pull_request': return 'pr_draft'
     case 'commit_message': return 'commit_message'
     case 'chat_digest': return 'bot_digest'
+    case 'voice_learning': return 'voice_learning'
     default: return 'thread_title'
   }
 }
