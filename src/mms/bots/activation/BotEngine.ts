@@ -500,6 +500,8 @@ export interface BotEngineHost {
   localNetworks?: BotLocalNetworks
   /** Mousse's own runner as the resolver reads it: tests only; by default this computer's (`mousseRunnerSupport`). */
   runnerSandbox?: BotSandboxSupport
+  /** Makes a thread and its agent ready for a turn that may come soon (`OrchestratorService.prepareThread`). Must not throw. */
+  prepareThread?(threadId: string, instanceId: string): void
   /** Wakes the effect worker after a `turn.start` was written. */
   notifyEffects(): void
   /**
@@ -1593,6 +1595,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private putThread(input: { threadId: string; botId: string; role: BotThreadKind; key: string; activationId?: string }): void {
     this.store.putThread(input)
     this.known.set(input.threadId, { botId: input.botId, role: input.role })
+  }
+
+  /**
+   * The owner is about to talk to the bot: its tools are listed and its chat's thread and agent made ready
+   * (`OrchestratorService.prepareThread`), on the agent its last chat turn ran on; the turn still picks its own. No turn
+   * starts and no model is called. A paused bot, or one that never had a chat turn, has nothing to make ready.
+   */
+  prepareChat(botId: string): void {
+    const registry = this.store.registry(botId)
+    const instanceId = (registry?.model?.rows?.talk ?? registry?.model?.selection)?.instanceId
+    if (!registry?.homeThreadId || !instanceId || registry.pausedReason) return
+    if (this.host.mcp && !this.defaultsOff(botId).mcp) void this.host.mcp.warm().catch(() => undefined)
+    this.host.prepareThread?.(registry.homeThreadId, instanceId)
   }
 
   /** Closes the processes the runtime keeps warm for the bot's chat, the owner's and the notices', if any (`releaseBotProcess`). Never throws. */

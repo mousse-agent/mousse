@@ -1085,6 +1085,7 @@ export class MmsProfileServices {
         }
       },
       runs: () => this.runEngine,
+      prepareThread: (threadId, instanceId) => this.orchestrator.prepareThread(threadId, instanceId),
       // What a bot's wakes wait on: one of the owner's threads it may see, and a pull request of one of their projects.
       // One on another computer is followed there (`remoteBotWakes`) and answered from what was last seen there.
       wakeThread: (from, threadId, runId, settled) => isQualifiedId(threadId) ? this.remoteBotWakes.state(threadId, runId) : wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
