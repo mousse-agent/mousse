@@ -2391,11 +2391,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * A chat activation (Bot Phase 1 §5.3.2): it runs on the bot's home thread, beside any run. A
-   * repeat of `key` returns the same activation; messages in the chat lane run in order.
+   * repeat of `key` returns the same activation; messages in the chat lane run in order. `starter`: whose it is, when
+   * no device's limit (`owner`) says it.
    */
-  async enqueueChat(botId: string, key: string, input: string, activationId?: string, owner?: BotOwnerTurn): Promise<BotActivationSummary> {
+  async enqueueChat(botId: string, key: string, input: string, activationId?: string, owner?: BotOwnerTurn, starter = starterOfOwner(owner)): Promise<BotActivationSummary> {
     const saved = turnOwnerToSave(owner)
-    return this.enqueue(botId, key, { starter: starterOfOwner(owner), kind: 'manual', input, ...(saved ? { owner: saved } : {}) }, 'chat', activationId)
+    return this.enqueue(botId, key, { starter, kind: 'manual', input, ...(saved ? { owner: saved } : {}) }, 'chat', activationId)
   }
 
   private async enqueue(botId: string, key: string, trigger: BotActivationTrigger, lane: BotLane = 'run', presetId?: string, own?: BotModelOverride): Promise<BotActivationSummary> {
@@ -13579,7 +13580,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const definition = this.definitionOf(created.botId)
     this.ensureHome(created.botId, definition.name)
     mkdirSync(this.filesFolder(created.botId), { recursive: true, mode: 0o700 })
-    await this.enqueue(created.botId, key, { starter: created.starter, kind: 'manual', input: created.input }, 'chat')
+    await this.enqueueChat(created.botId, key, created.input, undefined, undefined, created.starter)
   }
 
   /**
