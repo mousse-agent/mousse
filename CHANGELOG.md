@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Watching a browser page from your phone or another computer, the first picture after its size changes is now the page at its new size, so a tap lands where you see it. Before, it could be the old one.
+- On a computer without a screen, a browser page no longer stays without a picture for agents and phones when its first picture was cancelled.
 - Closing Mousse to install an update no longer hangs on an error box when a browser page is open in the side panel.
 - Type a colon and a word in the message box, like :like or :fire, and a small row of matching emoji opens above it. Arrow keys choose, Enter puts it in.
 - The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
@@ -74,6 +76,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A workflow goes on after a step inside a parallel step, a loop or a try waited for you. Before, it could stay "running" for good, lose earlier answers, or make Mousse stop responding.
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
+- Voice chat in a chat in the side panel, such as a subagent's, now reads the answers aloud. Before, it stayed on waiting.
+- When you say the same thing twice in voice chat, such as "go on", it no longer reads the answer before again or stays on waiting.
+- Settings, Speech no longer says a connected computer is "no longer connected" when that computer may do nothing on this one. Its models can be picked again.
 - Voice chat now reads each line as soon as it is written. Before, the last line before the agent used a tool or paused could be left out and read only after its next answer.
 - When you talk over a spoken reply in voice chat, the agent or bot now knows which part you heard. It no longer refers to something you never heard, or repeats what you did.
 - Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
