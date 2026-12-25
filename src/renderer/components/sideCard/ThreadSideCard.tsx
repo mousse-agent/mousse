@@ -118,14 +118,23 @@ export function ThreadSideCard() {
   useLayoutEffect(() => {
     const pane = layerRef.current?.parentElement
     if (!pane) return
+    // The widths the composer and the transcript will have beside the card: the pane has a margin at its right edge, and
+    // the transcript also gives up its scrollbar. Read here, before anything is written, as the panel starts to close.
+    const beside = threadWidth !== null && reservedWidth > 0
+      ? threadWidth - (parseFloat(getComputedStyle(pane).marginRight) || 0) - reservedWidth
+      : null
+    const transcript = beside === null ? null : pane.querySelector<HTMLElement>('.an-message-list')
+    const scrollbar = transcript ? transcript.offsetWidth - transcript.clientWidth : 0
     pane.style.setProperty('--side-card-reserved', `${reservedWidth}px`)
-    pane.style.setProperty('--side-card-column-width', threadWidth !== null && reservedWidth > 0 ? `${threadWidth - reservedWidth}px` : '')
+    pane.style.setProperty('--side-card-column-width', beside === null ? '' : `${beside}px`)
+    pane.style.setProperty('--side-card-scrollbar', `${scrollbar}px`)
   }, [reservedWidth, threadWidth])
   useLayoutEffect(() => {
     const pane = layerRef.current?.parentElement
     return () => {
       pane?.style.removeProperty('--side-card-reserved')
       pane?.style.removeProperty('--side-card-column-width')
+      pane?.style.removeProperty('--side-card-scrollbar')
       pane?.removeAttribute('data-side-card-launch')
     }
   }, [])

@@ -613,6 +613,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After a crash or a restart of a frozen Mousse, the window is connected again much sooner. Before, checking a big history could take up to 20 seconds.
 - A bot's wake-up at a set time, or news that a thread needs you, no longer waits until the bot has finished its answer to you. When the bot is waiting for your answer, news of a finished command comes at once too.
 - When Mousse opens after an update, it keeps your account and your latest threads on screen and connects by itself, even when that takes a while. Before, it could look signed out, show old threads and wait for a click on Retry.
+- Closing the last tab of the side panel no longer leaves the conversation a little too wide for a moment before it settles beside Thread details.
 - With a bot's Sandbox on, Blocked, Public web and Direct now all work whichever provider the bot runs on, on Linux and macOS. Before, a bot on Antigravity could run no commands, and some choices did nothing on the others. When a command fails because the network is Blocked, the bot says it is your setting and where to change it.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
