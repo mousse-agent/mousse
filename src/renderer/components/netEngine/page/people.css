@@ -101,6 +101,15 @@
   overflow-y: auto;
 }
 
+/* In a card there is no room for names beside the field, and just enough for two columns. */
+.dp-page :is(.who-names, .who-name) {
+  flex: 1 1 100%;
+}
+
+.dp-page .who-ticks {
+  grid-template-columns: 1fr 1fr;
+}
+
 .who-projects-head {
   width: 100%;
 }

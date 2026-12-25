@@ -784,6 +784,10 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   margin-top: auto;
 }
 
+.dp-page > :is(.engine-check, .engine-paste, .engine-ssh) {
+  padding-top: 10px;
+}
+
 .dp-ask {
   padding-top: 9px;
   font-size: 13.5px;
@@ -1645,7 +1649,7 @@ button.dp-lane:hover .dp-lane-label {
   border-top: 1px solid var(--ui-line);
 }
 
-.dp-typed label {
+.dp-typed > label {
   display: grid;
   gap: 4px;
 }
@@ -1710,7 +1714,7 @@ button.dp-lane:hover .dp-lane-label {
 }
 
 /* ---------- A narrower page: the ways go under the two, then everything is one column ---------- */
-@container devices (max-width: 600px) {
+@container devices (max-width: 680px) {
   .dp-duo {
     grid-template-columns: minmax(0, 1fr);
     justify-items: center;
@@ -1728,7 +1732,7 @@ button.dp-lane:hover .dp-lane-label {
   }
 }
 
-@container devices (min-width: 401px) and (max-width: 600px) {
+@container devices (min-width: 401px) and (max-width: 680px) {
   .dp-duo:has(.dp-side.device) {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 38px 12px;
