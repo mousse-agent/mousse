@@ -12,6 +12,7 @@ import { answerCall, answerFields, firstAnswer, type AskAnswer, type DeviceAsk }
 import type { DeviceView } from './deviceView'
 import { DeviceIcon } from './marks'
 import { usePage, type PageCall } from './pageApi'
+import type { Place } from './place'
 import { CardHead, Face, Faces, IconButton, Line, PageHead, Side, TextButton } from './parts'
 import { SET_DEVICE_BOTS, type DeviceBot } from './useDeviceBots'
 import { shortVersion } from './versions'
@@ -32,20 +33,20 @@ const cannotWords = {
   now: (name: string) => name,
   offline: (name: string) => `${name} needs to be connected first.`,
   link: (name: string) => `${name} needs pairing first.`,
-  one_way: (name: string) => `You added ${name} over SSH. That lets you use it, not the other way round.`
+  one_way: (name: string, { other, name: place }: Place) => `You added ${name} over SSH. That lets ${other ? place : 'you'} use it, not the other way round.`
 }
 
 /** Under the switch while it is off: what turning it on gives, as far as that is chosen already. */
-function offWords({ engine, inside }: DeviceView): string {
+function offWords({ engine, inside }: DeviceView, { at, other, name }: Place): string {
   const here = engine?.access.here
-  if (here?.kept && here.kept !== 'none') return `It can’t do anything here. Turned on, it has “${levelName(here.kept)}”.`
-  if (here?.change === 'one_way') return 'It can’t do anything here: only you use it.'
-  return inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'
+  if (here?.kept && here.kept !== 'none') return `It can’t do anything ${at}. Turned on, it has “${levelName(here.kept)}”.`
+  if (here?.change === 'one_way') return `It can’t do anything ${at}: only ${other ? `${name} uses` : 'you use'} it.`
+  return `It can’t do anything ${at}.${inside === 'blocked' ? ' Its settings are kept.' : ''}`
 }
 
 /** Its access is on and it isn't using it. One let in starts by itself, unless its Mousse is too old for that. */
-const unusedWords = ({ name, behind }: DeviceView): string =>
-  behind ? `${name} doesn’t use this computer yet. It needs an update first.` : `${name} doesn’t use this computer yet. If it stays like this, update Mousse on ${name}.`
+const unusedWords = ({ name, behind }: DeviceView, place: Place): string =>
+  behind ? `${name} doesn’t use ${place.name} yet. It needs an update first.` : `${name} doesn’t use ${place.name} yet. If it stays like this, update Mousse on ${name}.`
 
 /** What a device's agents may change here, in the order shown. */
 const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: string }> = [
@@ -54,23 +55,18 @@ const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: string }> =
   { value: 'all', label: 'All threads' }
 ]
 
-/** The top of a card, the same on this computer's and on another's page about itself. */
-const Head = ({ name, sub, children }: { name: string; sub?: string; children?: ReactNode }) => (
-  <div className="dp-page-head">
-    <span className="dp-head-text">
-      <b title={name}>{name}</b>
-      {sub && <small title={sub}>{sub}</small>}
-    </span>
-    {children}
-  </div>
-)
-
+/** The top of the card: the computer whose page this is, and what it runs. */
 const ThisHead = ({ children }: { children?: ReactNode }) => {
-  const { platform, current } = usePage()
+  const { place, platform, current } = usePage()
+  const sub = [platform, current && `Mousse ${shortVersion(current)}`].filter(Boolean).join(' · ')
   return (
-    <Head name="This computer" sub={[platform, current && `Mousse ${shortVersion(current)}`].filter(Boolean).join(' · ')}>
+    <div className="dp-page-head">
+      <span className="dp-head-text">
+        <b title={place.start}>{place.start}</b>
+        {sub && <small title={sub}>{sub}</small>}
+      </span>
       {children}
-    </Head>
+    </div>
   )
 }
 
@@ -94,7 +90,7 @@ export function HereCard({
   reloadBots,
   onActivity,
   onWorksOnThreads,
-  place
+  note
 }: {
   view: DeviceView
   shown: HerePage
@@ -108,24 +104,25 @@ export function HereCard({
   onActivity?: () => void
   /** A device of the old networking: its "Works on threads", where this computer can give it. */
   onWorksOnThreads?: (on: boolean) => void
-  /** Another computer's page, read from there: its name, and why something can't be changed. */
-  place?: { name: string; note?: ReactNode }
+  /** Under it all: how a change of this device is doing, where that isn't said at once. */
+  note?: ReactNode
 }) {
+  const { place } = usePage()
   const { policy, name } = view
   const usable = view.inside === 'on' && !!policy
   const at: HerePage = !usable || (shown === 'bots' && !bots?.length) ? 'home' : shown
   const home = () => onShow('home')
   return (
-    <Side id="here" label={`What ${name} can do on ${place?.name ?? 'this computer'}`}>
+    <Side id="here" label={`What ${name} can do on ${place.name}`}>
       <div key={at} className="dp-page">
         {at === 'bots' ? (
           <BotsPage view={view} bots={bots!} reload={() => reloadBots?.()} onBack={home} />
         ) : at === 'advanced' ? (
-          <AdvancedPage view={view} policy={policy!} place={place?.name} onBack={home} onActivity={view.phone ? undefined : onActivity} />
+          <AdvancedPage view={view} policy={policy!} onBack={home} onActivity={view.phone ? undefined : onActivity} />
         ) : (
-          <HomePage view={view} bots={bots} botsComing={botsComing} onShow={onShow} onWorksOnThreads={onWorksOnThreads} place={place} />
+          <HomePage view={view} bots={bots} botsComing={botsComing} onShow={onShow} onWorksOnThreads={onWorksOnThreads} />
         )}
-        {place?.note}
+        {note}
       </div>
     </Side>
   )
@@ -136,20 +133,19 @@ function HomePage({
   bots,
   botsComing,
   onShow,
-  onWorksOnThreads,
-  place
+  onWorksOnThreads
 }: {
   view: DeviceView
   bots?: readonly DeviceBot[]
   botsComing?: boolean
   onShow: (page: HerePage) => void
   onWorksOnThreads?: (on: boolean) => void
-  place?: { name: string }
 }) {
   const page = usePage()
   const { name, phone, policy, node } = view
   const on = view.inside === 'on'
-  const here = place?.name ?? 'this computer'
+  const { place } = page
+  const here = place.name
   const change = view.engine?.access.here.change
   const cannotLet = view.inside === 'never' && change !== undefined && change !== 'now'
   const flip = (next: boolean) => {
@@ -173,18 +169,16 @@ function HomePage({
   const given = bots?.filter((bot) => bot.on)
   return (
     <>
-      {place ? (
-        <Head name={place.name} sub="The computer you’re changing" />
-      ) : (
-        <ThisHead>
-          <IconButton label="Settings for this computer" onClick={() => page.thisComputer()}>
+      <ThisHead>
+        {page.thisComputer && (
+          <IconButton label="Settings for this computer" onClick={() => page.thisComputer?.()}>
             <Settings size={15} />
           </IconButton>
-        </ThisHead>
-      )}
+        )}
+      </ThisHead>
       {/* What another device may do is new content; this computer's head stays. */}
       <Fragment key={node}>
-        <Line big label={`${name} can use it`} title={cannotLet ? cannotWords[change!](name) : `${name} can use ${here}`}>
+        <Line big label={`${name} can use it`} title={cannotLet ? cannotWords[change!](name, place) : `${name} can use ${here}`}>
           <Switch checked={on} label={`${name} can use ${here}`} disabled={page.busy || cannotLet || (view.inside !== 'never' && !policy)} onChange={flip} />
         </Line>
         {on && policy ? (
@@ -211,7 +205,7 @@ function HomePage({
                 onChange={pick}
               />
             </Line>
-            {view.engine?.access.here.unused && <p className="dp-muted">{unusedWords(view)}</p>}
+            {view.engine?.access.here.unused && <p className="dp-muted">{unusedWords(view, place)}</p>}
             {(botsComing || !!bots?.length) && (
               <Line label="Bots">
                 {!!bots?.length && (
@@ -252,7 +246,7 @@ function HomePage({
             )}
           </>
         ) : (
-          <p className="dp-muted">{offWords(view)}</p>
+          <p className="dp-muted">{offWords(view, place)}</p>
         )}
       </Fragment>
     </>
@@ -304,10 +298,10 @@ function BotsPage({ view, bots, reload, onBack }: { view: DeviceView; bots: read
 }
 
 /** Every single thing Access sets, one by one, and what the device did here. Each change counts at once. */
-function AdvancedPage({ view, policy, place, onBack, onActivity }: { view: DeviceView; policy: BridgeNodePolicy; place?: string; onBack: () => void; onActivity?: () => void }) {
+function AdvancedPage({ view, policy, onBack, onActivity }: { view: DeviceView; policy: BridgeNodePolicy; onBack: () => void; onActivity?: () => void }) {
   const page = usePage()
   const { node, name } = view
-  const here = place ? `on ${place}` : 'here'
+  const here = page.place.at
   const set = (change: Partial<BridgeNodePolicy>, message: string) =>
     void page.change(message, { method: 'bridge.policy', params: { node, ...change } }, { method: 'bridge.policy', params: { node, ...before(policy, change) } })
   const flag = (key: 'work' | 'terminal' | 'editor', label: string, title: string) =>

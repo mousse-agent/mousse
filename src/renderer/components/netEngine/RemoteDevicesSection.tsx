@@ -1,14 +1,15 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { computerFailureLine } from '../../../shared/bridge/computerErrors'
 import {
   cutsCaller,
-  type RemoteDevice,
   type RemoteDevicePolicyChange,
   type RemoteDevicesOperation,
   type RemoteDevicesView,
   type RemoteDevicesWrite
 } from '../../../shared/bridge/remoteDevices'
 import type { Running } from '../../../shared/bridge/workRunning'
+import type { AccessPresetFields } from '../../../shared/net/accessPresets'
+import type { PlatformRequestMethod } from '../../../shared/platform'
 import {
   dismissDevicesWrite,
   retryDevicesWrite,
@@ -18,22 +19,18 @@ import {
   type DevicesWriteState,
   type RemoteDevicesState
 } from '../../lib/devicesComputer'
-import { Trash2 } from '../../lib/icons'
 import { Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
-import { Select } from '../ui/Select'
-import { LineWords } from './page/Between'
-import { DevicePills } from './page/DevicePills'
-import { DevicesHead } from './page/DevicesHead'
-import type { DeviceView } from './page/deviceView'
-import { HereCard, type HerePage } from './page/HereCard'
 import { followCards } from './page/cardMotion'
+import { DevicesBody } from './page/DevicesBody'
+import { DevicesHead, FIND_FROM } from './page/DevicesHead'
+import { orderViews, remoteView } from './page/deviceView'
 import { PageProvider, type PageApi, type PageCall } from './page/pageApi'
-import { Duo } from './page/PairView'
-import { IconButton, Line, Side, SideName, TextButton } from './page/parts'
+import { Line, TextButton } from './page/parts'
+import { placeOf } from './page/place'
 import { RunningDialog, type RunningAsk } from './page/RunningDialog'
-import { platformWord, shortVersion } from './page/versions'
+import { computerWord } from './page/versions'
 import '../../styles/devices.css'
 import './engine.css'
 import './page/devices-page.css'
@@ -86,81 +83,79 @@ function WriteLine({ write, name, onRetry }: { write: DevicesWriteState; name: s
   )
 }
 
-/** One device of that computer's list, as the page shows a device. */
-function rowView(row: RemoteDevice, place: string, removable: boolean): DeviceView {
-  const platform = platformWord(row.platform)
-  return {
-    node: row.device,
-    others: [],
-    name: row.name,
-    phone: row.kind === 'phone',
-    ...(platform ? { platform } : {}),
-    ...(row.version ? { version: shortVersion(row.version), versionDetail: `Mousse ${row.version}` } : {}),
-    fromAccount: false,
-    inside: row.direction === 'out' ? 'never' : row.policy.blocked ? 'blocked' : 'on',
-    policy: row.policy,
-    ...(row.kind === 'phone' ? {} : { outside: row.direction === 'in' ? ('never' as const) : ('on' as const) }),
-    online: row.online,
-    line: row.removing
-      ? { tone: 'warn', text: `Removing from ${place}…`, detail: `Started on ${place}, not finished.` }
-      : row.online
-        ? { tone: 'ok', text: 'Connected', quiet: true }
-        : { tone: 'off', text: 'Offline', quiet: true },
-    ways: [],
-    removable,
-    stale: false
-  }
-}
-
-/**
- * A change waiting for the person to confirm it: one that ends this computer's own Full control there, or removing a
- * device there. Without `title` and `line` it is the Full control one.
- */
+/** A change that ends this computer's own Full control there, until the person confirms it. */
 interface Cut {
   action: string
   run: () => void
-  title?: string
-  line?: string
+}
+
+/** One change as that computer takes it: what the cards ask for on this computer's own page, made into its row there. */
+interface Change {
+  /** The control it was made at. */
+  key: string
+  method: RemoteDevicesWrite
+  params: Record<string, unknown>
+  operation: RemoteDevicesOperation
+  /** The button that confirms it, when it ends this computer's own Full control there. */
+  action: string
 }
 
 /**
- * Settings → Devices of another of the user's computers (`node`, called `name`), as that computer answers it: its
- * devices and what each may do there, and its "Let my other devices work here". Full control there makes it editable;
- * anything else shows it read-only with one line saying why. A change says it is being saved until that computer's
- * receipt; a change that ends this computer's own Full control there asks first.
+ * The changes this page can make there, by the request a control makes on this computer's own page. A control whose
+ * request isn't here isn't drawn (`PageApi.can`).
+ */
+const THERE: Partial<Record<PlatformRequestMethod, (device: string, fields: Record<string, unknown>) => Change>> = {
+  'netEngine.access.let': (device, fields) => {
+    const access = fields.access as AccessPresetFields
+    return { key: 'let', method: 'devices.let', params: { access }, operation: { kind: 'let', device, access }, action: 'Let in' }
+  },
+  'bridge.policy': (device, fields) => {
+    const { blocked, ...rest } = fields
+    if (typeof blocked === 'boolean')
+      return { key: 'block', method: 'devices.block', params: { blocked }, operation: { kind: 'block', device, blocked }, action: 'Turn off' }
+    const change = rest as RemoteDevicePolicyChange
+    return { key: Object.keys(change).join(), method: 'devices.policy', params: { change }, operation: { kind: 'policy', device, change }, action: 'Lower access' }
+  },
+  'netEngine.remove': (device) => ({ key: 'remove', method: 'devices.remove', params: {}, operation: { kind: 'remove', device }, action: 'Remove' })
+}
+
+/**
+ * Settings → Devices of another of the user's computers (`node`, called `name`): the page that computer shows of itself,
+ * drawn by the same parts (`DevicesBody`) from what it answers, and its "Let my other devices work here". Full control
+ * there makes it editable; anything else shows it read-only with one line saying why. A change says it is being saved
+ * until that computer's receipt; a change that ends this computer's own Full control there asks first.
  */
 export function RemoteDevicesSection({ node, name, picker, onBack }: { node: string; name: string; picker: ReactNode; onBack: () => void }) {
   const { state, writes } = useRemoteDevices(node)
   const [selected, setSelected] = useState<string>()
-  const [shown, setShown] = useState<HerePage>('home')
+  const [removing, setRemoving] = useState<string>()
+  const [find, setFind] = useState('')
   const [cut, setCut] = useState<Cut>()
   const [asking, setAsking] = useState<RunningAsk>()
   const root = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => (root.current ? followCards(root.current) : undefined), [])
   const list: RemoteDevicesView | undefined = state.kind === 'ready' || state.kind === 'stale' ? state.view : undefined
+  const place = useMemo(() => placeOf(name), [name])
+  const views = useMemo(() => (list ? orderViews(list.devices.map((item) => remoteView(item, list, place, Date.now()))) : []), [list, place])
   const callerRow = list?.devices.find((row) => row.caller)
   const self = callerRow?.name ?? 'This computer'
   const editable = state.kind === 'ready' && state.view.level === 'full'
   const line = remoteDevicesLine(state, name, self)
-  const row = list?.devices.find((item) => item.device === selected) ?? list?.devices[0]
+  const show = (device: string) => {
+    setSelected(device)
+    setRemoving(undefined)
+  }
 
   /** Sends one change, asking first when it ends this computer's own Full control there. */
-  const change = (
-    key: string,
-    method: RemoteDevicesWrite,
-    params: Record<string, unknown>,
-    operation: RemoteDevicesOperation,
-    action: string,
-    ask?: Pick<Cut, 'title' | 'line'>
-  ) => {
+  const change = (key: string, { method, params, operation, action }: Omit<Change, 'key'>, of = 'It') => {
     // Lowering a device's access, or removing it, while its threads run there asks what becomes of them first.
-    const does = ({ policy: 'lower', block: 'off', remove: 'remove', workOnThreads: undefined } as const)[operation.kind]
+    const does = ({ let: undefined, policy: 'lower', block: 'off', remove: 'remove', workOnThreads: undefined } as const)[operation.kind]
     const send = (confirmed: boolean, running: Running | undefined = does && 'ask') =>
       void writeRemoteDevices(node, name, key, method, { ...params, ...(confirmed ? { confirmed } : {}), ...(running ? { running } : {}) }, {
         onNeedsConfirm: () => setCut({ action, run: () => send(true, running) }),
         onWorkRunning: (work) =>
           setAsking({
-            name: row?.name ?? 'It',
+            name: of,
             work,
             change: does!,
             place: name,
@@ -172,7 +167,6 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
       })
     dismissDevicesWrite(node, key)
     if (callerRow && cutsCaller(operation, callerRow.device, callerRow.policy)) setCut({ action, run: () => send(true) })
-    else if (ask) setCut({ action, run: () => send(false), ...ask })
     else send(false)
   }
   const lines = (prefix: string) =>
@@ -180,56 +174,37 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
       .filter(([key]) => key.startsWith(prefix))
       .map(([key, write]) => <WriteLine key={key} write={write} name={name} onRetry={() => void retryDevicesWrite(node, name, key)} />)
 
-  const device = row?.device ?? ''
-  const prefix = `${device}:`
-  // While one change of this device is on its way, its other controls wait too: each write names the row it saw.
-  const waiting = Object.entries(writes).some(([key, write]) => key.startsWith(prefix) && write.kind === 'saving')
-  const setPolicy = (fields: RemoteDevicePolicyChange) =>
-    row &&
-    change(
-      `${prefix}${Object.keys(fields).join()}`,
-      'devices.policy',
-      { device, change: fields, revision: row.revision },
-      { kind: 'policy', device, change: fields },
-      'Lower access'
-    )
-  const remove = () =>
-    row &&
-    change(
-      `${prefix}remove`,
-      'devices.remove',
-      { device, revision: row.revision },
-      { kind: 'remove', device },
-      'Remove',
-      // A removal already started there: Remove again only finishes it.
-      row.removing ? undefined : { title: `Remove ${row.name} from ${name}?`, line: `${name} and ${row.name} can’t use each other any more.` }
-    )
-  // The cards ask for the same two things as on this computer's own page; here they are sent to that computer.
-  const send = async ({ params }: PageCall): Promise<boolean> => {
-    const { node: _node, blocked, ...fields } = params
-    if (!row) return false
-    if (typeof blocked === 'boolean')
-      change(`${prefix}block`, 'devices.block', { device, blocked, revision: row.revision }, { kind: 'block', device, blocked }, 'Turn off')
-    else setPolicy(fields as RemoteDevicePolicyChange)
+  // The parts ask for the same things as on this computer's own page; here they are sent to that computer.
+  const send = async ({ method, params: { node: device, ...fields } }: PageCall): Promise<boolean> => {
+    const row = list?.devices.find((item) => item.device === device)
+    const made = row && THERE[method]?.(row.device, fields)
+    if (!made) return false
+    change(`${row.device}:${made.key}`, { ...made, params: { ...made.params, device: row.device, revision: row.revision } }, row.name)
+    // How it goes is said at the device.
+    setSelected(row.device)
     return true
   }
   const page: PageApi = {
-    platform: '',
-    busy: !editable || waiting,
+    place,
+    can: (method) => method in THERE,
+    current: list?.about.version,
+    platform: computerWord(list?.about.platform),
+    // One change at a time: each names the row it saw.
+    busy: !editable || Object.entries(writes).some(([key, write]) => key !== 'workOnThreads' && write.kind === 'saving'),
     act: (method, params) => send({ method, params }),
     change: (_message, call) => send(call),
     attempt: (call) => send(call).then(() => undefined),
-    pair: () => undefined,
-    remove,
-    thisComputer: () => undefined,
+    remove: (device) => {
+      setSelected(device)
+      setRemoving(device)
+    },
     reload: () => undefined
   }
-  const view = row && rowView(row, name, editable)
   const work = list?.workOnThreads
   return (
     <PageProvider value={page}>
       <div ref={root} className="dp" data-remote-devices={node} data-remote-state={state.kind}>
-        <DevicesHead computerMenu={picker} />
+        <DevicesHead computerMenu={picker} find={views.length >= FIND_FROM ? { text: find, onText: setFind } : undefined} />
         <p className="dp-banner">
           <span>
             <b>You’re changing {name}</b>, not this computer.{line && <span className="dp-muted"> {line}</span>}
@@ -237,55 +212,17 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
           <TextButton onClick={onBack}>Back to this computer</TextButton>
         </p>
         {state.kind === 'loading' && <DelayedLoader size="small" label={`Reading ${name}'s devices`} />}
-        {list && !list.devices.length && <p className="dp-note">No devices on {name}.</p>}
-        {list && list.devices.length > 0 && (
-          <DevicePills
-            pills={list.devices.map((item) => {
-              const { node: id, name: label, phone, line: status } = rowView(item, name, false)
-              return { node: id, name: label, phone, tone: status.tone, status: status.text, fromAccount: false }
-            })}
-            selected={device}
-            onSelect={(next) => {
-              setSelected(next)
-              setShown('home')
-            }}
-          />
-        )}
-        {row && view && (
-          <Duo ways={1} stale={state.kind === 'stale'}>
-            <HereCard view={view} shown={shown} onShow={setShown} place={{ name, note: <>{lines(prefix)}</> }} />
-            <div key={device} className="dp-mid">
-              <div className="dp-slot" role="status">
-                <LineWords line={view.line} bare />
-              </div>
-              {view.line.detail && <small className="dp-muted">{view.line.detail}</small>}
-            </div>
-            <Side
-              id="there"
-              label={row.name}
-              node={device}
-              shape={view.phone ? (view.tablet ? 'tablet' : 'phone') : undefined}
-              manage={
-                <IconButton label={row.removing ? `Remove ${row.name} again` : `Remove ${row.name}…`} danger disabled={page.busy} onClick={remove}>
-                  <Trash2 size={14} />
-                  {view.phone && <span>Remove</span>}
-                </IconButton>
-              }
-            >
-              <SideName
-                name={row.name}
-                sub={
-                  row.caller
-                    ? 'This computer'
-                    : [view.platform, view.version && `Mousse ${view.version}`].filter(Boolean).join(' · ') || (view.phone ? 'Phone' : 'Computer')
-                }
-              />
-              {!view.phone && (
-                <p className="dp-muted">{view.outside === 'on' ? `${name} can use it. ${row.name} decides what for.` : `${name} doesn’t use it.`}</p>
-              )}
-            </Side>
-          </Duo>
-        )}
+        {list && !views.length && <p className="dp-note">No devices on {name}.</p>}
+        <DevicesBody
+          views={views}
+          notices={list?.level === 'full'}
+          selected={selected}
+          onShow={show}
+          removing={removing}
+          onRemoving={setRemoving}
+          find={find}
+          extra={(view) => ({ note: <>{lines(`${view.node}:`)}</>, stale: state.kind === 'stale' })}
+        />
         {work && (
           <div className="dp-remote-work">
             <Line label={`Your devices can work on ${name}`} title={`Off, no other device opens or changes ${name}’s threads.`}>
@@ -294,7 +231,12 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
                 label={`Your devices can work on ${name}`}
                 disabled={!editable || writes['workOnThreads']?.kind === 'saving'}
                 onChange={(enabled) =>
-                  change('workOnThreads', 'devices.workOnThreads', { enabled, revision: work.revision }, { kind: 'workOnThreads', enabled }, 'Turn off')
+                  change('workOnThreads', {
+                    method: 'devices.workOnThreads',
+                    params: { enabled, revision: work.revision },
+                    operation: { kind: 'workOnThreads', enabled },
+                    action: 'Turn off'
+                  })
                 }
               />
             </Line>
@@ -305,8 +247,8 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
 
       {asking && <RunningDialog ask={asking} />}
       {cut && (
-        <Modal open title={cut.title ?? `${self} will lose Full control on ${name}`} onClose={() => setCut(undefined)}>
-          <p className="settings-muted">{cut.line ?? `Only ${name} itself can give it back.`}</p>
+        <Modal open title={`${self} will lose Full control on ${name}`} onClose={() => setCut(undefined)}>
+          <p className="settings-muted">Only {name} itself can give it back.</p>
           <div className="devices-dialog-actions">
             <button type="button" className="settings-btn" onClick={() => setCut(undefined)}>
               Cancel

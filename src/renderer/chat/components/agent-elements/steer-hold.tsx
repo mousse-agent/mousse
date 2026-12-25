@@ -1,11 +1,17 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useState } from "react";
 import type { SteerWaitReason, SteerWaitState } from "../../../../shared/types";
 
 /**
  * What the Steer block reads about the live turn's waiting steers: the thread, and its turn's `steerWait` (why the
- * turn has not read them yet). Without it (a list shown on its own) the block shows no wait line and no action.
+ * turn has not read them yet), and the queue's Send now on that wait with whether it is on its way. Without it (a list
+ * shown on its own) the block shows no wait line and no action.
  */
-export type SteerWaitContextValue = { threadId?: string | null; wait?: SteerWaitState };
+export type SteerWaitContextValue = {
+  threadId?: string | null;
+  wait?: SteerWaitState;
+  sendNow?: (wait: SteerWaitState) => Promise<void>;
+  sending?: boolean;
+};
 
 export const SteerWaitContext = createContext<SteerWaitContextValue | null>(null);
 
@@ -33,48 +39,32 @@ export function steerWaitWords(reason: SteerWaitReason): { label: string; title:
 }
 
 /**
- * "Waiting for Bash · Send now" in the Steer block's label row. Send now is offered only while the
- * wait can be interrupted; it names the wait it was shown for (`waitRev`), so a click that comes after the wait
- * changed (the tool ended and another began, a question appeared) is refused and the new wait shows instead.
+ * "Waiting for Bash · Send now" in the Steer block's label row. Send now is offered only while the wait can be
+ * interrupted (`ThreadQueue.interrupt`); the steer chord in an empty composer does the same.
  */
-export function SteerWaitLine({ wait, threadId }: { wait: SteerWaitState; threadId?: string | null }) {
-  const [sending, setSending] = useState<number | null>(null);
-  // A new wait shows its own button.
-  const live = sending === wait.waitRev ? sending : null;
-  useEffect(() => {
-    if (sending !== null && sending !== wait.waitRev) setSending(null);
-  }, [sending, wait.waitRev]);
+export function SteerWaitLine({ wait }: { wait: SteerWaitState }) {
+  const { sendNow, sending } = useSteerWait() ?? {};
   const words = steerWaitWords(wait.reason);
-  const interrupt = async () => {
-    if (live !== null || !threadId) return;
-    setSending(wait.waitRev);
-    try {
-      const result = await window.mousse.queue.interrupt({ threadId, runId: wait.runId, waitRev: wait.waitRev });
-      if (!result.ok) setSending(null);
-    } catch {
-      setSending(null);
-    }
-  };
   return (
     <>
       <span className="steer-group-sep" aria-hidden="true">·</span>
       <span className="steer-hold-wait" title={words.title} data-steer-wait={wait.reason.kind}>
         {words.label}
       </span>
-      {threadId && wait.reason.interruptible ? (
+      {sendNow && wait.reason.interruptible ? (
         <>
           <span className="steer-group-sep" aria-hidden="true">·</span>
           <button
             type="button"
             className="steer-hold-send"
-            title={live !== null ? undefined : "Stop what the turn is doing and send this now"}
-            aria-label={live !== null ? "Sending…" : "Send now"}
-            aria-busy={live !== null ? true : undefined}
+            title={sending ? undefined : "Stop what the turn is doing and send this now"}
+            aria-label={sending ? "Sending…" : "Send now"}
+            aria-busy={sending || undefined}
             // Not `disabled`: the button keeps keyboard focus while it sends.
-            aria-disabled={live !== null ? true : undefined}
-            onClick={() => void interrupt()}
+            aria-disabled={sending || undefined}
+            onClick={() => void sendNow(wait)}
           >
-            {live !== null ? "Sending…" : "Send now"}
+            {sending ? "Sending…" : "Send now"}
           </button>
         </>
       ) : null}

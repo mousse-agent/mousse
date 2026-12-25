@@ -188,6 +188,7 @@ const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'cha
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
 // Settings → Devices of this computer, changed from another of the user's computers with Full control here.
+const DEVICE_LET: Phrase = phrase('Let a device in here', 'let a device in here', 'let {n} devices in here')
 const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
 const DEVICE_BLOCK: Phrase = phrase('Blocked or unblocked a device', 'blocked or unblocked a device', 'blocked or unblocked devices {n} times')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
@@ -371,6 +372,7 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.signIn': PROVIDER_SIGN_IN,
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
   'providers.instances.signOut': PROVIDER_SIGN_IN,
+  'devices.let': DEVICE_LET,
   'devices.policy': DEVICE_ACCESS,
   'devices.block': DEVICE_BLOCK,
   'devices.remove': DEVICE_REMOVE,
@@ -403,8 +405,7 @@ export function describeDeviceActivity(counts: readonly DeviceActivityCount[]): 
     .sort((a, b) => b[1] - a[1])
     .map(([phrase, count]) => phrase.summary(count))
   if (!parts.length) return ''
-  const text = parts.join(', ')
-  return text.charAt(0).toUpperCase() + text.slice(1)
+  return upperFirst(parts.join(', '))
 }
 
 const TERMINAL_ENDS: Record<string, string> = {
@@ -419,29 +420,24 @@ const TERMINAL_ENDS: Record<string, string> = {
   create_failed: 'it could not finish starting'
 }
 
-const EDITOR_REFUSALS: Record<string, string> = {
-  editor_off: 'editor connections are off for the device',
-  blocked: 'the device is blocked',
-  capability: 'the device lost Works on threads',
-  setting_off: 'other computers are switched off',
-  net_off: 'networking is off',
-  no_ssh_server: 'this computer has no SSH server running',
-  no_host_key: 'its SSH host key could not be read',
-  host_untrusted: 'its SSH server could not be shown to be the system’s own',
-  limit: 'too many editor connections',
-  rate_limited: 'too many at once',
-  declined_recently: 'you said Not now a short while ago',
-  terminal_off: 'terminals are off for the device'
-}
-
-const CODE_WORDS: Record<string, string> = {
+const REFUSALS: Record<string, string> = {
   thread_not_found: 'the thread was gone',
   permission_mode_above_ceiling: 'above the highest permission mode set for the device',
   queue_conflict: 'the queue had changed',
   forbidden: 'not allowed',
   rate_limited: 'too many at once',
   bad_request: 'not a valid request',
-  agent_reach: 'outside what its agents may change here'
+  agent_reach: 'outside what its agents may change here',
+  capability: 'the device lost Works on threads',
+  setting_off: 'other computers are switched off',
+  terminal_off: 'terminals are off for the device',
+  net_off: 'networking is off',
+  editor_off: 'editor connections are off for the device',
+  no_ssh_server: 'this computer has no SSH server running',
+  no_host_key: 'its SSH host key could not be read',
+  host_untrusted: 'its SSH server could not be shown to be the system’s own',
+  limit: 'too many open at once',
+  declined_recently: 'you said Not now a short while ago'
 }
 
 /** "End; in 12 B; out 1.2 KiB" as the audit keeps it, in words. */
@@ -463,24 +459,20 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`
 }
 
-/** One row of the list, in plain words. A refusal says why it was refused, and a lost outcome says it may have happened. */
+const upperFirst = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
+
+/**
+ * One row of the list, in plain words. A refusal says that first and why, then what was tried where the list has words
+ * for it. A lost outcome says it may have happened.
+ */
 export function describeActivityEntry(entry: Pick<DeviceActivityEntry, 'method' | 'kind' | 'outcome'>): string {
-  if (entry.kind === 'refused' && entry.method === 'browser.open') {
-    const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')
-    return `Tried to open a server of this computer in its browser (refused: ${why})`
-  }
-  // A refused editor connection or ask says so; the same words as an open or an ask that went through would mislead.
-  if (entry.kind === 'refused' && (entry.method === 'editor.open' || entry.method === 'editor.ask' || entry.method === 'editor.check')) {
-    const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')
-    if (entry.method === 'editor.check') return `Checked an editor connection (refused: ${why})`
-    return entry.method === 'editor.open'
-      ? `Tried to open its editor here (refused: ${why})`
-      : `Asked to open its editor here (not passed on: ${why})`
-  }
   const notice = NOTICE_ROWS[entry.method]
+  if (entry.kind === 'refused') {
+    const tried = notice ?? PHRASES[entry.method]?.row
+    const why = upperFirst(REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' '))
+    return `Refused: ${why}${tried ? ` (tried: ${tried.charAt(0).toLowerCase()}${tried.slice(1)})` : ''}`
+  }
   if (notice) return entry.method === 'pty.close' ? `${notice}: ${closedTerminal(entry.outcome)}` : notice
   const row = phraseOf(entry.method).row
-  if (entry.kind === 'refused') return `${row} (refused: ${CODE_WORDS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')})`
-  if (entry.outcome === 'uncertain') return `${row} (may have happened)`
-  return row
+  return entry.outcome === 'uncertain' ? `${row} (may have happened)` : row
 }

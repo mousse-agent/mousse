@@ -248,7 +248,6 @@ export class BridgeProfileService {
     for (const method of this.remote.methods())
       rt.rpc.register({
         ...method,
-        family: 'bridge',
         handle: (params, context) => this.track(method.handle(params, context))
       })
     // A phone's speech follows this computer's "Run on" choice. Only a device known to be a phone (as the bots tell
@@ -259,7 +258,6 @@ export class BridgeProfileService {
     for (const method of phoneSpeechMethods(services.speechRelay, speechCallerIsComputer))
       rt.rpc.register({
         ...method,
-        family: 'bridge',
         handle: (params, context) => this.track(method.handle(params, context))
       })
     // The methods another of the user's computers calls on the threads this one runs. Registered with
@@ -455,9 +453,7 @@ export class BridgeProfileService {
         if (!port) throw new Error('Bots are unavailable')
         port.get(botId)
       },
-      reach,
-      // A blocked device is Off here, as for its bot streams.
-      blocked: (node) => rt.policy.isBlocked(node as NodeId)
+      reach
     })
     const botViews = this.botViews
     const reconcileViews = (): void => botViews.reconcile()
@@ -501,7 +497,7 @@ export class BridgeProfileService {
     // What another device follows here live. It is asked before every batch whether the device may still read it, and
     // everything open is asked again the moment an access, a bot's reach or the bots themselves change.
     const views = new LiveViews({
-      source: liveSources(services, rt.policy),
+      source: liveSources(services, rt.policy, routes.devices),
       admit: async (subject, reader) => {
         if (subject.kind === 'terminal') await routes.admitTerminalView(reader, subject)
       },
@@ -517,13 +513,11 @@ export class BridgeProfileService {
     }
     services.ptyManager.on('used', terminalUsed)
     this.admitLiveView = (caller, subject) => {
-      if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(caller, subject)
+      if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(subject)
       const { node } = caller
       if (subject.kind === 'bots') feedCallers.set(node, caller)
-      // Bots need no thread switch, only that the device is on the account, not blocked here, and its bot level not Off.
       const present = this.peers.accountDevices()
-      if (rt.policy.isBlocked(node) || reach.level(node) === 'off' || (present && !present.includes(node)))
-        throw new NetError('forbidden')
+      if (present && !present.includes(node)) throw new NetError('forbidden')
       // A bot whose Devices leave the device out answers as one that is not there.
       if (subject.kind === 'bot' && !(services.personalBots?.botIds().includes(subject.botId!) && reach.canReach(subject.botId!, node)))
         throw new NetError('stream_unknown', 'This bot is gone.')
@@ -860,7 +854,6 @@ export class BridgeProfileService {
     })
     rt.rpc.register({
       method: 'bridge.dispatch',
-      family: 'bridge',
       capability: 'write',
       mutating: true,
       uploadEnabled: true,
@@ -921,6 +914,11 @@ export class BridgeProfileService {
   accessThereChanged(node: NodeId): void {
     if (!this.stopped) this.router.client.statusChanged(node)
   }
+  /** The method that opened `caller`'s send `stage` belongs to: a message to a bot, or a call on a thread. */
+  stagedBy(stage: string, caller: RpcCaller): string {
+    const method = this.staging.sendMethodOf(stage, caller.node)
+    return method !== undefined && botOfSendMethod(method) !== undefined ? 'bots.send.open' : routedNetMethod('send.open')
+  }
   /**
    * The bytes of a value another device sends with a message (`stage.put` on the bulk lane), checked like the call that
    * opened its send: refused before the first byte and before each one after, once that device may not make it. A
@@ -934,7 +932,7 @@ export class BridgeProfileService {
   ): StagedWrite {
     if (this.stopped) throw new NetError('cancelled')
     const rpc = this.options.runtime.rpc
-    const method = this.staging.sendMethodOf(request.stage)
+    const method = this.staging.sendMethodOf(request.stage, caller.node)
     const botId = method === undefined ? undefined : botOfSendMethod(method)
     const allowed =
       botId === undefined

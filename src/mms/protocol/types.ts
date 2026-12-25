@@ -489,6 +489,7 @@ export const PROTOCOL_METHODS = [
   'providers.events',
   // Settings → Devices of another computer (`node`): routed there, never answered here.
   'devices.read',
+  'devices.let',
   'devices.policy',
   'devices.block',
   'devices.remove',

@@ -63,6 +63,8 @@ export async function hello(caller: Computer, owner: Computer, ownerRow = owner.
     ownerEndpoint: owner.endpoint
   })
   new EngineHost(link.inbound, {
+    gate: () => undefined,
+    check: () => undefined,
     caller: () => ({ source: 'engine', node: ownerRow, grant: '1' }) as never,
     revoked: () => new AbortController().signal,
     now: () => Date.now(),

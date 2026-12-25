@@ -38,7 +38,7 @@ function strings(value: unknown, found: string[] = []): string[] {
 
 describe('usage.limits', () => {
   it('is a read-only device method in the view class that takes no parameters', () => {
-    expect(BRIDGE_REMOTE_METHODS['usage.limits']).toEqual({ capability: 'read', mutating: false, ephemeral: true })
+    expect(BRIDGE_REMOTE_METHODS['usage.limits']).toEqual({ capability: 'read', mutating: false })
     expect(METHOD_ACCESS['usage.limits']).toBe('view')
     expect(() => validateRemoteParams('usage.limits', {})).not.toThrow()
     for (const bad of [{ refresh: true }, { providerId: 'claude' }, null, [], 'x'])
