@@ -10,7 +10,6 @@ import type { DictationRoute } from '../speech/speechRoute'
 import { encodeWav } from '../speechRelay/audioEncoding'
 import { startTurnDetector, type TurnDetectorEvent } from './turnDetector'
 import { VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE } from './vad'
-import { writeVoiceWords } from './voiceNames'
 
 const FRAME_MS = 1000 * VAD_FRAME_SAMPLES / VAD_SAMPLE_RATE
 const PRE_ROLL_FRAMES = Math.ceil(300 / FRAME_MS)
@@ -212,7 +211,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     prepareToListen(selection)
     if (selection.source !== 'provider') {
       const feed = {
-        onWords: (words: LiveWords | null, current: boolean) => { if (current) onWords(words && writeVoiceWords(words)) },
+        onWords: (words: LiveWords | null, current: boolean) => { if (current) onWords(words) },
         capture: async (_stream: MediaStream, _rate: number, onSamples: (samples: Float32Array) => void) => {
           appendLive = onSamples
           // Only voice input owns the worklet. Live transcription consumes its selected frames.

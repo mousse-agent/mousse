@@ -21,7 +21,7 @@ import { ProcessingCues, type CuePlayback } from './processingCues'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
 import { heardNote } from './unheard'
 import { startVoiceInput, type SpeechEvent, type VoiceInput } from './voiceInput'
-import { writeVoiceNames } from './voiceNames'
+import { writeVoiceNames, writeVoiceWords } from './voiceNames'
 import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
 import { VoiceTurn } from './voiceTurn'
 
@@ -285,7 +285,7 @@ export class VoiceSession {
           // The reply stops as soon as the words are settled; what they are is decided at the pause. One with no sound yet has
           // nothing to stop.
           if (this.turn.held && this.audible && this.draining.get(this.audible)?.sounded && words && interruptsReply(words.settled)) this.dropReply()
-          this.words = words
+          this.words = words && writeVoiceWords(words)
           this.publish()
         },
         onError: (error) => {

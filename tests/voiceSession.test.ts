@@ -474,6 +474,24 @@ it.each([
   expect(chat.target.send).not.toHaveBeenCalled()
 })
 
+it.each([
+  { heard: 'Okay, okay.', shown: 'Okta, Okta.', stops: false },
+  { heard: 'Wait.', shown: 'Wade.', stops: true }
+])('words still being said count as heard while the listed names are shown ($heard)', async ({ heard, shown, stops }) => {
+  mocks.preferences = { vocabulary: [{ term: 'Okta', soundsLike: ['okay'] }, { term: 'Wade', soundsLike: ['wait'] }] }
+  mocks.transcribeLocalSamples.mockResolvedValue(heard)
+  await start()
+  chat.reply('Here is the answer, and it goes on for a while.')
+  audio.onPlaying?.()
+  await afterFlush()
+  // Long enough for a first piece, then a pause that ends the piece but not the turn.
+  frames(110, 0.9)
+  frames(12, 0)
+  await vi.waitFor(() => expect(session!.snapshot.words?.settled).toBe(shown))
+  expect(abortAudio.mock.calls.length > 0).toBe(stops)
+  expect(chat.target.send).not.toHaveBeenCalled()
+})
+
 it('voices the first cues ahead only with a voice on this computer, and stops the moment a reply needs the voice', async () => {
   const signals: AbortSignal[] = []
   mocks.synthesizeWithLocalModel.mockImplementation((_model, _text, { signal }: { signal: AbortSignal }) => {
