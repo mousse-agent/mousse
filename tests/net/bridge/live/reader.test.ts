@@ -461,6 +461,20 @@ it('says nothing more of a thread that moved out before anything told of it', as
   expect(sent).toMatchObject([{ header: { t: 'end', error: { code: 'stream_unknown' } } }])
 })
 
+it('says a thread works only while a turn runs, not while it waits after one', async () => {
+  const s = setup()
+  await s.open({ kind: 'thread', threadId: 'fix' })
+  const said: boolean[] = []
+  for (const state of ['idle', 'processing', 'waiting'] as const) {
+    s.works('fix', state)
+    await s.settle()
+    said.push(s.view.threadState('fix').thread.working)
+  }
+  expect(said).toEqual([false, true, false])
+  const sent = s.sent.filter((each) => JSON.stringify(each.data).includes('"working"'))
+  expect(JSON.stringify(sent.at(-1)!.data)).toContain('"working":false')
+})
+
 it('takes back a message that is hidden later, with the whole state', async () => {
   const s = setup()
   await s.open({ kind: 'thread', threadId: 'fix' })
