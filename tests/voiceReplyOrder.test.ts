@@ -211,12 +211,17 @@ it.each([
 
 describe('a message rewritten while it is written', () => {
   const LOG = 'I looked at the build log.'
+  /** Long enough that its first words are said before its sentence ends. */
+  const OPENING = 'I looked at the log and it is about the state of the cart today'
   it.each([
     { what: 'nothing of it was said', before: 'Yes, it is all', after: 'No, it failed.', heard: ['No, it failed.'] },
     { what: 'a whole line of it waits', before: 'Yes.', after: 'No.', heard: ['No.'] },
     { what: 'it moved into a part the chat only shows', before: 'Yes.', after: '```chat-only\nYes.\n```', heard: [] },
     { what: 'its first sentence was said and stays', before: `${LOG} It all pas`, after: `${LOG} It failed.`, heard: [LOG, 'It failed.'] },
     { what: 'its first sentence was said and goes', before: `${LOG} It all pas`, after: 'Something else happened.', heard: [LOG] },
+    { what: 'its first paragraph was said, and only the break after it changes', before: `${LOG}\n\nIt all passed.`, after: `${LOG} It failed.`, heard: [LOG, 'It failed.'] },
+    { what: 'the last word said goes on as another', before: OPENING, after: 'I looked at the log and it is about the state of the carton.', heard: ['I looked at the log and it is about the state of the cart'] },
+    { what: 'it is in another language', before: 'Yes.', after: 'Цена $5 сегодня.', heard: ['Цена $5 сегодня.'] },
     { what: 'its first paragraph was said and goes', before: `${LOG}\n\nIt all passed.`, after: 'Something else.\n\nIt failed.', heard: [LOG] }
   ])('$what: only what it says now is said, once', async ({ before, after, heard }) => {
     for (const end of ['waits', 'finishes', 'tool', 'turn ends'] as const) {

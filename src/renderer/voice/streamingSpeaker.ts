@@ -197,6 +197,20 @@ function safeStreamingSlice(markdown: string): string {
   return cut < markdown.length ? markdown.slice(0, cut) : markdown
 }
 
+/** Where `text` goes on after the words of `said`, whatever white space is between them; -1 when it begins otherwise. */
+function endOfSaid(text: string, said: string): number {
+  if (!said.trim()) return 0
+  let at = 0
+  for (const word of said.split(/\s+/).filter(Boolean)) {
+    while (/\s/.test(text[at] ?? '')) at += 1
+    if (!text.startsWith(word, at)) return -1
+    at += word.length
+  }
+  // The last word may go on as another one ("cart", "carton"; "3", "3.5"): it must end where it did.
+  const rest = text.slice(at)
+  return /^(?:$|\s|[^\p{L}\p{N}\s]+(?:\s|$))/u.test(rest) ? at + rest.search(/\S|$/) : -1
+}
+
 async function* piecesFrom(stream: ReadableStream<SpeechPiece>, signal: AbortSignal): AsyncGenerator<SpeechPiece> {
   const reader = stream.getReader()
   const cancel = (): void => { void reader.cancel() }
@@ -456,14 +470,17 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
     },
     rewrite: (next) => {
       if (finished || session.signal.aborted) return false
-      const text = markdownToSpeechSentences(safeStreamingSlice(next.slice(blockStart)), {
+      // Nothing of the old words was said: they do not decide the language of the new ones.
+      if (!spokenAny) lockedEnglish = undefined
+      const start = endOfSaid(next, markdown.slice(0, blockStart))
+      const text = start < 0 ? '' : markdownToSpeechSentences(safeStreamingSlice(next.slice(start)), {
         english: lockedEnglish, capabilities, previousSpokenText: lastHumanProse, listContinues
       }).map((sentence) => sentence.text).join(' ')
-      const goesOn = next.slice(0, blockStart) === markdown.slice(0, blockStart) && text.startsWith(emittedText)
+      const goesOn = start >= 0 && text.startsWith(emittedText) && endOfSaid(text, emittedText) >= 0
       markdown = goesOn ? next : ''
+      blockStart = goesOn ? start : 0
       parsedTo = 0
       if (goesOn) read(next)
-      else blockStart = 0
       return goesOn
     },
     setHighlightKey: (nextKey) => {
