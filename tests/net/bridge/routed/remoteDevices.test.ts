@@ -40,10 +40,10 @@ describe('Settings → Devices of another computer', () => {
     const row = view.devices.find((entry) => entry.caller)!
     expect(row.device).toBe(t.callerNode)
     expect(row.policy.terminal).toBe(true)
-    // Only these fields travel: no keys, addresses, routes or route kinds, SSH records or invitations.
-    const allowed = new Set(['device', 'name', 'kind', 'direction', 'online', 'version', 'platform', 'policy', 'revision', 'caller', 'removing'])
-    for (const entry of view.devices) for (const key of Object.keys(entry)) expect(allowed, key).toContain(key)
-    expect(Object.keys(view).sort()).toEqual(['devices', 'level', 'v', 'workOnThreads'])
+    // The two are linked over this computer's own network: that is said, and no address of either.
+    expect(row).toMatchObject({ link: { state: 'connected', shortId: expect.any(String) }, ways: expect.arrayContaining([expect.objectContaining({ way: 'lan', state: 'live' })]) })
+    expect(JSON.stringify(view)).not.toMatch(/tcp:|127\.0\.0\.1|192\.168|endpoint/)
+    expect(Object.keys(view).sort()).toEqual(['about', 'devices', 'level', 'now', 'v', 'workOnThreads'])
     // No device of the owner is listed by its own entry: the owner itself is not on its own page.
     expect(view.devices.some((entry) => entry.device === t.node)).toBe(false)
   }, 60_000)
@@ -162,7 +162,7 @@ describe('Settings → Devices of another computer', () => {
   it('lets in a device the owner only used, at the access named, and records who did', async () => {
     const { device, holds } = await onlyUsed('studio')
     const row = await listed(device)
-    expect(row.direction).toBe('out')
+    expect(row.link?.direction).toBe('out')
     expect(holds()).toBe(false)
 
     await level('work')
@@ -171,7 +171,7 @@ describe('Settings → Devices of another computer', () => {
 
     await level('full')
     const receipt = await write('devices.let', { device, access: accessPreset('view').fields, revision: row.revision })
-    expect(receipt).toMatchObject({ applied: true, device: { device, direction: 'both', policy: accessPreset('view').fields } })
+    expect(receipt).toMatchObject({ applied: true, device: { device, link: { access: { here: { level: 'view' } } }, policy: accessPreset('view').fields } })
     expect(holds()).toBe(true)
     expect(saved(device)).toMatchObject({ ...accessPreset('view').fields, blocked: false })
     expect(t.owner.net.runtime().audit.has(t.callerNode, 'devices.let')).toBe(true)

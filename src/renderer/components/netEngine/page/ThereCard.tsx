@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { ArrowUp, Info, Trash2, Unlink } from '../../../lib/icons'
 import type { DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
-import { DetailsBox, type VersionAction } from './DetailsBox'
+import { DetailsBox, hasDetails, type VersionAction } from './DetailsBox'
 import { MousseMark } from './marks'
 import { usePage } from './pageApi'
 import { IconButton, Popup, Side, SideName, TextButton } from './parts'
@@ -28,12 +28,15 @@ const FromAccount = () => (
 function Manage({ view, box, onBox, children }: { view: DeviceView; box?: ThereBox; onBox: (box: ThereBox | undefined) => void; children?: ReactNode }) {
   const { name, phone, fromAccount, removable } = view
   const verb = fromAccount ? 'Unlink' : 'Remove'
+  const rename = usePage().can('bridge.nickname')
   return (
     <>
-      <IconButton label={`Name, version and ID of ${name}`} opens open={box === 'details'} onClick={() => onBox(box === 'details' ? undefined : 'details')}>
-        <Info size={14} />
-        {phone && <span>Details</span>}
-      </IconButton>
+      {hasDetails(view, rename) && (
+        <IconButton label={rename ? `Name, version and ID of ${name}` : `Version and ID of ${name}`} opens open={box === 'details'} onClick={() => onBox(box === 'details' ? undefined : 'details')}>
+          <Info size={14} />
+          {phone && <span>Details</span>}
+        </IconButton>
+      )}
       {removable && (
         <IconButton label={`${verb} ${name}…`} opens open={box === 'remove'} danger onClick={() => onBox(box === 'remove' ? undefined : 'remove')}>
           {fromAccount ? <Unlink size={14} /> : <Trash2 size={14} />}
@@ -64,7 +67,7 @@ export function ThereCard({
   /** What can be done about its version, and where, as its details say it. */
   version?: VersionAction
   versionNote?: string
-  onRename: (name: string | undefined) => Promise<void>
+  onRename?: (name: string | undefined) => Promise<void>
   onUndoSetup?: () => void
 }) {
   const page = usePage()
@@ -97,7 +100,7 @@ export function ThereCard({
   return (
     <Side
       id="there"
-      label={phone ? name : `What you can do on ${name}`}
+      label={phone ? name : `What ${page.place.other ? page.place.name : 'you'} can do on ${name}`}
       shape={shapeOf(view)}
       node={view.node}
       manage={
