@@ -1020,7 +1020,7 @@ describe('what it keeps on its own computer, done from here', () => {
   })
 
   it('says why that computer refused the folder, and keeps the picker open for another', async () => {
-    installPreload(fake, { platformRequest: { request: vi.fn(async () => ({ path: null, parent: null, folders: [] })) } })
+    installPreload(fake, { platformRequest: { request: vi.fn(async (method: string) => (method === 'bots.secrets.requests.list' ? { requests: [] } : { path: null, parent: null, folders: [] })) } })
     vi.mocked(fake.client.exportMemory).mockRejectedValueOnce(Object.assign(new Error('That folder is part of the Mousse data folder, or contains it. Pick another one.'), { code: 'invalid_params' }))
     const ask = { askId: 'k1', title: 'save its memory to a folder', note: '', status: 'open' as const, kind: 'export_memory' as const }
     await open(remote(), [message(1, { id: 'x1', text: 'Pick a folder.', ask })])

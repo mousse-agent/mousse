@@ -1930,7 +1930,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             <NeedsYouBrowser bot={bot} message={message} onShow={() => void showMessage(bot.id, message.id)} />
           </Fragment>)}
           {!!bot.threads?.length && <BotThreadApprovals key={bot.id} botId={bot.id} threads={bot.threads} />}
-          {!remote && <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} />}
+          <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} {...(remote ? { elsewhere: { botId: bot.id, ...(bot.lives ? { computer: bot.lives.name } : {}) } } : {})} />
           {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} wrap={(card) => <NeedsYouItem itemKey="computer-use">{card}</NeedsYouItem>} />}
           {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
           <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
