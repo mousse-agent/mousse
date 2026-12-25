@@ -114,6 +114,33 @@ describe('the mark of changed Groups', () => {
   })
 })
 
+describe('the messages that wait for a thread on another device', () => {
+  it('are named to that device alone, for a thread archived too long ago to be listed as well, and never for a private one', () => {
+    const [asked, other] = [newId('node'), newId('node')]
+    const old = row(1, { archivedAt: new Date(NOW - ARCHIVE_KEEP_MS - 1000).toISOString() })
+    const secret = row(2, { localOnly: true })
+    const kept = [{ threadId: old.id, messageId: 'm1' }, { threadId: secret.id, messageId: 'm2' }]
+    const told: Array<(node: string) => void> = []
+    const messages = {
+      waiting: (node: string) => (node === asked ? kept : []),
+      onChange: (listener: (node: string) => void) => {
+        told.push(listener)
+        return () => undefined
+      }
+    }
+    const p = profile([old, secret])
+    const readers = [asked, other].map((node) => watchSource(new ListsSource(p.services, { messages }), node))
+    const held = readers.map((reader) => reader.full() as ListsState)
+    expect(held[0]!.threads).toEqual([])
+    expect(held.map((state) => state.waiting)).toEqual([[kept[0]], []])
+    kept.shift()
+    for (const tell of told) tell(asked)
+    expect(applyLists(held[0]!, readers[0]!.changes).waiting).toEqual([])
+    expect(readers[1]!.changes.map((change) => change.data)).toEqual([undefined])
+    for (const reader of readers) reader.stop()
+  })
+})
+
 describe('the threads another device lists', () => {
   it('lists no personal bot thread, nor its state, and reads none', async () => {
     const shown = row(1),

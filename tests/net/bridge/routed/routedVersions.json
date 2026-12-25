@@ -1229,6 +1229,11 @@
     "digest": "d7a9d47dd9365df0",
     "security": "926c4af141d1208d"
   },
+  "threads.parentMessage": {
+    "version": 1,
+    "digest": "c0bc47d18a31fef3",
+    "security": "04f7c680ffd36337"
+  },
   "threads.pin": {
     "version": 1,
     "digest": "7529c8f73f963ecc",
@@ -1277,6 +1282,11 @@
   "threads.setPermissionMode": {
     "version": 5,
     "digest": "d0b8e6466145d37f",
+    "security": "926c4af141d1208d"
+  },
+  "threads.settleParentMessage": {
+    "version": 1,
+    "digest": "f5ff51462fdbd2e5",
     "security": "926c4af141d1208d"
   },
   "threads.setWorktreeEnabled": {

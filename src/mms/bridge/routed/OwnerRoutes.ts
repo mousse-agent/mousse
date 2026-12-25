@@ -31,7 +31,9 @@ import {
   ROUTED_PTY_MAX_ROWS,
   ROUTED_QUEUE_LIST_FIELD,
   ROUTED_METHODS,
+  ROUTED_PARENT_MESSAGE_METHOD,
   ROUTED_REPLY_MAX_BYTES,
+  ROUTED_SETTLE_PARENT_MESSAGE_METHOD,
   ROUTED_SNAPSHOT_MESSAGE_BYTES,
   ROUTED_STAGED_KEY,
   ROUTED_STAGED_MAX_PER_CALL,
@@ -771,6 +773,15 @@ export class OwnerRoutes {
       else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after, params.ack) ?? { cursor: 0, events: [] }
+      // What a thread here asks the caller's thread that started it: the caller's own only, by the thread's record.
+      else if (method === ROUTED_PARENT_MESSAGE_METHOD) {
+        const message = this.options.services.orchestrator.parentMessages?.read(node, String(params.threadId), String(params.messageId))
+        result = message ? { text: message.text } : null
+      } else if (method === ROUTED_SETTLE_PARENT_MESSAGE_METHOD) {
+        if (params.outcome !== 'taken' && params.outcome !== 'gone') throw new DomainRpcError('invalid_params', 'outcome is taken or gone.')
+        this.options.services.orchestrator.parentMessages?.settle(node, String(params.threadId), String(params.messageId), params.outcome)
+        result = { ok: true }
+      }
       // A thread's browser: its hold and input are the device's, bound to it, never to a window here.
       else if (method.startsWith('browser.view.')) result = await this.threadBrowser(method, params, context.caller, context.signal)
       else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, slot)
