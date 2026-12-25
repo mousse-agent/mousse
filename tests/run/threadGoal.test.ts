@@ -171,10 +171,10 @@ describe('a thread goal', () => {
   })
 
   /** What a daemon that died mid-goal leaves: the goal working, and its next turn queued on disk. */
-  const crashMidGoal = async (home: string): Promise<string> => {
+  const crashMidGoal = async (home: string, saved: Record<string, unknown> = {}): Promise<string> => {
     const d = boot(home, piAdapter(() => 'unused'))
     const { id } = thread(d)
-    d.store.updateThreadMeta(id, { goal: newGoal('Ship it', 20, new Date().toISOString(), 'goal-before-restart', 'local') }, { touch: false })
+    d.store.updateThreadMeta(id, { goal: { ...newGoal('Ship it', 20, new Date().toISOString(), 'goal-before-restart', 'local'), ...saved } }, { touch: false })
     d.orch.enqueueForThread(id, { content: CONTINUE_TEXT, mode: 'agent' }, { starter: 'local', source: 'goal', internal: true })
     // The thread list writes its entry changes within a second (`STANDALONE_INDEX_WRITE_MS`); a goal that has been
     // working longer than that is in the list a restart reads.
@@ -193,6 +193,20 @@ describe('a thread goal', () => {
     await waitFor(() => second.turns.length >= 1, 'the goal turn left in the queue')
     expect(second.turns[0]!.prompt).toContain('<mousse_goal>')
     expect(goalOf(again, id)?.stoppedBy).toBeUndefined()
+  })
+
+  it('stops at a restart that carries work on when it was saved with a device\'s limit, and is continued without one', async () => {
+    const home = newHome()
+    const id = await crashMidGoal(home, { permissionLimit: 'ask' })
+    const second = piAdapter(() => 'continued')
+    const again = boot(home, second, {}, true, 2)
+    again.orch.scheduleStartupQueueRecovery()
+    expect(goalOf(again, id)).toMatchObject({ state: 'stopped', stoppedBy: 'restart' })
+    expect(goalOf(again, id)).not.toHaveProperty('permissionLimit')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(second.turns).toHaveLength(0)
+    again.orch.threadGoal(id, 'continue', 'local')
+    await waitFor(() => second.turns.length >= 1, 'the goal turn after Continue')
   })
 
   it('survives a restart that does not carry work on (the setting off) as stopped, and the goal turn left in the queue never runs', async () => {

@@ -282,14 +282,15 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     card = t.owner.orchestrator.getTurnState(id).chainHold!
     expect(card.holdId).toBe(other.holdId)
     const orchestrator = t.owner.orchestrator
-    const real = orchestrator.remoteSenderPolicy!
-    orchestrator.remoteSenderPolicy = (node) => ({ ...real(node), blocked: true })
+    const store = t.owner.runEngine.store
+    const real = store.mayStart.bind(store)
+    store.mayStart = (starter) => starter !== t.callerNode && real(starter)
     try {
       const turns = handedToTurn.mock.calls.length
       await expect(orchestrator.answerChainHold(id, card.chainId, 'continue', { holdId: card.holdId })).rejects.toMatchObject({ code: 'conflict', details: { reason: 'sender_blocked' } })
       expect(handedToTurn.mock.calls.length).toBe(turns)
     } finally {
-      orchestrator.remoteSenderPolicy = real
+      store.mayStart = real
     }
     // What the device's agents left waiting on other threads goes too.
     const { access } = t.owner.net.runtime()

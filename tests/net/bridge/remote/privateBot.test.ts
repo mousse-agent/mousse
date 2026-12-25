@@ -320,7 +320,7 @@ describe('who changes it', () => {
       return entry.handle({ connection }, entry.validate({ botId, ...params }), { profileId: 'p', epoch: 1 })
     }
     for (const [method, params] of [['bots.private.set', { private: true }], ['bots.offers.set', { open: false }]] as const) {
-      await expect(call(method, params, 'bridge', { node: PHONE, user: 'usr_x', maxPermissionMode: 'full' })).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(call(method, params, 'bridge', { node: PHONE, user: 'usr_x' })).rejects.toMatchObject({ code: 'forbidden' })
       for (const other of ['unknown', 'test', undefined]) await expect(call(method, params, other)).rejects.toMatchObject({ code: 'forbidden' })
     }
     expect([store.private(botId), offers.open(botId)]).toEqual([false, true])

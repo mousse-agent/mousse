@@ -19,8 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ROUTED_AGENT_METHODS, ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
-import type { BotAuthority, BotThreads } from '../../../../src/shared/bots/personal/authority'
-import { OWNER_ASK_REQUEST_PREFIX } from '../../../../src/mms/bots/ownerAsks'
+import type { BotAuthority } from '../../../../src/shared/bots/personal/authority'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
@@ -35,7 +34,6 @@ import type { Thread } from '../../../../src/shared/types'
 import { computerUseAllowed } from '../../../../src/mms/run/mcp/appTools/computer'
 import { withHiddenBots } from '../../../../src/mms/bridge/remote/botReach'
 import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/hiddenBot'
-import type { PermissionMode } from '../../../../src/shared/permissionMode'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
@@ -134,7 +132,6 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(far).toMatchObject({ name: 'Run the Linux tests', projectId: ownerProject, permissionMode: 'auto', startedFrom: { node: t.callerNode, agent: { thread: thread.id, mode: 'auto' } } })
     expect(far!.createdByThreadId).toBeUndefined()
     expect(out.body).toMatchObject({ permissionMode: 'auto' })
-    expect(out.body.modeLimit).toBeUndefined()
     // A handoff (#2004): an agent's thread shows in that computer's sidebar.
     expect(far!.hidden).toBeUndefined()
     // The first message runs there as the agent's: source mcp, the sender stored, in the launcher's mode.
@@ -379,7 +376,7 @@ const PIP_LOOK = { colour: 'teal', accessory: 'crown' }
  * The owner's bot "Pip" on the caller, in a chat turn its owner's message started: its chat thread (no project), a live
  * run that holds the thread tools, and the tools it calls through the registry.
  */
-async function botCaller(ownerLimit?: PermissionMode, savedAsk?: Pick<BotThreads, 'ownerAskLaunchAllowed' | 'ownerAskLaunchLimit' | 'ownerAskRemoteAllowed'>, configuredBotId?: string) {
+async function botCaller() {
   const chat = t.caller.threads.createThread(`Pip ${++seq}`, undefined, undefined, { permissionMode: 'auto' } as never)
   const sent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: chat.id, clientRequestId: `bot-send-${seq}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('bot run not accepted')
@@ -389,10 +386,8 @@ async function botCaller(ownerLimit?: PermissionMode, savedAsk?: Pick<BotThreads
   const bot = { activationId: `act-${seq}`, appTools: new Set(['thread_create', 'thread_send']), check: () => ({ ok: true }) } as unknown as BotAuthority
   t.caller.orchestrator.setBotThreads({
     roleOf: (threadId) => (threadId === chat.id ? 'activation' : undefined),
-    botOf: (threadId) => (threadId === chat.id ? { botId: configuredBotId ?? 'bot-pip', name: 'Pip', look: PIP_LOOK } : undefined),
-    ownerTurn: () => ({ limit: ownerLimit }),
-    ...(configuredBotId ? { threadWorkModel: (id, work) => t.caller.personalBots!.threadWorkModel(id, work) } : {}),
-    ...savedAsk
+    botOf: (threadId) => (threadId === chat.id ? { botId: 'bot-pip', name: 'Pip', look: PIP_LOOK } : undefined),
+    ownerTurn: () => ({})
   })
   t.caller.orchestrator.appToolTurns.register(appTurn({ threadId: chat.id, runId: sent.runId, bot }))
   const host = (t.caller.orchestrator as unknown as { mcpToolHost(): AppToolHost }).mcpToolHost()
@@ -413,17 +408,13 @@ const sendersThere = async (chatId: string, count: number): Promise<Loose[]> => 
 }
 
 describe('a personal bot\'s thread on another computer (issue #2003)', () => {
-  it.each([
-    { defaultMode: 'full', ownerLimit: undefined, expected: 'full' },
-    { defaultMode: 'ask', ownerLimit: undefined, expected: 'full' },
-    { defaultMode: 'ask', ownerLimit: 'accept_edits', expected: 'accept_edits' },
-    { defaultMode: 'full', ownerLimit: 'accept_edits', expected: 'accept_edits' }
-  ] as const)('uses $expected with target default $defaultMode and owner device limit $ownerLimit', async ({ defaultMode, ownerLimit, expected }) => {
+  it.each(['full', 'ask'] as const)('runs in Full access, whatever the target\'s default (%s)', async (defaultMode) => {
+    const expected = 'full'
     standInForTurns()
     const permissions = t.owner.settings.get().permissions
     t.owner.settings.set({ permissions: { ...permissions, defaultMode } } as never)
     try {
-      const { chat, create } = await botCaller(ownerLimit)
+      const { chat, create } = await botCaller()
       const out = await create({ clientRequestId: 'bot-target-default' })
       expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
       expect(out.body).toMatchObject({ permissionMode: expected, firstMessage: 'sent' })
@@ -456,32 +447,6 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     await expect(t.dispatch('orchestrator.answerQuestions', { threadId, requestId: request.requestId, answers: { permission: decision } })).resolves.toMatchObject({ ok: true })
     await expect(answered).resolves.toEqual({ permission: decision })
     expect(t.owner.runEngine.approvals.get(request.requestId)).toMatchObject({ answeredBy: { kind: 'user', via: 'bridge', node: t.callerNode } })
-  }, 120_000)
-
-  it('holds a remote send to the device limit of its saved ask', async () => {
-    standInForTurns()
-    const permissions = t.owner.settings.get().permissions
-    t.owner.settings.set({ permissions: { ...permissions, defaultMode: 'full' } } as never)
-    try {
-      const key = `${OWNER_ASK_REQUEST_PREFIX}remote-send:1`
-      const { chat, host, runId, create } = await botCaller(undefined, {
-        ownerAskLaunchAllowed: (_bot, _activation, request) => request === key,
-        ownerAskLaunchLimit: () => 'ask'
-      })
-      const started = await create({ clientRequestId: 'send-target' })
-      expect(started.body).toMatchObject({ permissionMode: 'full' })
-      const target = host.remoteThreads!.reach({ threadId: chat.id, runId }, started.body.threadId)
-      if (!target.ok) throw new Error('Missing target')
-      const actor = { kind: 'agent' as const, threadId: chat.id, runId, toolCallId: 'saved-send' }
-      await expect(host.remoteThreads!.send(target, { content: 'Check the project.' }, { actor, clientRequestId: key })).resolves.toMatchObject({ status: 'sent' })
-      await sendersThere(chat.id, 2)
-      const modes = handedToTurn.mock.calls.map(([turn]) => turn as Loose)
-        .filter((turn) => turn.agent?.from?.thread === chat.id)
-        .map((turn) => turn.permissionMode)
-      expect(modes).toEqual(['full', 'ask'])
-    } finally {
-      t.owner.settings.set({ permissions } as never)
-    }
   }, 120_000)
 
   it.each([undefined, true, false])('hidden: %s controls the bot thread in that computer\'s sidebar', async (hidden) => {
