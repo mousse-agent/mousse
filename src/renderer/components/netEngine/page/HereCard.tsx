@@ -43,15 +43,18 @@ export function HereCard({ view, person }: { view: DeviceView; person?: PersonRo
   const out = view.inside === 'never' && !!level && level !== 'off'
   const why = out && here ? cannot(place)[here.change] : undefined
   const let_ = (whose: Whose) => void page.change(`${name} can use this computer`, { method: 'netEngine.access.let', params: { node, whose } })
+  const whose = person ? (isMe(person.id) ? place.mine : person.name) : 'Not said yet'
   return (
     <Side id="here" label={place.start}>
       <SideName name={place.start} sub={useAbout()} />
       <div className="dp-uses">
         <Line label="Whose">
-          {device && people ? (
+          {!device || !people ? null : !people.mayChange ? (
+            <b>{whose}</b>
+          ) : (
             <span className="pp-move">
-              <button type="button" className="dp-text" data-popup="" aria-expanded={moving} disabled={!people.mayChange} title={`Say whose ${name} is`} onClick={() => setMoving(!moving)}>
-                {person ? (isMe(person.id) ? 'Mine' : person.name) : 'Not said yet'}
+              <button type="button" className="dp-text" data-popup="" aria-expanded={moving} title={`Say whose ${name} is`} onClick={() => setMoving(!moving)}>
+                {whose}
                 <ChevronDown size={12} aria-hidden="true" />
               </button>
               {moving && (
@@ -60,7 +63,7 @@ export function HereCard({ view, person }: { view: DeviceView; person?: PersonRo
                 </Popup>
               )}
             </span>
-          ) : null}
+          )}
         </Line>
         {out && (
           <Line label="Doesn’t use it" title={why}>

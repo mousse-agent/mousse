@@ -665,12 +665,11 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   gap: 0 5px;
   min-height: 36px;
   padding: 0 54px 7px 0;
-  border-bottom: 1px solid var(--ui-line);
   box-sizing: border-box;
 }
 
-.dp-who:has(+ .dp-uses:empty) {
-  border: 0;
+.dp-who + :is(.dp-uses, .dp-page):not(:empty) {
+  border-top: 1px solid var(--ui-line);
 }
 
 .dp-who > b {

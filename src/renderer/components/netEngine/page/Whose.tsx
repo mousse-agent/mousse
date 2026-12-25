@@ -1,9 +1,10 @@
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import { ME, type ProjectScope } from '../../../../shared/accessByPerson'
 import { isPersonName, LEVELS, PERSON_NAME_MAX, type Level, type PeopleView, type PersonRow, type Whose } from '../../../../shared/people'
-import { FULL_WORDS, isMe, LEVEL_WORDS, levelWords, NO_PROJECT } from '../../../lib/people'
+import { fullWords, isMe, LEVEL_WORDS, levelWords, NO_PROJECT } from '../../../lib/people'
 import { Segmented } from '../../settings/SettingsRow'
 import { Checkbox } from '../../ui/Tick'
+import { usePlace } from './pageApi'
 import './people.css'
 
 /** What was chosen for somebody so far. `projects` stays out until something is ticked. */
@@ -111,6 +112,7 @@ export function LevelQuestion({
   disabled?: boolean
   onChange: (value: LevelDraft) => void
 }) {
+  const { name } = usePlace()
   return (
     <>
       <Segmented<Level | ''>
@@ -122,7 +124,7 @@ export function LevelQuestion({
       />
       {value.level === 'full' && (
         <p className="who-full" title="Two people who don’t trust each other need two user accounts on their computer.">
-          {FULL_WORDS}
+          {fullWords(name)}
         </p>
       )}
       {value.level === 'read' && (

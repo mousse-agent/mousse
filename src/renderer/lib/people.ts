@@ -6,8 +6,8 @@ import { useAppStore } from '../stores/appStore'
 /** The people a computer knows, as its Devices page and every question about a device use them (`src/shared/people.ts`). */
 
 export const LEVEL_WORDS: Readonly<Record<Level, string>> = { off: 'Off', read: 'Read-only', full: 'Full' }
-/** What Full means for the one who gives it: said wherever somebody else gets it. */
-export const FULL_WORDS = 'They can run anything on this computer as you, and reach your other computers from it.'
+/** What Full on `computer` means for the one who gives it: said wherever somebody else gets it. */
+export const fullWords = (computer: string): string => `They can run anything on ${computer} as you, and reach your other computers from it.`
 /** The line for threads in no project, as the composer calls it. */
 export const NO_PROJECT = 'No project'
 

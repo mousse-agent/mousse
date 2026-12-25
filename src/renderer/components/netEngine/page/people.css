@@ -22,7 +22,7 @@
 }
 
 /* Nothing is chosen yet: no choice looks turned down. */
-:is(.who, .pp-row) .settings-seg:not(:has(.on)) button:not(:disabled) {
+:is(.who, .pp-row) .settings-seg.unset button:not(:disabled) {
   opacity: 0.85;
 }
 
@@ -212,7 +212,7 @@
   transition: background-color var(--dp-move);
 }
 
-.pp-who:hover {
+button.pp-who:hover {
   background-color: var(--ui-hover);
 }
 

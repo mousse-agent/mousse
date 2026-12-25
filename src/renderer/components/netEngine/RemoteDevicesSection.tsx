@@ -61,12 +61,13 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const failure = status && status !== 'online' ? computerFailureLine(status, name) : asked && !answer ? `${name} didn’t answer` : undefined
   const mayChange = !failure && !!answer?.people.mayChange
   const people = useMemo(() => answer && { ...answer.people, mayChange }, [answer, mayChange])
-  const place = useMemo(() => placeOf(name, node), [name, node])
+  const owned = answer?.people.mayChange !== false
+  const place = useMemo(() => placeOf(name, node, owned), [name, node, owned])
   const views = useMemo(
     () => (answer ? orderViews(answer.there.devices.map((item) => remoteView(item, answer.there, place, mayChange, Date.now()))) : []),
     [answer, place, mayChange]
   )
-  const line = failure ? `${failure}.` : people && !mayChange ? `Only the owner of ${name} changes this.` : undefined
+  const line = failure ? `${failure}.` : people && !mayChange ? 'Only its owner changes this.' : undefined
   const page: PageApi = {
     place,
     people,
@@ -88,7 +89,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
         <DevicesHead computerMenu={picker} find={count >= FIND_FROM ? { text: find, onText: setFind } : undefined} />
         <p className="dp-banner">
           <span>
-            <b>You’re changing {name}</b>, not this computer.{line && <span className="dp-muted"> {line}</span>}
+            <b>{line ? 'You’re looking at' : 'You’re changing'} {name}</b>, not this computer.{line && <span className="dp-muted"> {line}</span>}
           </span>
           <TextButton onClick={onBack}>Back to this computer</TextButton>
         </p>

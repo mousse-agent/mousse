@@ -135,21 +135,24 @@ describe('Settings → Devices of another computer', () => {
     expect([...sent('netEngine.remove'), ...sent('bridge.revoke')]).toEqual([])
   })
 
-  it.each<[string, () => void, string]>([
-    ['its owner alone changes it', () => { view = { ...view, mayChange: false }; lists('d2') }, 'Only the owner of Mac mini changes this.'],
-    ['it is out of reach', () => takeComputerStatus({ node: 'nod_mac', status: { ...ONLINE, kind: 'offline', revision: 2 } } as never), 'Mac mini is offline']
-  ])('shows the people and changes nothing while %s', async (_what, before, line) => {
+  it.each<[string, () => void, string, string]>([
+    ['its owner alone changes it', () => { view = { ...view, mayChange: false }; lists('d2') }, 'Only its owner changes this.', 'Owner'],
+    ['it is out of reach', () => takeComputerStatus({ node: 'nod_mac', status: { ...ONLINE, kind: 'offline', revision: 2 } } as never), 'Mac mini is offline.', 'Mine']
+  ])('shows the people and changes nothing while %s', async (_what, before, line, owner) => {
     await pick()
     await act(async () => before())
     await flush()
-    expect(text(remote())).toContain(line)
+    expect(text(remote())).toContain(`You’re looking at Mac mini, not this computer. ${line}`)
     expect(text(remote())).toContain('Ravi')
+    // Whose the first row is: not mine on a computer that belongs to somebody else.
+    expect(text(remote()!.querySelector('.pp-who'))).toBe(owner)
     expect(mine()).toBeUndefined()
     await click(document.querySelector<HTMLElement>('button[title^="Ravi: "]'))
     expect(tick('Site', remote()!)?.disabled).toBe(true)
     expect(button('Remove Ravi…')).toBeUndefined()
     await open(LAPTOP)
-    expect(document.querySelector<HTMLButtonElement>('button[title="Say whose Laptop is"]')?.disabled).toBe(true)
+    expect(document.querySelector('button[title="Say whose Laptop is"]')).toBeNull()
+    expect(text(document.querySelector('.dp-side.here'))).toContain('WhoseRavi')
     expect(document.querySelector('button[aria-label="Remove Laptop…"]')).toBeNull()
   })
 })
