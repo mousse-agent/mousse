@@ -46,9 +46,13 @@ export function workExit(clients: WorkClients, access: StarterAccess, nameOf: (n
     const { bots } = clients
     // An answer goes back to the computer whose bot asked.
     const reaches = (node: string): boolean => refusal(starter, node) === undefined
-    const askFor = (node: string): void => {
+    const stays = (node: string): OtherComputerBotRefusal | undefined => {
       const refused = refusal(starter, node)
-      if (refused) throw new OtherComputerBotRefusal(STAYS_HERE, refused.message)
+      return refused && new OtherComputerBotRefusal(STAYS_HERE, refused.message)
+    }
+    const askFor = (node: string): void => {
+      const refused = stays(node)
+      if (refused) throw refused
     }
     return {
       list: () => {
@@ -57,6 +61,7 @@ export function workExit(clients: WorkClients, access: StarterAccess, nameOf: (n
       },
       computerName: (node) => bots.computerName(node),
       computerVersion: (node) => bots.computerVersion?.(node),
+      stays,
       send: async (node, ...rest) => { askFor(node); return bots.send(node, ...rest) },
       ...(bots.news ? { news: async (node, ...rest) => { askFor(node); return bots.news!(node, ...rest) } } : {}),
       ...(bots.threadMessage ? { threadMessage: async (node, ...rest) => { askFor(node); return bots.threadMessage!(node, ...rest) } } : {})

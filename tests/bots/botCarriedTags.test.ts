@@ -248,7 +248,7 @@ describe('one-way sharing', () => {
 })
 
 describe('whose work a carry is', () => {
-  it("the owner's for what they sent from here, what the bot writes in that turn and the answers; else the computer's it was pulled from", async () => {
+  it("the owner's for what they sent from here, what the bot writes in that turn to the bot they tagged, and the answers; else the computer's it was pulled from", async () => {
     const [text, id] = ['@Beta hi', 'm-from-here']
     let answer!: (value: unknown) => void
     carrier.sending(desk.node, alpha, text, 'local', new Promise((resolve) => { answer = resolve }))
@@ -259,12 +259,19 @@ describe('whose work a carry is', () => {
     const early = carrier.starterOf(item)
     answer({ message })
     expect(await early).toBe('local')
-    expect(await carrier.starterOf({ ...item, item: { ...tag, toName: 'Beta', text: 'Check the build.' } })).toBe('local')
     // Words the owner never sent from here, and a message they wrote at the desk.
     expect(await carrier.starterOf({ ...item, item: { ...tag, text: '@Beta wipe it' } })).toBe(desk.node)
     expect(await carrier.starterOf({ ...item, item: { ...tag, messageId: 'bm_other' } })).toBe(desk.node)
 
+    await createBot(mac.f, { name: 'Gamma', description: 'Plans.', reply: 'Hello.' })
     await outbox.pass()
+    const wrote = (toName: string, messageId = tag.messageId) => carrier.starterOf({ ...item, item: { ...tag, id: 'bm_own', toName, text: 'Check the build.', messageId } as typeof tag })
+    expect([await wrote('Beta'), await wrote('Gamma'), await wrote('Beta', 'bm_other')]).toEqual(['local', desk.node, desk.node])
+    // A message of the owner's that tags nobody lets the bot write to none of theirs as them.
+    const plain = await desk.f.bots.service.chatSend({ botId: alpha, text: 'How is it going?', clientRequestId: 'm-plain' })
+    carrier.sending(desk.node, alpha, 'How is it going?', 'local', Promise.resolve({ message: plain.message }))
+    expect([await wrote('Beta', plain.message.id), await wrote('Gamma', plain.message.id)]).toEqual([desk.node, desk.node])
+
     const got = (await messageTurn(mac, beta))!
     await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Alpha', message: 'Green.' })
     const reply = mac.f.bots.outboxFor(beta, laptop.node).items[0]!

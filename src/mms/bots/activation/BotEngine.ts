@@ -12218,6 +12218,24 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return { kind: 'tag', id: `tag:${name.replace(/\s+/g, ' ').trim()}`, name: name.replace(/\s+/g, ' ').trim() }
   }
 
+  /**
+   * The bot of another computer `named` means, listed or with a message to answer, that work of `starter` may not reach
+   * there, and why: said at once, for a message to it would wait here for a computer that may not take it.
+   */
+  private keptFrom(botId: string, starter: Starter, named: string): { id: string; name: string; why: OtherComputerBotRefusal } | undefined {
+    const port = this.host.otherComputersBots?.(starter)
+    if (!port?.stays) return undefined
+    const known = [
+      ...this.otherBots(botId, 'local').flatMap((bot) => bot.elsewhere ? [{ botId: bot.botId, name: bot.name, computer: bot.elsewhere.computer, node: bot.elsewhere.node }] : []),
+      ...this.replyTargets(botId).map((target) => ({ botId: target.id, name: target.name, computer: target.computer, node: target.right.node }))
+    ]
+    for (const { node, ...bot } of known) {
+      const why = botNamed(bot, named) ? port.stays(node) : undefined
+      if (why) return { id: bot.botId, name: bot.name, why }
+    }
+    return undefined
+  }
+
   private outboxEntry(botId: string, id: string): OutboxEntry | undefined {
     const value = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `${OUTBOX_KEY}${id}`)?.value
     return typeof value === 'string' ? this.outboxEntryOf(value) : undefined
@@ -12266,9 +12284,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return entry.state === 'waiting' && Date.parse(entry.at) + OUTBOX_WAIT_MS > this.now()
   }
 
+  private mayReach(starter: Starter, node: string): boolean {
+    return this.host.mayReach?.(starter, node) ?? (starter === 'local' || starter === node)
+  }
+
   /** Whether computer `node` may pull `entry`: a reply only the computer it waits for; a tag any that did not decline it. Asked at each pull whether the work of who wrote it may reach that computer. */
   private outboxFor_(entry: OutboxEntry, node: string): boolean {
-    if (!(this.host.mayReach?.(entry.starter, node) ?? (entry.starter === 'local' || entry.starter === node))) return false
+    if (!this.mayReach(entry.starter, node)) return false
     return entry.kind === 'tag' ? !entry.declined.includes(node) : entry.node === node
   }
 
@@ -14078,7 +14100,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       list: (botId, starter) => {
         const listed = this.otherBots(botId, starter)
         // The bots of other computers whose messages it may still answer, though they are not shared with this one.
-        const replyOnly = botId ? this.replyTargets(botId).filter((target) => !listed.some((bot) => bot.botId === target.id)) : []
+        const replyOnly = botId ? this.replyTargets(botId).filter((target) => this.mayReach(starter, target.right.node) && !listed.some((bot) => bot.botId === target.id)) : []
         return [...listed.map((bot) => ({
           botId: bot.botId,
           name: bot.name,
@@ -14096,7 +14118,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       },
       elsewhere: (starter) => this.computersElsewhere(starter),
       channel: (botId, from, named) => {
-        const found = this.channelOf(botId, from, named)
+        const found = this.keptFrom(botId, this.starterOfId(from), named) ?? this.channelOf(botId, from, named)
         return found ? { botId: found.id, name: found.name } : undefined
       },
       send: (botId, from, input) => this.sendBotMessage(botId, from, input),
@@ -16142,6 +16164,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const named = input.to.replace(/\s+/g, ' ').trim()
     const matches = others.filter((bot) => botNamed({ ...bot, computer: bot.elsewhere?.computer }, named))
     if (!matches.length) {
+      const kept = this.keptFrom(botId, row.trigger.starter, named)
+      if (kept) throw new BotEngineError(kept.why.code, kept.why.message)
       // A bot whose message this one may answer, or one the owner tagged by name: it waits here for its computer to pick
       // it up (`botOutbox.ts`).
       const channel = this.channelOf(botId, from, named)
@@ -16361,15 +16385,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * The bots the owner's messages in turn `activationId` of bot `botId` tag with a chip of a bot of another computer: the
    * name, spaces folded, and whether that message waits in the outbox for its computer (`queueOwnerTags` keeps none while
-   * the bot's switch is off or its outbox is full).
+   * the bot's switch is off or its outbox is full, and one whose writer's work stays here waits in vain).
    */
   private taggedElsewhere(botId: string, activationId: string): Array<{ name: string; queued: boolean }> {
     const rows = this.store.all("SELECT id, text FROM bot_messages WHERE activation_id = ? AND author = 'owner'", activationId) as Array<{ id: string; text: unknown }>
     return rows.flatMap((row) => {
-      const queued = Boolean(this.outboxEntry(botId, uuidFrom(`owner-tag:${botId}:${row.id}`)))
+      const entry = this.outboxEntry(botId, uuidFrom(`owner-tag:${botId}:${row.id}`))
       return taggedBots(String(row.text ?? '')).flatMap((tag) => {
         const ref = parseQualifiedId(tag.id)
-        return ref && !this.store.registry(ref.id) ? [{ name: tag.name.replace(/\s+/g, ' ').trim(), queued }] : []
+        return ref && !this.store.registry(ref.id) ? [{ name: tag.name.replace(/\s+/g, ' ').trim(), queued: Boolean(entry && this.mayReach(entry.starter, ref.node)) }] : []
       })
     })
   }

@@ -164,9 +164,9 @@ export class BotCarrier {
   }
 
   /**
-   * Who started what `input` asks to carry. A tag, and what the bot writes in the turn of that message, is of whoever sent
-   * the message from here; an answer is of whoever started the message it answers. Anything else is of the computer it
-   * was pulled from, which can't say more: a tag whose words aren't the ones sent from here too.
+   * Who started what `input` asks to carry. A tag is of whoever sent its words from here, and so is what the bot writes in
+   * the turn of that message to the bot the tag went to; an answer is of whoever started the message it answers. Anything
+   * else is of the computer it was pulled from, which can't say more.
    */
   async starterOf({ node, from, item }: Parameters<BotCarrier['carry']>[0]): Promise<Starter> {
     const chat = qualifyId(node, from.botId)
@@ -177,7 +177,8 @@ export class BotCarrier {
       return answered?.toNode === node && answered.toBot === from.botId ? readStarter(answered.starter) : readStarter(node)
     }
     const sent = item.messageId ? read<OwnerSend>(memory?.get(`${OWNER_KEY}${chat}:${item.messageId}`)) : undefined
-    return sent && (item.toName !== undefined || sent.words === digest(item.text)) ? readStarter(sent.starter) : readStarter(node)
+    const mine = sent && (item.toName === undefined ? sent.words === digest(item.text) : this.follows(node, from.botId, item.toName, item.messageId))
+    return mine ? readStarter(sent.starter) : readStarter(node)
   }
 
   /** Whether `id` is a route this computer gave a bot: a reply to it is carried back here, never taken by a bot here. */
