@@ -5,7 +5,7 @@ import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId } from '../../shared/net'
 import type { NetDatabase } from '../net/store/database'
-import { forgetNode, personIn, placeLike } from '../net/store/people'
+import { forgetGone, forgetNode, personIn, placeLike } from '../net/store/people'
 import { isWhose, type Whose } from '../../shared/people'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 import { isComputerId, type ComputerId } from '../../shared/ref'
@@ -575,7 +575,7 @@ export class DeviceRegistry {
    * (whose it is, nickname and thread references). The grant that pairing still held here goes on being revoked.
    *
    * Any other device this one was already paired with is still the same person's (`placedBefore`), unless its owner said
-   * whose it is for this pairing.
+   * whose it is for this pairing, or since the Mousse ID let it go (`setAside`).
    */
   add(
     row: Omit<EnginePeerRow, 'localId' | 'ownEnrollment'> & { localId?: NodeId },
@@ -600,6 +600,7 @@ export class DeviceRegistry {
       }
       if (reserved) {
         if (!back) saved = { ...saved, localId: reserved }
+        else if (reservedFor === computerReservation(row.endpoint)) this.takeBack(row.endpoint, back.localId)
         else this.takePlace(reserved, back.localId)
         this.db.database.prepare('DELETE FROM net_engine_pending_access WHERE invitation=?').run(reservedFor!)
       }
@@ -647,8 +648,8 @@ export class DeviceRegistry {
         saved = this.get(saved.localId)!
       }
       if (earlier) this.placeLike(earlier, saved.localId)
-      // Paired by hand: nothing is kept for the account to link it by itself.
-      if (saved.source !== 'account') this.dropPendingAccess((key) => key === computerReservation(saved.endpoint))
+      // Paired: whose it is stands on its row, and nothing is kept beside it for the account to link it by itself.
+      if (saved.source !== 'account' || isPairedState(saved.state)) this.dropPendingAccess((key) => key === computerReservation(saved.endpoint))
       if (isPairedState(saved.state)) this.pairedAgain(saved.endpoint, saved.localId)
     })
     return saved
@@ -697,6 +698,52 @@ export class DeviceRegistry {
     })
   }
 
+  /**
+   * The Mousse ID has the computer of `localId` no more: it is nobody's here from now on, and whose it was is kept for
+   * that computer, by its own key, until the account has it again (`takeBack`). A pairing made by hand stays as it is.
+   */
+  setAside(localId: NodeId): void {
+    const row = this.get(localId)
+    if (!row || !notLetInByHand(row) || !this.placed(localId)) return
+    const key = computerReservation(row.endpoint)
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.dropPendingAccess((held) => held === key)
+      this.placeLike(localId, this.pendingAccess(key))
+      for (const other of this.all())
+        if (other.endpoint === row.endpoint && (other.localId === localId || !isServingState(other.state))) this.forgetPerson(other.localId)
+    })
+  }
+
+  /** The computer `endpoint` is back: its pairing `localId` is whose it was, unless somebody said since whose it is. */
+  takeBack(endpoint: string, localId: NodeId): void {
+    const key = computerReservation(endpoint)
+    const kept = this.reserved(key)
+    if (!kept) return
+    this.db.transaction(() => {
+      if (!this.placed(localId)) this.takePlace(kept, localId)
+      this.dropPendingAccess((held) => held === key)
+    })
+  }
+
+  /**
+   * Whose its owner here said the computer `endpoint` is in an Allow of the account holds when the account links it by
+   * itself, whatever was kept for it.
+   */
+  keepAllowed(endpoint: string): void {
+    const key = accountReservation(endpoint)
+    const allowed = this.reserved(key)
+    if (!allowed) return
+    this.db.transaction(() => {
+      if (this.placed(allowed)) {
+        const ended = this.endedRow(endpoint)
+        if (ended) this.forgetPerson(ended.localId)
+        this.takePlace(allowed, this.pendingAccess(computerReservation(endpoint)))
+      }
+      this.dropPendingAccess((held) => held === key)
+    })
+  }
+
   /** `to` takes the place of all of `from`: whose they were, or nobody's when that isn't one and the same. */
   placeTogether(from: readonly NodeId[], to: NodeId): void {
     const placed = [...from, to].filter((node) => this.placed(node))
@@ -707,8 +754,8 @@ export class DeviceRegistry {
 
   /**
    * The computer `endpoint` is in nobody's hands any more, so it may do nothing until its owner here says whose it is. For
-   * one the Mousse ID links or lets go: what an account does never brings back what somebody could do. Serving pairings
-   * made by hand stay as they are.
+   * one its owner refused, or paired by hand before the Mousse ID links it: what an account does never brings back what
+   * somebody could do then. Serving pairings made by hand stay as they are.
    */
   forgetWhose(endpoint: string): void {
     this.db.transaction(() => {
@@ -1285,7 +1332,8 @@ export class DeviceRegistry {
    * artifacts go; the row stays as a `removed` tombstone.
    *
    * `keepAccess`: nobody removed that computer. Only what linked it here by itself is over (it or this computer left the
-   * Mousse ID account, its binding there changed), so whose it is is kept for when it is back.
+   * Mousse ID account, its binding there changed), so whose it is is kept for when it is back. Else somebody without
+   * another device here is gone with it (`forgetGone`).
    */
   prune(localId: NodeId, keepAccess = false): void {
     this.db.transaction(() => {
@@ -1293,6 +1341,7 @@ export class DeviceRegistry {
       // Moved to a fresh id in this transaction, kept for the computer itself. A pairing a newer one took the place of
       // keeps nothing: that one has what it is to have.
       const row = this.get(localId)
+      const holder = keepAccess ? undefined : personIn(this.db, localId)
       if (row && row.state !== 'replaced') {
         const keeps = keepAccess && !row.deviceKind && this.placed(localId)
         const key = computerReservation(row.endpoint)
@@ -1300,6 +1349,7 @@ export class DeviceRegistry {
         if (keeps) this.placeLike(localId, this.pendingAccess(key))
       }
       this.dropRows(localId)
+      if (holder) forgetGone(this.db, holder.id)
       this.db.database
         .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL WHERE local_id=?")
         .run(localId)

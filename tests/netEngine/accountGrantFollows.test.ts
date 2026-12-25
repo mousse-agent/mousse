@@ -445,7 +445,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     }
   })
 
-  it('ends the row of a computer the account lists no more, which is nobody\'s from then on', async ({ onTestFinished }) => {
+  it('ends the row of a computer the account lists no more, and keeps whose it is for its return', async ({ onTestFinished }) => {
     const s = setup()
     onTestFinished(s.close)
     const members = [{ identity: 'other', kind: 'computer' }]
@@ -453,7 +453,8 @@ describe('account-computer row stability across reconcileGrants', () => {
     await eventually(() => expect(s.peers.get(s.row.localId)?.state).toBe('ended'))
     expect(s.peers.get(s.row.localId)?.ended?.why).toBe('signed_out_there')
     expect(s.peers.byEndpoint(ENDPOINT)).toBeUndefined()
-    expect(s.isMine(s.row.localId)).toBe(false)
+    // Nobody's while it is gone.
+    expect([s.isMine(s.row.localId), s.isMine(s.peers.placedBefore(ENDPOINT)!)]).toEqual([false, true])
     expect(s.tornDown).toEqual([s.row.localId])
   })
 

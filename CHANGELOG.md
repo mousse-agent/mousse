@@ -15,7 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
 - Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
 - Taking Full away from someone, or removing their device, now also ends their goals, schedules and wake-ups here, not only their replies and queued messages.
-- A computer you signed out or removed elsewhere, such as a lost laptop, can no longer do anything here, and its work here stops. If it signs in again, you are asked whose it is.
+- A computer you signed out or removed elsewhere, such as a lost laptop, can no longer do anything here, and its work here stops. If it signs in to your Mousse ID again, it can do what it could before.
 - A paused automation now says why it is paused.
 - In a thread with its own worktree, the Files panel no longer shows the project folder's files for a moment at the end of every turn.
 - Watching a browser page from your phone or another computer, the first picture after its size changes is now the page at its new size, so a tap lands where you see it. Before, it could be the old one.

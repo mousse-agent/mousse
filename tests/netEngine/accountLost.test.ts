@@ -1,6 +1,7 @@
 /**
  * A computer of the Mousse ID that was signed out or removed elsewhere, as a lost one is: once the account's own list
- * says so, it is nobody's here and what it has going ends. Signed in again, it is asked again whose it is.
+ * says so, it is nobody's here and what it has going ends. Signed in again, it is whose it was, with nobody asked, and
+ * what ended stays ended.
  *
  * Inputs: the list without it (after a stop too); no list to go by (the server can't be reached, the list expired, a new
  * account key, one entry unreadable, a list that changed while it was read); this computer signing out itself.
@@ -10,7 +11,7 @@ import { endsOf } from '../../src/mms/access/revokePerson'
 import { ME } from '../../src/shared/accessByPerson'
 import type { NodeId } from '../../src/shared/net'
 import { own, personHere } from '../access/people'
-import { WORK, withWork } from '../access/theirWork'
+import { NOTHING, WORK, withWork } from '../access/theirWork'
 import { eventually, rowFor, type Computer } from './checks/harness'
 import { computer, fabricOf, peersOf } from './linkStateKit'
 
@@ -73,9 +74,15 @@ describe('a computer of the Mousse ID', () => {
     work.finish()
     await work.ended()
     expect(desk.mms.scheduled.listJobs().map((job) => [job.enabled, job.pausedReason])).toEqual([[false, 'The device it was made on no longer has Full here']])
-    // Signed in again, it is asked about again.
+    // Signed in again, it is its owner's again, and starts nothing by itself.
     await eventually(() => expect(rowFor(desk, laptop)?.state).toBe('ended'))
-    expect(personHere(desk, await signsIn(desk, laptop))).toMatchObject(NOBODY)
+    if (when !== 'now') await fabric.restartEngine(desk)
+    expect(personHere(desk, node)).toMatchObject(NOBODY)
+    const back = await signsIn(desk, laptop)
+    expect(back).toBe(node)
+    expect(personHere(desk, back).id).toBe(ME)
+    expect(endsOf(desk.mms, [back])).toEqual(NOTHING)
+    expect(desk.mms.scheduled.listJobs().map((job) => job.enabled)).toEqual([false])
   }, 90_000)
 
   let read = 0
@@ -103,11 +110,19 @@ describe('a computer of the Mousse ID', () => {
   }, 90_000)
 
   it('let in by an Allow of the account is nobody’s too once the list no longer has it', async () => {
-    const { desk, laptop, node } = await working('allowed')
+    const { desk, laptop, node, work } = await working('allowed')
     peersOf(desk).update(node, { computerBinding: null } as never)
     says(desk, ACTIVE, [])
     await readsAgain(desk, laptop)
     expect(personHere(desk, node)).toMatchObject(NOBODY)
-    expect(peersOf(desk).placedBefore(laptop.endpoint)).toBeUndefined()
+    await work.finish()
+    await work.ended()
+    // Its pairing goes, and whose it was is kept for its return.
+    await eventually(() => expect(rowFor(desk, laptop)).toBeUndefined())
+    await fabric.restartEngine(desk)
+    const back = await signsIn(desk, laptop)
+    expect(back).not.toBe(node)
+    expect(personHere(desk, back).id).toBe(ME)
+    expect(endsOf(desk.mms, [node, back])).toEqual(NOTHING)
   }, 90_000)
 })
