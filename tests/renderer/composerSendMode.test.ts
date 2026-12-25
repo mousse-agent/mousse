@@ -57,6 +57,7 @@ interface Options {
   sendLabel?: string
   onSteerQueued?: () => boolean
   stoppable?: boolean
+  noAi?: boolean
 }
 
 function render(options: Options = {}) {
@@ -73,6 +74,7 @@ function render(options: Options = {}) {
       enabledSkills: [],
       loading: options.loading ?? true,
       onSend,
+      ...(options.noAi ? { noAi: true } : {}),
       ...(options.onSteerQueued ? { onSteerQueued: options.onSteerQueued } : {}),
       ...(options.stoppable !== undefined ? { stoppable: options.stoppable } : {}),
       ...(options.sendLabel ? { sendLabel: options.sendLabel } : {}),
@@ -102,6 +104,15 @@ const press = (init: KeyboardEventInit = {}) => {
 const steer = [undefined, { steer: true }]
 
 describe('send mode keys', () => {
+  it('with no AI, Enter sends a command that needs none and holds a message', () => {
+    const { onSend } = render({ input: 'Hello', loading: false, noAi: true })
+    press()
+    expect(onSend).not.toHaveBeenCalled()
+    const command = rerender({ input: '/new Trip plan', loading: false, noAi: true })
+    press()
+    expect(command.onSend).toHaveBeenCalledOnce()
+  })
+
   it('keeps the approval guard after the chord queues in Steer mode, and after Enter steers', () => {
     setProfileSendMode(PROFILE, 'steer')
     render()

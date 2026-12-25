@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { runSlashCommand, type SlashCommandEnv } from '../src/renderer/lib/slashCommands'
+import { runsWithoutAi, runSlashCommand, type SlashCommandEnv } from '../src/renderer/lib/slashCommands'
 import { composerFailure } from '../src/renderer/components/ComputerNotice'
 
 function env(overrides: Partial<SlashCommandEnv> = {}): SlashCommandEnv {
@@ -53,6 +53,11 @@ describe('runSlashCommand', () => {
     expect(result).toEqual({ kind: 'refused', message: 'Update Mousse on Laptop to do this.', cause: outdated })
     expect(composerFailure((result as { message: string }).message, (result as { cause?: unknown }).cause)).toEqual({ message: 'Update Mousse on Laptop to do this.', update: 'Laptop' })
   })
+})
+
+it('with no AI, takes the commands that need none, and nothing that would go out as a message', () => {
+  expect(['/new', '/new Trip plan', '/usage', '/rename Trip', '/fork', '/stop'].filter((text) => !runsWithoutAi(text))).toEqual([])
+  expect(['Hello', '/usage of the car', '/goal Ship it', '/steer left', '/compact', '/sidechat why', '/unknown', '/skills'].filter(runsWithoutAi)).toEqual([])
 })
 
 describe('/secform', () => {

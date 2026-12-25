@@ -145,6 +145,7 @@ import { BotFace } from './bots/face/BotFace'
 import { admitAttachments, type ChipStatus } from '../lib/attachmentPreparation'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 import { errorText } from '../lib/errorText'
+import { runsWithoutAi } from '../lib/slashCommands'
 import { PastedKeyHint, keyHintSent, useKeyHint, type ComposerKeyHint } from './PastedKeyHint'
 
 export interface AttachedFile {
@@ -370,6 +371,8 @@ export interface ChatComposerProps {
   attachmentStatus?: ReadonlyMap<string, ChipStatus>
   /** Why Send is held (an attachment still being prepared, or one that can't be sent); Send stays disabled with this tooltip. */
   sendBlocked?: string | null
+  /** No AI is connected: Send takes only a command that needs none (`/new`). */
+  noAi?: boolean
   /**
    * Files attached here are checked as they come (`admitAttachments`): one the message can't take is not attached, and
    * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes the files it takes
@@ -542,7 +545,8 @@ export function ChatComposer({
   extraActions,
   messageLimit = Infinity,
   attachmentStatus,
-  sendBlocked = null,
+  sendBlocked: held = null,
+  noAi = false,
   attachRules,
   connecting: connectingProp,
   sendsWhenConnected = false,
@@ -1080,6 +1084,7 @@ export function ChatComposer({
     setAskAccount(null)
   }
   const textReady = isTextValid ? isTextValid(input) : trimmedInput.length > 0
+  const sendBlocked = held ?? (noAi && (hasAttachments || !runsWithoutAi(input)) ? 'Connect an AI first' : null)
   const canSend =
     (textReady || hasAttachments || Boolean(reviewTarget)) &&
     !isRecording &&

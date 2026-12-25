@@ -62,6 +62,8 @@ export interface SlashCommand {
   duringTurn?: boolean
   /** Needs a thread that exists. */
   needsThread?: boolean
+  /** Reaches a model: refused by the composer while no AI is connected (`runsWithoutAi`). */
+  needsAi?: boolean
   run(argument: string, env: SlashCommandEnv): Promise<SlashOutcome> | SlashOutcome
 }
 
@@ -97,6 +99,7 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
     },
     {
       def: def('steer'),
+      needsAi: true,
       withAttachments: true,
       duringTurn: true,
       run: async (argument, env) => {
@@ -127,6 +130,7 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
     },
     {
       def: def('compact'),
+      needsAi: true,
       needsThread: true,
       run: async (argument, env) => {
         await env.compact(env.threadId!, argument || undefined)
@@ -143,6 +147,7 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
     },
     {
       def: def('sidechat'),
+      needsAi: true,
       needsThread: true,
       // A side chat forks the last finished turn: a running one goes on untouched.
       duringTurn: true,
@@ -160,6 +165,7 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
     },
     {
       def: def('goal'),
+      needsAi: true,
       // A goal set while a turn runs starts after it.
       duringTurn: true,
       run: async (argument, env) => {
@@ -199,6 +205,13 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
     }
   ] satisfies SlashCommand[]).map((command) => [command.def.name, command])
 )
+
+/** Whether a composer value is a command that needs no AI, and is never sent as a message instead. */
+export function runsWithoutAi(text: string): boolean {
+  const parsed = parseComposerCommand(text)
+  const command = parsed && SLASH_COMMANDS.get(parsed.command.name)
+  return Boolean(command && !command.needsAi && (command.def.argument !== 'none' || !parsed.argument))
+}
 
 /**
  * Runs the command a composer value names. Returns null when the value is not one the composer runs,

@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- With no AI connected, commands that need none, such as /new and /usage, can be sent again.
+- Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
 - Type a colon and a word in the message box, like :like or :fire, and a small row of matching emoji opens above it. Arrow keys choose, Enter puts it in.
 - The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
 - A pairing link opened during the first setup now asks which profile joins on top of the page. Before, the question was hidden behind it.
