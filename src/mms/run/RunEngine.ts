@@ -2754,7 +2754,9 @@ un_time_limits). */
       return run
     }
     const run = this.store.listRuns(threadId).find((entry) => FORKABLE_RUN_STATUSES.has(entry.status))
-    if (!run) reject('no_forkable_run', `Thread ${threadId} has no completed, failed, interrupted or cancelled run to fork.`)
+    if (!run) reject('no_forkable_run', this.store.getActiveRun(threadId)
+      ? 'Nothing to fork yet: wait for the first reply to finish.'
+      : 'Nothing to fork yet: send this thread a message first.')
     return run
   }
 

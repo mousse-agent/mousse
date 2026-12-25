@@ -105,6 +105,15 @@ describe('thread fork (SPEC §16.2)', () => {
 
   const reason = (error: unknown) => (error instanceof CommandRejection ? error.reason : error)
 
+  it('says in plain words that there is nothing to fork yet, also while the first turn runs', async () => {
+    const d = (daemon = phase6Daemon(plainHome(), [piAdapter(() => 'unused')]))
+    const thread = d.store.createThread('Source')
+    const fork = () => d.engine.forkThread({ sourceThreadId: thread.id, clientRequestId: `fork-${Math.random()}` })
+    await expect(fork()).rejects.toMatchObject({ reason: 'no_forkable_run', message: 'Nothing to fork yet: send this thread a message first.' })
+    await runIn(d, thread.id, 'running')
+    await expect(fork()).rejects.toMatchObject({ reason: 'no_forkable_run', message: 'Nothing to fork yet: wait for the first reply to finish.' })
+  })
+
   it('a fork keeps the source thread\'s mode, or takes the looser or stricter one named for it; the source keeps its own', async () => {
     const d = (daemon = phase6Daemon(plainHome(), [piAdapter(() => 'unused')]))
     const source = d.store.createThread('Source', undefined, undefined, { permissionMode: 'accept_edits' })

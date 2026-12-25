@@ -659,7 +659,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     await s.providerAuth.init()
     const settings = s.settings.get()
     const project = threadId ? s.threads.getThread(threadId)?.projectId : projectId
-    const projectPath = project ? s.projects.getProject(project)?.path : undefined
+    const projectRow = project ? s.projects.getProject(project) : undefined
+    const projectPath = projectRow?.path
     // Read together: skills are optional and must not hold back the models or the permission rules.
     let timer: ReturnType<typeof setTimeout> | undefined
     const skillsLate = new Promise<undefined>((resolve) => {
@@ -684,10 +685,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       providers: providers ?? [],
       defaultModel: lastUsedChatModel(settings) ?? null,
       modes: REMOTE_CHAT_MODES,
-      // What a turn written from here runs in: this computer's default mode, and the most it lets the asking device
-      // have. A window shows the stricter of the two for a thread that has no mode of its own.
+      // What a turn written from here runs in: this computer's default mode (for a new chat in a project, the
+      // project's own when it has one), and the most it lets the asking device have. A window shows the stricter of the two for a thread that has no mode of its own.
       permission: {
-        defaultMode: normalizePermissionMode(settings.permissions?.defaultMode),
+        defaultMode: normalizePermissionMode((threadId ? undefined : projectRow?.threadDefaults?.permissionMode) ?? settings.permissions?.defaultMode),
         ...(caller && this.deviceLimit ? { limit: this.deviceLimit(caller.node) } : {})
       },
       ...(skills ? { skills } : {}),
