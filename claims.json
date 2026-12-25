@@ -102,21 +102,6 @@
       "expiresAt": "2026-12-25T19:36:21.237Z"
     },
     {
-      "task": "mousse/voice-stt-runtime-vocabulary-chunk-latency",
-      "session": "pc-edd4ed-cb4113",
-      "machine": "pc-edd4ed",
-      "branch": "mousse/voice-stt-runtime-vocabulary-chunk-latency",
-      "paths": [
-        "src/renderer/dictation/liveTranscription.ts",
-        "src/renderer/dictation/cohereRecognizer.ts",
-        "src/renderer/dictation/vocabularyRescoring.ts",
-        "src/renderer/dictation/postProcess.ts",
-        "src/renderer/voice/voiceInput.ts"
-      ],
-      "claimedAt": "2026-12-25T19:19:15.711Z",
-      "expiresAt": "2026-12-25T21:19:15.711Z"
-    },
-    {
       "task": "new-profile-opens",
       "session": "pc-0db3bc-6c7edd",
       "machine": "pc-0db3bc",
