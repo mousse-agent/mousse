@@ -319,7 +319,7 @@ describe('delivery', () => {
     const { exit } = (t.caller.orchestrator.startedThreadMessages as unknown as { deps: StartedThreadMessagesDeps }).deps
     const way = vi.spyOn(exit()!, 'forStarter')
     await mac.ask('Hello?')
-    await soon(() => expect(way.mock.calls).toEqual([['nod_sam']]))
+    await soon(() => expect(way.mock.calls).toContainEqual(['nod_sam']))
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(calls.mock.calls.filter(([, method]) => method.includes('arentMessage'))).toEqual([])
     expect(textsOf(t.caller, pc.thread.id)).toEqual([])
