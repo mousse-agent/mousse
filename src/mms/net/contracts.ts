@@ -797,6 +797,11 @@ export interface RpcMethod {
    */
   mutating: boolean
   /**
+   * A call without a key is taken too, and recorded under its own id: a resent call runs again. Only for a change that
+   * does no harm twice, whose callers in use send no key.
+   */
+  keyOptional?: boolean
+  /**
    * A numbered change that runs outside the ledger (terminal input). It is `mutating` but keeps no request,
    * alias or result on disk and needs no idempotency key: the call carries a number, and the handler applies
    * each number once, so a caller that never saw the reply simply sends the same number again. For

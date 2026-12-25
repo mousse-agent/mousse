@@ -106,7 +106,7 @@ function dispatcher(caps: NodeCapability[]) {
   for (const method of phoneSpeechMethods(relay)) rpc.register(method)
   const dispatch = (method: string, params: unknown, idem?: string) =>
     rpc.dispatch(method, params, idem, { ...context(), caller: { ...phone, delegation } })
-  return { relay, dispatch }
+  return { relay, rpc, dispatch }
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -132,8 +132,8 @@ describe('phone speech methods', () => {
     ] as const)
       expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: true })
     // Several a second while someone speaks: neither these calls nor what was said is written to disk.
-    // Loading a model leaves nothing to replay either, and phones up to 0.5.2-rc.19 send no key with it.
-    for (const method of ['speech.listen', 'speech.upload', 'speech.warm'] as const)
+    expect(PHONE_SPEECH_CAPABILITIES['speech.warm']).toEqual({ capability: 'chat', mutating: true, keyOptional: true })
+    for (const method of ['speech.listen', 'speech.upload'] as const)
       expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: false })
     expect(
       phoneSpeechMethods(new SpeechRelay(new ManualClock()))
@@ -226,19 +226,44 @@ describe('phone speech methods', () => {
   })
 
   it.each([
-    ['without a key, as phones up to 0.5.2-rc.19 ask', undefined],
-    ['with the same key again', 'one-key']
-  ])('loads both kinds of model every time a phone asks %s', async (_name, idem) => {
+    ['without a key, as phones up to 0.5.2-rc.19 ask', () => undefined],
+    ['with a new key each time, as later ones do', () => newId('rpc')]
+  ])('loads both kinds of model every time a phone asks %s', async (_name, key) => {
     const { relay, dispatch } = dispatcher(['chat'])
     for (const kind of ['dictation', 'readAloud', 'dictation', 'readAloud']) {
       const waiting = nextJobs(relay)
-      const answer = dispatch('speech.warm', { kind }, idem)
+      const answer = dispatch('speech.warm', { kind }, key())
       const { jobs } = await Promise.race([waiting, answer.then(() => ({ jobs: [] }))])
       expect(jobs).toMatchObject([{ op: 'warm', kind }])
       relay.take('window-a', jobs[0].id)
       relay.finish('window-a', jobs[0].id, { ok: true })
       expect(await answer).toEqual({ ok: true })
     }
+  })
+
+  it('takes no other change without a key, nor a warm-up with an empty one', async () => {
+    const { dispatch } = dispatcher(['chat'])
+    const selection = { source: 'local', modelId: 'kokoro-82m' }
+    for (const [method, params, key] of [
+      ['speech.speak', { text: 'Hello' }],
+      ['speech.choose', { kind: 'readAloud', selection }],
+      ['speech.download', { kind: 'readAloud', modelId: 'kokoro-82m' }],
+      ['speech.cancelDownload', { kind: 'readAloud', modelId: 'kokoro-82m' }],
+      ['speech.delete', { kind: 'readAloud', modelId: 'kokoro-82m' }],
+      ['speech.configure', { speed: 1 }],
+      ['speech.warm', { kind: 'readAloud' }, '']
+    ] as const)
+      await expect(dispatch(method, params, key), method).rejects.toMatchObject({ code: 'bad_request' })
+  })
+
+  it('loads nothing for a device blocked before a window took its warm-up', async () => {
+    const { relay, rpc, dispatch } = dispatcher(['chat'])
+    const waiting = nextJobs(relay)
+    const answer = dispatch('speech.warm', { kind: 'dictation' })
+    const { jobs } = await waiting
+    expect(rpc.abortCaller(phone.node)).toBe(1)
+    await expect(answer).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(relay.take('window-a', jobs[0].id)).toBeNull()
   })
 
   it('refuses a warm-up from a device that may only read, before any window hears of it', async () => {

@@ -200,7 +200,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     const capability = method.capabilityFor?.(params) ?? method.capability
     this.authorize(name, context.caller, capability)
     method.authorize?.(params, context)
-    if (method.mutating && !method.sequenced && (!idem || idem.length > 256))
+    if (method.mutating && !method.sequenced && (idem === undefined ? !method.keyOptional : !idem || idem.length > 256))
       throw new NetError('bad_request', 'Mutations need durable idempotency.')
     // A sequenced call carries its own number: sending it with a key would suggest a ledger that is not there.
     if (method.sequenced && idem !== undefined)

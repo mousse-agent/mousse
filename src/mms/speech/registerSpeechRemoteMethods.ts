@@ -287,8 +287,7 @@ export function registerSpeechRemoteMethods(
         try {
           const answer = await client.rpc(speechMethod, speechParams, {
             id: rpcId,
-            // Older computers refuse a warm-up without a key.
-            ...(capability.mutating || speechMethod === PHONE_SPEECH_METHODS.warm ? { idem: randomUUID() } : {}),
+            ...(capability.mutating ? { idem: randomUUID() } : {}),
             deadlineMs: deadlineFor(speechMethod),
             signal,
             ...(progress ? { onProgress: (data: unknown) => progress.push(data) } : {})
