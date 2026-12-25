@@ -65,7 +65,50 @@ async function compare(stream: MediaStream, seconds: number) {
   return { good, outcomes }
 }
 
+/** A capture with other settings for its context: without speakers or on them, and how big its buffer is. */
+const capturing = (speakers: boolean, latencyHint?: number | 'playback'): typeof capturePcm => async (...args) => {
+  const own = window.AudioContext
+  window.AudioContext = class extends own { constructor({ sampleRate }: AudioContextOptions = {}) { super({ sampleRate, ...(latencyHint === undefined ? {} : { latencyHint }), ...(speakers ? {} : { sinkId: { type: 'none' } }) } as AudioContextOptions) } }
+  const capture = capturePcm(...args)
+  window.AudioContext = own
+  return capture
+}
+
+/** One capture alone, as the app has it. The tone goes to the speakers too, far too soft to hear, so that its own clock is the sound card's. */
+async function alone(start: typeof capturePcm, rate: number, seconds: number) {
+  const source = new AudioContext({ sampleRate: 48_000 })
+  const tone = new OscillatorNode(source, { frequency: TONE }), loud = new GainNode(source, { gain: 0.4 }), stream = source.createMediaStreamDestination()
+  tone.connect(loud).connect(stream)
+  tone.connect(new GainNode(source, { gain: 0.0001 })).connect(source.destination)
+  tone.start()
+  await source.resume()
+  await wait(300)
+  const each = meter(rate), all: Float32Array[] = []
+  const capture = await start(stream.stream, rate, (samples) => { all.push(samples); each.take(samples) })
+  await wait(Math.min(seconds, 29) * 1000)
+  const early = each.result()
+  await wait(Math.max(0, seconds - 29) * 1000)
+  const late = each.result()
+  // The sound ends now; silence at the end of what the flush brought says that all of it arrived.
+  loud.gain.value = 0
+  const asked = performance.now()
+  await capture.flush()
+  const flushMs = round(performance.now() - asked, 0)
+  capture.close()
+  void source.close()
+  let quiet = 0
+  tail: for (const samples of all.reverse()) for (let i = samples.length - 1; i >= 0; i--) { if (Math.abs(samples[i]!) > 0.01) break tail; quiet++ }
+  return { rate, ratio: early.ratio, jumps: early.jumps, ...(seconds > 32 ? { after30: round((late.samples - early.samples) / rate / (late.clock - early.clock), 4), jumpsAfter30: late.jumps - early.jumps } : {}), flushMs, silenceAtEndMs: round(quiet / rate * 1000, 0) }
+}
+
 const runs: Record<string, (seconds: number) => Promise<unknown>> = {
+  async buffers(seconds) {
+    const outcomes: Record<string, unknown> = {}
+    for (const rate of [16_000, 24_000])
+      for (const [name, start, long] of [['none', capturing(false), 1], ['none playback', capturing(false, 'playback'), 1], ['none 0.05', capturing(false, 0.05), 1], ['none 0.1', capturing(false, 0.1), 1], ['none 0.2', capturing(false, 0.2), 1], ['speakers', capturing(true), 4], ['speakers 0.1', capturing(true, 0.1), 4]] as const)
+        if (rate === 16_000 || long === 1) outcomes[`${name} ${rate}`] = await alone(start, rate, seconds * long).catch((error) => String(error))
+    return { good: true, outcomes }
+  },
   async capture(seconds) {
     const microphone = await openMicrophone({ reduceNoise: false })
     const result = await compare(microphone.stream, seconds)
