@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { BOT_WORK_ROW_SQL } from './delegation/botWork'
 import { DIRECT_FORK_ROW_SQL, isDirectForkDelegation } from './delegation/forkedSubagent'
-import { isPermissionMode } from '../../shared/permissionMode'
 import { isAgentAccessLevel, type AgentAccessLevel } from '../../shared/settings'
 import { json, str, type Row } from './db/rows'
 import { fail } from './db/RunStoreError'
@@ -161,7 +160,8 @@ export class Delegations {
           record.accessLevel,
           record.bot?.botId ?? null,
           record.bot?.rootActivationId ?? null,
-          record.bot?.access ?? null,
+          // bot_access is retired (a device's limit): new rows leave it empty, and nothing reads it.
+          null,
           record.bot ? (record.bot.readOnly ? 1 : 0) : null
         )
       this.recorded(record)
@@ -385,9 +385,8 @@ function toDelegation(row: Row): DelegationRecord {
     accessLevel: isAgentAccessLevel(row.access_level) ? row.access_level : null,
     workspace: row.workspace === 'isolated' || row.workspace === 'shared' ? row.workspace : null,
     role: str(row.role),
-    // A limit this build doesn't know reads as the strictest: never looser.
     ...(typeof row.bot_id === 'string' && typeof row.root_activation_id === 'string'
-      ? { bot: { botId: row.bot_id, rootActivationId: row.root_activation_id, access: row.bot_access === null || row.bot_access === undefined ? null : isPermissionMode(row.bot_access) ? row.bot_access : 'ask', readOnly: Number(row.bot_read_only) === 1 } }
+      ? { bot: { botId: row.bot_id, rootActivationId: row.root_activation_id, readOnly: Number(row.bot_read_only) === 1 } }
       : {})
   }
 }

@@ -66,14 +66,13 @@ function unreachableDetail(name: string, way: 'in' | 'out', tried: Tried | undef
 export function pairLine(
   device: Pick<RemoteLink, 'direction'> & { name: string },
   state: LinkState,
-  /** None where the page's computer doesn't say them. */
-  ways: readonly PairWay[] | undefined,
+  ways: readonly PairWay[],
   { lastSeenAt, now, tried, place }: { lastSeenAt?: number; now: number; tried?: Tried; place: Place }
 ): PairLine {
   const name = device.name
   switch (state.kind) {
     case 'connected':
-      return !ways || worksAnywhere(ways) || mayWorkAnywhere(ways) ? { tone: 'ok', text: 'Connected', quiet: true } : { tone: 'ok', text: 'Only on this network' }
+      return worksAnywhere(ways) || mayWorkAnywhere(ways) ? { tone: 'ok', text: 'Connected', quiet: true } : { tone: 'ok', text: 'Only on this network' }
     case 'removing':
       return { tone: 'off', text: 'Removing…' }
     case 'connecting':
@@ -115,7 +114,7 @@ export function pairFix(device: Pick<RemoteLink, 'unfinished'> & { name: string 
   if (state.kind === 'update')
     return state.who === 'here'
       ? {
-          title: step ?? (place.other ? `${place.name}’s Mousse is too old` : 'This Mousse is too old'),
+          title: step ?? (place.node ? `${place.name}’s Mousse is too old` : 'This Mousse is too old'),
           text: `Update Mousse on ${place.name} to connect to ${name}.`,
           action: 'check',
           button: 'Check again'

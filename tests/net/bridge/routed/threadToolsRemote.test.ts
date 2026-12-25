@@ -35,8 +35,7 @@ import type { Starter } from '../../../../src/shared/accessByPerson'
 import { parseQualifiedId, qualifyId } from '../../../../src/shared/threadRef'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
-import { RemoteLaunchedThreads, RemoteThreadRefusal, remoteReachRefusal } from '../../../../src/mms/orchestrator/RemoteLaunchedThreads'
+import { RemoteLaunchedThreads, RemoteThreadRefusal } from '../../../../src/mms/orchestrator/RemoteLaunchedThreads'
 import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSubagents'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
@@ -51,7 +50,6 @@ import { cleanups, cleanupAll, holdTurn, homeOf, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
-let policy: SqliteNodePolicy
 let repo: { path: string; remote: string }
 let seq = 0
 /** What the owner's turns were handed. */
@@ -73,7 +71,6 @@ beforeAll(async () => {
   t = await linked({ startDaemons: true })
   // These are about holding at the pause limit, which is off by default (Settings → Agents → Guardrails).
   pauseChainsAt(t.owner.runEngine)
-  policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   const path = folder()
   git(path, 'init', '-q')
   git(path, 'commit', '-q', '--allow-empty', '-m', 'root')
@@ -89,7 +86,7 @@ afterAll(cleanupAll)
 afterEach(() => {
   vi.restoreAllMocks()
   turns = []
-  policy.set(t.callerNode, { maxPermissionMode: 'accept_edits', agentReach: 'launched' })
+  t.may('full')
 })
 
 /** Record what the worker gives the turn body, without starting a provider. */
@@ -253,7 +250,6 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     standInForTurns()
     const { tool, launch } = await launcher({ mode: 'accept_edits' })
     const { far, id } = await launch()
-    policy.set(t.callerNode, { maxPermissionMode: 'full' })
     // Somebody else's reply is not joined at all; one this computer's owner began there is, in the agent's own mode.
     const run = await personRun(far, 'full', t.callerNode)
     expect((await tool('thread_send', { intent: 'note', threadId: id, runId: run, content: 'Faster.' })).refusal).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded' } })
@@ -413,7 +409,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
  * - who asks: an ordinary thread; a private thread; a thread another device started (reaching that device, or a third one);
  * - which computer: a name from computer_list; a name that is none; offline; not sharing its threads;
  * - what is there: a thread a person started; a private thread; a thread this thread launched; many long-named threads;
- * - what that computer lets this one's agents change: threads they started (the default), all threads, nothing;
+ * - what that computer lets this one do: everything, or only read;
  * - what is asked there: read, send, steer, Stop (a run an agent here started, a run a person there started).
  */
 describe('thread_list, thread_search and any thread of an allowed computer (issue #1160)', () => {
@@ -424,34 +420,17 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     return thread
   }
 
-  it('with the default reach (threads they started), a send to a person\'s thread is refused by that computer, once, and says where it is changed', async () => {
+  it('with Read-only there, no send or steer changes anything there', async () => {
     standInForTurns()
-    const { tool } = await launcher()
-    const theirs = personThread(`Person ${++seq}`)
-    const calls = vi.spyOn(portOf(), 'call')
-    const sent = await tool('thread_send', { threadId: t.qualified(theirs.id), content: 'Please run the tests.' })
-    expect(sent).toMatchObject({ isError: true, body: { ok: false, code: 'outside_agent_reach', reach: 'launched', level: 'work', computer: nameOf(), refused: { retry: 'after_change' } } })
-    expect(sent.body.message).toContain(`${nameOf()} gives this computer “Work on threads” access, which lets agents here change only the threads they started there.`)
-    expect(sent.body.message).toContain('Settings → Devices')
-    // Asked once, marked, and never again unmarked.
-    const sends = calls.mock.calls.filter(([, method]) => method === 'orchestrator.send')
-    expect(sends).toHaveLength(1)
-    expect(sends[0]![2]).toHaveProperty('agent')
-    expect(t.owner.runEngine.listRuns(theirs.id, { limit: 10 })).toHaveLength(0)
-    expect(turns).toHaveLength(0)
-  }, 120_000)
-
-  it('with reach "nothing", no send or steer changes anything there', async () => {
-    standInForTurns()
-    policy.set(t.callerNode, { maxPermissionMode: 'accept_edits', agentReach: 'none' })
+    t.may('read')
     const { tool } = await launcher()
     const theirs = personThread(`Person ${++seq}`)
     const person = await personRun(theirs.id)
     const sent = await tool('thread_send', { threadId: t.qualified(theirs.id), content: 'Hello.' })
-    expect(sent).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'none', level: 'custom' } })
-    expect(sent.body.message).toMatch(/any thread there/)
+    expect(sent).toMatchObject({ isError: true, body: { code: 'computer_not_shared' } })
+    expect(sent.body.message).toMatch(/only read/)
     const steered = await tool('thread_send', { intent: 'note', threadId: t.qualified(theirs.id), runId: person, content: 'Faster.' })
-    expect(steered).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'none' } })
+    expect(steered).toMatchObject({ isError: true, body: { code: 'computer_not_shared' } })
     expect(t.owner.runEngine.listRuns(theirs.id, { limit: 10 }).map((run) => run.runId)).toEqual([person])
     expect(turns).toHaveLength(0)
   }, 120_000)
@@ -855,21 +834,6 @@ describe('a thread link pasted from another computer', () => {
     const staleRow = await tool('thread_read', cut.readMore.args)
     expect(staleRow.refusal).toMatchObject({ code: 'stale_cursor' })
   }, 120_000)
-})
-
-describe('a refusal of that computer\'s agent reach, as the agent reads it (issue #1160)', () => {
-  // Rows: the reach in the refusal's details, and a computer from before that detail, which says it only in words.
-  it.each([
-    ['launched, in details', { reach: 'launched' }, 'Agents on that computer may change only the threads they started here.', 'launched'],
-    ['none, in details', { reach: 'none' }, 'This computer does not let agents on that computer work here.', 'none'],
-    ['launched, in words only', undefined, 'Agents on that computer may change only the threads they started here.', 'launched'],
-    ['none, in words only', undefined, 'This computer does not let agents on that computer work here.', 'none']
-  ] as const)('%s', (_name, details, message, reach) => {
-    const refusal = remoteReachRefusal(new DomainRpcError('agent_reach', message, details), 'Linux box', 'the message')
-    expect(refusal).toMatchObject({ code: 'outside_agent_reach', computer: 'Linux box', details: { reach } })
-    expect(refusal.message).toContain(reach === 'none' ? 'any thread there' : 'only the threads they started')
-    expect(refusal.message).toContain('Settings → Devices')
-  })
 })
 
 // Last in this file: it restarts the caller's daemon, and no test after it uses the linked pair.

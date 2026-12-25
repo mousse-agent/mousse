@@ -4,7 +4,9 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/shared/net/errors'
+import { give } from '../access/people'
 import { eventually, REAL_HELPER, type Computer } from './checks/harness'
+import { give } from '../access/people'
 import { computer, crashOnce, device, fabricOf, sleep, stopsLettingIn, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -99,22 +101,21 @@ describe('Remove and Stop finish whatever happens', () => {
     expect(owner.mms.netEngine.status().devices).toEqual([])
   }, 60_000)
 
-  it.each(['is connected', 'is off'])('keeps one that only uses this computer when it is blocked while it %s, and it works again once unblocked', async (when) => {
+  it.each(['is connected', 'is off'])('keeps one that only uses this computer when it is put Off while it %s, and it works again at Full', async (when) => {
     const owner = await computer(fabric, `${when}-block-owner`),
       caller = await computer(fabric, `${when}-block-caller`)
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, { back: false })
-    const block = (blocked: boolean) => owner.dispatch('bridge.policy', { node: callerOnOwner, blocked }, true)
     const opens = () => caller.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() })
     await fabric.connect(caller, ownerOnCaller)
     if (when === 'is off') await fabric.away(caller)
-    await block(true)
+    give(owner, callerOnOwner, 'off')
     if (when === 'is off') await fabric.back(caller)
     await fabric.connect(caller, ownerOnCaller)
     // Longer than a refusal waits for its second dial.
     await sleep(1_000)
     await expect(opens()).rejects.toMatchObject({ code: 'computer_forbidden' })
     expect(caller.mms.netEngine.status()).toMatchObject({ devices: [{ node: ownerOnCaller, state: 'connected' }] })
-    await block(false)
+    give(owner, callerOnOwner, 'full')
     await eventually(async () => expect(await opens()).toBeTruthy())
     expect(device(caller, ownerOnCaller)?.state).toBe('connected')
   }, 60_000)

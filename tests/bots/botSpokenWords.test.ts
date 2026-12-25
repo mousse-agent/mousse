@@ -97,6 +97,9 @@ it('keeps which of the owner\'s messages were said in voice chat, after bots.db 
   const kept = (text: string) => f.store.message(rowOf(text)!.id)
   expect(kept('Said this')).toMatchObject({ spoken: true })
   expect(kept('Typed this')).not.toHaveProperty('spoken')
+  // A device nobody has said is the owner's.
+  await say('A guest said this', 'v3', { from: { node: 'nod_guest' } })
+  expect(kept('A guest said this')).not.toHaveProperty('spoken')
 })
 
 describe('words said over a question', () => {
@@ -236,7 +239,7 @@ describe('words said over a question', () => {
 
   it('from a device that can no longer reach the bot are not delivered, and the chat says so', async () => {
     const [question] = await asked()
-    await say('From the phone', 's1', { from: { limit: 'auto', node: 'nod_phone' } })
+    await say('From the phone', 's1', { from: { node: 'nod_phone' } })
     expect(await f.bots.service.withdrawQueued((_bot, node) => node === 'nod_phone')).toBe(1)
     expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'notice', text: expect.stringContaining('Not delivered') })
     await f.bots.service.skipQuestion({ botId, questionId: question! })

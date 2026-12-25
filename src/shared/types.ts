@@ -5,7 +5,6 @@ import type { CloneProgress } from './cloneProgress'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
 import type { PermissionMode } from './permissionMode'
-import type { DeviceModeLimit } from './bridge/deviceLimit'
 import type { BotLook } from './bots/personal/look'
 import type { ProviderRetryState } from './providerRetry'
 import type { ComputerId } from './ref'
@@ -132,26 +131,6 @@ export interface ScheduledJobBot {
    * runs run there or not at all. Absent on one saved by name only, which is matched by name as before.
    */
   pick?: { instanceId: string; model: string; effort?: string; credential?: 'subscription' | 'api_key' | 'ambient'; account?: string }
-  /**
-   * The other device it was added for: from that device (`bots.schedules.add`), or by the bot in a turn held to that
-   * device's limit (`bot_schedule_add`). Its runs act on the owner's threads no wider than `limit` and that device's
-   * limit at each run, and only read them once the device no longer reaches the bot. `node` is absent when the device
-   * was not named. Absent: added on this computer, and its runs are held to no device. One that is there but can't be
-   * read (`readOnly`, or no known limit) only reads them.
-   */
-  device?: { node?: string; limit: PermissionMode; readOnly?: true }
-}
-
-/**
- * The bot and other device a job an agent made was held to (`schedule_create` in a bot's turn held to that device's
- * limit). Each run is held to the narrower of `limit` and that device's limit then, and runs at Ask once the device no
- * longer reaches the bot or can't be read (`readOnly`).
- */
-export interface ScheduledJobHeldTo {
-  botId: string
-  node?: string
-  limit: PermissionMode
-  readOnly?: true
 }
 
 /** The saved agent a job's runs use (`ScheduledJob.agent`): its latest published revision at each run. */
@@ -340,8 +319,6 @@ export interface ScheduledJob {
   permissionCeiling?: PermissionMode
   /** Daemon-only: who made it, or edited or resumed it last. Its runs are theirs. */
   starter: Starter
-  /** Daemon-only: made by a bot in a turn held to another device, whose limit then holds each run too. */
-  heldTo?: ScheduledJobHeldTo
   /**
    * The thread and run of the agent that created the job; absent for jobs people create. `requestId` is the
    * creating call's key, so a retried call finds the job it already made. `node`: an agent on another of the user's
@@ -448,8 +425,6 @@ export interface CreateScheduledJobInput {
   tellMe?: TellMe
   /** Daemon-only: the protocol refuses it, and the daemon sets it from the creator's mode. */
   permissionCeiling?: PermissionMode
-  /** Daemon-only, like `permissionCeiling`: the device a bot's turn that made it was held to. */
-  heldTo?: ScheduledJobHeldTo
   createdBy?: ScheduledJob['createdBy']
   accessCap?: import('./settings').AgentAccessLevel
   /** Daemon-only, like `accessCap`: the protocol refuses it. */
@@ -585,7 +560,7 @@ export interface OrchestratorSendRequest {
    */
   conversationBranchId?: string
   /**
-   * What the sender showed for the thread: the turn runs only on these (the mode with the device limit applied), and the
+   * What the sender showed for the thread: the turn runs only on these (its mode among them), and the
    * daemon refuses the send (`thread_settings_changed`, with the current values) when the thread runs anything else.
    */
   expect?: SendExpectation
@@ -1039,7 +1014,10 @@ export interface ChatMessage {
   settleNotice?: import('./settleNotice').SettleNoticeItem[]
   /** Set on a user message a scheduled job sent, so the thread can show "Scheduled: <name>" instead of passing it off as typed. */
   scheduled?: { jobId: string; jobName?: string }
-  /** Set on a user message said in voice chat. Dictated text is sent as typed and never carries it. */
+  /**
+   * Set on a user message this computer's owner said in voice chat, on any computer of theirs. Never on somebody else's, nor
+   * when it is not known whose it was. Dictated text is sent as typed and never carries it.
+   */
   spoken?: true
   /** When a `spoken` message that waited in the queue was said; `timestamp` is when the agent got it. */
   saidAt?: string
@@ -1794,8 +1772,6 @@ export interface ThreadRunsOn {
   local?: true
   /** On a stand-in of another computer: this one is not connected to the computer it runs on, so there is no `ref`. */
   unpaired?: true
-  /** That computer's limit for this one made its latest task run in a stricter mode than was asked. */
-  modeLimit?: DeviceModeLimit
 }
 
 /**

@@ -33,7 +33,7 @@ function answer(service: VoiceLearningService, change?: VoiceLearningChange): Vo
   }
 }
 
-/** A paired phone's side: the switch and the model, never what was learned. */
+/** The owner's other devices' side: the switch and the model, never what was learned. The gate lets nobody else in (`OWNER_ONLY`). */
 export function voiceLearningRemoteMethods(service: VoiceLearningService): Array<RpcMethod & { validate(params: unknown): unknown }> {
   const change = (params: unknown): VoiceLearningChange => {
     const checked = changeOf(params)

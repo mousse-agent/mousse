@@ -1,4 +1,4 @@
-import { commonAccess, verifiedRoutes } from '../../shared/netEngine/verifiedRoutes'
+import { verifiedRoutes } from '../../shared/netEngine/verifiedRoutes'
 import {
   copyFileSync,
   existsSync,
@@ -16,10 +16,10 @@ import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId } from '../../shared/net'
-import { ACCESS_LOWER_METHOD, type BridgeAccessThere, type BridgeNodePolicy, type BridgeReach } from '../../shared/net/local'
+import type { BridgeAccessThere, BridgeReach } from '../../shared/net/local'
 import { THREAD_VIEW_STREAM_METHOD, type RoutedReply } from '../../shared/bridge/routed'
 import type { Running } from '../../shared/bridge/workRunning'
-import { deviceAccess, heardCovers, type AccessLevel } from '../../shared/netEngine/deviceAccess'
+import { deviceAccess, heardCovers } from '../../shared/netEngine/deviceAccess'
 import { linkState } from '../../shared/netEngine/deviceState'
 import { isStandIn, shortName } from '../../shared/netEngine/deviceNames'
 import {
@@ -40,7 +40,8 @@ import {
   type NetEngineStatus,
   type NetEngineWayReadiness
 } from '../../shared/netEngine/local'
-import { accessLowered, accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
+import { ME } from '../../shared/accessByPerson'
+import type { Whose } from '../../shared/people'
 import {
   ownerRoute,
   parseRoute,
@@ -66,7 +67,7 @@ import {
   versionStanding
 } from '../net/presence'
 import { mousseVersion } from '../appVersion'
-import { type NodePolicy, type NodePolicyChange } from '../net/store/nodePolicy'
+import { isUnplaced } from '../net/store/people'
 import {
   engineLimitProblems,
   engineLimits,
@@ -114,7 +115,7 @@ import type { LoginStartQuestion } from './loginStart'
 import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
 import { EngineAccess } from './access'
 import { HeardAccess } from './accessHeard'
-import { dropOwnerRoles, grantRole } from './roles'
+import { dropOwnerRoles, GRANT_ROLE } from './roles'
 import { EngineEditor, type EngineEditorTestOptions } from './editor'
 import { TunnelError } from '../net/editor/tunnel'
 import {
@@ -233,16 +234,6 @@ interface Started {
   /** Set when `stop` begins: the store may close (the profile's Net shuts down alongside) before the helper has. */
   ending?: boolean
 }
-
-const policyView = (policy: NodePolicy): BridgeNodePolicy => ({
-  blocked: policy.blocked,
-  maxPermissionMode: policy.maxPermissionMode,
-  terminal: policy.terminal,
-  editor: policy.editor,
-  bots: policy.bots,
-  agentReach: policy.agentReach,
-  work: policy.work
-})
 
 /**
  * The engine side of one profile's networking (Phase 1a): its pairings, their sessions and the policy for their
@@ -425,8 +416,6 @@ export class NetEngineService implements EngineDirectoryPort {
       /** This computer's key and id, which prove it in each hello (`computerProof.ts`). Absent: plain hellos only. */
       computer?: ComputerIdentity
       bridge(): BridgeProfileService | undefined
-      botDeviceAccess?: Pick<import('../bots/definitions/BotDeviceAccessStore').BotDeviceAccessStore,
-        'forgetDevice' | 'migrateDeviceKeys' | 'onChange'>
       /** The name this computer gives itself in `hello` and when it bootstraps an identity. */
       name?: () => string
       /** The name given a pairing on this computer only (Settings → Devices), shown in its row instead of its own. */
@@ -711,7 +700,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.endedPairings().length ? { ended: this.endedPairings() } : {}),
       ...(this.computerConflicts().length ? { computerConflicts: this.computerConflicts() } : {}),
       ...this.resetLoses(),
-      approvals: [...(this.started?.pairing.pendingApprovals().map((approval) => this.withAccess(approval)) ?? []), ...(this.helper ? this.plus.account.approvals() : [])],
+      approvals: [...(this.started?.pairing.pendingApprovals().map((approval) => this.withPerson(approval)) ?? []), ...(this.helper ? this.plus.account.approvals() : [])],
       ...(this.started?.access.pending().length ? { accessAsks: this.started.access.pending() } : {}),
       ...(this.routes().length ? { routes: this.routes() } : {}),
       ...(this.sharedAccount() ? { sharedAccount: true } : {}),
@@ -729,19 +718,10 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.relayView ? { relays: relaysStatus(this.relayView) } : {}),
       ...(this.keyNotice() ? { keyReplaced: this.keyNotice() } : {}),
       ...(this.lanAccess.state().state === 'blocked' ? { lanAccess: this.lanAccess.state() } : {}),
-      workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false,
       ...(this.helper ? this.plus.view((identity) => this.peerName(identity), mousseRelayInUse) : {}),
       plusAddress: this.plusAddress(),
       ...(enginePlusOn() ? {} : { plusOff: true as const })
     }
-  }
-
-  /**
-   * Turning off "Work on threads" ends open editor tunnels and live views with `setting_off`.
-   */
-  setWorkOnThreads(enabled: boolean): void {
-    this.options.net.setWorkOnThreads(enabled)
-    this.changed()
   }
 
   // ---------------------------------------------------------------- relays (Phase 3 §B.5, §B.9, §B.11)
@@ -1490,16 +1470,15 @@ export class NetEngineService implements EngineDirectoryPort {
   /**
    * Connect on a ticket (§1.3): its destinations are approved, and `share` (some of `shareable()`, ticked under
    * "Also share") goes in pairback beside this computer's LAN routes. `arrival: 'link'`: it came as a Send link
-   * (§5.3), whatever its kind says. `back: false` pairs one way: this computer uses the other and lets nothing in.
+   * (§5.3), whatever its kind says. `whose` the other computer is says whether it is let in too (`letsIn`).
    */
   async join(
     ticket: string,
-    share: readonly string[] = [],
-    arrival?: 'link',
-    back = true,
-    confirmed?: string
+    { share = [], arrival, confirmed, whose }: { share?: readonly string[]; arrival?: 'link'; confirmed?: string; whose?: Whose } = {}
   ): Promise<EnginePeerRow> {
     const started = this.require()
+    const { host, routes } = readTicket(ticket)
+    const back = this.letsIn(whose, host)
     const allowed = this.shareable()
     const unknown = share.find((route) => !allowed.includes(route))
     if (unknown !== undefined)
@@ -1507,14 +1486,43 @@ export class NetEngineService implements EngineDirectoryPort {
         details: { reason: 'bad_share' }
       })
     // Both ways: the other computer reaches this one the way this one reaches it, without a tick.
-    const shared = back ? [...new Set([...this.sameWays(ticket), ...share])] : [...share]
+    const shared = back ? [...new Set([...this.sameWays(routes), ...share])] : []
     await this.tellName()
     return started.pairing.join(ticket, {
       share: shared,
       ...(arrival ? { arrival } : {}),
       ...(confirmed ? { confirmed } : {}),
-      ...(back ? {} : { back: false })
+      back,
+      ...(whose !== undefined ? { whose } : {})
     })
+  }
+
+  /** Connect on Pair with IP: as `join`, but the address names no computer yet. Without `whose` it may do here what it could. */
+  async joinDirect(address: string, code: string, whose: Whose | undefined): Promise<string> {
+    const { pairing } = this.require()
+    const back = whose === undefined ? ('stays' as const) : this.letsIn(whose)
+    await this.tellName()
+    return pairing.joinDirect(address, code, {
+      back,
+      ...(back === true ? { share: this.sameWays([`tcp://${address}`]) } : {}),
+      ...(whose !== undefined ? { whose } : {})
+    })
+  }
+
+  /**
+   * Whether a computer joined now may use this one too: it is let in for somebody who may do something here, and only
+   * used when it is somebody's with Off. Without `whose` that is whoever has the computer `host` already; nobody does nothing.
+   */
+  private letsIn(whose: Whose | undefined, host?: string): boolean {
+    if (whose !== undefined && typeof whose !== 'string') return whose.level !== 'off'
+    const { peers, rt } = this.require()
+    if (whose === undefined) {
+      const node = host && peers.placedBefore(host)
+      return !!node && rt.people.personOf(node).level !== 'off'
+    }
+    const person = rt.people.list().find(({ id }) => id === whose)
+    if (!person) throw new NetError('bad_request', 'There is no such person here.')
+    return person.level !== 'off'
   }
 
   /** "How will it connect?": each way and whether a code made for it now would work (`routes.available`). */
@@ -1672,8 +1680,7 @@ export class NetEngineService implements EngineDirectoryPort {
       now: () => Date.now() / 1000,
       exclusive: (endpoint, work) => (this.sshHost ? this.sshHost.locked(endpoint, work) : work()),
       settled: async (endpoint) => this.started?.pairing.settled(endpoint),
-      unblock: (node) => this.unblock(node),
-      isBlocked: (node) => !!this.started?.rt.policy.isBlocked(node),
+      place: (node, whose) => this.place(node, whose),
       joined: (row) => {
         this.started?.pairing.unpark(row.localId)
         if (!this.started?.sessions.online(row.localId))
@@ -1697,6 +1704,7 @@ export class NetEngineService implements EngineDirectoryPort {
    */
   async sshConnect(choice: Parameters<SshAdd['connect']>[0]): Promise<EnginePeerRow> {
     const started = this.require()
+    this.letsIn(choice.whose)
     // Route setup, whichever way it goes: a computer already paired gets only the SSH route.
     // The list session 1 answered in this add: Connect signs in once more only for prepare (§3.4: four
     // connections per add).
@@ -1720,6 +1728,7 @@ export class NetEngineService implements EngineDirectoryPort {
       }
       const { ssh: _on, ...waysOff } = paired.waysOff ?? {}
       started.peers.update(paired.localId, { ssh, waysOff })
+      if (choice.whose !== undefined) this.place(paired.localId, choice.whose)
       await this.setAddresses({ ...paired, ssh, waysOff }, paired.addresses ?? [])
       return started.peers.get(paired.localId)!
     }
@@ -1735,11 +1744,10 @@ export class NetEngineService implements EngineDirectoryPort {
       if (!this.helper) throw new NetError('peer_offline', 'Networking is starting.')
       return this.helper
     }
-    // Added over SSH from the other computer, by a person signed in to this one: that way is on again, and no block stays.
+    // Added over SSH from the other computer, by a person signed in to this one: that way is on again.
     const sshOn = (row: EnginePeerRow): void => {
       const { ssh: off, ...waysOff } = row.waysOff ?? {}
       if (off) started.peers.update(row.localId, { waysOff })
-      this.unblock(row.localId)
     }
     return {
       identity: String(this.helper?.info.identity ?? ''),
@@ -1758,13 +1766,10 @@ export class NetEngineService implements EngineDirectoryPort {
         }
       },
       writeOwnRow: (request) => {
-        // Only the overwrite control reaches here with a row for A: it is lost, as an overwrite would lose it. The
-        // access its owner chose is not.
+        // Only the overwrite control reaches here with a row for A: it is lost, as an overwrite would lose it. Whose
+        // that computer is, is not. One nobody placed may do nothing until its owner here says whose it is.
         const earlier = started.peers.byEndpoint(request.joiner)
-        const from = started.peers.earlierAccess(request.joiner)
-        const kept = from && started.peers.savedAccess(from)
-        const lost = from && started.peers.lostAccess(from)
-        if (earlier) started.peers.prune(earlier.localId)
+        if (earlier) started.peers.prune(earlier.localId, true)
         started.pairing.forgetOwed(request.joiner)
         const row = started.peers.add({
           endpoint: request.joiner,
@@ -1777,9 +1782,6 @@ export class NetEngineService implements EngineDirectoryPort {
           ssh: { requestId: request.requestId, issuedAt: request.issuedAt },
           pairedAt: Date.now()
         })
-        // A computer that added this one over SSH starts at Full control, saved before its grant.
-        started.rt.policy.set(row.localId, { ...(kept ?? accessPreset('full').fields), blocked: false })
-        if (lost) started.peers.update(row.localId, { hadAccess: lost })
         this.helper?.claim(request.joiner)
         this.changed()
         return row.localId
@@ -1792,7 +1794,7 @@ export class NetEngineService implements EngineDirectoryPort {
           identity: request.joiner,
           name: request.joinerName,
           receipt: request.requestId,
-          role: grantRole(),
+          role: GRANT_ROLE,
           ways: ['ssh']
         })
         if (typeof answer.grant !== 'number' && typeof answer.grant !== 'string')
@@ -1804,8 +1806,8 @@ export class NetEngineService implements EngineDirectoryPort {
         if (!row) return
         sshOn(row)
         if (row.source === 'ssh' && directionOf(row) === 'in') started.peers.update(row.localId, { grant })
-        // A row of a device this computer only used, or whose grant is gone: it uses this computer now too, at the
-        // level kept for it here.
+        // A row of a device this computer only used, or whose grant is gone: it uses this computer now too, as
+        // whose it is here.
         else
           started.peers.update(row.localId, {
             grant,
@@ -1946,9 +1948,9 @@ export class NetEngineService implements EngineDirectoryPort {
         const mapped = loopbackClass(item.route)
         return { ...item, ...(mapped ? { cls: mapped } : {}), automatic: automatic(item.route) }
       }),
-      sameWay: this.sameWays(ticket).flatMap((route) => this.shareEntry(route)),
+      sameWay: this.sameWays(facts.routes).flatMap((route) => this.shareEntry(route)),
       shareable: this.shareable()
-        .filter((route) => !this.sameWays(ticket).includes(route))
+        .filter((route) => !this.sameWays(facts.routes).includes(route))
         .flatMap((route) => this.shareEntry(route))
     }
   }
@@ -1961,17 +1963,11 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * This computer's routes of the kinds the ticket reaches the other computer by (§1.3): a computer reached over
-   * Tailscale reaches this one over Tailscale too. With "Also let" they go in pairback without a tick, beside the LAN
+   * This computer's routes of the kinds the other computer is reached by (§1.3): one reached over
+   * Tailscale reaches this one over Tailscale too. When it may use this computer they go in pairback without a tick, beside the LAN
    * routes that always go; the other kinds stay under "Also share".
    */
-  private sameWays(ticket: string): string[] {
-    let hints: string[]
-    try {
-      hints = readTicket(ticket).routes
-    } catch {
-      return []
-    }
+  private sameWays(hints: readonly string[]): string[] {
     const kinds = new Set<string>(
       ticketDestinations(hints, !packagedBuild())
         .map((item) => loopbackClass(item.route) ?? item.cls)
@@ -2216,13 +2212,6 @@ export class NetEngineService implements EngineDirectoryPort {
     )
   }
 
-  /** The owner picked this device's bots here: a phone is from then on known to be one (`EnginePeerRow.botsPicked`). */
-  botsPickedFor(node: NodeId): void {
-    const peers = this.started?.peers
-    const row = peers?.serving(node)
-    if (row?.deviceKind === 'phone' && !row.botsPicked) peers!.update(node, { botsPicked: true })
-  }
-
   /**
    * The pairings as stored, the engine on or off: which device a pairing is with, and that it is paired, does not change
    * with the switch. Undefined while networking's storage is not open; it is never opened for this.
@@ -2246,22 +2235,29 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
-  /** Every pairing with the device `key` names, a blocked one too, the newest first. */
+  /** What this computer's records say of each device paired by the engine, whether or not networking is on. */
+  storedDevices(): Array<{ node: NodeId; name: string; kind: 'computer' | 'phone'; direction: 'both' | 'in' | 'out'; removing: boolean }> {
+    return (this.storedPairings()?.all() ?? [])
+      .filter((row) => isServingState(row.state) || (row.state === 'removing' && !row.ended))
+      .map((row) => ({
+        node: row.localId,
+        name: row.name,
+        kind: row.deviceKind ? 'phone' : 'computer',
+        direction: directionOf(row) ?? 'both',
+        removing: row.state === 'removing'
+      }))
+  }
+
+  /** Every pairing with the device `key` names, the newest first, and whether whoever has it may do nothing. */
   devicePairings(key: string): Array<{ node: NodeId; blocked: boolean }> {
-    const policy = (this.started?.rt ?? this.options.net.openedRuntime?.())?.policy
-    return (this.storedPairings()?.pairings(key) ?? []).map((node) => ({ node, blocked: policy!.isBlocked(node) }))
+    const people = (this.started?.rt ?? this.options.net.openedRuntime?.())?.people
+    return (this.storedPairings()?.pairings(key) ?? []).map((node) => ({ node, blocked: people!.personOf(node).level === 'off' }))
   }
 
   /** Whether `node` is a phone, as its account or its own hello says; with the engine off or still starting too. */
   isPhone(node: NodeId): boolean {
     const row = this.storedPairings()?.get(node)
     return !!row && isServingState(row.state) && row.deviceKind === 'phone'
-  }
-
-  /** Whether `node` is a phone whose bots the owner picked here (`botsPickedFor`). */
-  phoneBotsPicked(node: NodeId): boolean {
-    const row = this.started?.peers.serving(node)
-    return row?.deviceKind === 'phone' && row.botsPicked === true
   }
 
   /**
@@ -2360,14 +2356,6 @@ export class NetEngineService implements EngineDirectoryPort {
     this.changed()
   }
 
-  /** The owner read that `node` may do less here than before it was paired again: it is said no more. */
-  dismissAccessNotice(node: NodeId): void {
-    const { peers } = this.require()
-    if (!peers.get(node)?.hadAccess) return
-    peers.update(node, { hadAccess: null })
-    this.changed()
-  }
-
   /**
    * Remove: this computer and the device use each other no more, whichever way it was added. One paired before this
    * networking is revoked there. `ask` is called right before the device is served nothing more, and can refuse.
@@ -2378,20 +2366,18 @@ export class NetEngineService implements EngineDirectoryPort {
     await this.options.net.request('bridge.revoke', { node })
   }
 
-  /** Its owner paired with `node` by hand: no block stays, nor one kept for when Mousse ID lists that computer again. */
-  private unblock(node: NodeId): void {
-    const started = this.started
-    started?.peers.dropKeptAccess(node)
-    if (!started?.rt.policy.isBlocked(node)) return
-    started.rt.policy.set(node, { blocked: false })
+  /** Every pairing with the device of `node` is `whose`'s from now on; an id only kept for one is by itself. */
+  private place(node: NodeId, whose: Whose): void {
+    const { peers, rt } = this.require()
+    const row = peers.serving(node)
+    rt.people.place([...new Set([node, ...(row ? peers.pairings(DeviceRegistry.deviceKey(row)) : [])])], whose)
   }
 
-  /** `approval` with what its device may do here already, which an Allow keeps. */
-  private withAccess(approval: NetEngineInviteApproval): NetEngineInviteApproval {
-    const peers = this.started?.peers
-    const node = approval.identity && peers?.earlierAccess(approval.identity)
-    const access = node && peers?.savedAccess(node)
-    return access ? { ...approval, access } : approval
+  /** `approval` with whose its device is here already, which an Allow keeps. */
+  private withPerson(approval: NetEngineInviteApproval): NetEngineInviteApproval {
+    const node = approval.identity && this.started?.peers.placedBefore(approval.identity)
+    const person = node && this.started!.rt.people.personOf(node)
+    return person && !isUnplaced(person, node) ? { ...approval, person: person.id } : approval
   }
 
   private devices(): NetEngineDevice[] {
@@ -2411,7 +2397,6 @@ export class NetEngineService implements EngineDirectoryPort {
     const rows = started.peers.all()
     // A pairing made with this computer's old key stays until removed, unless that computer was paired again.
     const pairedAgain = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
-    const shared = new Set(this.computerConflicts().flatMap(c => [c.holder, c.refused]))
     const devices = rows
       // A replaced row is on its way out (`replace`): its newer pairing is the one shown.
       .filter(
@@ -2511,13 +2496,11 @@ export class NetEngineService implements EngineDirectoryPort {
         const device: Omit<NetEngineDevice, 'access'> = {
           node,
           deviceId: DeviceRegistry.deviceKey(row),
-          ...(shared.has(node) ? { routePolicy: policyView(started.rt.policy.saved(node)) } : {}),
           name: nickname ?? row.name,
           ...(nickname && nickname !== row.name ? { realName: row.name } : {}),
           // None before it is known which computer it is (an add over SSH under way).
           shortId: /^[0-9a-f]+$/i.test(row.endpoint) ? shortDeviceId(row.endpoint) : '',
           ...(row.state === 'key_replaced' ? { keyReplaced: true } : {}),
-          ...(row.hadAccess && accessLowered(row.hadAccess, started.rt.policy.saved(node)) ? { hadAccess: row.hadAccess } : {}),
           ...((started.pairing.accepted(node) || row.source === 'account') && !row.ssh?.removed ? {} : { notAccepted: true }),
           ...(direction ? { direction } : {}),
           ...(waysOff.length ? { waysOff } : {}),
@@ -2564,6 +2547,7 @@ export class NetEngineService implements EngineDirectoryPort {
         }
         const heard = this.accessHeard.of(node)
         const ask = started.access.ask(node)
+        const person = started.rt.people.personOf(node)
         const access = deviceAccess({
           link: linkState(device).kind,
           ssh,
@@ -2574,7 +2558,8 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(ask ? { ask } : {}),
           granted: !!row.grant || !!row.regrant,
           unused,
-          policy: started.rt.policy.saved(node),
+          ...(isUnplaced(person, node) ? {} : { person: person.id }),
+          level: person.level,
           phone: !!row.deviceKind
         })
         return { ...device, access }
@@ -2807,7 +2792,7 @@ export class NetEngineService implements EngineDirectoryPort {
     else if (!net.v1On())
       throw new NetError('forbidden', NON_KEEPER_MESSAGE, { details: { reason: 'not_keeper' } })
     const peers = this.registry(rt.db)
-    peers.policyMoved = () => rt.policy.reread()
+    peers.peopleWritten = () => rt.people.reread()
     const revocations = new Map<NodeId, AbortController>()
     /**
      * A pairing's row while this run of the engine is on. A helper's pipe can close after the profile's database
@@ -2821,25 +2806,6 @@ export class NetEngineService implements EngineDirectoryPort {
         return undefined
       }
     }
-    const mergeAccess = (from: readonly NodeId[], to: NodeId, blocks: readonly NodeId[] = []): void => {
-      // Only what somebody chose narrows: a pairing with none saved has the default.
-      const chosen = from.filter((node) => peers.hasAccess(node))
-      const blocked = [...from, ...blocks].some((node) => rt.policy.isBlocked(node))
-      if (!chosen.length) {
-        if (blocked) rt.policy.set(to, { blocked })
-        return
-      }
-      const common = commonAccess(chosen.map((node) => policyView(rt.policy.saved(node))))
-      const access = { ...common, work: common.work === true, agentReach: common.agentReach ?? 'none' }
-      const lost = [to, ...from].map((node) => peers.lostAccess(node)).find(Boolean)
-      const had = lost ?? chosen.map((node) => peers.savedAccess(node)!).find((each) => accessLowered(each, access))
-      rt.policy.set(to, { ...access, blocked })
-      if (had && peers.get(to)) peers.update(to, { hadAccess: had })
-    }
-    const keepAccess = (from: NodeId, to: NodeId, byHand: boolean): void => {
-      if (!byHand && peers.hasAccess(to)) mergeAccess([from, to], to)
-      else peers.carryAccess(from, to, byHand)
-    }
     const proof = this.options.computer
       ? helloProofPort({
           identity: this.options.computer,
@@ -2848,7 +2814,8 @@ export class NetEngineService implements EngineDirectoryPort {
           // Retired only when it is not connected now; a live one is the "two computers say they are" conflict.
           holder: {
             mayRetire: (holder) => !sessions.online(holder) && !sessions.serving(holder),
-            carry: keepAccess,
+            // The account made this one by itself: what an account does never gives a computer somebody's rights.
+            carry: (from, to, byHand) => byHand && peers.placeLike(from, to),
             retired: (holder) => pairing.retiredOlder(holder)
           },
           changed: () => this.changed()
@@ -2884,7 +2851,7 @@ export class NetEngineService implements EngineDirectoryPort {
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
         // Bot calls ride on the bot label alone (`mousse.botrpc`), and a bot's browser view on its own (`mousse.botview`),
-        // served by the Bridge under the bot's Devices.
+        // served by the Bridge to whoever sees the bot.
         callMethod: (id, caller) => rt.rpc.methodOf(id, caller),
         botview: (caller, channel) => bridge().botViews.attach(caller.node, channel),
         // A thread's browser view rides the thread's own lane: a `mousse.rpc` stream whose first message is its watch.
@@ -2906,6 +2873,10 @@ export class NetEngineService implements EngineDirectoryPort {
           if (deviceKind === 'phone' && !knownPhone) this.options.bridge()?.peers.changed()
         },
         isPhone: (caller) => this.isPhone(caller.node),
+        allowed: (caller) => {
+          const person = rt.people.personOf(caller.node)
+          return { level: person.level, isMe: person.id === ME }
+        },
         proof,
         features: () => [...access.features(), ACCESS_CHANGES_FEATURE],
         access: {
@@ -3010,32 +2981,9 @@ export class NetEngineService implements EngineDirectoryPort {
       endServing: (node) => this.endInbound(node),
       stopServing: (node) => this.stopServing(node),
       told: (node, ended) => access.told(node, ended),
-      // The access the owner picked in Allow, saved under the id its row takes before its grant exists.
-      applyAccess: (node, access) => {
-        rt.policy.set(node, access)
-      },
-      keepAccess,
-      levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
-      unblock: (node) => this.unblock(node),
+      place: (node, whose) => this.place(node, whose),
       // A row that became a Plus computer's: its managed relay may now be allowed without asking.
       grantsReconciled: () => this.autoAllowRelays(),
-      copyAccess: (from, to, byHand) => {
-        const saved = rt.policy.list().find((policy) => policy.node === from)
-        // A pairing blocked here keeps its settings with its block; only its own switch changes them, or its owner
-        // letting that device in again: the block ends in the same write as the new level, never before it.
-        if (saved && (byHand || !rt.policy.saved(to).blocked))
-          rt.policy.set(to, {
-            work: saved.work,
-            terminal: saved.terminal,
-            editor: saved.editor,
-            maxPermissionMode: saved.maxPermissionMode,
-            agentReach: saved.agentReach,
-            // Blocked while it waited: the pairing it joins is, with those settings.
-            ...(byHand ? { blocked: false } : saved.blocked ? { blocked: true } : {})
-          })
-      },
-      mergeAccess,
-      accessNow: (node) => rt.policy.get(node),
       granted: (node) => void this.granted(node),
       changed: () => this.changed(),
       crashAt: (step) => !!this.pairingCrash?.(step),
@@ -3043,11 +2991,6 @@ export class NetEngineService implements EngineDirectoryPort {
       // A removal of a computer and its SSH prepares here take one lock: neither undoes the other (§3.6).
       exclusive: (endpoint, work) =>
         this.sshHost && endpoint ? this.sshHost.locked(endpoint, work) : work(),
-      ownerRemoved: (row) => {
-        // Another pairing with the device, a blocked one too, keeps its choice of bots.
-        const key = DeviceRegistry.deviceKey(row)
-        if (!peers.pairings(key).some((node) => node !== row.localId)) this.options.botDeviceAccess?.forgetDevice(key)
-      },
       removed: async (row) => {
         if (!peers.byEndpoint(row.endpoint)) this.forgetRelayAnswers(row.endpoint)
         const host = this.sshHost
@@ -3070,18 +3013,14 @@ export class NetEngineService implements EngineDirectoryPort {
         })
       }
     })
-    // Phones on the Plus account: Allow saves the level picked, as an invitation's does, and writes the row at once.
+    // Phones on the Plus account: Allow saves whose it is, as an invitation's does, and writes the row at once.
     this.plus.account.connect({
-      saveLevel: (identity, access, elsewhere) => {
-        const node = peers.pendingAccess(accountReservation(identity))
-        if (elsewhere && rt.policy.saved(node).blocked) return
-        rt.policy.set(node, { ...access, blocked: false })
-      },
+      place: (identity, whose) => void rt.people.place([peers.pendingAccess(accountReservation(identity))], whose),
       reset: (identity) => {
         peers.dropAccountReservation(accountReservation(identity))
         const row = peers.byEndpoint(identity)
-        // One paired by hand under a grant of its own is no part of what was refused, and keeps its level.
-        if (!row || notLetInByHand(row)) peers.forgetLevel(identity)
+        // One paired by hand under a grant of its own is no part of what was refused, and stays whose it is.
+        if (!row || notLetInByHand(row)) peers.forgetWhose(identity)
         if (row && (row.source === 'account' || row.accountGrant === ACCOUNT_PHONE))
           void pairing.dropAccountRow(row).catch(() => undefined)
       },
@@ -3112,10 +3051,13 @@ export class NetEngineService implements EngineDirectoryPort {
       peers,
       sessions,
       helper: () => this.helper,
-      policy: (node) => rt.policy.saved(node),
-      applyAccess: (node, fields) => {
-        if (peers.get(node)?.hadAccess) peers.update(node, { hadAccess: null })
-        rt.policy.set(node, { ...fields, blocked: false })
+      level: (node) => rt.people.personOf(node).level,
+      place: (node, whose) => this.place(node, whose),
+      raise: (node, level, chosen) => {
+        const person = rt.people.personOf(node)
+        if (isUnplaced(person, node)) return false
+        if (person.id !== ME && (chosen || person.level !== 'full')) rt.people.change(person.id, chosen ?? { level })
+        return true
       },
       granted: (node) => this.granted(node),
       // Over the other computer's own connection: this computer holds no address of it.
@@ -3162,29 +3104,19 @@ export class NetEngineService implements EngineDirectoryPort {
       }
     }, engineLimits().renewIntervalMs)
     timer.unref?.()
-    // A block, a device's editor switch, the work switch: tunnels without the right end at once.
+    // Whose a device is, or what they may do: what it opened without the right to it ends at once.
     const release = [
-      rt.policy.onChange(({ node }) => {
+      rt.people.onChange(({ after, nodes }) => {
         editor.reconcile()
-        this.tellAccess(node)
+        for (const node of nodes) {
+          if (!peers.serving(node)) continue
+          if (!after || after.level === 'off') this.stopServing(node)
+          this.tellAccess(node)
+        }
         this.changed()
-      }),
-      this.options.botDeviceAccess?.onChange(() => {
-        this.tellAccess()
-        this.changed()
-      }) ?? (() => undefined),
-      net.onWorkOnThreads(() => {
-        this.tellAccess()
-        editor.reconcile()
       })
     ]
     this.started = { rt, peers, sessions, timer, revocations, pairing, access, editor, release }
-    try {
-      this.options.botDeviceAccess?.migrateDeviceKeys()
-    } catch {
-      // An unwritable bot-access file must not stop networking.
-    }
-    // Drop late writes and tombstones after migrating the surviving bot preferences.
     peers.sweep()
     net.setEngineAuthorizer((name, caller) => this.authorizeEngine(name, caller))
     net.setEngineReach((node) => this.reachFor(node))
@@ -3470,35 +3402,6 @@ export class NetEngineService implements EngineDirectoryPort {
     if (needsUpdate(this.refusals?.get(row.endpoint.toLowerCase()), false))
       throw new NetError('update_needed')
     started.rt.access.check(caller.node, name, 'engine')
-  }
-
-  /**
-   * `bridge.policy` for an engine pairing: what it may do here, kept in the same table as v1 devices' and read on every
-   * call, so a change applies at once and nothing of the connection is touched. A block alone also ends what this
-   * computer runs for the device now. It saves the block alone: while it stands the level is the narrowest
-   * (`levelNow`), and its end gives back every setting as it was. `check` runs right before the save and throws to
-   * refuse it. `also`: the device's other pairings, which take the change in the same write.
-   */
-  async setPolicy(node: NodeId, change: NodePolicyChange, { check, also = [] }: { check?: () => void; also?: readonly NodeId[] } = {}): Promise<{ policy: BridgeNodePolicy }> {
-    const started = this.require()
-    const { policy, db } = started.rt
-    const nodes = [node, ...also]
-    for (const each of nodes) {
-      if (!started.peers.serving(each)) throw new NetError('bad_request', 'Unknown device.')
-      this.refuseCutOff(each)
-    }
-    check?.()
-    const blocking = change.blocked === true ? nodes.filter((each) => !policy.isBlocked(each)) : []
-    // Its access is chosen anew: what it had before is no news any more.
-    const chosen = Object.keys(change).some((key) => key !== 'blocked')
-    const [saved] = db.transaction(() =>
-      nodes.map((each) => {
-        if (chosen && started.peers.get(each)?.hadAccess) started.peers.update(each, { hadAccess: null })
-        return policy.set(each, change)
-      })
-    )
-    for (const each of blocking) this.stopServing(each)
-    return { policy: policyView(saved!) }
   }
 
   /** Saves a pairing (the end of the ceremony in later slices; tests pair directly). */
@@ -3972,7 +3875,6 @@ export class NetEngineService implements EngineDirectoryPort {
           name: row.name,
           caps: ['read', 'chat', 'write', 'terminal', 'settings'],
           kind: row.deviceKind ? 'phone' : 'computer',
-          policy: policyView(started.rt.policy.saved(row.localId)),
           self: false,
           keeper: false,
           connection: online ? 'connected' : 'disconnected',
@@ -4072,22 +3974,6 @@ export class NetEngineService implements EngineDirectoryPort {
   /** `bridge.access.there` for a pairing: what that computer lets this one do there now, over the connection that is up. */
   accessThere(node: NodeId): Promise<BridgeAccessThere> {
     return this.accessHeard.read(node)
-  }
-  /**
-   * This computer takes away some of what it may do on `node`; only that computer's owner gives it back. Done there, a
-   * request for more is taken back with it.
-   */
-  async lowerAccess(node: NodeId, level: AccessLevel, running?: Running): Promise<void> {
-    const started = this.require()
-    this.refuseCutOff(node)
-    if (!started.peers.serving(node)) throw new NetError('bad_request', 'Unknown device.')
-    const id = newId('rpc')
-    const reply = (await started.sessions
-      .client(node)
-      .rpc(ACCESS_LOWER_METHOD, { level, ...(running ? { running } : {}) }, { id, idem: id, deadlineMs: LOWER_DEADLINE_MS })) as RoutedReply
-    if (!reply.ok) throw refusalError(reply.error)
-    started.access.cancel(node)
-    await this.accessThere(node)
   }
   /**
    * The one status gate of a call to a pairing (`RoutedClient.reach`/`explain`), for what this service sends itself.
@@ -4262,7 +4148,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const started = this.require()
     const row = started.peers.serving(connection.peer)
     const self = started.rt.identity.self()
-    if (!self || connection.direction !== 'inbound') throw new NetError('policy_denied')
+    if (!self || connection.direction !== 'inbound') throw new NetError('forbidden')
     if (!row || !row.grant) {
       if (connection.endpoint && this.plus.account.awaiting(connection.endpoint)) throw new NetError('awaiting_approval')
       throw new NetError('revoked')

@@ -10,11 +10,11 @@ import type { MousseMainService } from '../../src/mms/MousseMainService'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { botTag } from '../../src/shared/botLink'
 import type { NodeId } from '../../src/shared/net'
-import { accessPreset } from '../../src/shared/net/accessPresets'
 import { qualifyId } from '../../src/shared/threadRef'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { PI } from '../run/phase6Fixture'
 import { ScriptedPi } from '../run/subagentWorld'
+import { give, own } from './people'
 
 type Told = { text: string; isError?: boolean }
 
@@ -25,11 +25,14 @@ describe('what arrives at a third computer', () => {
   /** Alpha is on the PC, Beta on the Mac, Loki on the laptop. */
   let alpha: string, beta: string, loki: string
   let macThread: string
+  /** The thread on the PC that an agent on the Mac writes to. */
+  let pcThread = ''
   const told = new Map<string, Told>()
   const held = new Map<string, () => void>()
-  /** Every word an agent on the Mac was given, and one on the laptop. */
+  /** Every word an agent on the Mac was given, one on the laptop, and one in `pcThread`. */
   let arrived = ''
   let onLaptop = ''
+  let onPc = ''
   let n = 0
 
   /** The agent of every turn: it does what its message says, with the tools of its own turn. */
@@ -38,13 +41,17 @@ describe('what arrives at a third computer', () => {
     drivers: [adapterDriver(new ScriptedPi(async ({ prompt, threadId, runId }) => {
       if (mms === mac.mms) arrived += `${prompt}\n`
       if (mms === laptop.mms) onLaptop += `${prompt}\n`
+      if (mms === pc.mms && threadId === pcThread) onPc += `${prompt}\n`
       const word = /\b(tell-\w+)\b(?![\s\S]*\btell-)/.exec(prompt)?.[1]
       if (prompt.includes('Hold on.')) return new Promise<string>((resolve) => held.set(runId, () => resolve('Done.')))
       if (!word) return 'Done.'
       const asks = word.startsWith('tell-ask')
-      if (mms !== (asks ? laptop : pc).mms) return 'Done.'
+      const onMac = word.startsWith('tell-mac')
+      if (mms !== (asks ? laptop : onMac ? mac : pc).mms) return 'Done.'
       const to = prompt.includes(`${word} the bot`) ? { thread: 'bot:Beta' } : { threadId: qualifyId(macOnPc, macThread) }
       const [tool, args] = asks ? ['message_parent', { content: 'Which branch? tell-reply' }]
+        : word === 'tell-mac1' ? ['message_parent', { content: 'Which branch?' }]
+        : word === 'tell-mac2' ? ['thread_send', { threadId: qualifyId(pcOnMac, pcThread), content: 'Said from the Mac.' }]
         : word === 'tell-start' ? ['thread_create', { kind: 'thread', computer: sam, title: 'On the laptop', message: 'tell-ask1' }]
         : word === 'tell-reply' ? ['thread_send', { threadId: JSON.parse(told.get('tell-start')!.text).threadId, content: 'Use main.' }]
         : ['thread_send', { ...to, content: `Said for ${word}.` }]
@@ -67,7 +74,9 @@ describe('what arrives at a third computer', () => {
     await fabric.connect(laptop, pcOnLaptop)
     await fabric.connect(pc, sam)
     await fabric.connect(pc, macOnPc)
-    for (const [c, node] of [[pc, sam], [mac, pcOnMac], [laptop, pcOnLaptop]] as const) c.mms.net.runtime().policy.set(node, { ...accessPreset('full').fields, agentReach: 'all' } as never)
+    give(pc, sam, 'full')
+    own(mac, pcOnMac)
+    give(laptop, pcOnLaptop, 'full')
     for (const c of [pc, mac, laptop]) {
       await c.mms.start()
       c.mms.settings.set({ provider: PI })
@@ -77,15 +86,14 @@ describe('what arrives at a third computer', () => {
       const host = (c.mms.personalBots as unknown as { host: BotEngineHost }).host
       host.models = { resolve: async () => ({ selection: PI }), markLimited: () => {} } as never
     }
-    const make = async (c: Computer, name: string, reaches: NodeId) => {
+    const make = async (c: Computer, name: string) => {
       const { bot } = await c.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: `${name} helps.`, clientRequestId: `make-${name}` })
-      c.mms.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [reaches] })
       c.mms.personalBots!.setFullTrust(bot.id, true)
       return bot.id
     }
-    alpha = await make(pc, 'Alpha', sam)
-    beta = await make(mac, 'Beta', pcOnMac)
-    loki = await make(laptop, 'Loki', pcOnLaptop)
+    alpha = await make(pc, 'Alpha')
+    beta = await make(mac, 'Beta')
+    loki = await make(laptop, 'Loki')
     macThread = mac.mms.threads.createThread('On the Mac').id
     await vi.waitFor(() => expect(pc.mms.personalBots!.tools.bots!.list(alpha, 'local').map((bot) => bot.name).sort()).toEqual(['Beta', 'Loki']), { timeout: 30_000 })
   }, 180_000)
@@ -136,6 +144,22 @@ describe('what arrives at a third computer', () => {
     expect(pc.mms.runEngine.listRuns(mine, { limit: 5 })).toHaveLength(2)
   }, 60_000)
 
+  it('from a thread the owner opened on the Mac by hand: it is told to write to the PC itself, and the PC takes that', async () => {
+    own(pc, macOnPc)
+    await fabric.connect(mac, pcOnMac)
+    const { thread } = await pc.dispatch('threads.create', { node: macOnPc, name: 'By hand' })
+    const there = qualifyId(macOnPc, mac.mms.threads.listAllThreads().find((one) => one.name === 'By hand')!.id)
+    expect(thread.id).toBe(there)
+    pcThread = pc.mms.threads.createThread('Written to').id
+    const say = (content: string) => pc.dispatch('orchestrator.send', { threadId: there, content, mode: 'agent', clientRequestId: `send-${++n}` })
+    await say('tell-mac1')
+    const { text } = await heard('tell-mac1')
+    expect(text).toContain('The user opened this thread from pc computer, so no thread there started it. If you need one there, message it with thread_send.')
+    await say('tell-mac2')
+    expect(JSON.parse((await heard('tell-mac2')).text)).toMatchObject({ runId: expect.any(String) })
+    await vi.waitFor(() => expect(onPc).toContain('Said from the Mac.'), { timeout: 15_000 })
+  }, 60_000)
+
   it('from a bot: the owner’s message, and nothing of Sam’s', async () => {
     // Named or tagged, Beta is refused in the same words at once: nothing says that a message waits for the Mac.
     const says = (text: string) => laptop.dispatch('bots.chat.send', { botId: qualifyId(pcOnLaptop, alpha), text, clientRequestId: `send-${++n}` })
@@ -166,7 +190,6 @@ describe('what arrives at a third computer', () => {
 
   it('whatever ends the bot’s turns does it as whoever asked, so nothing the owner’s turn has on the Mac is stopped as theirs', async () => {
     const { bot } = await pc.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Gamma', description: 'Helps.', clientRequestId: 'make-Gamma' })
-    pc.mms.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [sam] })
     const stopped = vi.spyOn(pc.mms.orchestrator, 'stopThread')
     for (const [method, params] of [['bots.chat.clear', {}], ['bots.memory.wipe', { keep: 'saved' }], ['bots.reset', {}], ['bots.delete', {}]] as const) {
       const before = new Set(held.keys())

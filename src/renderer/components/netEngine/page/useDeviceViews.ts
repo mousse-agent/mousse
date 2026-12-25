@@ -36,8 +36,7 @@ export function useDeviceViews({
       views: orderViews([
         ...deviceLinks(paired).map(({ device, others }): DeviceView => {
           const row = rowOf(device.node)
-          const policy = row?.policy ?? device.routePolicy
-          const facts = { device, others: others.map((other) => other.node), ways: pairWays(device, status), tried: triedOver(device), policy }
+          const facts = { device, others: others.map((other) => other.node), ways: pairWays(device, status), tried: triedOver(device) }
           return { ...engineView(facts, row, { current, now, place: HERE }), ...(row ? { row } : {}) }
         }),
         ...legacyListed(legacy.devices)

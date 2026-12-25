@@ -83,7 +83,7 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   // A banner of bots' messages: `rows[].botId`.
   'bots.tell': BOT_RULE,
   // ---------------------------------------------------------------- automations
-  // Every job: its bot (`bot`, `heldTo`), and a draft's id, its bot and the manager's thread.
+  // Every job: its bot (`bot`), and a draft's id, its bot and the manager's thread.
   'scheduled.updated': { keys: 'routed', ...jobPaths('jobs[]') },
   'scheduled.status': { keys: 'routed', ...SCHEDULER_STATUS },
   'scheduled.runEnded': { keys: 'routed', jobs: ['jobId'] },

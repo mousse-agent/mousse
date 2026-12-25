@@ -1,6 +1,5 @@
 import { NetError } from '../../shared/net/errors'
 import type { NodeDelegation, NodeId, Roster } from '../../shared/net'
-import type { BridgeNodePolicy } from '../../shared/net/local'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { SelfUpdateReport } from '../../shared/updates'
 import type { ComputerId } from '../../shared/ref'
@@ -24,7 +23,6 @@ export interface PeerRow {
   name?: string
   caps: string[]
   kind: string
-  policy: BridgeNodePolicy
   self: boolean
   keeper: boolean
   connection: string
@@ -205,7 +203,7 @@ export class PeerDirectory {
     }
   }
 
-  /** Display only. An alternate route still owns its policy and cached data. */
+  /** Display only. An alternate route still owns its cached data. */
   alternateRoutes(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId> {
     return this.engine()?.alternateRoutes?.(eligible) ?? new Set()
   }

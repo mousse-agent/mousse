@@ -13,6 +13,8 @@ import { LocalMmsClient, MmsProtocolServer } from '../../../src/mms/protocol'
 import type { NodeId } from '../../../src/shared/net'
 import type { EditorSshResult } from '../../../src/shared/net/local'
 import type { WindowsProcessHost } from '../../../src/mms/net/editor/endpoint/windowsHost'
+import type { Level } from '../../../src/shared/people'
+import { give } from '../../access/people'
 import { Fabric } from '../../netEngine/checks/harness'
 import { testHost } from './endpointBed'
 
@@ -58,8 +60,7 @@ export interface DaemonBed {
   ): ChildProcess & { output(): { stdout: string; stderr: string } }
   /** The arguments that name the bed's own ssh config. */
   sshArgs: string[]
-  allow(on: boolean): Promise<unknown>
-  block(on: boolean): Promise<unknown>
+  may(level: Level): Promise<void>
   close(): Promise<void>
 }
 
@@ -167,11 +168,10 @@ export async function daemonBed(): Promise<DaemonBed> {
   const bridgePort = (bridge.address() as { port: number }).port
 
   /** A change of what this computer may do on the owner. It can end their connection, so it is back when this resolves. */
-  const policy = async (change: { editor?: boolean; blocked?: boolean }): Promise<void> => {
-    await owner.dispatch('bridge.policy', { node: self, ...change }, true)
-    if (!change.blocked) await fabric.connect(caller, ownerOnCaller)
+  const may = async (level: Level): Promise<void> => {
+    give(owner, self, level)
+    if (level !== 'off') await fabric.connect(caller, ownerOnCaller)
   }
-  await policy({ editor: true })
   const prepared = (await client.request<EditorSshResult>('net.editor.ssh.prepare')) as Extract<
     EditorSshResult,
     { ok: true }
@@ -279,8 +279,7 @@ export async function daemonBed(): Promise<DaemonBed> {
       child.stderr!.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')))
       return Object.assign(child, { output: () => ({ stdout, stderr }) })
     },
-    allow: (on) => policy({ editor: on }),
-    block: (on) => policy({ blocked: on }),
+    may,
     async close() {
       for (const child of spawned) child.kill('SIGKILL')
       const windows = host as Partial<WindowsProcessHost>

@@ -124,7 +124,7 @@ describe('approval_respond (SPEC §15.1)', () => {
       expect(ledger.failed).not.toHaveBeenCalled()
     })
 
-    it.each<ApprovalRefusal>(['own_request', 'person_only', 'mode_forbids', 'agent_no_standing_grant', 'bridge_no_standing_grant', 'device_mode_forbids'])(
+    it.each<ApprovalRefusal>(['own_request', 'person_only', 'mode_forbids', 'agent_no_standing_grant', 'bridge_no_standing_grant'])(
       'a refusal by the rule (%s) is an error result that says why and leaves the request for the user',
       async (code) => {
         const { call, state, ledger } = await world()

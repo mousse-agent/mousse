@@ -103,10 +103,8 @@ export interface ComposerPermissionProps {
   disabled?: boolean
   /** `mode` was picked and is being applied where the thread runs (another computer): what the chip says meanwhile. */
   pending?: string
-  /** The most the picker offers: a subagent's lineage ceiling, or the limit a thread's computer gives this device. */
+  /** The most the picker offers: a subagent's lineage ceiling. */
   ceiling?: PermissionMode
-  /** Why nothing above `ceiling` is offered, when it is not a lineage. */
-  ceilingReason?: string
   onSelect: (mode: PermissionMode) => void
 }
 

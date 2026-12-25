@@ -22,7 +22,7 @@ import { qualifyId } from '../../../../src/shared/threadRef'
 import { threadRowAction, type Project, type Thread } from '../../../../src/shared/types'
 import { newGoal } from '../../../../src/shared/threadGoal'
 import { ListsSource } from '../../../../src/mms/bridge/live/lists'
-import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAccess'
+import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/hiddenBot'
 import { threadInFilter } from '../../../../src/renderer/lib/threadFilter'
 import { scriptedViews } from '../live/scriptedViews'
 

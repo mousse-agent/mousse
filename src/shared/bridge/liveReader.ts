@@ -46,7 +46,6 @@ export interface LiveReaderOptions {
 /** Answers that asking again does not change: the subject is not there, or not for this device. */
 const REFUSALS: ReadonlySet<string> = new Set([
   'forbidden',
-  'policy_denied',
   'stream_unknown',
   'revoked',
   'bad_request',
