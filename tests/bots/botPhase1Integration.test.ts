@@ -276,7 +276,7 @@ describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
 
   it('/clear deletes the chat and stops its turn; memory, history, work and schedules stay', async () => {
     const { botId, work, chatTurn } = await lived()
-    await w.engine.service.chatClear(botId)
+    await w.engine.service.chatClear(botId, 'local')
     expect(chat(botId)).toEqual([])
     expect(w.store.activation(chatTurn)).toMatchObject({ status: 'cancelled' })
     expect(w.store.activation(work)).toMatchObject({ status: 'running' })

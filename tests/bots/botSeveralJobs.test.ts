@@ -191,7 +191,7 @@ describe('a note reaches running work while it works', () => {
   it('Stop always wins: nothing goes in once the work is stopped, and its notes stay unread', async () => {
     const work = await runningWithSteer()
     f.bots.tools.work.note(botId, work.workId, 'Also check prices.')
-    await f.bots.service.workStop(botId, work.workId)
+    await f.bots.service.workStop(botId, work.workId, 'local')
     expect(work.prepared.steer!.peek()).toBeUndefined()
     expect(work.prepared.steer!.take()).toBeUndefined()
     expect(f.store.pendingWorkNotes(work.workId)).toHaveLength(1)

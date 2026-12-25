@@ -222,7 +222,7 @@ describe('a settle notice whose delivery failed is tried again', () => {
     const deliver = vi.fn(() => {
       if (refusals-- > 0) throw new Error('queue busy')
     })
-    const { service: s } = make(deliver, { remote: { reads: () => reads, launched: () => ({ computer: 'Laptop', title: 'Build' }), sentHops: () => 1 } })
+    const { service: s } = make(deliver, { remote: { reads: () => reads, launched: () => ({ computer: 'Laptop', title: 'Build' }), starterOf: () => 'local', sentHops: () => 1 } })
     const { watch } = s.watches.create({ messageKey: `m-${++seq}`, watcherThreadId: SENDER, watcherRunId: 'sender-run', watcherStopGeneration: 0, targetNode: 'laptop-node', targetThreadId: TARGET, runId, ttlMs: 60_000 })
     s.start()
     await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1))
@@ -239,7 +239,7 @@ describe('a settle notice whose delivery failed is tried again', () => {
     /** A watch on the message's own run there, `own`, with that computer's answers. */
     const watching = (reads: RemoteWatchReads) => {
       const deliver = vi.fn<SettleNoticeHost['deliver']>()
-      const { service: s } = make(deliver, { remote: { reads: () => reads, launched: () => ({ computer: 'Laptop', title: 'Build' }), sentHops: () => 1, needsInputRecheckMs: 1_000 } })
+      const { service: s } = make(deliver, { remote: { reads: () => reads, launched: () => ({ computer: 'Laptop', title: 'Build' }), starterOf: () => 'local', sentHops: () => 1, needsInputRecheckMs: 1_000 } })
       const { watch } = s.watches.create({ messageKey: `m-${++seq}`, watcherThreadId: SENDER, watcherRunId: 'sender-run', watcherStopGeneration: 0, targetNode: 'laptop-node', targetThreadId: TARGET, runId: 'own', ttlMs: 60_000 })
       s.start()
       return { deliver, service: s, watch, notices: () => deliver.mock.calls.map((call) => (call[1] as PlannedSettleNotice).item) }

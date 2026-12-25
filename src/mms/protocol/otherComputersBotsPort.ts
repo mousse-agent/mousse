@@ -77,6 +77,8 @@ export interface OtherComputersBotsPort {
   computerName(node: string): string | undefined
   /** The Mousse version a computer last said it runs, for a message that came from it; undefined when it never said. */
   computerVersion?(node: string): string | undefined
+  /** Why nothing this port's starter sends goes to `node` (`workExit`), as `send` would refuse it. Absent: everything goes. */
+  stays?(node: string): OtherComputerBotRefusal | undefined
   /**
    * Sends `message` to bot `botId` on `node`. `replayed`: that computer had the message already (a retry). Throws
    * `OtherComputerBotRefusal` when it did not go.

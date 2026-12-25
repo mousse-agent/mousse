@@ -106,7 +106,7 @@ describe('a run that could not reach its provider asks the monitor', () => {
     const activation = await ask()
     const { payload } = await start(f, activation.id)
     await finish(f, payload, 'failed', { outcome: { error: UNAVAILABLE } })
-    await f.bots.stop(activation.id)
+    await f.bots.stop(activation.id, 'local')
     await net.answer(false)
     expect(f.store.activation(activation.id)).toMatchObject({ status: 'cancelled', offline: false })
     expect(internetShown().posted).toEqual([])

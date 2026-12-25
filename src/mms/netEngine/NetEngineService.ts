@@ -2252,9 +2252,10 @@ export class NetEngineService implements EngineDirectoryPort {
     return (this.storedPairings()?.pairings(key) ?? []).map((node) => ({ node, blocked: policy!.isBlocked(node) }))
   }
 
-  /** Whether `node` is a phone, as its account or its own hello says. */
+  /** Whether `node` is a phone, as its account or its own hello says; with the engine off or still starting too. */
   isPhone(node: NodeId): boolean {
-    return this.started?.peers.serving(node)?.deviceKind === 'phone'
+    const row = this.storedPairings()?.get(node)
+    return !!row && isServingState(row.state) && row.deviceKind === 'phone'
   }
 
   /** Whether `node` is a phone whose bots the owner picked here (`botsPickedFor`). */

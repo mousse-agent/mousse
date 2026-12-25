@@ -4,7 +4,7 @@ import { botInvitationClaim, botInvitationLedger } from './bots/ownerInvitation'
 import { readSelfUpdateReport } from './updates/selfUpdateReport'
 import { remoteUpdatesFor } from './updates/remoteUpdates'
 import { UpdateRollouts } from './updates/rollout'
-import { commonStarter, readStarter } from '../shared/accessByPerson'
+import { commonStarter, readStarter, type Starter } from '../shared/accessByPerson'
 import { ROLLOUT_NOTIFY_KIND } from '../shared/updateRollout'
 import { tellMeOf } from '../shared/types'
 import { onSettingsSaved } from './settings/SettingsStore'
@@ -440,7 +440,7 @@ export class MmsProfileServices {
    * The bots of the owner's other computers, for the bots of this one (`bot_list`, `bot_send`): what this computer
    * keeps of their feeds, and a message sent to their computer. Set by the Bridge service with `botRouter`.
    */
-  otherComputersBots?: OtherComputersBotsPort
+  otherComputersBots?: (starter: Starter) => OtherComputersBotsPort
   /**
    * Another device's name as Settings, Devices names it, for words a bot says about it (an offer names the computer it
    * is for). Set by the Bridge service; absent while it is off.
@@ -659,7 +659,11 @@ export class MmsProfileServices {
   private readonly remoteBotWakes = new RemoteWakeThreads({
     reads: () => this.orchestrator.remoteWakeSource().reads(),
     describe: (node, remoteThreadId) => this.orchestrator.remoteWakeSource().describe(node, remoteThreadId),
-    wanted: (threadId) => this.personalBots?.waitsOnThread(threadId) ?? false,
+    // The reads are of one who may make them; when none may, the first one's refusal ends the wait.
+    wanted: (threadId) => {
+      const starters = this.personalBots?.waitingOnThread(threadId) ?? []
+      return starters.find((starter) => this.net.access.mayLeave(starter)) ?? starters[0]
+    },
     ended: (threadId, ended) => this.personalBots?.threadRunEnded(threadId, ended)
   })
 
@@ -1107,7 +1111,7 @@ export class MmsProfileServices {
       // What a bot's wakes wait on: one of the owner's threads it may see, and a pull request of one of their projects.
       // One on another computer is followed there (`remoteBotWakes`) and answered from what was last seen there.
       wakeThread: (from, threadId, runId, settled) => isQualifiedId(threadId) ? this.remoteBotWakes.state(threadId, runId) : wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
-      remoteWakeThread: (threadId) => this.remoteBotWakes.prime(threadId),
+      remoteWakeThread: (threadId, starter) => this.remoteBotWakes.prime(threadId, starter),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       // The threads a bot started (`startedByBotHere`: from its threads now, or naming it), hidden ones too, and how each
       // stands: the bot is busy while any of them works. Of those done, only the ones not archived and updated in the last
@@ -1147,7 +1151,7 @@ export class MmsProfileServices {
       }, threadId),
       harness,
       notifyEffects: () => this.orchestrator.notifyEffects(),
-      stopThread: (threadId, opts) => this.orchestrator.stopThread(threadId, 'user', { clientRequestId: `bot-stop:${threadId}:${Date.now()}`, ...(opts?.onlyLaunched ? { onlyLaunched: opts.onlyLaunched } : {}), ...(opts?.launchedSince ? { launchedSince: opts.launchedSince } : {}) }),
+      stopThread: (threadId, starter, opts) => this.orchestrator.stopThread(threadId, 'user', { starter, clientRequestId: `bot-stop:${threadId}:${Date.now()}`, ...(opts?.onlyLaunched ? { onlyLaunched: opts.onlyLaunched } : {}), ...(opts?.launchedSince ? { launchedSince: opts.launchedSince } : {}) }),
       // A resumed bot's due schedules are claimed at once; before the scheduler started this does nothing.
       settings: this.settings,
       settingsChanged: (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }),
@@ -1166,7 +1170,8 @@ export class MmsProfileServices {
       // A device's limit now, for a turn held to it; while Bridge is off it can't be read, and the saved limit holds.
       deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
       deviceLevel: (node) => this.botReach?.level(node),
-      otherComputersBots: () => this.otherComputersBots,
+      otherComputersBots: (starter) => this.otherComputersBots?.(starter),
+      mayReach: (starter, node) => this.net.access.mayLeave(starter) || this.net.access.sameStarter(starter, node as NodeId),
       // A bot of another computer, which can't send to this computer's threads, answered a thread here that messaged it:
       // a note from Mousse with the bot's words quoted, which starts a turn on an idle thread. Keyed by the answer.
       threadReply: ({ threadId, id, from, text }) => {
@@ -1954,6 +1959,10 @@ export class MmsProfileServices {
         return this.bridgeService.composition()
       }
     })
+    this.runEngine.store.setStarterAccess({
+      mayStart: (starter, by) => this.net.access.mayStart(starter, by),
+      sameStarter: (a, b) => this.net.access.sameStarter(a, b)
+    })
     this.deviceNicknames = new DeviceNicknames(this.homeDir)
     this.netEngine = new NetEngineService({
       nickname: (node) => this.deviceNicknames.get(node),
@@ -2071,7 +2080,7 @@ export class MmsProfileServices {
       // The delete's own request, and the other lifecycle calls, are not waited for; nor are requests of threads the
       // delete does not touch (`deleteGuard`).
       settle: (threadId, budgetMs) => this.waitForDeleteRequests(threadId, budgetMs).catch(() => undefined),
-      moveAside: (threadId, operationId) => this.moveDeletedThreadAside(threadId, operationId),
+      moveAside: (threadId, operationId, by) => this.moveDeletedThreadAside(threadId, operationId, by),
       restore: (threadId) => this.restoreThread(threadId),
       handWorktrees: (threadIds, owner, options) => this.handWorktreesToDeleted(threadIds, owner, options),
       worktreesHanded: () => this.storageCleanup.sweepDeletedSoon(),
@@ -2105,7 +2114,7 @@ export class MmsProfileServices {
         // (PR 6 §4). A stale, refused or replayed trash never gets here. A stop that does not finish
         // within its deadline is reported busy and nothing moves; the activations it ended stay ended,
         // since their stop is already under way. Context threads are retired only after the move.
-        if (this.personalBots && !(await this.personalBots.quiesceForTrash(owned.map((task) => task.taskId))))
+        if (this.personalBots && !(await this.personalBots.quiesceForTrash(owned.map((task) => task.taskId), this.trashedBy.get(record.taskId) ?? 'unknown')))
           throw new ResourceLifecycleError('busy', 'Cannot trash thread: the bot working in it is still stopping')
         // The final proof, now that the bot's turns have ended: no turn, and every lease free. A
         // stopped bot turn lets go of its lease as it unwinds, so that is waited for briefly.
@@ -2142,7 +2151,7 @@ export class MmsProfileServices {
         }
         // A second, idempotent pass once the threads moved; restoring never revives an activation.
         if (!restoring) {
-          try { this.personalBots?.afterTrash(owned.map((task) => task.taskId)) } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
+          try { this.personalBots?.afterTrash(owned.map((task) => task.taskId), this.trashedBy.get(record.taskId) ?? 'unknown') } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
         }
       },
       quiesceDisk: () => deleteStep('quiesceDisk', () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() })
@@ -2151,10 +2160,10 @@ export class MmsProfileServices {
     this.threadExpiry = new ThreadExpiryService({
       listThreads: () => this.threads.listAllThreads(),
       runInProgress: (threadId) => this.lifecycleOwnedTasks(threadId).some((task) => this.orchestrator.isTurnActive(task.taskId) || this.runEngine.getActiveRun(task.taskId) !== null),
-      stop: async (threadId) => { await this.orchestrator.stopThread(threadId, 'expired', { clearQueue: true }) },
+      stop: async (threadId) => { await this.orchestrator.stopThread(threadId, 'expired', { clearQueue: true, starter: 'local' }) },
       quiesce: (threadId) => {
         // What the expired threads launched on other computers is stopped there; nothing there is archived or deleted.
-        this.orchestrator.stopRemoteLaunches(this.lifecycleOwnedTasks(threadId).map((task) => task.taskId), 'expired')
+        this.orchestrator.stopRemoteLaunches(this.lifecycleOwnedTasks(threadId).map((task) => task.taskId), 'expired', 'local')
         // A question waiting for an answer and an open terminal are not a run: they end at expiry.
         for (const task of this.lifecycleOwnedTasks(threadId)) {
           this.questions.dismissAllForThread(task.taskId, 'stopped')
@@ -2195,7 +2204,7 @@ export class MmsProfileServices {
         await this.startupLifecycleDone
         await this.finishIncognitoMoves(threadId)
         const family = this.incognitoFamily(threadId)
-        this.orchestrator.stopRemoteLaunches(family, 'deleted')
+        this.orchestrator.stopRemoteLaunches(family, 'deleted', 'local')
         for (const taskId of family) {
           this.questions.dismissAllForThread(taskId, 'stopped')
           this.ptyManager.killByThreadId(taskId)
@@ -2663,9 +2672,9 @@ export class MmsProfileServices {
    * goes only once what it ran has ended.
    */
   private async archiveExpiredThread(threadId: string): Promise<void> {
-    if (!this.threads.getThread(threadId)?.archivedAt) await this.orchestrator.archiveThread(threadId, true, { waitForStop: true })
+    if (!this.threads.getThread(threadId)?.archivedAt) await this.orchestrator.archiveThread(threadId, true, { waitForStop: true, by: 'local' })
     this.threads.updateThreadMeta(threadId, { expiresAt: undefined, expiryStopsRun: undefined }, { touch: false })
-    this.orchestrator.threadExpiryChanged(threadId)
+    this.orchestrator.threadExpiryChanged(threadId, 'local')
     this.events.emit({ channel: 'threads:updated', data: this.threads.listAllThreads() })
   }
 
@@ -2683,21 +2692,29 @@ export class MmsProfileServices {
    * The move of a thread whose delete is recorded (`deleting`) into the trash (`ThreadDeleteDeps.moveAside`): a move a
    * stop cut short is finished, one already done is left as it is, and otherwise the folder moves now.
    */
-  private async moveDeletedThreadAside(taskId: string, operationId?: string): Promise<TaskLifecycleRecord> {
+  private async moveDeletedThreadAside(taskId: string, operationId?: string, by?: Starter): Promise<TaskLifecycleRecord> {
     const last = this.threads.lifecycleStore.require(taskId).operations.at(-1)
     if (last && !['completed', 'rejected'].includes(last.phase)) await this.lifecycle.recover(taskId)
-    else if (!(last?.kind === 'trash' && last.phase === 'completed')) await this.trashThread(taskId, operationId)
+    else if (!(last?.kind === 'trash' && last.phase === 'completed')) await this.trashThread(taskId, operationId, undefined, by)
     return this.threads.lifecycleStore.require(taskId)
   }
 
+  /** Who trashes a thread now, for the Stop of the bots' turns in it (`drain`); nobody once a restart finishes the move. */
+  private readonly trashedBy = new Map<string, Starter>()
+
   /** A move of the thread's folder into the trash (an older version's Trash, and the step of a delete). */
-  async trashThread(taskId: string, operationId?: string, expectedGeneration?: number): Promise<TaskLifecycleRecord> {
+  async trashThread(taskId: string, operationId?: string, expectedGeneration?: number, by: Starter = 'unknown'): Promise<TaskLifecycleRecord> {
     if (!this.threads.lifecycleStore.get(taskId)) this.threads.getThreadDir(taskId)
     // A trashed thread is not listed and cannot be written to, so its watch ends now, while its folder still resolves.
     this.pullRequestWatch.onEnded(taskId, 'trashed')
-    await this.lifecycle.trash({ taskId, operationId: this.resolveLifecycleOperationId(taskId, 'trash', operationId), expectedGeneration })
+    this.trashedBy.set(taskId, by)
+    try {
+      await this.lifecycle.trash({ taskId, operationId: this.resolveLifecycleOperationId(taskId, 'trash', operationId), expectedGeneration })
+    } finally {
+      this.trashedBy.delete(taskId)
+    }
     // What it launched on other computers is stopped there; nothing there is deleted.
-    this.orchestrator.stopRemoteLaunches([taskId], 'deleted')
+    this.orchestrator.stopRemoteLaunches([taskId], 'deleted', by)
     return this.threads.lifecycleStore.require(taskId)
   }
 
@@ -2845,7 +2862,7 @@ export class MmsProfileServices {
     const unfinished = new Set(this.runEngine.store.listNonTerminalRuns().map((run) => run.threadId))
     const stops = (async () => {
       for (const id of family.filter((member) => unfinished.has(member) || this.orchestrator.isTurnActive(member))) {
-        await this.orchestrator.stopThread(id, 'deleted', { clearQueue: true }).catch((error: unknown) => {
+        await this.orchestrator.stopThread(id, 'deleted', { clearQueue: true, starter: 'local' }).catch((error: unknown) => {
           console.warn('an incognito chat\'s thread could not be stopped', { threadId: id, error: error instanceof Error ? error.message : String(error) })
         })
       }

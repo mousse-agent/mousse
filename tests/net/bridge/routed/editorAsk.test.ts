@@ -36,8 +36,7 @@ async function owner(options: { name?: string; stillAsking?: (node: NodeId) => P
     ...(options.stillAsking ? { stillAsking: options.stillAsking } : {}),
     ...(options.allow ? { allow: options.allow } : {})
   })
-  asks.start()
-  cleanups.push(() => asks.close())
+  cleanups.push(o.policy.onChange(({ node }) => asks.accessChanged(node)), () => asks.close())
   o.f.mms.editorAsks = asks
   const node = o.f.callerNode
   const rows = () => audit.recent(100, node).filter((row) => row.method.startsWith('editor.ask'))

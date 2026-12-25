@@ -790,5 +790,15 @@ CREATE TABLE moved_commands(
 ALTER TABLE runs ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
 ALTER TABLE inbox ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
 `
+  },
+  {
+    // Who asked for what is kept until another computer takes it (`Starter`): the Stop of a thread launched there, and the
+    // archive and expiry of a subagent there. `restoreTextPayloads` takes the columns out again.
+    version: 44,
+    sql: `
+ALTER TABLE remote_launches ADD COLUMN stop_starter TEXT;
+ALTER TABLE remote_archive ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE remote_expiry ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
+`
   }
 ]

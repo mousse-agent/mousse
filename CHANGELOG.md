@@ -7,6 +7,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
+- A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
+- Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
+- Blocking a computer, or taking away its right to work here, now also ends its goals, schedules and wake-ups here, not only its replies and queued messages.
 - In a thread with its own worktree, the Files panel no longer shows the project folder's files for a moment at the end of every turn.
 - Watching a browser page from your phone or another computer, the first picture after its size changes is now the page at its new size, so a tap lands where you see it. Before, it could be the old one.
 - On a computer without a screen, a browser page no longer stays without a picture for agents and phones when its first picture was cancelled.

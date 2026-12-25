@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf } from '../../../run/appToolsFixture'
@@ -32,7 +32,7 @@ let policy: SqliteNodePolicy
 let shells: Spawned[]
 let seq = 0
 
-const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { remoteComputers: RemoteComputersPort }).remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => (t.caller.orchestrator as unknown as { computerNames: RemoteComputersPort & ComputerNames }).computerNames
 const nameOf = (): string => portOf().computers()!.find((entry) => entry.node === t.node)!.name
 
 beforeAll(async () => {

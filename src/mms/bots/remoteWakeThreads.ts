@@ -1,4 +1,7 @@
+import type { Starter } from '../../shared/accessByPerson'
 import { parseQualifiedId } from '../../shared/threadRef'
+import { STAYS_HERE } from '../access/workExit'
+import type { RemoteThreadAt } from '../orchestrator/RemoteLaunchedThreads'
 import type { RunWaitReply } from '../run/runWait'
 import type { WakeThreadState } from './wakeSources'
 
@@ -18,7 +21,7 @@ import type { WakeThreadState } from './wakeSources'
 
 /** What the follower needs of the routed reads. */
 export interface RemoteWakeReads {
-  follow(target: { node: string; computer: string; remoteThreadId: string }, request: { runId?: string; timeoutMs: number; signal?: AbortSignal; known?: boolean }): Promise<RunWaitReply>
+  follow(target: RemoteThreadAt, request: { runId?: string; timeoutMs: number; signal?: AbortSignal; known?: boolean }): Promise<RunWaitReply>
 }
 
 export interface RemoteWakeThreadsDeps {
@@ -26,8 +29,8 @@ export interface RemoteWakeThreadsDeps {
   reads(): RemoteWakeReads | undefined
   /** The computer's name, for refusals and the reads; and the thread's title when this computer launched it. */
   describe(node: string, remoteThreadId: string): { computer?: string; title?: string }
-  /** Whether a waiting wake still names the thread: its loop ends when none does. */
-  wanted(threadId: string): boolean
+  /** Whose waiting wake still names the thread, so whose reads they are; undefined: none does, and its loop ends. */
+  wanted(threadId: string): Starter | undefined
   /** A run of the thread ended there (or the thread became unreachable): the wakes on it look now. */
   ended(threadId: string, ended?: { status: string; runId?: string; endedAt?: string }): void
   now?: () => number
@@ -41,7 +44,7 @@ export interface RemoteWakeThreadsDeps {
 }
 
 /** Refusals that make the thread unreachable: that computer will not answer this one, or agents here may not work there. */
-const ENDS: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_allowed', 'computer_not_used', 'computer_needs_update', 'outside_agent_reach', 'remote_thread_not_found', 'remote_thread_gone', 'unknown_computer'])
+const ENDS: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_allowed', 'computer_not_used', 'computer_needs_update', 'outside_agent_reach', 'remote_thread_not_found', 'remote_thread_gone', 'unknown_computer', STAYS_HERE])
 /** Refusals that say the thread is gone there (deleted, or made private): the wakes on it end so. */
 const GONE: ReadonlySet<string> = new Set(['remote_thread_not_found', 'remote_thread_gone'])
 const DEFAULT_SLICE_MS = 10 * 60_000
@@ -70,10 +73,11 @@ export class RemoteWakeThreads {
 
   /**
    * Reads the thread there once, keeps what it saw and starts following it: what a wake being set needs now. A refusal
-   * comes back as `unreachable`, with the reason in `problem`; a computer that does not answer throws.
+   * comes back as `unreachable`, with the reason in `problem`; a computer that does not answer throws. `starter`: whoever
+   * started the turn that sets the wake.
    */
-  async prime(threadId: string): Promise<WakeThreadState & { problem?: string }> {
-    const target = this.target(threadId)
+  async prime(threadId: string, starter: Starter): Promise<WakeThreadState & { problem?: string }> {
+    const target = this.target(threadId, starter)
     if (!target) return { state: 'unreachable', problem: `${threadId} does not name a thread on another computer.` }
     const reads = this.deps.reads()
     if (!reads) throw Object.assign(new Error('Connecting to your other computers is turned off on this computer.'), { code: 'remote_unavailable' })
@@ -86,7 +90,7 @@ export class RemoteWakeThreads {
     }
     const seen = this.apply(threadId, reply)
     // The wake is saved only after this returns: its loop follows once before it asks whether a wake still waits.
-    this.ensure(threadId, { grace: true })
+    this.ensure(threadId, { primedBy: starter })
     return seen
   }
 
@@ -126,10 +130,10 @@ export class RemoteWakeThreads {
     return state.title ? { title: state.title } : {}
   }
 
-  private target(threadId: string): { node: string; computer: string; remoteThreadId: string } | undefined {
+  private target(threadId: string, starter: Starter): RemoteThreadAt | undefined {
     const ref = parseQualifiedId(threadId)
     if (!ref) return undefined
-    return { node: ref.node, remoteThreadId: ref.id, computer: this.deps.describe(ref.node, ref.id).computer ?? 'that computer' }
+    return { node: ref.node, remoteThreadId: ref.id, computer: this.deps.describe(ref.node, ref.id).computer ?? 'that computer', starter }
   }
 
   /** What a reply says of the thread, kept; a run seen ending is recorded with its outcome. */
@@ -163,8 +167,8 @@ export class RemoteWakeThreads {
     return (this.deps.now ?? Date.now)()
   }
 
-  private ensure(threadId: string, start: { grace?: boolean; runId?: string } = {}): void {
-    if (this.stopped || this.loops.has(threadId) || !this.target(threadId)) return
+  private ensure(threadId: string, start: { primedBy?: Starter; runId?: string } = {}): void {
+    if (this.stopped || this.loops.has(threadId) || !parseQualifiedId(threadId)) return
     const controller = new AbortController()
     this.loops.set(threadId, controller)
     void this.run(threadId, controller.signal, start)
@@ -190,20 +194,21 @@ export class RemoteWakeThreads {
     })
   }
 
-  private async run(threadId: string, signal: AbortSignal, start: { grace?: boolean; runId?: string }): Promise<void> {
+  private async run(threadId: string, signal: AbortSignal, start: { primedBy?: Starter; runId?: string }): Promise<void> {
     const retryMs = this.deps.retryMs ?? DEFAULT_RETRY_MS
     const maxRetryMs = this.deps.maxRetryMs ?? DEFAULT_MAX_RETRY_MS
     let failures = 0
-    let grace = start.grace === true
+    let primedBy = start.primedBy
     let firstRun = start.runId
     while (!signal.aborted && !this.stopped) {
-      const asked = grace
-      grace = false
-      if (!asked && !this.deps.wanted(threadId)) {
+      // Asked at every round: the wake that waited before may be gone, and another person's left.
+      const starter = primedBy ?? this.deps.wanted(threadId)
+      primedBy = undefined
+      if (!starter) {
         this.seen.delete(threadId)
         return
       }
-      const target = this.target(threadId)!
+      const target = this.target(threadId, starter)!
       const reads = this.deps.reads()
       if (!reads) {
         await this.pause(Math.min(retryMs * 2 ** failures++, maxRetryMs), signal)

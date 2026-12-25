@@ -15,7 +15,7 @@ import type { SubagentHoldReason } from '../../../shared/subagents'
 import { BOT_WORK_ROW_SQL } from './botWork'
 import { DIRECT_FORK_ROW_SQL, isDirectForkDelegation, shareReviewReply } from './forkedSubagent'
 import { isRemoteStandIn } from './remoteSubagents'
-import { FOLLOW_UP_SOURCES } from './sources'
+import { FOLLOW_UP_SOURCES, senderOf } from './sources'
 
 /**
  * A subagent's result waits for its own work (issue #142). A delegation P -> C stays `running`
@@ -328,9 +328,9 @@ export function recordRunResultText(store: RunStore, run: RunRecord, text: strin
       RESULT_SOURCES.has(run.source) &&
       store.db.statement(`SELECT 1 FROM thread_lineage WHERE thread_id = ? AND relationship = 'subagent'`).get(run.threadId)
     if (!subagent) {
-      // A person's message sent from another of the user's computers (`run.sent_from`): that computer may wait for its
+      // A message sent from another computer: that computer may wait for its
       // reply (`runs.wait`, as the command line's one-shot send does). A shorter copy is kept than a subagent's.
-      if (!sentFromAnotherComputer(store, run)) return
+      if (!senderOf(run)) return
       max = REMOTE_SEND_RESULT_MAX_CHARS
     }
   }
@@ -348,15 +348,6 @@ export function recordRunResultText(store: RunStore, run: RunRecord, text: strin
  * characters), so it can tell the reply was longer.
  */
 export const REMOTE_SEND_RESULT_MAX_CHARS = 8_000
-
-/** Whether an authenticated routed send from another computer started the run (`run.sent_from`). */
-function sentFromAnotherComputer(store: RunStore, run: Pick<RunRecord, 'threadId' | 'runId'>): boolean {
-  return Boolean(
-    store.db
-      .statement("SELECT 1 FROM thread_events WHERE thread_id = ? AND run_id = ? AND type = 'run.sent_from' LIMIT 1")
-      .get(run.threadId, run.runId)
-  )
-}
 
 /** Whether the run is a bot subagent's turn (its delegation carries a bot). */
 function botSubagentRun(store: RunStore, runId: string): boolean {

@@ -1,0 +1,159 @@
+/**
+ * What work started on the PC brings to a third computer, seen there (docs/plans/access-by-person.md, rule 3). Three real
+ * daemons over the engine: the PC, Sam's laptop and the owner's Mac. The laptop and the Mac know nothing of each other,
+ * and everything enters through the calls of a window or of an agent's tools: nothing here asks the way out itself.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
+import type { Starter } from '../../src/shared/accessByPerson'
+import type { MousseMainService } from '../../src/mms/MousseMainService'
+import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { botTag } from '../../src/shared/botLink'
+import type { NodeId } from '../../src/shared/net'
+import { accessPreset } from '../../src/shared/net/accessPresets'
+import { qualifyId } from '../../src/shared/threadRef'
+import { Fabric, type Computer } from '../netEngine/checks/harness'
+import { PI } from '../run/phase6Fixture'
+import { ScriptedPi } from '../run/subagentWorld'
+
+type Told = { text: string; isError?: boolean }
+
+describe('what arrives at a third computer', () => {
+  const fabric = new Fabric()
+  let pc: Computer, mac: Computer, laptop: Computer
+  let sam: NodeId, pcOnLaptop: NodeId, pcOnMac: NodeId, macOnPc: NodeId
+  /** Alpha is on the PC, Beta on the Mac, Loki on the laptop. */
+  let alpha: string, beta: string, loki: string
+  let macThread: string
+  const told = new Map<string, Told>()
+  const held = new Map<string, () => void>()
+  /** Every word an agent on the Mac was given. */
+  let arrived = ''
+  let n = 0
+
+  /** The agent of every turn: it does what its message says, with the tools of its own turn. */
+  const agent = (mms: MousseMainService) => testHarness({
+    // Every call goes through Mousse's own registry, which holds a bot to its permissions.
+    drivers: [adapterDriver(new ScriptedPi(async ({ prompt, threadId, runId }) => {
+      if (mms === mac.mms) arrived += `${prompt}\n`
+      const word = /\b(tell-\w+)\b(?![\s\S]*\btell-)/.exec(prompt)?.[1]
+      if (prompt.includes('Hold on.')) return new Promise<string>((resolve) => held.set(runId, () => resolve('Done.')))
+      if (!word || mms !== pc.mms) return 'Done.'
+      const to = prompt.includes(`${word} the bot`) ? { thread: 'bot:Beta' } : { threadId: qualifyId(macOnPc, macThread) }
+      const out = await mms.orchestrator.mcpToolRegistry().call('thread_send', { ...to, content: `Said for ${word}.`, clientRequestId: `req-${word}` }, {
+        credential: { threadId, runId, provider: 'codex', accessLevel: 'manage', binding: 'drained_turn', current: () => true } as never,
+        toolCallId: `call-${word}`,
+        signal: new AbortController().signal
+      })
+      told.set(word, { text: out.text, ...(out.isError ? { isError: true } : {}) })
+      return 'Told.'
+    }), { toolControl: 'exact', botControl: 'exact' })],
+    profileHome: mms.getProfileHomeDir()
+  })
+
+  beforeAll(async () => {
+    ;[pc, mac, laptop] = [await fabric.computer('pc'), await fabric.computer('mac'), await fabric.computer('laptop')]
+    ;({ callerOnOwner: sam, ownerOnCaller: pcOnLaptop } = await fabric.pair(pc, laptop))
+    ;({ callerOnOwner: pcOnMac, ownerOnCaller: macOnPc } = await fabric.pair(mac, pc))
+    await fabric.settle()
+    await fabric.connect(laptop, pcOnLaptop)
+    await fabric.connect(pc, sam)
+    await fabric.connect(pc, macOnPc)
+    for (const [c, node] of [[pc, sam], [mac, pcOnMac], [laptop, pcOnLaptop]] as const) c.mms.net.runtime().policy.set(node, { ...accessPreset('full').fields, agentReach: 'all' } as never)
+    for (const c of [pc, mac, laptop]) {
+      await c.mms.start()
+      c.mms.settings.set({ provider: PI })
+      c.mms.orchestrator.setHarness(agent(c.mms))
+      vi.spyOn(c.mms.harness, 'checkPolicy').mockReturnValue({ ok: true })
+      vi.spyOn(c.mms.harness, 'nativeToolNames').mockReturnValue({ ok: true, names: [] })
+      const host = (c.mms.personalBots as unknown as { host: BotEngineHost }).host
+      host.models = { resolve: async () => ({ selection: PI }), markLimited: () => {} } as never
+    }
+    const make = async (c: Computer, name: string, reaches: NodeId) => {
+      const { bot } = await c.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: `${name} helps.`, clientRequestId: `make-${name}` })
+      c.mms.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [reaches] })
+      c.mms.personalBots!.setFullTrust(bot.id, true)
+      return bot.id
+    }
+    alpha = await make(pc, 'Alpha', sam)
+    beta = await make(mac, 'Beta', pcOnMac)
+    loki = await make(laptop, 'Loki', pcOnLaptop)
+    macThread = mac.mms.threads.createThread('On the Mac').id
+    await vi.waitFor(() => expect(pc.mms.personalBots!.tools.bots!.list(alpha, 'local').map((bot) => bot.name).sort()).toEqual(['Beta', 'Loki']), { timeout: 30_000 })
+  }, 180_000)
+  afterEach(() => { for (const end of held.values()) end() })
+  afterAll(async () => { await fabric.close() }, 60_000)
+
+  const heard = async (word: string): Promise<Told> => {
+    await vi.waitFor(() => expect(told.has(word)).toBe(true), { timeout: 20_000 })
+    return told.get(word)!
+  }
+
+  it('from a thread: the owner’s message, and nothing of Sam’s', async () => {
+    const [mine, theirs] = ['Mine', 'Sam’s'].map((name) => pc.mms.threads.createThread(name).id) as [string, string]
+    for (const id of [mine, theirs]) pc.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
+    await laptop.dispatch('orchestrator.send', { threadId: qualifyId(pcOnLaptop, theirs), content: 'tell-sam1 the thread', mode: 'agent', clientRequestId: `send-${++n}` })
+    expect((await heard('tell-sam1')).text).toContain('Start this from a thread on laptop')
+    await pc.dispatch('orchestrator.send', { threadId: mine, content: 'tell-me1 the thread', mode: 'agent', clientRequestId: `send-${++n}` })
+    await heard('tell-me1')
+    await vi.waitFor(() => expect(arrived).toContain('Said for tell-me1.'), { timeout: 15_000 })
+    // A tag of Beta in the thread's message, passed on by its agent.
+    const chip = botTag(qualifyId(macOnPc, beta), 'Beta')
+    await laptop.dispatch('orchestrator.send', { threadId: qualifyId(pcOnLaptop, theirs), content: `${chip} tell-sam5 the bot`, mode: 'agent', clientRequestId: `send-${++n}` })
+    expect((await heard('tell-sam5')).text).toContain('Start this from a thread on laptop')
+    await pc.dispatch('orchestrator.send', { threadId: mine, content: `${chip} tell-me5 the bot`, mode: 'agent', clientRequestId: `send-${++n}` })
+    await vi.waitFor(() => expect(arrived).toContain('Said for tell-me5.'), { timeout: 15_000 })
+    expect(arrived).not.toMatch(/tell-sam[15]/)
+  }, 60_000)
+
+  it('from a bot: the owner’s message, and nothing of Sam’s', async () => {
+    // Named or tagged, Beta is refused in the same words at once: nothing says that a message waits for the Mac.
+    const says = (text: string) => laptop.dispatch('bots.chat.send', { botId: qualifyId(pcOnLaptop, alpha), text, clientRequestId: `send-${++n}` })
+    for (const [word, text] of [['tell-sam2', 'tell-sam2 the bot'], ['tell-sam4', `${botTag(qualifyId(macOnPc, beta), 'Beta')} tell-sam4 the bot`]] as const) {
+      await says(text)
+      expect((await heard(word)).text, word).toContain('Start this from a thread on laptop')
+    }
+    // Were Beta listed to Sam's turn, the message itself is held.
+    const bots = pc.mms.personalBots as unknown as { elsewhereNow(starter: Starter): unknown }
+    const asOwner = bots.elsewhereNow.bind(bots, 'local')
+    const listed = vi.spyOn(bots, 'elsewhereNow').mockImplementation(asOwner)
+    await laptop.dispatch('bots.chat.send', { botId: qualifyId(pcOnLaptop, alpha), text: 'tell-sam3 the bot', clientRequestId: `send-${++n}` })
+    expect((await heard('tell-sam3')).text).toContain('Start this from a thread on laptop')
+    listed.mockRestore()
+    await pc.dispatch('bots.chat.send', { botId: alpha, text: 'tell-me2 the bot', clientRequestId: `send-${++n}` })
+    await heard('tell-me2')
+    await vi.waitFor(() => expect(arrived).toContain('Said for tell-me2.'), { timeout: 15_000 })
+    expect(arrived).not.toMatch(/tell-sam[234]/)
+  }, 60_000)
+
+  it('from a chat of a bot on the laptop: the tag the owner wrote there from the PC, and not one written on the laptop', async () => {
+    const chip = botTag(qualifyId(macOnPc, beta), 'Beta')
+    await laptop.dispatch('bots.chat.send', { botId: loki, text: `${chip} from the laptop`, clientRequestId: `send-${++n}` })
+    await pc.dispatch('bots.chat.send', { botId: qualifyId(sam, loki), text: `${chip} from the PC`, clientRequestId: `send-${++n}` })
+    await vi.waitFor(() => expect(arrived).toContain('from the PC'), { timeout: 20_000 })
+    expect(arrived).not.toContain('from the laptop')
+  }, 60_000)
+
+  it('whatever ends the bot’s turns does it as whoever asked, so nothing the owner’s turn has on the Mac is stopped as theirs', async () => {
+    const { bot } = await pc.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Gamma', description: 'Helps.', clientRequestId: 'make-Gamma' })
+    pc.mms.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [sam] })
+    const stopped = vi.spyOn(pc.mms.orchestrator, 'stopThread')
+    for (const [method, params] of [['bots.chat.clear', {}], ['bots.memory.wipe', { keep: 'saved' }], ['bots.reset', {}], ['bots.delete', {}]] as const) {
+      const before = new Set(held.keys())
+      await pc.dispatch('bots.chat.send', { botId: bot.id, text: 'Hold on.', clientRequestId: `send-${++n}` })
+      const runId = await vi.waitFor(() => {
+        const started = [...held.keys()].find((id) => !before.has(id))
+        expect(started).toBeDefined()
+        return started!
+      }, { timeout: 15_000 })
+      stopped.mockClear()
+      const done = laptop.dispatch(method, { botId: qualifyId(pcOnLaptop, bot.id), ...params })
+      await vi.waitFor(() => expect(stopped, method).toHaveBeenCalled(), { timeout: 15_000 })
+      expect(stopped.mock.calls.map(([, , options]) => options?.starter), method).toEqual([sam])
+      // This agent notices a stop only when it answers.
+      held.get(runId)!()
+      await done
+    }
+    stopped.mockRestore()
+  }, 90_000)
+})

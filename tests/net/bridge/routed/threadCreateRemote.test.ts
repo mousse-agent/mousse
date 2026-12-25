@@ -12,6 +12,7 @@
  * - no project there: the launcher's thread has none, projectId null from a thread in a project, that computer with no
  *   projects at all, and no project with a new worktree (refused).
  */
+import { exitOver } from '../../../access/openExit'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,7 +23,7 @@ import type { BotAuthority, BotThreads } from '../../../../src/shared/bots/perso
 import { OWNER_ASK_REQUEST_PREFIX } from '../../../../src/mms/bots/ownerAsks'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { RemoteThreadLaunches } from '../../../../src/mms/orchestrator/RemoteThreadLaunches'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
@@ -69,7 +70,7 @@ function clone(source: { path: string; remote: string }): string {
   return path
 }
 
-const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { remoteComputers: RemoteComputersPort }).remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => (t.caller.orchestrator as unknown as { computerNames: RemoteComputersPort & ComputerNames }).computerNames
 const launchesOf = (): RemoteThreadLaunches => (t.caller.orchestrator as unknown as { remoteLaunches: RemoteThreadLaunches }).remoteLaunches
 
 beforeAll(async () => {
@@ -207,7 +208,9 @@ describe('thread_create on another computer (issue #1160)', () => {
     let allowed = false
     const fresh = new RemoteThreadLaunches({
       records: t.caller.runEngine.remoteLaunches,
-      port: () => port,
+      names: () => port,
+      exit: () => exitOver(port),
+      starterOf: () => 'local',
       mayAdvance: () => allowed,
       launched: (record) => notes.push(record.creationKey)
     })
@@ -520,7 +523,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       })
       const started = await create({ clientRequestId: 'send-target' })
       expect(started.body).toMatchObject({ permissionMode: 'full' })
-      const target = host.remoteThreads!.reach(chat.id, started.body.threadId)
+      const target = host.remoteThreads!.reach({ threadId: chat.id, runId }, started.body.threadId)
       if (!target.ok) throw new Error('Missing target')
       const actor = { kind: 'agent' as const, threadId: chat.id, runId, toolCallId: 'saved-send' }
       await expect(host.remoteThreads!.send(target, { content: 'Check the project.' }, { actor, clientRequestId: key })).resolves.toMatchObject({ status: 'sent' })

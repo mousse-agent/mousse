@@ -2117,7 +2117,12 @@ export class BotStore {
 
   /** Work goes on for somebody else from now on (they answered it): what it does next is theirs. */
   setStarter(id: string, starter: Starter): void {
-    this.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.starter', ?) WHERE id = ?", starter, id)
+    this.run("UPDATE bot_activations SET trigger_json = json_remove(json_set(trigger_json, '$.starter', ?), '$.nextStarter') WHERE id = ?", starter, id)
+  }
+
+  /** Whose the activation is from its next turn on; the turn that runs now stays its own starter's. */
+  setNextStarter(id: string, starter: Starter): void {
+    this.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.nextStarter', ?) WHERE id = ?", starter, id)
   }
 
   /** A running activation waits for the internet, or no longer does. False when it is not running (or did not wait). */

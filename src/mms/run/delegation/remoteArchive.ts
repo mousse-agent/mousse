@@ -1,3 +1,4 @@
+import { readStarter, type Starter } from '../../../shared/accessByPerson'
 import { str, type Row } from '../db/rows'
 import type { RunStore } from '../RunStore'
 
@@ -19,6 +20,8 @@ export interface RemoteArchiveRecord {
   remoteThreadId: string
   /** What it must be there. */
   archived: boolean
+  /** Whoever asked for it. */
+  starter: Starter
   /** Rises with each change, so a change is never mistaken for an older one already sent. */
   generation: number
   /** Rises when that computer refused a send of this change for now (still working there): the next send is a new request. */
@@ -36,6 +39,7 @@ function fromRow(row: Row): RemoteArchiveRecord {
     node: String(row.node),
     remoteThreadId: String(row.remote_thread_id),
     archived: Number(row.archived) === 1,
+    starter: readStarter(row.starter),
     generation: Number(row.generation),
     attempt: Number(row.attempt ?? 0),
     state: row.state === 'pending' ? 'pending' : row.state === 'left_open' ? 'left_open' : 'sent',
@@ -59,7 +63,7 @@ export class RemoteArchiveRecords {
    * again with a higher generation. A subagent with no row is given one only to archive: a thread there that was never
    * archived from here needs no unarchive. Returns whether the row is pending now.
    */
-  want(input: { childThreadId: string; node: string; remoteThreadId: string; archived: boolean }): boolean {
+  want(input: { childThreadId: string; node: string; remoteThreadId: string; archived: boolean; starter: Starter }): boolean {
     const now = this.now()
     const flag = input.archived ? 1 : 0
     const current = this.get(input.childThreadId)
@@ -67,20 +71,20 @@ export class RemoteArchiveRecords {
       if (!input.archived) return false
       this.store.db
         .statement(
-          `INSERT INTO remote_archive(child_thread_id, node, remote_thread_id, archived, generation, state, created_at, updated_at)
-           VALUES(?, ?, ?, 1, 1, 'pending', ?, ?)`
+          `INSERT INTO remote_archive(child_thread_id, node, remote_thread_id, archived, starter, generation, state, created_at, updated_at)
+           VALUES(?, ?, ?, 1, ?, 1, 'pending', ?, ?)`
         )
-        .run(input.childThreadId, input.node, input.remoteThreadId, now, now)
+        .run(input.childThreadId, input.node, input.remoteThreadId, input.starter, now, now)
       return true
     }
     // The same wish, already sent or on its way: nothing new. One left open is tried again: the person asked again.
     if (current.archived === input.archived && current.state !== 'left_open') return current.state === 'pending'
     this.store.db
       .statement(
-        `UPDATE remote_archive SET archived = ?, remote_thread_id = ?, generation = generation + 1, attempt = 0, state = 'pending', last_error = NULL, updated_at = ?
+        `UPDATE remote_archive SET archived = ?, starter = ?, remote_thread_id = ?, generation = generation + 1, attempt = 0, state = 'pending', last_error = NULL, updated_at = ?
          WHERE child_thread_id = ?`
       )
-      .run(flag, input.remoteThreadId, now, input.childThreadId)
+      .run(flag, input.starter, input.remoteThreadId, now, input.childThreadId)
     return true
   }
 

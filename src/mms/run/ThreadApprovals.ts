@@ -1,3 +1,4 @@
+import type { Starter } from '../../shared/accessByPerson'
 import { redactSecrets } from '../../shared/errors'
 import { isPermissionMode, isStricter, narrowPermissionMode, type PermissionAction, type PermissionMode } from '../../shared/permissionMode'
 import type { UserQuestionAnswers } from '../../shared/types'
@@ -576,11 +577,13 @@ export class ThreadApprovals {
    * The answers a message's run takes with it (SPEC §17.3): the answered requests of a dead run that no turn has been
    * given yet, so none is left undelivered. Nothing while any request of the thread still waits: a message never answers
    * one, and it waits for the person's answer (the continue turn then delivers the group). Read in the send's own
-   * admission transaction; the caller binds the ids to the message's run (`bindDelivery`).
+   * admission transaction; the caller binds the ids to the message's run (`bindDelivery`). Only those of runs `starter`
+   * started: somebody else's wait for a turn of theirs.
    */
-  deliveryForSend(threadId: string): string[] {
+  deliveryForSend(threadId: string, starter: Starter): string[] {
     if (this.listPending(threadId).length) return []
-    return select(this.store, "thread_id = ? AND status = 'answered' AND delivered_at IS NULL AND answer_path = 'continue'", threadId).map((row) => row.requestId)
+    return select(this.store, "thread_id = ? AND status = 'answered' AND delivered_at IS NULL AND answer_path = 'continue'", threadId)
+      .filter((row) => this.store.sharesRun(row.runId, starter)).map((row) => row.requestId)
   }
 
   /**

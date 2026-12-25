@@ -74,7 +74,7 @@ describe('bot chat search', () => {
     expect(f.bots.service.searchChats('skydivingsecret')).toEqual([])
 
     // Deleted bot is excluded.
-    await f.bots.service.delete(atlasId)
+    await f.bots.service.delete(atlasId, 'local')
     expect(f.bots.service.searchChats('Atlas')).toEqual([])
   })
 

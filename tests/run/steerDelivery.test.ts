@@ -153,7 +153,7 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     const thread = d.store.createThread('Steer', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
     let sends = 0
-    const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
+    const send = (text: string) => d.orch.send(text, false, { starter: 'local', threadId: thread.id, clientRequestId: `send-${++sends}` })
     const queue = () => d.engine.queue.list(thread.id)
     const pending = () => d.orch.listQueue(thread.id).map((item) => item.content)
     const userRows = (): ChatMessage[] => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && !message.hidden)

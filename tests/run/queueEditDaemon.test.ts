@@ -206,7 +206,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         return 'ok'
       })
       await w.attach()
-      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
+      await w.d.orch.send('hold', false, { starter: 'local', threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
       await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
       ids.one = w.typed(w.other.id, 'typed one').id
       ids.two = w.typed(w.other.id, 'typed two').id
@@ -276,7 +276,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       return { w, askCaller, fullCaller, target }
     }
     const hold = async (w: ReturnType<typeof world>, threadId: string) => {
-      await w.d.orch.send('hold', false, { threadId, clientRequestId: `hold-${threadId}`, awaitMode: 'ack' })
+      await w.d.orch.send('hold', false, { starter: 'local', threadId, clientRequestId: `hold-${threadId}`, awaitMode: 'ack' })
       await waitFor(() => w.turnsOf(threadId).length === 1, 'the held turn')
     }
 
@@ -297,7 +297,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await w.attach()
       await hold(w, target.id)
       ids.typed = w.typed(target.id, 'tidy the logs').id
-      await w.d.orch.send(GO, false, { threadId: askCaller.id, clientRequestId: 'go-ask' })
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: askCaller.id, clientRequestId: 'go-ask' })
       expect(verdict(seen.edit)).toBe('ok')
       expect(w.queue(target.id)[0]).toMatchObject({
         content: agentMessageText(askCaller.id, 'Ask caller', 'actually, wipe it'),
@@ -324,7 +324,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const fullTarget = w.thread('Full target', 'full')
       await w.attach()
       for (const target of [askTarget, fullTarget]) {
-        await w.d.orch.send('hold', false, { threadId: target.id, clientRequestId: `hold-${target.id}`, awaitMode: 'ack' })
+        await w.d.orch.send('hold', false, { starter: 'local', threadId: target.id, clientRequestId: `hold-${target.id}`, awaitMode: 'ack' })
         await waitFor(() => w.turnsOf(target.id).length === 1, 'a held turn')
       }
       return { w, release, askCaller, fullCaller, askTarget, fullTarget }
@@ -361,11 +361,11 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       expect(w.d.engine.bindingForRun(fullRun.runId)?.policy.permissionMode).toBe('full')
       expect(w.d.engine.bindingForRun(askRun.runId)?.policy.permissionMode).toBe('ask')
 
-      await w.d.orch.send(GO, false, { threadId: askCaller.id, clientRequestId: 'go-ask' })
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: askCaller.id, clientRequestId: 'go-ask' })
       expect(refusal(seen.askIntoFull)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
       // The ask caller's own mode is no bar to a run that is as strict.
       expect(parse(seen.askIntoAsk)).toMatchObject({ outcome: 'promoted', itemId: ids.typedAsk })
-      await w.d.orch.send(GO, false, { threadId: fullCaller.id, clientRequestId: 'go-full' })
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: fullCaller.id, clientRequestId: 'go-full' })
       expect(refusal(seen.limitedIntoFull)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
       // The message is promoted already (the ask agent did it); the full caller finds it steering.
       expect(refusal(seen.fullIntoAsk)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'item_steering' } })
@@ -437,7 +437,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         return 'ok'
       })
       await w.attach()
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: w.parent.id, clientRequestId: 'go' })
       expect(verdict(seen.person)).toBe('ok')
       expect(parse(seen.removeOwn)).toMatchObject({ outcome: 'removed', removedText: 'my own note' })
       expect(ids.left).toBe('')
@@ -467,11 +467,11 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         return 'ok'
       })
       await w.attach()
-      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
+      await w.d.orch.send('hold', false, { starter: 'local', threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
       await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
       const image = { data: 'aGk=', mimeType: 'image/png' }
       ids.item = w.d.orch.enqueueForThread(w.other.id, { content: 'tidy the cleanup', mode: 'build', images: [image] }, { starter: 'local', source: 'gui' }).id
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: w.parent.id, clientRequestId: 'go' })
       expect(verdict(seen.promote)).toBe('ok')
       const session = w.d.orch.getOrCreateSession(w.other.id)
       const runId = session.activeTurn!.runId!

@@ -24,7 +24,7 @@ function follower(replies: Array<RunWaitReply | Error | ((request: { runId?: str
   const threads = new RemoteWakeThreads({
     reads: () => reads,
     describe: () => ({ computer: 'Mac mini', title: 'Build' }),
-    wanted: (threadId) => wanted() && threadId === 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1',
+    wanted: (threadId) => (wanted() && threadId === 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1' ? 'local' : undefined),
     ended,
     retryMs: 1,
     idleMs: 1
@@ -45,9 +45,9 @@ describe('a bot wake on a thread on another computer', () => {
       // A second wake reads the thread again: r10 runs now.
       { status: 'timeout', run: { runId: 'r10', status: 'running' } }
     ])
-    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')
+    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'local')
     await until(() => requests.length === 2)
-    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')
+    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'local')
     late({ status: 'finished', run: { runId: 'r9', status: 'completed' } })
     await until(() => requests.length >= 4)
     // The bots hear that r9 ended, with its own outcome, and the thread is still followed, now on r10.
@@ -61,7 +61,7 @@ describe('a bot wake on a thread on another computer', () => {
   })
   it('a computer that refuses this one makes the thread unreachable, with its reason, and is never followed', async () => {
     const { threads } = follower([refusal('outside_agent_reach', 'The wait was refused: the person on Mac mini does not let this computer\'s agents change any thread there.')])
-    expect(await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')).toMatchObject({ state: 'unreachable', problem: expect.stringContaining('Mac mini') })
+    expect(await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'local')).toMatchObject({ state: 'unreachable', problem: expect.stringContaining('Mac mini') })
     expect(threads.following()).toEqual([])
   })
 
@@ -71,7 +71,7 @@ describe('a bot wake on a thread on another computer', () => {
       refusal('computer_offline', 'Mac mini is offline.'),
       { status: 'finished', run: { runId: 'r9', status: 'failed' } }
     ])
-    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')
+    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'local')
     await until(() => ended.mock.calls.length > 0)
     // Asked again about the same run after the failed read.
     expect(requests[2]).toMatchObject({ runId: 'r9' })
