@@ -35,7 +35,7 @@ A sign-out never reaches past its profile. An entry on the profile's own sign-in
 - OpenCode: a sign-in in its own database. It is not started for this, and a key in the environment does not count.
 - Every other agent reads `unknown`. Grok Build's sign-in is always the profile's own, and an ACP agent is not known before it is installed.
 
-Add provider asks for every agent it offers when it opens. "Use this computer's sign-in" is there only for an agent that answered `signed_in`, and adds it on the person's own setup. "Continue with …" always adds an account of the profile's own, so the computer's sign-in is never taken without being asked for.
+Add provider asks for every agent it offers when it opens. "Use this computer's sign-in" is there only for an agent that answered `signed_in`, and adds it on the person's own setup. "Continue with …" signs in to an account of the profile's own, and never takes a sign-in the computer has.
 
 ## The one-time update
 
