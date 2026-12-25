@@ -15,18 +15,6 @@
       "expiresAt": "2026-12-25T13:54:12.034Z"
     },
     {
-      "task": "bot-device-key",
-      "session": "pc-0db3bc-d4bd25",
-      "machine": "pc-0db3bc",
-      "branch": "speech-choice-gone-computer",
-      "paths": [
-        "src/mms/netEngine",
-        "src/mms/bots/definitions"
-      ],
-      "claimedAt": "2026-12-24T11:12:10.598Z",
-      "expiresAt": "2026-12-24T13:12:10.598Z"
-    },
-    {
       "task": "bots-start-quick",
       "session": "pc-0db3bc-4624d8",
       "machine": "pc-0db3bc",
@@ -37,6 +25,19 @@
       ],
       "claimedAt": "2026-12-25T08:15:12.497Z",
       "expiresAt": "2026-12-25T10:15:12.497Z"
+    },
+    {
+      "task": "ctrl-enter-latest",
+      "session": "pc-0db3bc-0ea098",
+      "machine": "pc-0db3bc",
+      "branch": "ctrl-enter-latest",
+      "paths": [
+        "src/renderer/lib/queuedContent.ts",
+        "src/renderer/hooks/useThreadQueue.ts",
+        "src/renderer/chat/components/agent-elements/steer-hold.tsx"
+      ],
+      "claimedAt": "2026-12-25T14:26:51.782Z",
+      "expiresAt": "2026-12-25T16:26:51.782Z"
     },
     {
       "task": "faster-bot-start",
