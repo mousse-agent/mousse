@@ -23,7 +23,8 @@ import { isOwnersNo } from './computerErrors'
  * (`threads.remote.browserControl`, `bots.remote.browserControl`). Underneath it is the live view the phones watch
  * (`LegacyBrowsers`): a view stream whose first message is a watch, and the rows `hold`, `send`, `tab` and `resume`.
  *
- * - One stream per browser while a window asks for pictures; it ends once none was asked for in `idleMs`.
+ * - One stream per browser while a window asks for pictures; it ends once none was asked for in `idleMs`. When a better
+ *   connection takes over from its own, the same view, with its hold, goes on over a new stream there.
  * - A hold is taken and given back only when the person says so; it is renewed while its stream lasts. When the stream
  *   ends the hold is left to run out there, never handed back on the person's behalf.
  * - A hold given back is given back again until the other computer answers: lost on its way, it would keep the tab, and
@@ -362,16 +363,20 @@ export class RemoteBrowsers {
     return view
   }
 
-  private watch(node: NodeId, id: string): View {
-    let stream: EngineStream
+  /** A view stream on the connection to `node` in use now. */
+  private stream(node: NodeId): Channel {
     try {
-      stream = this.options.open(node)
+      return new Channel(this.options.open(node))
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code
       throw new DomainRpcError(code === 'incompatible_peer' ? 'computer_outdated' : 'computer_offline', code === 'incompatible_peer' ? `Update Mousse on the other computer to watch its ${this.wire.whose}s’ browsers here.` : 'The other computer is not connected.')
     }
+  }
+
+  private watch(node: NodeId, id: string): View {
+    const channel = this.stream(node)
     const random = () => randomBytes(9).toString('base64url')
-    const view: View = { node, id, viewId: random(), watchId: random(), channel: new Channel(stream), browser: {}, news: 0, given: 0, epoch: ++this.epochs, seq: 0, versions: new Map(), documents: 0, waiters: new Set(), timers: [] }
+    const view: View = { node, id, viewId: random(), watchId: random(), channel, browser: {}, news: 0, given: 0, epoch: ++this.epochs, seq: 0, versions: new Map(), documents: 0, waiters: new Set(), timers: [] }
     this.views.set(key(node, id), view)
     const send = (): void => {
       if (view.ended) return
@@ -382,8 +387,22 @@ export class RemoteBrowsers {
         this.end(view, new DomainRpcError('computer_offline', 'The other computer is not connected.'))
       }
     }
-    view.channel.onMessage((message) => this.heard(view, message))
-    view.channel.onEnd((reason) => this.end(view, this.endedBy(reason)))
+    const listen = (from: Channel): void => {
+      from.onMessage((message) => this.heard(view, message))
+      from.onEnd((reason) => {
+        if (view.ended) return
+        if (reason !== 'path_replaced') return this.end(view, this.endedBy(reason))
+        try {
+          view.channel = this.stream(node)
+        } catch (error) {
+          return this.end(view, error as DomainRpcError)
+        }
+        view.assembling = undefined
+        listen(view.channel)
+        send()
+      })
+    }
+    listen(channel)
     send()
     view.timers.push(setInterval(send, WATCH_RENEW_MS))
     // The hold is kept while the view lasts: it runs out there only once nobody here watches.

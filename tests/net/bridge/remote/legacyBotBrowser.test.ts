@@ -50,7 +50,7 @@ function computer(options: { level?: BotLevel; framesKept?: number } = {}) {
   const changed = (): void => {
     for (const listener of listeners) listener()
   }
-  const device = (): ReturnType<typeof devicePair> => devicePair(views)
+  const device = (node?: NodeId): ReturnType<typeof devicePair> => devicePair(views, node)
   const methods = remoteBotMethods({
     bots: () => ({ get: (botId: string) => ({ summary: { id: botId } }) } as unknown as RemoteBotsPort),
     reach: { level: () => access.level, canReach: () => access.reach, isPhone: () => true },
@@ -59,9 +59,8 @@ function computer(options: { level?: BotLevel; framesKept?: number } = {}) {
   return { host, views, access, changed, device, methods, clock }
 }
 
-/** One device's link to the computer: its engine host serves `mousse.botview` with the layer. */
-function devicePair(views: LegacyBotBrowsers) {
-  const node = newId('node') as NodeId
+/** One device's link to the computer: its engine host serves `mousse.botview` with the layer. `node`: a device it has. */
+function devicePair(views: LegacyBotBrowsers, node = newId('node') as NodeId) {
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })
   new EngineHost(link.inbound, {
     gate: () => undefined,
@@ -819,7 +818,8 @@ describe('a hold and its input', () => {
 describe('a window of another computer, over the same stream and rows (`RemoteBrowsers`)', () => {
   /** Another computer's windows, watching the bots here; `lose` says which of their calls never arrive. */
   function windows(c: ReturnType<typeof computer>, lose: (row: string, params: Record<string, unknown>) => boolean = () => false) {
-    const { node, link } = c.device()
+    const { node, link: first } = c.device()
+    let link = first
     const rows: string[] = []
     const remote = new RemoteBrowsers({
       whose: 'bot',
@@ -834,6 +834,13 @@ describe('a window of another computer, over the same stream and rows (`RemoteBr
     const there = newId('node') as NodeId
     return {
       rows,
+      /** A better connection takes over: new streams open on it, and the one before closes. */
+      replacePath: () => {
+        const before = link
+        link = c.device(node).link
+        before.cut('path_replaced')
+      },
+      cut: () => link.cut(),
       view: (tabId?: string) => remote.view(there, BOT, tabId),
       control: (params: Parameters<RemoteBrowsers['control']>[2]) => remote.control(there, BOT, params)
     }
@@ -896,5 +903,31 @@ describe('a window of another computer, over the same stream and rows (`RemoteBr
     expect(frame!.ask).toEqual({ requestId: control.openAsk!.askId, reason: 'Solve the captcha' })
     await w.control({ tabId: 'tab-a', documentVersion: frame!.documentVersion, epoch: frame!.control!.epoch, op: 'resume', requestId: frame!.ask!.requestId })
     await vi.waitFor(() => expect(control.current).toMatchObject({ kind: 'agent', runId: 'run-1' }), { timeout: 5_000 })
+  })
+
+  it('goes on over the connection that replaced its own, with the tab still held', async () => {
+    const c = computer()
+    const w = windows(c)
+    const { frame } = await w.view()
+    const at = { tabId: 'tab-a', documentVersion: frame!.documentVersion }
+    const taken = await w.control({ ...at, op: 'take', epoch: frame!.control!.epoch })
+    await w.view()
+    const next = w.view()
+    w.replacePath()
+    c.host.pages[0]!.picture = 'second'
+    expect((await next).frame!.control).toEqual(taken)
+    await vi.waitFor(async () => expect(text((await w.view()).frame!.data)).toBe('second'))
+    expect(c.host.controls.get('tab-a')!.current.kind).toBe('human')
+    await w.control({ ...at, epoch: taken.epoch, op: 'input', input: { kind: 'click', x: 0.25, y: 0.5 } })
+    expect(c.host.typed.map((entry) => entry.tabId)).toEqual(['tab-a'])
+  })
+
+  it('ends when its connection is lost and none took over', async () => {
+    const c = computer()
+    const w = windows(c)
+    await w.view()
+    const next = w.view()
+    w.cut()
+    await expect(next).rejects.toMatchObject({ code: 'computer_offline' })
   })
 })
