@@ -60,6 +60,17 @@ export function adapterDriver(adapter: ProviderAdapter, extra: Partial<HarnessCa
   }
 }
 
+/**
+ * Adds the agents on this computer's own setup (`claude`, `codex`, `antigravity`), as a person would in Add provider.
+ * A new profile has no entries, so a test that runs on one of these adds them first. Entries it has stay as they are.
+ */
+export function withBuiltInAgents(instances = new ProviderInstanceService()): ProviderInstanceService {
+  const present = instances.list()
+  for (const driver of ['antigravity', 'claude', 'codex'] as const)
+    if (!present[driver] && !instances.isRemoved(driver)) instances.setEntry(driver, { driver, enabled: true })
+  return instances
+}
+
 /** A gateway for tests: adapters (and drivers) over an instance map, no login-shell capture. */
 export function testHarness(options: {
   adapters?: ProviderAdapter[]
@@ -75,7 +86,7 @@ export function testHarness(options: {
     questions: new UserQuestionService(),
     shellPath: async () => ({ entries: [], source: 'failed' }),
     ...rest,
-    instanceMap: instances ?? new ProviderInstanceService(),
+    instanceMap: instances ?? withBuiltInAgents(),
     drivers: [...adapters.map((adapter) => adapterDriver(adapter)), ...drivers]
   })
 }

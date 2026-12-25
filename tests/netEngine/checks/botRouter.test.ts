@@ -1172,7 +1172,7 @@ describe('a paired-device picture reaches the host bot’s model', () => {
     })
     const owner = await fabric.computer('image-host', (mms) => {
       const instances = new ProviderInstanceService({
-        store: { read: () => ({ instances: { claude: { driver: 'claude', enabled: true } }, seedVersion: 1 }), write: () => {} }
+        store: { read: () => ({ instances: { claude: { driver: 'claude', enabled: true } } }), write: () => {} }
       })
       const harness = testHarness({
         profileHome: mms.config.getHomeDir(),

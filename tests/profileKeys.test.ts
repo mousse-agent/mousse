@@ -88,7 +88,7 @@ const listed = { driver: 'pi', enabled: true }
 /** The keys a profile has now. */
 const keysOf = (id: ProfileId): Record<string, string> =>
   existsSync(pathsOf(id).authJson) ? Object.fromEntries(Object.entries(json(pathsOf(id).authJson)).map(([provider, value]) => [provider, value.key ?? value.refresh])) : {}
-const entriesOf = (id: ProfileId): string[] => Object.keys(json(pathsOf(id).mousseConf).providers.instances).filter((entry) => entry.startsWith('pi:')).sort()
+const entriesOf = (id: ProfileId): string[] => Object.keys(json(pathsOf(id).mousseConf).providers.instances ?? {}).filter((entry) => entry.startsWith('pi:')).sort()
 
 /** A run in the profile's history, as the run engine writes it. */
 function ran(id: ProfileId, instanceId: string, at: string): void {
@@ -117,7 +117,7 @@ async function oldHome(slugs: string[], old: Old): Promise<ProfileId[]> {
   if (old.servers) write(join(home, 'local-connections.json'), { version: 1, connections: old.servers.map(server), ...(old.retired ? { retired: old.retired } : {}) })
   for (const id of ids) {
     const conf = json(pathsOf(id).mousseConf)
-    for (const provider of Object.keys(old.keys)) if (!provider.startsWith('web-tool:')) conf.providers.instances[`pi:${provider}`] = listed
+    conf.providers.instances = Object.fromEntries(Object.keys(old.keys).filter((provider) => !provider.startsWith('web-tool:')).map((provider) => [`pi:${provider}`, listed]))
     write(pathsOf(id).mousseConf, conf)
   }
   return ids

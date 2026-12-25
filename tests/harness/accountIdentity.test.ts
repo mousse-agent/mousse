@@ -103,7 +103,7 @@ describe('gateway account state', () => {
       runtime: { auth: async () => ({ state: 'signed_in', account: { label: 'Claude Max' }, subject }), forgetConversation: () => {} }
     })
     let stored: unknown = { claude: { driver: 'claude', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const profileHome = home()
     const harness = testHarness({ drivers: [claude], instances, profileHome })
     try {

@@ -248,7 +248,7 @@ describe('the claude:api id', () => {
     const binary = fakeClaude()
     const questions = new UserQuestionService()
     let stored: unknown = { claude: { driver: 'claude', enabled: true, config: { binaryPath: binary } } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = createHarnessGateway({
       profileHome,
       installationHome: profileHome,
@@ -652,7 +652,7 @@ describe('a key sign-in across a sign-out, through the gateway', () => {
     let stored: Record<string, { config?: Record<string, unknown> }> = {
       'claude:api': { driver: 'claude', enabled: true, config: { home: 'private', loginMethod: 'api_key', displayName: 'Claude Code (API key)', binaryPath: binary } } as never
     }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances as typeof stored } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances as typeof stored } } })
     let service: ClaudeSubscriptionProviderService | undefined
     const harness = createHarnessGateway({
       profileHome,

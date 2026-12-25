@@ -65,7 +65,7 @@ function computer(programs: { claude?: string; codex?: string; agy?: string; ope
   let stored: unknown = {}
   const harness = testHarness({
     profileHome,
-    instances: new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } }),
+    instances: new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }),
     drivers: [claudeCodeDriver(), codexDriver({ builtIn: () => { throw new Error('no entry uses Codex') } }), antigravityDriver({ builtIn: () => service }), opencodeDriver()],
     ...(authMs ? { probeTimeouts: { authMs } } : {})
   })

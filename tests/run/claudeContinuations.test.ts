@@ -12,7 +12,7 @@ import type { DelegationToolHost } from '../../src/mms/run/mcp/appTools/delegati
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import { chainIdOf } from '../../src/mms/run/AgentChains'
@@ -108,7 +108,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       return 'Parent done.'
     })
     // The `claude` instance runs on this service through the real driver, live host included.
-    const instances = new ProviderInstanceService()
+    const instances = withBuiltInAgents()
     instances.setEntry('claude', { driver: 'claude', enabled: true, config: { binaryPath: binary } })
     const d = phase6Daemon(home, [parentAdapter], { drivers: [claudeCodeDriver({ builtIn: () => service })], instances })
     stops.push(d.stop)

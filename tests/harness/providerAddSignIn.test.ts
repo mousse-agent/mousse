@@ -27,7 +27,7 @@ const device = { kind: 'device' } as const
 
 function profile(credentials: PiInstallationCredentials) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-add-signin-'))
-  let state: StoredProviderInstances = { instances: {}, seedVersion: 1 }
+  let state: StoredProviderInstances = { instances: {} }
   let writes = 0
   const instances = new ProviderInstanceService({ store: { read: () => ({ ...state }), write: (next) => { state = { ...next }; writes += 1 } }, providerAuth: credentials })
   const harness = testHarness({
@@ -79,7 +79,7 @@ describe('a sign-in that finishes during an older check', () => {
       }
     })
     let value: unknown = { 'pi:openrouter': { driver: 'pi', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: value, seedVersion: 1 }), write: (next) => { value = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: value }), write: (next) => { value = next.instances } } })
     const home = mkdtempSync(join(tmpdir(), 'mousse-signin-race-'))
     const harness = testHarness({ drivers: [driver], instances, profileHome: home })
     cleanups.push(() => harness.stop(), () => rmSync(home, { recursive: true, force: true }))

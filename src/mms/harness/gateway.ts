@@ -476,7 +476,7 @@ export interface HarnessInstances {
   addInstance(input: AddInstanceInput): Promise<{ snapshot: InstanceSnapshot; existed: boolean }>
   /** Saves the entry's secret (`DriverRuntime.setSecret`), then checks it again. The value is never logged or emitted. */
   setSecret(instanceId: string, value: string): Promise<InstanceSnapshot>
-  /** Deletes any instance, built-in ones too; a vendor agent is not seeded again. */
+  /** Deletes any instance, built-in ones too. */
   remove(instanceId: string): Promise<void>
   configure(instanceId: string, patch: InstanceConfigPatch): Promise<InstanceSnapshot>
   /** Turns the instance on or off on this computer. */

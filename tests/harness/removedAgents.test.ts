@@ -60,7 +60,7 @@ describe('removing an entry and adding it back keeps the new entry\'s state fold
   it('an agent\'s own-setup id, re-added while the removal waits for a check', async () => {
     const dir = home()
     const auth = vi.fn(async (): Promise<AuthReading> => ({ state: 'signed_in' }))
-    let state: StoredProviderInstances = { instances: { claude: { driver: 'claude', enabled: true } }, seedVersion: 1 }
+    let state: StoredProviderInstances = { instances: { claude: { driver: 'claude', enabled: true } } }
     const instances = new ProviderInstanceService({ store: { read: () => ({ ...state }), write: (next) => { state = { ...next } } } })
     const harness = testHarness({ profileHome: dir, instances, drivers: [adapterDriver(claude, { runtime: { auth } })] })
     cleanups.push(() => harness.stop())
@@ -85,7 +85,7 @@ describe('removing an entry and adding it back keeps the new entry\'s state fold
   it('a model API\'s fixed id, re-added while the removal waits for a check', async () => {
     const dir = home()
     const credentials = new PiInstallationCredentials()
-    let state: StoredProviderInstances = { instances: {}, seedVersion: 1 }
+    let state: StoredProviderInstances = { instances: {} }
     const instances = new ProviderInstanceService({ store: { read: () => ({ ...state }), write: (next) => { state = { ...next } } }, providerAuth: credentials })
     const harness = testHarness({ profileHome: dir, instances, drivers: [piDriver({ credentials: () => credentials as never })] })
     cleanups.push(() => harness.stop())
@@ -114,7 +114,7 @@ describe('a key saved for an entry added back while its removal deletes the old 
     const dir = home()
     const credentials = new PiInstallationCredentials()
     credentials.keys.set('openrouter', 'fixture-old-key')
-    let state: StoredProviderInstances = { instances: { 'pi:openrouter': { driver: 'pi', enabled: true } }, seedVersion: 1 }
+    let state: StoredProviderInstances = { instances: { 'pi:openrouter': { driver: 'pi', enabled: true } } }
     const instances = new ProviderInstanceService({ store: { read: () => ({ ...state }), write: (next) => { state = { ...next } } }, providerAuth: credentials })
     const harness = testHarness({ profileHome: dir, instances, drivers: [piDriver({ credentials: () => credentials as never })] })
     cleanups.push(() => harness.stop())

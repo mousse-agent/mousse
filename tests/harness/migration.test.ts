@@ -41,12 +41,12 @@ function legacyProfile(claudeSettings: Record<string, unknown>, instances: Recor
   mkdirSync(join(home, 'providers', 'claude-subscription'), { recursive: true })
   writeFileSync(join(home, 'providers', 'claude-subscription', 'settings.json'), JSON.stringify(claudeSettings))
   // Wired as MmsProfileServices wires it (`vendorProfile.ts`).
-  const store: ProfileStore = { instances, seedVersion: 1, writes: [] }
+  const store: ProfileStore = { instances, writes: [] }
   const profile = startProfile(home, store)
   return {
     home,
     harness: profile.harness,
-    section: () => ({ instances: store.instances, instancesSeedVersion: store.seedVersion }),
+    section: () => ({ instances: store.instances }),
     writes: store.writes,
     stop: profile.stop
   }
@@ -73,14 +73,13 @@ describe('stored provider instances', () => {
       const codex = snapshots.find((entry) => entry.instanceId === 'codex')!
       expect(codex.enabled).toEqual({ device: false, effective: false, setBy: 'device' })
       expect(describeStatus(codex).headline).toBe('Disabled')
-      // No seed bump or write was needed to resolve the current configuration.
+      // No write was needed to resolve the current configuration.
       expect(profile.section()).toMatchObject({
         instances: {
           antigravity: { driver: 'antigravity', enabled: true },
           claude: { driver: 'claude', enabled: true, config: { binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } } },
           codex: { driver: 'codex', enabled: false }
-        },
-        instancesSeedVersion: 1
+        }
       })
       expect(profile.writes).toEqual([])
     } finally {
@@ -105,7 +104,6 @@ describe('stored provider instances', () => {
     try {
       await profile.harness.instances.setEnabled('codex', true)
       expect(profile.section().instances).toMatchObject({ claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: true, note: 'kept' } })
-      expect(profile.section().instancesSeedVersion).toBe(1)
     } finally {
       profile.stop()
     }

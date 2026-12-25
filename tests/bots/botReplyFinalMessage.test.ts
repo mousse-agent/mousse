@@ -12,6 +12,7 @@ import { BotRoomAbort, type BotTurnDispatcher, type BotTurnSteer } from '../../s
 import { setSharedShellPath } from '../../src/mms/harness/shellPath'
 import type { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { MousseMainService } from '../../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
 import type { RunEngine } from '../../src/mms/run/RunEngine'
 import type { HeardPart } from '../../src/shared/heardReply'
@@ -26,6 +27,7 @@ beforeAll(async () => {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
   await main.start()
+  withBuiltInAgents(main.providerInstances)
   main.settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } })
 })
 

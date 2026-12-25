@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 
 describe('a turn whose notes come before its tool calls', () => {
@@ -12,6 +13,7 @@ describe('a turn whose notes come before its tool calls', () => {
     home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-claude-notes-'))
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
     main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    withBuiltInAgents(main.providerInstances)
     await main.start()
     main.settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } })
   })

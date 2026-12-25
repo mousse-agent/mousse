@@ -46,7 +46,7 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
   writeFileSync(join(stateDir, 'secrets.json'), JSON.stringify({ apiKey: 'replay-key', apiKeySubject: 'cursor-user:1' }))
   if (initial) writeFileSync(join(stateDir, 'cursor.json'), JSON.stringify(initial(home)))
   let stored: unknown = { [INSTANCE]: { driver: 'cursor', enabled: true, config: { displayName: 'Work' } } }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const { questions, ...driverOptions } = extra
   const harness = testHarness({ drivers: [cursorDriver({ connect, cancelDeadlineMs: 200, ...driverOptions })], instances, profileHome: home, ...(questions ? { questions } : {}) })
   const notices: Array<[string, string]> = []

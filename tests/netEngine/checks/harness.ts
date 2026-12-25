@@ -35,6 +35,7 @@ import { runNetEngineSsh } from '../../../src/cli/commands/netEngineSsh'
 import { setSharedShellPath } from '../../../src/mms/harness/shellPath'
 import { observeHarnessSpawns } from '../../../src/mms/harness/spawn'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../../../src/mms/run/testkit/harness'
 import type { DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
 import type { EngineHelper } from '../../../src/mms/netEngine/helper/connections'
@@ -382,6 +383,7 @@ export class Fabric {
       repoRoot: home,
       headless: true,
     })
+    withBuiltInAgents(mms.providerInstances)
     this.cleanups.push(
       () => {
         try {

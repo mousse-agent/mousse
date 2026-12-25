@@ -66,7 +66,7 @@ async function fixture(options: { gate?: Promise<void>; registry?: AcpRegistry }
       })
   })
   let stored: unknown = {}
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const harness = testHarness({ drivers: [acpDriver({ agents, connect: (_context, request) => acp.connect(request) })], instances, profileHome: home, ...(options.registry ? { registry: options.registry } : {}) })
   harnesses.push(harness)
   const events: ProviderOperationEvent[] = []

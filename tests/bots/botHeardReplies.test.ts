@@ -14,7 +14,6 @@ import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import type { BotStore } from '../../src/mms/bots/store/BotStore'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 
@@ -93,10 +92,10 @@ describe('what was not heard of a bot\'s reply', () => {
     const model = { instanceId: RUNTIMES[driver].instanceId, model: 'scripted-model' }
     const runtime = new ScriptedRuntime(driver)
     const service = mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
-    let instances: unknown = { [model.instanceId]: { driver, enabled: true } }
+    service.providerInstances.setEntry(model.instanceId, { driver, enabled: true })
     const harness = testHarness({
       drivers: [adapterDriver(runtime, { toolControl: 'exact', botControl: 'exact', runtime: { configured: () => true, models: () => [{ id: model.model, label: model.model }] } })],
-      instances: new ProviderInstanceService({ store: { read: () => ({ instances, seedVersion: 1 }), write: (next) => { instances = next.instances } } }),
+      instances: service.providerInstances,
       profileHome: home
     })
     service.harness = harness

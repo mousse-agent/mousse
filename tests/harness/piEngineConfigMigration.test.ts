@@ -36,7 +36,7 @@ const credentials = () => ({ has: () => true, getConfiguredProviders: () => [], 
 function profile(stored: Record<string, unknown>, options: { rpc?: boolean } = {}) {
   const dir = scratch()
   const writes: Array<Record<string, unknown>> = []
-  let current = { instances: { 'pi:openrouter': { driver: 'pi', enabled: true, config: { ...stored } } }, seedVersion: 1 }
+  let current = { instances: { 'pi:openrouter': { driver: 'pi', enabled: true, config: { ...stored } } } }
   const instances = new ProviderInstanceService({
     store: {
       read: () => structuredClone(current),
