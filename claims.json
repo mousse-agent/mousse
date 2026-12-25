@@ -38,6 +38,20 @@
       "expiresAt": "2026-12-25T00:55:06.140Z"
     },
     {
+      "task": "fix-group-settings-background-apply",
+      "session": "pc-edd4ed-673b96",
+      "machine": "pc-edd4ed",
+      "branch": "mousse/fix-group-settings-background-apply",
+      "paths": [
+        "src/renderer/stores/groupsStore.ts",
+        "src/renderer/stores/profileGroups.ts",
+        "src/renderer/components/groups/GroupWorkspace.tsx",
+        "src/renderer/components/groups/GroupBots.tsx"
+      ],
+      "claimedAt": "2026-12-25T06:52:41.105Z",
+      "expiresAt": "2026-12-25T08:52:41.105Z"
+    },
+    {
       "task": "group-names-on-sync",
       "session": "pc-edd4ed-12b621",
       "machine": "pc-edd4ed",
