@@ -116,6 +116,8 @@ const THERE: Partial<Record<PlatformRequestMethod, (device: string, fields: Reco
     const change = rest as RemoteDevicePolicyChange
     return { key: Object.keys(change).join(), method: 'devices.policy', params: { change }, operation: { kind: 'policy', device, change }, action: 'Lower access' }
   },
+  'bots.forDevice.set': (device, { botIds }) =>
+    ({ key: 'bots', method: 'devices.bots', params: { botIds }, operation: { kind: 'bots', device, botIds: botIds as string[] }, action: 'Turn off' }),
   'netEngine.remove': (device) => ({ key: 'remove', method: 'devices.remove', params: {}, operation: { kind: 'remove', device }, action: 'Remove' })
 }
 
@@ -149,7 +151,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   /** Sends one change, asking first when it ends this computer's own Full control there. */
   const change = (key: string, { method, params, operation, action }: Omit<Change, 'key'>, of = 'It') => {
     // Lowering a device's access, or removing it, while its threads run there asks what becomes of them first.
-    const does = ({ let: undefined, policy: 'lower', block: 'off', remove: 'remove', workOnThreads: undefined } as const)[operation.kind]
+    const does = ({ let: undefined, policy: 'lower', block: 'off', bots: undefined, remove: 'remove', workOnThreads: undefined } as const)[operation.kind]
     const send = (confirmed: boolean, running: Running | undefined = does && 'ask') =>
       void writeRemoteDevices(node, name, key, method, { ...params, ...(confirmed ? { confirmed } : {}), ...(running ? { running } : {}) }, {
         onNeedsConfirm: () => setCut({ action, run: () => send(true, running) }),
@@ -179,7 +181,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
     const row = list?.devices.find((item) => item.device === device)
     const made = row && THERE[method]?.(row.device, fields)
     if (!made) return false
-    change(`${row.device}:${made.key}`, { ...made, params: { ...made.params, device: row.device, revision: row.revision } }, row.name)
+    change(`${row.device}:${made.key}`, { ...made, params: { ...made.params, device: row.device, revision: made.operation.kind === 'bots' ? row.bots?.revision : row.revision } }, row.name)
     // How it goes is said at the device.
     setSelected(row.device)
     return true
