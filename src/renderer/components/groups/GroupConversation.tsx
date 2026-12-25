@@ -19,6 +19,7 @@ import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { useToastObstruction } from '../ui/Toast'
 import { parseWireBotLook } from './groupBotLooks'
+import { useGroupBotOnline } from './groupBotPresence'
 import { answerKey, GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import {
   formatMentionList,
@@ -357,6 +358,7 @@ function GroupChatComposer({
   useToastObstruction(composerArea)
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const sendMentions = useGroupsStore((s) => s.sendMentions)
+  const botOnline = useGroupBotOnline()
   const [sentNotice, setSentNotice] = useState<string | null>(null)
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
@@ -389,6 +391,7 @@ function GroupChatComposer({
           .filter((b) => b.name.toLowerCase().includes(wanted))
           .map((bot) => {
             const look = botLooks?.get(bot.botId) ?? parseWireBotLook(bot.look)
+            const online = botOnline(bot)
             return {
               key: bot.botId,
               insertText: bot.name,
@@ -402,10 +405,12 @@ function GroupChatComposer({
                     )}
                   </span>
                   <span className="group-mention-name">{bot.name}</span>
-                  <span
-                    className={'group-mention-dot' + (bot.online ? ' is-online' : '')}
-                    aria-label={bot.online ? 'Online' : 'Offline'}
-                  />
+                  {online !== undefined && (
+                    <span
+                      className={'group-mention-dot' + (online ? ' is-online' : '')}
+                      aria-label={online ? 'Online' : 'Offline'}
+                    />
+                  )}
                 </span>
               )
             }
@@ -413,7 +418,7 @@ function GroupChatComposer({
       },
       footer: sendMentions ? undefined : "Bot mentions aren't active in this Group build yet."
     }),
-    [channelBots, botLooks, sendMentions]
+    [channelBots, botLooks, sendMentions, botOnline]
   )
 
   const handleInputChange = useCallback(
