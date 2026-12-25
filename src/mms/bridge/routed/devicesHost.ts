@@ -12,6 +12,7 @@ import {
   devicesAccess,
   DEVICES_CHANGED_THERE,
   DEVICES_NEEDS_CONFIRM,
+  deviceBotsRevision,
   FULL_LINK_FIELDS,
   LINK_FIELDS,
   policyRevision,
@@ -29,6 +30,7 @@ import {
 import { isRunning, letsFinish, type Running } from '../../../shared/bridge/workRunning'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { mousseVersion } from '../../appVersion'
+import { botsForDeviceSource, botsForDeviceView, isBotIdList, setBotsForDevice, type BotsForDeviceSource } from '../../bots/deviceMethods'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { NodePolicy, NodePolicyChange, SqliteNodePolicy } from '../../net/store/nodePolicy'
 import type { PeerRow } from '../peers'
@@ -65,6 +67,8 @@ export interface DevicesHostPorts {
    */
   remove(device: NodeId, running?: Running): Promise<{ finished: boolean }>
   setWorkOnThreads(on: boolean): void
+  /** This computer's bots and which device can use them, as its own page reads and sets them; none while they can't be. */
+  bots(): BotsForDeviceSource | undefined
   /** Tells this computer's own windows a change from another computer was applied, so its Devices page reads again. */
   changed(): void
 }
@@ -136,14 +140,39 @@ export class DevicesHost {
     this.require(caller, 'read')
     const on = this.ports.workOnThreads()
     const level = this.level(caller) as 'full' | 'read'
+    const bots = level === 'full' ? this.botsHere(caller) : undefined
     return {
       v: 2,
       level,
       now: Date.now(),
       about: this.ports.about(),
       devices,
+      ...(bots ? { bots } : {}),
       workOnThreads: { on, revision: workOnThreadsRevision(on) }
     }
+  }
+
+  /**
+   * This computer's bots now, as `caller` may know them: only the ones it reaches, so one kept from it is neither named
+   * nor changed by it. Without a caller, all of them.
+   */
+  private botsFor(caller: NodeId | undefined): BotsForDeviceSource | undefined {
+    const source = this.ports.bots()
+    const reach = source?.reach()
+    if (!source || !reach?.deviceReaches) return undefined
+    const bots = source.bots().filter((bot) => caller === undefined || reach.deviceReaches!(bot.id, caller))
+    return { ...source, bots: () => bots }
+  }
+
+  /** Those bots, whoever can use them. */
+  private botsHere(caller: NodeId | undefined): RemoteDevicesView['bots'] {
+    const source = this.botsFor(caller)
+    return source?.bots().map(({ id, name, look }) => ({
+      botId: id,
+      name,
+      look,
+      ...(source.access.get(id).access.mode === 'every_device' ? { every: true as const } : {})
+    }))
   }
 
   /**
@@ -160,6 +189,7 @@ export class DevicesHost {
     // This computer keeps the old networking's list, so it can take a device off it.
     const keeps = rows.some((row) => row.self && row.keeper)
     const settled = new Map<string, PairWay>()
+    const bots = level === 'full' ? this.botsFor(caller) : undefined
     const devices = [
       ...deviceLinks(paired).map(({ device, others }): RemoteDevice => ({
         ...this.row(device.node as NodeId, device.name, device.deviceKind === 'phone', device.online, rows.find((row) => row.node === device.node)),
@@ -171,7 +201,8 @@ export class DevicesHost {
               // The Mousse ID brought it: it is unlinked from that.
               ...(device.fromAccount || device.automaticComputer ? {} : { removable: true as const }),
               ways: this.ways(device, status!, settled).map(({ address: _address, own: _own, key: _key, ...way }): RemoteWay => way),
-              tried: triedOver(device)
+              tried: triedOver(device),
+              ...(bots ? { bots: botsOn(bots, device.node as NodeId) } : {})
             }
           : {})
       })),
@@ -180,6 +211,7 @@ export class DevicesHost {
         .map((row): RemoteDevice => ({
           ...this.row(row.node, row.name, row.kind === 'phone', row.state === 'open' && row.connection !== 'disconnected', row),
           others: [],
+          ...(bots ? { bots: botsOn(bots, row.node) } : {}),
           ...(row.node === caller ? { caller: true as const } : {}),
           ...(level === 'full' && keeps ? { removable: true as const } : {})
         }))
@@ -259,6 +291,15 @@ export class DevicesHost {
     return cutsCaller(own ? { ...operation, device: caller } : operation, caller, policyOf(this.ports.policy.get(caller)))
   }
 
+  /** The revision of what a write changes, as `caller` reads it now. */
+  private revisionOf(operation: RemoteDevicesOperation, caller: NodeId): string | undefined {
+    if (operation.kind === 'workOnThreads') return workOnThreadsRevision(this.ports.workOnThreads())
+    const device = operation.device as NodeId
+    if (operation.kind !== 'bots') return policyRevision(policyOf(this.ports.policy.get(device)))
+    const source = this.botsFor(caller)
+    return source && botsOn(source, device).revision
+  }
+
   private async writeNow(caller: NodeId, method: string, params: Record<string, unknown>): Promise<RemoteDevicesReceipt> {
     const operation = parseOperation(method, params)
     const revision = params.revision
@@ -268,12 +309,11 @@ export class DevicesHost {
     // owner operation, at the save.
     const check = (): void => {
       this.require(caller, 'full')
-      const now =
-        operation.kind === 'workOnThreads'
-          ? workOnThreadsRevision(this.ports.workOnThreads())
-          : policyRevision(policyOf(this.ports.policy.get(operation.device as NodeId)))
+      // Not the caller's own: a bot it took from itself is no longer listed for it, so it could not take that back.
+      if (operation.kind === 'bots' && this.ports.pairings(caller).includes(operation.device as NodeId))
+        throw refused('bad_request', 'Which bots a device can use is not set from that device.')
       // The caller reads the page again: a refusal's details carry no values.
-      if (revision !== now) throw changedThere()
+      if (revision !== this.revisionOf(operation, caller)) throw changedThere()
       if (!confirmed && this.cuts(operation, caller))
         throw refused(DEVICES_NEEDS_CONFIRM, 'This ends your Full control there. Confirm it first.')
     }
@@ -305,11 +345,16 @@ export class DevicesHost {
     }
     // A pairing being removed takes no other change.
     if (row.link?.state === 'removing') throw refused('removing', 'That device is being removed. Remove it again to finish.')
-    const saved =
-      operation.kind === 'let'
-        ? this.ports.letIn(device, operation.access, check)
-        : this.ports.setPolicy(device, operation.kind === 'block' ? { blocked: operation.blocked } : operation.change, check, running)
-    await saved.catch((error) => { throw asRefusal(error) })
+    if (operation.kind === 'bots') {
+      // Nothing waits since the check, and only the bots the caller reaches are given: the others stay as they are.
+      setBotsForDevice(this.botsFor(caller)!, device, operation.botIds)
+    } else {
+      const saved =
+        operation.kind === 'let'
+          ? this.ports.letIn(device, operation.access, check)
+          : this.ports.setPolicy(device, operation.kind === 'block' ? { blocked: operation.blocked } : operation.change, check, running)
+      await saved.catch((error) => { throw asRefusal(error) })
+    }
     this.ports.changed()
     return { applied: true, ...(await stored()), ...cut }
   }
@@ -320,12 +365,19 @@ export class DevicesHost {
    * the lists, and the page, to everyone who follows them.
    */
   async digest(): Promise<string> {
-    return shortRevision([await this.devices(undefined), this.ports.workOnThreads()], TIMES)
+    return shortRevision([await this.devices(undefined), this.botsHere(undefined) ?? null, this.ports.workOnThreads()], TIMES)
   }
 }
 
 /** The facts that move by themselves while nothing on the page changes. */
 const TIMES: ReadonlySet<string> = new Set(['lastSeenAt', 'rttMs', 'ms', 'at'])
+
+/** Which of the source's bots `device` can use. */
+function botsOn(source: BotsForDeviceSource, device: NodeId): NonNullable<RemoteDevice['bots']> {
+  const { bots } = botsForDeviceView(source, device)
+  const on = bots.filter((bot) => bot.on).map((bot) => bot.botId)
+  return { on, revision: deviceBotsRevision(bots.map((bot) => bot.botId), on) }
+}
 
 /** A pairing as another computer hears of it: named fields only, so nothing new travels unless it is added here. */
 function linkOf(device: NetEngineDevice, level: RemoteDevicesLevel): RemoteLink {
@@ -365,6 +417,9 @@ function parseOperation(method: string, params: Record<string, unknown>): Remote
     case 'devices.block':
       if (typeof params.blocked !== 'boolean') throw bad('blocked is true or false.')
       return { kind: 'block', device, blocked: params.blocked }
+    case 'devices.bots':
+      if (!isBotIdList(params.botIds)) throw bad('botIds is a list of distinct bot ids.')
+      return { kind: 'bots', device, botIds: params.botIds }
     case 'devices.let':
       return { kind: 'let', device, access: parseAccess(params.access) }
     case 'devices.policy':
@@ -453,6 +508,7 @@ export function devicesHostPorts(
     },
     // One setting for both networkings (the engine's switch calls the same).
     setWorkOnThreads: (on) => services.net.setWorkOnThreads(on),
+    bots: () => botsForDeviceSource(services),
     changed: () => {
       try {
         services.events.emit({
@@ -469,6 +525,8 @@ export function devicesHostPorts(
 /** What moves the Devices revision on this computer. */
 export interface DevicesRevisionSources {
   policy: { onChange(listener: () => void): () => void }
+  /** This computer's bots, or which device can use them. */
+  bots?: { onChange(listener: () => void): () => void }
   events: { on(channel: 'net:updated' | 'protocol:event', handler: (data: unknown) => void): void; off(channel: 'net:updated' | 'protocol:event', handler: (data: unknown) => void): void }
 }
 
@@ -549,10 +607,12 @@ export class DevicesRevision {
       if (event?.type === 'ui.notify' && typeof event.data?.kind === 'string' && DEVICE_NOTICES.has(event.data.kind)) changed()
     }
     const offPolicy = this.sources.policy.onChange(changed)
+    const offBots = this.sources.bots?.onChange(changed)
     this.sources.events.on('net:updated', changed)
     this.sources.events.on('protocol:event', notice)
     this.off = () => {
       offPolicy()
+      offBots?.()
       this.sources.events.off('net:updated', changed)
       this.sources.events.off('protocol:event', notice)
     }

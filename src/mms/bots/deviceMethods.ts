@@ -13,6 +13,7 @@ import {
   type BotsForDeviceView
 } from '../../shared/bots/personal/deviceAccess'
 import type { BotSummary } from '../../shared/bots/personal/chat'
+import type { MmsProfileServices } from '../MmsProfileServices'
 import type { BotReachPort } from '../protocol/botReachPort'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
 import { assertLocalCaller } from './localCallers'
@@ -45,6 +46,23 @@ export interface BotsForDeviceSource extends Pick<BotDevicesSource, 'devices' | 
   /** Undefined while Bridge is off: no other device reaches a bot. */
   reach(): Pick<BotReachPort, 'deviceReaches' | 'deviceBlocked' | 'botsPicked'> | undefined
 }
+
+/** One device's list of bots over a profile's own services; undefined where its bots could not be opened. */
+export function botsForDeviceSource(services: Pick<MmsProfileServices, 'personalBots' | 'botReach' | 'botDeviceAccess'>): BotsForDeviceSource | undefined {
+  const engine = services.personalBots
+  if (!engine) return undefined
+  return {
+    devices: async (prefer) => services.botReach?.devices(prefer),
+    changed: (botId) => engine.reachChanged(botId),
+    bots: () => engine.service.list().bots,
+    access: services.botDeviceAccess,
+    reach: () => services.botReach
+  }
+}
+
+/** Whether `value` is a list of distinct bot ids. */
+export const isBotIdList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(isBotId) && new Set(value).size === value.length
 
 /** The choice as About shows it: devices no longer on the account are left out of the list. */
 export async function botDevicesView(source: Pick<BotDevicesSource, 'store' | 'devices' | 'offers'>, botId: string): Promise<BotDevicesView> {
@@ -108,7 +126,7 @@ function validate(method: BotDeviceLocalMethod, value: unknown): Record<string, 
   const p = domainObject(value ?? {}, ['profileId', ...localBotMethod(method).keys])
   if (method === 'bots.forDevice.get' || method === 'bots.forDevice.set') {
     if (!isId('node', p.node)) throw new DomainRpcError('invalid_params', 'A device id is required')
-    if (method === 'bots.forDevice.set' && (!Array.isArray(p.botIds) || !p.botIds.every(isBotId) || new Set(p.botIds).size !== p.botIds.length))
+    if (method === 'bots.forDevice.set' && !isBotIdList(p.botIds))
       throw new DomainRpcError('invalid_params', 'botIds is a list of distinct bot ids')
     return p
   }
@@ -125,7 +143,8 @@ function validate(method: BotDeviceLocalMethod, value: unknown): Record<string, 
  * About → Devices (`bots.devices.get`, `bots.devices.set`, `bots.devices.offers`) and one device's list of bots
  * (`bots.forDevice.get`, `bots.forDevice.set`). Only this computer's own window and its command line reach
  * them: a call that came through Bridge (another computer's routed call) or from any other kind of client is refused, and
- * no other device has them in its table (`REMOTE_BOT_METHODS`). No bot tool, agent tool or MCP tool calls them.
+ * no other device has them in its table (`REMOTE_BOT_METHODS`). No bot tool, agent tool or MCP tool calls them. Another
+ * of the owner's computers with Full control here sets a device's list through its own row (`devices.bots`, `DevicesHost`).
  */
 export function registerBotDeviceMethods(
   domains: DomainHandlerRegistry,

@@ -37,7 +37,18 @@ export function liveSources(
 
   const threads = new MmsRemoteBackend(services)
   const models = new ModelListRevision({ harness: services.harness, settings: services.settings })
-  const devices = new DevicesRevision(host, { policy, events: services.events })
+  const bots = {
+    onChange: (listener: () => void) => {
+      const events = services.personalBots?.events
+      events?.on('changed', listener)
+      const offReach = services.botReach?.onChange(listener)
+      return () => {
+        events?.off('changed', listener)
+        offReach?.()
+      }
+    }
+  }
+  const devices = new DevicesRevision(host, { policy, bots, events: services.events })
   const limits: ConstructorParameters<typeof ThreadSource>[3] = {
     of: (reader) => policy.get(reader).maxPermissionMode,
     onChange: (listener) => policy.onChange(listener)

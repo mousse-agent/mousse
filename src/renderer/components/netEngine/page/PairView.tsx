@@ -74,7 +74,7 @@ export function PairView({
             view={view}
             shown={shown.page}
             onShow={(next) => setHome({ ...shown, page: next })}
-            bots={bots ?? undefined}
+            bots={view.bots?.list ?? bots ?? undefined}
             botsComing={coming}
             reloadBots={() => void load()}
             onActivity={can('bridge.activity') ? () => setHome({ ...shown, activity: !shown.activity }) : undefined}

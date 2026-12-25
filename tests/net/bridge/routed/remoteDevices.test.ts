@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { accessPreset, type AccessPresetId } from '../../../../src/shared/net/accessPresets'
 import { ROUTED_AGENT_KEY, ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import type { RemoteDevicesReceipt, RemoteDevicesView } from '../../../../src/shared/bridge/remoteDevices'
+import type { BotsForDeviceView } from '../../../../src/shared/bots/personal/deviceAccess'
 import type { NodeId } from '../../../../src/shared/net'
 import { approveAll, eventually, rowFor } from '../../../netEngine/checks/harness'
 import { cleanupAll, holdTurn, linked } from './routerFixture'
@@ -43,7 +44,7 @@ describe('Settings → Devices of another computer', () => {
     // The two are linked over this computer's own network: that is said, and no address of either.
     expect(row).toMatchObject({ link: { state: 'connected', shortId: expect.any(String) }, ways: expect.arrayContaining([expect.objectContaining({ way: 'lan', state: 'live' })]) })
     expect(JSON.stringify(view)).not.toMatch(/tcp:|127\.0\.0\.1|192\.168|endpoint/)
-    expect(Object.keys(view).sort()).toEqual(['about', 'devices', 'level', 'now', 'v', 'workOnThreads'])
+    expect(Object.keys(view).sort()).toEqual(['about', 'bots', 'devices', 'level', 'now', 'v', 'workOnThreads'])
     // No device of the owner is listed by its own entry: the owner itself is not on its own page.
     expect(view.devices.some((entry) => entry.device === t.node)).toBe(false)
   }, 60_000)
@@ -181,6 +182,30 @@ describe('Settings → Devices of another computer', () => {
       expect((await t.refused(write('devices.let', { device: each.device, access: work, revision: each.revision }))).code).toBe('changed_there')
     expect(saved(device)).toMatchObject(accessPreset('view').fields)
     expect(stored()).toMatchObject(accessPreset('full').fields)
+  }, 60_000)
+
+  it("gives a device the owner's bots, of the ones the caller reaches there, and never tells of another", async () => {
+    const bots = t.owner.personalBots!
+    vi.spyOn(bots, 'enqueueChat').mockResolvedValue(undefined as never)
+    const make = async (name: string, nodes: NodeId[]) =>
+      (await bots.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `devices-${name}`, access: { mode: 'chosen', nodes } })).bot.id
+    const { device } = await onlyUsed('desk')
+    await write('devices.let', { device, access: work, revision: (await listed(device)).revision })
+    const shared = await make('Shared', [t.callerNode])
+    const kept = await make('Kept', [device])
+
+    const view = await read()
+    expect(view.bots).toEqual([{ botId: shared, name: 'Shared', look: expect.objectContaining({ colour: 'teal' }) }])
+    expect(JSON.stringify(view)).not.toContain(kept)
+    const { bots: given } = await listed(device)
+    expect(given!.on).toEqual([])
+
+    const receipt = await write('devices.bots', { device, botIds: [shared], revision: given!.revision })
+    expect(receipt).toMatchObject({ applied: true, device: { device, bots: { on: [shared] } } })
+    const here = (await t.ownerComputer.dispatch('bots.forDevice.get', { node: device }, true)) as BotsForDeviceView
+    expect(here.bots.filter((bot) => bot.on).map((bot) => bot.botId).sort()).toEqual([shared, kept].sort())
+    expect(t.owner.net.runtime().audit.has(t.callerNode, 'devices.bots')).toBe(true)
+    expect((await t.refused(write('devices.bots', { device, botIds: [shared, kept], revision: receipt.device!.bots!.revision }))).code).toBe('bot_not_found')
   }, 60_000)
 
   it('lets nothing in for a caller that lost Full control while the owner was letting that device in itself', async () => {
