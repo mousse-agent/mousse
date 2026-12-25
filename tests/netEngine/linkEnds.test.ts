@@ -14,6 +14,9 @@ vi.hoisted(() => {
   })
 })
 
+/** For what only the fake helper can do: fail when told to, or tell which computers it was asked to forget. */
+const withFake = it.skipIf(REAL_HELPER)
+
 /** The helper of `on` cannot save the end of a grant until the answer is called. */
 function cannotEndGrants(on: Computer): () => void {
   const helper = on.mms.netEngine.currentHelper()!
@@ -34,7 +37,7 @@ describe('Remove and Stop finish whatever happens', () => {
   fabric.network.strict = true
   afterAll(() => fabric.close(), 60_000)
 
-  it('retries a Remove the helper could not save, with nothing pressed again', async () => {
+  withFake('retries a Remove the helper could not save, with nothing pressed again', async () => {
     const owner = await computer(fabric, 'retry-owner'),
       caller = await computer(fabric, 'retry-caller')
     const { callerOnOwner } = await fabric.pair(owner, caller)
@@ -47,7 +50,7 @@ describe('Remove and Stop finish whatever happens', () => {
     })
   }, 60_000)
 
-  it('retries a Remove whose peer record could not be forgotten', async () => {
+  withFake('retries a Remove whose peer record could not be forgotten', async () => {
     const owner = await computer(fabric, 'forget-owner'),
       caller = await computer(fabric, 'forget-caller')
     const { callerOnOwner } = await fabric.pair(owner, caller)
@@ -116,7 +119,7 @@ describe('Remove and Stop finish whatever happens', () => {
     expect(device(caller, ownerOnCaller)?.state).toBe('connected')
   }, 60_000)
 
-  it('stops using a device that lets it in no more at once, and forgets it at the next start when it stopped before that', async () => {
+  withFake('stops using a device that lets it in no more at once, and forgets it at the next start when it stopped before that', async () => {
     const owner = await computer(fabric, 'stop-owner'),
       caller = await computer(fabric, 'stop-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
@@ -130,7 +133,7 @@ describe('Remove and Stop finish whatever happens', () => {
     expect(device(caller, ownerOnCaller)?.direction).toBe('in')
   }, 60_000)
 
-  it('retries an end of one direction on each computer when its helper fails', async () => {
+  withFake('retries an end of one direction on each computer when its helper fails', async () => {
     const owner = await computer(fabric, 'ends-owner'),
       caller = await computer(fabric, 'ends-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
