@@ -76,6 +76,9 @@ export interface BotRuntimeHold {
   canHoldBot(instanceId: string, policy: RunPolicy, model?: string): Enforceability
 }
 
+/** What became of a note to work. `other_starter`: somebody else started the work, and only their own notes join it. */
+export type BotWorkNoteOutcome = 'noted' | 'held' | 'ended' | 'not_found' | 'question' | 'approval' | 'waiting' | 'other_starter'
+
 /** The engine's side of the bot app tools. WP2 implements; WP3's and WP6's app tools call. */
 export interface BotToolHost {
   viewChatAttachment?(botId: string, activationId: string, path: string): Promise<{ name: string; mimeType: string; data: string } | undefined>
@@ -159,7 +162,7 @@ export interface BotToolHost {
     stop(botId: string, workId: string, starter: Starter): Promise<'stopped' | 'ended' | 'not_found'>
     /** `from`: the chat activation that passes it on (its owner's message is the note's source). */
     /** `question`: the work waits for the owner's answer to its question and takes nothing else until then. */
-    note(botId: string, workId: string, note: string, from?: string): 'noted' | 'held' | 'ended' | 'not_found' | 'question' | 'approval' | 'waiting'
+    note(botId: string, workId: string, note: string, from?: string): BotWorkNoteOutcome
     /**
      * When a note reaches the work: `now` (at its next step, while it runs), `after_compaction` (its runtime is making
      * room in its context: once that ends, within minutes), `step_end` (when its current turn ends: its runtime takes no

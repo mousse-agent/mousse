@@ -14790,6 +14790,8 @@ export class OrchestratorService extends EventEmitter {
         { expectedRunId: opts.expectedRunId, activeRunId: active?.runId ?? null }
       )
     }
+    if (active && !engine.store.sharesRun(active.runId, item.starter))
+      throw new QueueConflictError('other_starter', `Somebody else started run ${active.runId}, so the message can't join it. It stays queued and runs as a turn of its own.`, { activeRunId: active.runId })
     const limit = strictestMode(item.permissionMode, opts?.permissionCeiling)
     if (limit) {
       if (!active)
@@ -17117,9 +17119,11 @@ export class OrchestratorService extends EventEmitter {
     }
     // The turn's answer is complete and it only saves it now: the text is the next turn, first in the queue, with the
     // device's limit.
-    const closed = session?.activeTurn?.inputClosed ? session.activeTurn : undefined
-    if (closed && text.trim()) {
-      this.enqueueLateSteer(threadId, text, undefined, undefined, closed.runId, undefined, opts?.permissionMode, opts, true, opts?.spoken)
+    // A turn somebody else started takes none of it either: the text waits its turn in the queue.
+    const turn = session?.activeTurn
+    const closed = turn?.inputClosed === true
+    if (turn && text.trim() && (closed || !this.runEngine.store.sharesRun(turn.runId ?? null, opts.starter))) {
+      this.enqueueLateSteer(threadId, text, undefined, undefined, turn.runId, undefined, opts?.permissionMode, opts, closed, opts?.spoken)
       return { steered: false, queued: true }
     }
     // A compaction has no turn to join either, and a steer never stops it: the text waits in the queue as a message
@@ -20011,9 +20015,9 @@ export class OrchestratorService extends EventEmitter {
     return result
   }
 
-  /** A promoted item joins only the run it was checked against, and only while that run's mode is no looser than the item allows. */
+  /** A promoted item joins only the run it was checked against, of the same starter, and only while that run's mode is no looser than the item allows. */
   private mayTakePromotedItem(item: QueuedMessage, runId: string | undefined): boolean {
-    if (!runId || item.steerRunId !== runId) return false
+    if (!runId || item.steerRunId !== runId || !this.runEngine.store.sharesRun(runId, item.starter)) return false
     if (!item.permissionMode) return true
     // A run with no binding yet is unknown, not strict: nothing joins it.
     const binding = this.runEngine.bindingForRun(runId)

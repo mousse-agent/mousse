@@ -245,6 +245,37 @@ describe('the starter decides', () => {
     expect(taken!.starter).toBe(sam)
   }, 90_000)
 
+  it('nothing Sam steers, and nobody’s Send now, puts Sam’s words into the owner’s turn: each gets a turn of its own', async () => {
+    const threadId = thread('Steered')
+    const [mine, other] = [await open(threadId, 'local'), await open(thread('Helper'), 'local')]
+    const far = qualifyId(pcOnLaptop, threadId)
+    const from = (method: string, params: Record<string, unknown>) => laptop.dispatch(method, { threadId: far, clientRequestId: `wire-${++calls}`, ...params })
+    await from('orchestrator.steer', { text: 'Steered into the run.', runId: mine })
+    await from('orchestrator.steer', { text: 'Steered into the thread.' })
+    await from('orchestrator.send', { content: 'For the owner to send now.', mode: 'agent' })
+    await from('orchestrator.send', { content: 'For an agent to send now.', mode: 'agent' })
+    const waiting = () => pc.mms.orchestrator.listQueue(threadId)
+    const find = (words: string) => waiting().find((item) => item.content.includes(words))!
+    await vi.waitFor(() => expect(waiting()).toHaveLength(4), { timeout: 10_000 })
+
+    expect(pc.mms.orchestrator.promoteQueueItem(threadId, find('the owner').id)).toEqual({ ok: true })
+    const host = (pc.mms.orchestrator as unknown as { mcpToolHost(): AppToolHost }).mcpToolHost()
+    const { registry, turns, request } = appToolRegistry(pc.mms.runEngine, host)
+    const caller = { threadId: pc.mms.runEngine.getRun(other)!.threadId, runId: other }
+    turns.register(appTurn(caller))
+    const { revision } = JSON.parse((await registry.call('queue_list', { threadId }, request(caller))).text) as { revision: string }
+    const told = refusalOf(await registry.call('queue_update', { op: 'send_now', threadId, itemId: find('an agent').id, expectedRevision: revision, expectedRunId: mine, clientRequestId: `now-${++calls}` }, request(caller)))
+    expect(told?.message).toContain('Somebody else started run')
+
+    expect(waiting().map((item) => [item.intent, item.starter])).toEqual(Array(4).fill(['normal', sam]))
+    held.get(mine)!()
+    await vi.waitFor(() => {
+      expect(waiting()).toEqual([])
+      expect(pc.mms.runEngine.store.listNonTerminalRunsOf([threadId])).toEqual([])
+    }, { timeout: 40_000 })
+    expect(pc.mms.runEngine.listRuns(threadId).filter((run) => run.status === 'completed').map((run) => run.starter).sort()).toEqual(['local', sam, sam, sam, sam])
+  }, 90_000)
+
   it('blocked, what Sam has going ends, and nobody else’s does', async () => {
     const shared = thread('Shared by both')
     const theirs = await open(shared, sam)
