@@ -7,7 +7,6 @@ import {
   type DeviceRulesCleared,
   type DeviceRuleView
 } from '../../../../shared/bridge/deviceActivity'
-import type { PersonActivityEntry } from '../../../../shared/people'
 import { formatAgo } from '../../../lib/formatAgo'
 import { Copy, X } from '../../../lib/icons'
 import { isThreadShownOrOpening, openThread } from '../../../lib/openThread'
@@ -35,13 +34,10 @@ function Panel({ title, onClose, children }: { title: string; onClose: () => voi
 
 const REFRESH_MS = 10_000
 
-/** How an entry of the list is told (`PersonActivityEntry`): on which of the devices, and how often it was refused again. */
-type Entry = DeviceActivity['entries'][number] & Partial<PersonActivityEntry>
-
 /** What somebody's devices did on this computer lately in one line, what they did in a list, and what they may run without asking. */
 export function Activity({ person, deviceName }: { person: string; /** The device's name, where there is more than one. */ deviceName: (device: string) => string | undefined }) {
   const page = usePage()
-  const [activity, setActivity] = useState<Omit<DeviceActivity, 'entries'> & { entries: Entry[] } | null>()
+  const [activity, setActivity] = useState<DeviceActivity | null>()
   const [listed, setListed] = useState(false)
   const load = useCallback(
     () =>
@@ -94,7 +90,7 @@ export function Activity({ person, deviceName }: { person: string; /** The devic
       {listed && activity.entries.length > 0 && (
         <ul className="dp-activity">
           {activity.entries.map((entry, index) => {
-            const on = entry.device && deviceName(entry.device)
+            const on = deviceName(entry.device)
             return (
               <li key={`${entry.at}-${entry.method}-${index}`} className={entry.kind === 'refused' ? 'refused' : undefined}>
                 <span className="dp-muted">{formatAgo(entry.at, Date.now())}</span>
@@ -108,7 +104,7 @@ export function Activity({ person, deviceName }: { person: string; /** The devic
                     </>
                   )}
                   {entry.project?.name && `, project ${entry.project.name}`}
-                  {(entry.count ?? 1) > 1 && `, ${entry.count} times`}
+                  {entry.count > 1 && `, ${entry.count} times`}
                   {on && <span className="dp-muted"> · {on}</span>}
                 </span>
               </li>
