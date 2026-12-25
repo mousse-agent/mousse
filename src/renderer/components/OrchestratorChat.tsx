@@ -88,7 +88,8 @@ import { hasStoppableWork } from '../../shared/backgroundWork'
 import { openAutomationRuns } from './automations/inbox/inboxStore'
 import { NativeSubagentPage } from './NativeSubagentPage'
 import { nativeSubagentOverChat, useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
-import { isRunningSubagent, isWorkingSubagent } from '../../shared/subagents'
+import { isRunningSubagent, isWorkingSubagent, type SubagentForkRequest } from '../../shared/subagents'
+import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import { stopAllSubagents } from './sideCard/lineageLogic'
 import { RemoteSubagentNotice } from './RemoteSubagentNotice'
 import { isWatchOnlyThread, NativeHelperNotice } from './NativeHelperNotice'
@@ -1874,7 +1875,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!activeThreadId) return null
     const actions = createTurnActions({
       // Read at use: depending on the transcript would rebuild this on every streamed token.
-      prompt: (promptId) => pane.getState().messages.find((message) => message.id === promptId && message.role === 'user'),
+      prompt: (promptId) => {
+        const message = pane.getState().messages.find((entry) => entry.id === promptId && entry.role === 'user')
+        // A review's question goes again as the person wrote it, without the guidance Mousse put before it.
+        return message && isPersonsReviewQuestion(message.content, message.origin) ? { ...message, content: agentMessageWords(message.content, message.origin) } : message
+      },
       send: (content, images) => {
         if (resendBusy || !pane.getState().workspaceReady) return
         void sendMessage(content, chatMode, images, activeThreadId)
@@ -2073,12 +2078,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
    */
   // Send with a review target: the draft's words go to a read-only forked subagent on exactly the chosen model and
   // account (`window.mousse.subagents.fork`), and no turn of this thread starts. A refusal stays on the target with what
-  // can be done; nothing else is tried. The draft and target clear only once the review started.
-  const reviewSendingRef = useRef(false)
+  // can be done; nothing else is tried. The words leave the box with the click, as any message's do, so what is typed
+  // while the review starts is the next message; they come back only when no review started.
   const handleReviewSend = async () => {
     const threadId = activeThreadId
     const target = composerReviewTargetFor(threadId)
-    if (!threadId || !target || reviewSendingRef.current) return
+    if (!threadId || !target) return
     const refuse = (message: string) =>
       updateComposerReviewTarget(threadId, (current) => ({ ...current, refusal: { code: 'not_sent', message, remedy: null } }))
     if (attachedFiles.length || voiceMessages.length || references.length) {
@@ -2088,21 +2093,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const draft = storedDraft(threadId)
     // The review chip names who reviews; it is not part of what they are asked.
     const prompt = buildComposerMessageContent(stripReviewChips(draft), [], [])
-    reviewSendingRef.current = true
-    try {
-      const outcome = await sendComposerReview({ threadId, prompt, target, fork: (request) => window.mousse.subagents.fork(request) })
-      // A target picked or removed meanwhile is the person's newer choice: left as it is.
-      if (composerReviewTargetFor(threadId) !== target) return
-      if (!outcome.started) {
-        setComposerReviewTarget(threadId, outcome.target)
-        return
-      }
-      setComposerReviewTarget(threadId, null)
-      flushComposerDraft()
-      if (pane.getState().composerDrafts[threadId] === draft) clearComposerDraft(threadId)
-    } finally {
-      reviewSendingRef.current = false
-    }
+    setComposerReviewTarget(threadId, null)
+    clearComposerDraft(threadId)
+    // An answer that got lost (a timeout, a dropped connection) may be of a review that did start: asked once more with
+    // the same request id, which finds that review and never starts a second one.
+    const fork = (request: SubagentForkRequest) => window.mousse.subagents.fork(request).catch(() => window.mousse.subagents.fork(request))
+    const outcome = await sendComposerReview({ threadId, prompt, target, fork })
+    if (outcome.started || pane.getState().profileId !== profileId) return
+    // Back ahead of what was typed since. A draft names one model: the refused one, over any tagged meanwhile.
+    const typed = stripReviewChips(storedDraft(threadId))
+    setComposerDraft(threadId, [draft, typed].filter(Boolean).join('\n\n'))
+    setComposerReviewTarget(threadId, outcome.target)
   }
   const handleReviewSendRef = useRef(handleReviewSend)
   handleReviewSendRef.current = handleReviewSend

@@ -38,7 +38,7 @@ const answer = { type: 'stream_event', event: { type: 'content_block_delta', ind
 
 /** The Claude Code process behind a fake query, as the SDK's transport holds it: Mousse's handle signals it. */
 type FakeProcess = { pid: number; exitCode: number | null; signalCode: string | null; kill: ReturnType<typeof vi.fn> }
-type FakeQuery = { close: ReturnType<typeof vi.fn>; interrupt: ReturnType<typeof vi.fn>; process: FakeProcess }
+type FakeQuery = { close: ReturnType<typeof vi.fn>; interrupt: ReturnType<typeof vi.fn>; process: FakeProcess; /** The prompt ended: the SDK closes Claude Code's input at the next result. */ promptEnded: boolean }
 /** One query's frames: given the prompt it was started with and its own fake. */
 type Script = (prompt: AsyncIterable<SDKUserMessage>, query: FakeQuery) => AsyncGenerator<unknown>
 
@@ -51,7 +51,7 @@ async function firstMessage(prompt: AsyncIterable<SDKUserMessage>): Promise<SDKU
  * A person's turn with no live session (live queries turned off, so one query per run of the turn), each query from `scripts`
  * in order. `beforeStart(n)` runs as query `n` is being started, before the turn has it.
  */
-function cappedTurn(scripts: Script[], steersQueued: { text: string; images?: ChatImageAttachment[] }[], beforeStart?: (index: number) => void, mcp?: { url: string; token: string }) {
+function cappedTurn(scripts: Script[], steersQueued: { text: string; images?: ChatImageAttachment[] }[], beforeStart?: (index: number) => void, mcp?: { url: string; token: string }, oneShotSilenceMs?: number) {
   const home = temp('one-shot-steer-home-')
   const binary = join(home, 'claude')
   writeFileSync(binary, 'fixture')
@@ -78,12 +78,15 @@ function cappedTurn(scripts: Script[], steersQueued: { text: string; images?: Ch
         return true
       })
     }
-    const fake: FakeQuery = { close: vi.fn(() => { events.push(`close ${index}`) }), interrupt: vi.fn(async () => {}), process }
+    const fake: FakeQuery = { close: vi.fn(() => { events.push(`close ${index}`) }), interrupt: vi.fn(async () => {}), process, promptEnded: false }
     queries.push(fake)
-    const read = firstMessage(prompt).then((message) => {
-      prompts.push(message)
+    const input = prompt[Symbol.asyncIterator]()
+    const read = input.next().then(({ value, done }) => {
+      if (done) throw new Error('the query had no prompt')
+      prompts.push(value)
       order.push(`prompt ${index}`)
-      return message
+      void input.next().then((next) => { fake.promptEnded = next.done === true })
+      return value
     })
     const replay = (async function* (): AsyncGenerator<SDKUserMessage> {
       yield await read
@@ -106,6 +109,7 @@ function cappedTurn(scripts: Script[], steersQueued: { text: string; images?: Ch
     reap,
     // No live session is allowed: the turn runs as one query.
     live: { maxSessions: 0 },
+    ...(oneShotSilenceMs === undefined ? {} : { oneShotSilenceMs }),
     runAuth: async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })
   })
   const cwd = temp('one-shot-steer-cwd-')
@@ -269,6 +273,73 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     ], TWO)
     await expect(turn.run()).rejects.toThrow()
     expect(turn.fates()).toEqual([['consumed', 'batch-1'], ['consumed', 'batch-2']])
+  })
+
+  // Hand-authored frames, in the order Claude Code 2.1.358 wrote them when a note cut in on a run with a background command:
+  // the resumed process first ends the turn of the notification the interrupt left. At the first result after the prompt
+  // has ended the SDK closes Claude Code's input, and every later call is refused as Mousse's hook cannot answer. The
+  // process exits only once its input is closed, so it must close as soon as the prompt is over.
+  const leftover = { ...done, result: '', num_turns: 0 }
+  const answered = (uuid: string | undefined) => ({ ...done, user_message_uuids: [uuid] })
+  const cancelled = (uuid: string | undefined) => ({ type: 'command_lifecycle', command_uuid: uuid, state: 'cancelled', session_id: SESSION })
+  it.each([
+    ['a labelled leftover, then the answer', { ...leftover, origin: { kind: 'task-notification' } }, answered, 'answered'],
+    ['a leftover that names no turn, then the answer', leftover, answered, 'answered'],
+    ['a labelled leftover, then the steer dropped', { ...leftover, origin: { kind: 'task-notification' } }, cancelled, 'failed']
+  ])('the input stays open past a leftover result and closes when the steer is over: %s', async (_name, first, over, outcome) => {
+    let turn!: ReturnType<typeof cappedTurn>
+    let openAfterLeftover: boolean | undefined
+    const closed: boolean[] = []
+    const inputCloses = (query: FakeQuery) => vi.waitFor(() => expect(query.promptEnded).toBe(true), { timeout: 1_000, interval: 5 }).then(() => true, () => false)
+    turn = cappedTurn([
+      async function* (prompt, query) {
+        yield* interruptedByTheSteers(() => turn.offer())(prompt, query)
+        closed.push(await inputCloses(query))
+      },
+      async function* (prompt, query) {
+        const { uuid } = await firstMessage(prompt)
+        yield init
+        yield first
+        yield started(uuid)
+        await new Promise((resolve) => setImmediate(resolve))
+        openAfterLeftover = !query.promptEnded
+        yield answer
+        yield over(uuid)
+        closed.push(await inputCloses(query))
+      }
+    ], ONE)
+    expect(await turn.run().then(() => 'answered', () => 'failed')).toBe(outcome)
+    expect(openAfterLeftover).toBe(true)
+    await vi.waitFor(() => expect(closed).toEqual([true, true]))
+    expect(turn.fates()).toEqual([['consumed', 'batch-1']])
+  })
+
+  it.each([
+    ['is never taken: the process is ended and the steer goes back to be sent again', false, 'Claude Code ended before completing the turn', 'rejected'],
+    ['is taken and answered slowly: nothing is ended', true, 'answered', 'consumed']
+  ])('after a leftover result the steer %s', async (_name, taken, outcome, fate) => {
+    let turn!: ReturnType<typeof cappedTurn>
+    turn = cappedTurn([
+      interruptedByTheSteers(() => turn.offer()),
+      async function* (prompt, query) {
+        const { uuid } = await firstMessage(prompt)
+        yield init
+        yield leftover
+        if (taken) {
+          yield started(uuid)
+          await new Promise((resolve) => setTimeout(resolve, 300))
+          yield answered(uuid)
+        } else {
+          // Its input is open, so it waits, and its output ends only when the query is closed.
+          await vi.waitFor(() => expect(query.close).toHaveBeenCalled(), { timeout: 4_000, interval: 10 })
+        }
+      }
+    ], ONE, undefined, undefined, 100)
+    expect(await turn.run().then(() => 'answered', (error: Error) => error.message)).toBe(outcome)
+    expect(turn.fates()).toEqual([[fate, 'batch-1']])
+    // Signalled before it is closed: it must not read the steer once that is handed back.
+    if (!taken) expect(turn.events.filter((event) => /^(kill|close) 1/.test(event))[0]).toBe('kill 1 SIGTERM')
+    else expect(turn.queries[1]!.process.kill).not.toHaveBeenCalled()
   })
 
   it('each query a steer restarts the turn with gets the MCP servers over its input before it reads its prompt (#358)', async () => {

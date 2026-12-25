@@ -76,6 +76,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
 - Voice chat in a chat in the side panel, such as a subagent's, now reads the answers aloud. Before, it stayed on waiting.
 - When you say the same thing twice in voice chat, such as "go on", it no longer reads the answer before again or stays on waiting.
+- Settings, Speech no longer says a connected computer is "no longer connected" when that computer may do nothing on this one. Its models can be picked again.
 - Voice chat now reads each line as soon as it is written. Before, the last line before the agent used a tool or paused could be left out and read only after its next answer.
 - When you talk over a spoken reply in voice chat, the agent or bot now knows which part you heard. It no longer refers to something you never heard, or repeats what you did.
 - Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
@@ -383,6 +384,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The phone app lists archived threads under Archived again, not with the open ones.
 - Group settings now show message retention of 0 as Forever instead of 0 days, and let admins set it back to Forever.
 - When making a new thread's worktree was stopped halfway, trying again now also works in projects with symbolic links or very many files. Before, it failed every time.
+- A note sent to a bot while it works no longer sometimes makes every command it tries after that fail.
 
 - Group settings now lay out your bots with full-width names and descriptions, clear mention summaries, themed Add and Who can mention dialogs, and a confirmation before removing a bot.
 
@@ -639,6 +641,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 - Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
 - A bot that waits for a key or password now reads what you write to it at once, and its card stays open. Before, your message could wait 10 minutes.
+- When you ask another model with "ask" or @, your question now shows as your own message in that review. It leaves the message box as soon as you send it, and comes back only if the review could not start.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

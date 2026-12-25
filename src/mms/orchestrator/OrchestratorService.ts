@@ -12312,7 +12312,8 @@ export class OrchestratorService extends EventEmitter {
    * ("Agent · <parent>", which opens the parent) and never as a message a person typed. Only for a turn its delegation
    * started (`source` 'delegation': the first task, or a follow-up the parent sent, queued or not); a person's own message
    * on a subagent's thread stays theirs. The words shown are the task, without the guidance Mousse puts before a first
-   * task; the model still reads the whole text.
+   * task; the model still reads the whole text. A review a person started has the same origin, so it is given nothing a
+   * person's own turn is, and shows as the person's (`isPersonsReviewQuestion`).
    */
   private delegatedOrigin(source: string | undefined, runId: string | undefined, content: string): AgentOrigin | undefined {
     if (source !== 'delegation' || !runId) return undefined
