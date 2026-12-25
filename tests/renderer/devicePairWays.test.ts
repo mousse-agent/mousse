@@ -9,9 +9,9 @@ import { connectionReport } from '../../src/renderer/components/netEngine/page/d
 import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
 import { engineView, type DeviceView } from '../../src/renderer/components/netEngine/page/deviceView'
 import { pairLine } from '../../src/renderer/components/netEngine/page/pairState'
-import { pairWays, waysToAdd } from '../../src/renderer/components/netEngine/page/pairWays'
+import { HERE } from '../../src/renderer/components/netEngine/page/place'
+import { pairWays, waysToAdd } from '../../src/shared/netEngine/pairWays'
 import { readTyped } from '../../src/renderer/components/netEngine/page/typedAddress'
-import type { Device } from '../../src/renderer/lib/netDevices'
 import { accessOf } from './devicesHarness'
 
 const LAN = 'tcp://192.168.1.20:47100'
@@ -69,7 +69,7 @@ describe('the ways between this computer and a device', () => {
     ['gave a Tailscale address that can’t be reached from here', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET], reach: { addresses: [TAILNET], off: [] }, routeChoice: { checks: [{ key: TAILNET, failed: true }] } }]
   ])('a device that %s: %s', (_what, text, fields, here = status()) => {
     const item = device(fields)
-    expect(pairLine(item, { kind: 'connected' }, pairWays(item, here), { now: 0 }).text).toBe(text)
+    expect(pairLine(item, { kind: 'connected' }, pairWays(item, here), { now: 0, place: HERE }).text).toBe(text)
   })
 
   it.each<[string, Partial<NetEngineDevice>, Record<string, string>]>([
@@ -189,8 +189,9 @@ describe('the report to hand to an agent', () => {
       ssh: 'me@box.example',
       directMisses: [{ kind: 'quic', why: 'timeout', at: 1_000, routeAddress: '198.51.100.4:9', reason: 'dial 198.51.100.4: no answer' }]
     } as never)
-    const view = engineView({ device: item, others: [] }, undefined, { status: status(), now: 61_000 })
-    const report = (addresses: boolean) => connectionReport(view, { platform: 'Linux', current: '1.2.3' }, { addresses, now: 61_000 })
+    const on = status({ devices: [item] })
+    const view = engineView({ device: item, others: [], ways: pairWays(item, on) }, undefined, { now: 61_000, place: HERE })
+    const report = (addresses: boolean) => connectionReport(view, { place: HERE, platform: 'Linux', current: '1.2.3', status: on }, { addresses, now: 61_000 })
     const named = /192\.168|100\.101|203\.0|198\.51|\.example|me@box/
     expect(report(false)).toMatch(/Connection: relay, over tcp, 220 ms.*\n[^]*QUIC: failed \(timeout\), 60 s ago/)
     expect(report(false)).not.toMatch(named)
@@ -203,11 +204,8 @@ describe('the same device twice', () => {
   const DAY = 86_400_000
   const view = (node: string, name: string, seen: number | 'now', phone = false): DeviceView => {
     const online = seen === 'now'
-    return engineView(
-      { device: device({ node, name, online, state: online ? 'connected' : 'offline', ...(phone ? { deviceKind: 'phone', direction: 'in' } : {}) }), others: [] },
-      { node, name, lastSeenAt: online ? NOW : NOW - seen } as unknown as Device,
-      { status: signedIn, now: NOW }
-    )
+    const item = device({ node, name, online, state: online ? 'connected' : 'offline', ...(phone ? { deviceKind: 'phone', direction: 'in' } : {}) })
+    return engineView({ device: item, others: [], ways: pairWays(item, signedIn) }, { lastSeenAt: online ? NOW : NOW - seen }, { now: NOW, place: HERE })
   }
 
   it.each<[string, DeviceView[], string[]]>([

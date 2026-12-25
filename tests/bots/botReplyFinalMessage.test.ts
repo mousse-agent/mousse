@@ -82,7 +82,7 @@ async function botTurn(script: (input: Parameters<Chat>[0], time: AbortControlle
   const settleRun = vi.spyOn(main.personalBots!, 'settleRun')
   try {
     const runs = (main.orchestrator as unknown as { runEngine: RunEngine }).runEngine
-    const sent = await runs.sendWithStart({ kind: 'send', threadId: thread.id, clientRequestId: `${thread.id}:d1`, source: 'bot' },
+    const sent = await runs.sendWithStart({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `${thread.id}:d1`, source: 'bot' },
       (runId): BotTurnPayload => ({ kind: 'bot', runId, threadId: thread.id, activationId: 'act-1', dispatchN: 1 }))
     if (sent.status !== 'accepted') throw new Error('rejected')
     await vi.waitFor(() => {

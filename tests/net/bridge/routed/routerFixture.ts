@@ -64,12 +64,25 @@ export interface ProtocolEvent {
 
 export type ClientType = 'gui' | 'cli' | 'bridge' | 'test'
 
-export async function linked({ startDaemons = false } = {}) {
+/** `features`: what the helpers say they can do, beside what every one can (`FakeNetwork.features`). */
+export async function linked({ startDaemons = false, features = [] as string[] } = {}) {
   const fabric = new Fabric()
+  if (features.length) {
+    fabric.network.minor = 2
+    fabric.network.bothWays = true
+    fabric.network.features.push(...features)
+  }
   // A lost connection is dialled again by the helper itself, as the real one does.
   fabric.network.keeper = { told: async () => undefined }
   cleanups.push(() => fabric.close())
+  let at = 0
   const computer = async (name: string) => {
+    // Helpers that list features dial by address.
+    if (features.length) {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.67.${++at}:47100`])
+      fabric.network.ports.set(identity, 47100)
+    }
     const made = await fabric.computer(name)
     homeOf.set(made.mms, made.home)
     if (startDaemons) await made.mms.start()
@@ -82,6 +95,8 @@ export async function linked({ startDaemons = false } = {}) {
   return {
     ...linkOf({ owner: owner.mms, caller: caller.mms, node, callerNode, events: caller.events }),
     fabric,
+    /** Another computer beside the two, linked to neither. */
+    computer,
     ownerComputer: owner,
     callerComputer: caller,
     /** The caller's own id, as it knows itself. */

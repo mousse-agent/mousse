@@ -166,7 +166,7 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
     claude.emit(textDelta('working', claude.uuid(1)))
     const run = d.engine.listRuns(thread.id).find((candidate) => candidate.status === 'running')!
     const carry = (label: string) => {
-      const row = d.engine.inbox.append({ threadId: thread.id, kind: 'reconcile_notice', payload: { text: `Helper ${label} finished.` } })
+      const row = d.engine.inbox.append({ starter: 'local', threadId: thread.id, kind: 'reconcile_notice', payload: { text: `Helper ${label} finished.` } })
       const effect = d.engine.outbox.enqueue({ threadId: thread.id, runId: run.runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId: run.runId, threadId: thread.id, text: label, inboxIds: [row.inboxId] } })
       d.engine.inbox.markDelivered([row.inboxId], effect.effectId)
       return { row, effect }
@@ -176,10 +176,10 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
     let open!: () => void
     claude.backgroundGate = new Promise<void>((resolve) => { open = resolve })
     const a = carry('A')
-    expect(d.orch.steerThread(thread.id, 'steer A', undefined, { inboxIds: [a.row.inboxId], effectId: a.effect.effectId })).toBe(true)
+    expect(d.orch.steerThread(thread.id, 'steer A', undefined, { inboxIds: [a.row.inboxId], effectId: a.effect.effectId }, undefined, undefined, { starter: 'local' })).toBe(true)
     await waitFor(() => claude.inputs.length === 3, 'the first note to be pushed')
     const b = carry('B')
-    expect(d.orch.steerThread(thread.id, 'steer B', undefined, { inboxIds: [b.row.inboxId], effectId: b.effect.effectId })).toBe(true)
+    expect(d.orch.steerThread(thread.id, 'steer B', undefined, { inboxIds: [b.row.inboxId], effectId: b.effect.effectId }, undefined, undefined, { starter: 'local' })).toBe(true)
     await waitFor(() => claude.inputs.length === 4, 'the second note to be pushed')
     // Pushed is not read: neither row is marked read yet.
     expect([taken(a), taken(b)]).toEqual([false, false])

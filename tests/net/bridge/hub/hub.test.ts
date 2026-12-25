@@ -55,6 +55,28 @@ it('recovers a lost post-effect response after the caller restarts, by asking fo
   expect(f.mms.threads.listAllThreads()).toHaveLength(1)
 })
 
+it('sends a read whose reply was lost again, and reads anew each time it is asked for', async () => {
+  const { f, hub, restart } = await pair(),
+    id = newId('rpc')
+  f.mms.threads.createThread('First')
+  let reads = 0
+  const dispatch = f.targetRpc.dispatch.bind(f.targetRpc)
+  f.targetRpc.dispatch = async (...args) => {
+    const result = await dispatch(...args)
+    if (args[0] === 'routed.threads.list' && ++reads === 1) f.cut()
+    return result
+  }
+  hub().prepare(f.targetNode, 'threads.list', {}, { id, deadlineMs: 2000 })
+  await expect(hub().submit(id)).rejects.toBeDefined()
+  expect(hub().status(id).state).toBe('unknown')
+  await restart()
+  await f.reconnect()
+  expect(await hub().query(id)).toMatchObject({ threads: [{ name: 'First' }] })
+  f.mms.threads.createThread('Second')
+  expect(((await hub().submit(id)) as { threads: unknown[] }).threads).toHaveLength(2)
+  expect(reads).toBe(3)
+})
+
 it('holds a request to what the device may do there, denies invalid local DTOs before effects, and keeps no result once the pairing is removed', async () => {
   const { f, link, hub } = await pair()
   letThem(f.people, f.callerNode, 'read')

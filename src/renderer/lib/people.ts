@@ -48,21 +48,23 @@ export const isMe = (id: PersonId): boolean => id === ME
 export const askPeople = <T = PeopleView>(method: PeopleMethod, params: Record<string, unknown>): Promise<T> =>
   window.mousse.platformRequest.request<T>(method, params)
 
-/** The people of this computer, or of the owner's computer `node`; read again whenever networking says that something changed. */
-export function usePeople(node?: string, wanted = true): { people?: PeopleView; /** It answered, or failed to. */ asked: boolean; read: () => void } {
+/** What `ask` answers about `what`, read again whenever networking says that something changed. Undefined: nothing is asked. */
+export function useAnswer<T>(what: string | undefined, ask: () => Promise<T>): { answer?: T; /** It answered, or failed to. */ asked: boolean; read: () => void } {
   const profile = useAppStore((state) => state.profileId)
-  const [held, setHeld] = useState<{ of: string; people?: PeopleView }>()
-  const of = `${profile} ${node ?? ''}`
+  const [held, setHeld] = useState<{ of: string; answer?: T }>()
+  const of = what === undefined ? undefined : `${profile} ${what}`
   const last = useRef(0)
+  const latest = useRef(ask)
+  latest.current = ask
   const read = useCallback(() => {
-    if (!wanted) return
+    if (of === undefined) return
     const turn = ++last.current
-    askPeople('people.list', node ? { node } : {}).then(
-      (people) => turn === last.current && setHeld({ of, people }),
+    latest.current().then(
+      (answer) => turn === last.current && setHeld({ of, answer }),
       // What was read last stays; without anything, the page goes on without it.
       () => turn === last.current && setHeld((now) => (now?.of === of ? now : { of }))
     )
-  }, [node, of, wanted])
+  }, [of])
   useEffect(() => {
     read()
     window.addEventListener('focus', read)
@@ -76,7 +78,13 @@ export function usePeople(node?: string, wanted = true): { people?: PeopleView; 
     }
   }, [read])
   const now = held?.of === of ? held : undefined
-  return { people: now?.people, asked: !!now, read }
+  return { answer: now?.answer, asked: !!now, read }
+}
+
+/** The people of this computer. */
+export function usePeople(wanted = true): { people?: PeopleView; asked: boolean; read: () => void } {
+  const { answer, ...rest } = useAnswer(wanted ? 'people' : undefined, () => askPeople('people.list', {}))
+  return { people: answer, ...rest }
 }
 
 /** What `change` would end, in words: undefined until it is known, `''` when nothing would. */

@@ -26,7 +26,7 @@ describe('a thread started from here on another computer', () => {
     const { projects, threads, runEngine, orchestrator } = pair.caller
     const project = projects.openProject(folder)
     const thread = threads.createThread('Launcher', project.id, project.path, { permissionMode: 'auto' })
-    const sent = await runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'launcher', source: 'gui' })
+    const sent = await runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'launcher', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('the launcher has no run')
     launcher = thread.id
     runEngine.markStarting(sent.runId)

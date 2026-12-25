@@ -166,7 +166,7 @@ export function lastSeenLabel(lastSeenAt: number | undefined, now: number): stri
 
 const INCOMPATIBLE = new Set(['incompatible_peer', 'unsupported_version'])
 
-export function isIncompatible(device: Device): boolean {
+export function isIncompatible(device: Pick<Device, 'state' | 'error'>): boolean {
   return device.state !== 'open' && !!device.error && INCOMPATIBLE.has(device.error)
 }
 
@@ -177,7 +177,9 @@ export function isIncompatible(device: Device): boolean {
  */
 export function versionTag(
   device: Pick<Device, 'name' | 'version' | 'olderThanThis' | 'newerThanThis' | 'otherChannel' | 'update'>,
-  current?: string
+  current?: string,
+  /** The computer it is set beside. */
+  here = 'this computer'
 ): { label: 'Behind' | 'Newer' | 'Nightly' | 'Stable'; detail: string } | undefined {
   const label = device.otherChannel
     ? (device.update?.channel ?? (device.version ? channelForVersion(device.version) : undefined)) === 'nightly'
@@ -192,14 +194,14 @@ export function versionTag(
   const runs = device.version
     ? `${device.name} runs ${device.version}${device.update ? ` (${device.update.channel})` : ''}`
     : `${device.name} runs a Mousse too old to say its version`
-  const here = current ? `, this computer ${current}` : ''
+  const beside = current ? `, ${here} ${current}` : ''
   const update = device.update
   const how = !update
     ? ''
     : update.self
       ? ' It updates itself.'
       : ` It can't update itself${update.reason ? `: ${update.reason.replace(/\.$/, '')}` : ''}.`
-  return { label, detail: `${runs}${here}.${how}` }
+  return { label, detail: `${runs}${beside}.${how}` }
 }
 
 /** The user's other computers that are online now and run an older Mousse than this one, each once. */
@@ -258,7 +260,7 @@ export function heldDevices(devices: Device[]): HeldDevice[] {
 }
 
 /** Hover text: the connection in use and every known route with its last result. */
-export function routeDetails(device: Device): string {
+export function routeDetails(device: Pick<Device, 'state' | 'route' | 'routes'>): string {
   const lines: string[] = []
   if (device.state === 'open' && device.route) {
     const how = device.route.direction === 'in' ? 'connected to this computer' : 'this computer connected'

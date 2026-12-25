@@ -134,6 +134,7 @@ function startRequest(f: Fixture, record: ReturnType<typeof publishWorkflow>, ex
     revisionId: record.head!.revisionId,
     actor: { kind: 'workflow', definitionId: record.definitionId, definitionRevision: record.semanticHash },
     source: 'gui',
+    starter: 'local',
     input: {},
     installationPolicy: {
       allowedTools: ['workflow.node', 'workflow.agent'],
@@ -170,6 +171,7 @@ function runningManifest(f: Fixture, request: StartWorkflowRequest, policy: Exec
     cancellationId: randomUUID(),
     actor,
     source: request.source,
+    starter: request.starter,
     state: 'running',
     journalSeq: 1,
     limits: {},

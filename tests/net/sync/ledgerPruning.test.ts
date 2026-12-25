@@ -116,6 +116,16 @@ describe('request ledger retention', () => {
     expect(f.handled()).toBe(3)
   })
 
+  it('gives out no result of a read, not even one an older build kept', async () => {
+    const f = await fixture()
+    const id = newId('rpc')
+    const kept = await f.call('list', {}, id)
+    expect(await f.rpc.result(id, f.peer)).toEqual(kept)
+    f.rpc.register({ method: 'test.read', capability: 'read', mutating: false, handle: async () => ({ ok: true }) })
+    f.db.database.prepare('UPDATE net_rpc_aliases SET method=? WHERE id=?').run('test.read', id)
+    await expect(f.rpc.result(id, f.peer)).rejects.toMatchObject({ code: 'outcome_uncertain' })
+  })
+
   it('prunes only settled rows owned by a node', async () => {
     const f = await fixture(),
       { executions } = f,

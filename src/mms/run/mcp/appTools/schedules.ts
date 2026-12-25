@@ -1,3 +1,4 @@
+import { readStarter, type Starter } from '../../../../shared/accessByPerson'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import { permissionAboveCeiling, permissionsAfterEdit } from '../../../scheduled/jobPermission'
 import type { JobSchedule, ScheduledJob } from '../../../../shared/types'
@@ -90,7 +91,8 @@ const FORBIDDEN_INPUTS: Readonly<Record<string, string>> = {
   accessCap: 'The access a job may be granted is set by Mousse from your own; you cannot choose it.',
   permissionCeiling: 'The widest mode a job may run in is set by Mousse from your own; choose permissionMode instead.',
   heldTo: 'The widest mode a job may run in is set by Mousse from your own; choose permissionMode instead.',
-  createdBy: 'createdBy is set by Mousse.'
+  createdBy: 'createdBy is set by Mousse.',
+  starter: 'starter is set by Mousse.'
 }
 
 function refuseForbidden(args: Record<string, unknown>): void {
@@ -457,8 +459,10 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     }))
   })
 
-  const resume = (job: ScheduledJob): ScheduledJob => {
-    const resumed = schedules.resume(job.id)
+  /** Who a caller's jobs and changes are from: its computer when that is another one, else whoever started its run. */
+  const starterOf = (who: JobCaller): Starter => who.node ? readStarter(who.node) : engine.store.starterOf(who.runId)
+  const resume = (job: ScheduledJob, who: JobCaller): ScheduledJob => {
+    const resumed = schedules.resume(job.id, starterOf(who))
     if (!resumed) throw new Error(`Job ${job.id} no longer exists.`)
     return resumed
   }
@@ -595,6 +599,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           ...(input.repeat ? { repeat: input.repeat } : {}),
           createdBy: { threadId: owner, runId: who.runId, requestId: requestKey, ...(who.node ? { node: who.node } : {}) },
           permissionCeiling: held.permissionCeiling,
+          starter: starterOf(who),
           ...(held.heldTo ? { heldTo: held.heldTo } : {})
         }
         const created = schedules.create({ ...job, expiresAt })
@@ -694,9 +699,9 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         // Turned on, or given a next run it did not have: it starts running, so it is checked as it will run, before anything is saved.
         const startsRunning = resumes || (patch.schedule !== undefined && job.enabled && job.state !== 'paused' && !job.nextRunAt && computeNextRun(patch.schedule) !== null)
         if (startsRunning) who.checkStart?.({ ...job, ...changes, threadId: boundAfter })
-        let updated = Object.keys(changes).length ? schedules.update(job.id, changes) : job
+        let updated = Object.keys(changes).length ? schedules.update(job.id, { ...changes, starter: starterOf(who) }) : job
         if (!updated) throw new Error(`Job ${job.id} no longer exists.`)
-        if (enabled === true && (!updated.enabled || updated.state === 'paused')) updated = resume(updated)
+        if (enabled === true && (!updated.enabled || updated.state === 'paused')) updated = resume(updated, who)
         if (enabled === false && updated.enabled && updated.state !== 'paused') updated = schedules.pause(job.id, 'Paused by an agent') ?? updated
         const changed = [...Object.keys(patch), ...(enabled !== undefined ? ['enabled'] : []), ...(expiresAt !== undefined ? ['expiresAt'] : [])].join(', ')
         const text = `changed ${changed} of scheduled job "${updated.name}" (${updated.id})`
@@ -757,10 +762,10 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         const outstanding = runNowRefusal(job)
         if (outstanding) return { text: outstanding, isError: true }
         who.checkStart?.(job)
-        if (!job.enabled || job.state === 'paused') job = resume(job)
+        if (!job.enabled || job.state === 'paused') job = resume(job, who)
         const refusal = runNowRefusal(job)
         if (refusal) return { text: refusal, isError: true }
-        const started = schedules.trigger(job.id)
+        const started = schedules.trigger(job.id, starterOf(who))
         if (!started) throw new Error(`Job ${job.id} no longer exists.`)
         // Run now starts within seconds: the scheduler ticks now instead of at the next minute.
         schedules.wake()

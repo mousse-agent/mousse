@@ -168,9 +168,11 @@ export function DiagnosticsPanel({ view, onClose }: { view: DeviceView; onClose:
         {report}
       </pre>
       <div className="dp-report-foot">
-        <label className="dp-tog">
-          <Switch checked={addresses} label="Include IP addresses" onChange={setAddresses} /> Include IP addresses
-        </label>
+        {page.status && (
+          <label className="dp-tog">
+            <Switch checked={addresses} label="Include IP addresses" onChange={setAddresses} /> Include IP addresses
+          </label>
+        )}
         <span className="dp-actions">
           {reports && (
             <button type="button" className="settings-btn" onClick={() => reportError({ title: 'Connection problem between two devices', message: publicReport(view, page, Date.now()), surface: 'settings-devices' })}>

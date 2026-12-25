@@ -29,7 +29,7 @@ export function AskHost() {
   // Allow… in Devices opens a phone's again.
   const keyOf = (request: string) => `${request}@${opened.get(request) ?? 0}`
   const ask = deviceAsks(status).find((item) => (item.kind === 'access' || (item.kind === 'account' && opened.has(item.request))) && !aside.includes(keyOf(item.request)))
-  const { people } = usePeople(undefined, !!ask && !onPage)
+  const { people } = usePeople(!!ask && !onPage)
   if (!ask || onPage || !people) return null
   const close = () => setAside((list) => [...list, keyOf(ask.request)])
   return (

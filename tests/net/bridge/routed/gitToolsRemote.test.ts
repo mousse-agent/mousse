@@ -85,7 +85,7 @@ afterEach(() => {
 async function caller(options: { localOnly?: boolean } = {}) {
   const project = t.caller.projects.openProject(here)
   const thread = t.caller.threads.createThread(`Caller ${++seq}`, project.id, project.path, { permissionMode: 'auto', ...(options.localOnly ? { localOnly: true } : {}) } as never)
-  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
+  const sent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('caller run not accepted')
   t.caller.runEngine.markStarting(sent.runId)
   t.caller.runEngine.markRunning(sent.runId)

@@ -96,6 +96,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(sent).toMatchObject({ runId: expect.any(String), queued: false })
     const run = t.owner.runEngine.getRun(sent.runId)!
     expect(run.source).toBe('mcp')
+    expect(run.starter).toBe(t.callerNode)
     expect(run.outcome).toMatchObject({ sentByAgent: true, agentHops: 1 })
     await vi.waitFor(() => expect(handedToTurn).toHaveBeenCalled())
     const request = handedToTurn.mock.calls.at(-1)![0] as Loose
@@ -129,18 +130,38 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
       t.owner.orchestrator.enqueueForThread(threadId, input, opts))
     await call('queue.enqueue', { threadId: id, content: 'later, please', mode: 'agent', requestId: 'q-1', agent: mark() })
     const [item] = t.owner.orchestrator.listQueue(id)
-    expect(item).toMatchObject({ source: 'mcp', sentFrom: { node: t.callerNode }, origin: { kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread', run: 'sender-run', title: 'Planner' } } })
+    expect(item).toMatchObject({ source: 'mcp', starter: t.callerNode, sentFrom: { node: t.callerNode }, origin: { kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread', run: 'sender-run', title: 'Planner' } } })
     // A restart reads the queue back from disk: the sender is still there.
     expect(normalizeQueuedMessages(JSON.parse(JSON.stringify([item])), id)[0].origin).toEqual(item.origin)
     // A person's edit of the words takes them over: the item is the person's from then on.
-    const edited = t.owner.orchestrator.editQueuedItem(id, item.id, { content: 'my words now' })
+    const edited = t.owner.orchestrator.editQueuedItem(id, item.id, { content: 'my words now' }, { starter: 'local' })
     expect(edited.origin).toBeUndefined()
+    expect(edited.starter).toBe('local')
     // A second one drains into a turn that runs as the agent's.
     await call('queue.enqueue', { threadId: id, content: 'and this', mode: 'agent', requestId: 'q-2', agent: mark() })
     t.owner.orchestrator.removeQueuedItem(id, item.id)
     ;(t.owner.orchestrator as unknown as Loose).scheduleQueueDrain(t.owner.orchestrator.getOrCreateSession(id))
     await vi.waitFor(() => expect(handedToTurn).toHaveBeenCalled(), { timeout: 15_000 })
     expect((handedToTurn.mock.calls.at(-1)![0] as Loose).agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread' } })
+  }, 120_000)
+
+  it('a person\'s message, waiting message, edit and goal from another computer are that computer\'s', async () => {
+    standInForTurns()
+    const { thread: { id } } = await call('threads.create', { name: 'Theirs' })
+    const { orchestrator, runEngine, threads } = t.owner
+    const sent = await call('orchestrator.send', { threadId: id, content: 'Hello', mode: 'agent', clientRequestId: 'person-1' })
+    expect(runEngine.getRun(sent.runId)!.starter).toBe(t.callerNode)
+    await vi.waitFor(() => expect(runEngine.getActiveRun(id)).toBeNull())
+    vi.spyOn(orchestrator, 'enqueueAndDrain').mockImplementation(async (threadId, input, opts) => orchestrator.enqueueForThread(threadId, input, opts))
+    await call('queue.enqueue', { threadId: id, content: 'theirs', mode: 'agent', requestId: 'q-theirs' })
+    const typedHere = orchestrator.enqueueForThread(id, { content: 'typed here' }, { starter: 'local', source: 'gui' })
+    const starters = () => Object.fromEntries(runEngine.queue.list(id).map((item) => [item.content, item.starter]))
+    expect(starters()).toEqual({ theirs: t.callerNode, 'typed here': 'local' })
+    await call('queue.edit', { threadId: id, itemId: typedHere.id, content: 'reworded there' })
+    expect(starters()).toEqual({ theirs: t.callerNode, 'reworded there': t.callerNode })
+    await call('threads.goal', { threadId: id, action: 'set', text: 'Finish the docs' })
+    expect(threads.getThread(id)!.goal!.starter).toBe(t.callerNode)
+    orchestrator.threadGoal(id, 'clear', 'local')
   }, 120_000)
 
   it('with no pause limit here (the default), a message however deep in a row goes, and nothing is held', async () => {
@@ -305,7 +326,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
 
 describe('a Stop of a subagent\'s thread by the computer that started it', () => {
   const notice = (engine: typeof t.owner.runEngine, threadId: string) =>
-    engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { kind: 'agent_note', senderThreadId: 'below', senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'subagent', text: 'Done', attention: 'needed' } })
+    engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { kind: 'agent_note', senderThreadId: 'below', senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'subagent', text: 'Done', attention: 'needed' } })
   /** A subagent's thread here whose task, sent by the caller's agent, runs. */
   const subagent = async () => {
     standInForTurns()
@@ -322,7 +343,7 @@ describe('a Stop of a subagent\'s thread by the computer that started it', () =>
     if (engine.getRun(sent.runId)!.status === 'starting') engine.markRunning(sent.runId)
     const waits = () => (t.owner.orchestrator as unknown as { monitors: { keepWorking(input: { threadId: string; reason: string }): unknown } }).monitors.keepWorking({ threadId: id, reason: 'the build' })
     const run = (source: string, threadId = id) => {
-      const { runId } = engine.store.createRun({ threadId, source })
+      const { runId } = engine.store.createRun({ starter: 'local', threadId, source })
       engine.markStarting(runId)
       engine.markRunning(runId)
       return runId
@@ -380,8 +401,8 @@ describe('a Stop of a subagent\'s thread by the computer that started it', () =>
     const { id, engine, runId, stop, endTurns } = await subagent()
     endTurns()
     engine.markTerminal(runId, 'completed')
-    onTestFinished(() => { t.owner.orchestrator.threadGoal(id, 'clear') })
-    t.owner.orchestrator.threadGoal(id, 'set', 'Finish the docs')
+    onTestFinished(() => { t.owner.orchestrator.threadGoal(id, 'clear', 'local') })
+    t.owner.orchestrator.threadGoal(id, 'set', 'local', 'Finish the docs')
     const goal = await vi.waitFor(() => {
       const live = engine.listRuns(id, { limit: 5 }).find((run) => run.source === 'goal')
       expect(live).toBeDefined()

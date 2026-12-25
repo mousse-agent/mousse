@@ -24,6 +24,7 @@ export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'group
   | AutomationsMethod
   | RolloutMethod
   | PeopleMethod
+  | 'devices.read'
   | SecretMethod
   | ComputerUseMethod
   | SourceControlMethod | 'projects.setSettings' | 'projects.quickActions' | 'projects.open' | 'quickActions.get' | 'quickActions.change'

@@ -25,7 +25,7 @@ const refusal = (code: string, message = code) => Object.assign(new Error(messag
 let runCounter = 0
 /** A run of `threadId` that an agent sent (source `mcp`), now running. */
 async function mcpRunning(fx: DelegationFixture, threadId: string, extra: { continuationOfRunId?: string; source?: string } = {}) {
-  const sent = await fx.engine.dispatch({ kind: 'send', threadId, clientRequestId: `mcp-run:${threadId}:${runCounter += 1}`, source: extra.source ?? 'mcp', ...(extra.continuationOfRunId ? { continuationOfRunId: extra.continuationOfRunId } : {}) })
+  const sent = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `mcp-run:${threadId}:${runCounter += 1}`, source: extra.source ?? 'mcp', ...(extra.continuationOfRunId ? { continuationOfRunId: extra.continuationOfRunId } : {}) })
   if (sent.status !== 'accepted') throw new Error('send rejected')
   fx.engine.markStarting(sent.runId)
   return fx.engine.markRunning(sent.runId)
@@ -626,7 +626,7 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
         turns.register(appTurn({ threadId: 'sibling', runId: otherCaller.runId }))
         fx.engine.markStarting(child.childRunId)
         fx.engine.markRunning(child.childRunId)
-        const unrelatedChildRun = await fx.engine.dispatch({ kind: 'send', threadId: child.childThreadId, clientRequestId: 'next', source: 'mcp' })
+        const unrelatedChildRun = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: child.childThreadId, clientRequestId: 'next', source: 'mcp' })
         if (unrelatedChildRun.status !== 'accepted') throw new Error('dispatch failed')
 
         // Parent waiting with explicit runId returns immediately.
@@ -649,7 +649,7 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
 
       it('does not short-circuit a queued child only when uncovered; returns immediately for a covered queued run with or without runId', async () => {
         const { call, result, fx, callerRun, threads } = await world()
-        const queued = await fx.engine.dispatch({ kind: 'send', threadId: 'child-q', clientRequestId: 'q-del-1', source: 'mcp' })
+        const queued = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'child-q', clientRequestId: 'q-del-1', source: 'mcp' })
         if (queued.status !== 'accepted') throw new Error('dispatch failed')
         threads.set('child-q', thread('child-q'))
         fx.engine.delegations.createLineage({ threadId: 'child-q', parentThreadId: 'caller', parentRunId: callerRun.runId, relationship: 'subagent' })
@@ -816,7 +816,7 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
           delivery: { kind: 'thread_watch', watchId: watch.watchId }
         })
         // Wrong run id does not match.
-        const otherRun = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'next', source: 'mcp' })
+        const otherRun = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'next', source: 'mcp' })
         if (otherRun.status !== 'accepted') throw new Error('dispatch failed')
         expect(await result(call('thread_wait', { threadId: 'target', runId: otherRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
         // Sender stopped after subscribing -> held notice -> does not short-circuit.
@@ -918,7 +918,7 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
         expect(uncovered.hint).toMatch(/only if this turn cannot continue without the answer/i)
 
         // Remote subagent delegation covers its far thread/run id too.
-        const standIn = await fx.engine.dispatch({ kind: 'send', threadId: 'remote-standin', clientRequestId: 'rs-1', source: 'mcp' })
+        const standIn = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'remote-standin', clientRequestId: 'rs-1', source: 'mcp' })
         if (standIn.status !== 'accepted') throw new Error('dispatch failed')
         fx.engine.delegations.createLineage({ threadId: 'remote-standin', parentThreadId: 'caller', parentRunId: callerRun.runId, relationship: 'subagent' })
         const rsDel = fx.engine.delegations.create({

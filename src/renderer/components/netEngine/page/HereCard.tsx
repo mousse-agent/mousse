@@ -5,6 +5,7 @@ import { ChevronDown } from '../../../lib/icons'
 import type { DeviceView } from './deviceView'
 import { DeviceIcon } from './marks'
 import { usePage } from './pageApi'
+import type { Place } from './place'
 import { CardHead, Line, Popup, Side, SideName, TextButton } from './parts'
 import { PlaceBox } from './People'
 import { shortVersion } from './versions'
@@ -22,17 +23,17 @@ export const ThisComputerHead = ({ children }: { children?: ReactNode }) => (
 )
 
 /** Why a device that doesn't use this computer can't be let in now (`AccessHere.change`). */
-const CANNOT = {
+const cannot = ({ node, name }: Place) => ({
   now: undefined,
   offline: 'It needs to be connected first.',
   link: 'It needs pairing first.',
-  one_way: 'You added it over SSH, so only you use it.'
-} as const
+  one_way: `You added it over SSH, so only ${node ? `${name} uses` : 'you use'} it.`
+})
 
-/** The left card: this computer, and whose the device is, which says what it may do here. */
+/** The left card: the computer whose page it is, and whose the device is, which says what it may do there. */
 export function HereCard({ view, person }: { view: DeviceView; person?: PersonRow }) {
   const page = usePage()
-  const { people } = page
+  const { people, place } = page
   const [moving, setMoving] = useState(false)
   const { name, node, behind, engine } = view
   const device = deviceOf(people, [node, ...view.others])
@@ -40,10 +41,11 @@ export function HereCard({ view, person }: { view: DeviceView; person?: PersonRo
   const level = person?.level ?? people?.unplaced.find((item) => item.device === device?.device)?.level
   // It was never let in, though the one it belongs to may do things here: it is only used from here.
   const out = view.inside === 'never' && !!level && level !== 'off'
+  const why = out && here ? cannot(place)[here.change] : undefined
   const let_ = (whose: Whose) => void page.change(`${name} can use this computer`, { method: 'netEngine.access.let', params: { node, whose } })
   return (
-    <Side id="here" label="This computer">
-      <SideName name="This computer" sub={useAbout()} />
+    <Side id="here" label={place.start}>
+      <SideName name={place.start} sub={useAbout()} />
       <div className="dp-uses">
         <Line label="Whose">
           {device && people ? (
@@ -54,23 +56,23 @@ export function HereCard({ view, person }: { view: DeviceView; person?: PersonRo
               </button>
               {moving && (
                 <Popup label={`Whose is ${name}?`} form onClose={() => setMoving(false)}>
-                  <PlaceBox device={device} people={people} current={person} onDone={page.reload} onClose={() => setMoving(false)} />
+                  <PlaceBox device={device} current={person} onClose={() => setMoving(false)} />
                 </Popup>
               )}
             </span>
           ) : null}
         </Line>
         {out && (
-          <Line label="Doesn’t use it" title={here && CANNOT[here.change]}>
-            {here?.change === 'now' && person && (
+          <Line label="Doesn’t use it" title={why}>
+            {here?.change === 'now' && person && page.can('netEngine.access.let') && (
               <TextButton className="accent" disabled={page.busy} onClick={() => let_(person.id)}>
                 Let it
               </TextButton>
             )}
           </Line>
         )}
-        {out && here && CANNOT[here.change] && <p className="dp-muted">{CANNOT[here.change]}</p>}
-        {here?.unused && level !== 'off' && <p className="dp-muted">It doesn’t use this computer yet{behind ? ': it needs an update first' : ''}.</p>}
+        {why && <p className="dp-muted">{why}</p>}
+        {here?.unused && level !== 'off' && <p className="dp-muted">It doesn’t use {place.name} yet{behind ? ': it needs an update first' : ''}.</p>}
       </div>
     </Side>
   )

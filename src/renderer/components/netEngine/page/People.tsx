@@ -6,8 +6,10 @@ import { errorText } from '../../devices/useDaemonCall'
 import { Segmented } from '../../settings/SettingsRow'
 import { showToast } from '../../ui/Toast'
 import { DeviceIcon } from './marks'
+import { usePage } from './pageApi'
 import type { Tone } from './pairState'
 import { Dot } from './parts'
+import { PersonPanel } from './PersonPanel'
 import { platformWord } from './versions'
 import { NOT_ANSWERED, whoseAnswer, WhoseQuestion, type WhoseDraft } from './Whose'
 
@@ -25,9 +27,8 @@ export const isOpen = (opened: Opened | undefined, device: string): boolean => !
 interface ListProps {
   opened: Opened | undefined
   onOpen: (opened: Opened | undefined) => void
-  /** Absent where a device has nothing to open. */
   pill: (device: PersonDevice) => PillState
-  /** The device that is open, face to face with this computer. */
+  /** The device that is open, face to face with the page's computer. */
   duo?: ReactNode
 }
 
@@ -51,7 +52,8 @@ function DevicePill({ device, opened, onOpen, pill }: Omit<ListProps, 'duo'> & {
 }
 
 /** Mine, then each person as one row with their devices. What is open shows under its row: a device between two parts of the list. */
-export function PeopleList({ people, view, panel, ...list }: ListProps & { people: readonly PersonRow[]; view: PeopleView; panel: (person: PersonRow) => ReactNode }) {
+export function PeopleList({ people, ...list }: ListProps & { people: readonly PersonRow[] }) {
+  const { place, people: view } = usePage()
   const { opened, onOpen, duo } = list
   const at = opened && 'device' in opened ? people.findIndex((person) => person.devices.some(({ device }) => device === opened.device)) : -1
   const parts = at < 0 || !duo ? [people] : [people.slice(0, at + 1), people.slice(at + 1)]
@@ -65,13 +67,14 @@ export function PeopleList({ people, view, panel, ...list }: ListProps & { peopl
               {rows.map((person) => {
                 const open = !!opened && 'person' in opened && opened.person === person.id
                 const name = isMe(person.id) ? 'Mine' : person.name
+                const words = levelWords(person, view?.tickable ?? [])
                 return (
                   <li key={person.id} className={person.level === 'off' ? 'off' : undefined}>
                     <div className="pp-row">
-                      <button type="button" className="pp-who" aria-expanded={open} title={open ? undefined : isMe(person.id) ? 'What your devices did here' : `${name}: level, projects and what they did here`} onClick={() => onOpen(open ? undefined : { person: person.id })}>
+                      <button type="button" className="pp-who" aria-expanded={open} title={open ? undefined : place.node ? `${name}: level and projects` : isMe(person.id) ? 'What your devices did here' : `${name}: level, projects and what they did here`} onClick={() => onOpen(open ? undefined : { person: person.id })}>
                         <span>
                           <b>{name}</b>
-                          {!isMe(person.id) && <small title={levelWords(person, view.tickable)}>{levelWords(person, view.tickable)}</small>}
+                          {!isMe(person.id) && <small title={words}>{words}</small>}
                         </span>
                         <ChevronDown size={13} aria-hidden="true" />
                       </button>
@@ -81,7 +84,7 @@ export function PeopleList({ people, view, panel, ...list }: ListProps & { peopl
                         ))}
                       </div>
                     </div>
-                    {open && panel(person)}
+                    {open && <PersonPanel key={person.id} person={person} />}
                   </li>
                 )
               })}
@@ -111,26 +114,21 @@ export const LostDevices = ({ devices, ...list }: Omit<ListProps, 'duo'> & { dev
 /** Whose a device is, asked and saved, with what the answer ends. */
 export function PlaceBox({
   device,
-  people,
-  node,
   current,
   first = NOT_ANSWERED,
   firstLine = true,
-  onDone,
   onClose
 }: {
   device: Pick<PersonDevice, 'device' | 'name'>
-  people: PeopleView
-  node?: string
   /** Whose it is now. */
   current?: PersonRow
   first?: WhoseDraft
   firstLine?: boolean
-  onDone: () => void
   onClose: () => void
 }) {
+  const { people, place: { node }, reload } = usePage()
   const [draft, setDraft] = useState(first)
-  const answer = whoseAnswer(draft, people.people)
+  const answer = whoseAnswer(draft, people?.people ?? [])
   const whose = answer === current?.id ? undefined : answer
   const ends = useEnds(whose === undefined ? undefined : { device: device.device, whose }, node)
   const [busy, setBusy] = useState(false)
@@ -138,12 +136,13 @@ export function PlaceBox({
   const save = async () => {
     setBusy(true)
     setError('')
-    const failed = await place(device, whose!, { node, current, people })
+    const failed = await placeDevice(device, whose!, { node, current, people })
     setBusy(false)
     if (failed) return setError(failed)
-    onDone()
+    reload()
     onClose()
   }
+  if (!people) return null
   return (
     <div className="who-box pp-place">
       <WhoseQuestion value={draft} people={people} current={current?.id} firstLine={firstLine} disabled={busy} onChange={setDraft} />
@@ -168,10 +167,10 @@ export function PlaceBox({
 const newAgain = ({ name, level, projects }: PersonRow): Whose => ({ name, level, ...(level === 'read' ? { projects } : {}) })
 
 /** Puts a device in somebody's hands and says so; the words of what went wrong, if it did. */
-async function place(
+async function placeDevice(
   device: Pick<PersonDevice, 'device' | 'name'>,
   whose: Whose,
-  { node, current, people }: { node?: string; current?: PersonRow; people: PeopleView }
+  { node, current, people }: { node?: string; current?: PersonRow; people?: PeopleView }
 ): Promise<string | undefined> {
   const at = node ? { node } : {}
   try {
@@ -179,7 +178,7 @@ async function place(
   } catch (cause) {
     return errorText(cause)
   }
-  const name = typeof whose === 'string' ? people.people.find((person) => person.id === whose)?.name : whose.name
+  const name = typeof whose === 'string' ? people?.people.find((person) => person.id === whose)?.name : whose.name
   // Somebody whose only device this was is forgotten with it, and has to be made again.
   const back: Whose | undefined = current && (isMe(current.id) || current.devices.length > 1 ? current.id : newAgain(current))
   showToast({
@@ -194,36 +193,31 @@ async function place(
  * Devices nobody has placed yet, each with what it may do for now: one press for mine, the rest of the question under
  * the row for somebody else's. It can be left and finished later.
  */
-export function WhoseAreThese({
-  view,
-  node,
-  onDone,
-  duo,
-  ...list
-}: ListProps & { view: PeopleView; node?: string; onDone: () => void }) {
+export function WhoseAreThese({ duo, ...list }: ListProps) {
+  const { people, place: { node }, reload } = usePage()
   const [asking, setAsking] = useState<string>()
   const [busy, setBusy] = useState<string>()
-  if (!view.unplaced.length) return null
+  if (!people?.unplaced.length) return null
   const mine = async (device: PersonDevice) => {
     setBusy(device.device)
     setAsking(undefined)
-    const failed = await place(device, 'me', { node, people: view })
+    const failed = await placeDevice(device, 'me', { node, people })
     setBusy(undefined)
     if (failed) showToast({ key: 'devices-change', tone: 'error', message: failed })
-    onDone()
+    reload()
   }
   return (
     <section aria-label="Whose are these?">
       <h3 className="pp-head">Whose are these?</h3>
       <ul className="pp">
-        {view.unplaced.map((device) => (
+        {people.unplaced.map((device) => (
           <li key={device.device}>
             <div className="pp-row">
               <div className="pp-new">
                 <DevicePill device={device} {...list} />
                 <small className="who-muted">{[platformWord(device.platform), `${LEVEL_WORDS[device.level]} for now`].filter(Boolean).join(' · ')}</small>
               </div>
-              {view.mayChange && (
+              {people.mayChange && (
                 <Segmented<'mine' | 'theirs' | ''>
                   ariaLabel={`Whose is ${device.name}?`}
                   value={asking === device.device ? 'theirs' : ''}
@@ -237,7 +231,7 @@ export function WhoseAreThese({
               )}
             </div>
             {asking === device.device && (
-              <PlaceBox device={device} people={view} node={node} first={{ ...NOT_ANSWERED, side: 'theirs' }} firstLine={false} onDone={onDone} onClose={() => setAsking(undefined)} />
+              <PlaceBox device={device} first={{ ...NOT_ANSWERED, side: 'theirs' }} firstLine={false} onClose={() => setAsking(undefined)} />
             )}
           </li>
         ))}

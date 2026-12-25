@@ -22,8 +22,9 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
   const hand = !!view.engine && !view.fromAccount
   const [hosts, setHosts] = useState<Array<NetEngineRemovalHost & { grant: number }>>([])
   const [also, setAlso] = useState(true)
+  const { place } = page
   const identity = !!page.status?.identity
-  const ends = useEnds(view.fromAccount ? undefined : { device: node, remove: true })
+  const ends = useEnds(view.fromAccount ? undefined : { device: node, remove: true }, place.node)
   useEffect(() => {
     if (!hand || !identity) return
     let live = true
@@ -64,14 +65,14 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
     const everywhere = also && hosts.length ? { hosts: hosts.map(({ host, grant }) => ({ host, grant })) } : {}
     void page.change(
       `${name} is removed`,
-      view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
+      place.node ? { method: 'people.remove', params: { node: place.node, device: node } } : view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
     )
   }
   return (
     <>
       <b>Remove {name}?</b>
       <p className="dp-muted">
-        {view.online ? 'It disconnects now, here and on it.' : 'It’s gone from here now. It drops this computer when it’s next online.'} To use it again, pair it
+        {view.online ? `It disconnects now, ${place.at} and on it.` : `It’s gone from ${place.node ? place.name : 'here'} now. It drops ${place.name} when it’s next online.`} To use it again, pair it
         again.
       </p>
       {ends && <p>{ends}</p>}

@@ -38,6 +38,8 @@ describe('people, from the page to the other computer', () => {
       await check()
     })
   const ravi = () => document.querySelector<HTMLElement>('.pp-who[title^="Ravi: "], .pp-who[aria-expanded="true"]')
+  /** Says whose the open device is, on its card. */
+  const moving = () => document.querySelector<HTMLButtonElement>('.dp-side.here button[title^="Say whose "]')
   const panel = () => document.querySelector<HTMLElement>('.pp-panel')
 
   beforeAll(async () => {
@@ -103,16 +105,16 @@ describe('people, from the page to the other computer', () => {
   it('changes whose a device is on another computer of the owner, until this one is no longer theirs there', async () => {
     const { callerOnOwner } = await fabric.pair(studio, laptop)
     await mount(createElement(RemoteDevicesSection, { node: callerOnOwner, name: 'laptop', picker: null, onBack: () => undefined }))
-    await until(() => expect(button('studio computer')).toBeTruthy())
+    // Its only device is this computer, so it is open: how the two are connected is said there too.
+    await until(() => expect(document.querySelector('.dp-side.there .dp-who')?.textContent).toContain('studio computer'))
+    expect(document.querySelectorAll('.dp-lane').length).toBeGreaterThan(0)
     expect(text()).not.toContain('Only the owner')
-    await click(button('studio computer'))
-    expect(text()).toContain('This computer ·')
-    await click(button('Whose is it…'))
+    await click(moving())
     await whose({ name: 'Asha', level: 'Full' })
     await until(() => expect(button('Save')?.disabled).toBe(false))
     await click(button('Save'))
     await until(() => expect(text()).toContain('Only the owner of laptop changes this.'))
     expect(text()).toContain('Asha')
-    expect(button('Whose is it…')).toBeUndefined()
+    expect(moving()?.disabled).toBe(true)
   }, 60_000)
 })

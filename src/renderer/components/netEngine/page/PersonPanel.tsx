@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { isPersonName, PERSON_NAME_MAX, type PeopleChange, type PeopleView, type PersonRow } from '../../../../shared/people'
+import { isPersonName, PERSON_NAME_MAX, type PeopleChange, type PersonRow } from '../../../../shared/people'
 import { askPeople, isMe, LEVEL_WORDS, useEnds } from '../../../lib/people'
 import { Pencil, Trash2 } from '../../../lib/icons'
 import { errorText } from '../../devices/useDaemonCall'
 import { showToast } from '../../ui/Toast'
+import { usePage } from './pageApi'
 import { Activity } from './PairPanels'
 import { deliberate, IconButton } from './parts'
 import { levelAnswer, LevelQuestion, type LevelDraft } from './Whose'
@@ -11,8 +12,9 @@ import { levelAnswer, LevelQuestion, type LevelDraft } from './Whose'
 const given = ({ level, projects }: PersonRow): LevelDraft => ({ level, ...(level === 'read' ? { projects } : {}) })
 const sameScope = (a: LevelDraft['projects'], b: LevelDraft['projects']) => a === b || (!!a && !!b && a.length === b.length && a.every((id) => b.includes(id)))
 
-/** What opens under a person's row: what they may do here, their name, what they did, and removing them. */
-export function PersonPanel({ person, view, node, onDone }: { person: PersonRow; view: PeopleView; node?: string; onDone: () => void }) {
+/** What opens under a person's row: what they may do there, their name, what they did, and removing them. */
+export function PersonPanel({ person }: { person: PersonRow }) {
+  const { people, place: { node }, reload } = usePage()
   const [draft, setDraft] = useState<LevelDraft>()
   const [naming, setNaming] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -39,14 +41,14 @@ export function PersonPanel({ person, view, node, onDone }: { person: PersonRow;
       showToast({
         key: 'devices-change',
         message,
-        ...(undo ? { action: { label: 'Undo', run: () => void askPeople('people.change', { ...at, ...undo }).then(onDone, () => undefined) } } : {})
+        ...(undo ? { action: { label: 'Undo', run: () => void askPeople('people.change', { ...at, ...undo }).then(reload, () => undefined) } } : {})
       })
     } catch (cause) {
       setError(errorText(cause))
       if (plain) setDraft(undefined)
     } finally {
       setBusy(false)
-      onDone()
+      reload()
     }
   }
   const save = () => {
@@ -68,7 +70,7 @@ export function PersonPanel({ person, view, node, onDone }: { person: PersonRow;
     if (plain) saveNow.current()
   }, [plain])
 
-  const locked = busy || !view.mayChange
+  const mayChange = !!people?.mayChange
   const devices = person.devices.length
   return (
     <div className="who-box pp-panel">
@@ -84,7 +86,7 @@ export function PersonPanel({ person, view, node, onDone }: { person: PersonRow;
                 }}
               />
             ) : (
-              view.mayChange && (
+              mayChange && (
                 <span className="dp-icons">
                   <IconButton label={`Rename ${person.name}`} disabled={busy} onClick={() => setNaming(true)}>
                     <Pencil size={14} />
@@ -96,7 +98,7 @@ export function PersonPanel({ person, view, node, onDone }: { person: PersonRow;
               )
             )}
           </div>
-          <LevelQuestion value={shown} tickable={view.tickable} disabled={locked || removing} onChange={setDraft} />
+          <LevelQuestion value={shown} tickable={people?.tickable ?? []} disabled={busy || !mayChange || removing} onChange={setDraft} />
           {error && (
             <p role="alert" className="chat-error">
               {error}

@@ -361,6 +361,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'quickActions.change',
   'projects.open',
   ...PEOPLE_METHODS,
+  'devices.read',
   ...BUG_REPORT_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,

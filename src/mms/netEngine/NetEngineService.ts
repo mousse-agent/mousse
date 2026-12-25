@@ -2841,7 +2841,7 @@ export class NetEngineService implements EngineDirectoryPort {
         heldReply: (caller, id) => bridge().heldReply(caller, id),
         botFile: (caller, request) => bridge().botFile(caller, request),
         artifacts: {
-          methodOf: (stream) => bridge().artifacts.methodOf(stream),
+          methodOf: (...args) => bridge().artifacts.methodOf(...args),
           acceptBlob: (...args) => bridge().artifacts.acceptBlob(...args),
           blobCommitted: (...args) => bridge().artifacts.blobCommitted(...args),
           append: (...args) => bridge().artifacts.append(...args),
@@ -2849,7 +2849,7 @@ export class NetEngineService implements EngineDirectoryPort {
         },
         name: () => this.selfName(),
         stagedWrite: (caller, request, events) => bridge().stagedWrite(caller, request, events),
-        stagedBy: (stage) => bridge().stagedBy(stage),
+        stagedBy: (stage, caller) => bridge().stagedBy(stage, caller),
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
         // Bot calls ride on the bot label alone (`mousse.botrpc`), and a bot's browser view on its own (`mousse.botview`),

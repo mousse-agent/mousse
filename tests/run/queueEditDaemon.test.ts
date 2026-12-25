@@ -19,6 +19,7 @@ import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import type { ChatMessage, QueuedMessage } from '../../src/shared/types'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
 import type { PermissionMode } from '../../src/shared/permissionMode'
+import type { Starter } from '../../src/shared/accessByPerson'
 import { refusalOfResponse as refusal } from './appToolsFixture'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -130,6 +131,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
 
   const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
   const GO = 'Go'
+  const PHONE = `nod_${'7'.repeat(26)}` as Starter
 
   /**
    * A daemon whose threads all run on one scripted runtime that talks to the real MCP server. `parent` is the
@@ -172,7 +174,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       turnsOf: (threadId: string) => adapter.turns.filter((turn) => turn.threadId === threadId),
       latestRun: (threadId: string) => d.engine.listRuns(threadId)[0],
       /** A person's typed message on a thread's queue. */
-      typed: (threadId: string, content: string) => d.orch.enqueueForThread(threadId, { content }, { source: 'gui' })
+      typed: (threadId: string, content: string) => d.orch.enqueueForThread(threadId, { content }, { starter: 'local', source: 'gui' })
     }
   }
 
@@ -184,6 +186,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const release = deferred()
       const seen: Record<string, Response> = {}
       const ids: Record<string, string> = {}
+      let edited: QueuedMessage[] = []
       const w = world(async (input, mcp, d, adapter) => {
         if (input.prompt === 'hold') {
           await adapter.hold(input, release.promise)
@@ -196,6 +199,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         seen.enqueue = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'a note from me', expectedRevision: await rev() })
         const queued = (parse(seen.enqueue) as { item: { id: string } }).item.id
         seen.edit = await call(mcp!, 'queue_update', { op: 'edit', threadId: w.other.id, itemId: ids.one, content: 'reworded', expectedRevision: await rev() })
+        edited = w.queue(w.other.id).filter((item) => item.id !== queued)
         seen.reorder = await call(mcp!, 'queue_update', { op: 'move', threadId: w.other.id, orderedIds: [ids.two, ids.one, queued], expectedRevision: await rev() })
         seen.promote = await call(mcp!, 'queue_update', { op: 'send_now', threadId: w.other.id, itemId: ids.two, expectedRevision: await rev(), expectedRunId: d.engine.getActiveRun(w.other.id)!.runId })
         seen.remove = await call(mcp!, 'queue_update', { op: 'remove', threadId: w.other.id, itemId: ids.one, expectedRevision: await rev() })
@@ -206,8 +210,10 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
       ids.one = w.typed(w.other.id, 'typed one').id
       ids.two = w.typed(w.other.id, 'typed two').id
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go', starter: PHONE })
 
+      // The message the agent reworded is from whoever started the agent's run; the other is still the person's here.
+      expect(edited.map((item) => [item.id, item.starter])).toEqual([[ids.one, PHONE], [ids.two, 'local']])
       for (const name of ['list', 'enqueue', 'edit', 'reorder', 'promote', 'remove']) expect(verdict(seen[name]), name).toBe('ok')
       expect((parse(seen.list) as { items: Array<{ content: string }> }).items.map((item) => item.content)).toEqual(['typed one', 'typed two'])
       expect(w.events(w.other.id, 'agent.action').map((event) => (event.payload as { action: string }).action)).toEqual([
@@ -349,7 +355,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const { w, askCaller, fullCaller, askTarget, fullTarget } = r
       ids.typedFull = w.typed(fullTarget.id, 'typed for the full run').id
       ids.typedAsk = w.typed(askTarget.id, 'typed for the ask run').id
-      ids.agentWritten = w.d.orch.enqueueForThread(fullTarget.id, { content: 'written by an ask agent' }, { source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: askCaller.id, runId: 'run:ask', hops: 1 } }).id
+      ids.agentWritten = w.d.orch.enqueueForThread(fullTarget.id, { content: 'written by an ask agent' }, { starter: 'local', source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: askCaller.id, runId: 'run:ask', hops: 1 } }).id
       const fullRun = w.latestRun(fullTarget.id)
       const askRun = w.latestRun(askTarget.id)
       expect(w.d.engine.bindingForRun(fullRun.runId)?.policy.permissionMode).toBe('full')
@@ -384,9 +390,9 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const actorOf = (w: World, runId: string) => ({ kind: 'agent' as const, threadId: w.other.id, runId, toolCallId: 'mcp:t' })
     const drain = (w: World) => (w.d.orch as unknown as { scheduleQueueDrain(session: unknown): void }).scheduleQueueDrain(w.d.orch.getOrCreateSession(w.other.id))
     /** A run of `other` that an agent's message started, `hops` messages deep. */
-    const agentRun = (w: World, hops: number) => w.d.engine.store.createRun({ threadId: w.other.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: hops } })
+    const agentRun = (w: World, hops: number) => w.d.engine.store.createRun({ starter: 'local', threadId: w.other.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: hops } })
     const pausedRun = async (w: World) => {
-      const sent = await w.d.engine.dispatch({ kind: 'send', threadId: w.other.id, clientRequestId: 'paused-run', source: 'gui' })
+      const sent = await w.d.engine.dispatch({ kind: 'send', starter: 'local', threadId: w.other.id, clientRequestId: 'paused-run', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       w.d.engine.markStarting(sent.runId)
       w.d.engine.markRunning(sent.runId)
@@ -407,7 +413,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       expect(w.queue(w.other.id)[0]).toMatchObject({ content: 'better words', origin: { kind: 'agent', threadId: w.other.id, runId: late.runId, hops: 3 } })
       // A message a person typed whose source says `mcp` (only a label) is still a person's: an agent's edit of it is labelled
       // as the agent's words and recorded, as for any message the agent did not write.
-      const lookalike = w.d.orch.enqueueForThread(w.other.id, { content: 'typed, labelled mcp' }, { source: 'mcp' })
+      const lookalike = w.d.orch.enqueueForThread(w.other.id, { content: 'typed, labelled mcp' }, { starter: 'local', source: 'mcp' })
       host.queueCommand!(w.other.id, { op: 'edit', itemId: lookalike.id, content: 'mine', expectedRevision: host.queueSnapshot!(w.other.id).revision }, { clientRequestId: 'e3', actor: actorOf(w, early.runId) })
       expect(w.queue(w.other.id).find((item) => item.id === lookalike.id)?.content).toBe(agentMessageText(w.other.id, 'Other work', 'mine'))
       expect(w.events(w.other.id, 'agent.action').map((event) => event.payload)).toEqual([expect.objectContaining({ action: 'edited_queued_message', itemId: lookalike.id, wasOrigin: 'mcp' })])
@@ -464,7 +470,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
       await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
       const image = { data: 'aGk=', mimeType: 'image/png' }
-      ids.item = w.d.orch.enqueueForThread(w.other.id, { content: 'tidy the cleanup', mode: 'build', images: [image] }, { source: 'gui' }).id
+      ids.item = w.d.orch.enqueueForThread(w.other.id, { content: 'tidy the cleanup', mode: 'build', images: [image] }, { starter: 'local', source: 'gui' }).id
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
       expect(verdict(seen.promote)).toBe('ok')
       const session = w.d.orch.getOrCreateSession(w.other.id)

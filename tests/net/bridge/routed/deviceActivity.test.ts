@@ -11,7 +11,7 @@ import { clearDeviceRules, deviceActivityOf, validateActivityParams } from '../.
 import { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
 import { systemClock } from '../../../../src/mms/net/clock'
-import { AUDITED_CHANGE_METHODS, describeDeviceActivity } from '../../../../src/shared/bridge/deviceActivity'
+import { AUDITED_CHANGE_METHODS, describeActivityEntry, describeDeviceActivity } from '../../../../src/shared/bridge/deviceActivity'
 import { ROUTED_METHODS, isRoutedReply, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { newId, type NodeId } from '../../../../src/shared/net'
 import { cleanup, fixture, resources } from '../hub/fixture'
@@ -127,6 +127,18 @@ describe('what a device did on this computer', () => {
     // Another device has nothing of it.
     expect(deviceActivityOf(sources(), { node: newId('node') as never })).toMatchObject({ counts: [], refused: 0, entries: [] })
   }, 120_000)
+})
+
+describe('a refused row', () => {
+  it.each([
+    ['files.read', 'off', 'Refused: Off'],
+    ['view.thread', 'off', 'Refused: Off'],
+    ['pty.write', 'policy_denied', 'Refused: Policy denied'],
+    ['threads.rename', 'thread_not_found', 'Refused: The thread was gone (tried: renamed a thread)'],
+    ['editor.open', 'capability', 'Refused: Read-only (tried: opened its editor here)']
+  ])('%s, %s: %s', (method, outcome, words) => {
+    expect(describeActivityEntry({ method, outcome, kind: 'refused' })).toBe(words)
+  })
 })
 
 describe('the "Always" rules a device made', () => {

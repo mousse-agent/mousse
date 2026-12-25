@@ -12,7 +12,6 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
  * read shows of a password: one a person or agent typed, never a saved one Mousse typed.
  */
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 /**

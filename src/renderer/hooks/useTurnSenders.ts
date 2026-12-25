@@ -26,7 +26,7 @@ export function turnSendersFrom(answer: Partial<MessageSenders> | undefined, peo
  */
 export function useTurnSenders(threadId: string | null | undefined, sentIn: boolean, turns: number): TurnSenders | undefined {
   const [known, setKnown] = useState<{ threadId: string; answer: MessageSenders }>()
-  const { people } = usePeople(undefined, sentIn)
+  const { people } = usePeople(sentIn)
   useEffect(() => {
     if (!threadId || !sentIn) return
     let alive = true

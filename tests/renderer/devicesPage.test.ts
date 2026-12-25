@@ -222,11 +222,11 @@ describe('Whose are these?', () => {
     })
   const list = () => part('Whose are these?')
 
-  it('says what each may do until then; Mine is one press, somebody else’s waits for the rest', async () => {
+  it('says what each may do for now; Mine is one press, somebody else’s waits for the rest', async () => {
     const d = start()
     await page()
-    expect(text(list())).toContain('Full until then')
-    expect(text(list())).toContain('Off until then')
+    expect(text(list())).toContain('Full for now')
+    expect(text(list())).toContain('Off for now')
     await click(radio('Mine', part('Whose is Laptop?')))
     expect(d.called('people.place')).toEqual([{ device: 'n2', whose: 'me' }])
     await click(radio('Someone else’s', part('Whose is Pixel?')))

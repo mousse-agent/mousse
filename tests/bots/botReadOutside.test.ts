@@ -259,7 +259,7 @@ describe('a password lookup', () => {
     await finish(f, run.payload)
     // What its run told another bot, whose turn sets the wake: only a chat sets one.
     const told = 'act_told'
-    f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, 'botmsg:b1:m1', 'Look at the request.', told, undefined, { webhookRooted: true }) })
+    f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, 'botmsg:b1:m1', 'Look at the request.', told, undefined, { starter: 'local', webhookRooted: true }) })
     await f.bots.startQueuedChat(t.botId, told)
     await flush()
     const chat = await start(f, told)
@@ -267,7 +267,7 @@ describe('a password lookup', () => {
     const dueAt = new Date(f.clock.now + 20 * 60_000).toISOString()
     const { wakeId } = await f.bots.tools.wakes!.add(t.botId, told, { brief: 'Look again.', dueAt })
     // As `watch_start` keeps it: which turn started the command, and no mark of its own.
-    f.store.insertReminder({ id: 'rem_command', botId: t.botId, dueAt, text: 'Say how it went.', work: null, replyTo: null, createdAt: f.store.now(), wake: true, event: { kind: 'watcher', title: 'Build', command: 'make', startedBy: told, minutes: 10 } })
+    f.store.insertReminder({ starter: 'local', id: 'rem_command', botId: t.botId, dueAt, text: 'Say how it went.', work: null, replyTo: null, createdAt: f.store.now(), wake: true, event: { kind: 'watcher', title: 'Build', command: 'make', startedBy: told, minutes: 10 } })
     await finish(f, chat.payload)
     f.clock.now += 20 * 60_000
     await f.bots.deliverDueReminders()
@@ -289,7 +289,7 @@ describe('a password lookup', () => {
   it('runs a webhook request\'s chain apart from other notices, its held call\'s result and its question\'s default too, which get no password and hand out no work', async () => {
     const t = await setup()
     const told = async (id: string, rooted: boolean) => {
-      f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, `botmsg:b1:${id}`, `Look at ${id}.`, id, undefined, rooted ? { webhookRooted: true } : {}) })
+      f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, `botmsg:b1:${id}`, `Look at ${id}.`, id, undefined, rooted ? { starter: 'local', webhookRooted: true } : { starter: 'local' }) })
       await f.bots.startQueuedChat(t.botId, id)
       await flush()
     }
@@ -322,7 +322,7 @@ describe('a password lookup', () => {
     const result = await start(f, running().id)
     await denied(result)
     await finish(f, result.payload)
-    await f.bots.skipQuestion(t.botId, questionIds[0]!)
+    await f.bots.skipQuestion(t.botId, questionIds[0]!, 'local')
     await flush()
     expect(running().idempotencyKey).toBe(`question:${questionIds[0]}:default`)
     await denied(await start(f, running().id))
@@ -639,7 +639,7 @@ describe('what counts as reading something from outside', () => {
     } else if (when === 'left a question whose default Resume retries') {
       const { questionIds = [] } = f.bots.tools.questions!.ask(t.botId, turn.payload.activationId, [{ spec: { question: 'Which?', choices: [{ label: 'A' }, { label: 'B' }], other: true }, follow: { kind: 'default', default: 'A', afterMs: 1_800_000 } }])
       await t.settles(turn, 'I asked.')
-      await f.bots.skipQuestion(t.botId, questionIds[0]!)
+      await f.bots.skipQuestion(t.botId, questionIds[0]!, 'local')
       await flush()
       const limited = await t.answers()
       await finish(f, limited.payload, 'failed', { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 3_600_000).toISOString() } })

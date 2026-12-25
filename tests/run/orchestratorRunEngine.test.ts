@@ -345,7 +345,7 @@ describe('OrchestratorService over the Run Engine', () => {
     const thread = store.createThread('legacy-queue')
     orch.getOrCreateSession(thread.id).projectCwd = projectRepo
     releaseFirst()
-    const item = orch.enqueueForThread(thread.id, 'from an old queue')
+    const item = orch.enqueueForThread(thread.id, 'from an old queue', { starter: 'local' })
     expect(item.runId).toBeUndefined()
     orch.recoverAndDrainPendingQueues()
     await waitFor(() => engine.listRuns(thread.id)[0]?.status === 'completed', 10_000, 'legacy run')
@@ -452,6 +452,7 @@ describe('OrchestratorService over the Run Engine', () => {
     // A run still in `finalizing` whose provider turn has already let go of the session.
     const sent = await engine.dispatch({
       kind: 'send',
+      starter: 'local',
       threadId: thread.id,
       clientRequestId: 'fin-1',
       source: 'gui'
@@ -468,11 +469,11 @@ describe('OrchestratorService over the Run Engine', () => {
       enqueue(input)
       throw new Error('the steer effect could not be committed')
     })
-    await expect(orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id)).rejects.toThrow('the steer effect could not be committed')
+    await expect(orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id, undefined, undefined, undefined, { starter: 'local' })).rejects.toThrow('the steer effect could not be committed')
     expect(effectStatuses(engine, thread.id, 'turn.steer', sent.runId)).toEqual([])
     expect(orch.listQueue(thread.id)).toEqual([])
 
-    const steer = await orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id)
+    const steer = await orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id, undefined, undefined, undefined, { starter: 'local' })
     expect(steer).toMatchObject({ status: 'accepted', runId: sent.runId, replayed: false })
     await waitFor(
       () => effectStatuses(engine, thread.id, 'turn.steer', sent.runId).at(-1) === 'succeeded',
@@ -501,6 +502,7 @@ describe('OrchestratorService over the Run Engine', () => {
     const thread = store.createThread('boot')
     const sent = await engine.dispatch({
       kind: 'send',
+      starter: 'local',
       threadId: thread.id,
       clientRequestId: 'boot-1',
       source: 'gui'

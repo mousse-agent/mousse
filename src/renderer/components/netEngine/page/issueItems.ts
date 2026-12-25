@@ -3,7 +3,8 @@ import { hostLabel } from '../plusRows'
 import { SHARED_ACCOUNT_DETAIL, SHARED_ACCOUNT_LINE } from '../engineRows'
 import { deviceIssues, ISSUE_ORDER, oldCopies, type DeviceIssue } from './deviceIssues'
 import type { DeviceView } from './deviceView'
-import type { PageApi } from './pageApi'
+import { canFix, type PageApi } from './pageApi'
+import type { Place } from './place'
 
 export interface IssueButton {
   label: string
@@ -52,7 +53,9 @@ export function issueItems(context: IssueContext): IssueItem[] {
 
 function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, issue: DeviceIssue): IssueItem {
   const { name, node } = view
-  const remove: IssueButton = { label: 'Remove…', quiet: true, run: () => page.remove(node) }
+  const { place, can } = page
+  // Only what this page can do about it: another computer's page can't do everything that computer can.
+  const remove: IssueButton[] = view.removable ? [{ label: 'Remove…', quiet: true, run: () => page.remove(node) }] : []
   const row = (title: string, text: string, buttons: IssueButton[]): IssueItem => ({
     id: `${issue.kind}-${node}`,
     order: ISSUE_ORDER[issue.kind],
@@ -63,26 +66,26 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
   })
   switch (issue.kind) {
     case 'fix':
-      return row(fixTitle(view), view.fix!.text, [
-        ...(view.fix!.action === 'remove' ? [] : [remove]),
-        { label: view.fix!.button, run: () => fix(view) }
+      return row(fixTitle(view, page.place), view.fix!.text, [
+        ...(view.fix!.action === 'remove' ? [] : remove),
+        ...(canFix(page, view) ? [{ label: view.fix!.button, run: () => fix(view) }] : [])
       ])
     case 'no_way':
-      return row(`${name} has no way to connect`, 'Every way is off.', [{ label: 'Turn one on', run: () => open(node) }])
+      return row(`${name} has no way to connect`, 'Every way is off.', can('netEngine.way.set') ? [{ label: 'Turn one on', run: () => open(node) }] : [])
     case 'old_copy':
       return row(`There are two ${name}`, 'This one hasn’t been here since the other came. It’s probably the old one.', [
         { label: 'Keep both', quiet: true, run: () => seen.keep(view) },
-        { label: 'Remove the old one…', run: () => page.remove(node) }
+        ...(view.removable ? [{ label: 'Remove the old one…', run: () => page.remove(node) }] : [])
       ])
     case 'stale':
-      return row(`${name} hasn’t been here for 3 months`, 'Still need it?', [remove, { label: 'Keep', run: () => seen.keep(view) }])
+      return row(`${name} hasn’t been here for 3 months`, 'Still need it?', [...remove, { label: 'Keep', run: () => seen.keep(view) }])
   }
 }
 
-function fixTitle(view: DeviceView): string {
+function fixTitle(view: DeviceView, place: Place): string {
   const state = view.state
-  if (state?.kind === 'update') return state.who === 'here' ? `This Mousse is too old for ${view.name}` : `${view.name} is too old to connect`
-  if (state?.kind === 'pair_again') return state.why === 'removed_there' ? `${view.name} removed this computer` : `${view.name} needs pairing again`
+  if (state?.kind === 'update') return state.who === 'here' ? `${place.node ? place.name : 'This Mousse'} is too old for ${view.name}` : `${view.name} is too old to connect`
+  if (state?.kind === 'pair_again') return state.why === 'removed_there' ? `${view.name} removed ${place.name}` : `${view.name} needs pairing again`
   return `Pairing with ${view.name} didn’t finish`
 }
 
@@ -156,7 +159,7 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
       ...endedWords(name, why),
       buttons: [
         // Without a device, Add a device is already open under this.
-        ...(views.length ? [{ label: why === 'removed_there' || why === 'signed_out_there' ? 'Pair again' : 'Try again', quiet: true, run: page.pair }] : []),
+        ...(views.length && page.pair ? [{ label: why === 'removed_there' || why === 'signed_out_there' ? 'Pair again' : 'Try again', quiet: true, run: page.pair }] : []),
         { label: 'OK', run: () => void page.act('netEngine.ended.dismiss', { node }) }
       ]
     })

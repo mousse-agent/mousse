@@ -21,7 +21,7 @@ import { DeviceIcon, MousseMark, WayIcon } from './marks'
 import { usePage } from './pageApi'
 import type { DeviceView } from './deviceView'
 import { Duo } from './PairView'
-import { inWayName, WAY_NAME } from './pairWays'
+import { inWayName, WAY_NAME } from '../../../../shared/netEngine/pairWays'
 import { CardHead, Dot, IconButton, Side, TextButton } from './parts'
 import { readTyped } from './typedAddress'
 import { useDirectJoin } from './useDirectJoin'
@@ -271,7 +271,7 @@ export function AddDevice({
                         onClick={() =>
                           fix === 'turn-on'
                             ? void ways.turnOn(item.way).then(() => setPicked(item.way))
-                            : page.thisComputer('devices-engine-reach')
+                            : page.thisComputer?.('devices-engine-reach')
                         }
                       >
                         <WayIcon way={item.way} ownRelay />

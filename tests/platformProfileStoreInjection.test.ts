@@ -188,7 +188,7 @@ describe('profile start order (H4)', () => {
       net: {
         // A remote send arrives as soon as the network starts: its turn is a run that starts at once.
         start: async () => {
-          const sent = await engine.dispatch({ kind: 'send', threadId: 'remote-thread', clientRequestId: 'remote-msg', source: 'remote' })
+          const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'remote-thread', clientRequestId: 'remote-msg', source: 'remote' })
           if (sent.status !== 'accepted') throw new Error('send rejected')
           netRunId = sent.runId
           engine.markStarting(sent.runId)

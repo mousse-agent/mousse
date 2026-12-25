@@ -1,23 +1,27 @@
 import type { DeviceAccess } from '../../../../shared/netEngine/deviceAccess'
-import type { NetEngineDirectMiss } from '../../../../shared/netEngine/local'
+import type { RemoteLink } from '../../../../shared/bridge/remoteDevices'
+import type { NetEngineDirectMiss, NetEngineStatus } from '../../../../shared/netEngine/local'
 import { lastSeenLabel } from '../../../lib/netDevices'
 import { LEVEL_WORDS } from '../../../lib/people'
 import { levelThere } from '../../../lib/levelThere'
 import type { Level } from '../../../../shared/people'
 import type { DeviceView } from './deviceView'
-import type { PairWay } from './pairWays'
+import { HERE, type Place } from './place'
+import type { PairWay } from '../../../../shared/netEngine/pairWays'
+
+type Miss = NonNullable<RemoteLink['directMisses']>[number]
 
 /** Both ways of a device's access, each case as the page knows it (`deviceAccess`). */
-function accessLines({ there, here }: DeviceAccess): string[] {
+function accessLines({ there, here }: DeviceAccess, place: Place): string[] {
   const said = (level: Level | undefined) => (level ? LEVEL_WORDS[level] : 'not known')
   return [
     ...(there
       ? [
-          `This computer on it: ${there.kind === 'unavailable' ? there.why : `${there.kind === 'level' ? '' : `${there.kind}, last `}${said(levelThere(there))}`}` +
+          `${place.start} on it: ${there.kind === 'unavailable' ? there.why : `${there.kind === 'level' ? '' : `${there.kind}, last `}${said(levelThere(there))}`}` +
             (there.ask.state === 'none' ? '' : `, asked for ${said(there.ask.level)}: ${there.ask.state}`)
         ]
       : []),
-    `It on this computer: ${said(here.level)}`
+    `It on ${place.name}: ${said(here.level)}`
   ]
 }
 
@@ -46,11 +50,11 @@ const CHIP: Partial<Record<NonNullable<DeviceView['state']>['kind'], string>> = 
 const relayed = (view: DeviceView): PairWay | undefined => view.ways.find((way) => way.way === 'relay' && way.state === 'live' && !way.straight)
 
 /** Why this computer's last try to talk directly over QUIC didn't work, while the relay still carries everything. */
-export const quicMiss = (view: DeviceView): NetEngineDirectMiss | undefined =>
+export const quicMiss = (view: DeviceView): Miss | undefined =>
   relayed(view) && view.engine?.directMisses?.find((miss) => miss.kind === 'quic' && miss.why !== 'busy' && miss.why !== 'no_candidates')
 
 /** What a failed try over QUIC means to a person. */
-export const quicWords = (miss: NetEngineDirectMiss): string => (miss.why === 'slower' ? 'QUIC was slower than the relay' : 'QUIC got no answer')
+export const quicWords = (miss: Miss): string => (miss.why === 'slower' ? 'QUIC was slower than the relay' : 'QUIC got no answer')
 
 /** What is wrong with a device's link while it isn't simply away. A stop with one thing to do (`view.fix`) is no chip. */
 export function problems(view: DeviceView): Problem[] {
@@ -120,55 +124,69 @@ export function diagnosis(view: DeviceView): string {
   return view.line.detail ?? `${view.line.text}.`
 }
 
+/** The computer that reports: its name, what it runs, and its networking, where the addresses are known. */
+interface Reporter {
+  place: Place
+  platform: string
+  current?: string
+  status?: NetEngineStatus
+}
+
 /**
  * Everything this computer knows about the link to one device, as text to hand to an agent. Addresses, and the helper's
  * own words, which can name one, are only in it with `addresses`.
  */
 export function connectionReport(
   view: DeviceView,
-  here: { platform: string; current?: string },
+  { place, platform, current, status }: Reporter,
   { addresses, now }: { addresses: boolean; now: number }
 ): string {
   const device = view.engine
+  const known = status?.devices.find((item) => item.node === view.node)
   const at = (text: string | undefined) => (text ? `, address ${addresses ? text : '(hidden)'}` : '')
   const ago = (time: number) => `${Math.max(0, Math.round((now - time) / 1000))} s ago`
   const seen = lastSeenLabel(view.lastSeenAt, now)
   const lines = [
     `Mousse connection report, ${new Date(now).toISOString().slice(0, 16).replace('T', ' ')} UTC`,
-    `This computer: ${[here.platform, here.current && `Mousse ${here.current}`].filter(Boolean).join(', ') || 'unknown'}`,
-    `Device: ${[view.name, view.platform, view.row?.version ?? view.version].filter(Boolean).join(', ')}`,
+    `${place.start}: ${[platform, current && `Mousse ${current}`].filter(Boolean).join(', ') || 'unknown'}`,
+    `Device: ${[view.name, view.platform, view.runs].filter(Boolean).join(', ')}`,
     `State: ${[view.online ? 'connected' : (view.state?.kind ?? 'offline').replace(/_/g, ' '), !view.online && seen].filter(Boolean).join(', ')}`
   ]
   if (view.online && device)
     lines.push(
-      `Connection: ${[device.route, device.transport && `over ${device.transport}`, device.rttMs !== undefined && `${Math.round(device.rttMs)} ms`, device.dialledThere && 'opened by the other device'].filter(Boolean).join(', ') || 'unknown'}${at(device.routeAddress)}`
+      `Connection: ${[device.route, device.transport && `over ${device.transport}`, device.rttMs !== undefined && `${Math.round(device.rttMs)} ms`, device.dialledThere && 'opened by the other device'].filter(Boolean).join(', ') || 'unknown'}${at(known?.routeAddress)}`
     )
   if (view.line.tone === 'warn' || view.fix) lines.push(`Problem: ${view.line.text}`)
   for (const way of view.ways) {
     const quic = way.way === 'relay' && way.state === 'live' ? (way.straight ? ', QUIC' : ', TCP') : ''
     lines.push(`${way.name}: ${lower(wayWords(way, view.online) ?? 'not in use').replace(' · ', ', ')}${quic}${way.way === 'relay' ? '' : at(way.address)}`)
   }
-  for (const miss of device?.directMisses ?? [])
+  const misses: readonly NetEngineDirectMiss[] = known?.directMisses ?? device?.directMisses ?? []
+  for (const miss of misses)
     lines.push(
       `${miss.kind === 'quic' ? 'QUIC' : 'Direct connection'}: failed (${miss.why}), ${ago(miss.at)}` +
         (miss.directMs !== undefined && miss.relayMs !== undefined ? `, direct ${Math.round(miss.directMs)} ms, relay ${Math.round(miss.relayMs)} ms` : '') +
         at(miss.routeAddress) +
         (addresses && miss.reason ? `: ${miss.reason}` : '')
     )
-  if (view.engine) lines.push(...accessLines(view.engine.access))
-  else lines.push(`It uses this computer: ${view.inside}`)
+  if (view.engine) lines.push(...accessLines(view.engine.access, place))
+  else lines.push(`It uses ${place.name}: ${view.inside}`)
   return lines.join('\n')
 }
 
 /**
- * The report for a bug report, which anyone can read: never an address, and never what the device is called, which is
+ * The report for a bug report, which anyone can read: never an address, and never what the two are called, which is
  * often a person's name. The names go from the finished text, so no line can bring one back.
  */
-export function publicReport(view: DeviceView, here: { platform: string; current?: string }, now: number): string {
-  const names = [view.name, view.realName, view.engine?.name, view.engine?.realName, view.row?.name, view.row?.realName]
-    .flatMap((name) => name?.trim() || [])
-    .sort((a, b) => b.length - a.length)
-    .map((name) => name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'))
-  const report = connectionReport(view, here, { addresses: false, now })
-  return names.length ? report.replace(new RegExp(`(?<![\\p{L}\\p{N}])(?:${names.join('|')})(?![\\p{L}\\p{N}])`, 'giu'), 'the other device') : report
+export function publicReport(view: DeviceView, page: Reporter, now: number): string {
+  const said = new Map<string, string>()
+  const hide = (names: Array<string | undefined>, words: string) => {
+    for (const name of names) if (name?.trim()) said.set(name.trim().toLowerCase(), words)
+  }
+  if (page.place.node) hide([page.place.name], HERE.name)
+  hide([view.name, view.realName, view.row?.name, view.row?.realName], 'the other device')
+  const report = connectionReport(view, page, { addresses: false, now })
+  if (!said.size) return report
+  const names = [...said.keys()].sort((a, b) => b.length - a.length).map((name) => name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'))
+  return report.replace(new RegExp(`(?<![\\p{L}\\p{N}])(?:${names.join('|')})(?![\\p{L}\\p{N}])`, 'giu'), (name) => said.get(name.toLowerCase()) ?? 'the other device')
 }

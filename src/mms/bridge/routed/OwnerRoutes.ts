@@ -77,6 +77,7 @@ import { newestMessages } from '../../protocol/transcriptPaging'
 import { jobSharedWithComputers, privateThreadOf } from '../../automations/sharedAutomations'
 import { ReplyPages } from './pages'
 import { cleanUpDevice } from './deviceCleanup'
+import { DevicesHost } from './devicesHost'
 import type { RoutedStaging } from './staging'
 import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
@@ -400,11 +401,14 @@ export class OwnerRoutes {
       deviceName: (node) => options.deviceName?.(node) ?? 'another computer'
     })
     this.people = options.host ?? new PeopleHost(options.services)
+    this.devices = new DevicesHost(options.services)
   }
   /** Calls marked as an agent's (`remoteAgent.ts`). */
   private readonly remoteAgent: RemoteAgentCalls
   /** The people of this computer, read and changed from another one (`people.*`). */
   readonly people: PeopleHost
+  /** How it is connected to its devices (`devices.read`). */
+  private readonly devices: DevicesHost
 
   register(): void {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
@@ -545,14 +549,13 @@ export class OwnerRoutes {
       requires: ['settings'],
       // A numbered change changes something but keeps nothing in the ledger; a read keeps nothing either.
       mutating: row.durable || row.sequenced === true,
-      ...(row.sequenced
-        ? { sequenced: true }
-        : { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }),
+      ...(row.sequenced ? { sequenced: true } : {}),
+      ...(row.durable ? { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES } : {}),
       validate: (params) => validateRoutedParams(method, row, params),
-      // The people of this computer: only one of its paired computers, never a phone, may ask or look up what it was
+      // The people of this computer and its devices: only one of its paired computers, never a phone, may ask or look up what it was
       // answered. Whoever takes their own access away is still told that it was done, even when the call was stopped
       // while the change ran (`PeopleHost` never stops half way).
-      ...(method.startsWith('people.')
+      ...(method.startsWith('people.') || method === 'devices.read'
         ? {
             authorize: (_params: unknown, context: RpcContext) => this.people.admit(context.caller.node),
             authorizeResult: (_execution: unknown, caller: RpcContext['caller']) => this.people.admit(caller.node),
@@ -714,7 +717,8 @@ export class OwnerRoutes {
       } else if (method.startsWith('people.')) {
         const { clientRequestId: _request, ...asked } = params
         result = await this.people.handle(node, method as PeopleMethod, asked)
-      } else if (method === 'providers.events')
+      } else if (method === 'devices.read') result = await this.devices.read(node)
+      else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after, params.ack) ?? { cursor: 0, events: [] }
       // A thread's browser: its hold and input are the device's, bound to it, never to a window here.
