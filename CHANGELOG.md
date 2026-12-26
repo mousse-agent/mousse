@@ -692,6 +692,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Switching tabs in Files to a file that is only shown, such as one in an old text encoding, no longer writes its text over the file you came from.
 - A file that is one very long line, such as minified JSON, no longer stalls for seconds at every key in Files.
 - A browser of another computer that you watch or control now stays open when the connection to that computer changes, for example from a relay to your home network. Before, it said the other computer was not connected, and you had to take control again.
+- A computer that you pair again no longer asks twice to be let in. Before, Allow on the first question could fail with "That request has ended."
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
