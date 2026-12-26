@@ -286,6 +286,20 @@ describe('profile port capabilities', () => {
     expect(useGroupsStore.getState()).toMatchObject({ connected: true, sendMentions: true })
   })
 
+  it('adds invitations to an open window when the client accepts Plus keys after discovery', async () => {
+    const request = await mount(GROUP_CHAT_METHODS)
+    const { chat } = useGroupsStore.getState()
+    expect(chat).not.toBeNull()
+    expect(useGroupsStore.getState().invitations).toBeNull()
+    const answer = request.getMockImplementation()!
+    request.mockImplementation(async (method) =>
+      method === 'groups.list' ? { groups: [], hostedInvites: true } : answer(method)
+    )
+    await say!('list')
+    expect(useGroupsStore.getState().invitations).not.toBeNull()
+    expect(useGroupsStore.getState().chat).toBe(chat)
+  })
+
   it('offers only what was advertised', async () => {
     await mount([...GROUP_CHAT_METHODS, 'groups.permissions', 'groups.join.preview', 'groups.join'])
     const state = useGroupsStore.getState()

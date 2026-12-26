@@ -12,7 +12,7 @@ import type {
 import { groupRetry, type GroupRetry } from '../../../shared/groupRetry'
 import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
-import { groupProfileHasIssuers, groupProfileProvisioned, provisionHostedProfile } from '../pipe'
+import { groupProfileHasIssuers, groupProfileProvisioned, groupServerLocalOnly, provisionHostedProfile } from '../pipe'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
 import {
   SpacesTransportError,
@@ -206,7 +206,13 @@ export class ManagedHosted {
     /** This device made, joined, left or deleted a hosted Group. */
     private readonly moved?: () => void
   ) {
-    child.setPassBroker((events) => this.supplyAll(events))
+    child.setPassBroker((events) => this.supplyAll(events), () => {
+      try {
+        return this.load().issuerGeneration !== undefined && this.issuersReady()
+      } catch {
+        return false
+      }
+    })
     child.setListFilter((groups) => this.offered(groups))
     child.setGate(() => this.settle())
   }
@@ -565,10 +571,10 @@ export class ManagedHosted {
           )
         if (code !== 'stale_generation') return this.retryLater()
       }
-      const next: Journal = { ...this.load(), issuerGeneration: current.generation }
-      mkdirSync(dirname(this.path), { recursive: true })
-      atomicWriteFileSync(this.path, JSON.stringify(next))
-      this.journal = next
+      const journal = this.load()
+      this.write({ ...journal, issuerGeneration: current.generation })
+      // A window that connected before Plus signed in saw only local servers and no invitation method.
+      if (this.home && groupServerLocalOnly(this.home) && this.issuersReady()) this.child.relist()
     }
     this.schedule(current.expires)
     return pushed
