@@ -95,6 +95,14 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         .some((row) => row.name === 'capability')
     )
       options.db.database.exec('ALTER TABLE net_rpc_aliases ADD COLUMN capability TEXT')
+    // Set once the device that asked is somebody else's: what the request was answered is not theirs to have.
+    if (
+      !options.db.database
+        .prepare('PRAGMA table_info(net_rpc_aliases)')
+        .all()
+        .some((row) => row.name === 'handed_over')
+    )
+      options.db.database.exec('ALTER TABLE net_rpc_aliases ADD COLUMN handed_over INTEGER NOT NULL DEFAULT 0')
     // Pruning deletes aliases by execution, and retries look them up by it; both need the index
     // before the first pass, or each deleted request scans the whole table.
     options.db.database.exec(
@@ -252,6 +260,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         this.options.clock.now()
       )
       if (prior && prior.execution !== outcome.record.id) throw new NetError('conflict')
+      // Neither answered nor run again: it was the previous person's.
+      if (outcome.kind === 'duplicate') this.refuseHandedOver(context.caller, outcome.record.id)
       this.options.db.database
         .prepare(
           'INSERT OR IGNORE INTO net_rpc_aliases(caller,id,method,payload_hash,execution,capability) VALUES(?,?,?,?,?,?)'
@@ -387,6 +397,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     this.options.gate?.(alias.method, peer)
     // A read keeps no result; one of an older build stays where it is until it expires.
     if (!this.authorize(alias.method, peer, alias.capability).mutating) throw new NetError('outcome_uncertain')
+    this.refuseHandedOver(peer, alias.execution)
     // The method's own test of who may still have the result: the parameters it checked at the call are not kept.
     const execution = alias.execution as ExecutionRecord['id']
     const method = this.registry.get(alias.method)
@@ -396,6 +407,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     if (live && wait && isEngineCaller(peer)) {
       await waitFor(live.done, wait.deadlineAt - this.options.clock.now(), wait.signal)
       this.authorize(alias.method, peer, alias.capability)
+      this.refuseHandedOver(peer, alias.execution)
       record = this.options.executions.get(execution)
       method?.authorizeResult?.(execution, peer, record?.result)
     }
@@ -438,6 +450,20 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         stop.abort()
       }
     }
+  }
+  /**
+   * `node` is somebody else's now: every call under way for it stops, and what its earlier requests were answered is
+   * given to nobody, on a retry either. The requests stay known, so none of them runs a second time.
+   */
+  handOver(node: NodeId): void {
+    for (const { caller, stop } of this.underWay) if (caller.node === node) stop.abort()
+    this.options.db.database.prepare('UPDATE net_rpc_aliases SET handed_over=1 WHERE caller=? AND handed_over=0').run(node)
+  }
+  private refuseHandedOver(peer: RpcCaller, execution: string): void {
+    const gone = this.options.db.database
+      .prepare('SELECT 1 FROM net_rpc_aliases WHERE execution=? AND caller=? AND handed_over=1 LIMIT 1')
+      .get(execution, peer.node)
+    if (gone) throw new NetError('outcome_uncertain')
   }
   private alias(
     id: RpcId,

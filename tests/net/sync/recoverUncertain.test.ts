@@ -83,7 +83,7 @@ function computer() {
         progress() {}
       })
     const stateOf = (idem: string) => executions.find({ scope: node, target: 'test.send', trigger: idem })?.state
-    return { call, stateOf, crash, stop }
+    return { call, stateOf, crash, stop, handOver: () => rpc.handOver(node) }
   }
   return { start, saved, runs: () => runs }
 }
@@ -137,5 +137,26 @@ describe('a retry of a send whose computer stopped while it ran', () => {
     const after = c.start({ recover: false })
     await expect(after.call('req-3', 'req-3')).rejects.toMatchObject({ code: 'outcome_uncertain' })
     expect(c.runs()).toBe(1)
+  })
+
+  it('is told nothing once the device is somebody else’s, over a restart too, and nothing runs twice', async () => {
+    const c = computer()
+    const first = c.start()
+    await first.call('done', 'done')
+    first.crash()
+    const before = c.start({ stopAfterSave: true })
+    void before.call('cut', 'cut').catch(() => undefined)
+    await new Promise((resolve) => setImmediate(resolve))
+    before.crash()
+
+    const given = c.start()
+    given.handOver()
+    given.crash()
+    const after = c.start()
+    for (const key of ['done', 'cut']) await expect(after.call(key, key), key).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(c.runs()).toBe(2)
+    // What the next person asks is theirs.
+    await expect(after.call('new', 'new')).resolves.toEqual({ message: 'm3' })
+    await expect(after.call('new', 'new')).resolves.toEqual({ message: 'm3' })
   })
 })
