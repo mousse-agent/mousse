@@ -241,6 +241,8 @@ describe.each(['engine', 'net'] as const)('each level, over the %s networking', 
     const { access, people } = t.owner.net.runtime()
     for (const level of ['full', 'read', 'off'] as const) {
       t.may(level)
+      // Until what the person before left has ended, it may only read (`tests/access/handoverCutShort.test.ts`).
+      await vi.waitFor(() => expect(people.cutShort(t.callerNode)).toBe(false))
       for (const method of t.owner.net.runtime().rpc.methods()) {
         let why: string | undefined
         try {
