@@ -16,6 +16,7 @@ import {
   type SpeechRemoteProgressEvent
 } from '../../shared/speechRelay'
 import { RecordingSender, type SentWords } from '../../shared/recordingSender'
+import { ipcErrorMessage } from '../utils/voiceErrors'
 import { creditHeard, trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
 import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } from '../readAloud/speechText'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
@@ -245,14 +246,19 @@ export function sendRecording(
 ): RecordingSender {
   const asked = model ? undefined : modelAskedOf(node, 'dictation')
   const named = model ?? asked?.model
+  /** That computer holds sound of this recording: a no from then on ends it, and is no sign of a computer that never took any. */
+  let taken = false
   return new RecordingSender({
     call: async (method, params, options) => {
       try {
-        return unwrapSpeechAnswer(await remoteSpeechCall<unknown>(node, method, params, options), 'Dictation failed on the remote computer.')
+        const answer = unwrapSpeechAnswer<{ bytes?: number }>(await remoteSpeechCall<unknown>(node, method, params, options), 'Dictation failed on the remote computer.')
+        if (answer.bytes) taken = true
+        return answer
       } catch (error) {
         // `bad_request` is that computer, `invalid_params` this one's own service, while it runs an older version.
         if (['bad_request', 'invalid_params'].includes(codeOf(error)))
           throw new RemoteSpeechError('invalid', 'Dictation on another computer needs the same version of Mousse on both. Update and restart Mousse on both computers.')
+        if (taken && NO_ACCESS.has(codeOf(error))) throw new RemoteSpeechError('failed', ipcErrorMessage(error), true)
         throw withName(error, asked?.label)
       }
     },

@@ -127,6 +127,20 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     }
   })
 
+  it.each([[true, true], [false, undefined]])('no access any more, once that computer took sound (%s), is told apart from one that never took any', async (took, stopped) => {
+    const forbidden = () => { throw Object.assign(new Error('Not let in'), { code: 'computer_forbidden' }) }
+    let open = took
+    platformRequest.mockImplementation(async (_method: string, { method }: { method: string }) => (!open ? forbidden() : method === 'speech.upload' ? { ok: true, bytes: 1 } : new Promise(() => undefined)))
+    const recording = sendRecording('nod_studio', { mimeType: 'audio/webm' }, () => undefined)
+    recording.add(new Uint8Array([1]))
+    await vi.waitFor(() => expect(platformRequest.mock.calls.length).toBeGreaterThan(1))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    open = false
+    recording.add(new Uint8Array([2]))
+    const error = await recording.finish().then(() => undefined, (reason: unknown) => reason)
+    expect((error as { stopped?: true }).stopped).toBe(stopped)
+  })
+
   it('reassembles out-of-order audio parts and splits oversized text cleanly', () => {
     const assembler = new ClipAssembler()
     const p1 = assembler.push({

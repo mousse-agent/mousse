@@ -609,7 +609,8 @@ function refusalOf(value: unknown): PhoneSpeechRefusal | null {
   if (typeof code !== 'string' || !REFUSAL_CODES.has(code)) return null
   const message = value instanceof Error ? value.message : ok === false ? error : null
   if (typeof message !== 'string') return null
-  return refuse(code as PhoneSpeechErrorCode, message || 'The computer could not do that.')
+  const refusal = refuse(code as PhoneSpeechErrorCode, message || 'The computer could not do that.')
+  return (value as { stopped?: unknown }).stopped === true ? { ...refusal, stopped: true } : refusal
 }
 
 /**
