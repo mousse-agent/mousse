@@ -33,6 +33,8 @@ const start = async () => {
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'handover-cut-')))
   vi.stubEnv('MOUSSE_HOME', home)
+  // A start asks the web for a few things: a test doesn't.
+  vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed') })
   node = newId('node')
   await start()
   peopleOf(mms).place([node], KIM)
@@ -41,6 +43,7 @@ afterEach(async () => {
   await mms.stop()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
 })
 
