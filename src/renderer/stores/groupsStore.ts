@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { ChatPort, ProfileChat, TransferPort } from './profileGroups'
+import { passes, readRetry, retryAfterMsOf, type ReadRetry } from './groupReads'
 import type {
   ChannelInfo,
   GroupInfo,
@@ -158,19 +159,7 @@ const UNCONFIRMED = 'Could not confirm access to this Group right now.'
 const NO_ACCESS =
   'This device does not have access to this Group. If it was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.'
 const REFRESH_FAILED = 'Could not refresh Groups. Try again.'
-const MAX_RETRY_DELAY_MS = 60_000
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
-
-function retryAfterMsOf(error: unknown): number | undefined {
-  if (!error || typeof error !== 'object') return undefined
-  const record = error as { retryAfterMs?: unknown; retryAfter?: unknown; retry_after?: unknown }
-  const ms = record.retryAfterMs
-  if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) return Math.min(Math.ceil(ms), MAX_RETRY_DELAY_MS)
-  const secs = record.retryAfter ?? record.retry_after
-  if (typeof secs === 'number' && Number.isFinite(secs) && secs > 0)
-    return Math.min(Math.ceil(secs * 1000), MAX_RETRY_DELAY_MS)
-  return undefined
-}
 
 const pageHidden = () => typeof document !== 'undefined' && document.hidden
 
@@ -583,17 +572,18 @@ export interface GroupsState {
   refresh(): Promise<void>
   /**
    * Reads the open Group again after something in it changed. The channel, its panel and what is being written stay until
-   * the answer, also when none comes. A refusal closes them at once.
+   * the answer, also when none comes. A refusal closes them at once. `told`: a word asks, not the person, so it waits
+   * for as long as the server said.
    */
-  reread(): Promise<void>
+  reread(told?: 'told'): Promise<void>
   /**
    * Adds and removes Groups another device made or deleted. Everything else, an open Group above all, stays as it is.
    * False when it could not be read now: whoever asked asks again.
    */
   relist(): Promise<boolean>
   /**
-   * Does a read that failed once more, if one did. `answer`: a request of this profile worked; `list`: the list of Groups
-   * changed; `back`: the connection or the person is back.
+   * Does a read that failed once more, if one did, or the one on its way if it fails. `answer`: a request of this
+   * profile worked; `list`: the list of Groups changed; `back`: the connection or the person is back.
    */
   resumeOwed(word: 'answer' | 'list' | 'back'): boolean
   toggle(groupId: string): void
@@ -715,8 +705,14 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // The open Group's row while no list shows it: the same attachment connected again, or the list was refused.
   let carried: GroupSummary | undefined
   let listing: number | undefined
-  // A read that failed is owed: it is done once when something says that it may work now, never by time.
-  let owedRead: { target: Target; list: boolean; refused: boolean; owner: number; nav: number } | null = null
+  // A read that failed is owed: it is done again when something says that it may work now, and by itself after growing
+  // pauses when its failure passes with time. `worded`: a word asked for the next try.
+  let owedRead: { target: Target; list: boolean; refused: boolean; owner: number; nav: number; worded?: true } | null = null
+  // Paces the tries of the read that is owed, until one works or something else is read.
+  let retrying: ReadRetry | undefined
+  type Word = 'answer' | 'list' | 'back'
+  // What was said while a read was on its way: too late for it, so it counts if that one fails.
+  let heard: Word | undefined
   // The read before this one failed too, also after such a word.
   let failedBefore = false
   let visibilityListener: (() => void) | undefined
@@ -735,18 +731,34 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   }
   function clearRetry() {
     owedRead = null
+    retrying?.stop()
     removeVisibilityListener()
   }
   function resetRetry() {
     clearRetry()
+    retrying = undefined
     failedBefore = false
   }
-  function owe(target: Target, list: boolean, refused = false) {
+  function owe(target: Target, list: boolean, error: unknown, refused = false) {
     clearRetry()
-    owedRead = { target, list, refused, owner: session, nav: navigation }
-    if (typeof document === 'undefined') return
-    visibilityListener = () => void get().resumeOwed('back')
-    document.addEventListener('visibilitychange', visibilityListener)
+    // Another request that worked says nothing about access.
+    const word = refused && heard === 'answer' ? undefined : heard
+    owedRead = { target, list, refused, owner: session, nav: navigation, ...(word ? { worded: true } : {}) }
+    if (typeof document !== 'undefined') {
+      visibilityListener = () => void get().resumeOwed('back')
+      document.addEventListener('visibilitychange', visibilityListener)
+    }
+    retrying ??= readRetry(again)
+    retrying.failed(error, !!word)
+  }
+  /** Does the owed read now. While the window is hidden or not connected it stays owed: coming back is a word. */
+  function again() {
+    const owed = owedRead
+    if (!owed || pageHidden() || !api?.online()) return
+    clearRetry()
+    if (owed.owner !== session || owed.nav !== navigation) return
+    if (owed.worded) failedBefore = true
+    void load(owed.target, owed.list, true, true, !!get().view)
   }
   // Remember only opaque navigation IDs, never rosters or messages.
   const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
@@ -885,6 +897,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   async function load(target: Target | null, list: boolean, retry = true, fromRetry = false, over = false): Promise<void> {
     if (!api) return
     if (!fromRetry) resetRetry()
+    heard = undefined
     const port = api,
       token = ++read
     const current = () => token === read && target === get().target
@@ -923,10 +936,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           retryable: failure.retryable,
           ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
         },
-        channelRetrying: false,
+        channelRetrying: !!kept && passes(error),
         ...(listFailed ? { listError: REFRESH_FAILED, error: REFRESH_FAILED } : { error: failure.message })
       })
-      if (kept && failure.retryable) owe(kept, true, refused)
+      if (kept && failure.retryable) owe(kept, true, error, refused)
     }
     const shownFor = (at: Target) => {
       const { view } = get()
@@ -1114,10 +1127,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           retryable: failure.retryable,
           ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
         },
-        channelRetrying: false,
+        channelRetrying: passes(error),
         error: failure.message
       })
-      if (failure.retryable) owe(target, false)
+      if (failure.retryable) owe(target, false, error)
     }
   }
   return {
@@ -1586,22 +1599,26 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       })
       await load(target, true)
     },
-    async reread() {
+    async reread(told) {
       const { view, target } = get()
+      if (told && owedRead && retrying?.held()) return void (owedRead.list = true)
       if (!view || !api?.online()) return get().refresh()
       set({ refreshing: true, listError: null, channelRetrying: !!get().channelError })
       await readOver(target)
     },
     resumeOwed(word) {
       const owed = owedRead
-      if (!owed || pageHidden() || !api?.online()) return false
+      if (!owed) {
+        if (heard === undefined || heard === 'answer') heard = word
+        return false
+      }
+      if (pageHidden() || !api?.online()) return false
       if (owed.owner !== session || owed.nav !== navigation) return clearRetry(), false
       // Another request that worked says nothing about access.
       if (owed.refused && word === 'answer') return false
-      clearRetry()
-      failedBefore = true
-      void load(owed.target, owed.list, true, true, !!get().view)
-      return true
+      owed.worded = true
+      retrying?.word()
+      return owedRead !== owed
     },
     async relist() {
       const port = api

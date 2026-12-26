@@ -950,30 +950,158 @@ it('asks nothing for two hours while an open Group is live', async () => {
   }
 })
 
-it('does a failed read once more when the service says it may work, or when asked, never by time, keeping the messages on screen', async () => {
+it('reads messages again by itself after the server was busy, keeping those on screen, and at once when asked or told', async () => {
+  vi.useFakeTimers()
+  try {
+    const { open, relist, request } = profileClient()
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    const alert = () => host.querySelector('.group-history-actions [role="alert"]')
+    const fail = (times: number) => { for (let i = 0; i < times; i++) open.mockRejectedValueOnce({ code: 'busy' }) }
+    fail(3)
+    const start = open.mock.calls.length
+    await refreshMessages()
+    expect(alert()).toBeTruthy()
+    expect(host.textContent).toContain('Notes for design')
+    // 1, 2 and 4 seconds, each a little shorter.
+    await pass(6_900)
+    expect(open).toHaveBeenCalledTimes(start + 4)
+    expect(alert()).toBeNull()
+    expect(host.textContent).toContain('Notes for design')
+    const asked = request.mock.calls.length
+    await pass(24 * 3_600_000)
+    expect(request.mock.calls.slice(asked)).toEqual([])
+    // Neither the person nor a word has to wait for the pause, and what was waiting is not asked a second time.
+    for (const now of [() => click('Retry'), relist]) {
+      fail(1)
+      const before = open.mock.calls.length
+      await refreshMessages()
+      await now()
+      expect(open).toHaveBeenCalledTimes(before + 2)
+      expect(alert()).toBeNull()
+      await pass(24 * 3_600_000)
+      expect(open).toHaveBeenCalledTimes(before + 2)
+    }
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('reads messages again at once when a word came during a read that then failed', async () => {
   vi.useFakeTimers()
   try {
     const { open, relist } = profileClient()
     await mount('profile')
     await click('Expand Atlas')
     await click('Open #design')
-    open.mockRejectedValueOnce({ code: 'unavailable' }).mockRejectedValueOnce({ code: 'unavailable' }).mockRejectedValueOnce({ code: 'unavailable' })
+    const slow = Promise.withResolvers<never>()
+    const answers = open.getMockImplementation()!
+    // It failed once, and the next try is on its way for longer than the pause it did not wait for.
+    open.mockReset().mockImplementation(answers).mockRejectedValueOnce({ code: 'busy' }).mockReturnValueOnce(slow.promise)
     await refreshMessages()
-    const failed = open.mock.calls.length
-    expect(host.querySelector('.group-history-actions [role="alert"]')).toBeTruthy()
-    expect(host.textContent).toContain('Notes for design')
-    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
-    expect(open).toHaveBeenCalledTimes(failed)
+    await refreshMessages()
+    await pass(60_000)
+    expect(open).toHaveBeenCalledTimes(2)
     await relist()
-    expect(open).toHaveBeenCalledTimes(failed + 1)
-    // It failed again: owed again, and asked only at the next word.
-    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
-    expect(open).toHaveBeenCalledTimes(failed + 1)
-    await click('Retry')
-    expect(open).toHaveBeenCalledTimes(failed + 2)
-    await relist()
+    await act(async () => slow.reject({ code: 'busy' }))
+    expect(open).toHaveBeenCalledTimes(3)
     expect(host.querySelector('.group-history-actions')).toBeNull()
-    expect(host.textContent).toContain('Notes for design')
+    // Nothing was said, and the read that took longer than the pause worked: it is not done once more.
+    const works = Promise.withResolvers<Awaited<ReturnType<typeof answers>>>()
+    open.mockRejectedValueOnce({ code: 'busy' }).mockReturnValueOnce(works.promise)
+    await refreshMessages()
+    await refreshMessages()
+    await pass(60_000)
+    await act(async () => works.resolve(await answers({ groupId: 'atlas', channelId: 'design' })))
+    await pass(60_000)
+    expect(open).toHaveBeenCalledTimes(5)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('does not read again for a channel that was left before its read failed', async () => {
+  vi.useFakeTimers()
+  try {
+    const { open } = profileClient()
+    await mount('profile')
+    await click('Expand Atlas')
+    const slow = Promise.withResolvers<never>()
+    open.mockReturnValueOnce(slow.promise)
+    await click('Open #design')
+    await click('Open #general')
+    expect(host.textContent).toContain('Notes for general')
+    const asked = open.mock.calls.length
+    await act(async () => slow.reject({ code: 'busy' }))
+    await pass(24 * 3_600_000)
+    expect(open).toHaveBeenCalledTimes(asked)
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('asks for no messages before the wait the server asked for is over, unless the person does', async () => {
+  vi.useFakeTimers()
+  try {
+    const { open, push, relist } = profileClient(undefined, [], { watch: true })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await pass(100)
+    const start = open.mock.calls.length
+    const later = { code: 'busy', details: { retryAfterMs: 30_000 } }
+    open.mockRejectedValueOnce(later)
+    await push(message('2'))
+    for (let second = 0; second < 29; second++) {
+      await push(message(String(second + 3)))
+      if (second === 9) await relist()
+      await pass(1_000)
+    }
+    expect(open).toHaveBeenCalledTimes(start + 1)
+    await pass(9_000)
+    expect(open).toHaveBeenCalledTimes(start + 2)
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+    open.mockRejectedValueOnce(later)
+    await push(message('40'))
+    await click('Retry')
+    expect(open).toHaveBeenCalledTimes(start + 4)
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+    await pass(3_600_000)
+    expect(open).toHaveBeenCalledTimes(start + 4)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('asks nothing for the profile before once another one is open, however its reads failed', async () => {
+  vi.useFakeTimers()
+  try {
+    const client = profileClient(undefined, [], { watch: true })
+    const base = client.request.getMockImplementation()!
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await pass(100)
+    client.request.mockImplementation(async (method: string, input: unknown) => {
+      if (method === 'groups.info' || method === 'groups.open') throw Object.assign(new Error(), { code: 'busy' })
+      return base(method as never, input as never)
+    })
+    await client.push(message('2'))
+    await client.push({ groupId: 'second', channelId: 'general', reason: 'message', head: '2' })
+    await client.push({ groupId: 'atlas', channelId: 'general', reason: 'message', head: '2' })
+    await pass(100)
+    client.request.mockImplementation(base)
+    client.request.mockClear()
+    await mount('profile')
+    await pass(100)
+    // The new profile has no Group open: it only lists and follows them.
+    const methods = client.request.mock.calls.map(([m]) => m as string)
+    expect(methods).not.toContain('groups.open')
+    const asked = client.request.mock.calls.length
+    await pass(24 * 3_600_000)
+    expect(client.request.mock.calls.slice(asked)).toEqual([])
   } finally {
     vi.useRealTimers()
   }
@@ -1225,7 +1353,7 @@ function liveServer(client: ReturnType<typeof profileClient>, takes: (groupId: s
     if (method !== 'groups.watch') return reply
     const covered = new Set([...(live.get(groupId) ?? []), ...takes(groupId, channelIds)])
     live.set(groupId, covered)
-    return { groupId, revision: (await info({ groupId })).revision, channels: [...covered].map((channelId) => ({ channelId, head: '0' })) } as never
+    return { groupId, revision: (await info({ groupId })).revision, channels: [...covered].map((channelId) => ({ channelId, head: String(posted.get(at(groupId, channelId))?.length ?? 0) })) } as never
   })
   client.open.mockImplementation(async ({ groupId, channelId, after }) => {
     const texts = posted.get(at(groupId, channelId)) ?? []
@@ -1380,6 +1508,140 @@ describe('a channel added while the connection was lost', () => {
     const asked = client.request.mock.calls.length
     await pass(2 * 3_600_000)
     expect(client.request.mock.calls.slice(asked)).toEqual([])
+  })
+})
+
+describe('what the server could not answer, or came while the connection was lost', () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+  const openAtlas = async () => {
+    const client = profileClient(undefined, [], { watch: true })
+    const server = liveServer(client)
+    await mount('profile')
+    await pass(100)
+    await click('Expand Atlas')
+    await click('Open #design')
+    await pass(100)
+    const base = client.request.getMockImplementation()!
+    /** Refuses the next `times` of these requests as busy. */
+    const busy = (method: string, groupId: string, times: number) =>
+      client.request.mockImplementation(async (asked: string, input: unknown) => {
+        if (asked === method && (input as { groupId: string }).groupId === groupId && times-- > 0) throw Object.assign(new Error(), { code: 'busy' })
+        return base(asked as never, input as never)
+      })
+    const since = async (run: () => Promise<unknown>) => {
+      const from = client.request.mock.calls.length
+      await run()
+      return client.request.mock.calls.slice(from).map(([method, input]) => [method as string, (input as { groupId?: string }).groupId].join(' '))
+    }
+    return { client, server, busy, since }
+  }
+  const quietDay = async (since: Awaited<ReturnType<typeof openAtlas>>['since']) => expect(await since(() => pass(24 * 3_600_000))).toEqual([])
+
+  it.each([
+    ['another channel of the open Group', 'atlas'],
+    ['a Group not on screen', 'second']
+  ])('gets the unread count of %s right by itself after its reads failed', async (_what, groupId) => {
+    const { server, busy, since } = await openAtlas()
+    busy('groups.info', groupId, 3)
+    await server.say(groupId, 'general', 'after live')
+    await pass(20)
+    expect(server.unread(groupId, 'general')).toBe(0)
+    await pass(7_000)
+    expect(server.unread(groupId, 'general')).toBe(1)
+    await quietDay(since)
+  })
+
+  it('shows a change made on another device by itself after its details could not be read, over what is on screen', async () => {
+    const { client, busy, since } = await openAtlas()
+    await typeMessage('Not sent yet')
+    api.group.name = 'Atlas two'
+    api.group.revision = '9007199254740999'
+    busy('groups.channels.info', 'atlas', 2)
+    await client.push({ groupId: 'atlas', reason: 'revision', revision: api.group.revision })
+    await pass(20)
+    expect(host.textContent).toContain('The Group server is busy right now.')
+    expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+    await pass(3_100)
+    expect(host.textContent).not.toContain('The Group server is busy right now.')
+    expect(useGroupsStore.getState().view?.group.name).toBe('Atlas two')
+    expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+    await quietDay(since)
+  })
+
+  it('counts what came in another channel of the open Group while it was away, with one read and only when something did', async () => {
+    const { server, busy, since } = await openAtlas()
+    const back = () => pass(2_100)
+    // Nothing came, or only in the open channel: the messages are read, and no details.
+    await server.lose('atlas')
+    expect(await since(back)).toEqual(['groups.watch atlas', 'groups.open atlas'])
+    await server.lose('atlas')
+    await server.post('atlas', 'design', 'between one')
+    expect(await since(back)).toEqual(['groups.watch atlas', 'groups.open atlas'])
+    expect(messagesShown()).toEqual(['between one'])
+
+    const { view } = useGroupsStore.getState()
+    await server.lose('atlas')
+    await server.post('atlas', 'general', 'between two')
+    await server.post('atlas', 'general', 'between three')
+    expect((await since(back)).sort()).toEqual(['groups.info atlas', 'groups.open atlas', 'groups.watch atlas'])
+    expect(server.unread('atlas', 'general')).toBe(2)
+    expect(useGroupsStore.getState().view).toBe(view)
+    // One more is counted once, and the next reconnect has nothing to catch up.
+    await server.say('atlas', 'general', 'after live')
+    await pass(20)
+    expect(server.unread('atlas', 'general')).toBe(3)
+    await server.lose('atlas')
+    expect(await since(back)).toEqual(['groups.watch atlas', 'groups.open atlas'])
+
+    // The Group itself changed too: reading that brings the counts, and they are not read apart.
+    await server.lose('atlas')
+    await server.post('atlas', 'general', 'between more')
+    api.group.revision = '9007199254740999'
+    expect((await since(back)).filter((asked) => asked === 'groups.info atlas')).toHaveLength(1)
+    expect(server.unread('atlas', 'general')).toBe(4)
+
+    // Also when that one read fails.
+    await server.lose('atlas')
+    await server.post('atlas', 'general', 'between four')
+    busy('groups.info', 'atlas', 2)
+    await back()
+    expect(server.unread('atlas', 'general')).toBe(4)
+    await pass(3_100)
+    expect(server.unread('atlas', 'general')).toBe(5)
+    await quietDay(since)
+  })
+
+  it('counts what came in another channel before the open Group could be followed for the first time', async () => {
+    const client = profileClient(undefined, [], { watch: true })
+    const server = liveServer(client)
+    let refuse = true
+    server.hooks.watching = async (groupId) => {
+      if (groupId === 'atlas' && refuse) throw Object.assign(new Error(), { code: 'unavailable' })
+    }
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await pass(100)
+    await server.post('atlas', 'general', 'before live')
+    refuse = false
+    await pass(5_000)
+    expect(server.unread('atlas', 'general')).toBe(1)
+  })
+
+  it('counts what came before the Group was followed again after this window connected to the service again', async () => {
+    const { client, server, since } = await openAtlas()
+    server.drop()
+    // After the list was read, and before the server follows the Group.
+    server.hooks.watching = async (groupId) => {
+      if (groupId !== 'atlas') return
+      server.hooks.watching = undefined
+      await server.post('atlas', 'general', 'between both')
+    }
+    await client.windowReconnected()
+    await pass(100)
+    expect(server.unread('atlas', 'general')).toBe(1)
+    await quietDay(since)
   })
 })
 

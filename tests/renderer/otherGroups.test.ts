@@ -147,28 +147,130 @@ it.each(['access_denied', 'trust_failed'])('shows nothing of a Group whose acces
   expect(t.show.mock.calls).toEqual([[{ groupId: 'b' }], [{ groupId: 'a' }]])
 })
 
-it('owes a read that failed until the next word, and never tries it by time', async () => {
+const DAY = 24 * 3_600_000
+/** Watched, read and shown once: what follows is only about the next reads. `at`: when each of them went out. */
+async function following(...ids: string[]) {
   const t = setup()
-  t.others.follow([group('a')], null)
+  t.others.follow(ids.map(group), null)
   await settle()
   t.show.mockClear()
   t.read.mockClear()
-  t.read.mockRejectedValueOnce(refusal('busy')).mockRejectedValueOnce(refusal('busy'))
+  const at: number[] = []
+  const answers: (object | null)[] = []
+  t.read.mockImplementation(async (groupId: string) => {
+    at.push(Date.now())
+    const error = answers.shift()
+    if (error) throw error
+    return { groupId } as GroupInfo
+  })
+  return { ...t, at, answers }
+}
+
+it('does a failed read again by itself after waits that grow to a minute, and asks nothing more for a day once it worked', async () => {
+  const t = await following('a', 'b')
+  t.answers.push(...Array.from({ length: 9 }, () => refusal('busy')))
+  const start = Date.now()
   t.others.read('a')
-  await vi.advanceTimersByTimeAsync(24 * 3_600_000)
-  expect(t.read).toHaveBeenCalledTimes(1)
-  // Asked at the word, and owed again.
+  await vi.advanceTimersByTimeAsync(10 * 60_000)
+  expect(t.at).toHaveLength(10)
+  expect(t.at[0]).toBe(start)
+  const waits = t.at.slice(1).map((now, i) => (now - t.at[i]) / 1000)
+  for (const [i, most] of [1, 2, 4, 8, 16, 32, 60, 60, 60].entries()) {
+    expect(waits[i]).toBeLessThanOrEqual(most + 0.001)
+    expect(waits[i]).toBeGreaterThanOrEqual(most * 0.75 - 0.001)
+  }
+  expect(t.show.mock.calls).toEqual([[{ groupId: 'a' }]])
+  await vi.advanceTimersByTimeAsync(DAY)
   t.others.wake()
-  await vi.advanceTimersByTimeAsync(24 * 3_600_000)
-  expect(t.read).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(DAY)
+  expect(t.at).toHaveLength(10)
+  // The next failure starts from a short wait again.
+  t.answers.push(refusal('unavailable'))
+  t.others.read('a')
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(t.at).toHaveLength(12)
+})
+
+it('reads for a word that comes just as it found nothing more to do', async () => {
+  const t = await following('a')
+  t.others.follow([group('a')], null)
+  t.others.read('a')
+  await settle()
+  expect(t.at).toHaveLength(1)
+})
+
+it.each(['access_denied', 'trust_failed', 'pass_required', 'limit'])('does not try a read refused with %s by time, only at a word', async (code) => {
+  const t = await following('a')
+  t.answers.push(refusal(code), refusal(code))
+  t.others.read('a')
+  await vi.advanceTimersByTimeAsync(DAY)
+  expect(t.at).toHaveLength(1)
+  t.others.wake()
+  await vi.advanceTimersByTimeAsync(DAY)
+  expect(t.at).toHaveLength(2)
   t.others.wake()
   await settle()
   expect(t.show.mock.calls).toEqual([[{ groupId: 'a' }]])
-  // Nothing is owed any more: a later word reads nothing, and its watch stayed the same one.
+})
+
+it.each(['busy', 'access_denied'])('reads again at once when it was told that it may work during a read that then fails with %s', async (code) => {
+  const t = await following('a')
+  const slow = Promise.withResolvers<GroupInfo>()
+  t.read.mockReturnValueOnce(slow.promise)
+  t.others.read('a')
   t.others.wake()
   await settle()
-  expect(t.read).toHaveBeenCalledTimes(3)
-  expect(t.watch).toHaveBeenCalledTimes(1)
+  expect(t.at).toHaveLength(0)
+  slow.reject(refusal(code))
+  await settle()
+  expect(t.at).toHaveLength(1)
+  expect(t.show.mock.calls).toEqual([[{ groupId: 'a' }]])
+})
+
+it.each([
+  ['the service', { details: { retryAfterMs: 30_000 } }],
+  ['a thrown error', { retryAfter: 30 }]
+])('asks nothing before the wait %s passed on from the server is over, whatever is said meanwhile, but reads other Groups', async (_from, said) => {
+  const t = await following('a', 'b')
+  t.answers.push(Object.assign(refusal('busy'), said))
+  t.others.read('a')
+  // Also what is said while that read is on its way.
+  t.others.read('a')
+  await settle()
+  for (let second = 0; second < 29; second++) {
+    t.others.changed({ groupId: 'a', channelId: 'a-1', reason: 'message', head: String(second + 1) })
+    if (second === 5) t.others.wake()
+    await vi.advanceTimersByTimeAsync(1_000)
+  }
+  expect(t.at).toHaveLength(1)
+  t.others.read('b')
+  await settle()
+  expect(t.show.mock.calls).toEqual([[{ groupId: 'b' }]])
+  await vi.advanceTimersByTimeAsync(9_000)
+  expect(t.show.mock.calls).toEqual([[{ groupId: 'b' }], [{ groupId: 'a' }]])
+  await vi.advanceTimersByTimeAsync(DAY)
+  expect(t.at).toHaveLength(3)
+})
+
+it.each([
+  ['is not listed any more', (t: Awaited<ReturnType<typeof following>>) => t.others.follow([group('b')], null)],
+  ['ended with a refusal', (t: Awaited<ReturnType<typeof following>>) => t.others.changed({ groupId: 'a', reason: 'ended', error: 'access_denied' })],
+  ['belongs to the profile before', (t: Awaited<ReturnType<typeof following>>) => t.others.reset(true)]
+])('gives up a failed read of a Group that %s, waiting or on its way', async (_what, leave) => {
+  for (const onItsWay of [false, true]) {
+    const t = await following('a', 'b')
+    const slow = Promise.withResolvers<GroupInfo>()
+    if (onItsWay) t.read.mockReturnValueOnce(slow.promise)
+    else t.answers.push(refusal('busy'))
+    t.others.read('a')
+    await settle()
+    leave(t)
+    slow.promise.catch(() => {})
+    slow.reject(refusal('busy'))
+    await vi.advanceTimersByTimeAsync(DAY)
+    expect(t.at).toHaveLength(onItsWay ? 0 : 1)
+    expect(t.show).not.toHaveBeenCalled()
+  }
 })
 
 it.each(['access_denied', 'stale_revision'])('reads a Group once after its channels were refused with %s, and watches those it has now', async (code) => {
