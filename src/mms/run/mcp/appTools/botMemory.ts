@@ -83,7 +83,7 @@ export const BOT_MEMORY_TOOL_DEFINITIONS: Record<BotMemoryTool, Tool> = {
   },
   memory_save: {
     name: 'memory_save',
-    description: `Save something to remember in every later turn. Save the owner's wishes and corrections ("don't…", "always…", "call me Sam"), including how or when to be told, as kind owner the moment they say them; every later turn follows them. One fact or note an entry, at most ${MAX_BOT_MEMORY_TEXT_CHARS} characters, without today's date (each shows it); other dates in full. kind owner: a fact about the owner, only from what the owner said; kind note: your own standing note. When it changes or contradicts an entry, pass replaces with that entry's ref (m12, or m12v2 for its second version). When memory is full, the save fails with the current list: combine entries of the same kind using merges: their current refs. Their text stays in history; replaces on a superseded current ref puts it back, except exact copies: follow the refusal and replace the kept entry instead. In a run or a chat turn you started yourself, saves become run notes.`,
+    description: `Save a lasting fact or preference, including how or when to be told, as kind owner, only from what the owner said. Use kind note for your own standing notes. One entry up to ${MAX_BOT_MEMORY_TEXT_CHARS} characters, without today's date (each shows it); other dates in full. Use replaces with the current ref to correct an entry. If full, combine related entries of the same kind with merges, preserving their meaning. In runs and self-started chat turns, saves become run notes.`,
     parameters: Type.Object({
       text: Type.String(),
       secret: Type.Optional(Type.String({ description: 'A password, key or code itself, with what it is for in text. It is not part of what you get each turn: memory_read with the entry\'s ref shows it.' })),
@@ -96,7 +96,7 @@ export const BOT_MEMORY_TOOL_DEFINITIONS: Record<BotMemoryTool, Tool> = {
   },
   memory_forget: {
     name: 'memory_forget',
-    description: 'Forget something the owner asked you to forget: a memory entry (id m12) and the history rows that say it (refs from memory_search, like j123). Only in a chat turn the owner\'s message or tapped answer started. If an entry has been combined, Forget may refuse with all active or expired holders. Name all listed memory refs together in id and refs, then save again what should stay. Afterwards say what you removed and offer to look for other mentions. Copies in app transcripts outside your memory are not covered: say so if asked.',
+    description: 'Forget something the owner asked you to forget: a memory entry (id m12) and the history rows that say it (refs from memory_search, like j123). Only in a chat turn the owner\'s message or tapped answer started. If an entry has been combined, Forget may refuse with all active or expired holders. Name all listed memory refs together in id and refs, then save again what should stay. Copies in app transcripts outside your memory are not covered: say so if asked.',
     parameters: Type.Object({
       id: Type.Optional(Type.String({ description: 'The memory entry: m12.' })),
       refs: Type.Optional(Type.Array(Type.String(), { description: 'History rows to remove: j123. Also accepts memory refs to name all holders listed by a Forget refusal together.' })),
@@ -284,7 +284,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
       }
       // Without the forgotten text: its chip is stored with the message, and says only that something was forgotten.
       report(ctx, activation, 'memory_forget', result)
-      return json({ ...result, next: 'Tell the owner what you removed, and offer to look for other mentions.' })
+      return json({ ...result, next: 'Tell the owner what you removed.' })
     })
   ]
 }

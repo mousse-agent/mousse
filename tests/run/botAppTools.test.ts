@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { createBotActivitySink } from '../../src/mms/bots/activity/BotActivitySink'
+import { BOT_CHANGELOG } from '../../src/mms/bots/changelog'
 import type { BotModelChange, BotToolHost } from '../../src/mms/bots/seams'
 import type { BotProfileFacts } from '../../src/mms/bots/profile'
 import { watcherMatchProblem } from '../../src/mms/bots/watchers'
@@ -198,6 +199,14 @@ describe('work_start', () => {
     const bots = fakeBots('chat', { work: { list: () => SSD_SEARCH } })
     expect((await bots.call('work_start', { title: 'Research', brief: 'Compare three vacuums.' })).value).toMatchObject({ runId: 'w1', workId: 'w1' })
     expect((await bots.call('work_list', {})).value).toMatchObject({ now: [{ runId: 'w1', workId: 'w1', title: 'SSD search' }] })
+  })
+
+  // The system text decides what a handoff says to the owner; the result once ordered [SILENT] against it.
+  it('its result never orders silence or says a removed behaviour', async () => {
+    const { note } = (await fakeBots('chat', { work: { list: () => SSD_SEARCH } }).call('work_start', { title: 'Research', brief: 'Compare three vacuums.' })).value as { note: string }
+    expect(note).toBeTruthy()
+    expect(note).not.toContain('[SILENT]')
+    for (const gone of BOT_CHANGELOG.flatMap((entry) => entry.gone ?? [])) expect(note).not.toMatch(gone)
   })
 })
 

@@ -58,7 +58,7 @@ describe('the missed-wish fallback', () => {
     const situation = next.slice(next.indexOf('Situation:'))
     expect(situation).toContain('2 standing wishes')
     expect(situation).toContain('full')
-    expect(situation).toContain('which')
+    expect(situation).not.toMatch(/ask .*which notes to drop/i)
     expect(await packs.runPreamble({ botId: 'ada', activationId: 'run' })).not.toContain('2 standing wishes')
     const end = { botId: 'ada', activationId: 'next', dispatchId: 'd-next', lane: 'chat' as const, memoryLane: 'chat' as const, threadId: 'home' }
     await packs.afterDispatch({ ...end, endedBy: 'failed' })

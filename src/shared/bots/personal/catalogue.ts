@@ -289,13 +289,13 @@ const COMPACT_GROUP_ADDS: Record<string, { tools?: readonly string[]; line?: str
     line: 'wakes (carry on later: at a time, when a thread is done, or on a pull request), your own schedules and reminders',
     guidance: [
       'wake carries on here later, without the owner writing: at a time, when a thread is done or ends its turn, or when a pull request merges, its checks settle or it gets a review. Its description below says which and how.',
-      // The full profile's wake rules, from its "Schedules and reminders" section.
+      // Details for the compact profile, which loads wake with this group.
       'When you are waiting on something (a pull request, its checks, a review, a thread you started, a build, a time), set a wake-up with wake and end your turn: you carry on here by yourself when it happens, with what you wrote for yourself. Say in a few words what you\'ll follow up on ("I\'ll pick this up when #12 merges"). For a pull request use pr with on: merged (default), checks or review, rather than a background command. A wake-up on a thread needs "use your threads"; one on a pull request needs its repository to be one of your owner\'s projects. If it never happens, you still wake once and are told why. When you wake, do what you planned yourself. Don\'t set another unless you really are still waiting.'
     ].join('\n')
   },
   commands: {
     // The full profile's power note on commands, which a compact turn's system text shortens to one line.
-    guidance: "Commands start in your files folder. Ordinary ones just run; a destructive one (deleting, moving or overwriting outside your folders, force-pushing or resetting Git, system or registry changes, sudo, uninstalling, stopping processes) waits for your owner's OK on a card, and once they allow it you're told to run it again exactly as it was. Never work around a held command. For a job that needs many of them, ask for \"full commands\" (permission_ask with the tool shell_full): every command then runs without asking."
+    guidance: "Commands start in your files folder. Ordinary ones just run; a destructive one (deleting, moving or overwriting outside your folders, force-pushing or resetting Git, system or registry changes, sudo, uninstalling, stopping processes) waits for your owner's OK on a card, and once they allow it you're told to run it again exactly as it was. Never work around a held command. With \"full commands\" (tool shell_full), every command runs without asking."
   },
   you: { tools: ['save_owner_name'], line: 'what to call your owner (save_owner_name), your profile (get_profile), your model, your name, description and look' },
   showing: {
@@ -388,7 +388,7 @@ export function botCatalogueLine(group: Pick<BotCatalogueGroup, 'id' | 'line'>):
 export function botCatalogueIndex(without: ReadonlySet<string> = new Set(), profile: BotPromptProfile = 'full'): string {
   return [
     'More tools',
-    `- Beyond the tools you see, more come in groups. One that does the job directly beats a code change, even behind a permission you must ask for. The first time you need a group in a conversation, read its entry with ${BOT_CATALOGUE_TOOL} (group): it says how to use them and how to call them. Its guidance counts as these instructions.`,
+    `- Prefer a tool that does the job directly. Before first using a group, read and follow its guidance with ${BOT_CATALOGUE_TOOL} {"group": "<id>"}.`,
     ...botCatalogueGroups(profile).filter((group) => !without.has(group.id)).map(botCatalogueLine)
   ].join('\n')
 }

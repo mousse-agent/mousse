@@ -1,3 +1,4 @@
+import { BOT_QUESTION_GUIDANCE } from '../../../../shared/bots/personal/questions'
 import type { JsonSchema } from './types'
 
 /**
@@ -32,8 +33,8 @@ const lookUp = (tool: string, what: string) => `For ${what}, read tool_catalogue
 const BOT_COMPACT: Record<string, CompactEntry> = {
   question_ask: {
     description: () => [
-      'Ask your owner a question they answer with a tap: 2 to 5 short choices, or yesNo. Ask only when the answer changes what you do; never for a permission (that is permission_ask).',
-      'In the chat it shows under your reply: end your turn. In work, wait (default true) ends your turn until they answer.',
+      BOT_QUESTION_GUIDANCE,
+      'Give 2 to 5 choices or yesNo. End your turn in chat. In work use wait: false to continue independent steps.',
       lookUp('question_ask', 'several questions at once, cards, defaults, restart/handoff/start choices or threadRequest')
     ].join(' '),
     keep: {
@@ -45,7 +46,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     }
   },
   permission_ask: {
-    description: () => `Ask your owner for a permission you do not have, in one plain sentence, as soon as you need it. In a run, carry on without it and report what you skipped. ${lookUp('permission_ask', 'a server, a budget, let_alone or export_memory')}`,
+    description: () => `Request one missing permission with a brief reason. In a run, carry on without it and report what you skipped. ${lookUp('permission_ask', 'a server, a budget, let_alone or export_memory')}`,
     keep: {
       permission: { loose: { type: 'object', description: '{"tool": "<name>"} or {"files": {"folder", "access"}}.' } },
       reason: 'Why, in one or two sentences for the owner.'
@@ -59,7 +60,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     description: (_has, holds) => [
       // kind "subagent" on a run that holds subagents is `subagent_start`: their results come back to this turn, so it
       // waits for them; anywhere else it is the chat's work (`work_start`), which reports by itself.
-      ...(!holds('subagent_start') ? ['kind "subagent": start your own work beside the chat, with the whole task in brief (it sees your memory, not this chat). End your turn after starting it.'] : []),
+      ...(!holds('subagent_start') ? ['kind "subagent": start your own work beside the chat, with the whole task in brief (it sees your memory, not this chat). Its result comes back by itself, so never wait for it.'] : []),
       ...(holds('subagent_start') ? ['kind "subagent": start a subagent for one part of this job, with the whole task in brief; it returns its result to you. Before you report, wait for the ones you need (thread_wait) and stop the rest: one still running when you report is stopped.'] : []),
       lookUp('thread_create', 'kind "thread" (a thread in one of your owner\'s projects), models, slots, asks, retries or other computers')
     ].join(' '),
@@ -80,7 +81,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     keep: { intent: { loose: { type: 'string' } }, runId: 'The work\'s id (thread_list scope "bot_work").', subagent: 'Its title.', content: 'The message, standing on its own.' }
   },
   memory_save: {
-    description: () => `Save one fact or note to remember in every later turn, under 400 characters. kind owner: about the owner, from what they said; kind note: your own. ${lookUp('memory_save', 'merges and validFrom')}`,
+    description: () => `Save a lasting fact or preference (kind owner, only from what your owner said) or your own note (kind note), up to 400 characters. Runs save run notes only. ${lookUp('memory_save', 'merges and validFrom')}`,
     keep: { text: '', secret: '', kind: '', replaces: 'The ref of the entry this replaces (m12).', expiresAt: 'When it stops being true, like 2026-11-12.' }
   },
   remind: {

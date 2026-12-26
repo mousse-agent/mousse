@@ -110,7 +110,7 @@ export function itemThreads(item: Pick<BotItem, 'links'>): string[] {
 const BY_WORDS: Partial<Record<BotItemBy, string>> = {
   run: 'added in your unattended work',
   mousse: 'added by Mousse when you handed this to a thread: reword or drop it as needed',
-  digest: 'found open in a chat summary, not listed by you: ask your owner to confirm or drop it',
+  digest: 'inferred from a chat summary, verify against the original messages before acting',
   promise: 'added by Mousse from your own reply, which said you would do it: reword it, merge it into the item it belongs to, or drop it'
 }
 

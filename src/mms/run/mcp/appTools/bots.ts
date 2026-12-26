@@ -9,7 +9,7 @@ import { entriesOf, modelsNamedBy, namedOn, ownerNamesModel, pickReasonText, pla
 import type { BotModelOption, BotWorkChoices } from '../../../../shared/bots/personal/methods'
 import { BOT_CARD_TOOL, BOT_IMAGE_TOOL, BOT_MCP_LIST_TOOL, BOT_OWNER_NAME_TOOL, BOT_PROFILE_TOOL, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL } from '../../../../shared/bots/personal/manifest'
 import type { BotSubagentView } from '../../../../shared/bots/personal/authority'
-import { DEFAULT_ANSWER_AFTER_MINUTES, MAX_CHOICE_DETAIL_CHARS, MAX_CHOICE_LABEL_CHARS, MAX_FOLLOW_UP_MINUTES, MAX_QUESTION_CHARS, MAX_QUESTION_CHOICES, MAX_RESTART_CHOICE_JOBS, MIN_FOLLOW_UP_MINUTES, MIN_QUESTION_CHOICES, QUESTION_NOT_OFFERED_TEXT, questionAsksOf } from '../../../../shared/bots/personal/questions'
+import { BOT_QUESTION_GUIDANCE, DEFAULT_ANSWER_AFTER_MINUTES, MAX_CHOICE_DETAIL_CHARS, MAX_CHOICE_LABEL_CHARS, MAX_FOLLOW_UP_MINUTES, MAX_QUESTION_CHARS, MAX_QUESTION_CHOICES, MAX_RESTART_CHOICE_JOBS, MIN_FOLLOW_UP_MINUTES, MIN_QUESTION_CHOICES, QUESTION_NOT_OFFERED_TEXT, questionAsksOf } from '../../../../shared/bots/personal/questions'
 import { cardOf, MAX_CARD_TITLE_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT_CHARS, MAX_FACT_LABEL_CHARS, MAX_FACT_ROWS, MAX_FACT_VALUE_CHARS, MAX_GALLERY_CAPTION_CHARS, MAX_GALLERY_FILES, MAX_PROGRESS_LABEL_CHARS, MAX_PROGRESS_NOTE_CHARS } from '../../../../shared/bots/personal/cards'
 import { shortModelName } from '../../../../shared/modelNames'
 import { botScheduleLabel } from '../../../../shared/scheduleLabel'
@@ -145,7 +145,7 @@ const questionFields = {
 export const BOT_TOOLS: Tool[] = [
   {
     name: 'permission_ask',
-    description: 'Ask your owner for a permission you do not have, in one plain sentence. Ask as soon as you need it; never ask the owner whether to ask. In the chat, the owner answers after your message and you continue then. In a run, carry on without it and say in your report what you skipped.',
+    description: 'Request one missing permission with a brief reason. In the chat, the owner answers after your message and you continue then. In a run, carry on without it and say in your report what you skipped.',
     parameters: Type.Object({
       permission: PERMISSION,
       reason: Type.String({ description: 'Why you need it, in one or two sentences for the owner.' })
@@ -375,7 +375,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_QUESTION_TOOL,
-    description: `Ask your owner a question they answer with a tap: ${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} short choices (or yesNo), and "Other…" so they can write their own answer. To ask several things at once, give questions, each with its own choices; they show together, numbered, in one message. Ask only when the answer changes something costly or hard to undo, never to confirm what your owner just said. Settle a minor choice yourself and say what you picked. For a permission use permission_ask. Ask as yourself, in the first person. It returns the question's id (questionIds for several): question_withdraw takes one back when you no longer need it. An open question stays open, with its buttons, whatever else your owner writes or answers: don't ask it again. In the chat it ends your reply, in the same message: don't repeat the question in your reply, and end your turn; their answer comes as their next message. In work it reaches them at once. By default your work waits for the answers: end your turn, and you carry on in this thread once every question is answered. Wait when nothing useful can happen without them. When you can carry on with other parts of the job meanwhile, set wait to false: keep working, and each answer reaches you as a note naming its question (or carries your work on in this thread if your turn ended first); don't do the part that needs it until then. Your owner may skip it: then you carry on without their answer (or with your default). Only for a minor choice that is easy to undo, you may name a default, one of your choices: if they skip it, or haven't answered within after minutes, you go with it and say so. Never default on anything that spends money, can't be undone, or speaks for your owner.`,
+    description: `${BOT_QUESTION_GUIDANCE} Give ${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} choices or yesNo. Group related questions with questions. In chat the question ends your reply, so end your turn without repeating it. In work use wait: false to continue independent steps. Use question_withdraw with the returned id (questionIds for several) if a question becomes unnecessary. Never repeat an open question. If skipped, continue without the answer. Only default to a reversible minor choice that costs nothing and doesn't speak for your owner. Say when you used it.`,
     parameters: Type.Object({
       question: Type.Optional(Type.String({ description: `The question, at most ${MAX_QUESTION_CHARS} characters. It must read on its own: the owner may see it in a notification. Leave it out when you give questions.` })),
       ...questionFields,
@@ -1050,7 +1050,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
               ? `${started.replayed ? 'This work is already queued; nothing new was started. ' : ''}You start on it when there is room, after: ${started.ahead.join('; ')}. It appears in the activity view.`
               : started.replayed
                 ? 'This work is already in progress; nothing new was started. It appears in the activity view.'
-                : 'Work started beside the chat and its result will come back when ready. If you have no separate answer or question for the owner, end this turn with exactly [SILENT]. The activity view already shows the work.'
+                : 'Work started beside the chat. Its result comes back to you when ready.'
           const result = { ...withRunId(started), ...(launch ? { ask: launch.ask, attempt: launch.key } : {}), note: note + where }
           call.deps.activity?.onAppResult(call.activity, 'work_start', started)
           return json(result)
