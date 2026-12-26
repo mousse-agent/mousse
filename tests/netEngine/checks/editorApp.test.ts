@@ -66,6 +66,9 @@ describe('phase1b.editor-app', () => {
     owner = await fabric.computer('owner', (mms) => {
       mms.netEngine.editorTest = { endpoint: far.endpoint }
     })
+    // The older networking's part ends programs, whichever way a device is paired.
+    const { tunnels } = owner.mms.net as unknown as { tunnels: { options: { endpoint: EditorEndpointPort } } }
+    vi.spyOn(tunnels.options.endpoint, 'killDevice').mockImplementation(far.endpoint.killDevice)
   }, 120_000)
   afterAll(async () => {
     await fabric.close()

@@ -512,7 +512,7 @@ export interface EditorTunnelOptions {
    * already had the switch on when the endpoint arrived and keeps the server it had. Read for every open.
    */
   useSystemSsh?: (node: NodeId) => boolean
-  /** Resolves once whoever else ends programs of `node`'s person before has: whether all were ended. */
+  /** Somebody else ends the programs of `node`'s person before, for as long as the profile is open; this only asks: whether all were ended. */
   handedOverElsewhere?: (node: NodeId) => Promise<boolean>
   /**
    * The devices that may have a tunnel here now: every one on the roster that `refusal` would let in. Everything
@@ -713,9 +713,9 @@ export class EditorTunnels implements SessionTunnelPort {
     let endpointEnd: Duplex | undefined
     const endpoint = this.endpointInUse(node)
     try {
+      // Or it could reach the editor's server of the person before, or be ended along with it; at the system's SSH server too.
+      if (!(await this.mayServe(node))) return refuse('access_lost')
       if (endpoint) {
-        // Or it could reach the editor's server of the person before, or be ended along with it.
-        if (!(await this.mayServe(node))) return refuse('access_lost')
         // Mousse's own endpoint: no SSH server of the system, nothing to connect to or to vouch for but its key.
         try {
           keys = endpoint.hostKeys()
@@ -1131,11 +1131,13 @@ export class EditorTunnels implements SessionTunnelPort {
    */
   handOver(node: NodeId, again = false): void {
     // Tried again for another reason, or another pairing: an editor may be open here by now.
-    if (again && this.cleared.has(node)) return
+    const elsewhere = !!this.options.handedOverElsewhere
+    if (again && (elsewhere || this.cleared.has(node))) return
     this.cleared.delete(node)
     for (const claim of this.claims) if (claim.node === node) claim.cancelled ??= 'access_lost'
     for (const entry of [...this.tunnels.values()])
-      if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true)
+      if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true, !elsewhere)
+    if (elsewhere) return
     // Also while the endpoint isn't ready yet, as right after a start: what an earlier run started is there already.
     const { endpoint } = this.options
     if (!endpoint) return

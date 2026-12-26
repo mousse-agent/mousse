@@ -1068,6 +1068,34 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(fake.killed.length).toBe(tries + 1)
   })
 
+  it('leaves ending programs to the one that does: closes its own tunnels, once, and opens when that one is done', async () => {
+    const fake = fakeEndpoint()
+    let done = false
+    const t = await bed({ host: { endpoint: fake.endpoint, handedOverElsewhere: async () => done } })
+    done = true
+    const theirs = await t.open()
+    done = false
+    t.host.handOver(CALLER)
+    expect(await theirs.closed).toBe('access_lost')
+    // Not by force, which would start an end of programs nobody waits for.
+    expect([fake.served[0]!.ended, fake.killed]).toEqual([[false], []])
+    expect((await rejection(t.open())).reason).toBe('access_lost')
+    done = true
+    await t.open()
+    // As a manager made anew by turning networking off and on is asked too.
+    t.host.handOver(CALLER, true)
+    expect([t.host.openOf([CALLER]), fake.killed]).toEqual([1, []])
+  })
+
+  it('given to somebody else, opens nothing at the system’s SSH server either while programs could not be ended', async () => {
+    const fake = fakeEndpoint()
+    fake.endpoint.killDevice = async () => { throw new Error('refused') }
+    const t = await bed({ host: { endpoint: fake.endpoint, useSystemSsh: () => true } })
+    t.host.handOver(CALLER)
+    expect((await rejection(t.open())).reason).toBe('access_lost')
+    expect(t.echo.connections).toBe(0)
+  })
+
   it('given to somebody else, serves nobody from there while what the person before started could not be ended', async () => {
     const fake = fakeEndpoint()
     const kill = fake.endpoint.killDevice
