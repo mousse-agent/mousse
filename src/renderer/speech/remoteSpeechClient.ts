@@ -62,7 +62,7 @@ function isRefusal(value: unknown): value is PhoneSpeechRefusal {
 }
 
 function unwrapSpeechAnswer<T>(value: unknown, fallbackError: string): T {
-  if (isRefusal(value)) throw new RemoteSpeechError(value.code, value.error)
+  if (isRefusal(value)) throw new RemoteSpeechError(value.code, value.error, value.stopped === true)
   if (!value || typeof value !== 'object') throw new Error(fallbackError)
   return value as T
 }
@@ -231,6 +231,9 @@ const LINK_BROKE: ReadonlySet<string> = new Set([
   'computer_offline', 'computer_connecting', 'rate_limited', 'deadline_exceeded', 'service_reconnecting', 'service_connection_lost', 'service_timeout'
 ])
 
+/** Codes of a computer that does not let this one in, or is not paired with it any more. */
+const NO_ACCESS: ReadonlySet<string> = new Set(['computer_forbidden', 'unknown_computer'])
+
 /**
  * Sends a recording to `node` while it is made: the words so far come back as `onWords`, and `finish` gives the text.
  * It runs with `model`, or else the one this computer asks `node` for.
@@ -254,6 +257,7 @@ export function sendRecording(
       }
     },
     linkBroke: (error) => LINK_BROKE.has(codeOf(error)),
+    final: (error) => (error instanceof RemoteSpeechError && error.stopped) || NO_ACCESS.has(codeOf(error)),
     encode: bytesToBase64
   }, { mimeType, ...(named ? { model: named } : {}) }, onWords)
 }

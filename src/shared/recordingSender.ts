@@ -6,7 +6,8 @@
  * The device with the microphone keeps all of the sound until it has the text. When the link breaks, the same call is
  * made again until it gets through; the computer says how much of the sound it holds and the rest follows, from the
  * start if it holds none. After a stop it gives up once the link was away for `PATIENCE_MS`. `finish` can then be
- * called again: it sends everything anew.
+ * called again: it sends everything anew. Never after a final no (`RecordingPort.final`), so what one person said does not
+ * go out as another's.
  */
 
 /** All the words so far, `settled + open`, spaces included; `open` may still become other words. */
@@ -20,6 +21,8 @@ export interface RecordingPort {
   call(method: 'speech.listen' | 'speech.upload', params: Record<string, unknown>, options: { signal?: AbortSignal; onProgress?: (data: unknown) => void }): Promise<unknown>
   /** Whether `error` says the call did not get through or its answer was lost, so it is worth making again. */
   linkBroke(error: unknown): boolean
+  /** Whether `error` says this recording may not go there any more: no access, or the device is somebody else's by now. */
+  final(error: unknown): boolean
   encode(bytes: Uint8Array): string
 }
 
@@ -38,6 +41,8 @@ interface Try {
   unsure: boolean
   text: Promise<string>
   failed: boolean
+  /** It ended with a final no. */
+  over: boolean
   stop: AbortController
 }
 
@@ -76,10 +81,10 @@ export class RecordingSender {
     this.wake()
   }
 
-  /** Nothing more is recorded: sends the rest and gives the text. */
+  /** Nothing more is recorded: sends the rest and gives the text, or says again why it may not go. */
   finish(): Promise<string> {
     this.stoppedAt = Date.now()
-    if (this.current.failed) this.current = this.start()
+    if (this.current.failed && !this.current.over) this.current = this.start()
     this.wake()
     return this.current.text
   }
@@ -97,9 +102,10 @@ export class RecordingSender {
   private start(): Try {
     this.catchUp = this.shown
     const stop = new AbortController()
-    const next: Try = { upload: `rec_${crypto.randomUUID()}`, sent: 0, unsure: false, failed: false, stop, text: Promise.resolve('') }
+    const next: Try = { upload: `rec_${crypto.randomUUID()}`, sent: 0, unsure: false, failed: false, over: false, stop, text: Promise.resolve('') }
     const fail = (error: unknown): never => {
       next.failed = true
+      next.over = this.port.final(error)
       stop.abort()
       this.wake()
       throw error
