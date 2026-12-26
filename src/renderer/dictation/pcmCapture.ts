@@ -65,11 +65,24 @@ registerProcessor('${PROCESSOR_NAME}', PcmCapture)
 
 let processorUrl: string | null = null
 
+/**
+ * Keeps `context`, which plays nothing, on the clock of the speakers on a Mac. After 30 s of silence, or with no speakers
+ * asked for, Chromium runs a context by a timer that skips what it is late for. On Macs that lost half of the sound; on
+ * Windows and Linux none. The signal is far below what any speaker plays, but it is not silence.
+ */
+export function keepOnSpeakers(context: AudioContext): void {
+  if (window.mousse.platform !== 'darwin') return
+  const signal = new ConstantSourceNode(context, { offset: 1e-9 })
+  signal.connect(context.destination)
+  signal.start()
+}
+
 /** Starts copying `stream`'s audio, mixed to mono at `sampleRate`, to `onSamples`. */
 export async function capturePcm(stream: MediaStream, sampleRate: number, onSamples: (samples: Float32Array) => void): Promise<PcmCapture> {
-  // With no speakers to play on, it goes on when they fail or are unplugged. Without this the words after that were lost.
-  const context = new AudioContext({ sampleRate, sinkId: { type: 'none' } } as AudioContextOptions)
+  // With no speakers to play on, it goes on when they fail or are unplugged. A Mac needs their clock (`keepOnSpeakers`).
+  const context = new AudioContext(window.mousse.platform === 'darwin' ? { sampleRate } : ({ sampleRate, sinkId: { type: 'none' } } as AudioContextOptions))
   try {
+    keepOnSpeakers(context)
     processorUrl ??= URL.createObjectURL(new Blob([PROCESSOR_SOURCE], { type: 'text/javascript' }))
     await context.audioWorklet.addModule(processorUrl)
     const source = context.createMediaStreamSource(stream)

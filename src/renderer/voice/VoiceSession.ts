@@ -797,7 +797,7 @@ export class VoiceSession {
       const [result] = await text
       if (result.status === 'rejected') {
         this.letReplyGoOn(id)
-        if (this.onMissing && result.reason instanceof MissingSpeech) this.onMissing(result.reason)
+        if (this.onMissing && result.reason instanceof MissingSpeech) this.onMissing(result.reason.written((words) => writeVoiceNames(words)))
         else this.fail(result.reason)
         return
       }

@@ -450,7 +450,7 @@ it.each([
   mocks.selection = selection
   mocks.preferences = { vocabulary: [{ term: 'Tailscale', soundsLike: [] }] }
   mocks.transcribeLocalSamples.mockResolvedValue('Connect through Tailskill, um, first.')
-  mocks.transcribeRecording.mockResolvedValue('Connect through Tailskill, um, first.')
+  mocks.transcribeWithProvider.mockResolvedValue('Connect through Tailskill, um, first.')
   await start()
   frames(12, 0.9)
   frames(25, 0)
@@ -1091,6 +1091,7 @@ describe('a turn with a part that could not be heard', () => {
     ['while voice chat goes on', false],
     ['after End', true]
   ])('%s: none of it is sent, and its owner gets the sound to hear again', async (_when, ended) => {
+    mocks.preferences = { vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }] }
     const onMissing = vi.fn<(missing: MissingSpeech) => void>()
     session = new VoiceSession({ target: chat.target, onChange: vi.fn(), onMissing })
     await session.start()
@@ -1102,8 +1103,8 @@ describe('a turn with a part that could not be heard', () => {
     await vi.waitFor(() => expect(sentWords()).toEqual(['And this']))
     expect(onMissing).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'Service unavailable', heard: '' }))
     expect(session.snapshot.error).toBeUndefined()
-    mocks.transcribeLocalSamples.mockResolvedValueOnce('All of it')
-    expect(await onMissing.mock.calls[0]![0].retry()).toBe('All of it')
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('All of it, moose')
+    expect(await onMissing.mock.calls[0]![0].retry()).toBe('All of it, Mousse')
   })
 })
 

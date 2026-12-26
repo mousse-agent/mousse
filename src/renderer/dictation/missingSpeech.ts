@@ -9,6 +9,20 @@ export class MissingSpeech extends Error {
   constructor(cause: unknown, readonly heard: string, readonly retry: () => Promise<string>) {
     super(errorText(cause))
   }
+
+  /** The same, with every text it gives as `write` makes it. */
+  written(write: (text: string) => string): MissingSpeech {
+    return new MissingSpeech(this, write(this.heard), () => writtenAs(this.retry(), write))
+  }
+}
+
+/** The text of a recording once it is there, as `write` makes it, also when part of it is missing. */
+export async function writtenAs(text: Promise<string>, write: (text: string) => string): Promise<string> {
+  try {
+    return write(await text)
+  } catch (error) {
+    throw error instanceof MissingSpeech ? error.written(write) : error
+  }
 }
 
 /** Tries once more: the text there is now, and what is still missing of it. */
@@ -16,7 +30,7 @@ export async function hearAgain(missing: MissingSpeech): Promise<{ text: string;
   try {
     return { text: (await missing.retry()).trim() }
   } catch (error) {
-    const still = error instanceof MissingSpeech ? error : missing
+    const still = error instanceof MissingSpeech ? error : new MissingSpeech(error, missing.heard, missing.retry)
     return { text: still.heard, still }
   }
 }
