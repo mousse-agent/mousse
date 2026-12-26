@@ -179,7 +179,7 @@ After that a mode is written in one place, the thread. No message, queue entry, 
 ### What the owner sees
 
 - **Pairing** asks one question first, "Whose is it?": **Mine**, or **Someone else's** with a name (or somebody already on the list). It names the profile that is being paired. For someone else it asks what they may do: Off, Read-only (all projects, or ticked ones), Full. Nothing is chosen beforehand. Full says what it is: "They can run anything on this computer as you, and reach your other computers from it."
-- **Settings, Devices** shows my computers together, then each person as one row with their level and their computers. The page with single switches goes. The activity list is shown per person.
+- **Settings, Devices** shows my computers on the Mousse ID in a row of their own, then my others, then each person as one row with their level and their computers. A computer on the Mousse ID is mine, so nobody is asked whose it is: a new one waits for one **Allow**. For any other, whose it is stands in its details. The page with single switches goes. The activity list is shown per person.
 - **Lowering someone** says what ends, before it is saved: "Stops 2 turns and 1 schedule." It replaces today's question whether running work may finish.
 - **A refusal** has the way on in it: "Ask for Full", or for a mode, "Fork in Full access". The first uses the way to ask for access that exists, and the separate request for editor connections goes.
 - **A turn somebody else started** shows their name on it, on the message and on its approvals.

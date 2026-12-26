@@ -5,7 +5,7 @@
  * by a link or a code. How the page looks is checked in the app. The daemon is stubbed at `platformRequest`.
  */
 import { act, createElement, Fragment } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccessAsk, AccessHere, AccessThere, DeviceAccess } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineApproval, NetEngineInvite, NetEngineRemoval } from '../../src/shared/netEngine/local'
 import type { PersonRow } from '../../src/shared/people'
@@ -13,7 +13,7 @@ import { buildBugReportDraft } from '../../src/shared/bugReports'
 import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import { useUpdateStore } from '../../src/renderer/stores/updateStore'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { button, click, daemon, device, flush, LINK, mount, part, person, soon, text, tick, type, unmount, whose } from './devicesHarness'
+import { askWhose, button, click, daemon, device, flush, LINK, mount, part, person, soon, text, tick, type, unmount, whose } from './devicesHarness'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { AskHost } = await import('../../src/renderer/components/netEngine/AskHost')
@@ -185,13 +185,11 @@ describe('a device asks to be let in', () => {
     const d = start()
     await mount(createElement('div', null, createElement(AskHost), createElement(EngineDevicesSection)))
     expect(over()).toBeNull()
-    await whose('Mine')
     await click(button('Allow'))
     expect(d.called('netEngine.account.answer')).toEqual([answer])
     unmount()
     const e = start()
     await mount(createElement(AskHost))
-    await whose('Mine', over())
     await click(button('Allow', over()))
     expect(e.called('netEngine.account.answer')).toEqual([answer])
   })
@@ -235,6 +233,86 @@ describe('Whose are these?', () => {
     await click(radio('Off', list()))
     await click(button('Save', list()))
     expect(d.called('people.place')[1]).toEqual({ device: 'n3', whose: { name: 'Ravi', level: 'off' } })
+  })
+})
+
+describe('my devices on the Mousse ID', () => {
+  const devices = [
+    device({ node: 'n1', name: 'Pixel', deviceKind: 'phone', fromAccount: true, online: false, state: 'offline' }),
+    device({ node: 'n2', name: 'Laptop', automaticComputer: true }),
+    device({ node: 'n3', name: 'Studio', onAccount: true }),
+    device({ node: 'n4', name: 'Workshop' }),
+    device({ node: 'n5', name: 'New one', automaticComputer: true })
+  ]
+  const names = (label: string) => [...(part(label)?.querySelectorAll('button[data-device-node]') ?? [])].map((item) => text(item))
+
+  it('have a row of their own, the connected ones first, and nobody is asked whose one is', async () => {
+    const d = daemon({ devices }, {}, { unplaced: [{ device: 'n5', level: 'off' }] })
+    await page()
+    expect(names('On the Mousse ID')).toEqual(['Laptop', 'Studio', 'Pixel'])
+    expect(names('People')).toEqual(['Workshop'])
+    for (const name of ['Laptop', 'Studio', 'Pixel']) {
+      await click(pill(name))
+      await click(button(`About ${name}`))
+      expect(text(document.querySelector('.dp-duo'))).not.toMatch(/Whose|Mine/)
+    }
+    // The question stays for one that was paired by hand.
+    await click(pill('Workshop'))
+    await askWhose('Workshop')
+    expect(radio('Mine')?.getAttribute('aria-checked')).toBe('true')
+
+    // A new one waits for a yes: the account alone lets nothing in.
+    expect(names('New on the Mousse ID')).toEqual(['New one'])
+    expect(d.called('people.place')).toEqual([])
+    await click(button('Allow'))
+    expect(d.called('people.place')).toEqual([{ device: 'n5', whose: 'me' }])
+  })
+
+  it('given to somebody, one stands with them and can come back', async () => {
+    const d = daemon({ devices }, {}, { others: [person('p1', 'Ravi', ['n2'])] })
+    await page()
+    expect(names('On the Mousse ID')).not.toContain('Laptop')
+    await click(pill('Laptop'))
+    await askWhose('Laptop')
+    await click(radio('Mine'))
+    await click(button('Save'))
+    expect(d.called('people.place')).toEqual([{ device: 'n2', whose: 'me' }])
+  })
+})
+
+describe('going from one device to another', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    delete (HTMLElement.prototype as { animate?: unknown }).animate
+  })
+
+  // Networking answers at once, the people a moment later: the page is drawn only then.
+  it('moves the cards, however late the people came, and leaves this computer’s name alone', async () => {
+    const moved: string[] = []
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    HTMLElement.prototype.animate = function (this: HTMLElement) {
+      moved.push(`${this.closest('[data-card]')?.getAttribute('data-card')} ${this.className}`)
+      return { cancel: () => undefined, effect: null } as unknown as Animation
+    }
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('device') ? 268 : 150
+    })
+    let told = () => undefined as void
+    const people = { people: [{ ...person('me', 'Me', ['n1', 'n2']), level: 'full' }], unplaced: [], tickable: [], mayChange: true }
+    daemon({ devices: [device({ node: 'n1' }), device({ node: 'n2', name: 'Pixel', deviceKind: 'phone' })] }, {
+      'people.list': () => new Promise((done) => (told = () => done(people)))
+    })
+    await page()
+    expect(document.querySelector('.dp')).toBeNull()
+    await act(async () => told())
+    await flush()
+    const name = document.querySelector('[data-card="here"] .dp-who')
+    expect(name?.textContent).toContain('This computer')
+    expect(moved).toEqual([])
+    await click(document.querySelector<HTMLElement>('button[data-device-node="n2"]'))
+    expect(moved).toContain('there dp-surface')
+    expect(document.querySelector('[data-card="here"] .dp-who')).toBe(name)
   })
 })
 
@@ -303,8 +381,8 @@ describe('a person', () => {
   }
   const give = async (land: () => void) => {
     await click(pill('Laptop'))
-    await click(document.querySelector<HTMLElement>('button[title="Say whose Laptop is"]'))
-    await whose({ name: 'Asha' }, part('Whose is Laptop?'))
+    await askWhose('Laptop')
+    await whose({ name: 'Asha' }, document.querySelector('[role="dialog"]'))
     land()
     await click(button('Save'))
   }

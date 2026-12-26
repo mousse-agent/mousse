@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
+import type { PersonRow } from '../../../../shared/people'
 import { ArrowUp, Info, Trash2, Unlink } from '../../../lib/icons'
+import { isMe } from '../../../lib/people'
 import type { DeviceView } from './deviceView'
-import { DetailsBox, hasDetails, type VersionAction } from './DetailsBox'
+import { asksWhose, DetailsBox, hasDetails, type VersionAction } from './DetailsBox'
 import { MousseMark } from './marks'
 import { usePage } from './pageApi'
 import { IconButton, Popup, Side, SideName, TextButton } from './parts'
@@ -13,9 +15,9 @@ export type ThereBox = 'details' | 'remove'
 
 const shapeOf = (view: Pick<DeviceView, 'phone' | 'tablet'>) => (view.phone ? (view.tablet ? 'tablet' : 'phone') : undefined)
 
-/** The mark of a device the Mousse ID brought: small beside a computer's name, large on a phone. */
-const FromAccount = () => (
-  <span role="img" aria-label="From your Mousse ID" title="From your Mousse ID">
+/** The mark of a device on the Mousse ID: small beside a computer's name, large on a phone. */
+const OnAccount = () => (
+  <span role="img" aria-label="On the Mousse ID" title="On the Mousse ID">
     <MousseMark size={34} />
   </span>
 )
@@ -24,14 +26,14 @@ const FromAccount = () => (
  * Details and Remove (Unlink, for a device of the Mousse ID): icons beside a computer's name, small labels under a
  * phone. What they open lies over the page.
  */
-function Manage({ view, box, onBox, children }: { view: DeviceView; box?: ThereBox; onBox: (box: ThereBox | undefined) => void; children?: ReactNode }) {
+function Manage({ view, whose, box, onBox, children }: { view: DeviceView; /** Its details say whose it is. */ whose: boolean; box?: ThereBox; onBox: (box: ThereBox | undefined) => void; children?: ReactNode }) {
   const { name, phone, fromAccount, removable } = view
   const verb = fromAccount ? 'Unlink' : 'Remove'
   const rename = usePage().can('bridge.nickname')
   return (
     <>
-      {hasDetails(view, rename) && (
-        <IconButton label={rename ? `Name, version and ID of ${name}` : `Version and ID of ${name}`} opens open={box === 'details'} onClick={() => onBox(box === 'details' ? undefined : 'details')}>
+      {(whose || hasDetails(view, rename)) && (
+        <IconButton label={`About ${name}`} opens open={box === 'details'} onClick={() => onBox(box === 'details' ? undefined : 'details')}>
           <Info size={14} />
           {phone && <span>Details</span>}
         </IconButton>
@@ -50,7 +52,7 @@ function Manage({ view, box, onBox, children }: { view: DeviceView; box?: ThereB
 /** The right side: the device, in its own shape, and what this computer can do on it. The device decides that, so nothing here edits it. */
 export function ThereCard({
   view,
-  mine,
+  person,
   box,
   onBox,
   update,
@@ -60,8 +62,8 @@ export function ThereCard({
   onUndoSetup
 }: {
   view: DeviceView
-  /** One of the owner's own. */
-  mine: boolean
+  /** Whose it is, once that is said. */
+  person?: PersonRow
   box?: ThereBox
   onBox: (box: ThereBox | undefined) => void
   /** Update, beside a version that is behind. */
@@ -99,6 +101,7 @@ export function ThereCard({
     <span title={view.versionDetail}>{words.join(' · ') || (phone ? 'Phone' : unmet ? 'Not connected yet' : 'Computer')}</span>
   )
   const close = () => onBox(undefined)
+  const whose = asksWhose(view, person) && !!page.people?.mayChange
   return (
     <Side
       id="there"
@@ -106,10 +109,10 @@ export function ThereCard({
       shape={shapeOf(view)}
       node={view.node}
       manage={
-        <Manage view={view} box={box} onBox={onBox}>
+        <Manage view={view} whose={whose} box={box} onBox={onBox}>
           {box === 'details' && (
             <Popup label={`About ${name}`} end onClose={close}>
-              <DetailsBox view={view} version={version} versionNote={versionNote} onRename={onRename} onUndoSetup={onUndoSetup} />
+              <DetailsBox view={view} person={whose ? person : undefined} version={version} versionNote={versionNote} onRename={onRename} onUndoSetup={onUndoSetup} />
             </Popup>
           )}
           {box === 'remove' && (
@@ -120,8 +123,8 @@ export function ThereCard({
         </Manage>
       }
     >
-      <SideName name={name} mark={view.fromAccount && <FromAccount />} sub={sub} />
-      {!phone && !unmet && <Uses view={view} mine={mine} />}
+      <SideName name={name} mark={view.onAccount && <OnAccount />} sub={sub} />
+      {!phone && !unmet && <Uses view={view} mine={!!person && isMe(person.id)} />}
     </Side>
   )
 }

@@ -509,14 +509,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   padding-bottom: 30px;
 }
 
-/* Beside a phone the card is as tall as the ways between the two, not as the phone. */
-@container devices (min-width: 681px) {
-  .dp-duo:has(.dp-side.device) > .dp-side.here {
-    align-self: center;
-    min-height: var(--dp-mid);
-  }
-}
-
 .dp-duo:has(.dp-pop) {
   z-index: 2;
 }
@@ -537,6 +529,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   align-self: stretch;
   width: 248px;
   min-width: 0;
+  min-height: max(150px, var(--dp-mid));
   box-sizing: border-box;
   transition: opacity var(--dp-move);
 }
@@ -613,7 +606,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 
 /* A phone or a tablet has its own outline, in the proportions of a real one, as tall as the ways beside it. */
 .dp-side.device {
-  --tall: max(200px, var(--dp-mid));
+  --tall: max(268px, var(--dp-mid));
   align-self: start;
   width: calc(var(--tall) * 0.474);
   height: var(--tall);
@@ -625,7 +618,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 }
 
 .dp-side.device.tablet {
-  --tall: max(184px, var(--dp-mid));
+  --tall: max(236px, var(--dp-mid));
   width: calc(var(--tall) * 0.72);
 }
 
@@ -1736,6 +1729,7 @@ button.dp-lane:hover .dp-lane-label {
   .dp-side:not(.device) {
     width: 100%;
     max-width: 320px;
+    min-height: 0;
   }
 
   .dp-mid {

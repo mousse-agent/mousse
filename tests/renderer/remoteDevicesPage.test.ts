@@ -14,7 +14,7 @@ import type { RemoteDevicesView } from '../../src/shared/bridge/remoteDevices'
 import type { AccessThere } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
 import type { PeopleView } from '../../src/shared/people'
-import { button, click, daemon, device, flush, mount, person, text, tick, unmount, whose } from './devicesHarness'
+import { askWhose, button, click, daemon, device, flush, mount, person, text, tick, unmount, whose } from './devicesHarness'
 
 const { DevicesSettings } = await import('../../src/renderer/components/netEngine/DevicesSettings')
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
@@ -122,8 +122,8 @@ describe('Settings → Devices of another computer', () => {
     expect(sent('people.change')).toEqual([{ node: 'nod_mac', person: 'p-ravi', level: 'read', projects: ['app', 'site'] }])
 
     await open(LAPTOP)
-    await click(document.querySelector<HTMLElement>('button[title="Say whose Laptop is"]'))
-    await whose({ name: 'Asha', level: 'Off' }, popup('Whose is Laptop?'))
+    await askWhose('Laptop')
+    await whose({ name: 'Asha', level: 'Off' }, popup('About Laptop'))
     await click(button('Save'))
     expect(sent('people.place').at(-1)).toEqual({ node: 'nod_mac', device: LAPTOP, whose: { name: 'Asha', level: 'off' } })
 
@@ -151,8 +151,8 @@ describe('Settings → Devices of another computer', () => {
     expect(tick('Site', remote()!)?.disabled).toBe(true)
     expect(button('Remove Ravi…')).toBeUndefined()
     await open(LAPTOP)
-    expect(document.querySelector('button[title="Say whose Laptop is"]')).toBeNull()
-    expect(text(document.querySelector('.dp-side.here'))).toContain('WhoseRavi')
+    await click(button('About Laptop'))
+    expect(button('Change')).toBeUndefined()
     expect(document.querySelector('button[aria-label="Remove Laptop…"]')).toBeNull()
   })
 })
@@ -173,6 +173,7 @@ describe('a device of another computer, as that computer shows it', () => {
         people: texts('.pp li'),
         between: [...texts('.dp-mid .dp-slot'), ...texts('.dp-lane'), ...texts('.dp-fix b, .dp-fix p')],
         there: texts('.dp-side.there .dp-who'),
+        marks: document.querySelectorAll('.dp-side.there [aria-label="On the Mousse ID"]').length,
         here: texts('.dp-side.here')
       }
     }
@@ -204,13 +205,14 @@ describe('a device of another computer, as that computer shows it', () => {
     ['that is away', pairing({ state: 'offline', online: false, access: { there: level('offline'), here } }), { lastSeenAt: Date.now() - 7_200_000 }],
     ['with every way off', pairing({ state: 'offline', online: false, direction: 'in', waysOff: ['lan', 'relay'] })],
     ['that was removed there', pairing({ state: 'offline', online: false, notAccepted: true })],
+    ['that is on the Mousse ID, paired by hand too', pairing({ onAccount: true })],
     ['that is older', pairing({}), { version: '0.1.4', olderThanThis: true }],
     ['that is a phone', pairing({ deviceKind: 'phone', direction: 'in', access: { here } }), { platform: 'ios' }]
   ])('%s: the same is said of it', async (_, one, row) => {
     const { near, far } = await both(one, row)
     expect(far).toEqual(near)
     expect(near.between.join()).not.toBe('')
-    expect(near.here.join()).toContain('Ravi')
+    expect(near.people.join()).toContain('RaviRead-only')
   })
 
   it('offers only what can be done from here, and opening a way asks nobody anything', async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { computerFailureLine } from '../../../shared/bridge/computerErrors'
 import type { RemoteDevicesView } from '../../../shared/bridge/remoteDevices'
 import { useComputerProjectsStore } from '../../lib/computerProjects'
@@ -52,11 +52,9 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const changed = useComputerProjectsStore((state) => state.lists[node]?.devices)
   useEffect(read, [read, status, changed])
   const { error, ...requests } = usePageRequests(read)
-  const [chosen, setChosen] = useState<Opened | null>()
+  const [chosen, setChosen] = useState<Opened>({})
   const [removing, setRemoving] = useState<string>()
   const [find, setFind] = useState('')
-  const root = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => (root.current ? followCards(root.current) : undefined), [])
 
   const failure = status && status !== 'online' ? computerFailureLine(status, name) : asked && !answer ? `${name} didn’t answer` : undefined
   const mayChange = !failure && !!answer?.people.mayChange
@@ -85,7 +83,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const count = pageDevices(people, views).all.length
   return (
     <PageProvider value={page}>
-      <div ref={root} className="dp" data-remote-devices={node}>
+      <div ref={followCards} className="dp" data-remote-devices={node}>
         <DevicesHead computerMenu={picker} find={count >= FIND_FROM ? { text: find, onText: setFind } : undefined} />
         <p className="dp-banner">
           <span>

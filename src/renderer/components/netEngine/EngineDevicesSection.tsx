@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { plusLinked, type NetEngineRemoval, type NetEngineStatus, type NetEngineWay } from '../../../shared/netEngine/local'
 import type { SshRecordView } from '../../../shared/net/local'
 import { refreshComputers, useComputers } from '../../lib/computers'
@@ -90,15 +90,11 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   )
   const askedOn = useRef<ReadonlySet<string | undefined>>(new Set())
   askedOn.current = new Set(asks.map((ask) => ask.invitation))
-  /** What was opened, or closed again; undefined until something was. */
-  const [chosen, setChosen] = useState<Opened | null>()
+  const [chosen, setChosen] = useState<Opened>({})
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<string>()
   const [find, setFind] = useState('')
   const [undoing, setUndoing] = useState<{ record: SshRecordView; name: string }>()
-  const root = useRef<HTMLDivElement>(null)
-  const drawn = !!status || !!legacy.status
-  useLayoutEffect(() => (drawn && root.current ? followCards(root.current) : undefined), [drawn])
 
   // A `mousse://pair` link that opened Mousse opens Add a device with it.
   const offered = useOfferedPairLink()
@@ -229,7 +225,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
   return (
     <PageProvider value={page}>
-      <div ref={root} className="dp" data-settings-anchor="devices-list">
+      <div ref={followCards} className="dp" data-settings-anchor="devices-list">
         <DevicesHead
           computerMenu={computerMenu}
           find={count >= FIND_FROM && !addPage ? { text: find, onText: setFind } : undefined}

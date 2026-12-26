@@ -6,7 +6,7 @@
 import { createElement } from 'react'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Fabric, eventually, rowFor, type Computer } from '../netEngine/checks/harness'
-import { button, choice, click, flush, mount, text, unmount, whose } from './devicesHarness'
+import { askWhose, button, choice, click, flush, mount, text, unmount, whose } from './devicesHarness'
 
 // A document beside Node's own globals, which the daemon needs as they are (its URL, its bytes).
 await vi.hoisted(async () => {
@@ -39,8 +39,6 @@ describe('people, from the page to the other computer', () => {
       await check()
     })
   const ravi = () => document.querySelector<HTMLElement>('.pp-who[title^="Ravi: "], .pp-who[aria-expanded="true"]')
-  /** Says whose the open device is, on its card. */
-  const moving = () => document.querySelector<HTMLButtonElement>('.dp-side.here button[title^="Say whose "]')
   const panel = () => document.querySelector<HTMLElement>('.pp-panel')
 
   beforeAll(async () => {
@@ -112,12 +110,12 @@ describe('people, from the page to the other computer', () => {
     await until(() => expect(document.querySelector('.dp-side.there .dp-who')?.textContent).toContain('studio computer'))
     expect(document.querySelectorAll('.dp-lane').length).toBeGreaterThan(0)
     expect(text()).not.toContain('Only its owner')
-    await click(moving())
+    await askWhose('studio computer')
     await whose({ name: 'Asha', level: 'Full' })
     await until(() => expect(button('Save')?.disabled).toBe(false))
     await click(button('Save'))
     await until(() => expect(text()).toContain('Only its owner changes this.'))
-    expect(text(document.querySelector('.dp-side.here'))).toContain('WhoseAsha')
-    expect(moving()).toBeFalsy()
+    expect(text(document.querySelector('.pp'))).toContain('AshaFull')
+    expect(button('Change')).toBeUndefined()
   }, 60_000)
 })

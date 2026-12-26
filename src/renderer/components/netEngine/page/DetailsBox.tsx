@@ -1,8 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import type { PersonRow } from '../../../../shared/people'
 import { Copy } from '../../../lib/icons'
+import { isMe } from '../../../lib/people'
 import type { DeviceView } from './deviceView'
 import { usePage } from './pageApi'
 import { IconButton } from './parts'
+import { PlaceBox } from './People'
 
 /** Something to do about the device's Mousse version, and why, as its details show it. */
 export interface VersionAction {
@@ -15,15 +18,21 @@ export interface VersionAction {
 /** Whether its details say anything its card doesn't. */
 export const hasDetails = (view: DeviceView, rename: boolean): boolean => rename || !!view.shortId || !!view.behind || !view.version
 
-/** The device's name here, its version, and its id. */
+/** Whether whose it is can be another answer: a device on the Mousse ID is its owner's, unless it was given to somebody. */
+export const asksWhose = (view: DeviceView, person: PersonRow | undefined): boolean => !!person && !(view.onAccount && isMe(person.id))
+
+/** The device's name here, its version, its id, and whose it is. */
 export function DetailsBox({
   view,
+  person,
   version,
   versionNote,
   onRename,
   onUndoSetup
 }: {
   view: DeviceView
+  /** Whose it is, where that can be changed. */
+  person?: PersonRow
   version?: VersionAction
   /** Where it is updated, when it can't be done from here. */
   versionNote?: string
@@ -36,6 +45,7 @@ export function DetailsBox({
   const [name, setName] = useState(view.name)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [moving, setMoving] = useState(false)
   useEffect(() => setName(view.name), [view.name])
   const save = async (next: string | undefined) => {
     setSaving(true)
@@ -52,6 +62,7 @@ export function DetailsBox({
     event.preventDefault()
     void save(name.trim() || undefined)
   }
+  if (moving && person) return <PlaceBox device={{ device: view.node, name: view.name }} current={person} onClose={() => setMoving(false)} />
   return (
     <>
       {onRename && (
@@ -103,6 +114,17 @@ export function DetailsBox({
             <IconButton label="Copy ID" onClick={() => void navigator.clipboard.writeText(view.shortId!)}>
               <Copy size={13} />
             </IconButton>
+          </span>
+        </div>
+      )}
+      {person && (
+        <div className="dp-field">
+          <span className="dp-muted">Whose it is</span>
+          <span className="dp-field-row">
+            <span>{isMe(person.id) ? page.place.mine : person.name}</span>
+            <button type="button" className="settings-btn" onClick={() => setMoving(true)}>
+              Change
+            </button>
           </span>
         </div>
       )}

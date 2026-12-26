@@ -42,8 +42,10 @@ export interface DeviceView {
   versionDetail?: string
   /** The start of its network id, which it shows too. */
   shortId?: string
-  /** It came with the owner's Mousse ID. */
+  /** It came with the owner's Mousse ID, which alone can let it go. */
   fromAccount: boolean
+  /** It is on the owner's Mousse ID, paired by hand too or not: it is theirs, so nobody is asked whose it is. */
+  onAccount: boolean
   /** Whether it can use this computer. What for is said by whose it is (`people.ts`). */
   inside: Usable
   /** Whether this computer can use it; undefined for a phone, which nothing can be used on. */
@@ -103,6 +105,7 @@ export function engineView(
   const line = pairLine(device, state, ways, { lastSeenAt: row?.lastSeenAt, now, tried, place })
   const fix = pairFix(device, state, place, version.behind)
   const platform = platformWord(row?.platform)
+  const fromAccount = !!device.fromAccount || !!device.automaticComputer
   return {
     node: device.node,
     others,
@@ -113,7 +116,8 @@ export function engineView(
     ...(platform ? { platform } : {}),
     ...version,
     ...(device.shortId ? { shortId: groupedId(device.shortId) } : {}),
-    fromAccount: !!device.fromAccount || !!device.automaticComputer,
+    fromAccount,
+    onAccount: fromAccount || !!device.onAccount,
     inside: device.access.here.level === 'off' ? 'never' : 'on',
     ...(device.access.there ? { outside: outSide(device.access.there) } : {}),
     online: state.kind === 'connected',
@@ -180,6 +184,7 @@ export function legacyView(
     ...(platform ? { platform } : {}),
     ...versionOf(device, device.name, current, place),
     fromAccount: false,
+    onAccount: false,
     inside: 'on',
     ...(phone ? {} : { outside: 'on' as const }),
     online,

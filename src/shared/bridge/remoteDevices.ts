@@ -14,7 +14,7 @@ import type { SelfUpdateReport } from '../updates'
  */
 export type RemoteLink = Pick<
   NetEngineDevice,
-  keyof LinkFacts | 'access' | 'deviceKind' | 'fromAccount' | 'automaticComputer' | 'waysOff' | 'route' | 'transport' | 'rttMs' | 'dialledThere'
+  keyof LinkFacts | 'access' | 'deviceKind' | 'fromAccount' | 'automaticComputer' | 'onAccount' | 'waysOff' | 'route' | 'transport' | 'rttMs' | 'dialledThere'
 > & {
   /** The start of its network id, to tell two devices of one name apart. */
   shortId?: string
@@ -29,6 +29,7 @@ export const LINK_FIELDS = [
   'deviceKind',
   'fromAccount',
   'automaticComputer',
+  'onAccount',
   'notAccepted',
   'keyReplaced',
   'unfinished',
