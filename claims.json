@@ -54,6 +54,19 @@
       "expiresAt": "2026-12-25T16:26:51.782Z"
     },
     {
+      "task": "finish-interrupted-handover",
+      "session": "pc-edd4ed-d201fe",
+      "machine": "pc-edd4ed",
+      "branch": "finish-interrupted-handover",
+      "paths": [
+        "src/mms/net/store/people.ts",
+        "src/mms/bridge/BridgeProfileService.ts",
+        "src/renderer"
+      ],
+      "claimedAt": "2026-12-26T08:26:09.682Z",
+      "expiresAt": "2026-12-26T10:26:09.682Z"
+    },
+    {
       "task": "handover-ends-editor-connections",
       "session": "pc-edd4ed-7f7fe4",
       "machine": "pc-edd4ed",
@@ -87,17 +100,6 @@
       ],
       "claimedAt": "2026-12-25T06:26:26.853Z",
       "expiresAt": "2026-12-25T08:26:26.853Z"
-    },
-    {
-      "task": "new-profiles-start-empty",
-      "session": "pc-0db3bc-f1fb19",
-      "machine": "pc-0db3bc",
-      "branch": "new-profiles-start-empty",
-      "paths": [
-        "src/mms/harness/instanceMap.ts"
-      ],
-      "claimedAt": "2026-12-25T05:40:56.469Z",
-      "expiresAt": "2026-12-25T08:24:59.679Z"
     },
     {
       "task": "reader-view",
