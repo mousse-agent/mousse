@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ipcErrorMessage } from '../utils/voiceErrors'
+import { dismissToast, showToast } from '../components/ui/Toast'
+import { hearAgain, type MissingSpeech } from '../dictation/missingSpeech'
+import { ipcErrorMessage, normalizeTranscriptionError } from '../utils/voiceErrors'
 import type { VoiceSession, VoiceSessionSnapshot } from './VoiceSession'
 import type { VoiceTarget } from './voiceTarget'
 
@@ -12,6 +14,30 @@ export interface VoiceChatSource {
   key: string
   /** Made when voice chat starts, from the conversation's own Send path (rule 6). */
   target: () => VoiceTarget | Promise<VoiceTarget>
+  /** Words that were not sent wait in that conversation's composer, shown or not, `instead` of the ones kept before. */
+  keep: (text: string, instead?: string) => void
+}
+
+/** What was heard of a turn waits in the composer; Retry puts the whole turn there in its place. */
+function keepMissing(missing: MissingSpeech, keep: VoiceChatSource['keep']): void {
+  const { heard } = missing
+  showToast({
+    tone: 'error',
+    title: 'Not sent',
+    message: normalizeTranscriptionError(missing).message,
+    durationMs: Infinity,
+    action: {
+      label: 'Retry',
+      run: () => {
+        const busy = showToast({ message: 'Transcribing…', durationMs: Infinity })
+        void hearAgain(missing).then(({ text, still }) => {
+          dismissToast(busy)
+          if (text !== heard) keep(text, heard)
+          if (still) keepMissing(still, keep)
+        })
+      }
+    }
+  })
 }
 
 export interface VoiceChat {
@@ -68,6 +94,10 @@ export function useVoiceChat(source: VoiceChatSource | undefined): VoiceChat {
           target,
           ...(settings?.pill?.voice ? { settings: settings.pill.voice } : {}),
           onUnsentAfterEnd: (reason) => { if (!sessionRef.current) setError(reason) },
+          onMissing: (missing) => {
+            if (missing.heard) current.keep(missing.heard)
+            keepMissing(missing, current.keep)
+          },
           onChange: (next) => {
             if (sessionRef.current !== session) return
             if (next.error !== shownErrorRef.current) {
