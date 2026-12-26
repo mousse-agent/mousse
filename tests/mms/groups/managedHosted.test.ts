@@ -9,6 +9,7 @@ import { GroupBotBridge, memoryBridgeStore } from '../../../src/mms/groups/bots/
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
 import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
+import { hostedCall } from '../../../src/mms/groups/hosted/methods'
 import { provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
 import { childOrigin, ManagedHosted, readIssuers, UNREAD_GROUP_NAME } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
@@ -312,6 +313,35 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       managed.heardFromPlus({ live: true, seq: 1 })
       await vi.waitFor(() => expect(relist).toHaveBeenCalledTimes(1))
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not look again after the time of a create is over, although Plus said something meanwhile', async () => {
+    let asked = 0
+    const { managed, plus } = setup(creationChild(), { resolve: () => (asked++, 409) })
+    let release = () => undefined as void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const post = plus.transport.post
+    plus.transport.post = async (route, body) => {
+      const reply = await post(route, body)
+      if (route === 'resolve') await held
+      return reply
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.advanceTimersByTimeAsync(10)
+      const making = managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' })
+      await vi.waitFor(() => expect(asked).toBe(1))
+      managed.heardFromPlus({ live: true, seq: 2 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      release()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(asked).toBe(1)
+      expect((await making).state).toBe('pending')
+    } finally {
+      managed.dispose()
       vi.useRealTimers()
     }
   })
@@ -2050,6 +2080,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       told: () => changed.mock.calls.filter(([reason]) => reason === 'list').length,
       names: async () => (await groups.call('groups.list', {})).groups.map((group) => group.groupId),
       word: () => managed.heardFromPlus({ live: true, seq: ++w.seq }),
+      /** What a window sends when it comes back to the front (`onFocusSync` in profileGroups.ts). */
+      focus: () => hostedCall(new HostedGroups('p', transport, undefined, managed), 'groups.hosted.sync', {}),
       settled: () => vi.advanceTimersByTimeAsync(0),
       /** Signed in, connected and listed, with nothing left to do. */
       async start() {
@@ -2106,10 +2138,14 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
-  it.each(['a word from Plus', 'a window that comes back'])('%s ends the pause, and is not lost during a try that fails', async (what) => {
+  it.each(['a word from Plus', 'a window that reads its Groups', 'a window that comes to the front'] as const)('%s ends the pause, and is not lost during a try that fails', async (what) => {
     const run = failingList()
     const { w } = run
-    const hear = () => (what === 'a word from Plus' ? run.word() : run.managed.requestSync())
+    const hear = () => {
+      if (what === 'a word from Plus') run.word()
+      else if (what === 'a window that reads its Groups') run.managed.requestSync()
+      else void run.focus()
+    }
     try {
       await run.start()
       w.fails = w.lost
@@ -2143,6 +2179,53 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
+  it('a window that comes to the front after a refusal has the list tried until it works, also when its own try is lost', async () => {
+    const run = failingList()
+    const { w } = run
+    try {
+      await run.start()
+      w.fails = w.refusal(401, 'unauthorized')
+      w.listed = [w.a, w.b]
+      run.word()
+      await run.settled()
+      expect([w.asked, vi.getTimerCount()]).toEqual([1, 0])
+      w.fails = w.lost
+      expect(await run.focus()).toMatchObject({ synced: false })
+      expect(w.asked).toBe(2)
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(w.asked).toBe(3)
+      expect(await run.names()).toEqual([w.a, w.b])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('a window that comes to the front while the list is being refused has it asked once more', async () => {
+    const run = failingList()
+    const { w } = run
+    try {
+      await run.start()
+      let refuse = () => undefined as void
+      const refused = w.refusal(401, 'unauthorized')
+      w.fails = () => new Promise((resolve) => (refuse = () => void refused().then(resolve)))
+      w.listed = [w.a, w.b]
+      run.word()
+      await run.settled()
+      const focus = run.focus()
+      await run.settled()
+      expect(w.asked).toBe(1)
+      w.fails = undefined
+      refuse()
+      await focus
+      await run.settled()
+      expect([w.asked, vi.getTimerCount()]).toEqual([2, 0])
+      expect(await run.names()).toEqual([w.a, w.b])
+    } finally {
+      await run.stop()
+    }
+  })
+
   type FailingList = ReturnType<typeof failingList>['w']
   it.each<[string, (w: FailingList) => void, boolean]>([
     ['Plus is busy', (w) => (w.fails = w.refusal(429, 'rate_limited')), true],
@@ -2150,7 +2233,14 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     ['something in front of Plus answers', (w) => (w.fails = async () => ({ status: 404, body: new TextEncoder().encode('<html>') })), true],
     ['the client could not save it', (w) => (w.clientError = 'storage_unavailable'), true],
     ['the sign-in is refused', (w) => (w.fails = w.refusal(401, 'unauthorized')), false],
-    ['the account has no Plus', (w) => (w.fails = w.refusal(403, 'not_plus')), false],
+    // The other fixed answers of Plus (docs/spaces-api.md) and of the helper (plus/spaces.rs) to this same request.
+    ['Plus does not take this version', (w) => (w.fails = w.refusal(400, 'version')), false],
+    ['Plus calls it malformed', (w) => (w.fails = w.refusal(400, 'invalid')), false],
+    ['Plus finds it too large', (w) => (w.fails = w.refusal(413, 'too_large')), false],
+    ['Plus has Groups switched off', (w) => (w.fails = w.refusal(404, 'not_found')), false],
+    ['Plus failed inside', (w) => (w.fails = w.refusal(500, 'internal')), true],
+    ['the helper finds it too large', (w) => (w.fails = async () => Promise.reject(new SpacesTransportError('too_large'))), false],
+    ['the account has no Plus', (w) => (w.fails = w.refusal(402, 'not_plus')), false],
     ['the helper is signed out', (w) => (w.fails = async () => Promise.reject(new SpacesTransportError('not_linked'))), false],
     ['the client cannot do it', (w) => (w.clientError = 'unsupported'), false],
     ['the client lacks the operations', (w) => w.caps.splice(0, w.caps.length, 'groups.list'), false]

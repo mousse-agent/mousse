@@ -173,10 +173,11 @@ const JOIN_AGAIN_MS = 60_000
 const DISCOVERY_PAGE_LIMIT = 64
 const DISCOVERY_MAX_PAGES = 32
 /**
- * What Plus or the helper says to a list that asking again doesn't change: only a word from Plus, a window or another
- * sign-in can. Everything else (busy, no answer, one that can't be read) is tried again.
+ * The fixed answers to a list that the same request gets again, of Plus (docs/spaces-api.md in mousse-plus) and of the
+ * helper (`plus.spaces`, which renews a refused sign-in once by itself). Only a word from Plus, a window or another
+ * sign-in can change them. Everything else (busy, no answer, a page of something in front of Plus) is tried again.
  */
-const LIST_REFUSED = new Set(['unauthorized', 'unlinked', 'not_linked', 'not_plus', 'unsupported', 'unknown_op', 'invalid'])
+const LIST_REFUSED = new Set(['version', 'invalid', 'too_large', 'not_found', 'unauthorized', 'unlinked', 'not_plus', 'not_linked', 'unknown_op'])
 /** How long one create waits for Plus to prepare the Group before it answers `pending`. */
 const SETUP_WAIT_MS = 10_000
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
@@ -727,7 +728,8 @@ export class ManagedHosted {
       clearTimeout(limit)
       this.waiting.delete(wake)
     }
-    return this.live && !this.disposed && this.heardSeq !== seq
+    // One can also have come while the last look was still on its way, for longer than there was time.
+    return this.live && !this.disposed && this.heardSeq !== seq && Date.now() < until
   }
 
   /** The Spaces made here that Plus did not list yet: they can't be opened before. */
@@ -831,6 +833,7 @@ export class ManagedHosted {
   /** What a window that opened or came back asks for: the last list while Plus tells every change, else a new one. */
   syncShared(): Promise<HostedSyncResult> {
     this.joinAgain()
+    this.nudge()
     // A new helper is known by its generation before it says anything: what the last one listed is not its answer.
     if (this.live && !this.behind() && this.syncLast && this.syncLastGen === this.currentGen()) return this.syncLast
     return this.sync()
