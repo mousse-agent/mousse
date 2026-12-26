@@ -23,6 +23,17 @@
       "expiresAt": "2026-12-26T20:55:49.679Z"
     },
     {
+      "task": "gmail-app-password-accounts",
+      "session": "pc-0db3bc-cf59eb",
+      "machine": "pc-0db3bc",
+      "branch": "gmail-app-password-accounts",
+      "paths": [
+        "src/mms/extensions"
+      ],
+      "claimedAt": "2026-12-26T19:10:31.564Z",
+      "expiresAt": "2026-12-26T21:10:31.564Z"
+    },
+    {
       "task": "groups-automatic-recovery",
       "session": "pc-0db3bc-e3ab7c",
       "machine": "pc-0db3bc",
