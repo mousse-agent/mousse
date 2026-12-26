@@ -41,20 +41,6 @@
       "expiresAt": "2026-12-27T00:21:03.182Z"
     },
     {
-      "task": "groups-read-recovery",
-      "session": "pc-0db3bc-0acb5d",
-      "machine": "pc-0db3bc",
-      "branch": "groups-read-recovery",
-      "paths": [
-        "src/renderer/stores/groupsStore.ts",
-        "src/renderer/stores/profileGroups.ts",
-        "src/renderer/stores/otherGroups.ts",
-        "src/renderer/stores/groupReads.ts"
-      ],
-      "claimedAt": "2026-12-26T19:39:57.088Z",
-      "expiresAt": "2026-12-26T23:58:35.311Z"
-    },
-    {
       "task": "groups-stop-personal-turns",
       "session": "pc-0db3bc-94fcb9",
       "machine": "pc-0db3bc",
