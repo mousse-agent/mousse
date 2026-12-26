@@ -924,6 +924,38 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(fake.served[1]!.ended).toEqual([false])
   })
 
+  it('given to somebody else, ends that device’s tunnels and what it started, one on its way too, though the right stays', async () => {
+    const fake = fakeEndpoint()
+    const t = await bed({ host: { endpoint: fake.endpoint } })
+    const tunnel = await t.open()
+    expect([t.host.openOf([CALLER]), t.host.openOf([newId('node')])]).toEqual([1, 0])
+    // Another device's changes hands: this one's stays.
+    t.host.handOver(newId('node'))
+    expect(t.host.openOf([CALLER])).toBe(1)
+
+    t.host.handOver(CALLER)
+    expect(await tunnel.closed).toBe('access_lost')
+    expect(fake.served[0]!.ended).toEqual([true])
+    expect(fake.killed).toContain(CALLER)
+    // Whoever has it now connects anew.
+    const next = await t.open()
+    t.host.handOver(CALLER)
+    expect(await next.closed).toBe('access_lost')
+  })
+
+  it('given to somebody else while a tunnel is being opened to the system’s SSH server: it never opens', async () => {
+    let reached = (): void => {}
+    const reaching = new Promise<void>((resolve) => (reached = resolve))
+    let go = (): void => {}
+    const t = await bed({ host: { hostTrust: () => new Promise((resolve) => { go = () => resolve({ ok: true }); reached() }) } })
+    const opening = rejection(t.open())
+    await reaching
+    t.host.handOver(CALLER)
+    go()
+    expect((await opening).reason).toBe('access_lost')
+    expect(t.host.count(CALLER)).toBe(0)
+  })
+
   it('stops what a device started after its tunnels are gone: the sweep is told who is allowed, not who is known', async () => {
     const fake = fakeEndpoint()
     let allowed: NodeId[] | undefined = [CALLER]

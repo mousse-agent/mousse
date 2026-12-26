@@ -476,6 +476,12 @@ export class LoopbackTunnels implements SessionTunnelPort {
     return ended
   }
 
+  /** `node` is somebody else's now: the tunnels it has to this computer end. */
+  handOver(node: NodeId): void {
+    for (const entry of [...this.tunnels.values()])
+      if (entry.role === 'host' && entry.link.peer.node === node) this.finish(entry, 'access_lost', true)
+  }
+
   /** Ends every tunnel, both ways. */
   endAll(reason: TunnelReason): number {
     const open = [...this.tunnels.values()]

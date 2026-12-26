@@ -375,4 +375,10 @@ export class EngineEditor {
     this.tunnels.reconcile()
     this.loopback.reconcile()
   }
+
+  /** `node` is somebody else's now: what the person before had open from it ends, whatever the next one may do. */
+  handOver(node: NodeId): void {
+    this.tunnels.handOver(node)
+    this.loopback.handOver(node)
+  }
 }

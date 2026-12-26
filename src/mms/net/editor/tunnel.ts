@@ -1104,6 +1104,23 @@ export class EditorTunnels implements SessionTunnelPort {
     return ended
   }
 
+  /** How many tunnels the devices `nodes` have open to this computer. */
+  openOf(nodes: readonly NodeId[]): number {
+    return [...this.tunnels.values()].filter((entry) => entry.role === 'host' && nodes.includes(entry.node)).length
+  }
+
+  /**
+   * `node` is somebody else's now, who may have tunnels too: those of the person before end, one on its way as well, and
+   * so does everything the endpoint started for it, or the next connection would find their editor's server running.
+   */
+  handOver(node: NodeId): void {
+    for (const claim of this.claims) if (claim.node === node) claim.cancelled ??= 'access_lost'
+    for (const entry of [...this.tunnels.values()])
+      if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true)
+    const { endpoint } = this.options
+    if (endpoint?.available()) void endpoint.killDevice(node).catch(() => undefined)
+  }
+
   private refusal(link: TunnelLink, kind: TunnelKind, opening = false): TunnelReason | undefined {
     return refusalOf(() => this.options.refusal(link, kind, opening))
   }

@@ -102,6 +102,22 @@ describe('a device given to somebody else with Full', () => {
     await work.ended()
   }, 90_000)
 
+  it('takes its own way to this computer’s SSH server from it, for good, and nobody else’s', async () => {
+    const { desk, node } = await paired()
+    await place(desk, node, KIM)
+    const net = desk.mms.net as unknown as { config: { editorSystemSshNodes?: NodeId[] }; saveConfig(): void }
+    const other = newId('node')
+    net.config = { ...net.config, editorSystemSshNodes: [node, other] }
+    const save = vi.spyOn(net, 'saveConfig')
+    await desk.dispatch('people.change', { person: personHere(desk, node).id, name: 'Kim L' }, true)
+    expect(net.config.editorSystemSshNodes).toEqual([node, other])
+    await place(desk, node, SAM)
+    await place(desk, node, ME)
+    expect(net.config.editorSystemSshNodes).toEqual([other])
+    expect(save).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
+  }, 90_000)
+
   it('there and back again brings nothing back, also while the device is away', async () => {
     const { desk, laptop, node } = await paired()
     own(desk, node)

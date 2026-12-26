@@ -67,7 +67,7 @@ import {
   versionStanding
 } from '../net/presence'
 import { mousseVersion } from '../appVersion'
-import { isUnplaced } from '../net/store/people'
+import { changesHands, isUnplaced } from '../net/store/people'
 import {
   engineLimitProblems,
   engineLimits,
@@ -487,6 +487,11 @@ export class NetEngineService implements EngineDirectoryPort {
     } catch {
       // The name it heard last stands.
     }
+  }
+
+  /** How many editor connections the devices `nodes` have to this computer. */
+  editorsOf(nodes: readonly NodeId[]): number {
+    return this.started?.editor.tunnels.openOf(nodes) ?? 0
   }
 
   /** Every pairing row, tombstones too (read-only; for diagnostics and tests). */
@@ -3106,9 +3111,10 @@ export class NetEngineService implements EngineDirectoryPort {
     timer.unref?.()
     // Whose a device is, or what they may do: what it opened without the right to it ends at once.
     const release = [
-      rt.people.onChange(({ after, nodes }) => {
+      rt.people.onChange(({ before, after, nodes }) => {
         editor.reconcile()
         for (const node of nodes) {
+          if (changesHands(before, node, after?.id)) editor.handOver(node)
           if (!peers.serving(node)) continue
           if (!after || after.level === 'off') this.stopServing(node)
           this.tellAccess(node)
