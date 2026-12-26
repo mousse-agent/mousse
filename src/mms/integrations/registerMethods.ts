@@ -192,7 +192,7 @@ export function registerIntegrationMethods(domains: DomainHandlerRegistry, servi
           case 'mcp.enable': { const record = await catalog.mcp.enable(id, p.enabled as boolean, projectPath); select(service, 'mcp', record.installationId, record.enabled); return record }
           case 'mcp.delete': await catalog.mcp.delete(id, projectPath); select(service, 'mcp', id, false); return { archived: true }
           case 'mcp.testConnection': return service.mcpManager.testServer(id, projectPath)
-          case 'mcp.revokeAuth': await service.mcpManager.revokeServer(id, projectPath); return { revoked: true }
+          case 'mcp.revokeAuth': await service.mcpManager.revokeServer(id); return { revoked: true }
         }
       }
       const checkedExecute = async (): Promise<unknown> => {
