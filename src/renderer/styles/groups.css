@@ -283,6 +283,10 @@
 .group-workspace [role='alert'] {
   color: var(--danger);
 }
+/* Nothing is lost: it is tried again, or waits to be. */
+.group-workspace .group-pending-reason[role='alert'] {
+  color: var(--text-secondary);
+}
 .group-workspace .chat-conversation > p {
   margin: 16px;
 }

@@ -2,7 +2,7 @@ import { useDictationStore } from '../dictation/dictationStore'
 import { listenLive, prepareToListen } from '../dictation/listen'
 import { finishMicrophone, openMicrophone, type Microphone } from '../dictation/microphone'
 import type { LiveWords } from '../dictation/liveWords'
-import { postProcessDictation, postProcessWords, transcribeRecording } from '../dictation/transcribe'
+import { finishedText, postProcessWords } from '../dictation/transcribe'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimMicrophone } from '../speech/microphoneClaim'
 import { speechRoute, type DictationRoute } from '../speech/speechRoute'
@@ -12,8 +12,7 @@ import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voice
 
 /**
  * What dictation in the pill loads when it starts, and only then (rule 11): the dictation engine, its model, the custom
- * words and the microphone. It records the way the composer's dictation does: a local model, or the computer chosen to run
- * dictation, transcribes while the user speaks; a provider's model gets the recording when it stops. The local model
+ * words and the microphone. It records the way the composer's dictation does. The local model
  * is freed the way it is for the composer, once it has been idle a while (`localEngine`).
  */
 
@@ -50,13 +49,11 @@ export interface DictationCapture {
 
 /**
  * Opens the microphone and starts recording with `selection`. It owns `release` (the microphone claim) from here: every
- * way out lets it go, a failure to open included. `onError` hears of a recorder that fails while it records, and
- * `onWords` gets all the words so far while the user speaks.
+ * way out lets it go, a failure to open included. `onWords` gets all the words so far while the user speaks.
  */
 export async function openDictationCapture(
   selection: DictationRoute,
   release: () => void,
-  onError: (error: unknown) => void,
   onWords: (words: LiveWords | null) => void
 ): Promise<DictationCapture> {
   let device: Microphone | undefined
@@ -78,80 +75,24 @@ export async function openDictationCapture(
     device = await openMicrophone({ reduceNoise: false, isolateVoice: dictationIsolateVoice })
     const { levels, stream } = device
     const live = await listenLive(selection, stream, (words) => onWords(postProcessWords(words, selection)))
-    if (live) {
-      const microphone = device
-      let cancelled = false
-      return {
-        levels,
-        // The tail after the stop and the audio still inside the microphone's processing come in first, then
-        // the recording ends. A cancel meanwhile cuts the tail short.
-        finish: () => {
-          live.ending()
-          return finishMicrophone(microphone, () => cancelled).then(() => {
-            if (cancelled) return ''
-            const { captured, text } = live.finish()
-            void captured.then(stop, stop)
-            return text.then((raw) => postProcessDictation(raw, selection))
-          })
-        },
-        cancel: () => {
-          cancelled = true
-          live.cancel()
-          stop()
-        }
-      }
-    }
-    if (selection.source === 'remote' || typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
-    const recorder = new MediaRecorder(stream)
-    const chunks: Blob[] = []
+    const microphone = device
     let cancelled = false
-    /** Settles a finish in progress, which a cancel after the recorder's stop would otherwise leave waiting forever. */
-    let settleFinish: ((blob: Blob) => void) | null = null
-    const detach = () => {
-      recorder.ondataavailable = null
-      recorder.onstop = null
-      recorder.onerror = null
-    }
-    recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) chunks.push(event.data)
-    }
-    recorder.onerror = (event) => {
-      detach()
-      stop()
-      onError(event)
-    }
-    recorder.start()
     return {
       levels,
-      finish: () => new Promise<Blob>((resolve, reject) => {
-        settleFinish = resolve
-        recorder.onstop = () => {
-          detach()
-          stop()
-          resolve(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }))
-        }
-        recorder.onerror = (event) => {
-          detach()
-          stop()
-          reject(event)
-        }
-        // The tail and the audio still inside the microphone's processing come in first. Cancel meanwhile ends the
-        // tail at once and leaves nothing to send.
-        void (device ? finishMicrophone(device, () => stopped) : Promise.resolve()).then(() => {
-          if (recorder.state === 'recording') recorder.stop()
-          else if (recorder.onstop) recorder.onstop(new Event('stop'))
-          else resolve(new Blob())
+      // The tail after the stop and the audio still inside the microphone's processing come in first, then
+      // the recording ends. A cancel meanwhile cuts the tail short.
+      finish: () => {
+        live.ending()
+        return finishMicrophone(microphone, () => cancelled).then(() => {
+          if (cancelled) return ''
+          const { captured, text } = live.finish()
+          void captured.then(stop, stop)
+          return finishedText(text, selection)
         })
-      }).then((blob) => {
-        // Cancelled during the tail: nothing goes to a provider.
-        if (cancelled || blob.size === 0) return ''
-        return transcribeRecording(blob, selection)
-      }),
+      },
       cancel: () => {
         cancelled = true
-        settleFinish?.(new Blob())
-        detach()
-        if (recorder.state === 'recording') recorder.stop()
+        live.cancel()
         stop()
       }
     }

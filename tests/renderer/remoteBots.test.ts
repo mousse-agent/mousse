@@ -572,6 +572,11 @@ describe('the chat of a bot of another computer', () => {
     await settle()
     expect(fake.calls.filter(([name]) => name === 'messages').map(([, botId]) => botId)).toEqual(['n_laptop:b_inbox'])
     expect(transcript().textContent).toContain('Sent while the stream was shut.')
+    // Cleared from another device meanwhile: nothing of it stays here.
+    fake.chats['n_laptop:b_inbox'] = []
+    await act(async () => fake.emit.reread('n_laptop:b_inbox'))
+    await settle()
+    expect(useBotsStore.getState().chats['n_laptop:b_inbox']?.messages).toEqual([])
   })
 })
 
