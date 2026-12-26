@@ -19,18 +19,6 @@
       "expiresAt": "2026-12-26T20:45:52.946Z"
     },
     {
-      "task": "groups-client-connection",
-      "session": "pc-0db3bc-e3ab7c",
-      "machine": "pc-0db3bc",
-      "branch": "groups-client-connection",
-      "paths": [
-        "native/spaces-client/SPACES_COMMIT",
-        "native/spaces-client/README.md"
-      ],
-      "claimedAt": "2026-12-26T19:41:05.044Z",
-      "expiresAt": "2026-12-26T21:41:05.044Z"
-    },
-    {
       "task": "groups-profile-startup",
       "session": "pc-0db3bc-aa98d5",
       "machine": "pc-0db3bc",
