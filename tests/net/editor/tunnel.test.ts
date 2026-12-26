@@ -1004,6 +1004,22 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     await all
   })
 
+  it('given to somebody else, is over only once a sweep begun before has ended as well', async () => {
+    const fake = fakeEndpoint()
+    let swept = (): void => {}
+    fake.endpoint.sweep = () => new Promise((resolve) => (swept = () => resolve(0)))
+    const t = await bed({ host: { endpoint: fake.endpoint, allowedDevices: () => [] } })
+    void t.host.sweepStrays()
+    t.host.handOver(CALLER)
+    let done: boolean | undefined
+    const all = t.host.handedOver([CALLER]).then((ended) => (done = ended))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(done).toBeUndefined()
+    swept()
+    await all
+    expect(done).toBe(true)
+  })
+
   it('given to somebody else, serves nobody from there while what the person before started could not be ended', async () => {
     const fake = fakeEndpoint()
     const kill = fake.endpoint.killDevice

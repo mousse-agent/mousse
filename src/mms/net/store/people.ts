@@ -164,7 +164,11 @@ export class SqlitePeople {
   reread(): void {
     const was = this.byNode
     this.byNode = this.read()
-    const marks = new Set(marked(this.db.database))
+    // One whose mark can't be read is held too.
+    let marks: Set<NodeId> | undefined
+    try {
+      marks = new Set(marked(this.db.database))
+    } catch {}
     const changes = new Map<string, { before: Person; after: Person | null; nodes: NodeId[] }>()
     for (const node of new Set([...was.keys(), ...this.byNode.keys()]) as Set<NodeId>) {
       const before = was.get(node) ?? nobody(node)
@@ -173,7 +177,7 @@ export class SqlitePeople {
       if (changesHands(before, node, after?.id)) {
         this.handed.set(node, this.handovers(node) + 1)
         // Before anybody hears of it: nothing new begins that the end of the old would take with it.
-        if (marks.has(node)) this.held.set(node, true)
+        if (!marks || marks.has(node)) this.held.set(node, true)
       }
       const key = `${before.id}\n${after?.id ?? ''}`
       const change = changes.get(key) ?? { before, after, nodes: [] }
@@ -202,7 +206,7 @@ export class SqlitePeople {
   }
   /** The end of what `nodes` left going failed: they wait for `resumeHandovers`. */
   hold(nodes: readonly NodeId[]): void {
-    for (const node of nodes) if (this.unfinished([node]).length) this.held.set(node, false)
+    for (const node of nodes) if (this.held.has(node)) this.held.set(node, false)
   }
   /** The handovers of `nodes` whose end is still to come. */
   unfinished(nodes: readonly NodeId[]): string[] {
@@ -211,8 +215,7 @@ export class SqlitePeople {
   }
   /** What `handovers` were to end has ended. A later one of the same device stays. */
   finished(handovers: readonly string[]): void {
-    if (!handovers.length) return
-    this.db.transaction(() => {
+    if (handovers.length) this.db.transaction(() => {
       for (const handover of handovers) this.db.database.prepare(`DELETE FROM ${MARKS} WHERE handover=?`).run(handover)
     })
     const left = new Set(marked(this.db.database))

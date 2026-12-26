@@ -2426,7 +2426,9 @@ export class NetService {
     if (!rt) return undefined
     const self = rt.identity.self()
     // A computer that is not enrolled has no device with a right.
-    if (!self) return []
+    // One that waits has its programs ended by its handover alone, so no sweep finds them after it is let go.
+    const waiting = rt.people.allCutShort()
+    if (!self) return waiting
     let subjects: NodeId[]
     try {
       const roster = rt.identity.verifySigned<Roster>(
@@ -2439,7 +2441,7 @@ export class NetService {
     } catch {
       return undefined
     }
-    return [...new Set(subjects)].filter((node) => !refusalOf(() => this.deviceRefusal(node)))
+    return [...new Set([...waiting, ...subjects.filter((node) => !refusalOf(() => this.deviceRefusal(node)))])]
   }
   /** The same checks for a device named by id, which has no session now (what it started may still be running). */
   private deviceRefusal(node: NodeId, kind: TunnelKind = 'ssh', opening = false): TunnelReason | undefined {

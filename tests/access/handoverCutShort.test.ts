@@ -210,6 +210,46 @@ it('nothing new begins from the device while its handover is still being ended, 
   await vi.waitFor(() => expect(mms.net.access.waits(other)).toBe(false))
 }, 90_000)
 
+it('ends it as well when Bridge was turned off before the device was given away, and the next person’s work stays', async () => {
+  const theirs = job(node)
+  await mms.bridge.close()
+  peopleOf(mms).place([node], SAM)
+  expect(mms.net.access.waits(node)).toBe(true)
+  await vi.waitFor(() => expect([marks(), mms.net.access.waits(node)]).toEqual([0, false]))
+  const next = job(node)
+  await settled()
+  expect([enabled(theirs), enabled(next)]).toEqual([false, true])
+}, 90_000)
+
+it('a mark that can’t be read is tried again like any failure, without ending anything of the next person', async () => {
+  const theirs = job(node)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const read = vi.spyOn(peopleOf(mms), 'unfinished').mockImplementation(() => { throw new Error('busy') })
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  peopleOf(mms).place([node], SAM)
+  await vi.waitFor(() => expect(timers.mock.calls.filter(isRetry)).toHaveLength(1))
+  expect(mms.net.access.waits(node)).toBe(true)
+  read.mockRestore()
+  const [again] = timers.mock.calls.find(isRetry)!
+  timers.mockRestore()
+  ;(again as () => void)()
+  await vi.waitFor(() => expect(mms.net.access.waits(node)).toBe(false))
+  // Made the moment it is let go.
+  const next = job(node)
+  await settled()
+  expect([marks(), enabled(theirs), enabled(next)]).toEqual([0, false, true])
+}, 90_000)
+
+it('no sweep of editor programs counts a device that waits as one without the right', async () => {
+  const sweeps = () => (mms.net as unknown as { allowedEditorDevices(): NodeId[] | undefined }).allowedEditorDevices()
+  let ended = (): void => {}
+  vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<boolean>((resolve) => (ended = () => resolve(true))))
+  peopleOf(mms).place([node], SAM)
+  expect(sweeps()).toEqual([node])
+  ended()
+  await vi.waitFor(() => expect(mms.net.access.waits(node)).toBe(false))
+}, 90_000)
+
 it('while nobody can say which devices wait, all do, until the start has tried the storage', async () => {
   cutShort()
   peopleOf(mms).place([node], SAM)

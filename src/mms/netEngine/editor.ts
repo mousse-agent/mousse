@@ -307,7 +307,7 @@ export class EngineEditor {
       clock: systemClock,
       audit,
       refusal: linkRefusal,
-      allowedDevices: () => options.devices().filter((node) => !refusalOf(() => refusal(node, 'ssh', false))),
+      allowedDevices: () => options.devices().filter((node) => access.waits(node) || !refusalOf(() => refusal(node, 'ssh', false))),
       useSystemSsh: (node) => options.useSystemSsh(node),
       ...(endpoint ? { endpoint } : {}),
       transportOf: () => 'engine',

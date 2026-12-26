@@ -533,6 +533,8 @@ export class EditorTunnels implements SessionTunnelPort {
   private readonly claims = new Set<Claim>()
   /** Devices given to somebody else whose programs are still being ended: the next connection waits for that. */
   private readonly clearing = new Map<NodeId, Promise<boolean>>()
+  /** Sweeps that still run: each stops whatever it was told then has no right. */
+  private readonly sweeping = new Set<Promise<number>>()
   private readonly opens = new Map<NodeId, number[]>()
   /** When each device's checks were asked: they have a limit of their own, apart from the opens. */
   private readonly checks = new Map<NodeId, number[]>()
@@ -932,7 +934,10 @@ export class EditorTunnels implements SessionTunnelPort {
       allowed = undefined
     }
     if (!allowed) return Promise.resolve(0)
-    return endpoint.sweep(allowed).catch(() => 0)
+    const run = endpoint.sweep(allowed).catch(() => 0)
+    this.sweeping.add(run)
+    void run.then(() => this.sweeping.delete(run))
+    return run
   }
 
   private hostCount(): number {
@@ -1142,6 +1147,8 @@ export class EditorTunnels implements SessionTunnelPort {
 
   /** Resolves once that is over for `nodes`: whether all of it was ended. */
   async handedOver(nodes: readonly NodeId[]): Promise<boolean> {
+    // A sweep begun while the device had no right would end what the next person starts.
+    await Promise.all(this.sweeping)
     return !(await Promise.all(nodes.map((node) => this.clearing.get(node)))).includes(false)
   }
 

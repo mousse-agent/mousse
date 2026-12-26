@@ -11,7 +11,7 @@ import { endsOf } from '../../src/mms/access/revokePerson'
 import { ME } from '../../src/shared/accessByPerson'
 import { routedNetMethod } from '../../src/shared/bridge/routed'
 import { newId, type NodeId, type RpcId } from '../../src/shared/net'
-import type { PersonEnds, Whose } from '../../src/shared/people'
+import type { PeopleView, PersonEnds, Whose } from '../../src/shared/people'
 import { qualifyId } from '../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
@@ -115,6 +115,33 @@ describe('a device given to somebody else with Full', () => {
     await place(desk, node, ME)
     expect(net.config.editorSystemSshNodes).toEqual([other])
     expect(save).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
+  }, 90_000)
+
+  it('while the cleanup fails, the next person gets no answer of the one before, starts nothing, and the page says it waits', async () => {
+    const { desk, laptop, node, host } = await paired()
+    await place(desk, node, KIM)
+    const thread = desk.mms.threads.createThread('Plan').id
+    expect(await rename(laptop, host, thread, 'Plan B', 'kims')).toBe('answered')
+    const job = desk.mms.scheduled.createJob({ name: 'Report', prompt: 'Go.', schedule: { kind: 'interval', minutes: 60 }, threadId: thread, starter: node } as never)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const pause = vi.spyOn(desk.mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
+    const waits = async () => ((await desk.dispatch('people.list', {}, true)) as PeopleView).people.flatMap(({ name, devices }) => devices.map((each) => [name, each.waits]))
+    await place(desk, node, SAM)
+    await vi.waitFor(() => expect(pause).toHaveBeenCalled())
+    expect(await waits()).toEqual([['Sam', true]])
+    expect(['answered', 'refused']).not.toContain(await rename(laptop, host, thread, 'Plan B', 'kims'))
+    expect(['answered', 'refused']).not.toContain(await rename(laptop, host, thread, 'Plan C', 'sams'))
+    expect(desk.mms.threads.getThread(thread)?.name).toBe('Plan B')
+
+    pause.mockRestore()
+    const told = vi.spyOn(desk.mms.events, 'emit')
+    peopleOf(desk.mms).resumeHandovers()
+    await vi.waitFor(async () => expect(await waits()).toEqual([['Sam', undefined]]))
+    expect(JSON.stringify(told.mock.calls)).toContain('net-engine')
+    expect(desk.mms.scheduled.getJob(job.id)?.enabled).toBe(false)
+    expect(await rename(laptop, host, thread, 'Plan B', 'kims')).toBe('outcome_uncertain')
+    expect(await rename(laptop, host, thread, 'Plan C', 'sams2')).toBe('answered')
     vi.restoreAllMocks()
   }, 90_000)
 
