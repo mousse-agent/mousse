@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState } from 'react'
 import type { RemoteUpdateToast as Toast } from '../../../shared/remoteUpdates'
-import { ToastView } from '../ui/Toast'
+import { ToastNotice } from '../ui/Toast'
 
 export const secondsUntilUpdate = (installAt: number, now: number): number =>
   Math.max(0, Math.ceil((installAt - now) / 1000))
@@ -33,7 +33,7 @@ export function remoteUpdateText(toast: Toast, now: number): string {
 export function RemoteUpdateToastView({ toast, now, onCancel }: { toast: Toast | null; now: number; onCancel: () => void }) {
   if (!toast) return null
   return (
-    <ToastView
+    <ToastNotice
       message={remoteUpdateText(toast, now)}
       detail="Mousse stops here, with every turn and other Mousse homes sharing this install, and starts again on the new version."
       actions={[{ label: 'Cancel', dataAction: 'cancel', onClick: onCancel }]}
