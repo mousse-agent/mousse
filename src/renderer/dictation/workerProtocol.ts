@@ -1,6 +1,7 @@
 import type { CoherePromptStyle } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import type { ModelFileRequest, ModelFileResponse } from '../speechModels/workerSupport'
+import type { NativeHearRequest, NativeHearResponse } from './nativeListening'
 import type { SpeechGateOutcome } from './speechGate'
 
 /**
@@ -11,7 +12,8 @@ import type { SpeechGateOutcome } from './speechGate'
  * optional; models that cannot use them ignore them.
  */
 export type LocalSttWorkerRequest =
-  | { type: 'init'; modelId: string }
+  /** `native`: the page answers the worker's requests for the native speech engine. */
+  | { type: 'init'; modelId: string; native?: boolean }
   | { type: 'warm'; id: number }
   | {
       type: 'transcribe'
@@ -24,9 +26,11 @@ export type LocalSttWorkerRequest =
       cohereStyle?: CoherePromptStyle
     }
   | ModelFileResponse
+  | NativeHearResponse
 
 /** Messages from a local speech-to-text worker to the page. A transcription's `result` says what the speech gate decided. */
 export type LocalSttWorkerEvent =
   | ModelFileRequest
+  | NativeHearRequest
   | { type: 'result'; id: number; text: string; gate?: SpeechGateOutcome }
   | { type: 'error'; id: number; message: string }

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { DictationSelection, LocalSttModelId, LocalSttModelStatus } from '../../shared/dictation'
 import { useAppStore } from '../stores/appStore'
-import { disposeLocalEngine } from './localEngine'
+import { unloadIdle } from './localEngine'
 import { loadDictationSelection, saveDictationSelection } from './selection'
 
 interface DictationState {
@@ -54,8 +54,8 @@ export const useDictationStore = create<DictationState>((set, get) => ({
     const { selection } = get()
     const profileId = useAppStore.getState().profileId
     const usesModel = selection?.source === 'local' && selection.modelId === modelId
-    // A transcription may be reading from the files that are about to disappear.
-    disposeLocalEngine()
+    // A transcription may be reading from the files that are about to disappear. A recording that holds its model is not.
+    unloadIdle()
     const status = await window.mousse.dictation.deleteLocalModel(modelId)
     // Another profile's choice is its own: clear only the profile the deletion started in.
     if (usesModel && useAppStore.getState().profileId === profileId) get().setSelection(null)

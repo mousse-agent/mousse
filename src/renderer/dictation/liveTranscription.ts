@@ -4,7 +4,7 @@ import { encodeWav } from '../speechRelay/audioEncoding'
 import { isSilent, MIN_SEGMENT_SECONDS, peakRms } from './audio'
 import { DICTATION_CHUNKS, FRAME_SECONDS, LiveChunker, SILENCE_FLOOR, type LiveChunkOptions } from './liveChunker'
 import { agreedLength, type LiveWords } from './liveWords'
-import { localEngineState, transcribeLocalSamples } from './localEngine'
+import { holdForRecording, localEngineState, transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
 import { transcribeWithProvider } from './providerEngine'
 import { errorText } from '../lib/errorText'
@@ -38,6 +38,8 @@ interface PieceModel {
   maxSegmentSeconds: number
   transcribe(samples: Float32Array): Promise<string>
   ready(): boolean
+  /** Keeps the model loaded until the returned function is called. */
+  hold(): () => void
 }
 
 function pieceModel(selection: DictationSelection, names: boolean): PieceModel {
@@ -47,12 +49,13 @@ function pieceModel(selection: DictationSelection, names: boolean): PieceModel {
       ...ONLINE,
       label,
       transcribe: (samples) => transcribeWithProvider(providerId, modelId, new Blob([encodeWav(samples, ONLINE.sampleRate)], { type: 'audio/wav' })),
-      ready: () => false
+      ready: () => false,
+      hold: () => () => undefined
     }
   }
   const model = findLocalSttModel(selection.modelId)
   if (!model) throw new Error(`Unknown local dictation model: ${selection.modelId}`)
-  return { ...model, transcribe: (samples) => transcribeLocalSamples(model.id, samples, names), ready: () => localEngineState(model.id) === 'ready' }
+  return { ...model, transcribe: (samples) => transcribeLocalSamples(model.id, samples, names), ready: () => localEngineState(model.id) === 'ready', hold: () => holdForRecording(model.id) }
 }
 
 /** Whether `piece` holds only more of the same quiet after `from`, where a pass that ended in a pause stopped hearing it. */
@@ -218,12 +221,16 @@ export async function startLiveTranscription(
     }
   }
 
+  const release = model.hold()
   const pcm: PcmCapture = await capture(stream, model.sampleRate, (samples) => {
     if (!listening) return
     recordedSamples += samples.length
     for (const piece of chunker.push(samples)) send(piece)
     void passAgain()
     onSamples?.(samples)
+  }).catch((error: unknown) => {
+    release()
+    throw error
   })
 
   return {
@@ -264,12 +271,13 @@ export async function startLiveTranscription(
             `the last ${(tail.length / model.sampleRate).toFixed(1)} s done ${Math.round(performance.now() - stopped)} ms after the stop`
         )
         return joinTranscriptParts(current.parts)
-      })
+      }).finally(release)
       return { captured, text }
     },
     cancel: () => {
       listening = false
       cancelled = true
+      release()
       pcm.close()
     }
   }

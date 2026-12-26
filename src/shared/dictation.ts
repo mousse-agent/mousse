@@ -534,6 +534,27 @@ export interface ProviderTranscriptionRequest {
   mimeType: string
 }
 
+/** One piece of speech for the native speech engine: a Cohere model's features, `frames` rows of `bins`, `valid` of them sound. */
+export interface NativeListenRequest {
+  features: Float32Array
+  bins: number
+  frames: number
+  valid: number
+  prompt: number[]
+  eosTokenId: number
+  maxTokens: number
+}
+
+/** A window's native speech engine, with the model's two small files the window works with, read before they can be deleted. */
+export interface NativeListenerOpened {
+  id: number
+  frontend: Uint8Array
+  tokenizer: Uint8Array
+}
+
+/** The tokens heard, or why the engine could not hear this. An engine that ended rejects instead. */
+export type NativeListenResult = { tokens: number[] } | { error: string }
+
 export interface ProviderTranscriptionResult {
   text: string
 }

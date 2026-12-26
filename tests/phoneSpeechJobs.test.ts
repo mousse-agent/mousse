@@ -180,6 +180,23 @@ describe('phone speech jobs', () => {
     ])
   })
 
+  it.each(['while it starts', 'while sound comes', 'while the last words are heard'])('lets go of a dictation at once when the device may no longer use this computer %s, and gives it no words', async (when) => {
+    const access = new AbortController()
+    const withdraw = (moment: string) => { if (moment === when) access.abort() }
+    const cancel = vi.fn()
+    const fake = fakeDeps({ listen: async () => {
+      withdraw('while it starts')
+      return { add: () => undefined, cancel, finish: async () => { withdraw('while the last words are heard'); return 'private words' } }
+    }, states: { 'moonshine-base': { status: 'downloaded' } } })
+    fake.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
+    const channel = io(access.signal)
+    const audio = channel.io.audio
+    channel.io.audio = async () => { withdraw('while sound comes'); return audio() }
+    const result = await runPhoneSpeechJob(job('listen', 'dictation', { mimeType: 'audio/webm' }), fake.deps, channel.io)
+    expect(result).toMatchObject({ ok: false, error: 'The request was cancelled.' })
+    expect(cancel).toHaveBeenCalled()
+  })
+
   it('stops reading once the phone stops listening', async () => {
     let signal: AbortSignal | undefined
     const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, options) => {

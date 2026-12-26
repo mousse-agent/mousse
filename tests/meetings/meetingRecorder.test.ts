@@ -41,6 +41,7 @@ vi.mock('../../src/renderer/dictation/localEngine', () => ({
   createLocalEngine: () => ({
     disposeLocalEngine: speech.dispose,
     warmLocalEngine: vi.fn(),
+    holdForRecording: vi.fn(),
     transcribeLocalSamples: speech.transcribe
   })
 }))

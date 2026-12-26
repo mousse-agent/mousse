@@ -2,6 +2,7 @@ import type { CoherePromptStyle, LocalSttModel } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { speechModelThreads } from '../speechModels/threads'
 import { setupLocalModelWorker } from '../speechModels/workerSupport'
+import { askPageToHear, type NativeEngine } from './nativeListening'
 import { createSileroSpeechGate, gatedTranscribe, type SpeechGate, type SpeechGateOutcome } from './speechGate'
 import { resolveWorkerModel } from './workerModel'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
@@ -26,7 +27,7 @@ export interface SttEngine {
  */
 export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
   runtimes: readonly Runtime[],
-  start: (model: Extract<LocalSttModel, { runtime: Runtime }>) => SttEngine,
+  start: (model: Extract<LocalSttModel, { runtime: Runtime }>, native: NativeEngine | null) => SttEngine,
   gate: SpeechGate | null = createSileroSpeechGate()
 ): void {
   const post = (event: LocalSttWorkerEvent): void => {
@@ -38,15 +39,16 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
   let handleFileResponse: ((message: { type: string }) => boolean) | null = null
   let startError: Error = new Error('The speech engine was not started with a model')
   let queue: Promise<void> = Promise.resolve()
+  const page = askPageToHear(post)
 
-  const init = (modelId: string): void => {
+  const init = (modelId: string, native: boolean): void => {
     try {
       const model = resolveWorkerModel(modelId, runtimes)
       // Also points onnxruntime-web, which transformers.js shares, at the bundled WebAssembly files,
       // with as many threads as the window allows (see `enableBlinkFeatures` in src/main/index.ts).
       const threads = speechModelThreads(navigator.hardwareConcurrency, typeof SharedArrayBuffer === 'function')
       handleFileResponse = setupLocalModelWorker({ repo: model.repo, files: model.files, post, threads }).handleMessage
-      engine = start(model)
+      engine = start(model, native ? page : null)
       engineModel = model
     } catch (error) {
       startError = error instanceof Error ? error : new Error(String(error))
@@ -65,7 +67,7 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
 
   self.addEventListener('message', (event: MessageEvent<LocalSttWorkerRequest>) => {
     const message = event.data
-    if (message.type === 'init') init(message.modelId)
+    if (message.type === 'init') init(message.modelId, message.native === true)
     else if (message.type === 'warm') {
       queue = queue.then(() =>
         run(message.id, async (ready) => {
@@ -75,6 +77,6 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
       )
     }
     else if (message.type === 'transcribe') queue = queue.then(() => run(message.id, (ready) => gatedTranscribe(ready, engineModel?.sampleRate === 16_000 ? gate : null, engineModel!, message.samples, message.vocabulary ?? [], { language: message.language, cohereStyle: message.cohereStyle })))
-    else handleFileResponse?.(message)
+    else if (!page.handleMessage(message)) handleFileResponse?.(message)
   })
 }

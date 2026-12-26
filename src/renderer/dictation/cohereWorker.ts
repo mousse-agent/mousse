@@ -1,6 +1,7 @@
 import * as ort from 'onnxruntime-web'
 import { localModelFileUrl } from '../../shared/localModels'
-import { loadCohereRecognizer, recognizeCohere, type CohereRecognizer } from './cohereRecognizer'
+import { createCohereEngine } from './cohereEngine'
+import { loadCohereRecognizer, type CohereRecognizer } from './cohereRecognizer'
 import { serveSttWorker } from './sttWorkerHost'
 
 /** One second of a faint tone, quieter than any speech the model would transcribe. */
@@ -9,7 +10,7 @@ function warmUpAudio(sampleRate: number): Float32Array {
 }
 
 /** Serves the Cohere Transcribe model named in the page's `init` message. */
-serveSttWorker(['cohere-asr'], (model) => {
+serveSttWorker(['cohere-asr'], (model, native) => {
   let recognizer: Promise<CohereRecognizer> | null = null
 
   const readModelFile = async (path: string): Promise<Uint8Array> => {
@@ -30,14 +31,16 @@ serveSttWorker(['cohere-asr'], (model) => {
     return recognizer
   }
 
+  const recognize = createCohereEngine({ model, load, engine: native })
+
   return {
     // One pass after loading: the first run of each ONNX session allocates its buffers. On a faint
     // tone the decoder ends after the prompt, so the pass is short.
     warm: async () => {
-      await recognizeCohere(await load(), warmUpAudio(model.sampleRate))
+      await recognize(warmUpAudio(model.sampleRate))
     },
     // The model takes no vocabulary; the language and style pick its prompt.
     transcribe: async (samples, _vocabulary, { language, cohereStyle }) =>
-      recognizeCohere(await load(), samples, { language, style: cohereStyle })
+      recognize(samples, { language, style: cohereStyle })
   }
 })

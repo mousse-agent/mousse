@@ -5,8 +5,8 @@ const transcribeLocalSamples = vi.hoisted(() => vi.fn())
 const transcribeWithProvider = vi.hoisted(() => vi.fn())
 vi.mock('../src/renderer/dictation/providerEngine', () => ({ transcribeWithProvider }))
 /** Loading until a test says the model is ready: passes over the open piece wait for it, final passes do not. */
-const engine = vi.hoisted(() => ({ state: 'loading' }))
-vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples, localEngineState: () => engine.state }))
+const engine = vi.hoisted(() => ({ state: 'loading', held: 0 }))
+vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples, localEngineState: () => engine.state, holdForRecording: () => { engine.held++; return () => { engine.held-- } } }))
 
 const { startLiveTranscription } = await import('../src/renderer/dictation/liveTranscription')
 
@@ -115,6 +115,30 @@ describe('local dictation transcribed while the user speaks', () => {
     state.send(speech(20))
     expect(await text).toBe('hello')
     expect(transcribeLocalSamples).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds the model from the start to the last word, and lets go when the recording fails, is cancelled or never starts', async () => {
+    engine.held = 0
+    let hear!: (text: string) => void
+    transcribeLocalSamples.mockReturnValueOnce(new Promise((resolve) => { hear = resolve }))
+    const { capture, state } = fakeCapture()
+    const live = await startLiveTranscription(PARAKEET, stream, { capture })
+    state.send(speech(2))
+    const { text } = live.finish()
+    await vi.waitFor(() => expect(transcribeLocalSamples).toHaveBeenCalled())
+    expect(engine.held).toBe(1)
+    hear('done')
+    expect(await text).toBe('done')
+    expect(engine.held).toBe(0)
+
+    const failing = fakeCapture()
+    transcribeLocalSamples.mockRejectedValue(new Error('gone'))
+    const broken = await startLiveTranscription(PARAKEET, stream, { capture: failing.capture })
+    failing.state.send(speech(2))
+    await expect(broken.finish().text).rejects.toThrow('gone')
+    ;(await startLiveTranscription(PARAKEET, stream, { capture: fakeCapture().capture })).cancel()
+    await expect(startLiveTranscription(PARAKEET, stream, { capture: async () => { throw new Error('no sound') } })).rejects.toThrow('no sound')
+    expect(engine.held).toBe(0)
   })
 
   it('reports a failed piece when the recording finishes', async () => {
