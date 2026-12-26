@@ -480,8 +480,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'git.diffStats': read('folder', [...FOLDER, ...GIT_READ], KEYS, gitReadV2),
   'git.lastCommitMessage': read('folder', [...FOLDER], KEYS),
   'files.list': read('folder', [...FOLDER, 'path'], KEYS),
-  // `folder`: the one an open file was read in; the read is refused once the thread works in another.
-  'files.read': read('folder', [...FOLDER, 'path', 'folder'], KEYS, { required: ['path'], version: 2, since: { folder: 2 } }),
+  // `folder`: the one an open file was read in; the read is refused once the thread works in another. `revision`: what
+  // the caller has of it already; the text is left out while the file still holds that. `maxBytes`: the largest text it takes.
+  'files.read': read('folder', [...FOLDER, 'path', 'folder', 'revision', 'maxBytes'], KEYS, { required: ['path'], version: 3, since: { folder: 2, revision: 3, maxBytes: 3 } }),
   'files.readAsset': read('folder', [...FOLDER, 'path', 'offset', 'length'], KEYS, {
     required: ['path']
   }),
@@ -1143,9 +1144,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Never an agent's (not in `ROUTED_AGENT_METHODS`).
   'people.list': read('computer', [], KEYS),
   'people.ends': read('computer', ['change'], KEYS, { required: ['change'] }),
-  'people.place': write('computer', ['device', 'whose', 'clientRequestId'], KEYS, { required: ['device', 'whose'] }),
+  // `confirmed` (2): the caller changes itself, which it can't take back, and its person said so.
+  'people.place': write('computer', ['device', 'whose', 'confirmed', 'clientRequestId'], KEYS, { required: ['device', 'whose'], version: 2, since: { confirmed: 2 } }),
   'people.change': write('computer', ['person', 'name', 'level', 'projects', 'clientRequestId'], KEYS, { required: ['person'] }),
-  'people.remove': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
+  'people.remove': write('computer', ['device', 'confirmed', 'clientRequestId'], KEYS, { required: ['device'], version: 2, since: { confirmed: 2 } }),
+  'people.let': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
   // How that computer is connected to each of its devices, as its own Devices page draws it, without keys, addresses or
   // SSH records (`shared/bridge/remoteDevices.ts`). Full reads it, as it does the people. Never an agent's either.
   'devices.read': read('computer', [], KEYS, { version: 3 }),

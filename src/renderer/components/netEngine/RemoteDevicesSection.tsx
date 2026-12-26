@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { computerFailureLine } from '../../../shared/bridge/computerErrors'
 import type { RemoteDevicesView } from '../../../shared/bridge/remoteDevices'
+import type { PeopleChange, PeopleView } from '../../../shared/people'
 import { useComputerProjectsStore } from '../../lib/computerProjects'
 import { useComputersStore } from '../../lib/computers'
-import { askPeople, useAnswer } from '../../lib/people'
+import { askPeople, deviceOf, isMe, useAnswer } from '../../lib/people'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { Modal } from '../ui/Modal'
 import { followCards } from './page/cardMotion'
 import { DevicesBody, pageDevices } from './page/DevicesBody'
 import { DevicesHead, FIND_FROM } from './page/DevicesHead'
@@ -41,6 +43,22 @@ const askThere = async (node: string) => {
   return { people, there: onThisClock(devices, Date.now()) }
 }
 
+type DeviceChange = Extract<PeopleChange, { device: string }>
+
+/** What this computer loses on `name` with a change of itself there, in words; undefined when it loses nothing. */
+function lossWords(people: PeopleView, ids: readonly string[], change: DeviceChange, name: string): { title: string; line: string } | undefined {
+  const own = deviceOf(people, ids)
+  if (!own?.caller || ('whose' in change && isMe(change.whose as string))) return undefined
+  const whose = 'whose' in change ? change.whose : undefined
+  const level = typeof whose === 'string' ? people.people.find(({ id }) => id === whose)?.level : whose?.level
+  // Another computer of the owner's that uses that one says whose a device is too, but can't pair one with it.
+  const others = whose !== undefined && people.people.some(({ id, devices }) => isMe(id) && devices.some((device) => !device.caller && device.kind === 'computer' && device.direction !== 'out'))
+  return {
+    title: level === 'full' ? `${own.name} will no longer be yours on ${name}` : `${own.name} will lose Full on ${name}`,
+    line: `Only ${name} itself${others ? ' or another of your computers' : ''} can give it back.`
+  }
+}
+
 /**
  * Settings → Devices of another of the owner's computers (`node`, called `name`): the page that computer shows of itself,
  * drawn by the same parts (`DevicesBody`) from what it answers. It decides who may change its people.
@@ -65,15 +83,36 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
     () => (answer ? orderViews(answer.there.devices.map((item) => remoteView(item, answer.there, place, mayChange, Date.now()))) : []),
     [answer, place, mayChange]
   )
+  const [losing, setLosing] = useState<{ title: string; line: string; action: string; answer: (yes: boolean) => void }>()
+  const sure = (change: DeviceChange): Promise<{ confirmed?: true } | undefined> => {
+    const view = views.find(({ node, others }) => [node, ...others].includes(change.device))
+    const words = people && lossWords(people, view ? [view.node, ...view.others] : [change.device], change, name)
+    if (!words) return Promise.resolve({})
+    return new Promise((resolve) =>
+      setLosing({
+        ...words,
+        action: 'remove' in change ? 'Remove' : 'Save',
+        answer: (yes) => {
+          setLosing(undefined)
+          resolve(yes ? { confirmed: true } : undefined)
+        }
+      })
+    )
+  }
   const line = failure ? `${failure}.` : people && !mayChange ? 'Only its owner changes this.' : undefined
   const page: PageApi = {
     place,
     people,
-    // Whose a device is, what a person may do and removing a device: the rest is done on that computer itself.
+    // Whose a device is, what a person may do, letting a device in and removing one: the rest is done on that computer itself.
     can: (method) => mayChange && method.startsWith('people.'),
     current: answer?.there.about.version,
     platform: computerWord(answer?.there.about.platform),
     ...requests,
+    change: async (message, call, undo) => {
+      const asked = call.method === 'people.remove' ? await sure({ device: String(call.params.device), remove: true }) : {}
+      return !!asked && requests.change(message, { ...call, params: { ...call.params, ...asked } }, undo)
+    },
+    sure,
     remove: (device) => {
       setChosen({ device })
       setRemoving(device)
@@ -109,6 +148,19 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
           stale={!!failure}
         />
       </div>
+      {losing && (
+        <Modal open title={losing.title} onClose={() => losing.answer(false)}>
+          <p className="settings-muted">{losing.line}</p>
+          <div className="devices-dialog-actions">
+            <button type="button" className="settings-btn" onClick={() => losing.answer(false)}>
+              Cancel
+            </button>
+            <button type="button" className="settings-btn danger" onClick={() => losing.answer(true)}>
+              {losing.action}
+            </button>
+          </div>
+        </Modal>
+      )}
     </PageProvider>
   )
 }

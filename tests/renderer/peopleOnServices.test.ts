@@ -114,6 +114,9 @@ describe('people, from the page to the other computer', () => {
     await whose({ name: 'Asha', level: 'Full' })
     await until(() => expect(button('Save')?.disabled).toBe(false))
     await click(button('Save'))
+    // It can't take that back from here, so it is asked first.
+    await until(() => expect(text()).toContain('studio computer will no longer be yours on laptop'))
+    await click(button('Save', document.querySelector('.devices-dialog-actions')))
     await until(() => expect(text()).toContain('Only its owner changes this.'))
     expect(text(document.querySelector('.pp'))).toContain('AshaFull')
     expect(button('Change')).toBeUndefined()

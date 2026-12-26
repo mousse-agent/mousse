@@ -3,11 +3,44 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { FileService } from '../src/mms/files/FileService'
+import { lexicalGuard } from '../src/mms/files/pathGuard'
+import { FILE_TEXT_MAX_BYTES } from '../src/shared/fileAssets'
 
 const roots: string[] = []
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+})
+
+describe('the size of a text file that is read', () => {
+  const KB = 1024
+  const LARGE = Buffer.alloc(600 * KB, 'text\n')
+  it.each<[string, Buffer, number | undefined, string | undefined]>([
+    ['as much as every caller gets', LARGE.subarray(0, 512 * KB), undefined, undefined],
+    ['more, for a caller that did not ask', LARGE, undefined, '512KB'],
+    ['more, for a window, which asks', LARGE, FILE_TEXT_MAX_BYTES, undefined],
+    ['a small file that is not text', Buffer.concat([Buffer.from([0]), LARGE.subarray(1, 512 * KB)]), FILE_TEXT_MAX_BYTES, undefined],
+    ['a large file that is not text', Buffer.concat([LARGE, Buffer.from([0])]), FILE_TEXT_MAX_BYTES, '512KB'],
+    ['more than a window asks for', Buffer.alloc(FILE_TEXT_MAX_BYTES + 1, 'a'), FILE_TEXT_MAX_BYTES, '10MB']
+  ])('%s', async (_name, bytes, maxBytes, limit) => {
+    const root = await mkdtemp(join(tmpdir(), 'mousse-assets-'))
+    roots.push(root)
+    await writeFile(join(root, 'file'), bytes)
+    const read = new FileService().readFileDetails(root, 'file', lexicalGuard, { maxBytes })
+    if (limit) await expect(read).rejects.toThrow(`exceeds ${limit}`)
+    else expect((await read).content).toHaveLength(bytes.length)
+  })
+
+  it('leaves out the text the caller has already, until the file changes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mousse-assets-'))
+    roots.push(root)
+    const files = new FileService(), read = (known?: string) => files.readFileDetails(root, 'file', lexicalGuard, { known })
+    await writeFile(join(root, 'file'), 'one')
+    const { revision } = await read()
+    expect(await read(revision)).toEqual({ content: '', unchanged: true, revision })
+    await writeFile(join(root, 'file'), 'two')
+    expect(await read(revision)).toMatchObject({ content: 'two' })
+  })
 })
 
 describe('FileService rich assets', () => {

@@ -195,8 +195,8 @@
     "security": "23c8269058d1b9db"
   },
   "files.read": {
-    "version": 2,
-    "digest": "8bd11b0aae9ab814",
+    "version": 3,
+    "digest": "277c5a2199d79c13",
     "security": "23c8269058d1b9db"
   },
   "files.readAsset": {
@@ -459,19 +459,24 @@
     "digest": "e4c08a6b2d5ef48d",
     "security": "2455464eaace895f"
   },
+  "people.let": {
+    "version": 1,
+    "digest": "0ef37ca20167b03a",
+    "security": "6f4539c345ae2836"
+  },
   "people.list": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
     "security": "2455464eaace895f"
   },
   "people.place": {
-    "version": 1,
-    "digest": "59b1e76d6599c015",
+    "version": 2,
+    "digest": "418a4099558f9987",
     "security": "6f4539c345ae2836"
   },
   "people.remove": {
-    "version": 1,
-    "digest": "0ef37ca20167b03a",
+    "version": 2,
+    "digest": "09c0064e20f49e2b",
     "security": "6f4539c345ae2836"
   },
   "projects.icon": {

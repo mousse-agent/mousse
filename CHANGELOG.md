@@ -8,6 +8,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Settings, Devices: your devices on your Mousse ID have their own row again, and Mousse no longer asks whose they are. A new one needs one Allow. Going from one device to another moves smoothly again.
 - A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
+- With no AI connected, commands that need none, such as /new and /usage, can be sent again.
+- Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
+- Messages that arrive as a new Group channel opens now show up right away.
+- Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
 - When you give a device to somebody else who also has Full, what the person before had going from it now ends: replies, waiting messages, goals, schedules, terminals and editor connections. The page says what stops before you save.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
@@ -21,7 +25,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
 - A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
 - A message someone else sent, or you sent from another device, now says who it is from, also while it waits, when it joined a running reply and in threads on another computer.
+- This computer no longer limits you to sending 4,096 messages across all your Groups.
+- If the connection drops while setting up a Group, Mousse no longer says it cannot trust the server.
 - A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
+- A Group channel you were added to while disconnected now gets new messages as soon as you are back. Before, they could stay missing.
 - Voice chat on your computer now also uses the names you listed under "Names to spell right".
 - Names you listed under "Names to spell right" now also work with speech models that take no list. "Tailskill" becomes Tailscale and "Open Code" becomes OpenCode.
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.
@@ -39,6 +46,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Closing Mousse to install an update no longer hangs on an error box when a browser page is open in the side panel.
 - Type a colon and a word in the message box, like :like or :fire, and a small row of matching emoji opens above it. Arrow keys choose, Enter puts it in.
 - The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
+- The bot intro in the first setup now shows how a bot is made today, in two steps.
 - A pairing link opened during the first setup now asks which profile joins on top of the page. Before, the question was hidden behind it.
 - Making a bot now takes two steps instead of five. The model is always shown and already picked, and never one on a paid API key unless you pick it. The rest is under More options.
 - With no AI connected, New bot now has a "Connect an AI" button that brings you back to what you typed.
@@ -662,6 +670,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse opens in a few seconds again when you have many chats and a blocked device. Before, it could hang for half a minute after each start, and once more two minutes later.
 - `mousse-cli --profile <name> config providers add`, `sign-in` and `sign-out` sign one profile in and out from a terminal, also over SSH.
 - Dictation and voice chat from your phone, or on a model of another computer, now show the words while you speak too, and a recording no longer stops after five minutes. When the connection drops for a moment, nothing you said is lost.
+- With an online speech model, your words now appear in pieces while you speak: in the message box, in the pill and in voice chat. A recording can be as long as you like, and stretches where nobody speaks are not sent, so you don't pay for them. A piece that fails is tried again, and when that does not help you keep the rest of your words and Retry hears only what is missing.
+- On a Mac, dictation, voice chat and meeting notes no longer lose words after 30 seconds. Before, that could happen on a slow or busy Mac.
 - Settings → Storage shows how much space files in chats take, by kind, and can remove them from your archived threads. A removed file then says "Removed to free space".
 - On Linux, Mousse connects again a few seconds sooner after "Restart to update", when it runs as a service that starts at login.
 - After a crash or a restart of a frozen Mousse, the window is connected again much sooner. Before, checking a big history could take up to 20 seconds.
@@ -681,9 +691,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A task an agent sends to a busy subagent now shows as that agent's while it waits, not as your own message.
 - The switch that lets a device use a computer now also works from your other computers, for one linked by your Mousse ID and for one that was never let in. Before, it was refused.
 - With nothing typed, Ctrl+Enter (Cmd+Enter on a Mac) now sends your newest waiting message at once. If it then waits for a command, press it again to stop the command. Before, it sent the oldest queued one.
+- An MCP server that a bot added can now be turned off and deleted in Settings, and if that fails, its row says why.
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
 - Settings → Devices of another of your computers now looks as it does on that computer. With Full there it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
+- A file you download in the browser panel can now be any size. Before, anything over 50 MB was cancelled, and one whose connection dropped could stay behind half finished.
+- Text files up to 10 MB now open in Files, also from another computer. Before, the limit was 512 KB. Files over about 4 MB are for reading only, and a Markdown file over 512 KB shows as plain text.
+- Switching tabs in Files to a file that is only shown, such as one in an old text encoding, no longer writes its text over the file you came from.
+- A file that is one very long line, such as minified JSON, no longer stalls for seconds at every key in Files.
+- A browser of another computer that you watch or control now stays open when the connection to that computer changes, for example from a relay to your home network. Before, it said the other computer was not connected, and you had to take control again.
+- Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or give it to somebody else: only that computer can undo it.
+- There you can also let in a device that computer only used, with "Let it".
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

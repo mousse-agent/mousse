@@ -37,14 +37,15 @@ export function HereCard({ view, person }: { view: DeviceView; person?: PersonRo
   // It was never let in, though the one it belongs to may do things here: it is only used from here.
   const out = view.inside === 'never' && !!level && level !== 'off'
   const why = out && here ? cannot(place)[here.change] : undefined
-  const let_ = (whose: Whose) => void page.change(`${name} can use this computer`, { method: 'netEngine.access.let', params: { node, whose } })
+  const let_ = (whose: Whose) =>
+    void page.change(`${name} can use ${place.name}`, place.node ? { method: 'people.let', params: { node: place.node, device: node } } : { method: 'netEngine.access.let', params: { node, whose } })
   return (
     <Side id="here" label={place.start}>
       <SideName name={place.start} sub={useAbout()} />
       <div key={node} className="dp-uses">
         {out && (
           <Line label="Doesn’t use it" title={why}>
-            {here?.change === 'now' && person && page.can('netEngine.access.let') && (
+            {here?.change === 'now' && person && page.can(place.node ? 'people.let' : 'netEngine.access.let') && (
               <TextButton className="accent" disabled={page.busy} onClick={() => let_(person.id)}>
                 Let it
               </TextButton>

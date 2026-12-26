@@ -839,6 +839,7 @@ html[data-theme='high-contrast'] .settings-icon-btn.primary {
 
 /* A status glyph leading a status word inside a description line. */
 .settings-status-glyph {
+  display: inline-block;
   vertical-align: -2px;
   margin-right: var(--space-4);
 }
