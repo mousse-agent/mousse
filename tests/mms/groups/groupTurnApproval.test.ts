@@ -4,13 +4,16 @@
  * answer is posted once. While the card is open the turn keeps the bot's one place for such turns, so new mentions wait.
  */
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
 import { fileBridgeStore, GroupBotBridge, TurnRunning } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
 import { osVault } from '../../fixtures/osVault'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
+
+// Bots answer in a Group only in a build with Groups.
+vi.mock('../../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
 
 const hex = (c: string) => c.repeat(32)
 let f: BotFixture
