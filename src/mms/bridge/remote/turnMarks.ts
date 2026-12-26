@@ -1,18 +1,5 @@
+import type { ListsMarks } from '../../../shared/bridge/liveLists'
 import type { Thread, ThreadActivityState } from '../../../shared/types'
-
-/**
- * What the computer running a thread says about the thread's state, for the person's other computers. They are the
- * marks its own `activity` events carry (`protocol/server.ts`), so another computer announces the thread's status as
- * this one does:
- * - `scheduled`: the thread's last turn was a scheduled occurrence's. Its end is the automation's to announce.
- * - `stoppedByPerson`: a person stopped the thread (stopped, idle). It is not announced as stopped.
- * - `supervised`: the thread waits on the bot that started it (awaiting input). No one is pinged.
- */
-export interface ListsMarks {
-  scheduled?: true
-  stoppedByPerson?: true
-  supervised?: true
-}
 
 /** What the marks read of the profile. */
 export interface TurnMarksServices {
@@ -37,14 +24,19 @@ function read(check: () => boolean): boolean {
 export class TurnMarks {
   /** Threads whose last turn was a scheduled occurrence's. */
   private readonly scheduled = new Set<string>()
+  /** Threads whose last work finished. */
+  private readonly finished = new Set<string>()
 
   /**
    * At each `activity` event of the profile's runtimes. Whether a turn is a scheduled occurrence's is known only while
-   * it runs, and the lists are read a moment after its end, so it is noted here. A turn that is not one clears it.
+   * it runs, and the lists are read a moment after its end, so it is noted here. A turn that is not one clears it. A
+   * thread shown in a window here is seen as it finishes: the lists read it as idle, so that it finished is noted too.
    */
   note(services: TurnMarksServices, payload: unknown): void {
     const { threadId, state } = (payload ?? {}) as { threadId?: unknown; state?: unknown }
     if (typeof threadId !== 'string') return
+    if (state === 'completed') this.finished.add(threadId)
+    else if (state !== 'idle') this.finished.delete(threadId)
     if (read(() => services.orchestrator.isScheduledTurn(threadId))) this.scheduled.add(threadId)
     else if (state === 'processing') this.scheduled.delete(threadId)
   }
@@ -63,6 +55,7 @@ export class TurnMarks {
         ...(state === 'idle' && read(() => services.orchestrator.stoppedByPerson(id))
           ? { stoppedByPerson: true as const }
           : {}),
+        ...(state === 'idle' && this.finished.has(id) ? { finished: true as const } : {}),
         ...(state === 'awaiting_input' &&
         read(() =>
           services.orchestrator.waitSupervised(
@@ -73,25 +66,8 @@ export class TurnMarks {
           ? { supervised: true as const }
           : {})
       }
-      if (marks.scheduled || marks.stoppedByPerson || marks.supervised) out[id] = marks
+      if (Object.keys(marks).length) out[id] = marks
     }
     return out
   }
-}
-
-/** The marks a lists snapshot carries (`ListsSnapshot.marks`), only the known ones; none from an older computer. */
-export function marksOf(value: unknown): Map<string, ListsMarks> {
-  const out = new Map<string, ListsMarks>()
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return out
-  for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
-    if (!raw || typeof raw !== 'object') continue
-    const given = raw as Record<string, unknown>
-    const marks: ListsMarks = {
-      ...(given.scheduled === true ? { scheduled: true as const } : {}),
-      ...(given.stoppedByPerson === true ? { stoppedByPerson: true as const } : {}),
-      ...(given.supervised === true ? { supervised: true as const } : {})
-    }
-    if (marks.scheduled || marks.stoppedByPerson || marks.supervised) out.set(id, marks)
-  }
-  return out
 }

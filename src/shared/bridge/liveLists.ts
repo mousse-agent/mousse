@@ -26,11 +26,13 @@ export interface ListsStatus {
  * (`protocol/server.ts`), so another device announces the thread's status as this one does:
  * - `scheduled`: the thread's last turn was a scheduled occurrence's. Its end is the automation's to announce.
  * - `stoppedByPerson`: a person stopped the thread (stopped, idle). It is not announced as stopped.
+ * - `finished`: the thread finished and was seen there at once (idle). It is announced as finished, not as stopped.
  * - `supervised`: the thread waits on the bot that started it (awaiting input). No one is pinged.
  */
 export interface ListsMarks {
   scheduled?: true
   stoppedByPerson?: true
+  finished?: true
   supervised?: true
 }
 

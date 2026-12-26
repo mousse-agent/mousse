@@ -470,6 +470,11 @@ function stoppedByPerson(data: unknown): boolean {
   return (data as { stoppedByPerson?: unknown } | null)?.stoppedByPerson === true
 }
 
+/** Whether an activity event says the work finished. A thread of another computer seen there at once is idle by the time it is told here. */
+function workFinished(state: ThreadActivityState, data: unknown): boolean {
+  return state === 'completed' || (state === 'idle' && (data as { finished?: unknown } | null)?.finished === true)
+}
+
 /** A secret request that just opened in a thread (`secrets.requests.changed` with `opened`). */
 export function isSecretRequestOpened(event: { type: string; data?: unknown }): boolean {
   return event.type === 'secrets.requests.changed' && (event.data as { opened?: unknown } | null)?.opened === true
@@ -1435,7 +1440,7 @@ export function registerGuiIpc(
         // owning subagent is still active. Requiring a previous working or
         // waiting state dings exactly once per work cycle.
         if (isThreadActivityActive(previousState)) {
-          if (state === 'completed') {
+          if (workFinished(state, event.data)) {
             notifyThread(event.threadId, 'completed', currentPresentation().getActiveThreadId())
           } else if (state === 'awaiting_input') {
             if (!supervisedWait(event.data)) notifyThread(event.threadId, 'question', currentPresentation().getActiveThreadId())
@@ -1720,7 +1725,7 @@ export function registerGuiIpc(
       // A turn a person stopped (theirs, or the thread that launched it) is not announced to them as stopped.
       // A workflow's step may ask long after the turn that started it ended: news on a thread that was at rest.
       if (!replay && (isThreadActivityActive(previousActivity) || (state === 'awaiting_input' && previousActivity !== state)) && state && !isThreadActivityActive(state) && !(scheduledTurn && state !== 'awaiting_input') && !(state === 'idle' && stoppedByPerson(event.data)) && !(state === 'awaiting_input' && supervisedWait(event.data))) {
-        const kind: ThreadNotificationKind = state === 'completed'
+        const kind: ThreadNotificationKind = workFinished(state, event.data)
           ? 'completed'
           : state === 'awaiting_input'
             ? 'question'
