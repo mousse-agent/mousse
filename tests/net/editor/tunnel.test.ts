@@ -1,3 +1,6 @@
+import { EditorEndpoint } from '../../../src/mms/net/editor/endpoint/endpoint'
+import type { ProcessHost } from '../../../src/mms/net/editor/endpoint/host'
+import type { KeyStore } from '../../../src/mms/net/contracts'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
@@ -1121,4 +1124,20 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(closing.swept).toEqual([])
     expect(closing.killed).toEqual([])
   })
+})
+
+it('ends nothing where no program was ever marked, and says so when the key of the marks can’t be read', async () => {
+  const killed: string[] = []
+  const host = { killScope: async (scope: string) => void killed.push(scope) } as unknown as ProcessHost
+  let secret: () => Uint8Array | undefined = () => { throw new NetError('keystore_missing') }
+  const endpoint = new EditorEndpoint({ keys: { getSecret: () => secret() } as unknown as KeyStore, host })
+  await endpoint.killDevice(CALLER)
+  secret = () => undefined
+  await endpoint.killDevice(CALLER)
+  expect(killed).toEqual([])
+  secret = () => { throw new NetError('keystore_locked') }
+  await expect(endpoint.killDevice(CALLER)).rejects.toMatchObject({ code: 'keystore_locked' })
+  secret = () => new Uint8Array(32)
+  await endpoint.killDevice(CALLER)
+  expect(killed).toEqual([endpoint.scopeOf(CALLER)])
 })
