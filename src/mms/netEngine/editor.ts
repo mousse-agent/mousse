@@ -310,6 +310,7 @@ export class EngineEditor {
       audit,
       refusal: linkRefusal,
       allowedDevices: () => options.devices().filter((node) => options.rt.people.handingOver().includes(node) || !refusalOf(() => refusal(node, 'ssh', false))),
+      handingOver: (node) => options.rt.people.handingOver().includes(node),
       useSystemSsh: (node) => options.useSystemSsh(node),
       ...(options.handedOver ? { handedOverElsewhere: options.handedOver } : {}),
       ...(endpoint ? { endpoint } : {}),

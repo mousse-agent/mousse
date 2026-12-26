@@ -17,6 +17,10 @@ import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { letGo, own, peopleOf, personHere } from './people'
 import { NOTHING, WORK, withWork } from './theirWork'
+import { KEY_B } from '../net/ssh/bed'
+import type { EditorEndpointPort } from '../../src/mms/net/editor/endpoint/port'
+
+vi.mock('../../src/mms/net/editor/sshConfig', async (importOriginal) => ({ ...(await importOriginal<object>()), systemSshVerifier: () => async () => ({ ok: true as const }) }))
 
 const KIM: Whose = { name: 'Kim', level: 'full' }, SAM: Whose = { name: 'Sam', level: 'full' }
 
@@ -171,6 +175,27 @@ describe('a device given to somebody else with Full', () => {
     pause.mockRestore()
     await soon(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).cutShort(node)).toBe(false) }, { timeout: 15_000 })
     for (const each of looked) expect(each).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
+  }, 90_000)
+
+  it('pairings of one device that different people had go to one: no end of programs but the handover’s own', async () => {
+    const { desk, laptop, node, host } = await paired()
+    await place(desk, node, KIM)
+    const other = newId('node')
+    peopleOf(desk.mms).place([other], { name: 'Lee', level: 'full' })
+    await letGo(desk, other)
+    const forced: boolean[] = []
+    const { editor } = (desk.mms.netEngine as unknown as { started: { editor: { tunnels: { options: { endpoint: EditorEndpointPort } } } } }).started
+    vi.spyOn(editor.tunnels.options.endpoint, 'available').mockReturnValue(true)
+    vi.spyOn(editor.tunnels.options.endpoint, 'hostKeys').mockReturnValue([KEY_B])
+    vi.spyOn(editor.tunnels.options.endpoint, 'serve').mockImplementation((stream) => { stream.on('error', () => {}); return { end: (force) => { forced.push(force); stream.destroy() }, counts: () => ({ exec: 0, shell: 0, sftp: 0, forwards: 0 }) } })
+    await laptop.dispatch('net.editor.ssh.prepare', {}, true)
+    const theirs = await laptop.mms.net.openEditorTunnel(host)
+    // The other pairing's group is told first: the check that follows it finds this one's tunnel.
+    peopleOf(desk.mms).place([other, node], SAM)
+    expect(await theirs.tunnel.closed).toBe('access_lost')
+    expect(forced).toEqual([false])
+    await Promise.all([letGo(desk, node), letGo(desk, other)])
     vi.restoreAllMocks()
   }, 90_000)
 

@@ -815,6 +815,7 @@ export class NetService {
         audit: this.state.audit,
         refusal: (link, kind, opening) => this.tunnelRefusal(link, kind, opening),
         allowedDevices: () => this.allowedEditorDevices(),
+        handingOver: (node) => people.handingOver().includes(node),
         useSystemSsh: (node) =>
           this.config.editorSystemSsh === true ||
           this.config.editorSystemSshNodes?.includes(node) === true,

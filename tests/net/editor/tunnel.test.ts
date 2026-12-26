@@ -1068,6 +1068,21 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(fake.killed.length).toBe(tries + 1)
   })
 
+  it('closes a tunnel that lost its right during a handover without ending programs, which the handover does', async () => {
+    const fake = fakeEndpoint()
+    let refused = false, handing = true
+    const t = await bed({ host: { endpoint: fake.endpoint, handingOver: () => handing, refusal: () => (refused ? 'access_lost' : undefined) } })
+    for (const forced of [false, true]) {
+      const tunnel = await t.open()
+      handing = !forced
+      refused = true
+      t.host.reconcile()
+      expect(await tunnel.closed).toBe('access_lost')
+      expect(fake.served.at(-1)!.ended).toEqual([forced])
+      refused = false
+    }
+  })
+
   it('leaves ending programs to the one that does: closes its own tunnels, once, and opens when that one is done', async () => {
     const fake = fakeEndpoint()
     let done = false

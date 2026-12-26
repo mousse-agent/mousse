@@ -512,6 +512,8 @@ export interface EditorTunnelOptions {
    * already had the switch on when the endpoint arrived and keeps the server it had. Read for every open.
    */
   useSystemSsh?: (node: NodeId) => boolean
+  /** Whether a handover of `node` isn't over: that ends its programs, so losing the right meanwhile starts no other end of them. */
+  handingOver?: (node: NodeId) => boolean
   /** Somebody else ends the programs of `node`'s person before, for as long as the profile is open; this only asks: whether all were ended. */
   handedOverElsewhere?: (node: NodeId) => Promise<boolean>
   /**
@@ -1111,7 +1113,8 @@ export class EditorTunnels implements SessionTunnelPort {
       const why = this.refusal(entry.link, 'ssh')
       if (!why) continue
       // A grant lost while a tunnel was open is not a refusal of a new one.
-      this.finish(entry, why === 'capability' ? 'access_lost' : why, true)
+      const reason = why === 'capability' ? 'access_lost' : why
+      this.finish(entry, reason, true, FORCED_ENDS.has(reason) && !this.options.handingOver?.(entry.node))
       ended++
     }
     // A device that no longer has the right also loses what it started, even with no tunnel open now: an editor's
