@@ -18,8 +18,9 @@ VITE_MOUSSE_GROUPS_PREVIEW=1 npm run dist:linux            # an app for the team
   don't agree.
 - Off, the Chats sidebar has no Groups, and Settings, its search and the bots' settings tools don't name the Group
   notification setting. The changelog and "What's new" leave out what is about Groups. No window lists, reads or watches a Group, so there are no notifications either. The service
-  answers for no Group bot and doesn't ask Plus for Groups. A Group's turn that one of your bots had begun or that waited
-  is kept and not run (`BotEngine.groupTurnHeld`); the bot's own chat, messages and reminders don't wait for it.
+  answers for no Group bot and doesn't ask Plus for Groups. If a bot was answering a Group mention or had one waiting,
+  it keeps the request on hold (`BotEngine.groupTurnHeld`). Its private chats and reminders still work. When Groups
+  are back on, the usual restart rules apply, so the bot may answer an old mention.
 - Off, nothing saved is removed: Groups, bot bindings, notes, replies that wait and half-made Groups are there again
   in a build with the switch on. Two things go on as before, on this computer only: kept messages are deleted when
   their time is over, and signing out of Mousse ID takes that account's Groups off this computer.
