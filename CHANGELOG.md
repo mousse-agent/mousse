@@ -705,6 +705,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Messages such as "Saved" or "could not be saved" after a download now show beside the web page in the browser panel. Before, they were hidden behind the page.
 - Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or give it to somebody else: only that computer can undo it.
 - There you can also let in a device that computer only used, with "Let it".
+- With Full on another of your computers, you can now see in Settings → Devices what each person did there lately and what they may run without asking, and clear that on your own computers.
+- Settings → Devices now says which device it was when somebody with more than one device did something.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

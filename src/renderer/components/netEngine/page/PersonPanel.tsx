@@ -156,7 +156,7 @@ export function PersonPanel({ person }: { person: PersonRow }) {
           )}
         </>
       )}
-      {!node && <Activity person={person.id} deviceName={(id) => (devices > 1 ? person.devices.find(({ device }) => device === id)?.name : undefined)} />}
+      <Activity person={person.id} devices={devices} />
     </div>
   )
 }
