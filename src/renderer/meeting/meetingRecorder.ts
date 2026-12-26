@@ -147,7 +147,11 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   async start(): Promise<void> {
     try {
       window.addEventListener('pagehide', this.onPageHide)
-      if (this.options.selection.source === 'local') this.localEngine?.warmLocalEngine(this.options.selection.modelId)
+      if (this.options.selection.source === 'local') {
+        this.localEngine?.warmLocalEngine(this.options.selection.modelId)
+        // Until the engine is disposed with the meeting.
+        this.localEngine?.holdForRecording(this.options.selection.modelId)
+      }
       this.publish()
       await this.openCapture()
     } catch (error) {

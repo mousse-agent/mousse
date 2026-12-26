@@ -254,8 +254,7 @@ export interface CohereRecognizer {
 }
 
 /** What turns samples into features and tokens into text; small files, needed whichever engine hears. */
-export async function loadCohereText(model: CohereAsrSttModel, readFile: (path: string) => Promise<Uint8Array>): Promise<Pick<CohereRecognizer, 'frontend' | 'tokenizer'>> {
-  const [frontend, tokenizer] = await Promise.all([readFile(model.frontend), readFile(model.tokenizer)])
+export function parseCohereText(model: CohereAsrSttModel, { frontend, tokenizer }: { frontend: Uint8Array; tokenizer: Uint8Array }): Pick<CohereRecognizer, 'frontend' | 'tokenizer'> {
   return { frontend: parseCohereFrontend(frontend, model.featureSize), tokenizer: parseCohereTokenizer(new TextDecoder().decode(tokenizer)) }
 }
 
@@ -272,7 +271,8 @@ export async function loadCohereRecognizer(
     const name = `${path.slice(path.lastIndexOf('/') + 1)}.data`
     return ort.InferenceSession.create(graph, { executionProviders: ['wasm'], externalData: [{ path: name, data: weights }] })
   }
-  const text = await loadCohereText(model, readFile)
+  const [frontend, tokenizer] = await Promise.all([readFile(model.frontend), readFile(model.tokenizer)])
+  const text = parseCohereText(model, { frontend, tokenizer })
   const encoder = await session(model.encoder)
   const cacheInit = await session(model.cacheInit)
   const decoder = await session(model.decoder)

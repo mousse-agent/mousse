@@ -10,7 +10,7 @@ function warmUpAudio(sampleRate: number): Float32Array {
 }
 
 /** Serves the Cohere Transcribe model named in the page's `init` message. */
-serveSttWorker(['cohere-asr'], (model, hearNatively) => {
+serveSttWorker(['cohere-asr'], (model, native) => {
   let recognizer: Promise<CohereRecognizer> | null = null
 
   const readModelFile = async (path: string): Promise<Uint8Array> => {
@@ -31,7 +31,7 @@ serveSttWorker(['cohere-asr'], (model, hearNatively) => {
     return recognizer
   }
 
-  const recognize = createCohereEngine({ model, readFile: readModelFile, load, hearNatively })
+  const recognize = createCohereEngine({ model, load, engine: native })
 
   return {
     // One pass after loading: the first run of each ONNX session allocates its buffers. On a faint

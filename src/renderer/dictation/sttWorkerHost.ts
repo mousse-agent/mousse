@@ -2,7 +2,7 @@ import type { CoherePromptStyle, LocalSttModel } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { speechModelThreads } from '../speechModels/threads'
 import { setupLocalModelWorker } from '../speechModels/workerSupport'
-import { askPageToHear, type HearNatively } from './nativeListening'
+import { askPageToHear, type NativeEngine } from './nativeListening'
 import { createSileroSpeechGate, gatedTranscribe, type SpeechGate, type SpeechGateOutcome } from './speechGate'
 import { resolveWorkerModel } from './workerModel'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
@@ -27,7 +27,7 @@ export interface SttEngine {
  */
 export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
   runtimes: readonly Runtime[],
-  start: (model: Extract<LocalSttModel, { runtime: Runtime }>, hearNatively: HearNatively | null) => SttEngine,
+  start: (model: Extract<LocalSttModel, { runtime: Runtime }>, native: NativeEngine | null) => SttEngine,
   gate: SpeechGate | null = createSileroSpeechGate()
 ): void {
   const post = (event: LocalSttWorkerEvent): void => {
@@ -48,7 +48,7 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
       // with as many threads as the window allows (see `enableBlinkFeatures` in src/main/index.ts).
       const threads = speechModelThreads(navigator.hardwareConcurrency, typeof SharedArrayBuffer === 'function')
       handleFileResponse = setupLocalModelWorker({ repo: model.repo, files: model.files, post, threads }).handleMessage
-      engine = start(model, native ? page.hear : null)
+      engine = start(model, native ? page : null)
       engineModel = model
     } catch (error) {
       startError = error instanceof Error ? error : new Error(String(error))

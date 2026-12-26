@@ -3,7 +3,7 @@ import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { serveModelFiles } from '../speechModels/pageSupport'
 import { MIN_SEGMENT_SECONDS, decodeRecording, isSilent, peakRms, splitIntoSegments } from './audio'
 import { frameAudioForModel } from './audioFraming'
-import { serveNativeListening } from './nativeListening'
+import { serveNativeListening, type NativeListening } from './nativeListening'
 import { joinTranscriptParts } from './postProcess'
 import type { SpeechGateOutcome } from './speechGate'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
@@ -62,7 +62,7 @@ function createWorker(model: LocalSttModel): Worker {
 /** A speech session can own its worker independently of the page's dictation worker. */
 export function createLocalEngine() {
   /** One worker at a time, for the model that was used last. */
-  let worker: { modelId: LocalSttModelId; worker: Worker; warming: Promise<void> | null; ready: boolean; endNative?: () => void } | null = null
+  let worker: { modelId: LocalSttModelId; worker: Worker; warming: Promise<void> | null; ready: boolean; listening?: NativeListening } | null = null
   let lastRequestId = 0
   /** Warm-ups and transcriptions in flight; the worker is never disposed under them. */
   let busy = 0
@@ -81,7 +81,7 @@ export function createLocalEngine() {
     const init: LocalSttWorkerRequest = { type: 'init', modelId: model.id, ...(native ? { native } : {}) }
     created.postMessage(init)
     serveModelFiles(created, (path) => window.mousse.dictation.readLocalModelFile(model.id, path))
-    const endNative = native ? serveNativeListening(created, model.id) : undefined
+    const listening = native ? serveNativeListening(created, model.id) : undefined
     created.addEventListener('message', (event: MessageEvent<LocalSttWorkerEvent>) => {
       const message = event.data
       if (message.type !== 'result' && message.type !== 'error') return
@@ -93,11 +93,11 @@ export function createLocalEngine() {
     })
     created.addEventListener('error', (event) => {
       if (worker?.worker === created) worker = null
-      endNative?.()
+      listening?.end()
       created.terminate()
       failAll(new Error(event.message || 'The local speech engine stopped unexpectedly'))
     })
-    worker = { modelId: model.id, worker: created, warming: null, ready: false, endNative }
+    worker = { modelId: model.id, worker: created, warming: null, ready: false, listening }
     return worker
   }
 
@@ -128,7 +128,7 @@ export function createLocalEngine() {
   function disposeLocalEngine(): void {
     cancelIdleDispose()
     worker?.worker.terminate()
-    worker?.endNative?.()
+    worker?.listening?.end()
     worker = null
     failAll(new Error('The local speech engine was stopped'))
   }
@@ -149,6 +149,28 @@ export function createLocalEngine() {
   function localEngineState(modelId: LocalSttModelId): LocalEngineState {
     if (worker?.modelId !== modelId) return 'cold'
     return worker.ready ? 'ready' : worker.warming ? 'loading' : 'cold'
+  }
+
+  /**
+   * Keeps the native engine from being unloaded while a recording runs, also through a long silence: its model may be
+   * gone from the disk by the time the next words come. The returned function ends that. Does nothing on WebAssembly.
+   */
+  function holdForRecording(modelId: LocalSttModelId): () => void {
+    if (worker?.modelId !== modelId || !worker.listening) return () => undefined
+    const release = hold()
+    let held = true
+    return () => {
+      if (held) release()
+      held = false
+    }
+  }
+
+  /**
+   * Whether `modelId` was deleted while the native engine had it loaded: a recording that had begun goes on to its end,
+   * and a new one must not start.
+   */
+  function onlyForBegunRecordings(modelId: LocalSttModelId): boolean {
+    return worker?.modelId === modelId && worker.listening?.modelDeleted() === true
   }
 
   /**
@@ -262,12 +284,14 @@ export function createLocalEngine() {
     }
   }
 
-  return { disposeLocalEngine, localEngineState, warmLocalEngine, transcribeLocalSamples, transcribeWithLocalModel }
+  return { disposeLocalEngine, localEngineState, holdForRecording, onlyForBegunRecordings, warmLocalEngine, transcribeLocalSamples, transcribeWithLocalModel }
 }
 
 export const {
   disposeLocalEngine,
   localEngineState,
+  holdForRecording,
+  onlyForBegunRecordings,
   warmLocalEngine,
   transcribeLocalSamples,
   transcribeWithLocalModel

@@ -7,7 +7,18 @@ const voiceErrors = createErrorProvider({
   voice_capture_failed: { category: 'unavailable', retryable: false, message: 'Microphone recording failed. Check that your microphone is available, then retry.' },
   voice_unsupported: { category: 'unsupported', retryable: false, message: 'Microphone recording is unavailable in this environment.' }
 })
+/** The chosen speech model is no longer on this computer. */
+export class SpeechModelGoneError extends Error {
+  constructor(label: string) {
+    super(`${label} is not downloaded. Download it under Settings, Speech.`)
+    this.name = 'SpeechModelGoneError'
+  }
+}
+
 export function normalizeVoiceError(error: unknown) {
+  if (error instanceof SpeechModelGoneError) {
+    return knownAppError({ code: 'voice_model_gone', message: error.message }, { category: 'unavailable', retryable: true })
+  }
   if (error instanceof MicrophoneInUseError) {
     return knownAppError({ code: 'voice_microphone_in_use', message: error.message }, { category: 'unavailable', retryable: true })
   }

@@ -4,14 +4,19 @@ import type { DictationRoute } from '../speech/speechRoute'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { listenThere } from './listenThere'
 import { startLiveTranscription, type LiveTranscription } from './liveTranscription'
+import { SpeechModelGoneError } from '../utils/voiceErrors'
 import type { LiveWords } from './liveWords'
-import { transcribeWithLocalModel, warmLocalEngine } from './localEngine'
+import { onlyForBegunRecordings, transcribeWithLocalModel, warmLocalEngine } from './localEngine'
 import { transcribeWithProvider } from './providerEngine'
 
 /** Sound in, words out, with whichever model is chosen: callers never ask where it runs. */
 
-/** Gets the model ready while the person starts speaking, so the first words do not wait for it. */
+/**
+ * Every recording begins here: gets the model ready while the person starts speaking, so the first words do not wait
+ * for it. Throws when the model was deleted, before anything is recorded.
+ */
 export function prepareToListen(route: DictationRoute): void {
+  if (route.source === 'local' && onlyForBegunRecordings(route.modelId)) throw new SpeechModelGoneError(route.label)
   if (route.source === 'local') warmLocalEngine(route.modelId)
   if (route.source === 'remote') warmRemoteDictation(route.node)
 }
