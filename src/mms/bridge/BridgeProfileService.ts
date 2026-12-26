@@ -136,7 +136,16 @@ export class BridgeProfileService {
     }
     services.botReach = botReach
     rt.access.revokePerson = async (change) => {
-      if (!this.stopped) await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
+      if (this.stopped) return
+      const ending = rt.people.unfinished(change.nodes)
+      await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
+      // Cut short by a stop, it stays marked, and the next start ends it. So it does when this can't be written.
+      if (this.stopped) return
+      try {
+        rt.people.finished(ending)
+      } catch (error) {
+        console.warn('a finished handover could not be noted', { nodes: change.nodes, error: error instanceof Error ? error.message : String(error) })
+      }
     }
     // A device removed from the account on another computer is nobody's here from then on, so what it has going ends
     // (`revokePerson`). A list that can't be read removes nobody. Back on the account, it is asked again whose it is.
@@ -786,6 +795,7 @@ export class BridgeProfileService {
   activateBridge(): void {
     if (this.activated || this.stopped || !this.bridgeOn()) return
     this.activated = true
+    this.options.runtime.people.resumeHandovers()
     void this.endBelowFull().catch(() => undefined)
     void this.track(this.dispatch.recover())
   }

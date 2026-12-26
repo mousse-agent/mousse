@@ -51,6 +51,7 @@ export class SqlitePeople {
   private readonly listeners = new Set<(change: AccessChange) => void>()
   private readonly handed = new Map<NodeId, number>()
   constructor(private readonly db: NetDatabase) {
+    db.database.exec('CREATE TABLE IF NOT EXISTS net_unfinished_handovers(node TEXT PRIMARY KEY, handover TEXT NOT NULL) STRICT')
     this.byNode = this.read()
   }
 
@@ -160,14 +161,38 @@ export class SqlitePeople {
       change.nodes.push(node)
       changes.set(key, change)
     }
-    for (const change of changes.values())
-      for (const listener of this.listeners) {
-        try {
-          listener(change)
-        } catch {
-          // One listener failing cannot keep a lowered level from taking effect in the others.
-        }
+    for (const change of changes.values()) this.tell(change)
+  }
+  private tell(change: AccessChange): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(change)
+      } catch {
+        // One listener failing cannot keep a lowered level from taking effect in the others.
       }
+    }
+  }
+
+  // ---- A handover is saved together with a mark, which goes once the work of the person before has ended.
+
+  /** The handovers of `nodes` whose end is still to come. */
+  unfinished(nodes: readonly NodeId[]): string[] {
+    const mark = this.db.database.prepare('SELECT handover FROM net_unfinished_handovers WHERE node=?')
+    return nodes.flatMap((node) => mark.all(node).map((row) => String(row.handover)))
+  }
+  /** What `handovers` were to end has ended. A later one of the same device stays. */
+  finished(handovers: readonly string[]): void {
+    if (!handovers.length) return
+    this.db.transaction(() => {
+      for (const handover of handovers) this.db.database.prepare('DELETE FROM net_unfinished_handovers WHERE handover=?').run(handover)
+    })
+  }
+  /** At a start: every handover a stop cut short is told again, as from somebody who has none of the devices now. */
+  resumeHandovers(): void {
+    for (const row of this.db.database.prepare('SELECT node FROM net_unfinished_handovers').all()) {
+      const node = String(row.node) as NodeId
+      this.tell({ before: { id: '', name: '', level: 'full', projects: null }, after: this.byNode.get(node) ?? null, nodes: [node] })
+    }
   }
 
   private read(): Map<string, Person> {
@@ -179,8 +204,13 @@ export class SqlitePeople {
   private write<T>(work: () => T): T {
     return this.db.transaction(() => {
       this.db.charge(4)
+      const was = this.read()
       const result = work()
       this.db.database.exec(FORGET_EMPTY)
+      const now = this.read()
+      for (const [node, before] of was)
+        if (changesHands(before, node as NodeId, now.get(node)?.id))
+          this.db.database.prepare('INSERT OR REPLACE INTO net_unfinished_handovers(node,handover) VALUES(?,?)').run(node, randomUUID())
       this.db.afterCommit(() => this.reread())
       return result
     })
