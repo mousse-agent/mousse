@@ -6,7 +6,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Groups are hidden until they are finished. The ones you have stay saved and come back then.
 - Messages that arrive as a new Group channel opens now show up right away.
 - Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
