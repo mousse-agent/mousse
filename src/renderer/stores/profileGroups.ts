@@ -1184,6 +1184,8 @@ export function profileGroups(profile: string) {
     try {
       const page = await call('groups.list', {})
       if (token !== generation || !current() || state().connected) return
+      // A page that was loaded again shares its connection with the one before, which said that it was hidden as it went.
+      sayVisible()
       // Hosted Groups need a helper that serves Plus Spaces: with an older one nothing changes.
       const ask = ++hostedAsks
       const hosted = await readHosted()
