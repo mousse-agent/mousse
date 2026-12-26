@@ -130,6 +130,7 @@
 
 .who-actions {
   flex: 1 0 auto;
+  max-width: 100%;
   align-self: end;
   justify-content: flex-end;
 }
