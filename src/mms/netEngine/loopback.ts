@@ -148,7 +148,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
   /** Host opens in progress, by id and by device: they count against the limits before anything is awaited. */
   private readonly reserved = new Map<string, NodeId>()
   /** Host opens in progress that their opener closed meanwhile: they open nothing. */
-  private readonly cancelled = new Set<string>()
+  private readonly cancelled = new Map<string, TunnelReason | undefined>()
   /** Places to a device granted to opens from here that have not made their tunnel yet. */
   private readonly granted = new Map<NodeId, number>()
   private readonly opens = new Map<NodeId, number[]>()
@@ -218,7 +218,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
           const entry = this.tunnels.get(message.tunnel)
           if (entry?.link === link) this.finish(entry, entry.role === 'host' ? 'closed' : message.reason, false)
           // Closed while its far end is being reached: it opens nothing when the connection comes.
-          else if (!entry && this.reserved.get(message.tunnel) === link.peer.node) this.cancelled.add(message.tunnel)
+          else if (!entry && this.reserved.get(message.tunnel) === link.peer.node) this.cancelled.set(message.tunnel, undefined)
           return
         }
       }
@@ -272,6 +272,8 @@ export class LoopbackTunnels implements SessionTunnelPort {
         return refuse('no_server')
       }
       // The opener closed it meanwhile (the stream is gone): the socket is let go below, and no slot is kept.
+      const given = this.cancelled.get(id)
+      if (given) return refuse(given)
       if (this.cancelled.has(id) || link.state() !== 'open') return
       const again = this.refusal(link)
       if (again) return refuse(again)
@@ -476,8 +478,9 @@ export class LoopbackTunnels implements SessionTunnelPort {
     return ended
   }
 
-  /** `node` is somebody else's now: the tunnels it has to this computer end. */
+  /** `node` is somebody else's now: the tunnels it has to this computer end, and one that is being opened never opens. */
   handOver(node: NodeId): void {
+    for (const [id, owner] of this.reserved) if (owner === node) this.cancelled.set(id, 'access_lost')
     for (const entry of [...this.tunnels.values()])
       if (entry.role === 'host' && entry.link.peer.node === node) this.finish(entry, 'access_lost', true)
   }
