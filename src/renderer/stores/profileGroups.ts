@@ -29,7 +29,7 @@ import type {
   TransferStatusInput
 } from '../../shared/groups'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
-import { otherGroups } from './otherGroups'
+import { afterRevision, otherGroups } from './otherGroups'
 import { showToast } from '../components/ui/Toast'
 import { createGroupOutbox, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -625,7 +625,13 @@ export function profileGroups(profile: string) {
   let watching: string | null = null
   // The channels its watch covers, once the watch answered. Another channel of the Group is read only when opened.
   let covered: ReadonlySet<string> | null = null
+  // The channels it was asked for: one that the client could not cover is not asked for again.
+  let asked: ReadonlySet<string> = new Set()
+  // The Group's revision on screen when its watch came back and said another one, until its details are read again.
+  let behind: string | undefined
   let watchInFlight = false
+  // Only the answer to the newest question counts: an older one can be of a watch given up since.
+  let watchAsks = 0
   let watchOpenedAt = 0
   let watchRetryAttempt = 0
   let watchRefusedAt = 0
@@ -669,11 +675,8 @@ export function profileGroups(profile: string) {
   let moved: string | undefined
   // The other listed Groups, for their unread counts.
   const others = otherGroups({
-    watch: async (groupId, channelIds) => {
-      const reply = (await askToWatch(groupId, channelIds)) as Partial<GroupWatchReply> | null
-      noteCoverage(groupId, reply?.notLive)
-      return reply
-    },
+    watch: async (groupId, channelIds) => (await askToWatch(groupId, channelIds)) as Partial<GroupWatchReply> | null,
+    note: noteCoverage,
     unwatch: (groupId) => void request('groups.unwatch', { groupId }).catch(() => {}),
     read: (groupId) => call('groups.info', { groupId }),
     held: () => watchInFlight,
@@ -772,10 +775,12 @@ export function profileGroups(profile: string) {
     const open = view.channel.channelId
     const channelIds = [open, ...view.group.channels.map((c) => c.channelId).filter((id) => id !== open)]
     const token = generation
+    const ask = ++watchAsks
+    const outdated = () => token !== generation || ask !== watchAsks || watching !== target
     moved = open
     askToWatch(target, channelIds, true).then(
       (reply) => {
-        if (token !== generation || watching !== target) return
+        if (outdated()) return
         watchInFlight = false
         queueMicrotask(followOthersNow)
         watchOpenedAt = Date.now()
@@ -784,7 +789,11 @@ export function profileGroups(profile: string) {
         clearWatchRetry()
         const { channels: listed, revision, notLive } = (reply ?? {}) as Partial<GroupWatchReply>
         const channels = Array.isArray(listed) ? listed : []
+        const before = covered
         covered = new Set(channels.map((c) => c.channelId))
+        asked = new Set(channelIds)
+        // What came in a channel between the read that showed it and now was not told: its count is read once.
+        if (before && channels.some((c) => !before.has(c.channelId))) others.read(target)
         noteCoverage(target, notLive)
         // Another channel was opened meanwhile.
         queueMicrotask(follow)
@@ -802,14 +811,16 @@ export function profileGroups(profile: string) {
         // Messages that arrived between the first read and the watch's start are read now, after the shown head.
         if (!details && here && covered.has(shown.channel.channelId)) chat.invalidate()
         if (!missed) return
-        if (details) void state().reread()
-        else
+        if (details) {
+          behind = shown.group.revision
+          void state().reread()
+        } else
           for (const { channelId, maxRead } of channels)
             if (maxRead !== undefined) changed({ groupId: target, channelId, reason: 'read', maxRead })
         state().bumpTransferSignal()
       },
       (error: unknown) => {
-        if (token !== generation || watching !== target) return
+        if (outdated()) return
         watchInFlight = false
         queueMicrotask(followOthersNow)
         covered = null
@@ -829,9 +840,11 @@ export function profileGroups(profile: string) {
   /** `keep`: the Group is still listed, so its watch goes on for its unread counts. */
   function unwatch(keep = false) {
     const groupId = watching
+    const coveredThen = covered ?? []
     const kept = keep && covered && state().groups.find((g) => g.groupId === groupId && !g.unreachable)
     clearWatchRetry()
     watchInFlight = false
+    watchAsks++
     watchOpenedAt = 0
     watchRetryAttempt = 0
     interrupted = false
@@ -839,8 +852,12 @@ export function profileGroups(profile: string) {
     watching = null
     covered = null
     chat.store.setState({ live: 'off' })
-    if (kept) others.adopt(kept.groupId, kept.channels.map((c) => c.channelId))
-    else if (groupId) void request('groups.unwatch', { groupId }).catch(() => {})
+    if (kept) {
+      others.adopt(kept.groupId, [...coveredThen, ...asked])
+      // Its details were not read again before it left the screen, so a channel added meanwhile is not known yet.
+      if (kept.revision === behind) others.read(kept.groupId)
+    } else if (groupId) void request('groups.unwatch', { groupId }).catch(() => {})
+    behind = undefined
   }
   // Follows the Group the window shows. A refresh clears the view for a moment but keeps the target, so it keeps the watch.
   function follow() {
@@ -866,6 +883,10 @@ export function profileGroups(profile: string) {
           noteCoverage(target!, others.length ? { channelIds: others, reason: 'server_update' } : undefined)
           openWatch(target!)
         }
+        // One added while there was no watch: the server says nothing of it, so the running watch is asked to take it up.
+        const group = state().view?.group
+        const lacks = (id: string) => !covered!.has(id) && !asked.has(id) && !state().notLive.get(target!)?.has(id)
+        if (group?.groupId === target && group.channels.some((c) => lacks(c.channelId))) openWatch(target)
       } else if (target && !covered && !watchInFlight && watchRetryTimer === undefined && !pendingReconnect && (live === 'reconnecting' || live === 'full')) {
         openWatch(target)
       }
@@ -993,11 +1014,8 @@ export function profileGroups(profile: string) {
         if (hadUnread) void state().reread()
       }
     } else if (event.reason === 'revision') {
-      if (covered && (event.channelsAdded || event.channelsRemoved)) {
-        const now = new Set([...covered, ...(event.channelsAdded ?? [])])
-        for (const id of event.channelsRemoved ?? []) now.delete(id)
-        covered = now
-      }
+      if (covered) covered = afterRevision(covered, event)
+      asked = afterRevision(asked, event)
       if (view?.group.groupId === event.groupId && event.channelsRemoved?.includes(view.channel.channelId)) {
         // Deleted, or this person is no longer let in: nothing of it is shown while the Group is read again.
         void state().refresh()
@@ -1258,6 +1276,8 @@ export function profileGroups(profile: string) {
     chat.forgetAllHistory()
     // The service or its client restarted: watch again once the Group shows.
     if (watching) unwatch()
+    // The watches of the other Groups went with the connection too, and nothing says so.
+    others.reset()
     chat.outbox.interrupt()
     // The account may have changed while the service was away: `rehost` below asks.
     if (up && ownerTold !== false) chat.holdDrafts()

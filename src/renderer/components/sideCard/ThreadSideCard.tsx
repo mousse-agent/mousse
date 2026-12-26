@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useAppStore } from '../../stores/appStore'
+import { CORNER_CARD_WIDTH } from '../../lib/cornerCardWidth'
 import { chatColumnWidth, useChatWidth } from '../../lib/chatWidth'
 import { useDialogFocus } from '../ui/Modal'
 import { ActionsSection } from './ActionsSection'
@@ -165,7 +166,7 @@ export function ThreadSideCard() {
     <div
       ref={layerRef}
       className={`thread-side-card-layer${overlay ? ' thread-side-card-layer--overlay' : ''}`}
-      style={pinned ? { right: 'auto', width: threadWidth } : undefined}
+      style={{ '--side-card-width': `${CORNER_CARD_WIDTH}px`, ...(pinned ? { right: 'auto', width: threadWidth } : {}) } as CSSProperties}
     >
       {mounted && overlay && (
         <div className="thread-side-card-scrim" data-shown={shown} aria-hidden="true" onClick={closeOverlay} />
