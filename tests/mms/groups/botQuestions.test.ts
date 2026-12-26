@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { questionAsksOf } from '../../../src/shared/bots/personal/questions'
 import { groupAnswerText, groupQuestionText, groupSettlementText, readGroupQuestion, readGroupSettlement, type GroupAnswer } from '../../../src/shared/groupQuestions'
 import type { GroupSendGuard } from '../../../src/mms/groups/GroupService'
@@ -23,6 +23,9 @@ import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from '../../../
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
 import { osVault } from '../../fixtures/osVault'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
+
+// Bots answer in a Group only in a build with Groups.
+vi.mock('../../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
 
 const id = (c: string) => c.repeat(32)
 const [groupId, botId, general, design, ana, ben, eve] = ['a', 'b', 'c', 'd', '1', '2', '3'].map(id)

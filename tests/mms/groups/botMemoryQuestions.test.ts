@@ -11,7 +11,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { questionAsksOf } from '../../../src/shared/bots/personal/questions'
 import { groupAnswerText, readGroupQuestion, readGroupSettlement } from '../../../src/shared/groupQuestions'
 import { GROUP_BOT_METHODS, GROUP_TOOL_MEMORY } from '../../../src/shared/groups'
@@ -23,6 +23,9 @@ import { osVault } from '../../fixtures/osVault'
 import { fileBridgeStore, GroupBotBridge, type GroupBotBridgeState } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { groupMemoryTools } from '../../../src/mms/run/mcp/appTools/groupMemory'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
+
+// Bots answer in a Group only in a build with Groups.
+vi.mock('../../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
 
 const hex = (c: string) => c.repeat(32)
 const [groupId, groupBot, general, ana, ben, accountA, accountB] = ['a', 'c', '3', 'e', 'f', '1', '2'].map(hex)
