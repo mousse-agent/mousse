@@ -2,27 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "fit-toast-stack",
-      "session": "pc-0db3bc-934e92",
-      "machine": "pc-0db3bc",
-      "branch": "fit-toast-stack",
-      "paths": [
-        "src/renderer/components/ui/Toast.tsx",
-        "src/renderer/styles/toast.css",
-        "src/renderer/components/sideCard/sideCard.css",
-        "src/renderer/components/sideCard/sideCardLogic.ts",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/renderer/components/groups/GroupConversation.tsx",
-        "src/renderer/components/changes/ChangesFooter.tsx",
-        "src/renderer/components/sideCard/EditorSshToast.tsx",
-        "src/renderer/components/updates/RemoteUpdateToast.tsx",
-        "tests/renderer/toastAboveChatComposers.test.ts"
-      ],
-      "claimedAt": "2026-12-26T18:55:49.679Z",
-      "expiresAt": "2026-12-26T20:55:49.679Z"
-    },
-    {
       "task": "gmail-app-password-accounts",
       "session": "pc-0db3bc-cf59eb",
       "machine": "pc-0db3bc",
