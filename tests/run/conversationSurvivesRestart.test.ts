@@ -220,6 +220,8 @@ describe('a thread on Claude that a restart cut off', () => {
     await second.d.orch.send('go on', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-2' })
     expect(next.processes).toHaveLength(1)
     expect(next.last.options.resume).toBe(resumes ? SESSION : undefined)
+    // Claude Code outlives a crash until its turn is done: what it still writes stays out of the conversation.
+    expect(Boolean(next.last.options.forkSession)).toBe(resumes && how === 'crash')
     // Resumed, Claude Code has the history itself; a new session gets it in the prompt.
     expect(next.last.text(0).includes('the long job')).toBe(!resumes)
     // It may not have the words it was still writing: they come with the restart note.

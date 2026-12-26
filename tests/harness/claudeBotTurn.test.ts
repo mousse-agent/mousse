@@ -121,14 +121,14 @@ function ownerService(probe: Probe, result: Record<string, unknown> = { subtype:
     })()
     return Object.assign(generator, { close: vi.fn(), interrupt: vi.fn(async () => {}), ...registering(options) }) as unknown as Query
   }
-  const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
+  const serve = () => new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
     query,
     // Live processes are on: a bot turn without the chat's key (`BotAuthority.warm`) still never takes one.
     live: true,
     runAuth: async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }),
     launchConfig: () => ({ binaryPath: binary, env: { USER_VARIABLE: 'from-settings' } })
   })
-  return { service, captured }
+  return { service: serve(), serve, captured }
 }
 
 describe('a bot on the owner\'s own Claude Code entry', () => {
@@ -221,6 +221,18 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     const env = captured.find((entry) => entry.hooks)!.env!
     expect(env).toMatchObject(choices)
     for (const name of Object.keys(excluded)) expect(env, name).not.toHaveProperty(name)
+  })
+
+  it('goes on in a copy of its session after a turn whose end the service before did not see', async () => {
+    const root = temp('claude-copy-root-')
+    const { service, serve, captured } = ownerService(async () => {})
+    const locked: ClaudeBotTurn = { authority: authorityFor(['read'], { root, scratch: temp('claude-copy-scratch-') }), cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const turn = { threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() }
+    await service.chat(turn)
+    const next = serve()
+    next.commitConversation('bot-thread', 'h1')
+    await next.chat({ ...turn, headEntryId: 'h1' })
+    expect(captured.filter((options) => options.hooks).at(-1)).toMatchObject({ resume: 'owner-session', forkSession: true, sessionId: expect.any(String) })
   })
 
   it('runs one query in Claude Code\'s asking mode with the owner\'s sign-in, none of their settings files, and no process of its own to supervise', async () => {
