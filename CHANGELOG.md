@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A computer that another one added over SSH no longer tries to call it back every second, only to be refused.
 - With no AI connected, commands that need none, such as /new and /usage, can be sent again.
 - Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
 - Messages that arrive as a new Group channel opens now show up right away.
