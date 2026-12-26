@@ -55,6 +55,8 @@ There is no ready-made Intel Mac build: 0.3.0 is the last stable release with on
 - Windows file and product versions take only numbers, so a nightly's `Mousse.exe` shows `0.1.2.<run number>` in Explorer. `mousse-cli --version` and Settings show the full version.
 - Nightlies use their own app icon, a periwinkle glass on a raised navy tile, so they are easy to tell apart from stable. Packaging copies `resources/nightly/icon.png` and `icon.ico` over the stable icons when the version is a nightly.
 
+Groups are left out of nightly and stable builds until their first release: nothing here sets `VITE_MOUSSE_GROUPS_PREVIEW` ([how the team turns them on](group-chats.md#groups-are-hidden-for-now)).
+
 Which number to bump, while Mousse is below 1.0:
 
 - **Patch** (`0.1.x`): fixes and features that keep existing data, daemons and peers working.
