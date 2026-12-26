@@ -169,6 +169,8 @@ export interface PhoneSpeechRefusal {
   ok: false
   code: PhoneSpeechErrorCode
   error: string
+  /** This recording may not be sent again: whose device this is has changed. */
+  stopped?: true
 }
 
 export interface PhoneSpeechProviderModel {

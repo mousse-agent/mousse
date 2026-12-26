@@ -68,8 +68,11 @@ interface Recording {
   bytes: number
   /** The device said this is all of it. */
   end: boolean
-  /** See `SpeechSubmitOptions`, of the call that started the work. */
-  stillMay?: () => boolean
+  /** Who had the device when it began, and who has it now. */
+  begunBy: string
+  whose: () => string
+  /** The device changed hands: nothing of it is heard or told any more, and it stays here so that it is not begun again. */
+  stopped?: true
   as?: (data: unknown) => unknown
   /** The window's work; absent until the words are asked for. */
   job?: { answer: Promise<unknown>; stop(): void }
@@ -96,14 +99,14 @@ export interface SpeechSubmitOptions {
   progress(data: unknown): void | Promise<void>
   /** The device that asked, for the window to tell a phone from another computer. */
   from?: SpeechJobCaller
-  /** A recording: whether the device may still have what the window makes of it. Asked before all it is sent. */
-  stillMay?(): boolean
   /** A recording: what the device gets of something the window made of it, asked as it is sent and as it is sent again. */
   as?(data: unknown): unknown
 }
 
 const EMPTY_WAIT: SpeechWaitResult = { jobs: [], cancelled: [] }
-const NOT_ITS_ANY_MORE = 'This recording was stopped, because whose device this is has changed. Say it again.'
+const CHANGED_HANDS: PhoneSpeechRefusal = { ok: false, code: 'failed', error: 'This recording was stopped, because whose device this is has changed. Say it again.', stopped: true }
+/** Recordings whose first person is remembered after they are let go: a device can come back to one much later. */
+const REMEMBERED = 500
 
 /**
  * Hands phone speech requests to an open Mousse window of the same profile and carries the
@@ -116,6 +119,8 @@ export class SpeechRelay {
   private readonly waiters = new Map<string, Waiter>()
   private readonly cancelNotices = new Map<string, Set<string>>()
   private readonly recordings = new Map<string, Recording>()
+  /** By recording, who had its device when it began. */
+  private readonly begunBy = new Map<string, string>()
   private lastWaitAt: number
   private ended = false
 
@@ -269,38 +274,39 @@ export class SpeechRelay {
    * Turns the recording `upload` into text while `node` sends it: a window's words go to `options.progress` as they
    * come, and its text is the answer. Asked again under the same name (the link broke), the new call gets the words so
    * far and goes on; the call before it ends. A link that breaks does not end a call here: `options.signal` does when the
-   * device loses its access, and the recording goes with it.
+   * device loses its access, and the recording goes with it. `whose`: the person who has the device now; it is asked
+   * again before anything is told, and once it is somebody else the recording ends.
    */
   async listen(
     node: string,
     upload: string,
     params: Record<string, unknown>,
-    options: SpeechSubmitOptions
+    options: SpeechSubmitOptions,
+    whose: () => string
   ): Promise<unknown> {
     const key = uploadKey(node, upload)
-    const recording = this.recordings.get(key) ?? this.startRecording(key, node)
+    const recording = this.recordings.get(key) ?? this.startRecording(key, node, whose)
     if (!recording) return refusal('busy', 'Too many recordings are being sent at once.')
-    if (this.lost(recording)) return refusal('failed', NOT_ITS_ANY_MORE)
+    recording.whose = whose
     recording.listener?.leave()
     let leave: () => void = () => undefined
     const left = new Promise<PhoneSpeechRefusal>((resolve) => {
       leave = () => resolve(refusal('failed', 'The request was replaced by a newer one.'))
     })
     const listener = (recording.listener = { progress: options.progress, left, leave })
-    if (!recording.job) {
-      recording.stillMay = options.stillMay
+    if (!recording.job && !this.changedHands(recording)) {
       recording.as = options.as
       recording.job = this.hear(recording, params, options.from)
     }
-    if (recording.words) void Promise.resolve(listener.progress(this.sent(recording, recording.words))).catch(() => undefined)
+    if (recording.words && !this.changedHands(recording)) void Promise.resolve(listener.progress(this.sent(recording, recording.words))).catch(() => undefined)
     this.touch(recording)
     const cancel = (): void => {
       if (recording.listener === listener) this.dropUpload(recording)
     }
     options.signal.addEventListener('abort', cancel, { once: true })
     try {
-      const answer = await Promise.race([recording.job.answer, left])
-      return this.lost(recording) ? refusal('failed', NOT_ITS_ANY_MORE) : answer && this.sent(recording, answer)
+      const answer = await Promise.race([recording.job?.answer, left])
+      return this.changedHands(recording) ? await Promise.race([this.refusedAtEnd(recording), left]) : answer && this.sent(recording, answer)
     } finally {
       options.signal.removeEventListener('abort', cancel)
     }
@@ -316,14 +322,17 @@ export class SpeechRelay {
     upload: string,
     at: number,
     data: Buffer,
-    end: boolean
+    end: boolean,
+    whose: () => string
   ): Promise<PhoneSpeechUploaded | PhoneSpeechRefusal> {
     const key = uploadKey(node, upload)
     const known = this.recordings.get(key)
     // Nothing is held for a recording whose start is not here.
     if (!known && at > 0) return { ok: true, bytes: 0 }
-    const recording = known ?? this.startRecording(key, node)
+    const recording = known ?? this.startRecording(key, node, whose)
     if (!recording) return refusal('busy', 'Too many recordings are being sent at once.')
+    recording.whose = whose
+    this.changedHands(recording)
     if (at > recording.bytes) return { ok: true, bytes: recording.bytes }
     const fresh = data.subarray(recording.bytes - at)
     if (fresh.byteLength && !recording.end) {
@@ -384,11 +393,25 @@ export class SpeechRelay {
     if (recording) this.dropUpload(recording)
   }
 
-  /** Drops a recording whose device may not have what its job says any more (`stillMay`), and says whether it did. */
-  private lost(recording: Recording): boolean {
-    if (!recording.stillMay || recording.stillMay()) return false
-    this.dropUpload(recording)
+  /** Whether the device is somebody else's than when the recording began; then its work ends here, for good. */
+  private changedHands(recording: Recording): boolean {
+    if (recording.stopped) return true
+    if (recording.whose() === recording.begunBy) return false
+    recording.stopped = true
+    recording.words = undefined
+    this.letGo(recording)
+    this.touch(recording)
     return true
+  }
+
+  /**
+   * The no for a recording that changed hands, once the device sent all of it. Told before, a phone or computer from
+   * before `stopped` would send the whole recording again at its end, as the new person's.
+   */
+  private async refusedAtEnd(recording: Recording): Promise<PhoneSpeechRefusal> {
+    while (!recording.end && this.recordings.get(recording.key) === recording)
+      await new Promise<void>((resolve) => recording.waiting.add(resolve))
+    return CHANGED_HANDS
   }
 
   private sent(recording: Recording, data: unknown): unknown {
@@ -399,17 +422,26 @@ export class SpeechRelay {
     if (this.recordings.get(recording.key) !== recording) return
     this.recordings.delete(recording.key)
     recording.idle.cancel()
+    this.letGo(recording)
+  }
+
+  private letGo(recording: Recording): void {
     recording.settled = true
     recording.parts = []
     recording.job?.stop()
     this.wakeReaders(recording)
   }
 
-  private startRecording(key: string, node: string): Recording | undefined {
+  private startRecording(key: string, node: string, whose: () => string): Recording | undefined {
     const open = [...this.recordings.values()].filter((entry) => entry.node === node && !entry.settled)
     if (open.length >= PHONE_SPEECH_MAX_UPLOADS) return undefined
+    const begunBy = this.begunBy.get(key) ?? whose()
+    if (!this.begunBy.has(key)) {
+      this.begunBy.set(key, begunBy)
+      if (this.begunBy.size > REMEMBERED) this.begunBy.delete(this.begunBy.keys().next().value!)
+    }
     const recording: Recording = {
-      key, node, parts: [], read: 0, bytes: 0, end: false, settled: false, waiting: new Set(), idle: { cancel: () => undefined }
+      key, node, begunBy, whose, parts: [], read: 0, bytes: 0, end: false, settled: false, waiting: new Set(), idle: { cancel: () => undefined }
     }
     this.recordings.set(key, recording)
     return recording
@@ -425,7 +457,7 @@ export class SpeechRelay {
     const { answer } = this.start('listen', 'dictation', params, {
       signal: controller.signal,
       progress: async (data) => {
-        if (this.lost(recording)) return
+        if (this.changedHands(recording)) return
         recording.words = data
         this.touch(recording)
         // A device whose link broke asks again; the window works on meanwhile.
