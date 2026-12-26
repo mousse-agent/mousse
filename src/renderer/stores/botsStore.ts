@@ -1141,6 +1141,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       againPictures(remoteBotPicturesOf(botId))
       // Its copies known here are asked for again: kept on this computer as recently shown, or read again if let go.
       recheckRemoteCopies(botId, readRemoteFile)
+      const asked = cacheOf(botId).messages.at(-1)?.seq ?? 0
       try {
         // A bot of another computer names no limit: its computer still sends its newest page, and a copy here, read when
         // it does not answer, comes whole, so a quote of any message the copy holds still lands.
@@ -1156,7 +1157,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
           const first = Math.min(...page.messages.map((message) => message.seq))
           const more = !reachesStart(botId, page)
           const gap = !page.stale && more && (Boolean(current?.stale) || !(current?.messages ?? []).some((message) => message.seq === first))
-          const held = (current?.messages ?? []).filter((message) => !gap || message.seq > first)
+          // A page that reaches the start is the whole chat: a message held when it was asked for that isn't in it was
+          // deleted (the chat was cleared from another device).
+          const whole = !page.stale && !more
+          const held = (current?.messages ?? []).filter((message) => (whole ? message.seq > asked : !gap || message.seq > first))
           // What waits on the owner: the page's `open`, whatever its age, with what came since it was read (newer than
           // its newest message). A copy, which has none, keeps what was held and updates it with the page.
           const newest = Math.max(-Infinity, ...page.messages.map((message) => message.seq))

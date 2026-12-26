@@ -694,6 +694,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With nothing typed, Ctrl+Enter (Cmd+Enter on a Mac) now sends your newest waiting message at once. If it then waits for a command, press it again to stop the command. Before, it sent the oldest queued one.
 - An MCP server that a bot added can now be turned off and deleted in Settings, and if that fails, its row says why.
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
+- After you clear or reset a bot's chat, its old messages no longer stay on your other devices.
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
 - Settings → Devices of another of your computers now looks as it does on that computer. With Full there it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
 - A file you download in the browser panel can now be any size. Before, anything over 50 MB was cancelled, and one whose connection dropped could stay behind half finished.
@@ -701,6 +702,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Switching tabs in Files to a file that is only shown, such as one in an old text encoding, no longer writes its text over the file you came from.
 - A file that is one very long line, such as minified JSON, no longer stalls for seconds at every key in Files.
 - A browser of another computer that you watch or control now stays open when the connection to that computer changes, for example from a relay to your home network. Before, it said the other computer was not connected, and you had to take control again.
+- Messages such as "Saved" or "could not be saved" after a download now show beside the web page in the browser panel. Before, they were hidden behind the page.
 - Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or give it to somebody else: only that computer can undo it.
 - There you can also let in a device that computer only used, with "Let it".
 

@@ -15,37 +15,58 @@ const TOAST_ROOM = 64
 const SETTLE_MS = 100
 /** What has controls a toast must not cover: every message box, and the Changes tab's footer. */
 const AVOID = '.chat-input-area, .changes-footer'
+/** Where a web page lies on the window, in the browser panel or the floating browser. The page is drawn over everything of ours. */
+const PAGES = '.native-browser-viewport, .native-browser-pip'
 
 export interface ToastPlacement {
-  /** At the window's corner, or raised above something there. */
+  /** At the window's corner (or a page's), or raised above something there. */
   at: 'corner' | 'raised'
+  right: number
   bottom: number
   width: number
   maxHeight: number
 }
 
-/** Where the stack goes in a window of this size, given the visible boxes it must avoid. */
-export function placeToasts(
-  viewport: { width: number; height: number },
-  boxes: readonly { top: number; right: number; bottom: number }[]
-): ToastPlacement {
-  const right = viewport.width - EDGE
+export interface Box {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
+/**
+ * Where the stack goes in a window of this size, given the visible boxes it must avoid and the web pages on it: in the
+ * window's corner, or left of a page that leaves no room for a toast there. A page that leaves none to its left either
+ * (a panel wider than the window has since become) has the stack above it, over the panel's tabs and address bar.
+ */
+export function placeToasts(viewport: { width: number; height: number }, boxes: readonly Box[], pages: readonly Box[] = []): ToastPlacement {
+  const edge = viewport.width - EDGE
+  const corner = placeIn(viewport, edge, boxes, pages)
+  const page = pages.find((box) => box.bottom + GAP > viewport.height - corner.bottom - TOAST_ROOM)
+  if (!page) return corner
+  const beside = page.left - EDGE
+  return beside - EDGE >= TOAST_MIN_WIDTH ? placeIn(viewport, beside, boxes) : placeIn(viewport, edge, [...boxes, page])
+}
+
+/** The place clear of `boxes`, with the stack's right edge at `right` and its top below the pages in `over`. */
+function placeIn(viewport: { width: number; height: number }, right: number, boxes: readonly Box[], over: readonly Box[] = []): ToastPlacement {
   let width = Math.min(CORNER_CARD_WIDTH, right - EDGE)
   let bottom = EDGE
   for (const box of boxes) {
-    if (box.bottom <= viewport.height - EDGE - TOAST_ROOM) continue
+    if (box.left >= right || box.bottom <= viewport.height - EDGE - TOAST_ROOM) continue
     const beside = Math.floor(right - GAP - box.right)
     if (beside >= TOAST_MIN_WIDTH) width = Math.min(width, beside)
     else bottom = Math.max(bottom, Math.ceil(viewport.height - box.top + GAP))
   }
   // Never so high that a toast leaves the window.
   bottom = Math.max(EDGE, Math.min(bottom, viewport.height - TOP - TOAST_ROOM))
-  return { at: bottom > EDGE ? 'raised' : 'corner', bottom, width, maxHeight: Math.max(TOAST_ROOM, viewport.height - bottom - TOP) }
+  const top = Math.max(TOP, ...over.map((box) => box.bottom + GAP))
+  return { at: bottom > EDGE ? 'raised' : 'corner', right: viewport.width - right, bottom, width, maxHeight: Math.max(TOAST_ROOM, viewport.height - bottom - top) }
 }
 
 /** What is on screen to avoid: not a hidden pane, nor an inert one behind a dialog, Settings or another view. */
 function toastObstacles(): HTMLElement[] {
-  return [...document.querySelectorAll<HTMLElement>(AVOID)].filter((element) =>
+  return [...document.querySelectorAll<HTMLElement>(`${AVOID}, ${PAGES}`)].filter((element) =>
     !element.closest('[inert]') && element.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) !== false)
 }
 
@@ -53,8 +74,8 @@ function readPlacement(obstacles = toastObstacles()): ToastPlacement {
   const boxes = obstacles.map((element) => ({ element, rect: element.getBoundingClientRect() }))
     .filter(({ rect }) => rect.width > 0 && rect.height > 0)
     // Its own padding beside the message box counts as free room.
-    .map(({ element, rect }) => ({ top: rect.top, bottom: rect.bottom, right: rect.right - (parseFloat(getComputedStyle(element).paddingRight) || 0) }))
-  return placeToasts({ width: window.innerWidth, height: window.innerHeight }, boxes)
+    .map(({ element, rect }) => ({ page: element.matches(PAGES), top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right - (parseFloat(getComputedStyle(element).paddingRight) || 0) }))
+  return placeToasts({ width: window.innerWidth, height: window.innerHeight }, boxes.filter((box) => !box.page), boxes.filter((box) => box.page))
 }
 
 /**
@@ -79,7 +100,7 @@ export function useToastPlacement(): ToastPlacement {
       // A composer sliding to its new width says nothing yet: its end reads again, so the stack never hops up and back.
       if (obstacles.some((element) => element.getAnimations?.().some((motion) => motion instanceof CSSTransition))) return
       const next = readPlacement(obstacles)
-      setPlacement((current) => (current.bottom === next.bottom && current.width === next.width && current.maxHeight === next.maxHeight ? current : next))
+      setPlacement((current) => (current.right === next.right && current.bottom === next.bottom && current.width === next.width && current.maxHeight === next.maxHeight ? current : next))
     }
     read()
     const changes = new MutationObserver(schedule)

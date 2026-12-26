@@ -12,16 +12,15 @@
   z-index: var(--z-floating, 50000);
 }
 
-/* The app's stack; `bottom`, `max-height` and `--toast-width` come from toastPlacement.ts. Its children run upwards from the
+/* The app's stack; `right`, `bottom`, `max-height` and `--toast-width` come from toastPlacement.ts. Its children run upwards from the
    bottom, so a stack taller than its room starts scrolled to the newest toast. */
 .ui-toast-stack {
-  right: 12px;
   display: flex;
   flex-direction: column-reverse;
   box-sizing: content-box;
   width: var(--toast-width);
   gap: 8px;
-  transition: bottom var(--ui-dur-slow, 0.2s) var(--toast-ease);
+  transition: right var(--ui-dur-slow, 0.2s) var(--toast-ease), bottom var(--ui-dur-slow, 0.2s) var(--toast-ease);
 }
 
 /* Open: room around the cards inside the scroller, for their shadow and the scrollbar. */
