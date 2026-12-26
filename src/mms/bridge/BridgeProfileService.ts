@@ -155,16 +155,22 @@ export class BridgeProfileService {
         } catch (error) {
           console.warn('the mark of a handover could not be read', { nodes: given, error: error instanceof Error ? error.message : String(error) })
         }
-        let ended = await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
+        const ended = change.editors || await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
         if (!given.length) return
-        const editors = await this.track(Promise.all([net.editorsHandedOver(given), services.netEngine?.editorsHandedOver(given) ?? true]))
-        ended &&= !editors.includes(false)
         // Cut short by a stop, it stays marked, and the next start ends it.
         if (over()) return
         if (ended && ending) {
-          rt.people.finished(ending)
-          for (const node of given) if (!rt.people.cutShort(node)) retries.delete(node)
-          return peopleChanged()
+          // Only a new editor connection waits for the rest (`EditorTunnels`).
+          rt.people.workEnded(ending)
+          peopleChanged()
+          const editors = await this.track(Promise.all([net.editorsHandedOver(given), services.netEngine?.editorsHandedOver(given) ?? true]))
+          if (over()) return
+          if (!editors.includes(false)) {
+            rt.people.finished(ending)
+            const left = rt.people.handingOver()
+            for (const node of given) if (!left.includes(node)) retries.delete(node)
+            return
+          }
         }
       } catch (error) {
         if (!given.length) throw error
@@ -173,7 +179,8 @@ export class BridgeProfileService {
       // Something failed: the device's work waits, everybody else's goes on, and it is tried again.
       if (over()) return
       rt.people.hold(given)
-      for (const node of given) if (rt.people.cutShort(node)) retryLater(node)
+      const left = rt.people.handingOver()
+      for (const node of given) if (left.includes(node)) retryLater(node)
       peopleChanged()
     }
     const retries = new Map<NodeId, { tries: number; waiting: boolean }>()
@@ -440,8 +447,8 @@ export class BridgeProfileService {
         // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
         routes.pages.dropAll()
       }),
-      rt.people.onChange(({ before, after, nodes }) => {
-        if (before.id !== after?.id) for (const node of nodes) services.speechRelay.handedOver(node)
+      rt.people.onChange(({ before, after, nodes, editors }) => {
+        if (!editors && before.id !== after?.id) for (const node of nodes) services.speechRelay.handedOver(node)
       }),
       rt.people.onChange(peopleChanged)
     ]

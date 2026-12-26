@@ -512,6 +512,8 @@ export interface EditorTunnelOptions {
    * already had the switch on when the endpoint arrived and keeps the server it had. Read for every open.
    */
   useSystemSsh?: (node: NodeId) => boolean
+  /** Resolves once whoever else ends programs of `node`'s person before has: whether all were ended. */
+  handedOverElsewhere?: (node: NodeId) => Promise<boolean>
   /**
    * The devices that may have a tunnel here now: every one on the roster that `refusal` would let in. Everything
    * the endpoint started for any other device is stopped, whatever device that was and whether or not anything here
@@ -711,7 +713,7 @@ export class EditorTunnels implements SessionTunnelPort {
     try {
       if (endpoint) {
         // Or it could reach the editor's server of the person before, or be ended along with it.
-        if ((await this.clearing.get(node)) === false) return refuse('access_lost')
+        if (!(await this.mayServe(node))) return refuse('access_lost')
         // Mousse's own endpoint: no SSH server of the system, nothing to connect to or to vouch for but its key.
         try {
           keys = endpoint.hostKeys()
@@ -1143,6 +1145,12 @@ export class EditorTunnels implements SessionTunnelPort {
         () => false
       )
     this.clearing.set(node, cleared)
+  }
+
+  /** Whether nothing that ends programs of `node` is still on its way, here or elsewhere, and nothing was left behind. */
+  private async mayServe(node: NodeId): Promise<boolean> {
+    const elsewhere = this.options.handedOverElsewhere?.(node).catch(() => false)
+    return (await this.handedOver([node])) && (await elsewhere) !== false
   }
 
   /** Resolves once that is over for `nodes`: whether all of it was ended. */

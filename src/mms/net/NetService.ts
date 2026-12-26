@@ -840,7 +840,7 @@ export class NetService {
         if (!change.again) this.tunnels?.reconcile()
         const given = nodes.filter((node) => changesHands(change.before, node, after?.id))
         for (const node of given) this.tunnels?.handOver(node)
-        if (change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
+        if (!change.editors && change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
         void access.revokePerson(change).catch(() => undefined)
         // Last: a settings file that can't be written keeps nothing above from ending.
         const kept = this.config.editorSystemSshNodes
@@ -2422,7 +2422,7 @@ export class NetService {
     const self = rt.identity.self()
     // A computer that is not enrolled has no device with a right.
     // One that waits has its programs ended by its handover alone, so no sweep finds them after it is let go.
-    const waiting = rt.people.allCutShort()
+    const waiting = rt.people.handingOver()
     if (!self) return waiting
     let subjects: NodeId[]
     try {

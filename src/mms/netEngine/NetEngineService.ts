@@ -2979,6 +2979,8 @@ export class NetEngineService implements EngineDirectoryPort {
       devices: () => peers.all().map((row) => row.localId),
       saysLoopback: (node) => sessions.says(node, LOOPBACK_TUNNEL_FEATURE) === true,
       useSystemSsh: () => net.editorUsesSystemSsh(),
+      // The older networking's part ends the programs of every device, this one's too.
+      handedOver: (node) => net.editorsHandedOver([node]),
       onFirstOpen: (node) => net.editorFirstOpened(node),
       ...(this.editorTest ? { test: this.editorTest } : {})
     })
@@ -3115,11 +3117,11 @@ export class NetEngineService implements EngineDirectoryPort {
     timer.unref?.()
     // Whose a device is, or what they may do: what it opened without the right to it ends at once.
     const release = [
-      rt.people.onChange(({ before, after, nodes, again }) => {
+      rt.people.onChange(({ before, after, nodes, again, editors }) => {
         if (!again) editor.reconcile()
         for (const node of nodes) {
-          if (changesHands(before, node, after?.id)) editor.handOver(node)
-          if (!peers.serving(node)) continue
+          if (changesHands(before, node, after?.id) && peers.get(node)) editor.handOver(node)
+          if (editors || !peers.serving(node)) continue
           // Full is said once it is so, as what is asked for before that is refused; anything less at once.
           const full = after?.level === 'full'
           if (!again && (!after || after.level === 'off')) this.stopServing(node)

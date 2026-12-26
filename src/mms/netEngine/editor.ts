@@ -269,7 +269,7 @@ export class EngineEditor {
   private readonly hostLinks = new WeakMap<EngineConnection, EngineTunnelLink>()
   private readonly clientLinks = new WeakMap<EngineClient, EngineTunnelLink>()
   constructor(options: {
-    rt: Pick<NetRuntime, 'access' | 'audit' | 'keys'>
+    rt: Pick<NetRuntime, 'access' | 'people' | 'audit' | 'keys'>
     /** Where the endpoint's own files go (its account's home on Windows, its host's scratch). */
     directory: string
     rights: EnginePairingRights
@@ -278,6 +278,8 @@ export class EngineEditor {
     /** Whether `node`'s hello said `loopback-tunnel`: only then is it sent a loopback open. */
     saysLoopback?(node: NodeId): boolean
     useSystemSsh(node: NodeId): boolean
+    /** `EditorTunnelOptions.handedOverElsewhere`. */
+    handedOver?(node: NodeId): Promise<boolean>
     onFirstOpen?(node: NodeId): void
     test?: EngineEditorTestOptions
   }) {
@@ -307,8 +309,9 @@ export class EngineEditor {
       clock: systemClock,
       audit,
       refusal: linkRefusal,
-      allowedDevices: () => options.devices().filter((node) => access.waits(node) || !refusalOf(() => refusal(node, 'ssh', false))),
+      allowedDevices: () => options.devices().filter((node) => options.rt.people.handingOver().includes(node) || !refusalOf(() => refusal(node, 'ssh', false))),
       useSystemSsh: (node) => options.useSystemSsh(node),
+      ...(options.handedOver ? { handedOverElsewhere: options.handedOver } : {}),
       ...(endpoint ? { endpoint } : {}),
       transportOf: () => 'engine',
       ...(options.onFirstOpen ? { onFirstOpen: options.onFirstOpen } : {}),

@@ -13,6 +13,8 @@ export interface AccessChange {
   nodes: readonly NodeId[]
   /** The end of an earlier handover is tried again, or is over: nobody's rights changed now. */
   again?: true
+  /** With `again`: only editor programs are left to end; the device is the next person's in everything else. */
+  editors?: true
 }
 
 /** Whoever holds a device nobody was asked about yet: nothing may be done from it. */
@@ -28,7 +30,10 @@ export const changesHands = (before: Person, node: NodeId, to: PersonId | undefi
 // A handover is saved together with a mark, which goes once the work of the person before has ended.
 const MARKS = 'net_unfinished_handovers'
 const MARKS_TABLE = `CREATE TABLE IF NOT EXISTS ${MARKS}(node TEXT PRIMARY KEY, handover TEXT NOT NULL) STRICT`
-const marked = (database: DatabaseSync): NodeId[] => database.prepare(`SELECT node FROM ${MARKS}`).all().map((row) => String(row.node) as NodeId)
+/** Starts a mark of which only the editor programs are left: finding those takes a while, so nothing else waits for it. */
+const EDITORS = 'editors:'
+const marked = (database: DatabaseSync, editors = false): NodeId[] =>
+  database.prepare(`SELECT node,handover FROM ${MARKS}`).all().filter((row) => String(row.handover).startsWith(EDITORS) === editors).map((row) => String(row.node) as NodeId)
 /** The devices whose handover the last run was stopped in, read before the profile's storage is opened. */
 export function handoversCutShort(profileDir: string): NodeId[] {
   return peekNetDatabase(profileDir, (database) =>
@@ -67,9 +72,12 @@ export class SqlitePeople {
   private readonly held: Map<NodeId, boolean>
   /** Set by what ends the work of a person here (`BridgeProfileService`): where nothing does, nothing would let a device go. */
   endsWork = false
+  /** The devices of which only the editor programs of the person before are left: whether they are being ended now. */
+  private readonly editorsLeft: Map<NodeId, boolean>
   constructor(private readonly db: NetDatabase) {
     db.database.exec(MARKS_TABLE)
     this.held = new Map(marked(db.database).map((node) => [node, false]))
+    this.editorsLeft = new Map(marked(db.database, true).map((node) => [node, false]))
     this.byNode = this.read()
   }
 
@@ -218,7 +226,15 @@ export class SqlitePeople {
   }
   /** The end of what `nodes` left going failed: they wait for `resumeHandovers`. */
   hold(nodes: readonly NodeId[]): void {
-    for (const node of nodes) if (this.held.has(node)) this.held.set(node, false)
+    for (const node of nodes) for (const left of [this.held, this.editorsLeft]) if (left.has(node)) left.set(node, false)
+  }
+  /** Every device of which anything of the person before may still be there, their editor programs too. */
+  handingOver(): NodeId[] {
+    return this.endsWork ? [...new Set([...this.held.keys(), ...this.editorsLeft.keys()])] : []
+  }
+  /** All that `handovers` were to end has, but for editor programs: the next person may do all of theirs. */
+  workEnded(handovers: readonly string[]): void {
+    this.settle(handovers, `UPDATE ${MARKS} SET handover='${EDITORS}'||handover WHERE handover=? AND handover NOT LIKE '${EDITORS}%'`)
   }
   /** The handovers of `nodes` whose end is still to come. */
   unfinished(nodes: readonly NodeId[]): string[] {
@@ -227,10 +243,15 @@ export class SqlitePeople {
   }
   /** What `handovers` were to end has ended. A later one of the same device stays. */
   finished(handovers: readonly string[]): void {
+    this.settle(handovers, `DELETE FROM ${MARKS} WHERE handover IN (?1,'${EDITORS}'||?1)`)
+  }
+  private settle(handovers: readonly string[], sql: string): void {
     if (handovers.length) this.db.transaction(() => {
-      for (const handover of handovers) this.db.database.prepare(`DELETE FROM ${MARKS} WHERE handover=?`).run(handover)
+      for (const handover of handovers) this.db.database.prepare(sql).run(handover)
     })
-    const left = new Set(marked(this.db.database))
+    const [left, editors] = [new Set(marked(this.db.database)), marked(this.db.database, true)]
+    for (const node of this.editorsLeft.keys()) if (!editors.includes(node)) this.editorsLeft.delete(node)
+    for (const node of editors) if (!this.editorsLeft.has(node)) this.editorsLeft.set(node, true)
     for (const node of [...this.held.keys()]) {
       if (left.has(node)) continue
       this.held.delete(node)
@@ -245,6 +266,11 @@ export class SqlitePeople {
       if (ending || (only && node !== only)) continue
       this.held.set(node, true)
       this.tell({ before: { id: '', name: '', level: 'full', projects: null }, after: this.byNode.get(node) ?? null, nodes: [node], again: true })
+    }
+    for (const [node, ending] of [...this.editorsLeft]) {
+      if (ending || (only && node !== only)) continue
+      this.editorsLeft.set(node, true)
+      this.tell({ before: { id: '', name: '', level: 'full', projects: null }, after: this.byNode.get(node) ?? null, nodes: [node], again: true, editors: true })
     }
   }
 
