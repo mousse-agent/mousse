@@ -131,6 +131,38 @@ it('starts no recording on a model that was deleted while loaded, lets one that 
   expect(listeners.size).toBe(0)
 })
 
+it('nothing takes the model of a running recording away: no warm-up or use of another model, and no deletion here', async () => {
+  vi.stubGlobal('window', { mousse: { dictation: { nativeListening: true, nativeOpen: async () => ({ id: 5 }), nativeClose: async () => undefined, readLocalModelFile: vi.fn(), onLocalModelStatus: () => () => undefined } } })
+  const samples = () => new Float32Array(SAMPLE_RATE)
+  engine.warmLocalEngine('cohere-transcribe-2-nano')
+  const [recording] = FakeWorker.all
+  const release = engine.holdForRecording('cohere-transcribe-2-nano')
+  recording.finishWarm(0)
+  // Another device gets its model ready: later, as this one is in use.
+  engine.warmLocalEngine('moonshine-base')
+  expect(FakeWorker.all).toHaveLength(1)
+  // It is needed now: it gets a worker beside this one, and each answers its own.
+  const theirs = engine.transcribeLocalSamples('moonshine-base', samples())
+  const other = FakeWorker.all[1]
+  const ours = engine.transcribeLocalSamples('cohere-transcribe-2-nano', samples())
+  other.answer(0, 'theirs')
+  recording.answer(0, 'ours')
+  expect(await Promise.all([theirs, ours])).toEqual(['theirs', 'ours'])
+  engine.unloadIdle()
+  expect([recording.terminated, other.terminated]).toEqual([false, true])
+  expect(engine.localEngineState('cohere-transcribe-2-nano')).toBe('ready')
+  release()
+  expect(recording.terminated).toBe(true)
+
+  // Without a set-aside model a deletion spares the held one too, and disposing ends everything.
+  engine.warmLocalEngine('cohere-transcribe-2-nano')
+  engine.holdForRecording('cohere-transcribe-2-nano')
+  engine.unloadIdle()
+  expect(FakeWorker.all[2].terminated).toBe(false)
+  engine.disposeLocalEngine()
+  expect(FakeWorker.all[2].terminated).toBe(true)
+})
+
 it.each([[true, false], [false, true]])('with the native engine on (%s), a long silence unloads the model of a running recording: %s', async (nativeListening, unloaded) => {
   vi.useFakeTimers()
   vi.stubGlobal('window', { mousse: { dictation: { nativeListening, nativeOpen: async () => ({ id: 5 }), nativeClose: async () => undefined, readLocalModelFile: vi.fn(), onLocalModelStatus: () => () => undefined } } })

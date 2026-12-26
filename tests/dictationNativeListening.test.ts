@@ -243,6 +243,47 @@ describe('the native speech engine in main', () => {
     expect(readFile).toHaveBeenCalledTimes(2)
   })
 
+  it('deletes a model only once a window that was joining its engine has it', async () => {
+    let check: (() => void) | undefined
+    const model = { there: true }
+    const native = listeners({ filePath: async (_id, path) => {
+      if (check === undefined) return path
+      await new Promise<void>((resolve) => { check = resolve })
+      if (!model.there) throw new Error('not downloaded')
+      return path
+    } })
+    const { engine } = await opened(native, owner(1))
+    check = () => undefined
+    const joining = native.open(owner(2), 'cohere')
+    const deleting = native.whileUnread(COHERE_TRANSCRIBE_2_NANO.id, async () => { model.there = false })
+    await settle()
+    expect(model.there).toBe(true)
+    check()
+    const { id } = await joining
+    await deleting
+    expect(model.there).toBe(false)
+    const heard = native.listen(owner(2), id, SPEECH)
+    await settle()
+    engine.answer(6, engine.ids[0], [3])
+    expect(await heard).toEqual({ tokens: [3] })
+  })
+
+  it('deletes nothing while the files of an engine that crashed are still being read', async () => {
+    let read: () => void = () => undefined
+    const reading = new Promise<void>((resolve) => { read = resolve })
+    const native = listeners({ readFile: async () => { await reading; return new Uint8Array() } })
+    const opening = expect(native.open(owner(), 'cohere')).rejects.toThrow('stopped')
+    await settle()
+    FakeEngine.all[0].exit()
+    await opening
+    const remove = vi.fn(async () => undefined)
+    const deleting = native.whileUnread(COHERE_TRANSCRIBE_2_NANO.id, remove)
+    await settle()
+    expect(remove).not.toHaveBeenCalled()
+    read()
+    await deleting
+  })
+
   it('runs one deletion at a time, also after one that failed, and then opens the model again', async () => {
     const native = listeners()
     const order: string[] = []
