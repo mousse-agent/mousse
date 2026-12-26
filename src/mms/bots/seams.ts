@@ -9,7 +9,7 @@ import type { BotModelRows, BotPickMiss } from '../../shared/bots/personal/model
 import type { BotQuestionAsk, BotQuestionStatus } from '../../shared/bots/personal/questions'
 import type { BotCard } from '../../shared/bots/personal/cards'
 import type { BotWakeEvent } from '../../shared/bots/personal/wakes'
-import type { BotJobStopCause } from '../../shared/bots/personal/jobs'
+import type { BotJob, BotJobStopCause } from '../../shared/bots/personal/jobs'
 import type { JobSetupFailure } from '../../shared/bots/personal/jobs'
 import type { BotSandboxPolicy } from '../../shared/bots/personal/sandbox'
 import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../shared/bots/personal/memory'
@@ -411,6 +411,24 @@ export interface BotActivityCalls {
 export type BotDispatchEnd = 'settled' | 'wall' | 'reload' | 'stopped' | 'failed'
 
 /**
+ * What a private chat turn's view of the work that goes on is built from, beside the bot's own work in its situation:
+ * the jobs, and what the owner's messages in this turn point at, resolved from their records. Apart from the jobs, it only
+ * decides what a view too long for its budget shows first: nothing here targets or permits an action.
+ */
+export interface BotChatWork {
+  /** The bot's jobs on threads that still work or wait for a person. */
+  jobs: readonly BotJob[]
+  /** The work and jobs whose own message the owner replies to, by id. */
+  replyTo: readonly string[]
+  /** The work and jobs of the same request as this turn or a message it replies to, by id. */
+  related: readonly string[]
+  /** What the owner wrote in this turn, joined messages included. */
+  words: string
+  /** When the bot's work last took a note, by its id. */
+  touched: Readonly<Record<string, string>>
+}
+
+/**
  * The context packs (bot-context.md §5). WP6 implements; WP2's engine calls at each main dispatch.
  * Each pack is built once per activation and frozen: later dispatches of the same activation get the
  * same text, until a memory save or forget drops the frozen packs.
@@ -418,7 +436,7 @@ export type BotDispatchEnd = 'settled' | 'wall' | 'reload' | 'stopped' | 'failed
 export interface BotContextProvider {
   /** The chat pack, placed in `turnPreamble` right after `clearConversationContext(homeThreadId)`. */
   /** `compact`: a compact turn's (`BotPromptProfile`), with the short memory protocol (`BOT_LOCAL_MEMORY_PROTOCOL`). */
-  chatPreamble(input: { botId: string; activationId: string; compact?: true }): Promise<string>
+  chatPreamble(input: { botId: string; activationId: string; work?: BotChatWork; compact?: true }): Promise<string>
   /**
    * With chat epochs on (docs/plans/bot-context.md §14): the chat turn's pack, the base of a new epoch (`fresh`: the
    * engine clears the home context first) or the delta of the running one (the turn resumes the thread's conversation).
@@ -428,7 +446,12 @@ export interface BotContextProvider {
    * The whole chat pack, built now and not frozen: what a turn on a running epoch is given again after its runtime
    * compacted the conversation (its own pack holds only what was new).
    */
-  chatPackNow?(input: { botId: string; activationId: string; compact?: true }): string
+  chatPackNow?(input: { botId: string; activationId: string; work?: BotChatWork; compact?: true }): string
+  /**
+   * The work that goes on, read now, for a chat turn whose pack was built earlier: a message that joins it, or a turn
+   * that goes on. Empty for a turn that sees none of the owner's chat (a Group mention's).
+   */
+  chatWorkNow?(input: { botId: string; activationId: string; work: BotChatWork }): string
   /**
    * The runtime opened a new conversation in place of the one the turn was to go on in: the whole pack, now the turn's
    * own (a continuation sends it again), and the running epoch goes on from it.

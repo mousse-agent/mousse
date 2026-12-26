@@ -180,7 +180,7 @@ import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification
 import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, GROUP_MEMORY_TOOLS, parseMemoryRef } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
-import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
+import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotChatWork, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
 import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, GROUP_WORDS_LOST, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { EXECUTION_THREAD_ARCHIVED } from '../../data/ThreadDataStore'
 import { GroupWordsUnreadable } from '../store/groupWords'
@@ -3524,7 +3524,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (this.epochsFor(row, selection)) {
           const chosen = { instanceId: selection!.instanceId, model: selection!.model }
           const context = await this.host.context.chatContext!({
-            botId: row.botId, activationId: row.id, start: dispatch.kind === 'start', selection: chosen, side: chatSideOf(row), ...compact,
+            botId: row.botId, activationId: row.id, start: dispatch.kind === 'start', selection: chosen, side: chatSideOf(row), work: this.chatWork(row), ...compact,
             keep: (epoch, digest) => this.epochEnd(row, chosen, epoch, digest, profile === 'compact')
           })
           this.packs.set(row.id, context.text)
@@ -3541,7 +3541,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           }
         } else {
           const pack = row.lane === 'chat'
-            ? await this.host.context.chatPreamble({ botId: row.botId, activationId: row.id, ...compact })
+            ? await this.host.context.chatPreamble({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...compact })
             : await this.host.context.runPreamble({ botId: row.botId, activationId: row.id, ...(row.trigger.kind === 'schedule' ? { scheduleId: row.trigger.scheduleId } : {}), input: row.trigger.input, ...compact })
           this.packs.set(row.id, pack)
           this.packProfiles.set(row.id, profile)
@@ -4311,7 +4311,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const began = dispatch.kind === 'start' ? undefined : this.store.dispatch(row.id, 1)?.startedAt
     const replaced = epoch && !cleared && this.host.context?.chatReplaced ? () => {
       const whole = this.host.context!.chatReplaced!({
-        botId: row.botId, activationId: row.id, side: chatSideOf(row), selection: { instanceId: selection.instanceId, model: selection.model },
+        botId: row.botId, activationId: row.id, side: chatSideOf(row), work: this.chatWork(row), selection: { instanceId: selection.instanceId, model: selection.model },
         ...(profile === 'compact' ? { compact: true as const } : {})
       }).text
       this.packs.set(row.id, whole)
@@ -4553,7 +4553,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const notices = live.deadline - this.now() >= 2 * ACTIVE_TIME_CHUNK_MS ? this.noticesToSteer(row) : undefined
     if (!regive && !notes.length && !ended.length && !notices) return undefined
     const noteText = row.lane === 'chat' ? chatSteerText(notes.map((note) => note.text)) : noteSteerText(notes.map((note) => ({ text: note.text, fromOwner: !botAuthoredNote(note.fromMessage) })))
-    const parts = [...(regive ? [regive] : []), ...(notes.length ? [noteText] : []), ...ended.map(subagentNoticeText), ...(notices ? [notices.text] : [])]
+    // The owner's words may be about any work that goes on now, beside their quote and never in it. A pack given again
+    // here (`regiveText`) holds it already.
+    const work = notes.length && !regive ? this.chatWorkNow(row) : ''
+    const parts = [...(regive ? [regive] : []), ...(notes.length ? [noteText] : []), ...(work ? [work] : []), ...ended.map(subagentNoticeText), ...(notices ? [notices.text] : [])]
     return { text: parts.join('\n\n'), ids: notes.map((note) => note.id), ...(regive ? { regiveFor: live.compactions } : {}), ...(ended.length ? { subagents: ended.map((entry) => entry.childRunId) } : {}), ...(notices ? { notices: notices.ids } : {}), ...(row.lane === 'chat' && this.notesSpoken(notes) ? { spoken: true as const } : {}) }
   }
 
@@ -4584,6 +4587,42 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
+   * What chat turn `row`'s view of the work that goes on is built from (`BotChatWork`): the jobs that still go, and what
+   * the owner's messages in it point at, those that joined it included. A message they reply to is traced to the work or
+   * job that wrote it, and both to their request (`jobRoot`).
+   */
+  private chatWork(row: BotActivationRow): BotChatWork {
+    const messages = this.store.all("SELECT text, reply_to FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' ORDER BY seq DESC", row.botId, row.id)
+    const sources = messages.flatMap((message) => {
+      const target = message.reply_to ? this.store.message(String(message.reply_to)) : undefined
+      return target?.botId === row.botId && target.activationId ? [target.activationId] : []
+    })
+    const jobs = this.store.openJobsOf(row.botId)
+    const memo = new Map<string, string>()
+    const roots = new Set([row.id, ...sources].map((id) => this.jobRoot(id, memo)))
+    const turns = [...jobs.map((job) => ({ id: job.id, from: job.activationId })), ...this.standingWork(row.botId).map((work) => ({ id: work.id, from: work.id }))]
+    const touched = this.store.all('SELECT activation_id, MAX(at) AS at FROM bot_work_notes WHERE bot_id = ? GROUP BY activation_id', row.botId)
+    return {
+      jobs,
+      replyTo: sources.map((id) => /^job:([^:]+)/.exec(this.store.activation(id)?.idempotencyKey ?? '')?.[1] ?? id),
+      related: turns.filter((turn) => turn.from && roots.has(this.jobRoot(turn.from, memo))).map((turn) => turn.id),
+      words: messages.map((message) => String(message.text)).join('\n'),
+      touched: Object.fromEntries(touched.map((note) => [String(note.activation_id), String(note.at)]))
+    }
+  }
+
+  /** The work that goes on as chat turn `row` reads it now, whose pack was built earlier; empty when it can't be read. */
+  private chatWorkNow(row: BotActivationRow): string {
+    if (row.lane !== 'chat' || !this.host.context?.chatWorkNow) return ''
+    try {
+      return this.host.context.chatWorkNow({ botId: row.botId, activationId: row.id, work: this.chatWork(row) })
+    } catch (error) {
+      console.warn('the work of a chat turn could not be read', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+      return ''
+    }
+  }
+
+  /**
    * The activation's memory pack and its request again, for a turn whose context the runtime just compacted: what the
    * first message of the activation carried, which a compaction keeps only as a summary. Read from `bots.db` now, so a
    * message the owner forgot since is not given back.
@@ -4596,7 +4635,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.lane === 'chat' && this.host.context?.chatPackNow) {
       pack = undefined
       try {
-        pack = this.host.context.chatPackNow({ botId: row.botId, activationId: row.id, ...((this.packProfiles.get(row.id) ?? (this.compactPack(row) ? 'compact' : 'full')) === 'compact' ? { compact: true as const } : {}) })
+        pack = this.host.context.chatPackNow({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...((this.packProfiles.get(row.id) ?? (this.compactPack(row) ? 'compact' : 'full')) === 'compact' ? { compact: true as const } : {}) })
       } catch (error) {
         console.warn('the whole pack of a chat turn could not be read after a compaction', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
       }
@@ -11937,11 +11976,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * A dispatch's prompt as the runtime takes it now: in a chat turn's first one, a message from the owner's own bot
    * (the turn's own, or one it took in) whose mark no longer holds (`ownerBotOf`, read now) reads as the plain message
-   * it was queued with, never with the owner's framing it was written with.
+   * it was queued with, never with the owner's framing it was written with. A chat turn that goes on (with messages that
+   * waited for it, after a restart, an answer) keeps its first pack, so the work that goes on is read again beside it.
    */
   private promptNow(row: BotActivationRow, dispatch: BotDispatchRow): string {
     let text = dispatch.prompt.text
-    if (row.lane !== 'chat' || dispatch.n !== 1) return text
+    if (row.lane !== 'chat') return text
+    if (dispatch.n !== 1) return [text, this.chatWorkNow(row)].filter(Boolean).join('\n\n')
     for (const id of [row.id, ...(dispatch.prompt.merged ?? [])]) {
       const turn = this.store.activation(id)
       const mark = turn?.trigger.kind === 'manual' ? turn.trigger.ownerBot : undefined

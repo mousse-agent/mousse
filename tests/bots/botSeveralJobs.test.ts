@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine, NOTE_REPEAT_LINE } from '../../src/mms/bots/activation/BotEngine'
+import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -223,5 +224,90 @@ describe('the bot stays itself through a compaction', () => {
     await finish(f, live.payload, 'completed', { text: 'Done.' })
     expect(f.store.dispatches(work[0]!.workId)).toHaveLength(1)
     expect(chatOf(f, botId)).toHaveLength(rows + 1)
+  })
+})
+
+describe('the chat knows the work that goes on whenever the owner writes', () => {
+  /** The real packs, with the work the service gives them. `resumes`: a runtime that goes on with a conversation, else each turn gets the whole pack. */
+  function realPacks(resumes: boolean) {
+    const { journal, pack } = createProfileBotMemory({
+      memory: { db: f.store.db, log: () => {} }, journal: { readThread: () => ({ messages: [] }), listThreads: () => [] }, activations: f.store,
+      context: { situation: (id) => ({ work: f.bots.listWork(id).now }), jobs: (id, limit, since) => f.store.recentJobs(id, limit, since) }
+    })
+    f.host.journal!.appendInTx = (tx, row) => journal.appendInTx(tx, row)
+    f.host.context = pack
+    f.host.chatResumes = () => resumes
+  }
+  const views = (text = '') => text.match(/^Your work now: .*$/gm) ?? []
+  const says = (text: string, id: string, replyTo?: string) => f.bots.service.chatSend({ botId, text, clientRequestId: id, ...(replyTo ? { replyTo } : {}) })
+  const TITLES = ['Vacuum comparison', 'Tax letter', 'Garden plan', 'Flight to Oslo', 'Piano lessons', 'Roof quotes', 'Birthday dinner', 'Passport renewal', 'Car insurance', 'Book club list']
+  /** Ten pieces of work and a job on a thread, none of which changes after. */
+  async function busy() {
+    const { work } = await handOff(TITLES, 'm1')
+    f.bots.openJob(botId, work[0]!.workId, { threadId: 't-login', title: 'Fix the login', sent: 'Fix the login page.' })
+    return Object.fromEntries(TITLES.map((title, n) => [title, work[n]!.workId]))
+  }
+
+  it.each([['a conversation that goes on', true], ['the whole pack each turn', false]] as const)('%s: a later turn names unchanged work and the job, with what the message is about first', async (_name, resumes) => {
+    realPacks(resumes)
+    const ids = await busy()
+    await finish(f, (await chat('Hello', 'm2')).payload, 'completed', { text: 'Hi.' })
+    const turn = await chat('Is the garden plan ready, and did the login get fixed?', 'm3')
+    expect(turn.prepared.history).toBe(resumes ? 'thread' : 'cleared')
+    const [view, ...more] = views(turn.prepared.preamble)
+    expect(more).toEqual([])
+    expect(view).toContain(`"Garden plan" (${ids['Garden plan']},`)
+    expect(view).toContain('"Fix the login" (mousse://thread/t-login, working)')
+    expect(view).toMatch(/and \d+ more/)
+    // A small addition to the turn, however much runs.
+    expect(view!.length).toBeLessThan(700)
+  })
+
+  it('a message that joins the running reply brings the work it is about, outside the owner\'s quote', async () => {
+    realPacks(true)
+    const ids = await busy()
+    const turn = await chat('How are you?', 'm2')
+    const steer = turn.prepared.steer!
+    steer.attached()
+    await says('Make the passport one urgent.', 'm3')
+    const taken = steer.take()!
+    const quote = taken.text.match(/<mousse_message from="owner"[^>]*>\n([\s\S]*?)\n<\/mousse_message>/)![1]
+    expect(quote).toBe('Make the passport one urgent.')
+    expect(views(taken.text)).toEqual([expect.stringContaining(`"Passport renewal" (${ids['Passport renewal']},`)])
+    // Handed back unread, it goes again with the work as it stands then.
+    steer.handedBack(taken.token)
+    await f.bots.service.workStop(botId, ids['Passport renewal']!, 'local')
+    expect(views(steer.peek())).toEqual([expect.not.stringContaining('Passport renewal')])
+    // With a compaction between, the pack given again holds it: once, not twice.
+    steer.compacted()
+    const again = steer.take()!.text
+    expect(again).toContain('Your context was just summarised')
+    expect(again).toContain('Make the passport one urgent.')
+    expect(views(again)).toHaveLength(1)
+  })
+
+  it('a message the runtime could not take, answered when the turn goes on, has the work as it stands then', async () => {
+    realPacks(true)
+    const ids = await busy()
+    // The owner replies to the tax letter's own message; their words name nothing.
+    const report = f.bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Shall I sign as you?', activationId: ids['Tax letter']!, lane: 'run' })
+    const turn = await chat('How are you?', 'm2')
+    expect(views(turn.prepared.preamble)[0]).not.toContain('Tax letter')
+    await says('Yes, that one.', 'm3', report.id)
+    await finish(f, turn.payload, 'completed', { text: 'Fine.' })
+    const next = await start(f, turn.activation.id, 2)
+    expect(next.prepared.prompt).toContain('Yes, that one.')
+    expect(views(next.prepared.prompt)).toEqual([expect.stringContaining(`"Tax letter" (${ids['Tax letter']},`)])
+    // Read as the turn starts and not kept with it.
+    expect(views(f.store.dispatch(turn.activation.id, 2)!.prompt.text)).toEqual([])
+  })
+
+  it('work itself is never handed the chat\'s list', async () => {
+    realPacks(true)
+    const ids = await busy()
+    const live = await start(f, ids['Tax letter']!)
+    live.prepared.steer!.attached()
+    f.bots.tools.work.note(botId, ids['Tax letter']!, 'Keep it formal.')
+    expect(views(`${live.prepared.preamble}\n${live.prepared.prompt}\n${live.prepared.steer!.peek()}`)).toEqual([])
   })
 })
