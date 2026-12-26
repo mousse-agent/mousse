@@ -69,7 +69,7 @@ Each gets an automated test.
 5. With picked projects, nothing of the others leaves the computer: no name, title, count, search hit or live update. What can't be placed is left out.
 6. A turn runs in its thread's mode. If that isn't possible, it is refused and nothing starts.
 7. Work of two people is never mixed into one turn.
-8. Taking a level away ends what that person has going at once: open views and terminals, running turns, queued messages, goals, schedules, and the "Always allow" rules they made.
+8. Taking a level away, or giving the device to somebody else, ends what that person has going at once: open views and terminals, running turns, queued messages, goals, schedules, and the "Always allow" rules they made. Whoever gets the device is given no answer that was saved for the person before. Saying for the first time whose a device is ends nothing.
 9. Everything works without an account.
 10. Every change and every refusal is logged where it arrived: which computer, whose, which thread. The same refusal again within the hour writes nothing, so nobody can make this computer write at every call. A thread in a project somebody may not see is answered as one that isn't there, and that isn't logged as a refusal.
 

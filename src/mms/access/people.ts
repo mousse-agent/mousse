@@ -20,7 +20,7 @@ import { withRealName } from '../bridge/deviceNicknames'
 import type { PeerRow } from '../bridge/peers'
 import { pairingsOf, removeDevice } from '../bridge/routed/deviceRuns'
 import type { MmsProfileServices } from '../MmsProfileServices'
-import { isUnplaced, type SqlitePeople } from '../net/store/people'
+import { changesHands, isUnplaced, type SqlitePeople } from '../net/store/people'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { endsOf } from './revokePerson'
 
@@ -125,7 +125,7 @@ export class PeopleHost {
     }
   }
 
-  /** What `change` would end here: the work of each device whose person has Full now and would not after it. */
+  /** What `change` would end here: the work of each device whose person has Full now, and would not after it or no longer holds it. */
   ends(caller: NodeId | undefined, change: PeopleChange): PersonEnds {
     const store = this.requireMine(caller)
     const after: Level | undefined =
@@ -133,7 +133,13 @@ export class PeopleHost {
       : 'device' in change ? (typeof change.whose === 'string' ? store.person(change.whose)?.level : change.whose.level)
       : change.level
     const nodes = 'person' in change ? store.nodesOf(change.person) : pairingsOf(this.services, change.device as NodeId)
-    const loses = after === undefined || after === 'full' ? [] : nodes.filter((node) => store.personOf(node).level === 'full')
+    const whose = 'whose' in change ? change.whose : undefined
+    const ends = (node: NodeId): boolean => {
+      const person = store.personOf(node)
+      if (person.level !== 'full') return false
+      return after !== 'full' || (whose !== undefined && changesHands(person, node, typeof whose === 'string' ? whose : undefined))
+    }
+    const loses = after === undefined ? [] : nodes.filter(ends)
     return endsOf(this.services, loses)
   }
 

@@ -9,7 +9,7 @@ import { systemClock } from '../../../src/mms/net/clock'
 import type { IdentityService } from '../../../src/mms/net/contracts'
 import { NetDatabase } from '../../../src/mms/net/store/database'
 import { SqliteExecutionLedger } from '../../../src/mms/net/store/executions'
-import { DurableRpcDispatcher } from '../../../src/mms/net/sync/rpcDispatcher'
+import { DurableRpcDispatcher, RpcRefusal } from '../../../src/mms/net/sync/rpcDispatcher'
 import { newId, type NodeDelegation, type Roster } from '../../../src/shared/net'
 import { makeTempDir } from '../harness/tmp'
 
@@ -37,7 +37,7 @@ function computer() {
   /** The chat, kept across restarts: message id by request id. */
   const saved = new Map<string, string>()
   let runs = 0
-  const start = (options: { stopAfterSave?: boolean; stopBeforeSave?: boolean; recover?: boolean } = {}) => {
+  const start = (options: { stopAfterSave?: boolean; stopBeforeSave?: boolean; recover?: boolean; refuse?: boolean } = {}) => {
     const db = new NetDatabase({ profileDir: dir })
     let closed = false
     const crash = () => {
@@ -59,6 +59,7 @@ function computer() {
       handle: async (params) => {
         runs += 1
         const { clientRequestId } = params as { clientRequestId: string }
+        if (options.refuse) throw new RpcRefusal('conflict', 'model_unavailable')
         if (options.stopBeforeSave) return stopped
         if (!saved.has(clientRequestId)) saved.set(clientRequestId, `m${saved.size + 1}`)
         // The computer stops after the message is saved, before the call is answered or recorded as done.
@@ -83,7 +84,7 @@ function computer() {
         progress() {}
       })
     const stateOf = (idem: string) => executions.find({ scope: node, target: 'test.send', trigger: idem })?.state
-    return { call, stateOf, crash, stop }
+    return { call, stateOf, crash, stop, handOver: () => rpc.handOver(node), newGrant: () => db.database.exec('DELETE FROM net_rpc_aliases') }
   }
   return { start, saved, runs: () => runs }
 }
@@ -136,6 +137,57 @@ describe('a retry of a send whose computer stopped while it ran', () => {
 
     const after = c.start({ recover: false })
     await expect(after.call('req-3', 'req-3')).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(c.runs()).toBe(1)
+  })
+
+  it('is told nothing once the device is somebody else’s, over a restart too, and nothing runs twice', async () => {
+    const c = computer()
+    const first = c.start()
+    await first.call('done', 'done')
+    first.crash()
+    const before = c.start({ stopAfterSave: true })
+    void before.call('cut', 'cut').catch(() => undefined)
+    await new Promise((resolve) => setImmediate(resolve))
+    before.crash()
+
+    const given = c.start()
+    given.handOver()
+    given.crash()
+    const after = c.start()
+    // A new grant of the pairing forgets which requests it made (`EnginePeerStore.updateReleasing`), not that they were made.
+    after.newGrant()
+    for (const key of ['done', 'cut']) await expect(after.call(key, key), key).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(c.runs()).toBe(2)
+    // What the next person asks is theirs.
+    await expect(after.call('new', 'new')).resolves.toEqual({ message: 'm3' })
+    await expect(after.call('new', 'new')).resolves.toEqual({ message: 'm3' })
+  })
+
+  it('is told nothing of one that was still running when this computer stopped after the handover, nor why one was refused', async () => {
+    const c = computer()
+    const refusing = c.start({ refuse: true })
+    await expect(refusing.call('no', 'no')).rejects.toMatchObject({ code: 'conflict', details: { reason: 'model_unavailable' } })
+    refusing.crash()
+    const before = c.start({ stopAfterSave: true })
+    void before.call('cut', 'cut').catch(() => undefined)
+    await new Promise((resolve) => setImmediate(resolve))
+    before.handOver()
+    before.crash()
+
+    const after = c.start()
+    for (const key of ['no', 'cut']) await expect(after.call(key, key), key).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(c.runs()).toBe(2)
+  })
+
+  it('is told nothing of one that still ran when the device went to somebody else', async () => {
+    const c = computer()
+    const { call, handOver, stop } = c.start({ stopAfterSave: true })
+    const running = call('cut', 'cut')
+    await new Promise((resolve) => setImmediate(resolve))
+    handOver()
+    stop()
+    await expect(running).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    await expect(call('cut', 'cut')).rejects.toMatchObject({ code: 'outcome_uncertain' })
     expect(c.runs()).toBe(1)
   })
 })

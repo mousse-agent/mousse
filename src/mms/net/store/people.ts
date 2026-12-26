@@ -16,6 +16,11 @@ export interface AccessChange {
 const nobody = (node: NodeId): Person => ({ id: node, name: '', level: 'off', projects: null })
 /** `node` is in nobody's hands: its person stands only for what it could do before there were people. */
 export const isUnplaced = (person: Person, node: NodeId): boolean => person.id === node
+/**
+ * Whether `node`, which `before` holds, goes to somebody else when `to` has it (undefined: nobody, or somebody new).
+ * Saying for the first time whose a device is hands it to no one: whoever held it still does.
+ */
+export const changesHands = (before: Person, node: NodeId, to: PersonId | undefined): boolean => !isUnplaced(before, node) && before.id !== to
 
 const PERSON_OF = 'SELECT p.id,p.name,p.level,p.projects FROM net_node_person n JOIN net_person p ON p.id=n.person WHERE n.node=?'
 /**
@@ -44,12 +49,20 @@ function toPerson(row: Record<string, unknown>): Person {
 export class SqlitePeople {
   private byNode = new Map<string, Person>()
   private readonly listeners = new Set<(change: AccessChange) => void>()
+  private readonly handed = new Map<NodeId, number>()
   constructor(private readonly db: NetDatabase) {
     this.byNode = this.read()
   }
 
   personOf(node: NodeId): Person {
     return this.byNode.get(node) ?? nobody(node)
+  }
+  /**
+   * How often `node` went to somebody else since the start. Work that waits before it begins compares it, so what one
+   * person asked for never begins once the device is another's, nor when it came back meanwhile.
+   */
+  handovers(node: NodeId): number {
+    return this.handed.get(node) ?? 0
   }
   /** Whether anything is known of whose `node` is: false for one that was paired and not placed. */
   known(node: NodeId): boolean {
@@ -141,6 +154,7 @@ export class SqlitePeople {
       const before = was.get(node) ?? nobody(node)
       const after = this.byNode.get(node) ?? null
       if (after && same(before, after)) continue
+      if (changesHands(before, node, after?.id)) this.handed.set(node, this.handovers(node) + 1)
       const key = `${before.id}\n${after?.id ?? ''}`
       const change = changes.get(key) ?? { before, after, nodes: [] }
       change.nodes.push(node)

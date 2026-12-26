@@ -16,6 +16,8 @@ describe('the turns a device causes', () => {
     vi.spyOn(t.owner.orchestrator, 'enqueueAndDrain').mockImplementation(
       async (threadId, input, opts) => t.owner.orchestrator.enqueueForThread(threadId, input, opts)
     )
+    // Somebody else's, who writes with Full.
+    t.may('full')
     await t.dispatch('queue.enqueue', {
       threadId: t.qualified(thread.id),
       content: 'left',
@@ -23,7 +25,6 @@ describe('the turns a device causes', () => {
     })
     expect(t.owner.orchestrator.listQueue(thread.id).map((row) => row.content)).toEqual(['left'])
     // Off is written straight to the table and nothing hears of it, as when Bridge was off or the daemon restarted.
-    t.may('full')
     const closed = vi.spyOn(t.owner.net.runtime().access, 'revokePerson').mockResolvedValue()
     t.owner.net
       .runtime()

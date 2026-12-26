@@ -1096,6 +1096,8 @@ export function remoteBotMethods(options: {
   bots(): RemoteBotsPort | undefined
   /** The bots' browsers, as the phone apps and other computers read and use them (`legacyBotBrowser.ts`). */
   legacyBrowser?: Pick<LegacyBotBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
+  /** How often a device went to somebody else (`SqlitePeople.handovers`). */
+  handovers?(node: RpcContext['caller']['node']): number
   /** Which bots the calling device sees (`BotReachPort`). Absent (tests of other things only): every one. */
   reach?: Pick<BotReachPort, 'canReach'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'isPhone' | 'enrolledPhone'>>
   /**
@@ -1475,6 +1477,7 @@ export function remoteBotMethods(options: {
     },
     method('bots.memory.list', async (p, port) => port.memoryList(botId(p))),
     method('bots.chat.send', async (p, port, context) => {
+      const handovers = options.handovers?.(context.caller.node)
       const staged = (p.staged as string[] | undefined) ?? []
       const sent = (p.sent as Array<{ stage: string; name: string }> | undefined) ?? []
       const ids = sent.map((file) => file.stage)
@@ -1497,6 +1500,7 @@ export function remoteBotMethods(options: {
           ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}),
           ...(typeof p.questionId === 'string' ? { questionId: p.questionId } : {}),
           ...(p.spoken === true ? { spoken: true as const } : {}),
+          given: () => options.handovers?.(context.caller.node) !== handovers,
           // The device it came from: a message still queued when the device loses the bot is not delivered. One whose
           // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`), carrying back the
           // run token of a message from the window that holds that chat's grant.

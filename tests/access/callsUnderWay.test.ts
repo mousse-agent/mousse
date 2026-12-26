@@ -82,6 +82,21 @@ it.each(['engine', 'net'] as const)('no longer Full, over the %s networking: the
   expect(await refusal(session.rpc(LIST, {}, { id: newId('rpc'), deadlineMs: 15_000 }))).toBe('answered')
 }, 120_000)
 
+it('given to somebody else with Full: every call under way stops, and the change’s answer is none', async () => {
+  const t = await linked()
+  const people = peopleOf(t.owner)
+  letThem(people, t.callerNode, 'full')
+  const going = hold(t.owner)
+  const answers = Object.entries(CALLS).map(([name, params]) =>
+    [name, refusal(t.caller.netEngine.client(t.node).rpc(name, params, { id: newId('rpc'), ...(name === FETCH ? { idem: newId('rpc') } : {}), deadlineMs: 60_000 }))] as const)
+  await vi.waitFor(() => expect(going.size).toBe(answers.length), { timeout: 15_000 })
+  people.place([t.callerNode], { name: 'Sam', level: 'full' })
+  expect([...going.values()].map(({ context }) => context.signal.aborted)).toEqual(answers.map(() => true))
+  for (const { finish } of going.values()) finish()
+  expect(await answers.find(([name]) => name === FETCH)![1]).toBe('outcome_uncertain')
+  vi.restoreAllMocks()
+}, 120_000)
+
 it.each(['engine', 'net'] as const)('a long answer over the %s networking is let go of when its reader’s level or projects change', async (network) => {
   const t = network === 'engine' ? await linked() : await linkedOverOldNet()
   const people = peopleOf(t.owner)

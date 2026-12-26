@@ -32,6 +32,8 @@ interface OmittedResult {
   sha256: string
   bytes: number
 }
+/** What is kept of an answer whose device went to somebody else. */
+const WITHHELD: OmittedResult = { $ledger: 'omitted', sha256: '', bytes: 0 }
 const isOmittedResult = (value: unknown): value is OmittedResult =>
   typeof value === 'object' &&
   value !== null &&
@@ -49,7 +51,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
   private registry = new Map<string, RpcMethod>()
   private running = new Map<
     string,
-    { controller: AbortController; caller: NodeId; done: Promise<void> }
+    { controller: AbortController; caller: NodeId; done: Promise<void>; handedOver?: true }
   >()
   /** Every call being answered, reads too. */
   private readonly underWay = new Set<{ name: string; caller: RpcCaller; capability: NodeCapability; stop: AbortController }>()
@@ -261,7 +263,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       return outcome
     })
     const recovering = outcome.kind === 'duplicate' && outcome.record.state === 'uncertain' &&
-      method.recover !== undefined && !this.running.has(outcome.record.id)
+      method.recover !== undefined && !this.running.has(outcome.record.id) && !isOmittedResult(outcome.record.result)
     if (outcome.kind === 'duplicate' && !recovering) {
       if (method.recover && outcome.record.state === 'completed')
         method.authorizeResult?.(outcome.record.id, context.caller, outcome.record.result)
@@ -367,8 +369,14 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         : new NetError('outcome_uncertain', undefined, { cause: error })
     } finally {
       context.signal.removeEventListener('abort', abort)
+      const handedOver = this.running.get(id)?.handedOver
       this.running.delete(id)
-      settle()
+      try {
+        // What it still came to is the previous person's as well.
+        if (handedOver) this.options.executions.withhold(context.caller.node, WITHHELD, id)
+      } finally {
+        settle()
+      }
     }
   }
   /**
@@ -438,6 +446,16 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         stop.abort()
       }
     }
+  }
+  /**
+   * `node` is somebody else's now: every call under way for it stops, and what its earlier requests were answered is
+   * given to nobody, on a retry either. The requests stay known, so none of them runs a second time. Kept in the
+   * ledger's own rows, which outlive a new grant of the pairing, and as an older build reads it too.
+   */
+  handOver(node: NodeId): void {
+    for (const { caller, stop } of this.underWay) if (caller.node === node) stop.abort()
+    for (const entry of this.running.values()) if (entry.caller === node) entry.handedOver = true
+    this.options.executions.withhold(node, WITHHELD)
   }
   private alias(
     id: RpcId,
