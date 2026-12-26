@@ -26,18 +26,6 @@
       "expiresAt": "2026-12-26T22:47:22.468Z"
     },
     {
-      "task": "groups-profile-startup",
-      "session": "pc-0db3bc-aa98d5",
-      "machine": "pc-0db3bc",
-      "branch": "groups-profile-startup",
-      "paths": [
-        "src/mms/groups/GroupService.ts",
-        "tests/mms/groups/transport.test.ts"
-      ],
-      "claimedAt": "2026-12-26T20:10:45.285Z",
-      "expiresAt": "2026-12-26T22:10:45.285Z"
-    },
-    {
       "task": "groups-read-recovery",
       "session": "pc-0db3bc-0acb5d",
       "machine": "pc-0db3bc",
