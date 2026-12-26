@@ -157,7 +157,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
             <button type="button" className="settings-btn" onClick={() => losing.answer(false)}>
               Cancel
             </button>
-            <button type="button" className="settings-btn danger-fill" onClick={() => losing.answer(true)}>
+            <button type="button" className="settings-btn danger" onClick={() => losing.answer(true)}>
               {losing.action}
             </button>
           </div>
