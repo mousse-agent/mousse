@@ -1,23 +1,35 @@
-import type { GroupInfo, GroupWatchEvent } from '../../shared/groups'
+import type { GroupInfo, GroupNotLive, GroupWatchEvent, GroupWatchReply } from '../../shared/groups'
 
 const RETRY_FIRST_MS = 2_000
 const RETRY_LONGEST_MS = 5 * 60_000
 
+/** The channels of a running watch after the Group changed: it took up the added ones by itself. */
+export function afterRevision(channelIds: ReadonlySet<string>, event: Extract<GroupWatchEvent, { reason: 'revision' }>): ReadonlySet<string> {
+  if (!event.channelsAdded && !event.channelsRemoved) return channelIds
+  const now = new Set([...channelIds, ...(event.channelsAdded ?? [])])
+  for (const id of event.channelsRemoved ?? []) now.delete(id)
+  return now
+}
+
 /**
  * Live updates of the Groups this window lists but does not show, for their unread counts. A Group is read once after its
- * watch starts and once for each word about it, never on a timer. A lost connection is tried again after growing waits;
+ * watch starts and once for each word about it, never on a timer. A channel that read shows and its watch was not asked
+ * for is asked for once. A lost connection is tried again after growing waits;
  * a refused watch and a failed read wait for `wake`. One request goes out at a time, and none while `held()`: the shown Group comes first.
  */
 export function otherGroups(deps: {
-  watch: (groupId: string, channelIds: string[]) => Promise<unknown>
+  watch: (groupId: string, channelIds: string[]) => Promise<Partial<GroupWatchReply> | null>
+  /** What the server can't keep live, as the watch that counts now was answered. */
+  note: (groupId: string, notLive?: GroupNotLive) => void
   unwatch: (groupId: string) => void
   read: (groupId: string) => Promise<GroupInfo>
   show: (info: GroupInfo) => void
   held: () => boolean
 }) {
   // `lost` waits for the timer, `refused` for a word.
+  // `channelIds`: those asked for, and those the running watch took up or let go of since.
   // `reread`: its channels were read again because this list of them was refused.
-  const watches = new Map<string, { channelIds: string[]; state: 'due' | 'on' | 'lost' | 'refused'; reread?: boolean }>()
+  const watches = new Map<string, { channelIds: ReadonlySet<string>; state: 'due' | 'on' | 'lost' | 'refused'; reread?: boolean }>()
   const unread = new Set<string>()
   // Reads that failed: done at the next word about the Group, or at `wake`.
   const owed = new Set<string>()
@@ -61,8 +73,9 @@ export function otherGroups(deps: {
     // An end can arrive before this answer is handled here.
     watch.state = 'on'
     try {
-      await deps.watch(id, watch.channelIds)
+      const reply = await deps.watch(id, [...watch.channelIds])
       if (started !== era || watches.get(id) !== watch || watch.state !== 'on') return true
+      deps.note(id, reply?.notLive)
       attempt = 0
       unread.add(id)
     } catch (error) {
@@ -101,15 +114,15 @@ export function otherGroups(deps: {
       for (const { groupId, channelIds } of groups)
         if (groupId !== shown && channelIds.length) {
           const watch = watches.get(groupId)
-          // Refused with other channels than it has now. A running watch hears of its new ones by itself.
-          const changed = watch && watch.state !== 'on' && (watch.channelIds.length !== channelIds.length || channelIds.some((id) => !watch.channelIds.includes(id)))
-          if (!watch || changed) watches.set(groupId, { channelIds, state: 'due' })
+          // A running watch hears of channels added since it started, but not of one added while there was none.
+          const changed = watch && (channelIds.some((id) => !watch.channelIds.has(id)) || (watch.state !== 'on' && watch.channelIds.size !== channelIds.length))
+          if (!watch || changed) watches.set(groupId, { channelIds: new Set(channelIds), state: 'due' })
         }
       void work()
     },
-    /** The window no longer shows this Group; its watch goes on here. */
-    adopt(groupId: string, channelIds: string[]) {
-      watches.set(groupId, { channelIds, state: 'on' })
+    /** The window no longer shows this Group; its watch, which was asked for these channels, goes on here. */
+    adopt(groupId: string, channelIds: Iterable<string>) {
+      watches.set(groupId, { channelIds: new Set(channelIds), state: 'on' })
     },
     changed(event: GroupWatchEvent) {
       const watch = watches.get(event.groupId)
@@ -117,7 +130,10 @@ export function otherGroups(deps: {
       if (event.reason === 'ended') {
         if (event.error === 'access_denied' || event.error === 'trust_failed') this.refused(event.groupId)
         watch.state = event.error === 'unwatched' ? 'refused' : lost(event.error)
-      } else this.read(event.groupId)
+      } else {
+        if (event.reason === 'revision') watch.channelIds = afterRevision(watch.channelIds, event)
+        this.read(event.groupId)
+      }
     },
     /** The Group's counts may have changed. */
     read(groupId: string) {
