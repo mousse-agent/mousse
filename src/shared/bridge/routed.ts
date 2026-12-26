@@ -89,7 +89,8 @@ export interface RoutedRow {
   /**
    * A change kept nowhere and safe to send again as it is, so it stays out of the ledger like a read: a thread browser's
    * hold (renewed every few seconds and answered with where it is) and its input (each carries its own number, which the
-   * browser applies once), as a bot's browser's are.
+   * browser applies once), as a bot's browser's are, and getting a thread's agent ready (`thread.prepare`), where each
+   * call starts the same time again.
    */
   live?: true
   /** Only a call that names an absolute `path` of the owner (`projects.open`, a clone's folder, browsing folders) may. */
@@ -412,6 +413,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   // Whether each file a reply hands is as handed, changed since, or no longer there, for its chips.
   'thread.handedFileStates': read('thread', ['threadId', 'messageId'], KEYS, { required: ['messageId'] }),
+  // Voice chat opened on the thread, or its last reply was just played (`thread.prepare` of the phone API): its agent is
+  // made ready. It needs what a send needs, and keeps nothing: each call counts, and a repeated one does no harm.
+  'thread.prepare': chat('thread', ['threadId'], KEYS, { via: 'backend', durable: false, live: true }),
   'orchestrator.isTurnActive': read('thread', ['threadId'], KEYS),
   'orchestrator.contextUsage': read('thread', ['threadId', 'draftInput', 'mode'], KEYS),
   'orchestrator.pendingQuestions': read('thread', ['threadId'], KEYS),

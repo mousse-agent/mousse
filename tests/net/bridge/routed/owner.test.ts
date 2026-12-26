@@ -18,6 +18,8 @@ import { ThreadActionService } from '../../../../src/mms/actions/ThreadActionSer
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import { withBuiltInAgents } from '../../../../src/mms/run/testkit/harness'
 import { cleanup, fixture, resources } from '../hub/fixture'
+import { letThem } from '../../../access/people'
+import { routedOwner } from './routedFixture'
 import { holdTurn, scriptTurns } from './routerFixture'
 
 afterEach(cleanup)
@@ -111,6 +113,47 @@ describe('the routed methods the owner registers', () => {
     expect(() => validateRoutedParams('orchestrator.steer', row, { ...steer, spoken: true })).not.toThrow()
     expect(() => validateRoutedParams('orchestrator.steer', row, { ...steer, spoken: true, [ROUTED_AGENT_KEY]: agent }))
       .toThrow(expect.objectContaining({ code: 'bad_request' }))
+  })
+})
+
+describe('getting a chat ready before somebody speaks, as a phone paired over the newer networking asks', () => {
+  it('makes a thread ready on each call and keeps nothing of it; whoever may only read is refused', async () => {
+    const o = await routedOwner()
+    const prepared = vi.spyOn(o.f.mms.orchestrator, 'prepareThread').mockImplementation(() => undefined)
+    const { id } = o.thread('Voice')
+    const rows = () => (o.f.targetDb.database.prepare('SELECT count(*) AS n FROM net_executions').get() as { n: number }).n
+    const before = rows()
+    expect(await o.ok('thread.prepare', { threadId: id })).toEqual({ ok: true })
+    expect(await o.ok('thread.prepare', { threadId: id })).toEqual({ ok: true })
+    expect(prepared.mock.calls).toEqual([[id], [id]])
+    expect(rows()).toBe(before)
+    expect(o.f.mms.orchestrator.getMessagesForPersistence(id)).toEqual([])
+    const refused = async (params: Record<string, unknown>) => {
+      try {
+        const reply = await o.call('thread.prepare', params)
+        return reply.ok ? 'answered' : reply.error.code
+      } catch (error) {
+        return (error as { code?: string }).code
+      }
+    }
+    expect(await refused({ threadId: 'elsewhere' })).toBe('thread_not_found')
+    expect(await refused({ threadId: id, content: 'hi' })).toBe('bad_request')
+    letThem(o.f.people, o.f.callerNode, 'read')
+    expect(await refused({ threadId: id })).toBe('forbidden')
+    letThem(o.f.people, o.f.callerNode, 'off')
+    expect(await refused({ threadId: id })).toBe('forbidden')
+    expect(prepared).toHaveBeenCalledTimes(2)
+  })
+
+  it("makes a bot's chat ready the same way", async () => {
+    const o = await routedOwner({ bots: {} })
+    const prepared = vi.spyOn(o.bots!.f.bots.service, 'chatPrepare').mockImplementation(() => undefined)
+    const ask = () => o.f.caller().rpc('bots.chat.prepare', { botId: o.bots!.botId }, { id: newId('rpc'), deadlineMs: 20_000 })
+    expect(await ask()).toEqual({ ok: true })
+    expect(prepared.mock.calls).toEqual([[o.bots!.botId]])
+    letThem(o.f.people, o.f.callerNode, 'read')
+    await expect(ask()).rejects.toMatchObject({ code: 'forbidden' })
+    expect(prepared).toHaveBeenCalledTimes(1)
   })
 })
 

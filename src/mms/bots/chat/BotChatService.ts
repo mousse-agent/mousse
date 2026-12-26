@@ -1150,6 +1150,12 @@ export class BotChatService {
     return row?.clientRequestId ? row.botId : undefined
   }
 
+  /** `bots.chat.prepare`: the owner is about to talk to the bot (`BotEngine.prepareChat`). Writes and sends nothing. */
+  chatPrepare(botId: string): void {
+    this.engine.definitionOf(botId)
+    this.engine.prepareChat(botId)
+  }
+
   async chatAccept(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {
     const { message, started } = await this.send(input)
     void started.catch((error: unknown) => {

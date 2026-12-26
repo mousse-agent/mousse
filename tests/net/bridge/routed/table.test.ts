@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { bridgeRemoteMethodNames } from '../../../../src/mms/bridge/remote/capabilities'
 import { ROUTED_AGENT_KEY, ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_SCHEDULE_METHODS, ROUTED_AGENT_METHODS, ROUTED_FORBIDDEN_KEYS, routedKeyForbidden, ROUTED_HELD_SEND_METHOD, ROUTED_METHODS, ROUTED_STAGED_KEY, ROUTED_TRANSPORT_METHODS, classifyRoutedMethod, routedKeysAt, routedVersions, type RoutedRow } from '../../../../src/shared/bridge/routed'
 
 const VERSIONS_FILE = fileURLToPath(new URL('./routedVersions.json', import.meta.url))
@@ -104,6 +105,20 @@ const snapshotOf = (table: Readonly<Record<string, RoutedRow>>): Snapshot =>
   )
 
 describe('the routed method table', () => {
+  // `net.info` names the phone methods (`remote`) over both networks, and a phone paired over the newer one calls each as
+  // `routed.<method>`: one without a row is offered and then refused as `forbidden`.
+  it('serves every phone method over the newer networking too, but those named here', () => {
+    const missing = bridgeRemoteMethodNames().filter((method) => !Object.hasOwn(ROUTED_METHODS, method))
+    expect(missing.sort()).toEqual([
+      // Sent as `routed.stage.*` and `routed.page` there.
+      'attachments.stage',
+      'reply.page',
+      // Not served there yet.
+      'secrets.keepPasted',
+      'storage.usage'
+    ].sort())
+  })
+
   it('keeps the Files folder out of the table', () => {
     for (const method of ['files.root', 'files.drives']) {
       expect(ROUTED_METHODS[method]).toBeUndefined()
@@ -157,9 +172,9 @@ describe('the routed method table', () => {
         expect(row.keys).toEqual(expect.arrayContaining(['threadId', 'projectId']))
       if (row.target === 'project') expect(row.keys).toContain('projectId')
       // Everything that changes something goes through the ledger, except numbered terminal input and a thread browser's
-      // hold and input (`live`); reads keep nothing on disk.
+      // hold and input and getting a thread's agent ready (`live`); reads keep nothing on disk.
       expect(row.durable, label('durability')).toBe(row.capability !== 'read' && !row.sequenced && !row.live)
-      if (row.live) expect(method.startsWith('browser.view.'), label('live')).toBe(true)
+      if (row.live) expect(method.startsWith('browser.view.') || method === 'thread.prepare', label('live')).toBe(true)
       // Only the terminal rows need the terminal switch.
       expect(Boolean(row.terminal), label('terminal')).toBe(method.startsWith('pty.'))
     }

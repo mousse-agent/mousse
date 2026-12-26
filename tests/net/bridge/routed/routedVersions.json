@@ -1134,6 +1134,11 @@
     "digest": "e3300eb7696bc9fd",
     "security": "04f7c680ffd36337"
   },
+  "thread.prepare": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
+    "security": "55b8c85dbe92a4e8"
+  },
   "thread.replyImage": {
     "version": 2,
     "digest": "7027d27fed6e34dd",

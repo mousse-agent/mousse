@@ -2195,6 +2195,7 @@ export class ClaudeSubscriptionProviderService {
     if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return
     if (!this.dependencies.query) void import('@anthropic-ai/claude-agent-sdk').catch(() => undefined)
     if (!threadId) return
+    this.live.get(threadId)?.keepOpen()
     const since = Date.now()
     // A due check goes through `status`, as the turn's own would, so the two never start a check each.
     const reading = (this.checkDue() ? this.status() : this.readSignIn(this.environment())).catch(() => undefined)

@@ -1360,6 +1360,10 @@ export function remoteBotMethods(options: {
       legacy().tab(context.caller.node, botId(p), p.viewId as string, p.request as LegacyTabRequest, context.signal)),
     method('bots.browser.resume', async (p, _port, context) =>
       legacy().resume(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.requestId as string, context.signal)),
+    method('bots.chat.prepare', async (p, port) => {
+      port.chatPrepare(botId(p))
+      return { ok: true }
+    }),
     method('bots.chat.list', async (p, port, context) =>
       fittedPage(
         // Pictures described only as this device may read them: in the bot's files folder, through its checks.
