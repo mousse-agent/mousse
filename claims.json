@@ -145,6 +145,27 @@
       "expiresAt": "2026-12-26T21:14:07.673Z"
     },
     {
+      "task": "speech-provider-picker",
+      "session": "pc-0db3bc-5da1bf",
+      "machine": "pc-0db3bc",
+      "branch": "speech-provider-picker",
+      "paths": [
+        "src/renderer/speechModels/ModelWindow.tsx",
+        "src/renderer/styles/speech.css",
+        "src/mms/providers/voice",
+        "src/mms/providers/ProviderAuthService.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/mms/protocol/types.ts",
+        "src/mms/protocol/gitAccess.ts",
+        "src/mms/protocol/methodRefs.ts",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts",
+        "src/shared/voiceModels.ts"
+      ],
+      "claimedAt": "2026-12-26T20:19:33.937Z",
+      "expiresAt": "2026-12-26T22:19:33.937Z"
+    },
+    {
       "task": "stopped-recording-not-resent",
       "session": "pc-edd4ed-2f8228",
       "machine": "pc-edd4ed",
