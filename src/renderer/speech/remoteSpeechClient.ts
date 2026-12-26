@@ -246,24 +246,21 @@ export function sendRecording(
 ): RecordingSender {
   const asked = model ? undefined : modelAskedOf(node, 'dictation')
   const named = model ?? asked?.model
-  /** That computer holds sound of this recording: a no from then on ends it, and is no sign of a computer that never took any. */
-  let taken = false
   return new RecordingSender({
     call: async (method, params, options) => {
       try {
-        const answer = unwrapSpeechAnswer<{ bytes?: number }>(await remoteSpeechCall<unknown>(node, method, params, options), 'Dictation failed on the remote computer.')
-        if (answer.bytes) taken = true
-        return answer
+        return unwrapSpeechAnswer(await remoteSpeechCall<unknown>(node, method, params, options), 'Dictation failed on the remote computer.')
       } catch (error) {
         // `bad_request` is that computer, `invalid_params` this one's own service, while it runs an older version.
         if (['bad_request', 'invalid_params'].includes(codeOf(error)))
           throw new RemoteSpeechError('invalid', 'Dictation on another computer needs the same version of Mousse on both. Update and restart Mousse on both computers.')
-        if (taken && NO_ACCESS.has(codeOf(error))) throw new RemoteSpeechError('failed', ipcErrorMessage(error), true)
         throw withName(error, asked?.label)
       }
     },
     linkBroke: (error) => LINK_BROKE.has(codeOf(error)),
     final: (error) => (error instanceof RemoteSpeechError && error.stopped) || NO_ACCESS.has(codeOf(error)),
+    noAccess: (error) => NO_ACCESS.has(codeOf(error)),
+    ended: (error) => new RemoteSpeechError('failed', ipcErrorMessage(error), true),
     encode: bytesToBase64
   }, { mimeType, ...(named ? { model: named } : {}) }, onWords)
 }

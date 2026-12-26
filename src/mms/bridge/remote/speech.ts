@@ -251,7 +251,7 @@ async function handlePhoneSpeech(
     case PHONE_SPEECH_METHODS.upload: {
       const upload = params.upload as string
       if (params.cancel) {
-        relay.cancelUpload(node, upload)
+        relay.cancelUpload(node, upload, () => personOf(node))
         return { ok: true, bytes: 0 }
       }
       return relay.appendUpload(node, upload, params.at as number, Buffer.from(params.data as string, 'base64'), params.end === true, () => personOf(node))

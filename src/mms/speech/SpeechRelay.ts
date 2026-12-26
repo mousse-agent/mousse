@@ -53,6 +53,12 @@ interface Waiter {
   timer: { cancel(): void }
 }
 
+/** How a recording began: who had its device (`holder`), and whether sound of it came. */
+interface Begun {
+  by: string
+  sound: boolean
+}
+
 /**
  * A recording another device sends while it is made, and the window's `listen` job on it. It belongs to neither the
  * call that asks for its words nor the link that call came over: when the link breaks, the window goes on, and the
@@ -68,8 +74,8 @@ interface Recording {
   bytes: number
   /** The device said this is all of it. */
   end: boolean
-  /** Who had the device when it began (`holder`), and who has it now. */
-  begunBy: string
+  begun: Begun
+  /** Who has the device now. */
   whose: () => string
   /** The device changed hands: nothing of it is heard or told any more, and it stays here so that it is not begun again. */
   stopped?: true
@@ -107,8 +113,10 @@ export interface SpeechSubmitOptions {
 
 const EMPTY_WAIT: SpeechWaitResult = { jobs: [], cancelled: [] }
 const CHANGED_HANDS: PhoneSpeechRefusal = { ok: false, code: 'failed', error: 'This recording was stopped, because whose device this is has changed. Say it again.', stopped: true }
-/** Recordings whose first person is remembered after they are let go: a device can come back to one much later. */
-const REMEMBERED = 10_000
+/** Recordings of one device whose beginning is remembered after they are let go: it can come back to one much later. */
+export const REMEMBERED = 1_000
+/** Nobody has the device under this name: a recording whose beginning was forgotten. */
+const FORGOTTEN = ''
 
 /**
  * Hands phone speech requests to an open Mousse window of the same profile and carries the
@@ -121,8 +129,8 @@ export class SpeechRelay {
   private readonly waiters = new Map<string, Waiter>()
   private readonly cancelNotices = new Map<string, Set<string>>()
   private readonly recordings = new Map<string, Recording>()
-  /** By recording, who had its device when it began. */
-  private readonly begunBy = new Map<string, string>()
+  /** By device and recording, how it began. Names only: no sound and no text. */
+  private readonly begun = new Map<string, Map<string, Begun>>()
   /** By device, how often it changed hands: one that comes back to a person is not as it was before. */
   private readonly handovers = new Map<string, number>()
   private lastWaitAt: number
@@ -331,6 +339,7 @@ export class SpeechRelay {
   ): Promise<PhoneSpeechUploaded | PhoneSpeechRefusal> {
     const key = uploadKey(node, upload)
     const known = this.recordings.get(key)
+    if (at > 0) this.goesOn(node, key, whose)
     // Nothing is held for a recording whose start is not here.
     if (!known && at > 0) return { ok: true, bytes: 0 }
     const recording = known ?? this.startRecording(key, node, whose)
@@ -341,6 +350,7 @@ export class SpeechRelay {
     const fresh = data.subarray(recording.bytes - at)
     if (fresh.byteLength && !recording.end) {
       recording.bytes += fresh.byteLength
+      recording.begun.sound = true
       if (!recording.settled) recording.parts.push(fresh)
     }
     if (end) recording.end = true
@@ -392,8 +402,11 @@ export class SpeechRelay {
   }
 
   /** The device threw the recording away. */
-  cancelUpload(node: string, upload: string): void {
-    const recording = this.recordings.get(uploadKey(node, upload))
+  cancelUpload(node: string, upload: string, whose: () => string): void {
+    const key = uploadKey(node, upload)
+    // Only a recording that began earlier is thrown away.
+    if (!this.begun.get(node)?.has(key)) this.goesOn(node, key, whose)
+    const recording = this.recordings.get(key)
     if (recording) this.dropUpload(recording)
   }
 
@@ -403,6 +416,32 @@ export class SpeechRelay {
     for (const recording of [...this.recordings.values()]) if (recording.node === node) this.changedHands(recording)
   }
 
+  /** How the recording began; from now on, when nothing is known of it. */
+  private beginningOf(node: string, key: string, whose: () => string): Begun {
+    const names = this.begun.get(node) ?? new Map<string, Begun>()
+    this.begun.set(node, names)
+    const known = names.get(key)
+    if (known) return known
+    const begun: Begun = { by: this.holder(node, whose), sound: false }
+    names.set(key, begun)
+    if (names.size > REMEMBERED) for (const old of names.keys()) {
+      if (this.recordings.has(old) || old === key) continue
+      names.delete(old)
+      break
+    }
+    return begun
+  }
+
+  /**
+   * The device goes on with a recording that began earlier. When nothing is known of that (it was forgotten, or this
+   * service started since) and the device changed hands here, it may be the person's before: nobody's words are guessed at.
+   */
+  private goesOn(node: string, key: string, whose: () => string): void {
+    const begun = this.beginningOf(node, key, whose)
+    if (!begun.sound && this.handovers.has(node)) begun.by = FORGOTTEN
+    begun.sound = true
+  }
+
   private holder(node: string, whose: () => string): string {
     return `${whose()} ${this.handovers.get(node) ?? 0}`
   }
@@ -410,7 +449,7 @@ export class SpeechRelay {
   /** Whether the device is somebody else's than when the recording began; then its work ends here, for good. */
   private changedHands(recording: Recording): boolean {
     if (recording.stopped) return true
-    if (this.holder(recording.node, recording.whose) === recording.begunBy) return false
+    if (this.holder(recording.node, recording.whose) === recording.begun.by) return false
     recording.stopped = true
     recording.words = undefined
     this.letGo(recording)
@@ -447,15 +486,11 @@ export class SpeechRelay {
   }
 
   private startRecording(key: string, node: string, whose: () => string): Recording | undefined {
-    const begunBy = this.begunBy.get(key) ?? this.holder(node, whose)
-    if (!this.begunBy.has(key)) {
-      this.begunBy.set(key, begunBy)
-      if (this.begunBy.size > REMEMBERED) this.begunBy.delete(this.begunBy.keys().next().value!)
-    }
+    const begun = this.beginningOf(node, key, whose)
     const open = [...this.recordings.values()].filter((entry) => entry.node === node && !entry.settled)
     if (open.length >= PHONE_SPEECH_MAX_UPLOADS) return undefined
     const recording: Recording = {
-      key, node, begunBy, whose, parts: [], read: 0, bytes: 0, end: false, settled: false, waiting: new Set(), idle: { cancel: () => undefined }
+      key, node, begun, whose, parts: [], read: 0, bytes: 0, end: false, settled: false, waiting: new Set(), idle: { cancel: () => undefined }
     }
     this.recordings.set(key, recording)
     return recording

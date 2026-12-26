@@ -24,6 +24,13 @@ export interface RecordingPort {
   linkBroke(error: unknown): boolean
   /** Whether `error` says this recording may not go there any more: no access, or the device is somebody else's by now. */
   final(error: unknown): boolean
+  /** Whether `error` says the computer does not let this device in, or not any more. */
+  noAccess(error: unknown): boolean
+  /**
+   * `error`, a `noAccess` one of a computer that has sound of this recording, or may have: a final one that nobody can
+   * take for a computer that never took any.
+   */
+  ended(error: unknown): unknown
   encode(bytes: Uint8Array): string
 }
 
@@ -41,8 +48,6 @@ interface Try {
   unsure: boolean
   text: Promise<string>
   failed: boolean
-  /** It ended with a final no. */
-  over: boolean
   stop: AbortController
 }
 
@@ -53,8 +58,13 @@ export class RecordingSender {
   /** The recording's name on the computer. */
   private readonly upload = `rec_${crypto.randomUUID()}`
   private current: Try
-  /** The last call to throw away what the computer holds; nothing is sent before it ended. */
+  /** The calls to throw away what the computer holds, one after another: nothing is sent before they ended. */
   private cleared: Promise<unknown> = Promise.resolve()
+  /** The final no, whichever call it came with. */
+  private refused: { error: unknown } | undefined
+  /** The computer has sound of the recording, or may have: an answer that was lost counts. */
+  private taken = false
+  private readonly giving = new Set<Promise<unknown>>()
   /** Wakes the sending when there is something new to send. */
   private wake: () => void = () => undefined
   /** The length of the longest text shown before the computer had to start again: shorter ones wait until it is back there. */
@@ -85,10 +95,14 @@ export class RecordingSender {
     this.wake()
   }
 
-  /** Nothing more is recorded: sends the rest and gives the text, or says again why it may not go. */
+  /**
+   * Nothing more is recorded: sends the rest and gives the text. Called again, after a failure or a cancel, it is the
+   * person's wish to send it after all. After a final no it only says that again.
+   */
   finish(): Promise<string> {
     this.stoppedAt = Date.now()
-    if (this.current.failed && !this.current.over) this.current = this.start(true)
+    if (this.refused) return Promise.reject(this.refused.error)
+    if (this.current.failed) this.current = this.start(true)
     this.wake()
     return this.current.text
   }
@@ -100,30 +114,60 @@ export class RecordingSender {
     this.current.failed = true
     stop.abort()
     this.wake()
-    this.cleared = this.clear().catch(() => undefined)
+    void this.clear((call) => call()).catch(() => undefined)
   }
 
-  /** The computer throws away what it holds of the recording. */
-  private clear(signal?: AbortSignal): Promise<unknown> {
-    return this.port.call('speech.upload', { upload: this.upload, at: 0, data: '', cancel: true }, signal ? { signal } : {})
+  /** The device itself saw that the recording may not go there any more, for example that it is somebody else's now. */
+  refuse(error: unknown): void {
+    this.refused ??= { error }
+    this.cancel()
+  }
+
+  /** The computer throws away what it holds of the recording. Never cut off: it could arrive later and end a newer try. */
+  private clear(make: (call: () => Promise<unknown>) => Promise<unknown>): Promise<unknown> {
+    const clearing = this.cleared.then(() => make(() => this.call('speech.upload', { upload: this.upload, at: 0, data: '', cancel: true }, {})))
+    this.cleared = clearing.catch((error: unknown) => this.note(error))
+    return clearing
+  }
+
+  private note(error: unknown): void {
+    if (this.port.final(error)) this.refused ??= { error }
+  }
+
+  private async call(...[method, params, options]: Parameters<RecordingPort['call']>): Promise<unknown> {
+    const asked = this.port.call(method, params, options)
+    if (params.data) {
+      const given = asked.then(() => { this.taken = true }, (error: unknown) => { if (this.port.linkBroke(error)) this.taken = true })
+      this.giving.add(given)
+      void given.then(() => this.giving.delete(given))
+    }
+    try {
+      return await asked
+    } catch (error) {
+      if (!this.port.noAccess(error)) throw error
+      // The sound still on its way says whether any arrived.
+      await Promise.all(this.giving)
+      throw this.taken ? this.port.ended(error) : error
+    }
   }
 
   /** `again`: an earlier try ended, and the computer may still hold it and its answer. */
   private start(again = false): Try {
     this.catchUp = this.shown
     const stop = new AbortController()
-    const next: Try = { sent: 0, unsure: false, failed: false, over: false, stop, text: Promise.resolve('') }
+    const next: Try = { sent: 0, unsure: false, failed: false, stop, text: Promise.resolve('') }
     const fail = (error: unknown): never => {
       next.failed = true
-      next.over = this.port.final(error)
+      this.note(error)
       stop.abort()
       this.wake()
-      throw error
+      throw this.refused ? this.refused.error : error
     }
-    const ready = again ? this.cleared.then(() => this.through(stop.signal, () => this.clear(stop.signal))) : undefined
+    const refused = new Promise<never>((_resolve, reject) => stop.signal.addEventListener('abort', () => { if (this.refused) reject(this.refused.error) }, { once: true }))
+    const ready = again ? this.clear((call) => this.through(stop.signal, call)) : undefined
     const sending = ready ? ready.then(() => this.send(next)) : this.send(next)
     // The answer comes from the listening; a piece that is refused ends it too.
-    next.text = Promise.race([ready ? ready.then(() => this.listen(next)) : this.listen(next), sending.then(() => new Promise<never>(() => undefined))]).then((text) => {
+    next.text = Promise.race([refused, ready ? ready.then(() => this.listen(next)) : this.listen(next), sending.then(() => new Promise<never>(() => undefined))]).then((text) => {
       stop.abort()
       return text
     }, fail)
@@ -133,7 +177,7 @@ export class RecordingSender {
 
   private async listen(next: Try): Promise<string> {
     const { stop } = next
-    const ask = () => this.port.call('speech.listen', { upload: this.upload, ...this.params }, { signal: stop.signal, onProgress: (data) => this.show(data, stop.signal) })
+    const ask = () => this.call('speech.listen', { upload: this.upload, ...this.params }, { signal: stop.signal, onProgress: (data) => this.show(data, stop.signal) })
     const answer = await this.through(stop.signal, ask, () => {
       next.unsure = true
       this.wake()
@@ -170,7 +214,7 @@ export class RecordingSender {
       const piece = this.sound.slice(at, Math.min(this.length, at + PIECE_BYTES))
       const end = this.stoppedAt !== undefined && at + piece.length === this.length
       const params = { upload: this.upload, at, data: this.port.encode(piece), ...(end ? { end: true } : {}) }
-      const { bytes } = await this.through(stop.signal, () => this.port.call('speech.upload', params, { signal: stop.signal })) as { bytes: number }
+      const { bytes } = await this.through(stop.signal, () => this.call('speech.upload', params, { signal: stop.signal })) as { bytes: number }
       // The computer holds less than it did: its service started again, so its words start again too.
       if (bytes < at) this.catchUp = this.shown
       next.sent = Math.min(bytes, this.length)
@@ -182,6 +226,7 @@ export class RecordingSender {
   private async through(signal: AbortSignal, call: () => Promise<unknown>, broke?: () => void): Promise<unknown> {
     let away: number | undefined
     for (;;) {
+      if (signal.aborted) throw new Error('The recording was cancelled.')
       const started = Date.now()
       try {
         return await call()
