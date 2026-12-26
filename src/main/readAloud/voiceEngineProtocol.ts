@@ -4,6 +4,8 @@
  * the body; the body's first byte is its kind.
  */
 
+import type { NativeListenRequest } from '../../shared/dictation'
+
 export const STYLE_VALUES = 256
 /** Larger events mean the stream is out of step; the longest segment is a few MB of audio. */
 const MAX_EVENT_BYTES = 256 * 1024 * 1024
@@ -14,6 +16,7 @@ export type VoiceEngineEvent =
   | { type: 'audio'; id: number; sampleRate: number; samples: Float32Array }
   | { type: 'error'; id: number; message: string }
   | { type: 'cancelled'; id: number }
+  | { type: 'heard'; id: number; tokens: number[] }
 
 function frame(body: Uint8Array): Uint8Array {
   const out = new Uint8Array(4 + body.length)
@@ -42,6 +45,50 @@ export function runFrame(id: number, inputIds: readonly number[], style: Float32
   style.forEach((value, index) => view.setFloat32(9 + index * 4, value, true))
   const ids = 9 + STYLE_VALUES * 4
   inputIds.forEach((value, index) => view.setBigInt64(ids + index * 8, BigInt(value), true))
+  return frame(body)
+}
+
+export interface ListenerGraphs {
+  encoder: string
+  cacheInit: string
+  decoder: string
+  threads: number
+  heads: number
+  headSize: number
+}
+
+/** Loads a speech-to-text model instead of a voice. */
+export function loadListenerFrame({ encoder, cacheInit, decoder, threads, heads, headSize }: ListenerGraphs): Uint8Array {
+  const paths = [encoder, cacheInit, decoder].map((path) => utf8.encode(path))
+  const body = new Uint8Array(13 + paths.reduce((total, path) => total + 4 + path.length, 0))
+  const view = new DataView(body.buffer)
+  body[0] = 5
+  ;[threads, heads, headSize].forEach((value, index) => view.setUint32(1 + index * 4, value, true))
+  let at = 13
+  for (const path of paths) {
+    view.setUint32(at, path.length, true)
+    body.set(path, at + 4)
+    at += 4 + path.length
+  }
+  return frame(body)
+}
+
+/** Asks for the tokens of one piece of speech. Throws for features of another size than they say, which a window sent. */
+export function listenFrame(id: number, request: NativeListenRequest): Uint8Array {
+  const { features, bins, frames, valid, prompt, eosTokenId, maxTokens } = request ?? {}
+  const sizes = [eosTokenId, maxTokens, bins, frames, valid]
+  if (!(features instanceof Float32Array) || !Array.isArray(prompt) || prompt.length > 64 || ![...sizes, ...prompt].every((value) => Number.isInteger(value) && value >= 0)) {
+    throw new Error('This is not speech the engine can hear')
+  }
+  if (frames > 3_200 || bins > 256 || features.length !== frames * bins) throw new Error('The speech is of another size than it says')
+  const header = 29
+  const body = new Uint8Array(header + prompt.length * 8 + features.length * 4)
+  const view = new DataView(body.buffer)
+  body[0] = 6
+  ;[id, ...sizes, prompt.length].forEach((value, index) => view.setUint32(1 + index * 4, value, true))
+  prompt.forEach((token, index) => view.setBigInt64(header + index * 8, BigInt(token), true))
+  const at = header + prompt.length * 8
+  for (let index = 0; index < features.length; index++) view.setFloat32(at + index * 4, features[index], true)
   return frame(body)
 }
 
@@ -78,6 +125,10 @@ function decodeEvent(body: Uint8Array): VoiceEngineEvent {
       return { type: 'error', id: id(), message: utf8Decoder.decode(body.subarray(5)) }
     case 5:
       return { type: 'cancelled', id: id() }
+    case 6: {
+      if (body.length < 5 || (body.length - 5) % 4 !== 0) throw new Error('The voice engine sent damaged tokens')
+      return { type: 'heard', id: id(), tokens: Array.from({ length: (body.length - 5) / 4 }, (_, index) => view.getUint32(5 + index * 4, true)) }
+    }
     default:
       throw new Error(`The voice engine sent an unknown event (${body[0]})`)
   }

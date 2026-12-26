@@ -1,0 +1,238 @@
+import type { CohereAsrSttModel, NativeListenRequest, NativeListenResult } from '../../shared/dictation'
+import type { NativeTtsOwner, VoiceEngineProcess } from '../readAloud/NativeTtsSlots'
+import { VoiceEngineReader, cancelFrame, listenFrame, loadListenerFrame, type VoiceEngineEvent } from '../readAloud/voiceEngineProtocol'
+
+/**
+ * Speech to text in the native voice engine (`native/voice-engine`), when it was turned on. All windows share one
+ * process per model, so the model is in memory once; it is not read aloud's process, so neither waits for the other.
+ * A window holds a listener as long as its dictation worker lives, and the process ends with the last listener. The
+ * process hears one piece at a time. The queue is kept here: a window that goes away takes only its own pieces along,
+ * and a piece's deadline starts when the process gets it, not while it waits for another window's. A process that
+ * crashes or hangs ends for every window, and each goes on with WebAssembly.
+ */
+export interface NativeListenersOptions {
+  enabled: boolean
+  /** Starts an engine; throws when there is none. */
+  spawn: () => VoiceEngineProcess
+  /** The model `modelId`; throws when the native engine cannot hear with it. */
+  model: (modelId: unknown) => CohereAsrSttModel
+  /** Path of one of the model's files; rejects when the model is not downloaded. */
+  filePath: (modelId: string, path: string) => Promise<string>
+  threads: number
+  /** Loading, and each piece, must be done within this long. */
+  deadlineMs?: number
+}
+
+/** A window has one for dictation and one per meeting; one that was just closed may linger. */
+export const MAX_LISTENERS_PER_OWNER = 4
+/** Far more than a slow computer needs for the longest piece, 30 s. */
+export const LISTEN_DEADLINE_MS = 60_000
+
+interface Piece {
+  id: number
+  listener: Listener
+  request: Uint8Array
+  resolve: (result: NativeListenResult) => void
+  reject: (error: Error) => void
+}
+
+interface Engine {
+  modelId: string
+  process: VoiceEngineProcess | null
+  /** Settles once the model has loaded, or with why it did not. */
+  loaded: Promise<void>
+  settleLoad: { resolve: () => void; reject: (error: Error) => void }
+  queue: Piece[]
+  /** What the process is hearing, until it answers, also when nobody waits for that any more. */
+  running: Piece | null
+  deadline: ReturnType<typeof setTimeout> | undefined
+  /** Settles once the process has exited, so the model's files are free. */
+  exited: Promise<void>
+}
+
+interface Listener {
+  id: number
+  owner: NativeTtsOwner
+  engine: Engine
+}
+
+export class NativeListeners {
+  private readonly engines = new Map<string, Engine>()
+  private readonly listeners = new Map<number, Listener>()
+  /** Models being deleted; nothing opens them meanwhile. */
+  private readonly deleting = new Set<string>()
+  private readonly watched = new Set<number>()
+  private nextId = 1
+
+  constructor(private readonly options: NativeListenersOptions) {}
+
+  /** Opens a listener on the engine for `modelId`, starting it if needed; resolves with its id once the model has loaded. */
+  async open(owner: NativeTtsOwner, modelId: unknown): Promise<number> {
+    if (!this.options.enabled) throw new Error('The native speech engine is off')
+    const model = this.options.model(modelId)
+    if (this.deleting.has(model.id)) throw new Error(`${model.label} is being deleted`)
+    if (owner.isDestroyed()) throw new Error('The window is gone')
+    if (this.of(owner).length >= MAX_LISTENERS_PER_OWNER) throw new Error('Too many speech engines are open')
+    this.watch(owner)
+    const listener: Listener = { id: this.nextId++, owner, engine: this.engines.get(model.id) ?? this.start(model) }
+    this.listeners.set(listener.id, listener)
+    await listener.engine.loaded
+    // Closed meanwhile, or the page went away.
+    if (!this.listeners.has(listener.id)) throw new Error('The speech engine was stopped')
+    return listener.id
+  }
+
+  /** Hears one piece of speech. Resolves with `{ error }` when the engine could not; rejects when the listener or the engine ended. */
+  listen(owner: NativeTtsOwner, id: unknown, request: NativeListenRequest): Promise<NativeListenResult> {
+    const listener = this.owned(owner, id)
+    const pieceId = this.nextId++
+    // Before the piece is queued: a request of the wrong shape throws here.
+    const frame = listenFrame(pieceId, request)
+    return new Promise((resolve, reject) => {
+      listener.engine.queue.push({ id: pieceId, listener, request: frame, resolve, reject })
+      void listener.engine.loaded.then(() => this.next(listener.engine), () => undefined)
+    })
+  }
+
+  close(owner: NativeTtsOwner, id: unknown): void {
+    this.closeListener(this.owned(owner, id), new Error('The speech engine was stopped'))
+  }
+
+  /** Runs `remove`, which deletes the model's files, while no engine has them open. */
+  async whileClosed<T>(modelId: string, remove: () => Promise<T>): Promise<T> {
+    this.deleting.add(modelId)
+    try {
+      const engine = this.engines.get(modelId)
+      if (engine) {
+        this.endEngine(engine, new Error('The speech model was deleted'))
+        await engine.exited
+      }
+      return await remove()
+    } finally {
+      this.deleting.delete(modelId)
+    }
+  }
+
+  dispose(): void {
+    for (const engine of [...this.engines.values()]) this.endEngine(engine, new Error('The app is quitting'))
+  }
+
+  private start(model: CohereAsrSttModel): Engine {
+    let settleLoad!: Engine['settleLoad']
+    const loaded = new Promise<void>((resolve, reject) => { settleLoad = { resolve, reject } })
+    // Every open awaits it; this keeps a failure from being reported as unhandled meanwhile.
+    loaded.catch(() => undefined)
+    const engine: Engine = { modelId: model.id, process: null, loaded, settleLoad, queue: [], running: null, deadline: undefined, exited: Promise.resolve() }
+    this.engines.set(model.id, engine)
+    this.load(engine, model).catch((error: unknown) => this.endEngine(engine, asError(error)))
+    return engine
+  }
+
+  private async load(engine: Engine, model: CohereAsrSttModel): Promise<void> {
+    const [encoder, cacheInit, decoder] = await Promise.all(
+      [model.encoder, model.cacheInit, model.decoder].map(async (path) => {
+        await this.options.filePath(model.id, `${path}.data`)
+        return this.options.filePath(model.id, path)
+      })
+    )
+    if (this.engines.get(engine.modelId) !== engine) return
+    const child = this.options.spawn()
+    engine.process = child
+    engine.exited = new Promise((resolve) => {
+      child.onExit(() => {
+        resolve()
+        this.endEngine(engine, new Error('The speech engine stopped unexpectedly'))
+      })
+    })
+    const reader = new VoiceEngineReader()
+    child.onData((chunk) => {
+      if (this.engines.get(engine.modelId) !== engine) return
+      try {
+        for (const event of reader.push(chunk)) this.onEvent(engine, event)
+      } catch (error) {
+        this.endEngine(engine, asError(error))
+      }
+    })
+    this.startDeadline(engine)
+    child.write(loadListenerFrame({ encoder, cacheInit, decoder, threads: this.options.threads, heads: model.decoderHeads, headSize: model.headSize }))
+  }
+
+  private onEvent(engine: Engine, event: VoiceEngineEvent): void {
+    if (event.type === 'load-error') return this.endEngine(engine, new Error(event.message || 'The speech model could not be loaded'))
+    if (event.type === 'ready') {
+      clearTimeout(engine.deadline)
+      return engine.settleLoad.resolve()
+    }
+    const piece = engine.running
+    if (piece?.id !== event.id) return
+    clearTimeout(engine.deadline)
+    engine.running = null
+    // Of no use when its listener was closed: its promise is settled then.
+    if (event.type === 'heard') piece.resolve({ tokens: event.tokens })
+    else piece.resolve({ error: event.type === 'error' && event.message ? event.message : 'The speech engine could not hear this' })
+    this.next(engine)
+  }
+
+  private next(engine: Engine): void {
+    if (engine.running) return
+    engine.running = engine.queue.shift() ?? null
+    if (!engine.running) return
+    this.startDeadline(engine)
+    engine.process?.write(engine.running.request)
+  }
+
+  private startDeadline(engine: Engine): void {
+    engine.deadline = setTimeout(() => this.endEngine(engine, new Error('The speech engine did not answer in time')), this.options.deadlineMs ?? LISTEN_DEADLINE_MS)
+  }
+
+  private of(owner: NativeTtsOwner): Listener[] {
+    return [...this.listeners.values()].filter((listener) => listener.owner.id === owner.id)
+  }
+
+  private owned(owner: NativeTtsOwner, id: unknown): Listener {
+    const listener = typeof id === 'number' ? this.listeners.get(id) : undefined
+    if (!listener || listener.owner.id !== owner.id) throw new Error('This speech engine is not open')
+    return listener
+  }
+
+  /** Drops the listener's pieces, also the one being heard; other listeners' go on. The last one ends the engine. */
+  private closeListener(listener: Listener, error: Error): void {
+    if (!this.listeners.delete(listener.id)) return
+    const { engine } = listener
+    if (![...this.listeners.values()].some((other) => other.engine === engine)) return this.endEngine(engine, error)
+    for (const piece of engine.queue.filter((queued) => queued.listener === listener)) piece.reject(error)
+    engine.queue = engine.queue.filter((queued) => queued.listener !== listener)
+    if (engine.running?.listener !== listener) return
+    engine.running.reject(error)
+    engine.process?.write(cancelFrame(engine.running.id))
+  }
+
+  private endEngine(engine: Engine, error: Error): void {
+    if (this.engines.get(engine.modelId) !== engine) return
+    this.engines.delete(engine.modelId)
+    clearTimeout(engine.deadline)
+    for (const listener of [...this.listeners.values()]) if (listener.engine === engine) this.listeners.delete(listener.id)
+    engine.settleLoad.reject(error)
+    for (const piece of [...(engine.running ? [engine.running] : []), ...engine.queue.splice(0)]) piece.reject(error)
+    engine.process?.kill()
+  }
+
+  /** A page that reloads, crashes or closes leaves no listener behind. */
+  private watch(owner: NativeTtsOwner): void {
+    if (this.watched.has(owner.id)) return
+    this.watched.add(owner.id)
+    const closeAll = (): void => {
+      for (const listener of this.of(owner)) this.closeListener(listener, new Error('The window closed'))
+    }
+    owner.on('destroyed', () => {
+      this.watched.delete(owner.id)
+      closeAll()
+    })
+    owner.on('render-process-gone', closeAll)
+    owner.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) closeAll()
+    })
+  }
+}
+
+const asError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)))
