@@ -60,11 +60,13 @@ this adapter.
   invitation, or just left is never joined this way: another key could take the place of its own.
 - Until its name is read, or when this device is refused, a Group is called "Group from another device". The name the
   client makes up from the Space's id never leaves MMS.
-- Nothing asks on a timer. A list that failed is owed until Plus says something, the stream connects again, or a window
-  opens or comes back to the front.
-- Without the stream (an older Plus or helper, or no connection) Groups are listed when a window opens or comes back. A
-  device that made, joined, left or deleted a Group also tells the connected devices of its Mousse ID
-  (`ListsState.groups`, `GroupsMark`), and they ask Plus once. That word is random, names no Group and gives no access.
+- While the list is right, nothing asks on a timer. A list that failed is tried again after growing pauses of 1 second up
+  to a minute (`groupRetry`), until it works or the account signs out. A word from Plus, or a window that opens or comes
+  back to the front, ends the pause. After a refusal that asking again can't change (`LIST_REFUSED`), only those ask.
+- Without the stream (an older Plus or helper, or no connection) Groups are listed when a window opens or comes back, and
+  tried again in the same way when that fails. A device that made, joined, left or deleted a Group also tells the
+  connected devices of its Mousse ID (`ListsState.groups`, `GroupsMark`), and they ask Plus. That word is random, names
+  no Group and gives no access.
 
 ## Reading and sending
 

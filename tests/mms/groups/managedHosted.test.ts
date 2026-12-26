@@ -9,6 +9,7 @@ import { GroupBotBridge, memoryBridgeStore } from '../../../src/mms/groups/bots/
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
 import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
+import { hostedCall } from '../../../src/mms/groups/hosted/methods'
 import { provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
 import { childOrigin, ManagedHosted, readIssuers, UNREAD_GROUP_NAME } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
@@ -312,6 +313,35 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       managed.heardFromPlus({ live: true, seq: 1 })
       await vi.waitFor(() => expect(relist).toHaveBeenCalledTimes(1))
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not look again after the time of a create is over, although Plus said something meanwhile', async () => {
+    let asked = 0
+    const { managed, plus } = setup(creationChild(), { resolve: () => (asked++, 409) })
+    let release = () => undefined as void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const post = plus.transport.post
+    plus.transport.post = async (route, body) => {
+      const reply = await post(route, body)
+      if (route === 'resolve') await held
+      return reply
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.advanceTimersByTimeAsync(10)
+      const making = managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' })
+      await vi.waitFor(() => expect(asked).toBe(1))
+      managed.heardFromPlus({ live: true, seq: 2 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      release()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(asked).toBe(1)
+      expect((await making).state).toBe('pending')
+    } finally {
+      managed.dispose()
       vi.useRealTimers()
     }
   })
@@ -1355,7 +1385,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     managed.dispose()
   })
 
-  it('owes a discovery that failed until Plus or a window says something, never by time, and does not overlap syncs', async () => {
+  it('tries a discovery that failed again after a pause, asks nothing for a sign-in that ended, and does not overlap syncs', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.setSystemTime(1_000_000)
     const spaceA = 'a'.repeat(32)
@@ -1428,24 +1458,16 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       return { generation: 1, issuers: [ISSUER] }
     })
     try {
-      // 1. Sign in while the list fails: nothing asks again by itself, however long it takes.
+      // 1. Sign in while the list fails, without the stream: it is tried again by itself, and only until it worked.
       await managed.onLinkChanged(gen, true, 'account-a')
       expect(listCalls).toBe(1)
-      await vi.advanceTimersByTimeAsync(3_600_000)
-      expect(listCalls).toBe(1)
-      expect(syncedInputs).toHaveLength(0)
-
-      // The stream connects: what is owed is read, and is still owed when that fails too.
       failList = 'throw'
-      managed.heardFromPlus({ live: true, seq: 1 })
-      await vi.waitFor(() => expect(listCalls).toBe(2))
-      await vi.advanceTimersByTimeAsync(3_600_000)
+      await vi.advanceTimersByTimeAsync(1_000)
       expect(listCalls).toBe(2)
-
-      // A window comes back.
       failList = 'ok'
-      managed.requestSync()
-      await vi.waitFor(() => expect(syncedInputs).toHaveLength(1))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(syncedInputs).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
       expect(listCalls).toBe(3)
       expect(syncedInputs[0]).toMatchObject({
         complete: true,
@@ -1531,7 +1553,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
         await managed2.onLinkChanged(gen, true, 'account-b')
         expect(listCalls).toBe(6)
         failIssuers = false
-        managed2.heardFromPlus({ live: true, seq: 1 })
+        await vi.advanceTimersByTimeAsync(1_000)
         await vi.waitFor(() => expect(syncedInputs).toHaveLength(3))
         expect(listCalls).toBe(7)
         expect(syncedInputs).toHaveLength(3)
@@ -1909,7 +1931,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
-  it('lists the Groups once for each change Plus tells, also one missed while away, and nothing by time', async () => {
+  it('lists the Groups once for each change Plus tells, also one missed while away, and nothing by time while it works', async () => {
     let listed: string[] = []
     let gen = 1
     let asked = 0
@@ -1996,16 +2018,6 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       release()
       await settled()
       expect([asked, told()]).toEqual([6, 4])
-      // Both fail: nothing more until the next word, however long that takes.
-      failing = true
-      managed.heardFromPlus({ live: true, seq: 9 })
-      await settled()
-      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
-      expect(asked).toBe(7)
-      failing = false
-      managed.heardFromPlus({ live: true, seq: 9 })
-      await settled()
-      expect(asked).toBe(8)
       // Another account's numbers mean nothing for this one: it is listed even though the number is the same.
       await managed.onLinkChanged(++gen, true, 'other')
       asked = 0
@@ -2016,6 +2028,363 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       vi.useRealTimers()
       managed.dispose()
       await groups.close()
+    }
+  })
+
+  /**
+   * A list that fails while Plus's stream is live (#4051). Inputs: how it fails (no answer, busy, a proxy's page, the
+   * client; or refused for good), what comes in a pause or during a try (a word, a window), and what ends it (it worked,
+   * a refusal, signing out, another sign-in, a new helper, dispose).
+   */
+  function failingList(creations: Record<string, unknown> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-again-'))
+    dirs.push(dir)
+    writeFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations }))
+    const [a, b] = ['a'.repeat(32), 'b'.repeat(32)]
+    const refusal = (status: number, code: string) => async () => ({ status, body: encodeCbor(new Map([[1, code]])) })
+    const w = {
+      a,
+      b,
+      listed: [a],
+      gen: 1,
+      linked: true,
+      asked: 0,
+      caps: [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'],
+      clientError: undefined as string | undefined,
+      /** What Plus answers instead of its list. */
+      fails: undefined as (() => Promise<{ status: number; body: Uint8Array }>) | undefined,
+      lost: async () => Promise.reject(new SpacesTransportError('unavailable')),
+      refusal,
+      seq: 1
+    }
+    const row = (space: string) => ({ groupId: space, spaceId: space, name: `Group ${space.slice(0, 6)}`, discovered: true, owned: true, epoch: 0, channels: [] })
+    let stored: string[] = []
+    const child = new Child((req) => {
+      if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+      if (req.op === 'groups.hosted.clear') return { result: { cleared: 0 } }
+      if (req.op === 'groups.list') return { result: { groups: stored.map(row) } }
+      if (req.op === 'groups.info') return { error: 'unavailable' }
+      if (req.op !== 'groups.hosted.sync') return { error: 'unsupported' }
+      if (w.clientError) return { error: w.clientError }
+      stored = (req.input.spaces as { spaceId: string }[]).map((space) => space.spaceId)
+      return { result: { active: stored.length, pruned: 0 } }
+    }, w.caps)
+    const changed = vi.fn()
+    const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => w.linked,
+      account: () => 'acc',
+      linkGeneration: () => w.gen,
+      post: async () => {
+        w.asked++
+        if (w.fails) return w.fails()
+        const items = w.listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, items], [3, 1]])) }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    return {
+      w,
+      child,
+      groups,
+      managed,
+      told: () => changed.mock.calls.filter(([reason]) => reason === 'list').length,
+      names: async () => (await groups.call('groups.list', {})).groups.map((group) => group.groupId),
+      word: () => managed.heardFromPlus({ live: true, seq: ++w.seq }),
+      /** What a window sends when it comes back to the front (`onFocusSync` in profileGroups.ts). */
+      focus: () => hostedCall(new HostedGroups('p', transport, undefined, managed), 'groups.hosted.sync', {}),
+      settled: () => vi.advanceTimersByTimeAsync(0),
+      /** Signed in, connected and listed, with nothing left to do. */
+      async start() {
+        vi.spyOn(Math, 'random').mockReturnValue(0)
+        await managed.onLinkChanged(w.gen, true, 'account')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+        managed.heardFromPlus({ live: true, seq: 1 })
+        await vi.advanceTimersByTimeAsync(0)
+        w.asked = 0
+        changed.mockClear()
+      },
+      async stop() {
+        managed.dispose()
+        vi.useRealTimers()
+        vi.restoreAllMocks()
+        await groups.close()
+      }
+    }
+  }
+
+  it('shows Groups made elsewhere although their list failed: it asks again after growing pauses, until it worked', async () => {
+    const run = failingList()
+    const { w } = run
+    try {
+      await run.start()
+      w.fails = w.lost
+      w.listed = [w.a, w.b]
+      run.word()
+      await run.settled()
+      expect(w.asked).toBe(1)
+      for (const seconds of [1, 2, 4, 8, 16, 32, 60, 60]) {
+        const before = w.asked
+        await vi.advanceTimersByTimeAsync(seconds * 1_000 - 1)
+        expect(w.asked).toBe(before)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(w.asked).toBe(before + 1)
+      }
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect([w.asked, run.told()]).toEqual([10, 1])
+      // Right again: nothing waits and nothing asks.
+      expect(vi.getTimerCount()).toBe(0)
+      expect(await run.names()).toEqual([w.a, w.b])
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
+      expect(w.asked).toBe(10)
+      // The next failure starts with a short pause again.
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(w.asked).toBe(12)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it.each(['a word from Plus', 'a window that reads its Groups', 'a window that comes to the front'] as const)('%s ends the pause, and is not lost during a try that fails', async (what) => {
+    const run = failingList()
+    const { w } = run
+    const hear = () => {
+      if (what === 'a word from Plus') run.word()
+      else if (what === 'a window that reads its Groups') run.managed.requestSync()
+      else void run.focus()
+    }
+    try {
+      await run.start()
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      await vi.advanceTimersByTimeAsync(7_000)
+      expect(w.asked).toBe(4)
+      hear()
+      await run.settled()
+      expect(w.asked).toBe(5)
+      // While a try is on its way: once more right after it, and then a pause again.
+      let lose = () => undefined as void
+      w.fails = () => new Promise((_resolve, reject) => (lose = () => reject(new SpacesTransportError('unavailable'))))
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(w.asked).toBe(6)
+      hear()
+      await run.settled()
+      expect(w.asked).toBe(6)
+      w.fails = w.lost
+      lose()
+      await run.settled()
+      expect(w.asked).toBe(7)
+      // Settled by it: the pause that was left is over too.
+      w.fails = undefined
+      hear()
+      await run.settled()
+      expect(w.asked).toBe(8)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('a window that comes to the front after a refusal has the list tried until it works, also when its own try is lost', async () => {
+    const run = failingList()
+    const { w } = run
+    try {
+      await run.start()
+      w.fails = w.refusal(401, 'unauthorized')
+      w.listed = [w.a, w.b]
+      run.word()
+      await run.settled()
+      expect([w.asked, vi.getTimerCount()]).toEqual([1, 0])
+      w.fails = w.lost
+      expect(await run.focus()).toMatchObject({ synced: false })
+      expect(w.asked).toBe(2)
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(w.asked).toBe(3)
+      expect(await run.names()).toEqual([w.a, w.b])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('a window that comes to the front while the list is being refused has it asked once more', async () => {
+    const run = failingList()
+    const { w } = run
+    try {
+      await run.start()
+      let refuse = () => undefined as void
+      const refused = w.refusal(401, 'unauthorized')
+      w.fails = () => new Promise((resolve) => (refuse = () => void refused().then(resolve)))
+      w.listed = [w.a, w.b]
+      run.word()
+      await run.settled()
+      const focus = run.focus()
+      await run.settled()
+      expect(w.asked).toBe(1)
+      w.fails = undefined
+      refuse()
+      await focus
+      await run.settled()
+      expect([w.asked, vi.getTimerCount()]).toEqual([2, 0])
+      expect(await run.names()).toEqual([w.a, w.b])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  type FailingList = ReturnType<typeof failingList>['w']
+  it.each<[string, (w: FailingList) => void, boolean]>([
+    ['Plus is busy', (w) => (w.fails = w.refusal(429, 'rate_limited')), true],
+    ['Plus is down', (w) => (w.fails = w.refusal(503, 'unavailable')), true],
+    ['something in front of Plus answers', (w) => (w.fails = async () => ({ status: 404, body: new TextEncoder().encode('<html>') })), true],
+    ['the client could not save it', (w) => (w.clientError = 'storage_unavailable'), true],
+    ['the sign-in is refused', (w) => (w.fails = w.refusal(401, 'unauthorized')), false],
+    // The other fixed answers of Plus (docs/spaces-api.md) and of the helper (plus/spaces.rs) to this same request.
+    ['Plus does not take this version', (w) => (w.fails = w.refusal(400, 'version')), false],
+    ['Plus calls it malformed', (w) => (w.fails = w.refusal(400, 'invalid')), false],
+    ['Plus finds it too large', (w) => (w.fails = w.refusal(413, 'too_large')), false],
+    ['Plus has Groups switched off', (w) => (w.fails = w.refusal(404, 'not_found')), false],
+    ['Plus failed inside', (w) => (w.fails = w.refusal(500, 'internal')), true],
+    ['the helper finds it too large', (w) => (w.fails = async () => Promise.reject(new SpacesTransportError('too_large'))), false],
+    ['the account has no Plus', (w) => (w.fails = w.refusal(402, 'not_plus')), false],
+    ['the helper is signed out', (w) => (w.fails = async () => Promise.reject(new SpacesTransportError('not_linked'))), false],
+    ['the client cannot do it', (w) => (w.clientError = 'unsupported'), false],
+    ['the client lacks the operations', (w) => w.caps.splice(0, w.caps.length, 'groups.list'), false]
+  ])('when %s, it asks again only if that can pass', async (_what, fail, again) => {
+    const run = failingList()
+    const { w } = run
+    const sync = vi.spyOn(run.managed, 'sync')
+    try {
+      await run.start()
+      fail(w)
+      sync.mockClear()
+      run.word()
+      await run.settled()
+      expect(sync.mock.calls.length).toBe(1)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(sync.mock.calls.length).toBe(again ? 3 : 1)
+      expect(vi.getTimerCount()).toBe(again ? 1 : 0)
+      // Something new is asked for all the same.
+      const lists = sync.mock.calls.length
+      run.word()
+      await run.settled()
+      expect(sync.mock.calls.length).toBe(lists + 1)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it.each(['signing out', 'another account', 'closing the profile'])('%s ends the pause and what was asked for', async (what) => {
+    const run = failingList()
+    const { w, managed } = run
+    try {
+      await run.start()
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      expect(vi.getTimerCount()).toBe(1)
+      w.asked = 0
+      if (what === 'closing the profile') managed.dispose()
+      else {
+        w.fails = undefined
+        w.linked = what === 'another account'
+        await managed.onLinkChanged(++w.gen, w.linked, w.linked ? 'other' : undefined)
+      }
+      await run.settled()
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(600_000)
+      // The other account's own list, once.
+      expect(w.asked).toBe(what === 'another account' ? 1 : 0)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('tries again for the account signed in now while the last one\'s list never answers', async () => {
+    const run = failingList()
+    const { w, managed } = run
+    try {
+      await run.start()
+      w.fails = () => new Promise(() => undefined)
+      run.word()
+      await run.settled()
+      w.fails = w.lost
+      await managed.onLinkChanged(++w.gen, true, 'other')
+      w.asked = 0
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(w.asked).toBe(1)
+      expect(await run.names()).toEqual([w.a])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('a creation and a join go on at each word although the list fails, and not at each try', async () => {
+    const run = failingList({ [OP]: { name: 'Mine', displayName: 'Ana', state: 'reserving', devicePublicKey: DEVICE } })
+    const { w, child } = run
+    const joins = () => child.ops().filter((op) => op === 'groups.info').length
+    try {
+      await run.start()
+      await run.names()
+      await run.settled()
+      const before = [run.told(), joins()]
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      expect([run.told(), joins()]).toEqual([before[0] + 1, before[1] + 1])
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect([run.told(), joins()]).toEqual([before[0] + 1, before[1] + 1])
+      // In a pause as well: neither waits for the list.
+      w.fails = () => new Promise(() => undefined)
+      run.word()
+      await run.settled()
+      expect([run.told(), joins()]).toEqual([before[0] + 2, before[1] + 2])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('has the windows open a Group made here once a list that failed shows it', async () => {
+    const run = failingList({ [OP]: { name: 'Mine', displayName: 'Ana', state: 'reserving', devicePublicKey: DEVICE } })
+    const { w } = run
+    try {
+      await run.start()
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      const before = run.told()
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(1_000)
+      // No Group is new to the windows, so only the creation has them read again.
+      expect(run.told()).toBe(before + 1)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('does not give a window the list of the last helper once another one runs', async () => {
+    const run = failingList()
+    const { w, managed } = run
+    try {
+      await run.start()
+      expect(await managed.syncShared()).toMatchObject({ synced: true })
+      expect(w.asked).toBe(0)
+      // `EnginePlus.attach`: the generation moves before anything is said, and nobody is signed in until then.
+      w.gen++
+      w.linked = false
+      expect(await managed.syncShared()).toMatchObject({ synced: false })
+      w.linked = true
+      expect(await managed.syncShared()).toMatchObject({ synced: true })
+      expect(w.asked).toBe(1)
+    } finally {
+      await run.stop()
     }
   })
 
