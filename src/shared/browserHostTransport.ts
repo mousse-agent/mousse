@@ -52,8 +52,6 @@ export const BROWSER_HOST_MAX_WHEEL_DELTA = 10_000
 export const BROWSER_HOST_MAX_PAGE_TEXT_CHARS = 4_000
 /** Maximum length of a human-handoff ask message shown in the panel/PiP/phone. */
 export const BROWSER_TAB_ASK_MAX_LENGTH = 500
-/** Maximum size of one file downloaded by a native browser tab (50 MiB). */
-export const BROWSER_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
 /** Maximum recent download records carried in one frame/input metadata payload. */
 export const BROWSER_DOWNLOAD_MAX_RECORDS = 8
 /** Maximum character length of a saved download path in metadata. */
