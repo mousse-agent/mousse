@@ -76,6 +76,7 @@ const thisOne = () => {
     'people.change': there,
     'people.remove': there,
     'people.let': there,
+    'devices.way': () => ({ ok: true }),
     'people.activity': () => activity ?? Promise.reject(new Error('offline')),
     'people.clearRules': ({ ruleId }) => ({ removed: 1, rules: ruleId ? activity!.rules.filter(({ rule }) => rule.id !== ruleId) : [] }),
     'bridge.nodes': () => ({ nodes: COMPUTERS.map(({ node, name }) => ({ node, name, self: false, revoked: false, caps: ['read'], kind: 'computer', state: 'open', source: 'engine', computerStatus: ONLINE })) })
@@ -317,9 +318,66 @@ describe('a device of another computer, as that computer shows it', () => {
     await both(pairing(relayed))
     const asked = ['netEngine.status', 'people.list', 'devices.read'].map((method) => sent(method).length)
     await click(document.querySelector<HTMLElement>('[data-way="tailnet"] .dp-lane'))
-    expect(text(popup('Tailscale'))).toBe('It runs through your Tailscale network.')
-    expect(popup('Tailscale')!.querySelectorAll('button')).toHaveLength(0)
+    expect(text(popup('Tailscale'))).toBe('It runs through your Tailscale network.Use this oneTurn off')
     expect(['Add a way', 'Update', 'Add a device', 'Ask for Full'].filter((label) => button(label))).toEqual([])
     expect(['netEngine.status', 'people.list', 'devices.read'].map((method) => sent(method).length)).toEqual(asked)
+  })
+
+  const labels = (label: string) => [...(popup(label)?.querySelectorAll('button') ?? [])].map(text)
+  const lane = (way: string) => click(document.querySelector<HTMLElement>(`[data-way="${way}"] .dp-lane`))
+  /** Mac mini's page with `one` on it, as its owner or as somebody else sees it. */
+  const shown = async (one: NetEngineDevice, change: (view: PeopleView) => PeopleView = (view) => view) => {
+    unmount()
+    view = change(people())
+    links = await told([one])
+    thisOne()
+    await pick()
+    // The first of a few devices is open already.
+    if (!document.querySelector(`.dp-pill.selected[data-device-node="${one.node}"]`)) await open(one.node)
+  }
+
+  it('changes a way on that computer by its kind, and asks this computer nothing', async () => {
+    await shown(pairing({ ...relayed, routeChoice: { ...relayed.routeChoice!, preferred: 'tcp://100.101.7.2:47100' } }))
+    await lane('tailnet')
+    await click(button('Use this one'))
+    await click(button('Pick for me'))
+    await lane('lan')
+    await click(button('Try again'))
+    await lane('tailnet')
+    await click(button('Turn off'))
+    const asked = { node: 'nod_mac', device: LAPTOP }
+    expect(sent('devices.way')).toEqual([
+      { ...asked, do: 'use', way: 'tailnet' },
+      { ...asked, do: 'automatic' },
+      { ...asked, do: 'retry' },
+      { ...asked, do: 'off', way: 'tailnet' }
+    ])
+    expect(isToastShown('devices-change')).toBe(true)
+    expect(['netEngine.way.set', 'netEngine.route.choose', 'netEngine.retry'].flatMap(sent)).toEqual([])
+  })
+
+  it('lists only what was turned off there to bring back', async () => {
+    await shown(pairing({ route: 'relay', viaDestination: RELAY, relay: { allowed: [RELAY] }, waysOff: ['tailnet'] }))
+    await click(button('Add a way'))
+    expect([...popup('Add a way')!.querySelectorAll('.dp-option')].map(text)).toEqual(['TailscaleTurn back on'])
+    await click(document.querySelector<HTMLElement>('.dp-option'))
+    expect(sent('devices.way')).toEqual([{ node: 'nod_mac', device: LAPTOP, do: 'on', way: 'tailnet' }])
+  })
+
+  it('offers nothing that would cut a device off from afar, and nothing at all to somebody else', async () => {
+    // The last way that works.
+    await shown(pairing({ ...relayed, addresses: [], direction: 'in', inbound: { ways: ['relay'], route: 'relay' }, routeChoice: undefined }))
+    await lane('relay')
+    expect(labels('Your own relay')).toEqual([])
+    // This computer itself: chosen from here, never turned off.
+    const itself = (device: string) => (view: PeopleView): PeopleView => ({ ...view, people: [{ ...view.people[0]!, devices: [{ ...view.people[0]!.devices[0]!, device }] }] })
+    await shown(pairing(relayed), itself(LAPTOP))
+    await lane('tailnet')
+    expect(labels('Tailscale')).toEqual(['Use this one'])
+    await shown(pairing(relayed), (view) => ({ ...view, mayChange: false }))
+    await lane('tailnet')
+    expect(labels('Tailscale')).toEqual([])
+    await shown(pairing({ state: 'offline', online: false, direction: 'in', waysOff: ['lan'] }), (view) => ({ ...view, mayChange: false }))
+    expect(button('Add a way')).toBeUndefined()
   })
 })

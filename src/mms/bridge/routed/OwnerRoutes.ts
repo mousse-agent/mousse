@@ -230,6 +230,9 @@ function looksAbsolute(path: string): boolean {
   )
 }
 
+/** Settings → Devices of this computer, for another one: its people and its devices. */
+const ofDevicesPage = (method: string): boolean => method.startsWith('people.') || method.startsWith('devices.')
+
 /**
  * Checks a routed call's params against its row before it is admitted: exactly the row's keys (many
  * handlers ignore extra keys, so the owner does not rely on them), the keys no routed call may carry,
@@ -402,7 +405,7 @@ export class OwnerRoutes {
   private readonly remoteAgent: RemoteAgentCalls
   /** The people of this computer, read and changed from another one (`people.*`). */
   readonly people: PeopleHost
-  /** How it is connected to its devices (`devices.read`). */
+  /** How it is connected to its devices (`devices.read`), and the ways to them changed (`devices.way`). */
   private readonly devices: DevicesHost
 
   register(): void {
@@ -535,7 +538,7 @@ export class OwnerRoutes {
       // The people of this computer and its devices: only one of its paired computers, never a phone, may ask or look up what it was
       // answered. Whoever takes their own access away is still told that it was done, even when the call was stopped
       // while the change ran (`PeopleHost` never stops half way).
-      ...(method.startsWith('people.') || method === 'devices.read'
+      ...(ofDevicesPage(method)
         ? {
             authorize: (_params: unknown, context: RpcContext) => this.people.admit(context.caller.node),
             authorizeResult: (_execution: unknown, caller: RpcContext['caller']) => this.people.admit(caller.node),
@@ -590,9 +593,9 @@ export class OwnerRoutes {
     // The first folder it registers as a project here, in the same way.
     const firstFolder = method === 'projects.open' && !audit.has(node, 'project.first_open')
     // The first change a device makes on a thread here, in any form (a send, a rename, a save, a Git action).
-    // A change of this computer's people is not work on its threads.
+    // A change of this computer's people and devices is not work on its threads.
     const firstUse =
-      row.durable && !row.sequenced && !row.terminal && !method.startsWith('people.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
+      row.durable && !row.sequenced && !row.terminal && !ofDevicesPage(method) && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
     let slot: TerminalClaim | undefined
     const request = `${node}\n${String(params.clientRequestId)}`
     const handovers = this.options.people.handovers(node)
@@ -701,6 +704,10 @@ export class OwnerRoutes {
         const { clientRequestId: _request, ...asked } = params
         result = await this.people.handle(node, method as PeopleMethod, asked)
       } else if (method === 'devices.read') result = await this.devices.read(node)
+      else if (method === 'devices.way') {
+        const { clientRequestId: _request, ...asked } = params
+        result = await this.devices.change(node, asked)
+      }
       else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after, params.ack) ?? { cursor: 0, events: [] }

@@ -497,6 +497,7 @@ export const PROTOCOL_METHODS = [
   'people.clearRules',
   // How another computer (`node`) is connected to its devices: routed there, never answered here.
   'devices.read',
+  'devices.way',
   'providers.instances.add',
   'providers.instances.setSecret',
   'providers.instances.remove',

@@ -1154,7 +1154,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'people.clearRules': write('computer', ['person', 'threadId', 'ruleId', 'clientRequestId'], KEYS, { required: ['person'] }),
   // How that computer is connected to each of its devices, as its own Devices page draws it, without keys, addresses or
   // SSH records (`shared/bridge/remoteDevices.ts`). Full reads it, as it does the people. Never an agent's either.
-  'devices.read': read('computer', [], KEYS, { version: 3 }),
+  'devices.read': read('computer', [], KEYS, { version: 4 }),
+  // One of those ways used first, tried again, off or on: by its kind alone, no address either way (`DevicesHost.change`).
+  'devices.way': write('computer', ['device', 'do', 'way', 'clientRequestId'], KEYS, { required: ['device', 'do'] }),
 
   // ---------------------------------------------------------------- automations
   // An automation is stored and run by the one computer that owns it; another computer lists, adds and edits it

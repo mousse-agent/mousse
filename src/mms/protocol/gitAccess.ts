@@ -253,6 +253,7 @@ export const GIT_ACCESS = {
   'providers.events': 'none',
   'people.list': 'none',
   'devices.read': 'none',
+  'devices.way': 'none',
   'people.ends': 'none',
   'people.place': 'none',
   'people.change': 'none',
