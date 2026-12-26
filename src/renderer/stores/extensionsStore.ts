@@ -278,6 +278,7 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
         return {
           connections,
           settings,
+          accounts: Object.fromEntries(Object.entries(state.accounts).filter(([, view]) => view.extensionId !== request.extensionId)),
           selectedExtensionId: state.selectedExtensionId === request.extensionId ? null : state.selectedExtensionId
         }
       })

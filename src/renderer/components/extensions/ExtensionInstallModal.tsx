@@ -3,8 +3,7 @@ import type { EffectiveAuthority, ExtensionCatalogListing, ExtensionSummary, Ext
 import { AlertTriangle } from '../../lib/icons'
 import { extensionErrorText, useExtensionsStore, type InspectedLocalPackage } from '../../stores/extensionsStore'
 import { Modal } from '../ui/Modal'
-import { MoreDetails } from '../settings/SettingsRow'
-import { describeAuthority, describeAuthorityDiff, ExtensionLogo, MadeBy, type AuthorityLine } from './extensionUi'
+import { AuthorityText, describeAuthority, describeAuthorityDiff, ExtensionLogo, MadeBy, type AuthorityLine } from './extensionUi'
 
 /** What the review sheet is for: a marketplace install, a sideloaded package, or an update that asks for more. */
 export type ExtensionInstallTarget =
@@ -140,10 +139,7 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
         : <>
           {target.kind === 'update' && <h4 className="extension-review-new">New in version {review.version}</h4>}
           <ul className="extension-review-list" aria-label={target.kind === 'update' ? 'New in this update' : 'What it does'}>
-            {review.lines.map((line) => <li key={line.key} data-authority={line.key}>
-              {line.text}
-              {line.commands && line.commands.length > 0 && <MoreDetails label={line.commands.length === 1 ? 'Show the command' : 'Show the commands'}><code className="extension-review-command">{line.commands.join('\n')}</code></MoreDetails>}
-            </li>)}
+            {review.lines.map((line) => <li key={line.key} data-authority={line.key}><AuthorityText line={line} /></li>)}
           </ul>
         </>}
       {review.note && <p className="settings-status-warn extension-review-note">{review.note}</p>}

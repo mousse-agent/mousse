@@ -26,7 +26,7 @@ import { ExtensionCatalogError, readPackageImageDataUrl, type ExtensionCatalogSe
 import { ExtensionInstallError, type ExtensionInstallerService } from './ExtensionInstallerService'
 import { ExtensionSecretError, type ExtensionSecrets } from './extensionSecrets'
 import { ExtensionStoreError, type ExtensionStateStore } from './ExtensionStateStore'
-import { ExtensionTrustError } from './trust'
+import { ExtensionTrustError, OFFICIAL_REGISTRY_ID } from './trust'
 import { isBotId } from '../../shared/bots/personal/remoteFiles'
 import { KEYS, type MethodRefs } from '../../shared/bridge/refDeclarations'
 
@@ -212,6 +212,7 @@ async function listView(services: ExtensionDomainServices): Promise<ExtensionLis
         summary.availableUpdate = { version: resolved.release.version, authorityDiff: diffEffectiveAuthority(record.approvedAuthority, resolved.artifact.effectiveAuthority) }
       }
       const publisherName = cached?.catalog.publishers.find((publisher) => publisher.id === record.manifest.publisher)?.displayName
+        ?? (record.source.registryId === OFFICIAL_REGISTRY_ID ? undefined : 'a source you added')
       if (publisherName) summary.publisherName = publisherName
       entryScreenshots = entry?.screenshots?.length ?? 0
       catalogIcon = await services.catalog.iconDataUrl(record.source.registryId, record.extensionId).catch(() => undefined)

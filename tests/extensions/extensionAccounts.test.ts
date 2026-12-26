@@ -17,6 +17,7 @@ import { validateExtensionManifest } from '../../src/shared/extensions/manifest'
 import type { ExtensionAccountsView, InstalledExtensionRecord } from '../../src/shared/extensions/types'
 import { ExtensionAccounts, googleErrorMessage, NO_ANSWER_MESSAGE } from '../../src/mms/extensions/extensionAccounts'
 import { declaredSecretSlots, ExtensionSecrets } from '../../src/mms/extensions/extensionSecrets'
+import { writeProfileSecret } from '../../src/mms/profiles/secrets'
 import { registerExtensionMethods, type ExtensionDomainServices } from '../../src/mms/extensions/registerMethods'
 import { resolveExtensionServerEnv } from '../../src/mms/integrations/mcp/extensionTransport'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
@@ -510,6 +511,18 @@ describe('accounts through the extensions.accounts methods', () => {
     expect(view.accounts).toEqual([])
     expect(revoked()).toEqual(['rt-1'])
     expect(stored()).toBeUndefined()
+  })
+
+  it.each([['Google answers', true], ['the computer is offline', false]])('an uninstall with its data deletes all it ever stored, and nothing of an extension with a longer id, when %s', async (_name, online) => {
+    await signIn()
+    // A slot of an earlier version, and one of an extension whose id begins with this one's.
+    writeProfileSecret(root, `ext.${EXT}.refreshToken`, 'old')
+    writeProfileSecret(root, `ext.${EXT}.pro.apiKey`, 'theirs')
+    if (!online) await google.stop()
+    accounts.forget(EXT)
+    expect(JSON.parse(readFileSync(join(root, 'secrets', 'refs.json'), 'utf8'))).toEqual({ [`ext.${EXT}.pro.apiKey`]: 'theirs' })
+    if (online) await vi.waitFor(() => expect(revoked()).toEqual(['rt-1']))
+    else await google.start()
   })
 
   it.each([

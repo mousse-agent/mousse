@@ -196,6 +196,31 @@ describe('installer (real ZIP packages)', () => {
     expect(h.reconciles).toContainEqual({ reason: 'installed', extensionIds: [EXT_ID] })
   })
 
+  it('a source the user added is never official or Mousse, whatever its catalog says: listed, installed and installed before', async () => {
+    const v1 = release('1.0.0')
+    const { privateKey, publicPem } = keyPair()
+    const source = await h.catalog.addRegistry({ name: 'Team tools', catalogUrl: 'https://team.example/registry.json', publicKeys: { k1: publicPem } })
+    const catalog = JSON.parse(Buffer.from(catalogBytes({ releases: [v1], catalogVersion: 1, expiresAt: '2026-12-16T00:00:00.000Z' })).toString('utf8'))
+    Object.assign(catalog, { registryId: source.id, publishers: [{ id: 'acme', displayName: 'Mousse', trustTier: 'official' }] })
+    const bytes = Buffer.from(JSON.stringify(catalog))
+    const cached = await h.catalog.acceptCatalog(source, bytes, signEnvelope(bytes, privateKey))
+    const vouched = { trustTier: 'community', displayName: 'Team tools, a source you added' }
+    expect((await h.catalog.list({})).listings[0]!.publisher).toMatchObject(vouched)
+
+    const { record } = await installerFor(h, { download: async () => streamOf(v1.zip) }).install({ source: 'registry', registryId: source.id, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    expect(record!.trustTier).toBe('community')
+
+    // What an earlier build left on disk: the catalog as the source wrote it, and the record installed from it.
+    const reader = new ExtensionCatalogService({ store: h.store, mousseVersion: MOUSSE_VERSION, officialRegistry: h.registry, now: () => h.clock.now })
+    const file = (await readdir(h.store.catalogCacheDir)).find((name) => name.endsWith('.json'))!
+    await writeFile(join(h.store.catalogCacheDir, file), JSON.stringify({ ...cached, catalog }))
+    expect((await reader.getCached(source.id))!.catalog.publishers[0]).toMatchObject(vouched)
+    await h.store.publishRecord(EXT_ID, { ...record!, trustTier: 'official' })
+    const store = new ExtensionStateStore(h.store.root)
+    await store.init()
+    expect(store.getInstalled(EXT_ID)!.trustTier).toBe('community')
+  })
+
   it('refuses a package whose bytes do not match the catalog SHA-256', async () => {
     const v1 = release('1.0.0', { sha256: 'f'.repeat(64) })
     await h.publish([v1])
@@ -383,7 +408,7 @@ describe('installer (real ZIP packages)', () => {
     expect(existsSync(h.store.extensionDataDir(EXT_ID))).toBe(false)
     expect((await h.store.readProjectOverrides()).p1?.[EXT_ID]).toBeUndefined()
     expect((await h.store.readThreadMutes()).t1).toBeUndefined()
-    expect(h.deletedSecrets).toEqual([{ extensionId: EXT_ID, slots: ['apiKey'] }])
+    expect(h.deletedSecrets).toEqual([EXT_ID])
     expect(await h.store.readGcJournal()).toEqual([])
     expect((await install()).record?.threadPolicy).toBe('all')
   })

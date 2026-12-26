@@ -7900,14 +7900,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * install starts with no bot. A disconnect alone would leave it in the grant, to come back with the switch.
    */
   forgetExtension(extensionId: string): void {
-    for (const botId of this.botIds()) {
+    for (const { botId } of this.store.listRegistry()) {
+      this.alone.forgetExtension(botId, extensionId)
       if (!this.store.activeGrant(botId)?.manifest.extensions?.includes(extensionId)) continue
-      this.setExtensionConnection(botId, extensionId, false)
-      this.store.db.transaction(() => {
-        this.store.forgetDisabledPermission(botId, botExtensionSwitch(extensionId))
-        this.alone.forgetExtension(botId, extensionId)
-        this.narrowGrant(botId, (manifest) => withoutExtensions(manifest, new Set([extensionId])), true)
-      })
+      try {
+        this.setExtensionConnection(botId, extensionId, false)
+        this.store.db.transaction(() => {
+          this.store.forgetDisabledPermission(botId, botExtensionSwitch(extensionId))
+          this.narrowGrant(botId, (manifest) => withoutExtensions(manifest, new Set([extensionId])), true)
+        })
+      } catch (error) {
+        // Its definition is missing or damaged, so its grant can't be rewritten: switched off, it has no access either.
+        this.store.setBotExtensionConnection(botId, extensionId, false)
+        console.warn('an uninstalled extension was only switched off for a bot', { botId, error: error instanceof Error ? error.message : String(error) })
+      }
     }
   }
 

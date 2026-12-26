@@ -416,7 +416,7 @@ describe('Mousse Extensions end to end: a packaged video editor', () => {
         await panels.teardownExtension(extensionId, gen, reason)
       },
       reconcile: (reason, ids) => bridge.reconcile(reason, ids),
-      deleteSecrets: (extensionId, slots) => secrets.deleteSlots(extensionId, slots)
+      deleteSecrets: (extensionId) => { secrets.takeAll(extensionId) }
     })
     skills.setExtensionSkillProvider(bridge)
     mcpRegistry.setExtensionServerProvider(bridge)

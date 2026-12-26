@@ -247,7 +247,18 @@ export class ExtensionAccounts {
     // Google ends the whole grant of an account and a key, not one token: another token of the same pair keeps it.
     const used = this.read(record, key).accounts.some((account) =>
       account.method === 'google' && account.clientId === dropped.clientId && (dropped.email === undefined || account.email === dropped.email))
-    if (!used) await this.post(this.endpoints.revoke, { token: dropped.refreshToken }).catch(() => undefined)
+    if (!used) await this.revoke(dropped.refreshToken)
+  }
+
+  /** The extension is uninstalled with its data: deletes all it stored and asks Google to end its sign-ins, waiting for neither answer. */
+  forget(extensionId: string): void {
+    for (const value of this.options.secrets.takeAll(extensionId)) {
+      for (const account of parseAccountsSecret(value).accounts) if (account.method === 'google') void this.revoke(account.refreshToken)
+    }
+  }
+
+  private async revoke(token: string): Promise<void> {
+    await this.post(this.endpoints.revoke, { token }).catch(() => undefined)
   }
 
   private statusKey(extensionId: string, key: string, email: string): string {

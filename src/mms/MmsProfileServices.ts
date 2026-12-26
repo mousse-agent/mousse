@@ -3816,7 +3816,7 @@ export class MmsProfileServices {
         await bridge.teardown(extensionId)
       },
       reconcile: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
-      deleteSecrets: (extensionId, slots) => secrets.deleteSlots(extensionId, slots),
+      deleteSecrets: (extensionId) => accounts.forget(extensionId),
       // Uninstall with its data: panel session files go too, so a reinstall never reopens an old session.
       deleteSessions: (extensionId) => this.extensionPanels?.panels.deleteExtensionSessions(extensionId) ?? Promise.resolve(),
       forgetInBots: (extensionId) => this.personalBots?.forgetExtension(extensionId)

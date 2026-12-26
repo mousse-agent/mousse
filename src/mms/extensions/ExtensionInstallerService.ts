@@ -19,7 +19,6 @@ import { pipeline } from 'node:stream/promises'
 import yauzl from 'yauzl'
 import {
   diffEffectiveAuthority,
-  isSecretSettingKind,
   resolveCommandForTarget,
   satisfiesEngineRange,
   validateExtensionManifest
@@ -106,7 +105,7 @@ export interface ExtensionInstallerOptions {
   /** Refreshes skills/MCP/relay and tells clients (`extensions.changed`). */
   reconcile?: (reason: ExtensionsChangedEventData['reason'], extensionIds: string[]) => Promise<void>
   /** Deletes the extension's secrets (`ext.<id>.<slot>`) when an uninstall removes its data. */
-  deleteSecrets?: (extensionId: string, slots: string[]) => Promise<void> | void
+  deleteSecrets?: (extensionId: string) => void
   /** Deletes the extension's persisted panel sessions (`sessions/`) when an uninstall removes its data. */
   deleteSessions?: (extensionId: string) => Promise<void>
   /** Takes the extension out of every bot's access when an uninstall removes its data. */
@@ -638,8 +637,7 @@ export class ExtensionInstallerService {
         await this.hooks.deleteSessions?.(current.extensionId)
         this.hooks.forgetInBots?.(current.extensionId)
         await this.store.removeExtensionData(current.extensionId)
-        const slots = (current.manifest.contributes?.settings ?? []).filter((setting) => isSecretSettingKind(setting.kind)).map((setting) => setting.key)
-        if (slots.length) await this.hooks.deleteSecrets?.(current.extensionId, slots)
+        this.hooks.deleteSecrets?.(current.extensionId)
       }
       await this.store.publishRecord(current.extensionId, undefined)
       await this.hooks.reconcile?.('uninstalled', [current.extensionId])

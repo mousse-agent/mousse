@@ -12,7 +12,7 @@ import { CircleCheck, Settings } from '../../lib/icons'
 import { useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { RowMenu } from '../integrations/RowMenu'
-import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
+import { MoreDetails, SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Puzzle } from './extensionIcons'
 
 export const TRUST_LABELS: Record<ExtensionTrustTier, string> = {
@@ -149,11 +149,19 @@ export function describeAuthorityDiff({ added, changed }: EffectiveAuthorityDiff
   return lines
 }
 
+/** One line of an authority, with its exact commands folded. */
+export function AuthorityText({ line: { text, commands = [] } }: { line: AuthorityLine }) {
+  return <>
+    {text}
+    {commands.length > 0 && <MoreDetails label={commands.length === 1 ? 'Show the command' : 'Show the commands'}><code className="extension-review-command">{commands.join('\n')}</code></MoreDetails>}
+  </>
+}
+
 /** Details: what it does on this computer and its version, folded and in plain words. */
 export function ExtensionDetails({ authority, version, children }: { authority: EffectiveAuthority; version?: string; children?: ReactNode }) {
   return <SettingsAdvanced label="Details">
     <SettingsGroup>
-      {describeAuthority(authority).map((line) => <SettingsRow key={line.key} data-authority={line.key} title={line.text} />)}
+      {describeAuthority(authority).map((line) => <SettingsRow key={line.key} data-authority={line.key} title={<AuthorityText line={line} />} />)}
       {version && <SettingsRow title="Version" control={version} />}
     </SettingsGroup>
     {children}

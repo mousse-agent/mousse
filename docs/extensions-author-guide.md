@@ -497,7 +497,7 @@ mousse-extensions/
 { "id": "acme-video", "displayName": "Acme Video", "trustTier": "verified", "verifiedDomain": "acme.video" }
 ```
 
-`trustTier` is `official`, `verified` or `community`; the registry's maintainers set it.
+`trustTier` is `official`, `verified` or `community`; the registry's maintainers set it. It counts only in Mousse's own registry: everything from a source someone added themselves shows as `community`, made by "<the source's name>, a source you added".
 
 **`extensions/acme-video.studio/listing.json`** (the folder name is the extension id):
 

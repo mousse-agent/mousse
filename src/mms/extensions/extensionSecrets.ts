@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { extensionSecretName, isSecretSettingKind } from '../../shared/extensions/manifest'
 import type { InstalledExtensionRecord } from '../../shared/extensions/types'
-import { deleteProfileSecret, writeProfileSecret } from '../profiles/secrets'
+import { deleteProfileSecret, takeProfileSecrets, writeProfileSecret } from '../profiles/secrets'
 
 export class ExtensionSecretError extends Error {
   readonly code = 'undeclared_secret_slot'
@@ -54,9 +54,11 @@ export class ExtensionSecrets {
     deleteProfileSecret(this.profileRoot, this.nameFor(record, slot))
   }
 
-  /** Deletes stored values for these slots without a record (uninstall). */
-  deleteSlots(extensionId: string, slots: readonly string[]): void {
-    for (const slot of slots) deleteProfileSecret(this.profileRoot, extensionSecretName(extensionId, slot))
+  /** Deletes everything stored for the extension, whichever version stored it (uninstall), and returns those values. */
+  takeAll(extensionId: string): string[] {
+    const prefix = extensionSecretName(extensionId, '')
+    // A slot has no dot: `ext.acme.tools.pro.key` belongs to `acme.tools.pro`, not to `acme.tools`.
+    return takeProfileSecrets(this.profileRoot, (name) => name.startsWith(prefix) && !name.slice(prefix.length).includes('.'))
   }
 
   /** Slot → whether a value is stored. Values never leave MMS. */

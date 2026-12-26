@@ -314,10 +314,13 @@ describe('Extensions page', () => {
     await click(installedRow().querySelector('[role="switch"]')!)
     await flush()
     expect(api.setEnabled).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, enabled: false })
+    const accountsOf = (extensionId: string) => ({ [`${extensionId}:accounts`]: { extensionId, key: 'accounts', accounts: [] } })
+    await act(async () => useExtensionsStore.setState({ accounts: { ...accountsOf('acme.studio'), ...accountsOf('acme.studio.pro') } }))
     await rowMenu('uninstall')
     expect(page()).toBeNull()
     await click(dialog()!.querySelector('[data-action="confirm-uninstall"]')!)
     await flush()
+    expect(useExtensionsStore.getState().accounts).toEqual(accountsOf('acme.studio.pro'))
     expect(api.uninstall).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, removeData: false })
   })
 
@@ -411,12 +414,17 @@ describe('Extensions page', () => {
     expect(api.setEnabled).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, enabled: false })
   })
 
-  it('Details are plain words: no paths, slots or inner names', async () => {
+  it('Details are plain words, with the exact command behind a button', async () => {
     await mount([studio({ approvedAuthority: { ...cutterAuthority, permissions: [...cutterAuthority.permissions, 'skills', 'secrets'], secretSlots: ['apiKey'] } })])
     await click(installedRow())
     await flush()
+    const command = page()!.querySelector<HTMLElement>('.settings-advanced .settings-more-body')!
+    expect([command.hidden, command.textContent]).toEqual([true, '${extensionRoot}/bin/render --stdio'])
+    await click(page()!.querySelector('.settings-advanced .settings-more-btn')!)
+    expect(command.hidden).toBe(false)
+    command.remove()
     const rows = [...page()!.querySelectorAll('.settings-advanced .settings-item')].map((row) => row.textContent)
-    expect(rows).toEqual(['Runs as a program on this computer', 'Connects to api.cutter.dev', 'Keeps what you enter on this computer', 'Adds a side panel', 'Adds instructions for your agents', 'Version1.2.0'])
+    expect(rows).toEqual(['Runs as a program on this computer Show the command', 'Connects to api.cutter.dev', 'Keeps what you enter on this computer', 'Adds a side panel', 'Adds instructions for your agents', 'Version1.2.0'])
   })
 })
 
