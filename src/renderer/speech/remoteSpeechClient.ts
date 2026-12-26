@@ -16,6 +16,7 @@ import {
   type SpeechRemoteProgressEvent
 } from '../../shared/speechRelay'
 import { RecordingSender, type SentWords } from '../../shared/recordingSender'
+import { ipcErrorMessage } from '../utils/voiceErrors'
 import { creditHeard, trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
 import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } from '../readAloud/speechText'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
@@ -62,7 +63,7 @@ function isRefusal(value: unknown): value is PhoneSpeechRefusal {
 }
 
 function unwrapSpeechAnswer<T>(value: unknown, fallbackError: string): T {
-  if (isRefusal(value)) throw new RemoteSpeechError(value.code, value.error)
+  if (isRefusal(value)) throw new RemoteSpeechError(value.code, value.error, value.stopped === true)
   if (!value || typeof value !== 'object') throw new Error(fallbackError)
   return value as T
 }
@@ -231,6 +232,9 @@ const LINK_BROKE: ReadonlySet<string> = new Set([
   'computer_offline', 'computer_connecting', 'rate_limited', 'deadline_exceeded', 'service_reconnecting', 'service_connection_lost', 'service_timeout'
 ])
 
+/** Codes of a computer that does not let this one in, or is not paired with it any more. */
+const NO_ACCESS: ReadonlySet<string> = new Set(['computer_forbidden', 'unknown_computer'])
+
 /**
  * Sends a recording to `node` while it is made: the words so far come back as `onWords`, and `finish` gives the text.
  * It runs with `model`, or else the one this computer asks `node` for.
@@ -254,6 +258,9 @@ export function sendRecording(
       }
     },
     linkBroke: (error) => LINK_BROKE.has(codeOf(error)),
+    final: (error) => (error instanceof RemoteSpeechError && error.stopped) || NO_ACCESS.has(codeOf(error)),
+    noAccess: (error) => NO_ACCESS.has(codeOf(error)),
+    ended: (error) => new RemoteSpeechError('failed', ipcErrorMessage(error), true),
     encode: bytesToBase64
   }, { mimeType, ...(named ? { model: named } : {}) }, onWords)
 }

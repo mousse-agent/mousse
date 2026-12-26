@@ -263,6 +263,24 @@ describe.each(['engine', 'net'] as const)('each level, over the %s networking', 
   }, 180_000)
 })
 
+it('a recording begun before its device was given away and back is over, though both people have Full', async () => {
+  const t = await linked()
+  const call = (method: string, params: object) => t.session().rpc(method, params, { id: newId('rpc'), deadlineMs: 15_000 })
+  const said = { upload: 'rec_handover', mimeType: 'audio/webm' }
+  const { people } = t.owner.net.runtime()
+  people.place([t.callerNode], ME)
+  expect(await call('speech.upload', { upload: said.upload, at: 0, data: 'AQ==' })).toMatchObject({ bytes: 1 })
+  people.place([t.callerNode], { name: 'Kim', level: 'full' })
+  people.place([t.callerNode], ME)
+  const heard = call('speech.listen', said)
+  await call('speech.upload', { upload: said.upload, at: 1, data: 'Ag==', end: true })
+  expect(await heard).toMatchObject({ ok: false, stopped: true })
+  // Nor is it begun again under its name once it was thrown away.
+  await call('speech.upload', { upload: said.upload, at: 0, data: '', cancel: true })
+  await call('speech.upload', { upload: said.upload, at: 0, data: 'AQ==', end: true })
+  expect(await call('speech.listen', said)).toMatchObject({ ok: false, stopped: true })
+}, 60_000)
+
 describe('a result kept here, over the older networking', () => {
   it('is never one of a read, and a large one is not downloaded by somebody who is Off', async () => {
     const t = await linkedOverOldNet()

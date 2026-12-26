@@ -170,7 +170,7 @@ export class BridgeProfileService {
       })
     // The speech of a phone of mine follows this computer's "Run on" choice: its owner's work, which may leave. Another
     // computer's, my own too, or a device's this computer cannot place, is served here, so a request is sent on at most once.
-    for (const method of phoneSpeechMethods(services.speechRelay, (node) => !(botReach.enrolledPhone?.(node) && this.exit.speechLeaves(node as NodeId)), (node) => rt.people.personOf(node as NodeId).id === ME, () => services.voiceLearning.activeTerms()))
+    for (const method of phoneSpeechMethods(services.speechRelay, (node) => !(botReach.enrolledPhone?.(node) && this.exit.speechLeaves(node as NodeId)), (node) => rt.people.personOf(node as NodeId).id === ME, () => services.voiceLearning.activeTerms(), (node) => rt.people.personOf(node as NodeId).id))
       rt.rpc.register({
         ...method,
         handle: (params, context) => this.track(method.handle(params, context))
@@ -381,6 +381,9 @@ export class BridgeProfileService {
         views.recheck(true)
         // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
         routes.pages.dropAll()
+      }),
+      rt.people.onChange(({ before, after, nodes }) => {
+        if (before.id !== after?.id) for (const node of nodes) services.speechRelay.handedOver(node)
       }),
       // Every window of this computer reads its people again, whoever changed them.
       rt.people.onChange(() =>
