@@ -50,6 +50,8 @@ const enabled = (id: string) => mms.scheduled.getJob(id)?.enabled
 const marks = () => peopleOf(mms).unfinished([node]).length
 /** The computer stops before anything the change ends has ended. */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 100))
+/** A timer that tries a cleanup again; others may wait as long. */
+const isRetry = ([work]: readonly unknown[]): boolean => String(work).includes('resumeHandovers')
 /** A job that was to run long ago. */
 function overdue(id: string): string {
   const { store } = mms.scheduled as unknown as { store: { updateJob(id: string, change: object): unknown } }
@@ -166,11 +168,62 @@ it('while the cleanup keeps failing, only that device’s work waits, over a sta
   expect([node, other].map((each) => [mms.net.access.waits(each), mms.net.access.mayStart(each)])).toEqual([[true, false], [false, true]])
 
   pause.mockRestore()
-  const retry = timers.mock.calls.find(([, delay]) => delay === HANDOVER_RETRIES_MS[0])![0] as () => void
+  const retry = timers.mock.calls.find(isRetry)![0] as () => void
   timers.mockRestore()
   retry()
   await vi.waitFor(() => expect(marks()).toBe(0))
   expect([ran, enabled(theirs), mms.net.access.mayStart(node)]).toEqual([[lees], false, true])
+}, 90_000)
+
+it('nothing new begins from the device while its handover is still being ended, and any failure is tried again, each device in its own time', async () => {
+  const other = newId('node')
+  peopleOf(mms).place([other], { name: 'Lee', level: 'full' })
+  let ended = (): void => {}
+  const editors = vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<boolean>((resolve) => (ended = () => resolve(true))))
+  peopleOf(mms).place([node], SAM)
+  expect([node, other].map((each) => mms.net.access.mayStart(each))).toEqual([false, true])
+  ended()
+  await vi.waitFor(() => expect(mms.net.access.mayStart(node)).toBe(true))
+  editors.mockRestore()
+
+  // The runs can't be read: outside every step of the cleanup.
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const list = vi.spyOn(mms.runEngine.store, 'listNonTerminalRuns').mockImplementation(() => { throw new Error('busy') })
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  const waits = () => timers.mock.calls.filter(isRetry)
+  peopleOf(mms).place([node], ME)
+  await vi.waitFor(() => expect(waits()).toHaveLength(1))
+  ;(waits()[0]![0] as () => void)()
+  await vi.waitFor(() => expect(waits()).toHaveLength(2))
+  peopleOf(mms).place([other], SAM)
+  await vi.waitFor(() => expect(waits()).toHaveLength(3))
+  expect(waits().map(([, delay]) => delay)).toEqual([HANDOVER_RETRIES_MS[0], HANDOVER_RETRIES_MS[1], HANDOVER_RETRIES_MS[0]])
+  const [, again, others] = waits().map(([work]) => work as () => void)
+  timers.mockRestore()
+  list.mockRestore()
+  again!()
+  await vi.waitFor(() => expect([node, other].map((each) => mms.net.access.waits(each))).toEqual([false, true]))
+  others!()
+  await vi.waitFor(() => expect(mms.net.access.waits(other)).toBe(false))
+}, 90_000)
+
+it('while nobody can say which devices wait, all do, until the start has tried the storage', async () => {
+  cutShort()
+  peopleOf(mms).place([node], SAM)
+  const file = mms.net.runtime().db.path
+  await mms.stop()
+  vi.restoreAllMocks()
+  mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  renameSync(file, `${file}-away`)
+  mkdirSync(file)
+  mms.net.holdHandovers()
+  const may = () => [node, newId('node'), 'local' as const].map((each) => mms.net.access.mayStart(each))
+  expect(may()).toEqual([false, false, true])
+  // It never opens: what was accepted goes on, as it did before.
+  await mms.net.start()
+  expect(may()).toEqual([true, true, true])
+  rmSync(file, { recursive: true })
+  renameSync(`${file}-away`, file)
 }, 90_000)
 
 it('a storage that opens only later holds the device from the start, and ends its work once it opens', async () => {

@@ -61,7 +61,7 @@ export class SqlitePeople {
   private byNode = new Map<string, Person>()
   private readonly listeners = new Set<(change: AccessChange) => void>()
   private readonly handed = new Map<NodeId, number>()
-  /** The devices whose handover was cut short, by a stop or a step that failed: whether it is being ended again now. */
+  /** The devices of which a handover isn't over: whether what the person before left is being ended now, or waits for `resumeHandovers`. */
   private readonly held: Map<NodeId, boolean>
   constructor(private readonly db: NetDatabase) {
     db.database.exec(MARKS_TABLE)
@@ -164,12 +164,17 @@ export class SqlitePeople {
   reread(): void {
     const was = this.byNode
     this.byNode = this.read()
+    const marks = new Set(marked(this.db.database))
     const changes = new Map<string, { before: Person; after: Person | null; nodes: NodeId[] }>()
     for (const node of new Set([...was.keys(), ...this.byNode.keys()]) as Set<NodeId>) {
       const before = was.get(node) ?? nobody(node)
       const after = this.byNode.get(node) ?? null
       if (after && same(before, after)) continue
-      if (changesHands(before, node, after?.id)) this.handed.set(node, this.handovers(node) + 1)
+      if (changesHands(before, node, after?.id)) {
+        this.handed.set(node, this.handovers(node) + 1)
+        // Before anybody hears of it: nothing new begins that the end of the old would take with it.
+        if (marks.has(node)) this.held.set(node, true)
+      }
       const key = `${before.id}\n${after?.id ?? ''}`
       const change = changes.get(key) ?? { before, after, nodes: [] }
       change.nodes.push(node)
@@ -213,10 +218,10 @@ export class SqlitePeople {
     const left = new Set(marked(this.db.database))
     for (const node of this.held.keys()) if (!left.has(node)) this.held.delete(node)
   }
-  /** Every handover that was cut short and isn't being ended now is told again, as from somebody who has none of the devices now. */
-  resumeHandovers(): void {
+  /** Every handover that was cut short and isn't being ended now (of `only`) is told again, as from somebody who has none of the devices now. */
+  resumeHandovers(only?: NodeId): void {
     for (const [node, ending] of [...this.held]) {
-      if (ending) continue
+      if (ending || (only && node !== only)) continue
       this.held.set(node, true)
       this.tell({ before: { id: '', name: '', level: 'full', projects: null }, after: this.byNode.get(node) ?? null, nodes: [node] })
     }

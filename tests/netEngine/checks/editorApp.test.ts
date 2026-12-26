@@ -131,7 +131,8 @@ describe('phase1b.editor-app', () => {
       owner.mms.netEngine.authorizeEngine(method, who)
     await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'forbidden' })))
     own(owner, four.onOwner)
-    expect(call('routed.editor.folder')).not.toThrow()
+    // Once what the reader had going has ended.
+    await eventually(() => expect(call('routed.editor.folder')).not.toThrow())
     // A grant that is not the pairing's live one is refused before any of this.
     expect(() => owner.mms.netEngine.authorizeEngine('routed.editor.folder', { ...who, grant: 'stale' })).toThrow()
   }, 120_000)

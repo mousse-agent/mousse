@@ -143,33 +143,43 @@ export class BridgeProfileService {
       // Only a handover ends all of it: a new name or level meanwhile leaves the mark.
       const given = change.nodes.filter((node) => changesHands(change.before, node, change.after?.id))
       const ending = rt.people.unfinished(given)
-      let ended = await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
-      if (!ending.length) return
       try {
+        let ended = await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
+        if (!ending.length) return
         const editors = await this.track(Promise.all([net.editorsHandedOver(given), services.netEngine?.editorsHandedOver(given) ?? true]))
         ended &&= !editors.includes(false)
         // Cut short by a stop, it stays marked, and the next start ends it.
         if (this.stopped) return
-        if (ended) return rt.people.finished(ending)
+        if (ended) {
+          rt.people.finished(ending)
+          for (const node of given) if (!rt.people.cutShort(node)) forgetRetry(node)
+          return
+        }
       } catch (error) {
+        if (!ending.length) throw error
         console.warn('a handover could not be finished', { nodes: given, error: error instanceof Error ? error.message : String(error) })
       }
       // Something failed: the device's work waits, everybody else's goes on, and it is tried again.
       if (this.stopped) return
       rt.people.hold(given)
-      retryLater()
+      for (const node of given) if (rt.people.cutShort(node)) retryLater(node)
     }
-    let tries = 0
-    let retry: ReturnType<typeof setTimeout> | undefined
-    const retryLater = (): void => {
-      if (retry) return
-      retry = setTimeout(() => {
-        retry = undefined
-        rt.people.resumeHandovers()
-      }, HANDOVER_RETRIES_MS[Math.min(tries++, HANDOVER_RETRIES_MS.length - 1)])
-      retry.unref?.()
+    const retries = new Map<NodeId, { tries: number; timer?: ReturnType<typeof setTimeout> }>()
+    const forgetRetry = (node: NodeId): void => {
+      clearTimeout(retries.get(node)?.timer)
+      retries.delete(node)
     }
-    this.disposers.add(() => clearTimeout(retry))
+    const retryLater = (node: NodeId): void => {
+      const retry = retries.get(node) ?? { tries: 0 }
+      retries.set(node, retry)
+      if (retry.timer) return
+      retry.timer = setTimeout(() => {
+        retry.timer = undefined
+        rt.people.resumeHandovers(node)
+      }, HANDOVER_RETRIES_MS[Math.min(retry.tries++, HANDOVER_RETRIES_MS.length - 1)])
+      retry.timer.unref?.()
+    }
+    this.disposers.add(() => { for (const node of [...retries.keys()]) forgetRetry(node) })
     // A device removed from the account on another computer is nobody's here from then on, so what it has going ends
     // (`revokePerson`). A list that can't be read removes nobody. Back on the account, it is asked again whose it is.
     const forgetRemoved = (): void => {
