@@ -17,7 +17,7 @@ import type { ChatMessage } from '../../src/shared/types'
 import recording from '../fixtures/reader-view/recording.json'
 import { eventually, Fabric, type Computer } from '../netEngine/checks/harness'
 import { readView, watchView } from '../netEngine/watchedView'
-import { give, own } from './people'
+import { give, letGo, own } from './people'
 
 const SECRET = 'SECRET'
 const fabric = new Fabric()
@@ -173,6 +173,7 @@ it('says what they may do in the hello, and at once after every change; what the
   expect((await readView(client(), { kind: 'lists' })).threads.map(({ id }: { id: string }) => id)).toEqual([hidden])
 
   own(owner, node)
+  await letGo(owner, node)
   give(owner, node, 'off')
   await eventually(() => expect(heard.slice(2)).toEqual([{ level: 'full', isMe: true }, { level: 'off', isMe: false }]))
   await expect(readView(client(), { kind: 'lists' })).rejects.toMatchObject({ code: 'forbidden' })

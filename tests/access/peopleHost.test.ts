@@ -11,7 +11,7 @@ import { newId, type NodeId, type RpcId } from '../../src/shared/net'
 import type { PeopleMethod, PeopleView } from '../../src/shared/people'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { peersOf } from '../netEngine/linkStateKit'
-import { give, own, peopleOf, personHere } from './people'
+import { give, letGo, own, peopleOf, personHere } from './people'
 
 const fabric = new Fabric()
 let owner: Computer
@@ -30,9 +30,10 @@ beforeAll(async () => {
   guest = await pair('people-guest')
 }, 120_000)
 afterAll(() => fabric.close(), 60_000)
-beforeEach(() => {
+beforeEach(async () => {
   own(owner, mine.node)
   give(owner, guest.node, 'full')
+  await Promise.all([letGo(owner, mine.node), letGo(owner, guest.node)])
 })
 
 const local = (method: PeopleMethod, params: Record<string, unknown> = {}): Promise<any> => owner.dispatch(method, params, true)
@@ -81,6 +82,7 @@ describe('the people of a computer', () => {
     for (const [method, params] of changes()) expect(await refusal(from(guest, method, params)), method).toBe('owner_only')
     for (const level of ['read', 'off'] as const) {
       give(owner, guest.node, level)
+      await letGo(owner, guest.node)
       for (const [method, params] of [['people.list', {}] as const, ...changes()])
         expect(await refusal(from(guest, method, params)), `${level} ${method}`).not.toBe('done')
     }
@@ -100,8 +102,9 @@ describe('the people of a computer', () => {
     during(() => give(owner, guest.node, 'read'))
     expect(await from(guest, 'people.list').then((view: PeopleView) => view.people, () => [])).toEqual([])
     during(() => give(owner, mine.node, 'full'))
-    // Its answer isn't theirs to read any more either, so all they hear is that it is not known what came of it.
-    expect(await refusal(from(mine, 'people.place', { device: guest.node, whose: ME }))).toBe('outcome_uncertain')
+    // Its answer isn't theirs to read any more either, so all they hear is that it is not known what came of it, or, while
+    // what the owner had going from there still ends, that they may only read.
+    expect(['outcome_uncertain', 'read_only']).toContain(await refusal(from(mine, 'people.place', { device: guest.node, whose: ME })))
     expect(personHere(owner, guest.node).id).not.toBe(ME)
   }, 60_000)
 
@@ -138,10 +141,12 @@ describe('the people of a computer', () => {
 
   it('lists a device nobody has placed by itself, Off, until somebody says whose it is', async () => {
     peopleOf(owner.mms).forget([guest.node])
+    await letGo(owner, guest.node)
     const view: PeopleView = await local('people.list')
     expect([levels(view), view.unplaced]).toEqual([{ [ME]: 'full' }, [expect.objectContaining({ device: guest.node, kind: 'computer', level: 'off' })]])
     expect(await refusal(from(guest, 'people.list'))).toBe('off')
     expect((await local('people.place', { device: guest.node, whose: ME })).unplaced).toEqual([])
+    await letGo(owner, guest.node)
     expect((await from(guest, 'people.list')).mayChange).toBe(true)
   }, 60_000)
 })

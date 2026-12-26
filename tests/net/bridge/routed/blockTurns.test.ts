@@ -3,7 +3,7 @@
  * clean-up is finished at start for a device blocked while Bridge was off or before a restart.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { peopleOf } from '../../../access/people'
+import { letGoOf, peopleOf } from '../../../access/people'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -18,6 +18,7 @@ describe('the turns a device causes', () => {
     )
     // Somebody else's, who writes with Full.
     t.may('full')
+    await letGoOf(peopleOf(t.owner), t.callerNode)
     await t.dispatch('queue.enqueue', {
       threadId: t.qualified(thread.id),
       content: 'left',

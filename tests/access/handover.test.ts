@@ -15,7 +15,7 @@ import type { PeopleView, PersonEnds, Whose } from '../../src/shared/people'
 import { qualifyId } from '../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
-import { own, peopleOf, personHere } from './people'
+import { letGo, own, peopleOf, personHere } from './people'
 import { NOTHING, WORK, withWork } from './theirWork'
 
 const KIM: Whose = { name: 'Kim', level: 'full' }, SAM: Whose = { name: 'Sam', level: 'full' }
@@ -32,7 +32,9 @@ describe('a device given to somebody else with Full', () => {
     await fabric.connect(laptop!, host)
     return { desk: desk!, laptop: laptop!, node, host }
   }
-  const place = (desk: Computer, node: NodeId, whose: Whose) => desk.dispatch('people.place', { device: node, whose }, true)
+  const give = (desk: Computer, node: NodeId, whose: Whose) => desk.dispatch('people.place', { device: node, whose }, true)
+  /** To its end: from then on the next person may do all of theirs. */
+  const place = async (desk: Computer, node: NodeId, whose: Whose) => { await give(desk, node, whose); await letGo(desk, node) }
   const wouldEnd = (desk: Computer, node: NodeId, whose: Whose): Promise<PersonEnds> =>
     desk.dispatch('people.ends', { change: { device: node, whose } }, true) as Promise<PersonEnds>
   const jobs = (desk: Computer) => desk.mms.scheduled.listJobs().map((job) => [job.enabled, job.pausedReason])
@@ -127,7 +129,7 @@ describe('a device given to somebody else with Full', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const pause = vi.spyOn(desk.mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
     const waits = async () => ((await desk.dispatch('people.list', {}, true)) as PeopleView).people.flatMap(({ name, devices }) => devices.map((each) => [name, each.waits]))
-    await place(desk, node, SAM)
+    await give(desk, node, SAM)
     await vi.waitFor(() => expect(pause).toHaveBeenCalled())
     expect(await waits()).toEqual([['Sam', true]])
     expect(['answered', 'refused']).not.toContain(await rename(laptop, host, thread, 'Plan B', 'kims'))
@@ -143,7 +145,8 @@ describe('a device given to somebody else with Full', () => {
 
     pause.mockRestore()
     const told = vi.spyOn(desk.mms.events, 'emit')
-    peopleOf(desk.mms).resumeHandovers()
+    // The try before may still be on its way to failing.
+    await vi.waitFor(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).cutShort(node)).toBe(false) }, { timeout: 15_000 })
     await vi.waitFor(async () => expect(await waits()).toEqual([['Sam', undefined]]))
     expect(JSON.stringify(told.mock.calls)).toContain('net-engine')
     expect(desk.mms.scheduled.getJob(job.id)?.enabled).toBe(false)
@@ -173,6 +176,7 @@ describe('a device given to somebody else with Full', () => {
     peopleOf(desk.mms).forget([node])
     db.database.exec(`INSERT INTO net_person(id,name,level) VALUES('${node}','','full'); INSERT INTO net_node_person(node,person) VALUES('${node}','${node}')`)
     peopleOf(desk.mms).reread()
+    await letGo(desk, node)
     const work = await withWork(desk.mms, node)
     const thread = desk.mms.threads.createThread('Plan').id
     expect(await rename(laptop, host, thread, 'First', 'key-1')).toBe('answered')
@@ -217,6 +221,7 @@ describe('a device given to somebody else with Full', () => {
     vi.restoreAllMocks()
     expect([runEngine.listRuns(thread), desk.mms.orchestrator.listQueue(thread)]).toEqual([[], []])
     // One sent since does start.
+    await letGo(desk, node)
     await expect(write()).resolves.toMatchObject({ ok: true })
     expect(runEngine.listRuns(thread)).toHaveLength(1)
     work.finish()
@@ -237,6 +242,7 @@ describe('a device given to somebody else with Full', () => {
     copying.mockRestore()
     expect(accept).not.toHaveBeenCalled()
 
+    await letGo(desk, node)
     // A file sent ahead goes with the person who sent it.
     const left = await stage()
     await place(desk, node, SAM)

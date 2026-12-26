@@ -52,7 +52,14 @@ const job = (starter: string) =>
 const enabled = (id: string) => mms.scheduled.getJob(id)?.enabled
 const marks = () => peopleOf(mms).unfinished([node]).length
 /** The computer stops before anything the change ends has ended. */
-const settled = () => new Promise((resolve) => setTimeout(resolve, 100))
+/** Time for something late to happen that must not. */
+const pause = () => new Promise((resolve) => setTimeout(resolve, 100))
+/** Resolves once every cleanup that runs now has come to an end, whichever. */
+async function settled(): Promise<void> {
+  const { held } = peopleOf(mms) as unknown as { held: Map<string, boolean> }
+  await vi.waitFor(() => expect([...held.values()]).not.toContain(true), { timeout: 15_000 })
+  await pause()
+}
 /** A timer that tries a cleanup again; others may wait as long. */
 const isRetry = ([work]: readonly unknown[]): boolean => String(work).includes('resumeHandovers')
 /** A job that was to run long ago. */
@@ -136,7 +143,7 @@ it('stays to be done while a step failed, an editor program still ends or only a
   let ended = (): void => {}
   vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<boolean>((resolve) => (ended = () => resolve(true))))
   mms.net.resumeHandovers()
-  await settled()
+  await pause()
   expect([enabled(theirs), marks()]).toEqual([false, 1])
   ended()
   await vi.waitFor(() => expect(marks()).toBe(0))
@@ -161,7 +168,7 @@ it('while the cleanup keeps failing, only that device’s work waits, over a sta
   vi.restoreAllMocks()
   mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
   vi.spyOn(console, 'warn').mockImplementation(() => {})
-  const pause = failing()
+  const pausing = failing()
   const ran = runs()
   const timers = vi.spyOn(globalThis, 'setTimeout')
   await mms.start()
@@ -170,7 +177,7 @@ it('while the cleanup keeps failing, only that device’s work waits, over a sta
   expect([ran, enabled(theirs), marks()]).toEqual([[lees], true, 1])
   expect([node, other].map((each) => [mms.net.access.waits(each), mms.net.access.mayStart(each)])).toEqual([[true, false], [false, true]])
 
-  pause.mockRestore()
+  pausing.mockRestore()
   const retry = timers.mock.calls.find(isRetry)![0] as () => void
   timers.mockRestore()
   retry()
@@ -265,7 +272,7 @@ it('a cleanup tried again looks at no other device, and its end is told, so what
   const { tunnels } = mms.net as unknown as { tunnels: { reconcile(): number } }
   const reconciled = vi.spyOn(tunnels, 'reconcile')
   vi.spyOn(console, 'warn').mockImplementation(() => {})
-  const pause = vi.spyOn(mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
+  const pausing = vi.spyOn(mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
   job(node)
   peopleOf(mms).place([node], SAM)
   await settled()
@@ -274,7 +281,7 @@ it('a cleanup tried again looks at no other device, and its end is told, so what
   peopleOf(mms).onChange(({ before, after, again }) => told.push([before.id === after?.id, again, mms.net.access.waits(node)]))
   mms.net.resumeHandovers()
   await settled()
-  pause.mockRestore()
+  pausing.mockRestore()
   mms.net.resumeHandovers()
   await vi.waitFor(() => expect(told).toEqual([[false, true, true], [false, true, true], [true, true, false]]))
   expect(reconciled).toHaveBeenCalledTimes(1)

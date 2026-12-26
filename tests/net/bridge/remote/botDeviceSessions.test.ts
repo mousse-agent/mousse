@@ -13,7 +13,7 @@ import { MousseConfigStore } from '../../../../src/mms/config/MousseConfigStore'
 import { ProviderAuthService } from '../../../../src/mms/providers/ProviderAuthService'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import { NetService } from '../../../../src/mms/net/NetService'
-import { letThem, mine } from '../../../access/people'
+import { letGoOf, letThem, mine } from '../../../access/people'
 import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { EventEmitter } from 'node:events'
@@ -112,7 +112,7 @@ it('a private bot is not there for any phone, one shown again is, and a phone of
     update: () => { reached.push('update'); return { bot } },
     withdrawQueued: async () => 0
   }
-  Object.defineProperty(o.services, 'personalBots', { value: { service, liveActivity: () => undefined, events: new EventEmitter() }, configurable: true })
+  Object.defineProperty(o.services, 'personalBots', { value: { service, liveActivity: () => undefined, events: new EventEmitter(), cancelRemindersOf: () => undefined }, configurable: true })
   const own = await o.phone('pocket')
   const sisters = await o.phone('tablet')
 
@@ -149,6 +149,7 @@ it('a private bot is not there for any phone, one shown again is, and a phone of
     expect(await own.answer('bots.get', { botId: bot.id }), level).toMatchObject({ code: 'forbidden', details: { reason } })
   }
   letThem(o.net.runtime().people, own.node, 'full')
+  await letGoOf(o.net.runtime().people, own.node)
   expect(await own.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id } } })
 
   letThem(o.net.runtime().people, own.node, 'read')
