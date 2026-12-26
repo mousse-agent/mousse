@@ -1930,6 +1930,7 @@ export class MmsProfileServices {
       mayStart: (starter) => this.net.access.mayStart(starter),
       sameStarter: (a, b) => this.net.access.sameStarter(a, b)
     })
+    this.scheduled.setWaits((starter) => this.net.access.waits(starter))
     this.deviceNicknames = new DeviceNicknames(this.homeDir)
     this.netEngine = new NetEngineService({
       nickname: (node) => this.deviceNicknames.get(node),

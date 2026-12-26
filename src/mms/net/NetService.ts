@@ -84,7 +84,7 @@ import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
 import { SqliteExecutionLedger } from './store/executions'
 import { SqliteOutbox } from './store/outbox'
-import { changesHands, handoverCutShort, SqlitePeople } from './store/people'
+import { changesHands, handoversCutShort, SqlitePeople } from './store/people'
 import { ME } from '../../shared/accessByPerson'
 import type { Whose } from '../../shared/people'
 import {
@@ -463,8 +463,14 @@ export class NetService {
 
   /** What a piece of work may do by who started it (`PersonAccess`). */
   get access(): StarterAccess {
-    return this.state?.access ?? ONLY_ME
+    if (this.state) return this.state.access
+    const { heldWhileClosed: held } = this
+    return held.length ? { ...ONLY_ME, mayStart: (starter) => !held.includes(starter as NodeId), waits: (starter) => held.includes(starter as NodeId) } : ONLY_ME
   }
+  /** The devices of `SqlitePeople.cutShort` while the storage isn't open. */
+  private heldWhileClosed: NodeId[] = []
+  /** The start got to where an interrupted handover may be ended: from now on that happens as soon as the storage opens. */
+  private handoversGoOn = false
 
   runtime(): NetRuntime {
     if (this.stopped) throw new NetError('cancelled')
@@ -837,7 +843,9 @@ export class NetService {
         const kept = this.config.editorSystemSshNodes
         if ((after?.level !== 'full' || given.length) && kept?.some((node) => nodes.includes(node))) {
           this.config = { ...this.config, editorSystemSshNodes: kept.filter((node) => !nodes.includes(node)) }
+          this.sshNodesUnsaved = true
           this.saveConfig()
+          this.sshNodesUnsaved = false
         }
       })
       // Connecting or disconnecting takes effect on the open sessions, with no redial.
@@ -866,6 +874,7 @@ export class NetService {
       })
       // Once when Net starts: whatever an earlier run of the daemon left running for a device that has no right now.
       void this.tunnels.sweepStrays()
+      if (this.handoversGoOn) people.resumeHandovers()
       return this.state
     } catch (error) {
       void this.domain?.close?.()
@@ -927,23 +936,31 @@ export class NetService {
   }
   /**
    * Before anything starts at a start: with a handover the last run was stopped in, the storage opens now, networking on
-   * or off, and nothing of that device starts until `resumeHandovers`. A storage that can't be read is `start`'s to report.
+   * or off, and nothing of that device starts until what was going has ended. A storage that can't be opened is `start`'s
+   * to report; the devices wait all the same.
    */
   holdHandovers(): void {
-    const path = join(this.options.profileDir, 'net', 'net.db')
     try {
-      if (existsSync(path) && handoverCutShort(path)) this.runtime()
+      this.heldWhileClosed = handoversCutShort(this.options.profileDir)
+      if (this.heldWhileClosed.length) this.runtime()
     } catch {
       // `start` meets the same storage, and says what is wrong with it.
     }
   }
-  /** Ends what those handovers left going. */
+  /** Ends what those handovers left going, now or once the storage opens. */
   resumeHandovers(): void {
+    this.handoversGoOn = true
     this.openedRuntime()?.people.resumeHandovers()
   }
-  /** Resolves once the editor programs of the persons before of `nodes` have been ended. */
-  async editorsHandedOver(nodes: readonly NodeId[]): Promise<void> {
-    await this.tunnels?.handedOver(nodes)
+  /** A change to `editorSystemSshNodes` that is not on disk. */
+  private sshNodesUnsaved = false
+  /** Resolves once the editor programs of the persons before of `nodes`, and their way to the system's SSH server, are gone: whether they are. */
+  async editorsHandedOver(nodes: readonly NodeId[]): Promise<boolean> {
+    if (this.sshNodesUnsaved) {
+      this.saveConfig()
+      this.sshNodesUnsaved = false
+    }
+    return (await this.tunnels?.handedOver(nodes)) ?? true
   }
   async start(): Promise<void> {
     if (!existsSync(join(this.options.profileDir, 'net', 'net.db'))) return
@@ -1507,6 +1524,7 @@ export class NetService {
    * loads the profile's network again from disk. Follows `shutdown()`.
    */
   private async closeRuntime(): Promise<void> {
+    this.heldWhileClosed = this.state?.people.allCutShort() ?? this.heldWhileClosed
     this.tunnels?.endAll('net_off')
     this.localTunnelStore?.closeAll()
     this.transport?.admission.close()

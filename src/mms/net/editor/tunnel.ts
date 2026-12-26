@@ -532,7 +532,7 @@ export class EditorTunnels implements SessionTunnelPort {
   private readonly tunnels = new Map<string, Entry>()
   private readonly claims = new Set<Claim>()
   /** Devices given to somebody else whose programs are still being ended: the next connection waits for that. */
-  private readonly clearing = new Map<NodeId, Promise<void>>()
+  private readonly clearing = new Map<NodeId, Promise<boolean>>()
   private readonly opens = new Map<NodeId, number[]>()
   /** When each device's checks were asked: they have a limit of their own, apart from the opens. */
   private readonly checks = new Map<NodeId, number[]>()
@@ -709,7 +709,7 @@ export class EditorTunnels implements SessionTunnelPort {
     try {
       if (endpoint) {
         // Or it could reach the editor's server of the person before, or be ended along with it.
-        await this.clearing.get(node)
+        if ((await this.clearing.get(node)) === false) return refuse('access_lost')
         // Mousse's own endpoint: no SSH server of the system, nothing to connect to or to vouch for but its key.
         try {
           keys = endpoint.hostKeys()
@@ -1127,16 +1127,22 @@ export class EditorTunnels implements SessionTunnelPort {
     // Also while the endpoint isn't ready yet, as right after a start: what an earlier run started is there already.
     const { endpoint } = this.options
     if (!endpoint) return
-    const cleared = endpoint
+    const cleared: Promise<boolean> = endpoint
       .killDevice(node)
-      .catch(() => undefined)
-      .then(() => void (this.clearing.get(node) === cleared && this.clearing.delete(node)))
+      .then(
+        () => {
+          if (this.clearing.get(node) === cleared) this.clearing.delete(node)
+          return true
+        },
+        // Kept, so nothing is served from here until a later try works.
+        () => false
+      )
     this.clearing.set(node, cleared)
   }
 
-  /** Resolves once what the endpoint started for the persons before of `nodes` has been ended. */
-  async handedOver(nodes: readonly NodeId[]): Promise<void> {
-    await Promise.all(nodes.map((node) => this.clearing.get(node)))
+  /** Resolves once that is over for `nodes`: whether all of it was ended. */
+  async handedOver(nodes: readonly NodeId[]): Promise<boolean> {
+    return !(await Promise.all(nodes.map((node) => this.clearing.get(node)))).includes(false)
   }
 
   private refusal(link: TunnelLink, kind: TunnelKind, opening = false): TunnelReason | undefined {

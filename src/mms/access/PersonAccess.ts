@@ -16,7 +16,7 @@ export class AccessRefused extends NetError {
 }
 
 /** What the engine and the orchestrator ask about the starters of work. */
-export type StarterAccess = Pick<PersonAccess, 'mayStart' | 'sameStarter' | 'mayLeave'>
+export type StarterAccess = Pick<PersonAccess, 'mayStart' | 'waits' | 'sameStarter' | 'mayLeave'>
 
 /**
  * While networking has never been on, or is closed: nobody else can ask for anything here, and nothing can leave. What
@@ -24,6 +24,7 @@ export type StarterAccess = Pick<PersonAccess, 'mayStart' | 'sameStarter' | 'may
  */
 export const ONLY_ME: StarterAccess = {
   mayStart: () => true,
+  waits: () => false,
   sameStarter: (a, b) => a === b,
   mayLeave: (starter) => starter === 'local'
 }
@@ -65,7 +66,12 @@ export class PersonAccess {
   /** Whether work of `starter`, a bot's turn too, may begin here now. */
   mayStart(starter: Starter): boolean {
     if (starter === 'local' || starter === 'unknown') return true
-    return this.personOf(starter).level === 'full' && !this.options.people.cutShort?.(starter)
+    return this.personOf(starter).level === 'full' && !this.waits(starter)
+  }
+
+  /** Whether `starter`'s work waits until what the person before left going from the device has ended (`SqlitePeople.cutShort`). */
+  waits(starter: Starter): boolean {
+    return starter !== 'local' && starter !== 'unknown' && this.options.people.cutShort?.(starter) === true
   }
 
   /** Compares the people behind two starters, not their computers. `unknown` matches only `unknown`. */
@@ -87,16 +93,17 @@ export class PersonAccess {
   /** The same question, of something already open, or asked by this computer itself: nothing is logged. */
   check(node: NodeId, name: string, network: AccessNetwork): Person {
     const person = this.personOf(node)
-    const why = refusal(person, name, network)
+    const why = refusal(person, name, network, this.waits(node))
     if (why) throw new AccessRefused(why)
     return person
   }
 }
 
-function refusal(person: Person, name: string, network: AccessNetwork): Why | undefined {
+function refusal(person: Person, name: string, network: AccessNetwork, waits: boolean): Why | undefined {
   if (!REACHABLE[network].has(name)) return REACHABLE[network === 'net' ? 'engine' : 'net'].has(name) ? 'not_offered' : 'unknown'
   if (HANDSHAKE.has(name)) return undefined
   if (person.level === 'off') return 'off'
+  if (waits && !READS.has(name)) return 'read_only'
   if (OWNER_ONLY.has(name)) return person.id === ME ? undefined : 'owner_only'
   return person.level === 'full' || READS.has(name) ? undefined : 'read_only'
 }

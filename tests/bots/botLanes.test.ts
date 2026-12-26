@@ -6,7 +6,7 @@
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 
 const PHONE = `nod_${'7'.repeat(26)}`
@@ -348,6 +348,25 @@ describe('messages sent one after another', () => {
     expect(f.bots.service.waitingFrom([PHONE])).toBe(0)
     expect(f.store.activation(messages[0]!.activationId!)?.status).toBe('queued')
     for (const message of messages.slice(1)) expect(f.store.activation(message.activationId!)?.status).toBe('cancelled')
+  })
+
+  it('withdrawing a device reaches its turn that is still being prepared, which never gets a run', async () => {
+    const engine = f.bots as unknown as { ready(row: { id: string }, dispatch: unknown): Promise<boolean> }
+    let go = (): void => {}
+    const preparing = new Promise<void>((resolve) => (go = resolve))
+    const ready = engine.ready.bind(engine)
+    const held = vi.spyOn(engine, 'ready').mockImplementationOnce(async (row, dispatch) => { await preparing; return ready(row, dispatch) })
+    const sending = f.bots.service.chatSend({ botId, text: 'p1', clientRequestId: 'p1', from: { node: PHONE } })
+    await vi.waitFor(() => expect(held).toHaveBeenCalled())
+    expect(lane('chat', ['running'])).toHaveLength(1)
+    const withdrawn = f.bots.service.withdrawQueued((_id, node) => node === PHONE)
+    go()
+    expect(await withdrawn).toBe(1)
+    const { message } = await sending
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(f.store.activation(message.activationId!)?.status).toBe('cancelled')
+    expect(f.store.lastMainDispatch(message.activationId!)?.runId).toBeFalsy()
+    held.mockRestore()
   })
 
   it('a message that joined a running turn unread is withdrawn too, and starts no turn once that one ends', async () => {

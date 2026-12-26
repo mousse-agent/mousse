@@ -64,6 +64,9 @@ import { clearDeviceRules, deviceActivityOf, validateActivityParams } from './de
 import type { BridgeActivityMethod, BridgeActivityParams } from '../../shared/bridge/deviceActivity'
 import { BOT_FILE_BLOB_READS_PER_CALLER, BOT_FILE_PICTURES_VERSION } from '../../shared/bots/personal/remoteFiles'
 
+/** When the end of a handover that failed is tried again; the last one again and again. */
+export const HANDOVER_RETRIES_MS = [60_000, 5 * 60_000, 30 * 60_000]
+
 /** Actual profile services own Bridge; no received DTO supplies a backend or path. */
 export class BridgeProfileService {
   readonly artifacts: BridgeArtifacts
@@ -138,17 +141,35 @@ export class BridgeProfileService {
     rt.access.revokePerson = async (change) => {
       if (this.stopped) return
       // Only a handover ends all of it: a new name or level meanwhile leaves the mark.
-      const ending = rt.people.unfinished(change.nodes.filter((node) => changesHands(change.before, node, change.after?.id)))
-      const ended = await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
-      if (ending.length) await this.track(net.editorsHandedOver(change.nodes))
-      // Cut short by a stop, or with a step that failed, it stays marked, and the next start ends it. So it does when this can't be written.
-      if (this.stopped || !ended) return
+      const given = change.nodes.filter((node) => changesHands(change.before, node, change.after?.id))
+      const ending = rt.people.unfinished(given)
+      let ended = await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
+      if (!ending.length) return
       try {
-        rt.people.finished(ending)
+        const editors = await this.track(Promise.all([net.editorsHandedOver(given), services.netEngine?.editorsHandedOver(given) ?? true]))
+        ended &&= !editors.includes(false)
+        // Cut short by a stop, it stays marked, and the next start ends it.
+        if (this.stopped) return
+        if (ended) return rt.people.finished(ending)
       } catch (error) {
-        console.warn('a finished handover could not be noted', { nodes: change.nodes, error: error instanceof Error ? error.message : String(error) })
+        console.warn('a handover could not be finished', { nodes: given, error: error instanceof Error ? error.message : String(error) })
       }
+      // Something failed: the device's work waits, everybody else's goes on, and it is tried again.
+      if (this.stopped) return
+      rt.people.hold(given)
+      retryLater()
     }
+    let tries = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const retryLater = (): void => {
+      if (retry) return
+      retry = setTimeout(() => {
+        retry = undefined
+        rt.people.resumeHandovers()
+      }, HANDOVER_RETRIES_MS[Math.min(tries++, HANDOVER_RETRIES_MS.length - 1)])
+      retry.unref?.()
+    }
+    this.disposers.add(() => clearTimeout(retry))
     // A device removed from the account on another computer is nobody's here from then on, so what it has going ends
     // (`revokePerson`). A list that can't be read removes nobody. Back on the account, it is asked again whose it is.
     const forgetRemoved = (): void => {
@@ -797,7 +818,6 @@ export class BridgeProfileService {
   activateBridge(): void {
     if (this.activated || this.stopped || !this.bridgeOn()) return
     this.activated = true
-    this.options.runtime.people.resumeHandovers()
     void this.endBelowFull().catch(() => undefined)
     void this.track(this.dispatch.recover())
   }

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
 import { NetError, isId, type NodeId } from '../../../shared/net'
 import { ME, type Person, type PersonId, type ProjectScope } from '../../../shared/accessByPerson'
 import { isLevel, isPersonName, isProjectScope, isWhose, type Level, type Whose } from '../../../shared/people'
-import type { NetDatabase } from './database'
+import { peekNetDatabase, type NetDatabase } from './database'
 
 /** What somebody could do before and can do now. */
 export interface AccessChange {
@@ -26,14 +26,11 @@ export const changesHands = (before: Person, node: NodeId, to: PersonId | undefi
 // A handover is saved together with a mark, which goes once the work of the person before has ended.
 const MARKS = 'net_unfinished_handovers'
 const MARKS_TABLE = `CREATE TABLE IF NOT EXISTS ${MARKS}(node TEXT PRIMARY KEY, handover TEXT NOT NULL) STRICT`
-/** Whether the storage at `path` holds a handover a stop cut short, read without opening it for good. */
-export function handoverCutShort(path: string): boolean {
-  const database = new DatabaseSync(path, { readOnly: true })
-  try {
-    return !!database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(MARKS) && !!database.prepare(`SELECT 1 FROM ${MARKS} LIMIT 1`).get()
-  } finally {
-    database.close()
-  }
+const marked = (database: DatabaseSync): NodeId[] => database.prepare(`SELECT node FROM ${MARKS}`).all().map((row) => String(row.node) as NodeId)
+/** The devices whose handover the last run was stopped in, read before the profile's storage is opened. */
+export function handoversCutShort(profileDir: string): NodeId[] {
+  return peekNetDatabase(profileDir, (database) =>
+    database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(MARKS) ? marked(database) : []) ?? []
 }
 
 const PERSON_OF = 'SELECT p.id,p.name,p.level,p.projects FROM net_node_person n JOIN net_person p ON p.id=n.person WHERE n.node=?'
@@ -64,11 +61,11 @@ export class SqlitePeople {
   private byNode = new Map<string, Person>()
   private readonly listeners = new Set<(change: AccessChange) => void>()
   private readonly handed = new Map<NodeId, number>()
-  /** The devices whose handover the last run was stopped in, until `resumeHandovers`. */
-  private readonly interrupted: Set<NodeId>
+  /** The devices whose handover was cut short, by a stop or a step that failed: whether it is being ended again now. */
+  private readonly held: Map<NodeId, boolean>
   constructor(private readonly db: NetDatabase) {
     db.database.exec(MARKS_TABLE)
-    this.interrupted = new Set(db.database.prepare(`SELECT node FROM ${MARKS}`).all().map((row) => String(row.node) as NodeId))
+    this.held = new Map(marked(db.database).map((node) => [node, false]))
     this.byNode = this.read()
   }
 
@@ -190,9 +187,17 @@ export class SqlitePeople {
     }
   }
 
-  /** Whether what `node` has going may still be the person before's: nothing of it starts until that has ended. */
+  /** Whether what `node` has going may still be the person before's: until that has ended, nothing of it starts, and it may only read. */
   cutShort(node: NodeId): boolean {
-    return this.interrupted.has(node)
+    return this.held.has(node)
+  }
+  /** Every device of which that is so. */
+  allCutShort(): NodeId[] {
+    return [...this.held.keys()]
+  }
+  /** The end of what `nodes` left going failed: they wait for `resumeHandovers`. */
+  hold(nodes: readonly NodeId[]): void {
+    for (const node of nodes) if (this.unfinished([node]).length) this.held.set(node, false)
   }
   /** The handovers of `nodes` whose end is still to come. */
   unfinished(nodes: readonly NodeId[]): string[] {
@@ -205,11 +210,14 @@ export class SqlitePeople {
     this.db.transaction(() => {
       for (const handover of handovers) this.db.database.prepare(`DELETE FROM ${MARKS} WHERE handover=?`).run(handover)
     })
+    const left = new Set(marked(this.db.database))
+    for (const node of this.held.keys()) if (!left.has(node)) this.held.delete(node)
   }
-  /** At a start, once: every handover a stop cut short is told again, as from somebody who has none of the devices now. */
+  /** Every handover that was cut short and isn't being ended now is told again, as from somebody who has none of the devices now. */
   resumeHandovers(): void {
-    for (const node of [...this.interrupted]) {
-      this.interrupted.delete(node)
+    for (const [node, ending] of [...this.held]) {
+      if (ending) continue
+      this.held.set(node, true)
       this.tell({ before: { id: '', name: '', level: 'full', projects: null }, after: this.byNode.get(node) ?? null, nodes: [node] })
     }
   }

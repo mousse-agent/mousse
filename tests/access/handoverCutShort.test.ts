@@ -3,15 +3,19 @@
  * ends it. On a real profile, stopped and started again on the same files; the stop is a cleanup that never runs.
  *
  * Inputs: who has the device then (another guest, the same one again, nobody); a schedule already due at that start,
- * networking off; a step that fails, an editor program that ends late and a new name meanwhile, which leave the mark; and
+ * networking off; a step that fails, now and at the next start, an editor program that ends late and a new name meanwhile,
+ * which leave the mark; a storage that opens late or isn't one; and
  * what must not be ended: work made after a handover that did finish, and what a new name or a first answer leaves going.
  */
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
+import { HANDOVER_RETRIES_MS } from '../../src/mms/bridge/BridgeProfileService'
+import { handoversCutShort } from '../../src/mms/net/store/people'
 import { ME } from '../../src/shared/accessByPerson'
+import { routedNetMethod } from '../../src/shared/bridge/routed'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { Whose } from '../../src/shared/people'
 import { peopleOf } from './people'
@@ -45,8 +49,22 @@ const job = (starter: string) =>
 const enabled = (id: string) => mms.scheduled.getJob(id)?.enabled
 const marks = () => peopleOf(mms).unfinished([node]).length
 /** The computer stops before anything the change ends has ended. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 100))
+/** A job that was to run long ago. */
+function overdue(id: string): string {
+  const { store } = mms.scheduled as unknown as { store: { updateJob(id: string, change: object): unknown } }
+  store.updateJob(id, { nextRunAt: '2000-01-01T00:00:00.000Z', state: 'scheduled' })
+  return id
+}
+/** The jobs the scheduler starts from now on. */
+function runs(): string[] {
+  const ran: string[] = []
+  const { runner } = mms.scheduled as unknown as { runner: { runIsolated(prompt: string, options: { jobId: string }): Promise<unknown> } }
+  vi.spyOn(runner, 'runIsolated').mockImplementation(async (_prompt, { jobId }) => { ran.push(jobId); return { ok: true, text: '' } })
+  return ran
+}
 const cutShort = () => vi.spyOn(mms.net.runtime().access, 'revokePerson').mockResolvedValue()
-/** Stops, starts on the same files, and turns Bridge on, which is when the cleanup goes on. */
+/** Stops and starts on the same files. `resumeHandovers` is what the start calls before anything can begin. */
 async function restart(): Promise<void> {
   await mms.stop()
   vi.restoreAllMocks()
@@ -69,38 +87,31 @@ it.each<[string, () => void]>([
   await restart()
   expect([enabled(theirs), enabled(mine), marks()]).toEqual([true, true, 1])
 
-  mms.bridge.activateBridge()
+  mms.net.resumeHandovers()
   expect([enabled(theirs), enabled(mine)]).toEqual([false, true])
   await vi.waitFor(() => expect(marks()).toBe(0))
   // What is made from now on is the next person's, at another start too.
   const next = job(node)
   await restart()
-  mms.bridge.activateBridge()
+  mms.net.resumeHandovers()
   expect(enabled(next)).toBe(true)
 }, 90_000)
 
 it('ends it before anything of theirs that is due can start, with networking off', async () => {
-  const due = (id: string) => {
-    const { store } = mms.scheduled as unknown as { store: { updateJob(id: string, change: object): unknown } }
-    store.updateJob(id, { nextRunAt: '2000-01-01T00:00:00.000Z', state: 'scheduled' })
-  }
   const [theirs, mine] = [job(node), job('local')]
   cutShort()
   peopleOf(mms).place([node], SAM)
   await mms.stop()
   vi.restoreAllMocks()
   mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
-  for (const id of [theirs, mine]) due(id)
-  const ran: string[] = []
-  const { runner } = mms.scheduled as unknown as { runner: { runIsolated(prompt: string, options: { job?: { id: string }; jobId?: string }): Promise<unknown> } }
-  vi.spyOn(runner, 'runIsolated').mockImplementation(async (_prompt, options) => { ran.push(JSON.stringify(options)); return { ok: true, text: '' } })
+  for (const id of [theirs, mine]) overdue(id)
+  const ran = runs()
   // Asked in between, by the bots' own start for one.
   mms.net.holdHandovers()
   expect([mms.net.access.mayStart(node), mms.net.access.mayStart('local')]).toEqual([false, true])
   await mms.start()
   await vi.waitFor(() => expect(ran.length).toBeGreaterThan(0), { timeout: 15_000 })
-  expect(ran.filter((options) => options.includes(theirs))).toEqual([])
-  expect(ran.filter((options) => options.includes(mine))).toHaveLength(1)
+  expect(ran).toEqual([mine])
   expect(mms.scheduled.getJob(theirs)).toMatchObject({ enabled: false, pausedReason: 'The device it was made on is somebody else’s now' })
   expect(mms.net.access.mayStart(node)).toBe(true)
   await vi.waitFor(() => expect(marks()).toBe(0))
@@ -108,7 +119,6 @@ it('ends it before anything of theirs that is due can start, with networking off
 
 it('stays to be done while a step failed, an editor program still ends or only a name changed', async () => {
   const theirs = job(node)
-  const settled = () => new Promise((resolve) => setTimeout(resolve, 100))
   vi.spyOn(mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   peopleOf(mms).place([node], SAM)
@@ -119,12 +129,104 @@ it('stays to be done while a step failed, an editor program still ends or only a
 
   await restart()
   let ended = (): void => {}
-  vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<void>((resolve) => (ended = resolve)))
-  mms.bridge.activateBridge()
+  vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<boolean>((resolve) => (ended = () => resolve(true))))
+  mms.net.resumeHandovers()
   await settled()
   expect([enabled(theirs), marks()]).toEqual([false, 1])
   ended()
   await vi.waitFor(() => expect(marks()).toBe(0))
+}, 90_000)
+
+it('while the cleanup keeps failing, only that device’s work waits, over a start too, until a later try works', async () => {
+  const other = newId('node')
+  peopleOf(mms).place([other], { name: 'Lee', level: 'full' })
+  const [theirs, lees] = [overdue(job(node)), overdue(job(other))]
+  const failing = () => vi.spyOn(mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  failing()
+  peopleOf(mms).place([node], SAM)
+  await vi.waitFor(() => expect(mms.net.access.waits(node)).toBe(true))
+  const { access } = mms.net.runtime()
+  // Sam may read meanwhile, and start or change nothing the next try would take for Kim's.
+  expect(() => access.check(node, routedNetMethod('threads.rename'), 'engine')).toThrow()
+  expect(() => access.check(other, routedNetMethod('threads.rename'), 'engine')).not.toThrow()
+  expect(() => access.check(node, routedNetMethod('threads.list'), 'engine')).not.toThrow()
+
+  await mms.stop()
+  vi.restoreAllMocks()
+  mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const pause = failing()
+  const ran = runs()
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  await mms.start()
+  await vi.waitFor(() => expect(ran).toEqual([lees]), { timeout: 15_000 })
+  await settled()
+  expect([ran, enabled(theirs), marks()]).toEqual([[lees], true, 1])
+  expect([node, other].map((each) => [mms.net.access.waits(each), mms.net.access.mayStart(each)])).toEqual([[true, false], [false, true]])
+
+  pause.mockRestore()
+  const retry = timers.mock.calls.find(([, delay]) => delay === HANDOVER_RETRIES_MS[0])![0] as () => void
+  timers.mockRestore()
+  retry()
+  await vi.waitFor(() => expect(marks()).toBe(0))
+  expect([ran, enabled(theirs), mms.net.access.mayStart(node)]).toEqual([[lees], false, true])
+}, 90_000)
+
+it('a storage that opens only later holds the device from the start, and ends its work once it opens', async () => {
+  const [theirs, mine] = [overdue(job(node)), overdue(job('local'))]
+  cutShort()
+  peopleOf(mms).place([node], SAM)
+  await mms.stop()
+  vi.restoreAllMocks()
+  mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  const ran = runs()
+  vi.spyOn(mms.net, 'runtime').mockImplementationOnce(() => { throw new Error('busy') })
+  mms.net.holdHandovers()
+  expect(mms.net.openedRuntime()).toBeUndefined()
+  expect([node, 'local'].map((each) => mms.net.access.mayStart(each as NodeId))).toEqual([false, true])
+  vi.spyOn(mms.net, 'holdHandovers').mockImplementation(() => {})
+  await mms.start()
+  await vi.waitFor(() => expect(marks()).toBe(0))
+  await vi.waitFor(() => expect(ran).toEqual([mine]), { timeout: 15_000 })
+  expect([enabled(theirs), mms.net.access.mayStart(node)]).toEqual([false, true])
+}, 90_000)
+
+it('an editor program that could not be ended, or an SSH list that could not be saved, is no finished handover', async () => {
+  const net = mms.net as unknown as { config: { editorSystemSshNodes?: NodeId[] }; saveConfig(): void }
+  net.config = { ...net.config, editorSystemSshNodes: [node] }
+  net.saveConfig()
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const save = vi.spyOn(net, 'saveConfig').mockImplementation(() => { throw new Error('disk full') })
+  peopleOf(mms).place([node], SAM)
+  await vi.waitFor(() => expect(mms.net.access.waits(node)).toBe(true))
+  save.mockRestore()
+  const editors = vi.spyOn(mms.net, 'editorsHandedOver').mockResolvedValueOnce(false)
+  mms.net.resumeHandovers()
+  await settled()
+  expect([marks(), mms.net.access.waits(node)]).toEqual([1, true])
+  editors.mockRestore()
+  mms.net.resumeHandovers()
+  await vi.waitFor(() => expect([marks(), mms.net.access.waits(node)]).toEqual([0, false]))
+  await restart()
+  mms.net.runtime()
+  expect((mms.net as unknown as typeof net).config.editorSystemSshNodes).toEqual([])
+}, 90_000)
+
+it('looks for a handover only in a folder and a file of its own', async () => {
+  cutShort()
+  peopleOf(mms).place([node], SAM)
+  const file = mms.net.runtime().db.path
+  const [folder, profile] = [dirname(file), dirname(dirname(file))]
+  await mms.stop()
+  expect(handoversCutShort(profile)).toEqual([node])
+  renameSync(folder, `${folder}-away`)
+  expect(handoversCutShort(profile)).toEqual([])
+  symlinkSync(`${folder}-away`, folder, 'junction')
+  expect(() => handoversCutShort(profile)).toThrow(/symlink/)
+  rmSync(folder)
+  mkdirSync(join(folder, 'net.db'), { recursive: true })
+  expect(() => handoversCutShort(profile)).toThrow(/regular file/)
 }, 90_000)
 
 it('leaves nothing to do after a handover that finished, a new name or a first answer', async () => {
@@ -142,7 +244,7 @@ it('leaves nothing to do after a handover that finished, a new name or a first a
   peopleOf(mms).place([asked], ME)
   expect(peopleOf(mms).unfinished([node, asked])).toEqual([])
   await restart()
-  mms.bridge.activateBridge()
+  mms.net.resumeHandovers()
   expect([enabled(sams), enabled(waiting)]).toEqual([true, true])
 }, 90_000)
 
@@ -174,6 +276,6 @@ it('takes the way to this computer’s SSH server from the device as well', asyn
   await restart()
   const list = () => (mms.net as unknown as typeof net).config.editorSystemSshNodes
   expect(list()).toEqual([node, other])
-  mms.bridge.activateBridge()
+  mms.net.resumeHandovers()
   expect(list()).toEqual([other])
 }, 90_000)

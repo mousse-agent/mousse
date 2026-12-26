@@ -74,20 +74,25 @@ function assertDatabaseFile(path: string): void {
     fail('forbidden', 'Net database is not an owned regular file.')
 }
 
-/** Keychain recovery may set the folder aside only after recognizing the database it holds, one of the step before too. */
-export function assertNetSchemaBeforeMove(profileDir: string): void {
+/** Reads the profile's database without opening it for good, the checks of its folder and file first; undefined when there is none. */
+export function peekNetDatabase<T>(profileDir: string, read: (database: DatabaseSync, directory: string) => T): T | undefined {
   const directory = netDirectory(profileDir, false)
-  if (!directory) return
+  if (!directory) return undefined
   const path = join(directory, 'net.db')
-  if (!existsSync(path)) return
+  if (!existsSync(path)) return undefined
   assertDatabaseFile(path)
   const database = new DatabaseSync(path, { readOnly: true })
   try {
     database.exec('PRAGMA busy_timeout=5000; BEGIN')
-    checkSchema(database, existsSync(join(directory, 'ledger-established')))
+    return read(database, directory)
   } finally {
     database.close()
   }
+}
+
+/** Keychain recovery may set the folder aside only after recognizing the database it holds, one of the step before too. */
+export function assertNetSchemaBeforeMove(profileDir: string): void {
+  peekNetDatabase(profileDir, (database, directory) => void checkSchema(database, existsSync(join(directory, 'ledger-established'))))
 }
 
 /** One transaction boundary for every participating ledger, on one connection at `synchronous=FULL` that is never changed. */

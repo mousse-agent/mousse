@@ -1004,6 +1004,21 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     await all
   })
 
+  it('given to somebody else, serves nobody from there while what the person before started could not be ended', async () => {
+    const fake = fakeEndpoint()
+    const kill = fake.endpoint.killDevice
+    fake.endpoint.killDevice = async () => { throw new Error('refused') }
+    const t = await bed({ host: { endpoint: fake.endpoint } })
+    t.host.handOver(CALLER)
+    expect(await t.host.handedOver([CALLER])).toBe(false)
+    expect((await rejection(t.open())).reason).toBe('access_lost')
+    fake.endpoint.killDevice = kill
+    t.host.handOver(CALLER)
+    expect(await t.host.handedOver([CALLER])).toBe(true)
+    await t.open()
+    expect(fake.served).toHaveLength(1)
+  })
+
   it('an open its caller gave up on while it waited for that is never served, and the next one is', async () => {
     const fake = fakeEndpoint()
     let ended = (): void => {}

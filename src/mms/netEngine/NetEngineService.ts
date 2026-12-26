@@ -493,6 +493,10 @@ export class NetEngineService implements EngineDirectoryPort {
   editorsOf(nodes: readonly NodeId[]): number {
     return this.started?.editor.tunnels.openOf(nodes) ?? 0
   }
+  /** As `NetService.editorsHandedOver`, for what the engine's own tunnels ended. */
+  async editorsHandedOver(nodes: readonly NodeId[]): Promise<boolean> {
+    return (await this.started?.editor.tunnels.handedOver(nodes)) ?? true
+  }
 
   /** Every pairing row, tombstones too (read-only; for diagnostics and tests). */
   peerRows(): EnginePeerRow[] {
