@@ -75,6 +75,19 @@
       "expiresAt": "2026-12-26T07:59:19.677Z"
     },
     {
+      "task": "intro-shows-new-bot-steps",
+      "session": "pc-0db3bc-6eb20a",
+      "machine": "pc-0db3bc",
+      "branch": "intro-shows-new-bot-steps",
+      "paths": [
+        "src/renderer/components/onboarding/BotWalkthrough.tsx",
+        "src/renderer/assets/onboarding/mira.webm",
+        "tests/renderer/firstRunSetup.test.ts"
+      ],
+      "claimedAt": "2026-12-26T19:46:19.354Z",
+      "expiresAt": "2026-12-26T21:46:19.354Z"
+    },
+    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
