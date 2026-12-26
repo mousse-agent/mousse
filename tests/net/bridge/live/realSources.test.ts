@@ -164,13 +164,14 @@ describe.each([1, 2, 3])('anything happening there (seed %i)', (seed) => {
     }
     const sorted = (state: ListsState | undefined) =>
       state && { ...state, threads: [...state.threads].sort((a, b) => (a.id < b.id ? -1 : 1)) }
-    // The two revisions come from the daemon's own watchers, so one device's are held against the other's; everything
+    // These revisions come from the daemon's own watchers, so one device's are held against the other's; everything
     // else is read again here.
     const fresh = () =>
       sorted({
         ...(readSource(new ListsSource(t.owner as unknown as ListsServices), t.callerNode) as ListsState),
         ...(shown[0]!.models ? { models: shown[0]!.models } : {}),
-        ...(shown[0]!.devices ? { devices: shown[0]!.devices } : {})
+        ...(shown[0]!.devices ? { devices: shown[0]!.devices } : {}),
+        ...(shown[0]!.voiceLearning ? { voiceLearning: shown[0]!.voiceLearning } : {})
       })
     await agree(fresh, shown.map((_, at) => () => sorted(shown[at])), devices.map((device) => device.reader))
     expect(fresh()!.threads.length).toBeGreaterThan(5)

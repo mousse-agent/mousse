@@ -197,6 +197,7 @@ describe('profile start order (H4)', () => {
         }
       },
       // The network engine starts once the daemon is ready (ProfileHost.startNetworkedProfiles), not in the profile's start.
+      voiceLearning: { start: () => undefined },
       netEngine: { start: async () => { calls.push('netEngine') }, startHelper: async () => { calls.push('netEngine') } },
       orchestrator: {
         recoverRunEngineOnBoot: () => { engine.reconcileOnBoot(); calls.push('recover') },
