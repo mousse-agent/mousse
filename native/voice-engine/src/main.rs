@@ -6,12 +6,16 @@
 //! or stops the running one between two of the model's operations. The engine exits when its standard input ends,
 //! so it never outlives Mousse.
 //!
-//! The session uses two threads and no memory arena: ONNX Runtime's arena keeps the largest working memory it
+//! The same binary also hears speech (`listen.rs`): Mousse starts a process of its own for that and loads a
+//! speech-to-text model in it instead, so reading aloud and dictation never wait for each other.
+//!
+//! The voice session uses two threads and no memory arena: ONNX Runtime's arena keeps the largest working memory it
 //! ever needed (several hundred MB for long segments), while without it the engine returns to about the size of
 //! the model between requests.
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod glibc_compat;
+mod listen;
 mod protocol;
 
 use std::{
@@ -29,7 +33,8 @@ use ort::{
     session::{RunOptions, Session},
     value::Tensor,
 };
-use protocol::{encode_event, read_frame, write_frame, Event, Request, Run, MAX_REQUEST_BYTES, STYLE_LEN};
+use listen::Listener;
+use protocol::{encode_event, read_frame, write_frame, Event, Listen, ListenModel, Request, Run, MAX_REQUEST_BYTES, STYLE_LEN};
 
 /// Kokoro's output rate.
 const SAMPLE_RATE: u32 = 24_000;
@@ -37,8 +42,34 @@ const SAMPLE_RATE: u32 = 24_000;
 const INTRA_THREADS: usize = 2;
 
 enum Job {
-    Load(String),
-    Run(Run),
+    Load(Load),
+    Run(Work),
+}
+
+enum Load {
+    Voice(String),
+    Listener(ListenModel),
+}
+
+/// A request with an id, which `cancel` can stop.
+enum Work {
+    Voice(Run),
+    Listen(Listen),
+}
+
+impl Work {
+    fn id(&self) -> u32 {
+        match self {
+            Work::Voice(run) => run.id,
+            Work::Listen(speech) => speech.id,
+        }
+    }
+}
+
+/// What this process has loaded; it never changes to another model.
+enum Loaded {
+    Voice(Session),
+    Listener(Listener),
 }
 
 struct Running {
@@ -62,8 +93,8 @@ struct Shared {
 /// What the worker does next. A request handed over as `Run` is already marked running, so a `cancel` that
 /// arrives while the worker starts it is never lost between the queue and the run.
 enum Next {
-    Load(String),
-    Run(Run, Arc<RunOptions>),
+    Load(Load),
+    Run(Work, Arc<RunOptions>),
     Failed { id: u32, message: String },
 }
 
@@ -95,8 +126,10 @@ fn main() {
             }
         };
         match protocol::decode_request(&body) {
-            Ok(Request::Load(path)) => queue(&shared, Job::Load(path)),
-            Ok(Request::Run(run)) => queue(&shared, Job::Run(run)),
+            Ok(Request::Load(path)) => queue(&shared, Job::Load(Load::Voice(path))),
+            Ok(Request::LoadListener(model)) => queue(&shared, Job::Load(Load::Listener(model))),
+            Ok(Request::Run(run)) => queue(&shared, Job::Run(Work::Voice(run))),
+            Ok(Request::Listen(speech)) => queue(&shared, Job::Run(Work::Listen(speech))),
             Ok(Request::Cancel(id)) => cancel(&shared, id),
             Ok(Request::Shutdown) => break,
             Err(error) => match error.id {
@@ -122,7 +155,7 @@ fn queue(shared: &Shared, job: Job) {
 
 fn cancel(shared: &Shared, id: u32) {
     let mut state = shared.state.lock().unwrap();
-    if let Some(index) = state.jobs.iter().position(|job| matches!(job, Job::Run(run) if run.id == id)) {
+    if let Some(index) = state.jobs.iter().position(|job| matches!(job, Job::Run(run) if run.id() == id)) {
         state.jobs.remove(index);
         drop(state);
         shared.send(&Event::Cancelled(id));
@@ -136,16 +169,16 @@ fn next_job(shared: &Shared) -> Next {
     let mut state = shared.state.lock().unwrap();
     loop {
         match state.jobs.pop_front() {
-            Some(Job::Load(path)) => return Next::Load(path),
+            Some(Job::Load(load)) => return Next::Load(load),
             Some(Job::Run(run)) => {
                 // Marked running under the same lock that took it off the queue.
                 return match RunOptions::new() {
                     Ok(options) => {
                         let options = Arc::new(options);
-                        state.running = Some(Running { id: run.id, options: options.clone(), cancelled: false });
+                        state.running = Some(Running { id: run.id(), options: options.clone(), cancelled: false });
                         Next::Run(run, options)
                     }
-                    Err(error) => Next::Failed { id: run.id, message: error.to_string() },
+                    Err(error) => Next::Failed { id: run.id(), message: error.to_string() },
                 };
             }
             None => state = shared.wake.wait(state).unwrap(),
@@ -160,13 +193,13 @@ fn finish_running(shared: &Shared) -> bool {
 
 fn work(shared: &Shared) {
     let mut environment: Option<Environment> = None;
-    let mut session: Option<Session> = None;
+    let mut model: Option<Loaded> = None;
     loop {
         match next_job(shared) {
-            Next::Load(path) => {
-                if session.is_none() {
-                    match load(&mut environment, &path) {
-                        Ok(loaded) => session = Some(loaded),
+            Next::Load(load) => {
+                if model.is_none() {
+                    match open(&mut environment, load) {
+                        Ok(loaded) => model = Some(loaded),
                         Err(message) => {
                             shared.send(&Event::LoadError(message));
                             continue;
@@ -176,31 +209,49 @@ fn work(shared: &Shared) {
                 shared.send(&Event::Ready);
             }
             Next::Failed { id, message } => shared.send(&Event::Error { id, message }),
-            Next::Run(run, options) => {
-                let Some(session) = session.as_mut() else {
-                    let cancelled = finish_running(shared);
-                    shared.send(&if cancelled {
-                        Event::Cancelled(run.id)
-                    } else {
-                        Event::Error { id: run.id, message: "The voice model is not loaded".into() }
-                    });
-                    continue;
-                };
+            Next::Run(work, options) => {
+                let id = work.id();
                 // A cancel that came after the request was marked running has already set the terminate flag,
                 // so this run stops at once.
-                let result = voice(session, &run, &options);
+                let result = match (model.as_mut(), &work) {
+                    (Some(Loaded::Voice(session)), Work::Voice(run)) => {
+                        voice(session, run, &options).map(|samples| Event::Audio { id, sample_rate: SAMPLE_RATE, samples })
+                    }
+                    (Some(Loaded::Listener(listener)), Work::Listen(speech)) => {
+                        listener.listen(speech, &options).map(|tokens| Event::Heard { id, tokens })
+                    }
+                    _ => Err("The model for this is not loaded".into()),
+                };
                 let cancelled = finish_running(shared);
                 shared.send(&match (cancelled, result) {
-                    (true, _) => Event::Cancelled(run.id),
-                    (false, Ok(samples)) => Event::Audio { id: run.id, sample_rate: SAMPLE_RATE, samples },
-                    (false, Err(message)) => Event::Error { id: run.id, message },
+                    (true, _) => Event::Cancelled(id),
+                    (false, Ok(event)) => event,
+                    (false, Err(message)) => Event::Error { id, message },
                 });
             }
         }
     }
 }
 
-fn load(environment: &mut Option<Environment>, path: &str) -> Result<Session, String> {
+fn open(environment: &mut Option<Environment>, load: Load) -> Result<Loaded, String> {
+    match load {
+        Load::Voice(path) => session(environment, &path, INTRA_THREADS, false).map(Loaded::Voice),
+        Load::Listener(model) => {
+            // The decoder runs once per token, so it keeps its small buffers in an arena. The encoder needs far more
+            // for a long piece and must give it back.
+            let mut graph = |path: &str, arena| session(environment, path, model.threads, arena);
+            Ok(Loaded::Listener(Listener {
+                encoder: graph(&model.encoder, false)?,
+                cache_init: graph(&model.cache_init, false)?,
+                decoder: graph(&model.decoder, true)?,
+                heads: model.heads,
+                head_size: model.head_size,
+            }))
+        }
+    }
+}
+
+fn session(environment: &mut Option<Environment>, path: &str, threads: usize, arena: bool) -> Result<Session, String> {
     if !Path::new(path).is_file() {
         return Err(format!("The voice model file is missing: {path}"));
     }
@@ -219,13 +270,13 @@ fn load(environment: &mut Option<Environment>, path: &str) -> Result<Session, St
         .map_err(|error| format!("The voice model could not be loaded: {error}"))?
         .with_log_level(LogLevel::Warning)
         .map_err(failed)?
-        .with_intra_threads(INTRA_THREADS)
+        .with_intra_threads(threads)
         .map_err(failed)?
         .with_inter_threads(1)
         .map_err(failed)?
         .with_memory_pattern(false)
         .map_err(failed)?
-        .with_execution_providers([ep::CPU::default().with_arena_allocator(false).build()])
+        .with_execution_providers([ep::CPU::default().with_arena_allocator(arena).build()])
         .map_err(failed)?
         .commit_from_file(path)
         .map_err(|error| format!("The voice model could not be loaded: {error}"))
@@ -259,10 +310,10 @@ mod tests {
     #[test]
     fn a_cancel_between_dequeue_and_run_is_kept() {
         let shared = shared();
-        queue(&shared, Job::Run(run(7)));
+        queue(&shared, Job::Run(Work::Voice(run(7))));
         // The worker takes the request off the queue; the run has not started yet.
         let Next::Run(taken, _options) = next_job(&shared) else { panic!("expected a run") };
-        assert_eq!(taken.id, 7);
+        assert_eq!(taken.id(), 7);
         // The cancel arrives in that window: it must find the request.
         cancel(&shared, 7);
         assert!(finish_running(&shared), "the cancel was lost between the queue and the run");
@@ -271,11 +322,11 @@ mod tests {
     #[test]
     fn a_cancel_for_a_queued_request_removes_it() {
         let shared = shared();
-        queue(&shared, Job::Run(run(1)));
-        queue(&shared, Job::Run(run(2)));
+        queue(&shared, Job::Run(Work::Voice(run(1))));
+        queue(&shared, Job::Run(Work::Voice(run(2))));
         cancel(&shared, 1);
         let Next::Run(taken, _) = next_job(&shared) else { panic!("expected a run") };
-        assert_eq!(taken.id, 2);
+        assert_eq!(taken.id(), 2);
         assert!(!finish_running(&shared));
     }
 }
