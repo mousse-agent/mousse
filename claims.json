@@ -127,6 +127,19 @@
       "expiresAt": "2026-12-25T19:02:08.915Z"
     },
     {
+      "task": "stopped-recording-not-resent",
+      "session": "pc-edd4ed-2f8228",
+      "machine": "pc-edd4ed",
+      "branch": "stopped-recording-not-resent",
+      "paths": [
+        "src/shared/recordingSender.ts",
+        "src/mms/speech/SpeechRelay.ts",
+        "src/renderer/speech/remoteSpeechClient.ts"
+      ],
+      "claimedAt": "2026-12-26T02:52:40.035Z",
+      "expiresAt": "2026-12-26T04:52:40.035Z"
+    },
+    {
       "task": "voice-learning",
       "session": "pc-edd4ed-078bc5",
       "machine": "pc-edd4ed",
