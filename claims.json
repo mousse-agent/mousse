@@ -54,6 +54,19 @@
       "expiresAt": "2026-12-25T16:26:51.782Z"
     },
     {
+      "task": "handover-ends-editor-connections",
+      "session": "pc-edd4ed-7f7fe4",
+      "machine": "pc-edd4ed",
+      "branch": "handover-ends-editor-connections",
+      "paths": [
+        "src/mms/net/editor",
+        "src/mms/netEngine/editor.ts",
+        "src/mms/access"
+      ],
+      "claimedAt": "2026-12-26T05:59:19.677Z",
+      "expiresAt": "2026-12-26T07:59:19.677Z"
+    },
+    {
       "task": "native-cohere-dictation",
       "session": "pc-edd4ed-552cfd",
       "machine": "pc-edd4ed",
