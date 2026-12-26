@@ -23,7 +23,7 @@ export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'group
   | AutomationsMethod
   | RolloutMethod
   | PeopleMethod
-  | 'devices.read'
+  | 'devices.read' | 'devices.way'
   | SecretMethod
   | ComputerUseMethod
   | SourceControlMethod | 'projects.setSettings' | 'projects.quickActions' | 'projects.open' | 'quickActions.get' | 'quickActions.change'

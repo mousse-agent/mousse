@@ -317,7 +317,7 @@ export class PeopleHost {
 }
 
 /** Reads a NetError of an owner function as the refusal it is: it changed nothing. */
-function asRefusal(error: unknown): unknown {
+export function asRefusal(error: unknown): unknown {
   return error instanceof NetError ? new DomainRpcError(error.code, error.message || 'That was not changed.', error.details) : error
 }
 

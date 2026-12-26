@@ -5,6 +5,7 @@ import { deviceIssues, ISSUE_ORDER, oldCopies, type DeviceIssue } from './device
 import type { DeviceView } from './deviceView'
 import { canFix, type PageApi } from './pageApi'
 import type { Place } from './place'
+import { changesWays } from './wayCalls'
 
 export interface IssueButton {
   label: string
@@ -53,7 +54,7 @@ export function issueItems(context: IssueContext): IssueItem[] {
 
 function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, issue: DeviceIssue): IssueItem {
   const { name, node } = view
-  const { place, can } = page
+  const { place } = page
   // Only what this page can do about it: another computer's page can't do everything that computer can.
   const remove: IssueButton[] = view.removable ? [{ label: 'Remove…', quiet: true, run: () => page.remove(node) }] : []
   const row = (title: string, text: string, buttons: IssueButton[]): IssueItem => ({
@@ -71,7 +72,7 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
         ...(canFix(page, view) ? [{ label: view.fix!.button, run: () => fix(view) }] : [])
       ])
     case 'no_way':
-      return row(`${name} has no way to connect`, 'Every way is off.', can('netEngine.way.set') ? [{ label: 'Turn one on', run: () => open(node) }] : [])
+      return row(`${name} has no way to connect`, 'Every way is off.', changesWays(page) ? [{ label: 'Turn one on', run: () => open(node) }] : [])
     case 'old_copy':
       return row(`There are two ${name}`, 'This one hasn’t been here since the other came. It’s probably the old one.', [
         { label: 'Keep both', quiet: true, run: () => seen.keep(view) },

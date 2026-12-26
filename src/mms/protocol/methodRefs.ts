@@ -257,6 +257,7 @@ const DECLARED = {
   'providers.events': AS_ROUTED,
   'people.list': AS_ROUTED,
   'devices.read': AS_ROUTED,
+  'devices.way': AS_ROUTED,
   'people.ends': AS_ROUTED,
   'people.place': AS_ROUTED,
   'people.change': AS_ROUTED,

@@ -7,7 +7,7 @@ import { needsLook } from './diagnostics'
 import { levelThere } from '../../../lib/levelThere'
 import { pairFix, pairLine, STALE_MS, type PairFix, type PairLine, type Tone, type Tried } from './pairState'
 import { HERE, type Place } from './place'
-import type { PairWay } from '../../../../shared/netEngine/pairWays'
+import type { PairWay, RemoteWay } from '../../../../shared/netEngine/pairWays'
 import { platformWord, shortVersion, versionStep } from './versions'
 
 /** Whether one of the two can use the other. */
@@ -51,7 +51,8 @@ export interface DeviceView {
   online: boolean
   line: PairLine
   fix?: PairFix
-  ways: PairWay[]
+  /** On another computer's page without where they lead (`RemoteWay`). */
+  ways: Array<PairWay & Pick<RemoteWay, 'pick'>>
   /** Not seen for so long that it may not be needed any more. */
   stale: boolean
   /** This computer can remove it. A device of the old networking is removed by the computer that keeps its list. */
@@ -87,7 +88,7 @@ export interface PairingFacts {
   device: RemoteLink & { node: string; name: string; realName?: string }
   /** Other pairings with the same device. */
   others: string[]
-  ways: PairWay[]
+  ways: DeviceView['ways']
   tried?: Tried
 }
 

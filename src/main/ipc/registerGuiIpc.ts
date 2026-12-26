@@ -359,6 +359,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'projects.open',
   ...PEOPLE_METHODS,
   'devices.read',
+  'devices.way',
   ...BUG_REPORT_METHODS,
   ...VOICE_LEARNING_METHODS,
   ...SPEECH_HOST_METHODS,
