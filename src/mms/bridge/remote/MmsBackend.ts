@@ -267,6 +267,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       )
         return { ok: false }
     }
+    if (method === 'thread.prepare') {
+      this.services.orchestrator.prepareThread(params.threadId as string)
+      return { ok: true }
+    }
     if (method.startsWith('secrets.requests.')) return this.secretRequest(method, params)
     if (method === 'projects.open') return mmsJson(this.openProject(params.path, caller, params.checkoutLink))
     if (method === 'projects.setPath') {

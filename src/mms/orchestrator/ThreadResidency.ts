@@ -21,6 +21,10 @@ export const LRU_MIN_IDLE_MS = 60_000
 export const IDLE_SWEEP_MS = 60_000
 /** A sweep releases at most this many threads (about 2 ms each) in its one synchronous step; the next takes the rest. */
 export const MAX_RELEASES_PER_SWEEP = 50
+/** A thread someone is about to talk to (`OrchestratorService.prepareThread`) stays loaded this long after they last said so. */
+export const PREPARED_HOLD_MS = 5 * 60_000
+/** At most this many threads are held that way; past it the one held longest ago is an ordinary idle thread again. */
+export const MAX_PREPARED = 4
 
 export interface ResidencyHost {
   /** Threads with a session now (the bound one excluded). */
@@ -63,6 +67,8 @@ export class ThreadResidency {
   private readonly lastUse = new Map<string, number>()
   private readonly warming = new Map<string, number>()
   private readonly released = new Set<string>()
+  /** Threads kept loaded until a time (`hold`), by thread. */
+  private readonly held = new Map<string, number>()
   /** Threads a window shows, by the window connections that show them. */
   private readonly viewers = new Map<string, Set<string>>()
   private readonly viewed = new Map<string, Set<string>>()
@@ -122,6 +128,21 @@ export class ThreadResidency {
 
   isWarming(threadId: string): boolean {
     return (this.warming.get(threadId) ?? 0) > 0
+  }
+
+  /** Keeps the thread loaded for `ms` from now, whatever the cap on idle threads. Only the last `MAX_PREPARED` are held. */
+  hold(threadId: string, ms: number): void {
+    this.held.delete(threadId)
+    this.held.set(threadId, this.now() + ms)
+    if (this.held.size > MAX_PREPARED) this.held.delete(this.held.keys().next().value!)
+  }
+
+  isHeld(threadId: string): boolean {
+    const until = this.held.get(threadId)
+    if (until === undefined) return false
+    if (until > this.now()) return true
+    this.held.delete(threadId)
+    return false
   }
 
   /**
@@ -200,6 +221,7 @@ export class ThreadResidency {
   /** A thread that is gone (deleted, restored) is forgotten. */
   forget(threadId: string): void {
     this.lastUse.delete(threadId)
+    this.held.delete(threadId)
     this.released.delete(threadId)
   }
 
@@ -218,7 +240,7 @@ export class ThreadResidency {
     const idle: Array<{ threadId: string; since: number }> = []
     for (const threadId of [...this.host.loadedThreadIds()]) {
       if (out.length >= MAX_RELEASES_PER_SWEEP) break
-      if (this.isWarming(threadId) || this.isViewed(threadId)) continue
+      if (this.isWarming(threadId) || this.isViewed(threadId) || this.isHeld(threadId)) continue
       if (this.host.holdReason(threadId) !== undefined) continue
       let since = this.lastUse.get(threadId)
       if (since === undefined) {

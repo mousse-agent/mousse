@@ -42,6 +42,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
   return {
     'bots.get': { botId },
     'bots.chat.list': { botId },
+    'bots.chat.prepare': { botId },
     'bots.chat.attachment': { botId, messageId: 'm1', index: 0 },
     'bots.chat.file': { botId, path: 'a.png' },
     'bots.files.list': { botId },

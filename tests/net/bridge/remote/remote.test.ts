@@ -278,6 +278,30 @@ describe('P3 real MMS remote Bridge', () => {
       )
     ).rejects.toMatchObject({ code: 'revoked' })
   })
+  it('prepares a thread for a caller that may send to it, without a request key, a message or a ledger row', async () => {
+    const p = await setup(),
+      { b } = await p.connect(),
+      thread = p.mms.threads.createThread('Voice'),
+      prepared = vi.spyOn(p.mms.orchestrator, 'prepareThread').mockImplementation(() => undefined)
+    const prepare = (params: unknown) => b.rpc('thread.prepare', params, { id: newId('rpc'), deadlineMs: 2000 })
+    // Each call counts: the second starts the five minutes again.
+    expect(await prepare({ threadId: thread.id })).toEqual({ ok: true })
+    expect(await prepare({ threadId: thread.id })).toEqual({ ok: true })
+    expect(prepared.mock.calls).toEqual([[thread.id], [thread.id]])
+    expect(p.aDb.database.prepare('SELECT count(*) AS n FROM net_executions WHERE target=?').get('thread.prepare')!.n).toBe(0)
+    expect(p.mms.orchestrator.getMessagesForPersistence(thread.id)).toEqual([])
+    await expect(prepare({ threadId: thread.id, content: 'hi' })).rejects.toMatchObject({ code: 'bad_request' })
+    await expect(prepare({ threadId: 'elsewhere' })).rejects.toMatchObject({ code: 'stream_unknown' })
+    expect(prepared).toHaveBeenCalledTimes(2)
+  })
+  it('refuses to prepare a thread for a caller that may only read', async () => {
+    const p = await setup(['read']),
+      { b } = await p.connect(),
+      thread = p.mms.threads.createThread('Voice'),
+      prepared = vi.spyOn(p.mms.orchestrator, 'prepareThread').mockImplementation(() => undefined)
+    await expect(b.rpc('thread.prepare', { threadId: thread.id }, { id: newId('rpc'), deadlineMs: 2000 })).rejects.toMatchObject({ code: 'forbidden' })
+    expect(prepared).not.toHaveBeenCalled()
+  })
   it('opens a project only for a write caller and only for an existing folder outside the Mousse home', async () => {
     const p = await setup(),
       { b } = await p.connect(),

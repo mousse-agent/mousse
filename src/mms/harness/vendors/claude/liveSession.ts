@@ -2659,6 +2659,11 @@ export class LiveSession<Turn = unknown> {
     this.hooks.idle?.()
   }
 
+  /** Someone is about to talk to the thread (`warm`): an idle process stays for its full idle time from now. */
+  keepOpen(): void {
+    if (!this.dead) this.touch()
+  }
+
   /** Provider activity restarts the idle clock. It does not move the cap on how long work may stay owed. */
   private touch(): void {
     this.lastUsed = Date.now()

@@ -131,6 +131,8 @@ export const BOT_METHODS = {
   'bots.browser.resume': { remote: acts(['botId', 'viewId', 'holdId', 'requestId']), refs: BY_BOT },
   'bots.browser.resumeAsk': { local: chat(['botId', 'workId', 'askId']), refs: BY_BOT },
   'bots.chat.list': { local: chat(['botId', 'beforeSeq', 'limit']), remote: reads(['botId'], ['beforeSeq', 'limit']), refs: BY_BOT },
+  // `thread.prepare` for a bot's chat: voice chat opened on it, or its last reply was just played.
+  'bots.chat.prepare': { remote: { capability: 'chat', mutating: false, required: ['botId'] }, refs: BY_BOT },
   'bots.chat.send': {
     local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken', 'questionId']),
     // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone. 2: `sent`,

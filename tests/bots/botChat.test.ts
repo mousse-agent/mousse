@@ -36,6 +36,26 @@ async function send(text: string, clientRequestId: string) {
   return message
 }
 
+describe('bots.chat.prepare', () => {
+  it("makes the chat's thread ready on the agent its last turn used, and starts no turn", async () => {
+    const prepareThread = vi.fn()
+    f.host.prepareThread = prepareThread
+    await send('hello', 'p1')
+    await runDispatch(f, chatActivation().id)
+    const messages = chatOf(f, botId).length
+    f.bots.service.chatPrepare(botId)
+    expect(prepareThread.mock.calls).toEqual([[f.store.registry(botId)!.homeThreadId, f.store.registry(botId)!.model!.selection.instanceId]])
+    await flush()
+    expect(f.store.laneActivations(botId, 'chat', ['running', 'queued'])).toEqual([])
+    expect(chatOf(f, botId)).toHaveLength(messages)
+    // A paused bot answers nothing, so nothing is started for it; one that is gone is refused.
+    f.bots.service.pause(botId)
+    f.bots.service.chatPrepare(botId)
+    expect(prepareThread).toHaveBeenCalledTimes(1)
+    expect(() => f.bots.service.chatPrepare('bot-ffffffffffff')).toThrow(/No bot/)
+  })
+})
+
 describe('bots.chat.send', () => {
   it('a message sent at a wall stays queued through restart and runs after the owner answers the ask', async () => {
     await send('Start a thread for my notes', 'm1')
