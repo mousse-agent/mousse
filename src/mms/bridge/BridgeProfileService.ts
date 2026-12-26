@@ -134,7 +134,7 @@ export class BridgeProfileService {
     }
     services.botReach = botReach
     rt.access.revokePerson = async (change) => {
-      if (!this.stopped) await this.track(revokePerson({ services, closeOpen: (node) => this.closeOpen(node) }, change))
+      if (!this.stopped) await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
     }
     // A device removed from the account on another computer is nobody's here from then on, so what it has going ends
     // (`revokePerson`). A list that can't be read removes nobody. Back on the account, it is asked again whose it is.
@@ -790,11 +790,11 @@ export class BridgeProfileService {
     const { access, people } = this.options.runtime
     for (const node of people.belowFull()) await access.revokePerson({ before: access.personOf(node), after: access.personOf(node), nodes: [node] })
   }
-  /** What `node` has open or held here that its access no longer covers ends. */
-  private closeOpen(node: NodeId): void {
+  /** What `node` has open or held here that its access no longer covers ends; all of it once the device is `handedOver`. */
+  private closeOpen(node: NodeId, handedOver: boolean): void {
     // Its calls under way: a Git fetch, a save, a read that needs Full. What it may still ask for goes on.
     this.options.runtime.rpc.abortRefused(node)
-    if (this.options.runtime.people.personOf(node).level !== 'full') {
+    if (handedOver || this.options.runtime.people.personOf(node).level !== 'full') {
       // A shell that was already open must not outlive the Full that opened it.
       this.routes.terminals.end('blocked', node)
       this.staging.dropCaller(node)

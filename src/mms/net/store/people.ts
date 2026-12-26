@@ -16,6 +16,11 @@ export interface AccessChange {
 const nobody = (node: NodeId): Person => ({ id: node, name: '', level: 'off', projects: null })
 /** `node` is in nobody's hands: its person stands only for what it could do before there were people. */
 export const isUnplaced = (person: Person, node: NodeId): boolean => person.id === node
+/**
+ * Whether `node`, which `before` holds, goes to somebody else when `to` has it (undefined: nobody, or somebody new).
+ * Saying for the first time whose a device is hands it to no one: whoever held it still does.
+ */
+export const changesHands = (before: Person, node: NodeId, to: PersonId | undefined): boolean => !isUnplaced(before, node) && before.id !== to
 
 const PERSON_OF = 'SELECT p.id,p.name,p.level,p.projects FROM net_node_person n JOIN net_person p ON p.id=n.person WHERE n.node=?'
 /**
