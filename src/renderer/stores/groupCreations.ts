@@ -91,9 +91,12 @@ const PREFIX = 'mousse-group-creation:'
 const keyOf = ({ scope, request }: PendingGroup) => `${PREFIX}${scope}:${request.opId}`
 const CONSENT_PREFIX = 'mousse-group-consent:'
 const consentKey = ({ scope, opId }: AgentConsent) => `${CONSENT_PREFIX}${scope}:${opId}`
+/** On disk now: after a crash, a lost operation could make a second Group, and a removed one would be back. */
+const writeNow = () => void window.mousse?.app?.flushStorage?.().catch(() => {})
 function write(key: string, value: unknown) {
   try {
     localStorage.setItem(key, JSON.stringify(value))
+    writeNow()
   } catch {
     /* It still finishes in this window. */
   }
@@ -101,6 +104,7 @@ function write(key: string, value: unknown) {
 function erase(key: string) {
   try {
     localStorage.removeItem(key)
+    writeNow()
   } catch {
     /* Settled again from its receipt after a restart. */
   }

@@ -2741,6 +2741,27 @@ it('says why a Group was not created, and tries again or removes it on request',
   expect(groupRows('Extra')).toHaveLength(0)
 })
 
+it('has each step of a setup on disk at once, so a crash neither loses its operation nor brings back a removed one', async () => {
+  const port = await startCreation()
+  // What a crash leaves: Chromium writes localStorage up to a minute later, unless it is told to.
+  let disk: string[] = []
+  ;(window.mousse.app as { flushStorage: () => Promise<void> }).flushStorage = async () => {
+    disk = Object.keys(localStorage).filter((key) => key.startsWith(`mousse-group-creation:${port.recoveryScope}:`)).map((key) => localStorage.getItem(key)!)
+  }
+  let asked: string[] | undefined
+  port['groups.create'] = async () => {
+    asked = disk
+    return { state: 'failed', errorCode: 'no_capacity' }
+  }
+  await click('Create Group')
+  const [{ request }] = items()
+  expect(asked?.map((saved) => JSON.parse(saved).request)).toEqual([request])
+  expect(disk.map((saved) => JSON.parse(saved).error)).toEqual(['no_capacity'])
+  await click('Remove')
+  await answer('Remove')
+  expect(disk).toEqual([])
+})
+
 it('drops a failed Group another window tried again, so it is not made twice', async () => {
   const port = await startCreation()
   port['groups.create'] = async () => ({ state: 'failed', errorCode: 'no_capacity' })

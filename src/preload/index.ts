@@ -1924,6 +1924,11 @@ const api = {
       invoke('app:getActiveProjectPath', threadId),
     getFilesRoot: (threadId?: string | null, fresh?: boolean): Promise<string> =>
       invoke('app:getFilesRoot', threadId, fresh),
+    /**
+     * Writes what the window keeps in `localStorage` to disk now. Chromium waits up to a minute, longer after many
+     * writes, and a crash loses what waits.
+     */
+    flushStorage: (): Promise<void> => invoke('app:flushStorage'),
     restart: (): Promise<void> => invoke('app:restart'),
     navigateMainView: (view: MainView): Promise<void> =>
       invoke('app:navigateMainView', view),
