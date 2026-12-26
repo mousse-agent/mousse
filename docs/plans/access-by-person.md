@@ -151,7 +151,7 @@ Nothing about the person has to travel between computers, and no computer has to
 
 ### Taking access away
 
-One function, `revokePerson`, does all of rule 8. Today six listeners and `deviceCleanup.ts` share the work, and nobody ends goals and schedules. Changing a level or a tick closes the person's open views and drops pages kept for them. A view opened again starts from its full state: the place where the reader had stopped no longer counts, or it would only be sent what changed since. Work of others that I had started there ends the same way, and messages waiting for my computer are dropped, if I lose Full on theirs.
+One function, `revokePerson`, does all of rule 8. Today six listeners and `deviceCleanup.ts` share the work, and nobody ends goals and schedules. A device's new person is saved together with a mark (`net_unfinished_handovers`), which goes once the work of the one before has ended; a start that finds one ends that work before it serves the device. Changing a level or a tick closes the person's open views and drops pages kept for them. A view opened again starts from its full state: the place where the reader had stopped no longer counts, or it would only be sent what changed since. Work of others that I had started there ends the same way, and messages waiting for my computer are dropped, if I lose Full on theirs.
 
 ### Asking the thread that started you
 
