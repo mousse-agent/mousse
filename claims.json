@@ -68,17 +68,6 @@
       "expiresAt": "2026-12-26T22:27:20.812Z"
     },
     {
-      "task": "groups-stop-personal-turns",
-      "session": "pc-0db3bc-bc8b83",
-      "machine": "pc-0db3bc",
-      "branch": "groups-stop-personal-turns",
-      "paths": [
-        "src/mms/bots/activation/BotEngine.ts"
-      ],
-      "claimedAt": "2026-12-26T21:07:42.589Z",
-      "expiresAt": "2026-12-26T23:07:42.589Z"
-    },
-    {
       "task": "groups-visible-after-reload",
       "session": "pc-0db3bc-0acb5d",
       "machine": "pc-0db3bc",
