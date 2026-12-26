@@ -31,6 +31,9 @@ export const BRIDGE_REMOTE_METHODS = {
   'orchestrator.send': { capability: 'chat', mutating: true },
   'orchestrator.steer': { capability: 'chat', mutating: true },
   'orchestrator.abort': { capability: 'chat', mutating: true },
+  // Voice chat opened on the thread, or its last reply was just played: this computer makes the thread's agent ready and
+  // keeps it for five minutes. It sends no message and calls no model, and each call counts, so none is kept in the ledger.
+  'thread.prepare': { capability: 'chat', mutating: false },
   'orchestrator.isTurnActive': { capability: 'read', mutating: false },
   'orchestrator.contextUsage': { capability: 'read', mutating: false },
   'orchestrator.pendingQuestions': { capability: 'read', mutating: false },

@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useCallback, useState, startTransition, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 
 import { useChatsStore } from './stores/chatsStore'
-import { useProfileGroups } from './stores/profileGroups'
+import { useProfileGroups, useViewedGroup } from './stores/profileGroups'
 import { followPushedList } from './lib/followPushedList'
 import { OrchestratorChat } from './components/OrchestratorChat'
 
@@ -196,6 +196,7 @@ export default function App() {
   const botTarget = useBotPanelTarget()
   const [botPanelWidth, setBotPanelWidth] = useBotPanelWidth(botTarget?.botId ?? null)
   const botFullScreen = Boolean(botTarget?.open && botTarget.fullScreen)
+  useViewedGroup(layoutMode === 'chats' && !botThread && !botFullScreen && !railPageOpen && !overlayOpen)
   const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botTarget !== null
   const panelOpen = botTarget ? botTarget.open : mainAreaOpen && panelAvailable
   const panelClosing = usePanelClosing(panelOpen) && panelAvailable

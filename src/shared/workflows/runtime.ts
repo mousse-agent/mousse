@@ -186,8 +186,7 @@ export interface StartWorkflowRequest {
   installationPolicy: ExecutionPolicyLayer
   runPolicy?: ExecutionPolicyLayer
   /**
-   * The permission mode the run is held to (#338): the thread's mode, or for a scheduled job the strictest of its
-   * mode, its ceiling and its thread's. Its steps ask or run by it (`workflowApprovalEffects`). Absent on runs admitted
+   * The permission mode the run is held to (#338): its thread's. Its steps ask or run by it (`workflowApprovalEffects`). Absent on runs admitted
    * before workflows had a mode: they ask before every change, as `ask`.
    */
   permissionMode?: PermissionMode

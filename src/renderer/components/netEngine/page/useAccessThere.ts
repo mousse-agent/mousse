@@ -8,7 +8,7 @@ const REFRESH_OFF_MS = 5_000
 
 /** Whether the device's owner switched this computer off there: the pairing stays, and nothing works until it is on again. */
 export const offThere = (there: BridgeAccessThere | undefined): boolean =>
-  there?.state === 'refused' || there?.state === 'not_connected' || (there?.state === 'known' && there.access.blocked)
+  there?.state === 'refused' || there?.state === 'not_connected' || (there?.state === 'known' && there.access.level === 'off')
 
 /** What this computer may do on `node`, a device of the old networking, as that computer says it now; undefined until it answered. */
 export function useAccessThere(node: string | undefined): BridgeAccessThere | undefined {

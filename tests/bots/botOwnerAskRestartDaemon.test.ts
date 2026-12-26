@@ -307,7 +307,7 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     const cleared = scenario === 'clear during work'
     if (cleared) {
       await vi.waitFor(() => expect(workerStarted).toBe(true), { timeout: 30_000 })
-      await bots.service.chatClear(BOT)
+      await bots.service.chatClear(BOT, 'local')
       releasesWork()
     }
     const expected = scenario === 'partial' ? partial : answer

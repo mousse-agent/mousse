@@ -77,10 +77,8 @@ export interface ScheduledJobDefinition {
   bot?: ScheduledJob['bot']
   workspace?: ScheduledJob['workspace']
   permissionMode?: ScheduledJob['permissionMode']
-  permissionCeiling?: ScheduledJob['permissionCeiling']
   /** Absent on a job saved before it was recorded. */
   starter?: ScheduledJob['starter']
-  heldTo?: ScheduledJob['heldTo']
   createdBy?: ScheduledJob['createdBy']
   accessCap?: ScheduledJob['accessCap']
   expiresAt?: ScheduledJob['expiresAt']

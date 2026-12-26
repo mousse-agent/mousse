@@ -76,6 +76,9 @@ export interface BotRuntimeHold {
   canHoldBot(instanceId: string, policy: RunPolicy, model?: string): Enforceability
 }
 
+/** What became of a note to work. `other_starter`: somebody else started the work, and only their own notes join it. */
+export type BotWorkNoteOutcome = 'noted' | 'held' | 'ended' | 'not_found' | 'question' | 'approval' | 'waiting' | 'other_starter'
+
 /** The engine's side of the bot app tools. WP2 implements; WP3's and WP6's app tools call. */
 export interface BotToolHost {
   viewChatAttachment?(botId: string, activationId: string, path: string): Promise<{ name: string; mimeType: string; data: string } | undefined>
@@ -111,7 +114,7 @@ export interface BotToolHost {
    * The bot activation a thread's turn belongs to. Lane and bot always come from here, never from
    * tool arguments; `memoryLane` is the activation's memory rights (missing means run notes only); `role` is the calling thread's (a consult calls from a `context` thread); `outside`: something from outside has reached the turn (`BotActivationRow.readOutside`); `passwords`: the memory entries whose password its owner let it look up since.
    */
-  activationOf(threadId: string): { botId: string; activationId: string; lane: BotLane; memoryLane?: BotLane; role?: 'home' | 'activation' | 'context' | 'subagent'; outside?: boolean; passwords?: string[] } | undefined
+  activationOf(threadId: string): { botId: string; activationId: string; starter: Starter; lane: BotLane; memoryLane?: BotLane; role?: 'home' | 'activation' | 'context' | 'subagent'; outside?: boolean; passwords?: string[] } | undefined
   schedules: {
     /** `from`: the turn that adds it; its next message shows the automation as a card (`card`). */
     add(botId: string, s: { when: BotSchedule['when']; prompt?: string; say?: string; until?: string; onlyIfChanged?: import('./pageChecks').PageSetting }, from?: string): { scheduleId: string; label: string; card?: true }
@@ -156,10 +159,10 @@ export interface BotToolHost {
     start(botId: string, from: string, input: { title: string; brief: string; key: string; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted>
     replay?(botId: string, workId: string): BotWorkStarted | undefined
     list(botId: string): BotWorkList
-    stop(botId: string, workId: string): Promise<'stopped' | 'ended' | 'not_found'>
+    stop(botId: string, workId: string, starter: Starter): Promise<'stopped' | 'ended' | 'not_found'>
     /** `from`: the chat activation that passes it on (its owner's message is the note's source). */
     /** `question`: the work waits for the owner's answer to its question and takes nothing else until then. */
-    note(botId: string, workId: string, note: string, from?: string): 'noted' | 'held' | 'ended' | 'not_found' | 'question' | 'approval' | 'waiting'
+    note(botId: string, workId: string, note: string, from?: string): BotWorkNoteOutcome
     /**
      * When a note reaches the work: `now` (at its next step, while it runs), `after_compaction` (its runtime is making
      * room in its context: once that ends, within minutes), `step_end` (when its current turn ends: its runtime takes no
@@ -221,9 +224,9 @@ export interface BotToolHost {
   bots?: {
     /**
      * `botId`: what an address (`bot:<name>`) records, so a retry reaches the same bot after a rename; never shown to a
-     * bot. A bot of another computer (`computer`, with the Mousse version it runs as `computerVersion`) is named by its qualified id, and is `offline` while that computer is.
+     * bot. `starter`: whoever started the turn that asks; the bots of computers its work may not reach are left out. A bot of another computer (`computer`, with the Mousse version it runs as `computerVersion`) is named by its qualified id, and is `offline` while that computer is.
      */
-    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true; computer?: string; computerVersion?: string; offline?: true; replyOnly?: { left: number; until: string } }>
+    list(botId: string, starter: Starter): Array<{ botId: string; name: string; does: string; paused?: true; computer?: string; computerVersion?: string; offline?: true; replyOnly?: { left: number; until: string } }>
     /**
      * A bot `named` that turn `from` of bot `botId` may message though it is not listed: one whose message it may still
      * answer (`replyOnly` in `list`), or one its owner tagged by name (`@Name`) in the message that started the turn,
@@ -231,7 +234,7 @@ export interface BotToolHost {
      */
     channel?(botId: string, from: string, named: string): { botId: string; name: string } | undefined
     /** The owner's other computers whose bots can't be messaged now, and why (`bot_list`). Absent: none are known. */
-    elsewhere?(): Array<{ computer: string; status: OtherComputerBotsStatus; note: string }>
+    elsewhere?(starter: Starter): Array<{ computer: string; status: OtherComputerBotsStatus; note: string }>
     /**
      * `held`: past its chain's limit, it waits for the owner's Continue or Stop (issue #1443). `to` is the bot's name or
      * id. `requestKey`: the call's key; a send under a key the sender used before returns what that one did
@@ -288,7 +291,7 @@ export interface BotToolHost {
      * turn in the bot's chat, keyed by `requestKey` so a retry replays. `tagged`: the thread did not start the bot; the
      * person tagged the bot in that thread (`thread_send` to `bot:<id>`). Throws, with why
      * in words for the thread, when it can't be sent. `from`: the other computers whose person wrote that turn
-     * (`run.sent_from`); each must reach the bot here (`bots_off_there`, `bot_not_shared` when not). Absent: threads here
+     * ; each must reach the bot here (`bots_off_there`, `bot_not_shared` when not). Absent: threads here
      * can't message their bot.
      */
     /** `starter`: whose the bot's turn is; absent: the thread's turn now. `maxChars`: the longest a new message may be; a retry of one that went replays whatever its length. */
@@ -299,7 +302,7 @@ export interface BotToolHost {
      * offline, too old, bot access off, not shared, not confirmed, or the bot there refused it. `from`: the other
      * computers whose person wrote that turn; that computer checks each as it checks this one. Absent: none here.
      */
-    messageElsewhere?(node: string, botId: string, threadId: string, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }>
+    messageElsewhere?(node: string, botId: string, threadId: string, starter: Starter, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }>
     /**
      * Turn `from` of bot `botId` answers thread `threadId` of another computer that this computer can't reach (paired
      * one way), over the link that thread's message came in on (`BotEngine.replyToThreadElsewhere`): only a thread that

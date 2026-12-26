@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useDaemonCall } from '../devices/useDaemonCall'
+import { usePage } from './page/pageApi'
+import { useWhose } from './page/Whose'
 import { ChoiceRow } from './pairingParts'
 
 interface Resolved {
@@ -40,6 +42,7 @@ export function SshAddSteps({ start = '', onDone }: { /** The login typed alread
   const [choice, setChoice] = useState<string>()
   const [label, setLabel] = useState('')
   const { busy, error, call } = useDaemonCall()
+  const { question, whose } = useWhose(usePage().people, busy)
   const host = (resolved: Resolved) => resolved.hostname
 
   const profiles = async (resolved: Resolved) => {
@@ -86,6 +89,7 @@ export function SshAddSteps({ start = '', onDone }: { /** The login typed alread
       target: target.trim(),
       host: host(resolved),
       user: resolved.user,
+      whose,
       ...(choice ? { selector: choice } : { newLabel: label.trim() || 'Mousse' })
     })
     // A failed Connect goes back to the same list with its error shown: no new sign-in on the other computer.
@@ -186,6 +190,7 @@ export function SshAddSteps({ start = '', onDone }: { /** The login typed alread
               />
             )}
           </div>
+          {question}
           <div className="engine-ssh-effects" role="group" aria-label="What Connect does">
             <p className="engine-ssh-effects-title">What Connect does</p>
             <ul>
@@ -200,7 +205,7 @@ export function SshAddSteps({ start = '', onDone }: { /** The login typed alread
             <button
               type="button"
               className="settings-btn ui-btn-primary"
-              disabled={busy}
+              disabled={busy || whose === undefined}
               title={`${step.list.computer} won’t use this computer unless you add it there too.`}
               onClick={() => void connect(step.resolved, step.list)}
             >

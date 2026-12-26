@@ -1,10 +1,8 @@
 import type { BotReachPort } from '../../protocol/botReachPort'
-import { botDeviceAllowed, HIDDEN_BOT_NAME, type StoredBotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
+import { HIDDEN_BOT_NAME } from '../../../shared/bots/personal/hiddenBot'
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
-import { isBotLevel, type BotLevel } from '../../../shared/net/local'
-import type { PermissionMode } from '../../../shared/permissionMode'
 import type { NetIdentityService } from '../../net/identity/NetIdentityService'
-import type { BotDeviceAccessStore } from '../../bots/definitions/BotDeviceAccessStore'
+import type { BotPrivacyStore } from '../../bots/definitions/BotSwitchStore'
 
 /**
  * The owner's other devices on the account now: every node of the signed roster that is not revoked, but this one.
@@ -48,67 +46,22 @@ function accountDelegations(
 }
 
 /**
- * `BotReachPort.turnLimit`: the most device `node` may run a bot turn of `botId` in here now, or null once it may not
- * reach that bot at all: blocked here, gone from the account (`present`, when it can be read), or left out by its bot
- * level or the bot's Devices (`canReach`).
- */
-export function botTurnLimit(gate: {
-  blocked(node: string): boolean
-  present(): readonly string[] | undefined
-  canReach(botId: string, node: string): boolean
-  limit(node: string): PermissionMode
-}): (botId: string, node: string) => PermissionMode | null {
-  return (botId, node) => {
-    if (gate.blocked(node)) return null
-    const present = gate.present()
-    if (present && !present.includes(node)) return null
-    if (!gate.canReach(botId, node)) return null
-    return gate.limit(node)
-  }
-}
-
-/**
- * The one test of which device reaches which bot here. `access` is the bot's Devices choice (About), `level` the
- * device's bot level (Settings, Devices), `devices` the account's other devices that are not blocked here, and `grant`
- * what the gate lets one do now. The devices are read at every question and never kept for the next one: a list that can
- * no longer be read lets no device in on what it said before, whether or not anything fired. Each of `changes` may fire
+ * The one test of who sees which bot here from another device: `full`, whether the device's person has Full here, and
+ * whether the bot is private. `devices`: the account's other devices, when they can be read. Each of `changes` may fire
  * for more than this (a connection that came or went): `onChange` is called only when one of these did change.
  */
 export function createBotReach(options: {
-  access(botId: string): StoredBotDeviceAccess
-  choices(): { others: StoredBotDeviceAccess; bots: StoredBotDeviceAccess[] }
-  level(node: string): BotLevel
+  privacy: Pick<BotPrivacyStore, 'private' | 'none' | 'standing'>
+  full(node: string): boolean
   devices(): readonly string[] | undefined
-  grant?(node: string): BotLevel | undefined
-  /**
-   * The owner's devices that can be read now, blocked ones too; `complete` when that is all of them
-   * (`PeerDirectory.membership`). Asked for a bot on every device.
-   */
-  owned(): { devices: readonly string[]; complete: boolean }
   changes: Array<(listener: () => void) => () => void>
-}): Omit<BotReachPort, 'devices'> & {
-  /**
-   * Whether `node` can no longer reach `botId`, for what is dropped for good then (a queued message, a staged file).
-   * Not the opposite of `canReach`: while it can't be told whether the device is still the owner's, it is refused a bot on
-   * every device, and nothing of it is dropped.
-   */
-  lost(botId: string, node: string): boolean
-  close(): void
-} {
+}): BotReachPort & { close(): void } {
   const listeners = new Set<() => void>()
-  /** Whether `node` is one of the owner's devices; undefined when that can't be told now. */
-  const member = (node: string): boolean | undefined => {
-    const { devices, complete } = options.owned()
-    return devices.includes(node) || (complete ? false : undefined)
-  }
-  /** All that decides who reaches what, or undefined when it can't be read: then anything may have changed. */
+  /** All that decides who sees what, or undefined when it can't be read: then anything may have changed. */
   const standing = (): string | undefined => {
     try {
       const devices = options.devices()
-      return (
-        devices &&
-        JSON.stringify([options.choices(), options.owned(), devices.map((node) => [node, level(node), options.grant?.(node)])])
-      )
+      return devices && JSON.stringify([options.privacy.standing(), devices.filter(options.full)])
     } catch {
       return undefined
     }
@@ -127,59 +80,13 @@ export function createBotReach(options: {
     }
   }
   const offs = options.changes.map((subscribe) => subscribe(changed))
-  const level = (node: string): BotLevel => {
-    try {
-      const read = options.level(node)
-      return isBotLevel(read) ? read : 'off'
-    } catch {
-      return 'off'
-    }
-  }
-  const deviceOn = (node: string): boolean => level(node) !== 'off'
-  const access = (botId: string): StoredBotDeviceAccess => {
-    try {
-      return options.access(botId)
-    } catch {
-      return { mode: 'this_computer' }
-    }
-  }
-  const canReach = (botId: string, node: string): boolean => {
-    if (!deviceOn(node)) return false
-    const choice = access(botId)
-    // No list names the device for a bot on every device, so it must be known here to be one of the owner's.
-    return botDeviceAllowed(choice, node) && (choice.mode !== 'every_device' || member(node) === true)
-  }
-  const lost = (botId: string, node: string): boolean => {
-    if (canReach(botId, node)) return false
-    const choice = access(botId)
-    return !(deviceOn(node) && botDeviceAllowed(choice, node) && choice.mode === 'every_device' && member(node) === undefined)
-  }
-  /** `hides` for one question about many bots (a list being made): each bot is looked at once. */
-  const once = (hides: (botId: string) => boolean): ((botId: string) => boolean) => {
-    const answers = new Map<string, boolean>()
-    return (botId) => {
-      let answer = answers.get(botId)
-      if (answer === undefined) answers.set(botId, (answer = hides(botId)))
-      return answer
-    }
-  }
-  /** Whether no stored choice holds a bot from `node`: then nothing needs looking at. */
-  const noneHeld = (node: string): boolean => {
-    let choices: { others: StoredBotDeviceAccess; bots: StoredBotDeviceAccess[] }
-    try {
-      choices = options.choices()
-    } catch {
-      return false
-    }
-    return [choices.others, ...choices.bots].every((choice) => botDeviceAllowed(choice, node))
-  }
+  const canReach = (botId: string, node: string): boolean => options.full(node) && !options.privacy.private(botId)
   return {
-    canReach: (botId, node) => canReach(botId, node),
-    lost,
-    level,
+    canReach,
+    stillReaches: (botId, node) => options.devices()?.includes(node) !== false && canReach(botId, node),
     hiddenFor: (reader) => {
-      if (reader === undefined || !deviceOn(reader)) return () => true
-      return noneHeld(reader) && member(reader) ? undefined : once((botId) => !canReach(botId, reader))
+      if (reader === undefined || !options.full(reader)) return () => true
+      return options.privacy.none() ? undefined : (botId) => options.privacy.private(botId)
     },
     onChange: (listener) => {
       listeners.add(listener)
@@ -189,24 +96,6 @@ export function createBotReach(options: {
       for (const off of offs) off()
       listeners.clear()
     }
-  }
-}
-
-/**
- * `remoteBotMethods`' `madeBy`: a bot a device just made, which that device can't reach, gains that device, so it is not
- * locked out of what it made (a bot made without a choice where what is stored can't be read stands at this computer
- * alone). A bot with a choice of its own saved, the one the device asked for at creation or one set since, is never
- * widened: it stays as it was chosen.
- */
-export function keepMakerInReach(
-  store: Pick<BotDeviceAccessStore, 'saved' | 'set'>,
-  reach: Pick<BotReachPort, 'canReach' | 'level'>,
-  changed?: (botId: string) => void
-): (botId: string, node: string) => void {
-  return (botId, node) => {
-    if (store.saved(botId) || reach.canReach(botId, node) || reach.level(node) === 'off') return
-    store.set(botId, { mode: 'chosen', nodes: [node] })
-    changed?.(botId)
   }
 }
 

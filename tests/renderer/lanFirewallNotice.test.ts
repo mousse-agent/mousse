@@ -17,7 +17,7 @@ async function mountWith(status: LanFirewallStatus, openSettings = vi.fn().mockR
     lanFirewall: { status: vi.fn().mockResolvedValue(status), openSettings }
   }
   await act(async () => {
-    root.render(createElement(LanAccessNotice, { status: { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], workOnThreads: true } }))
+    root.render(createElement(LanAccessNotice, { status: { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [] } }))
   })
   return { openSettings }
 }
@@ -34,7 +34,7 @@ async function mountMac(
   }
   await act(async () => {
     root.render(createElement(LanAccessNotice, {
-      status: { enabled: true, on: true, helper: { state: 'running' }, devices, approvals: [], workOnThreads: true, lanAccess }
+      status: { enabled: true, on: true, helper: { state: 'running' }, devices, approvals: [], lanAccess }
     }))
   })
   return { openLocalNetworkSettings, restartService }

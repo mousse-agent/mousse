@@ -100,11 +100,11 @@ function stubBridge(where: Where, accounts: 1 | 2): void {
       },
       get: async (id: string) => daemon.get(id) ?? null,
       select: async () => undefined,
-      applySettings: async (id: string, setup: { model?: Thread['modelOverride']; permissionMode?: Thread['permissionMode'] }, ifRevision: number) => {
-        record('applySettings', id, setup, ifRevision)
+      applyModel: async (id: string, model: Thread['modelOverride'], ifRevision: number) => {
+        record('applyModel', id, model, ifRevision)
         const thread = daemon.get(id)!
         if ((thread.settingsRevision ?? 0) !== ifRevision) return { ok: false, code: 'thread_settings_changed', message: 'changed', thread }
-        return { ok: true, thread: write(id, { ...(setup.model ? { modelOverride: setup.model } : {}), ...(setup.permissionMode ? { permissionMode: setup.permissionMode } : {}) }) }
+        return { ok: true, thread: write(id, { modelOverride: model }) }
       }
     }),
     orchestrator: section({

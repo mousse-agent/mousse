@@ -86,7 +86,7 @@ describe('Git while an agent works in the folder', () => {
   })
 
   function sends(worktreeEnabled = false) {
-    const thread = f.services.threads.createThread('Working', project.id, undefined, { worktreeEnabled })
+    const thread = f.services.threads.createThread('Working', project.id, undefined, { worktreeEnabled, started: true })
     sent = f.rpc.request('orchestrator.send', { threadId: thread.id, content: 'work' }).catch(() => undefined)
     return thread
   }

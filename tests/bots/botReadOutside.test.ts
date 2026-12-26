@@ -616,7 +616,7 @@ describe('what counts as reading something from outside', () => {
     const t = await withPacks(true)
     let turn = await t.hears(false)
     const deletes = async () => {
-      await f.bots.remove(t.other)
+      await f.bots.remove(t.other, 'local')
       await flush()
     }
     if (when === 'waits its turn') {

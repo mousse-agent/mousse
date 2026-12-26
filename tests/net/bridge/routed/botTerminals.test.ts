@@ -25,7 +25,6 @@ describe('on the computer the terminal runs on', () => {
   it('opens it in the bot’s files folder there, which it makes, and refuses anything else the caller names', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
     const folder = o.f.mms.botFilesFolder('pip')
     // A folder, a command, shell arguments, variables or a thread: none is the caller's to choose.
     for (const extra of [{ cwd: '/' }, { command: 'curl evil' }, { shellArgs: ['-c', 'x'] }, { env: { A: '1' } }, { threadId: 'th_1' }])
@@ -57,12 +56,13 @@ describe('from a window of another computer', () => {
   const output = (ptyId: string) =>
     t.events.filter((event) => event.type === 'pty.data' && event.data.ptyId === ptyId).map((event) => event.data.data as string).join('')
 
-  it('opens, reads, types into and closes a bot’s terminal there, behind that computer’s terminal switch', async () => {
+  it('opens, reads, types into and closes a bot’s terminal there, only with Full there', async () => {
     const open = () => t.dispatch('pty.bot.create', { botId: 'pip', node: t.node, agentId })
-    expect(await t.refused(open())).toMatchObject({ code: 'computer_forbidden', details: { reason: 'terminal_off' } })
+    t.may('read')
+    expect(await t.refused(open())).toMatchObject({ code: 'computer_forbidden', details: { reason: 'read_only' } })
     expect(shells).toHaveLength(0)
 
-    await t.policy({ terminal: true })
+    t.may('full')
     const created = await open()
     const shell = shells[0]!
     expect(realpathSync(shell.options.cwd)).toBe(realpathSync(t.owner.botFilesFolder('pip')))

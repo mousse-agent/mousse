@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { expect, vi } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import type { NodeId } from '../../../../src/shared/net'
+import { mine, peopleOf } from '../../../access/people'
 import { cleanups, linkOf, type ProtocolEvent } from './routerFixture'
 
 async function profile(): Promise<MousseMainService> {
@@ -35,7 +36,8 @@ export async function linkedOverOldNet() {
   const node = owner.net.runtime().identity.self()!.node as NodeId,
     callerNode = caller.net.runtime().identity.self()!.node as NodeId
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 15_000 })
-  await owner.net.request('bridge.workOnThreads', { enabled: true })
+  mine(peopleOf(owner), callerNode)
+  mine(peopleOf(caller), node)
 
   // The sequence of the caller's event ring, as the protocol server numbers it.
   let sequence = 0

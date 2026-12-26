@@ -1,5 +1,5 @@
 import type { HarnessCaps } from './harness/types'
-import type { ChatMessage } from './types'
+import type { Thread } from './types'
 
 /**
  * How much an agent may do in a thread without asking: `ask` (commands and edits ask), `accept_edits`
@@ -7,10 +7,10 @@ import type { ChatMessage } from './types'
  * commands are safe to run and asks about the rest) or `full` (nothing asks). Every provider enforces
  * it with its own controls; one that cannot is refused at turn admission rather than run unenforced.
  *
- * Only an agent with an auto mode of its own (`HarnessCaps.autoPermissionMode`) runs in `auto`. On any
- * other agent a thread set to Auto runs exactly as Auto-accept edits would (`effectivePermissionMode`),
- * and Mousse's own checks treat `auto` as `accept_edits` (`permissionModeAllows`): only the agent's own
- * auto mode ever lets a command through without asking.
+ * Only an agent with an auto mode of its own (`HarnessCaps.autoPermissionMode`) runs in `auto`. A new thread on any
+ * other agent that would start in Auto starts in Auto-accept edits (`effectivePermissionMode`), and Mousse's own
+ * checks treat `auto` as `accept_edits` (`permissionModeAllows`): only the agent's own auto mode ever lets a command
+ * through without asking.
  */
 export type PermissionMode = 'ask' | 'accept_edits' | 'auto' | 'full'
 
@@ -98,12 +98,40 @@ export function supportedPermissionModes(caps: Partial<Pick<HarnessCaps, 'toolCo
     !limits.unavailable?.[mode])
 }
 
+/**
+ * Whether the thread's mode is fixed: its first message was taken (a fork's own first, after those it was made with).
+ * Before that the mode is only a choice, made with the thread or by its first message (`orchestrator.send`
+ * `expect.permissionMode`). After it, the way to another mode is a fork.
+ */
+export function permissionModeSettled(thread: Pick<Thread, 'startedAt' | 'firstSendPending'>): boolean {
+  return thread.startedAt !== undefined && !thread.firstSendPending
+}
+
+/** Whether the thread's mode is written down for good: nobody picks another, and a changed default leaves it. */
+export function permissionModeFixed(thread: Pick<Thread, 'startedAt' | 'firstSendPending' | 'permissionMode'>): boolean {
+  return thread.permissionMode !== undefined && permissionModeSettled(thread)
+}
+
+/** What an agent is told when it gives work to a thread in a looser mode than its own (`ceiling_exceeded`). */
+export const LOOSER_THREAD = 'That thread may do more than this one.'
+
+/** What an agent is told when it gives a job to a thread whose mode a person can still choose. */
+export const UNFIXED_THREAD = "That thread's permission mode is chosen with its first message, so it takes no scheduled job from you yet. Send it a message first."
+
+/** What a refusal says of a mode the agent doesn't have, with the reason when something on its computer turned it off. */
+export function missingPermissionMode(agent: string, mode: PermissionMode, supported: readonly PermissionMode[], limits?: PermissionLimits): string {
+  const why = limits?.unavailable?.[mode] ?? (mode === 'full' && limits?.bypassDisabled ? 'Claude Code settings disallow bypassing permissions' : undefined)
+  const has = supported.map(describePermissionMode)
+  const list = has.length > 1 ? `${has.slice(0, -1).join(', ')} and ${has.at(-1)}` : has[0]
+  return `${agent} has no ${describePermissionMode(mode)}.${list ? ` It has ${list}.` : ''}${why ? ` ${why.replace(/\.$/, '')}.` : ''}`
+}
+
 export type EffectivePermissionMode =
   | { mode: PermissionMode; reason?: string; refused?: undefined }
   | { refused: true; reason: string; mode?: undefined }
 
 /**
- * The mode a turn runs in: the requested one when supported, else the nearest stricter supported
+ * The mode a new thread starts in when nobody picked one for it: the requested one when supported, else the nearest stricter supported
  * mode with the reason, else refused (an `ask` or `accept_edits` thread on an agent that approves
  * tools itself has no stricter mode to fall back to). Auto on an agent that cannot run it resolves
  * exactly as Auto-accept edits does there: the same mode or the same refusal, never anything wider.
@@ -129,72 +157,5 @@ export function effectivePermissionMode(
       ?? (requested === 'full' && limits?.bypassDisabled ? 'Claude Code settings disallow bypassing permissions' : `${agent} cannot enforce ${describePermissionMode(requested)}`)
     return { mode: nearest, reason }
   }
-  return { refused: true, reason: `${agent} approves tools itself; set this thread to Full access or pick another agent.` }
-}
-
-/** The slice of a thread the lineage ceiling reads. */
-export interface PermissionLineageThread {
-  id: string
-  permissionMode?: PermissionMode
-  lineage?: { parentThreadId: string }
-}
-
-/**
- * The narrowest mode on a subagent's lineage above it (each ancestor's own mode, else the profile
- * default); `full` for a thread nobody delegated. The daemon computes the same at every turn
- * (`OrchestratorService.permissionCeilingFor`); the composer uses this to grey out what a subagent
- * may not be set to.
- */
-export function permissionCeilingOf(
-  thread: PermissionLineageThread | undefined,
-  threads: readonly PermissionLineageThread[],
-  defaultMode: PermissionMode
-): PermissionMode {
-  let ceiling: PermissionMode = 'full'
-  const seen = new Set<string>()
-  let parentId = thread?.lineage?.parentThreadId
-  while (parentId && !seen.has(parentId)) {
-    seen.add(parentId)
-    const parent = threads.find((entry) => entry.id === parentId)
-    if (!parent) break
-    ceiling = narrowPermissionMode(ceiling, parent.permissionMode ?? defaultMode)
-    parentId = parent.lineage?.parentThreadId
-  }
-  return ceiling
-}
-
-/**
- * Silent model-context notice for a mid-thread permission change. Persisted as a hidden user
- * message (never rendered), like the chat-mode notice.
- */
-export function buildPermissionModeChangeNotice(from: PermissionMode, to: PermissionMode): string {
-  return (
-    `[System: Permission mode changed from ${describePermissionMode(from)} to ${describePermissionMode(to)}. ` +
-    `${permissionModeSummary(to)} ` +
-    `The current user message follows.]`
-  )
-}
-
-function permissionModeSummary(mode: PermissionMode): string {
-  switch (mode) {
-    case 'ask': return 'Commands and file edits now ask the user before they run.'
-    case 'accept_edits': return 'File edits now go ahead without asking; commands ask the user before they run.'
-    case 'auto': return 'File edits now go ahead without asking; your own auto mode decides which commands are safe to run without asking and asks the user about the rest.'
-    case 'full': return 'Commands and file edits now run without asking.'
-  }
-}
-
-/**
- * The permission mode of the latest user turn, or undefined for a thread without one. Visible user
- * messages without a stored mode predate permission modes and read as the default. Hidden internal
- * wakes carry no mode and are skipped.
- */
-export function getLastUserPermissionMode(messages: Pick<ChatMessage, 'role' | 'hidden' | 'permissionMode'>[]): PermissionMode | undefined {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i]
-    if (message.role !== 'user') continue
-    if (message.permissionMode !== undefined) return normalizePermissionMode(message.permissionMode)
-    if (!message.hidden) return DEFAULT_PERMISSION_MODE
-  }
-  return undefined
+  return { refused: true, reason: missingPermissionMode(agent, requested, supported, context.limits) }
 }

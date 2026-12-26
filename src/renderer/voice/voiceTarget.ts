@@ -9,6 +9,8 @@ export interface VoiceSendOptions {
   requestId?: string
   /** The words go once this settles. The replies written before them are held back at once all the same. */
   after?: Promise<unknown>
+  /** The words as they are to go once `after` settled: a name may have been taken away meanwhile. */
+  write?: () => string
 }
 
 /** Why an answer will not come soon: a usage limit paused it, it waits in the queue, or its computer is offline. */
@@ -30,6 +32,8 @@ export interface VoiceReply {
   rowId: string
   /** The full text of this row so far. Rows arrive in conversation order. */
   text: string
+  /** The message is written to its end: its words do not change any more (an applet may still be added). Never of a cut reply, or of a bot's draft. */
+  final?: true
   kind?: 'text' | 'tool'
   /** For a tool row: what kind of tool, so a wait cue can say what it is doing. */
   toolCategory?: ToolCueCategory
@@ -51,6 +55,8 @@ export interface VoiceTarget {
    */
   noteHeard(parts: HeardPart[]): Promise<void>
   onReply(listener: (reply: VoiceReply) => void): () => void
+  /** Called once a row handed to `onReply` is final, after its text. A bot chat never says so: its drafts can be replaced. */
+  onRowFinal?(listener: (rowId: string) => void): () => void
   /** Called after the last text update, or with an error if a turn failed or could not start. */
   onTurnEnd(listener: (turnId: string, error?: string, attachments?: SpeechAttachments) => void): () => void
   status(): VoiceTargetStatus

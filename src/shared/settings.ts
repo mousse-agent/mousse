@@ -163,6 +163,8 @@ export interface NotificationSettings {
    * thread. Absent means off: such a thread raises no banner, sound, toast or Needs me count until it is shown.
    */
   botThreads?: boolean
+  /** The system notification for a new message in a Group channel that is not muted. Absent means on. */
+  groupMessages?: boolean
   /** The channels chosen for each event. A channel not chosen yet is on. */
   events?: Partial<Record<ThreadNotificationEvent, Partial<NotificationChannels>>>
   /**
@@ -615,6 +617,11 @@ export interface LlmProviderOption {
   instanceId?: string
   label: string
   models: LlmModelOption[]
+  /**
+   * The permission modes every model here has now, strictest first: what a picker offers for a new thread or a fork. A
+   * mode that isn't here is refused (`permission_mode_unenforceable`).
+   */
+  modes?: PermissionMode[]
   /**
    * Which permission modes the agent can run in, for a composer that has this listing but not the instance's snapshot:
    * a chat on another computer. Absent from a computer on an older version.

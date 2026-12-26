@@ -126,7 +126,7 @@ function threadHomes(host: AppToolHost): ThreadHomes {
       const meta = host.threadMeta?.(threadId)
       return Boolean(meta && isLocalOnlyThread(meta, host.listThreads?.() ?? []))
     },
-    elsewhere: (id) => host.remoteThreads?.homes?.(id) ?? [],
+    elsewhere: (caller, id) => host.remoteThreads?.homes?.(caller, id) ?? [],
     ...(host.threadRef ? { ref: (ref) => host.threadRef!(ref) } : {})
   }
 }
@@ -154,13 +154,13 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
       const deps = bots?.()
       if (reach === 'own') {
         const own = ownBotOf(host.threadMeta?.(callerThreadId))
-        const reachable = reachableBotsOf(host, engine, callerThreadId, ownerBotsFrom(deps?.host.bots && ((except) => deps.host.bots!.list(except))), host.selfNode?.())
+        const reachable = reachableBotsOf(host, engine, callerThreadId, ownerBotsFrom(deps?.host.bots && ((except) => deps.host.bots!.list(except, engine.store.starterOf(engine.getActiveRun(callerThreadId)?.runId)))), host.selfNode?.())
           .filter((bot) => !isBotHere(bot.botId, own?.botId, host.selfNode?.()))
           .map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) }))
         return [...(own ? [{ botId: own.botId, name: own.name }] : []), ...reachable]
       }
       const activation = deps?.host.activationOf(callerThreadId)
-      return activation ? deps?.host.bots?.list(activation.botId).map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) })) ?? [] : []
+      return activation ? deps?.host.bots?.list(activation.botId, activation.starter).map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) })) ?? [] : []
     },
     botByChannel: (callerThreadId, name) => {
       const deps = bots?.()

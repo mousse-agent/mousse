@@ -1,7 +1,7 @@
 import { canonicalJson, shortHash } from '../integrations/revision'
 import { guardMemoryText } from '../bots/memory/guard'
 import { randomUUID } from 'node:crypto'
-import { narrowerDevice, type BotModelPick, type BotSchedule, type SavedDevice } from '../../shared/bots/personal/definition'
+import { type BotModelPick, type BotSchedule } from '../../shared/bots/personal/definition'
 import { type Starter } from '../../shared/accessByPerson'
 import type { BotTransferScheduleRow } from '../../shared/bots/personal/transfer'
 import { copyPick, isPinned, modelPickProblem } from '../../shared/bots/personal/modelSlots'
@@ -296,7 +296,7 @@ export class BotScheduleBook {
    * Adds a schedule at least a minute apart
    * and starts from now, so it never runs for times before it existed.
    */
-  add(botId: string, input: { when: BotJobWhen; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; name?: string; tellMe?: TellMe; cliName?: string }, createdBy: 'owner' | 'bot', options: { scheduleId?: string; ownerAsked?: boolean; ownerBegan?: boolean; device?: NonNullable<ScheduledJob['bot']>['device']; starter: Starter }): BotScheduleEntry {
+  add(botId: string, input: { when: BotJobWhen; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; name?: string; tellMe?: TellMe; cliName?: string }, createdBy: 'owner' | 'bot', options: { scheduleId?: string; ownerAsked?: boolean; ownerBegan?: boolean; starter: Starter }): BotScheduleEntry {
     const ownerAsked = options.ownerAsked === true || (input.say !== undefined && createdBy === 'owner')
     const prompt = schedulePrompt(input)
     // A bot's own schedules repeat; once or on demand is the owner's (the Automations page), and has no end.
@@ -323,8 +323,8 @@ export class BotScheduleBook {
       threadId: botJobThreadGuard(botId),
       starter: options.starter,
       // Only the owner picks a model by hand; a bot's own schedule runs on its own rows. The name stays beside the pick,
-      // for builds that read only the name. One added for another device keeps that device and its limit (`device`).
-      bot: { botId, scheduleId, createdBy, ...(options.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.say !== undefined || ownerAsked ? { ownerAsked } : {}), ...(input.say !== undefined ? { say: input.say.trim() } : {}), ...(createdBy === 'owner' && input.model?.trim() ? { model: input.model.trim(), ...(isPinned(input.pick) ? { pick: { ...copyPick(input.pick), instanceId: input.pick.instanceId } } : {}) } : {}), ...(options.device ? { device: { ...options.device } } : {}) }
+      // for builds that read only the name.
+      bot: { botId, scheduleId, createdBy, ...(options.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.say !== undefined || ownerAsked ? { ownerAsked } : {}), ...(input.say !== undefined ? { say: input.say.trim() } : {}), ...(createdBy === 'owner' && input.model?.trim() ? { model: input.model.trim(), ...(isPinned(input.pick) ? { pick: { ...copyPick(input.pick), instanceId: input.pick.instanceId } } : {}) } : {}) }
     }, { id: botJobId(botId, scheduleId), nextRunAt: computeNextRun(jobScheduleOfAny(when), null, this.now()) })
     this.options.jobs.wake()
     return this.entryOf(job)!
@@ -430,7 +430,7 @@ export class BotScheduleBook {
    * once a minute; one the owner added may also run once or only when started. A new time starts from now, as a new
    * schedule does.
    */
-  update(job: ScheduledJob, patch: ScheduledJobPatch, starter: Starter, editor?: { device?: SavedDevice; ownerBegan?: boolean }): ScheduledJob | null {
+  update(job: ScheduledJob, patch: ScheduledJobPatch, starter: Starter, editor?: { ownerBegan?: boolean }): ScheduledJob | null {
     if (!job.bot) throw new BotScheduleError('schedule_not_found', 'This is not a bot\'s automation.')
     for (const [key, value] of Object.entries(patch)) {
       if (value === undefined || BOT_PATCH_KEYS.has(key)) continue
@@ -476,7 +476,6 @@ export class BotScheduleBook {
       if (!level) throw new BotScheduleError('schedule_invalid', 'Tell me is needs_you, look, fyi or every.')
       changes.tellMe = level
     }
-    if (editor?.device) changes.bot = { ...(changes.bot ?? job.bot), device: narrowerDevice(job.bot.device, editor.device) }
     const updated = this.options.jobs.updateJob(job.id, changes)
     this.options.jobs.wake()
     return updated

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import type { NodeId } from '../../../shared/net'
+import { NetError, type NodeId } from '../../../shared/net'
 import {
   MAX_REMOTE_BROWSER_FRAME_BYTES,
   MAX_REMOTE_BROWSER_TABS,
@@ -12,10 +12,10 @@ import {
   type RemoteBotBrowserViewResult
 } from '../../../shared/bots/personal/remoteBrowser'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { Channel, type EngineStream } from '../../netEngine/session/transport'
+import { Channel, fromWireError, type EngineStream } from '../../netEngine/session/transport'
 import type { EngineMessage } from '../../netEngine/session/frame'
 import { LEGACY_HOLD_LEASE_MS, THREAD_VIEW_WATCH } from '../remote/legacyBotBrowser'
-import { isOwnersNo } from './computerErrors'
+import { isOwnersNo, translateNetError, type ComputerRef } from './computerErrors'
 
 /**
  * A window here watching and using a browser of another computer, a thread's (issue #2726) or a bot's: one picture per
@@ -65,6 +65,7 @@ const WIRES: Record<Wire['whose'], Wire> = {
 
 export interface RemoteBrowsersOptions {
   whose: Wire['whose']
+  computer(node: NodeId): ComputerRef
   /** Opens a view stream to `node` (`PeerDirectory.openBrowserView`). */
   open(node: NodeId): EngineStream
   /** Runs one row on `node`, sent at most once (`RoutedClient.call`, `callBot`). */
@@ -156,10 +157,7 @@ export class RemoteBrowsers {
     const picture = view.picture
     if (view.browser.open === false || !picture || !isRemoteBrowserTabId(picture.tabId)) return result
     const ask = this.askOf(view, picture.tabId)
-    // A computer that lets this one only watch offers its view no Close.
-    const offered = view.browser.tabOperations
-    const mayUse = !Array.isArray(offered) || offered.includes('close')
-    return { ...result, frame: { tabId: picture.tabId, mimeType: picture.mimeType, width: picture.width, height: picture.height, documentVersion: this.version(view, picture.pageKey), data: picture.data, ...(mayUse ? { control: this.controlOf(view) } : {}), ...(ask ? { ask } : {}) } }
+    return { ...result, frame: { tabId: picture.tabId, mimeType: picture.mimeType, width: picture.width, height: picture.height, documentVersion: this.version(view, picture.pageKey), data: picture.data, control: this.controlOf(view), ...(ask ? { ask } : {}) } }
   }
 
   private call(view: View, row: 'hold' | 'send' | 'tab' | 'resume', params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
@@ -383,7 +381,7 @@ export class RemoteBrowsers {
       }
     }
     view.channel.onMessage((message) => this.heard(view, message))
-    view.channel.onEnd((reason) => this.end(view, this.endedBy(reason)))
+    view.channel.onEnd((reason) => this.end(view, this.endedBy(view, reason)))
     send()
     view.timers.push(setInterval(send, WATCH_RENEW_MS))
     // The hold is kept while the view lasts: it runs out there only once nobody here watches.
@@ -401,10 +399,15 @@ export class RemoteBrowsers {
   }
 
   /** Why the other computer, or the link, ended a view. */
-  private endedBy(reason: unknown): DomainRpcError {
-    if (reason === 'forbidden') return new DomainRpcError(reason, `This device may not view this ${this.wire.whose}’s browser.`)
+  private endedBy(view: View, reason: unknown, why?: unknown): DomainRpcError {
+    if (reason === 'forbidden') return this.refused(view, new NetError(reason, undefined, { details: { reason: why } }))
     if (reason === 'stream_unknown') return new DomainRpcError(reason, `This ${this.wire.whose} is gone.`)
     return new DomainRpcError('computer_offline', 'The other computer is not connected.')
+  }
+
+  /** That computer's no, as every other call to it says one: its name, and why. */
+  private refused(view: View, error: NetError): DomainRpcError {
+    return translateNetError(error, this.options.computer(view.node), `${this.wire.rows}.watch`)!
   }
 
   private heard(view: View, message: EngineMessage): void {
@@ -419,10 +422,10 @@ export class RemoteBrowsers {
     view.assembling = undefined
     if (header.t === 'view') return this.told(view, header)
     if (header.t === 'error') {
-      const error = isRecord(header.error) ? header.error : {}
-      return this.end(view, new DomainRpcError(typeof error.code === 'string' ? error.code : 'refused', typeof error.message === 'string' ? error.message : 'The other computer refused the view.'))
+      const error = fromWireError(header.error)
+      return this.end(view, error.code === 'forbidden' ? this.refused(view, error) : new DomainRpcError(error.code, error.message))
     }
-    if (header.t === 'end') return this.end(view, this.endedBy(header.reason))
+    if (header.t === 'end') return this.end(view, this.endedBy(view, header.reason, header.why))
     if (header.t !== 'update' || !isRecord(header.event)) return
     this.updated(view, header.event)
     if (typeof header.pieces === 'number' && header.pieces >= 1 && typeof header.n === 'number') {

@@ -439,7 +439,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
     // Choosing the model is not a Stop: the provider stop it makes (the old provider's process ends) is setup.
     adapter.providerStops.length = 0
     parentId = created.id
-    const sent = await d.orch.send('Delegate it', false, { threadId: parentId, clientRequestId: 'go', awaitMode: 'ack' })
+    const sent = await d.orch.send('Delegate it', false, { threadId: parentId, starter: 'local', clientRequestId: 'go', awaitMode: 'ack' })
     await waitFor(() => Boolean(out.delegation?.delegationId) && (!options.queueFollowUp || Boolean(out.queued)) && (!options.secondChild || Boolean(out.second?.delegationId)), 'the parent to start its subagent')
     const delegation = d.engine.delegations.get(out.delegation.delegationId)!
     const childThreadId = delegation.childThreadId
@@ -649,7 +649,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       await waitFor(() => s.terminal(s.parentRunId), 'the parent to end its turn')
       // Nothing drains the queue until the test says so.
       vi.spyOn(s.d.orch as any, 'scheduleQueueDrain').mockImplementation(() => undefined)
-      expect(s.d.orch.steerThread(s.childThreadId, 'please also check the tests', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
+      expect(s.d.orch.steerThread(s.childThreadId, 'please also check the tests', undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       s.gate.child.resolve()
       await waitFor(() => s.d.engine.listRuns(s.childThreadId).some((run) => run.source === 'steer-followup'), 'the follow-up run to be queued')
       const followUp = s.d.engine.listRuns(s.childThreadId).find((run) => run.source === 'steer-followup')!
@@ -705,7 +705,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
           atTerminalWrite.push(s.d.engine.delegations.get(delegationId)!.status)
       })
       // The steer reaches the subagent's live turn, which ends without ever reading it.
-      expect(s.d.orch.steerThread(s.childThreadId, 'please also check the tests', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
+      expect(s.d.orch.steerThread(s.childThreadId, 'please also check the tests', undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       s.gate.child.resolve()
       await waitFor(() => s.terminal(s.delegation.childRunId), 'the subagent\'s first turn to end')
       expect(atTerminalWrite).toEqual(['running'])

@@ -72,11 +72,11 @@ describe('another computer’s lists over a real link', () => {
   it('lists a device whose access here is off: that says nothing of what this computer may do there', async () => {
     const ownerLists = t.owner.bridge.router
     expect(ownerLists.pairedComputers()?.map((row) => row.node)).toContain(t.callerNode)
-    await t.policy({ blocked: true })
+    t.may('off')
     try {
       expect(ownerLists.pairedComputers()?.map((row) => row.node)).toContain(t.callerNode)
     } finally {
-      await t.policy({ blocked: false })
+      t.may('full')
     }
   }, 60_000)
 })

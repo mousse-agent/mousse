@@ -124,7 +124,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     parentId = parent.id
     const reconciler = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools, capabilitiesFor: (id) => d.orch.capabilitiesForThread(id) })
 
-    await d.orch.send('go', false, { threadId: parent.id, clientRequestId: 'go' })
+    await d.orch.send('go', false, { starter: 'local', threadId: parent.id, clientRequestId: 'go' })
     const builder = out.builder as Json
     expect(builder.childRunId, JSON.stringify(builder)).toBeTruthy()
     await waitFor(() => d.engine.getRun(builder.childRunId)?.status === 'completed', 'the Builder\'s first turn')
@@ -169,7 +169,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(s.cli.last.closed).toBe(closesProcess)
     expect(s.service.hasBackgroundWork(s.childThread)).toBe(!closesProcess)
     if (closesProcess) return
-    await s.d.orch.send('switch', false, { threadId: s.childThread, clientRequestId: 'switch' })
+    await s.d.orch.send('switch', false, { starter: 'local', threadId: s.childThread, clientRequestId: 'switch' })
     expect(s.d.engine.listRuns(s.childThread).some((run) => run.status === 'failed')).toBe(false)
     expect(s.cli.processes).toHaveLength(1)
     expect(s.cli.last.flagSettings).toEqual([{ model: 'opus', effortLevel: null }])
@@ -188,7 +188,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     const release = holdContinuationRun(s.d)
     s.cli.last.emit(notification('build-1'), textDelta('reading the report'))
     await waitFor(() => (s.d.orch as any).pendingContinuations.size === 1, 'the wake report to reach the host')
-    const typed = s.d.orch.send('typed meanwhile', false, { threadId: s.childThread, clientRequestId: 'typed-1', source: 'gui' })
+    const typed = s.d.orch.send('typed meanwhile', false, { starter: 'local', threadId: s.childThread, clientRequestId: 'typed-1', source: 'gui' })
     typed.catch(() => undefined)
     await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'gui'), 'the typed message to be recorded')
     release()
@@ -299,9 +299,9 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       if (process.text(process.inputs.length - 1).includes('Hooked')) process.emit(roster({ id: 'build-1' }, { id: 'build-2' }))
       process.answer(String(message.uuid), 'Started another build.')
     }
-    await s.d.orch.send('Hooked', false, { threadId: s.childThread, clientRequestId: scheduledReceiptId('job-1', webhookOccurrenceKey('delivery-1')), source: 'schedule' })
+    await s.d.orch.send('Hooked', false, { starter: 'local', threadId: s.childThread, clientRequestId: scheduledReceiptId('job-1', webhookOccurrenceKey('delivery-1')), source: 'schedule' })
     const [hooked] = runs()
-    await s.d.orch.send('Typed since', false, { threadId: s.childThread, clientRequestId: 'typed-since', source: 'gui' })
+    await s.d.orch.send('Typed since', false, { starter: 'local', threadId: s.childThread, clientRequestId: 'typed-since', source: 'gui' })
     const reported = async (taskId: string) => {
       const known = new Set(runs().map((run) => run.runId))
       s.cli.last.emit(notification(taskId), textDelta('reading'), resultFrame({ text: `${taskId} is read.`, origin: 'task-notification' }))
@@ -324,7 +324,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(await reported('build-2')).toMatchObject({ carriesOn: [hooked!.runId], webhookRooted: true })
     const again = runs()[0]!.runId
     list('build-1')
-    await s.d.orch.send('Typed again', false, { threadId: s.childThread, clientRequestId: 'typed-again', source: 'gui' })
+    await s.d.orch.send('Typed again', false, { starter: 'local', threadId: s.childThread, clientRequestId: 'typed-again', source: 'gui' })
     list('build-1', 'build-4')
     list('build-4')
     expect(await reported('build-4')).toMatchObject({ carriesOn: [again], webhookRooted: true })
@@ -350,6 +350,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     // Listed with no turn running and none at work: which run started it is a guess too, also once it reports.
     list('late')
     expect(await whose('late')).toBe('unknown')
+    list()
     expect(await whose('build-1'), 'one whose run is known').toBe(first)
   }, 30_000)
 
@@ -486,7 +487,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       const session = s.d.orch.getOrCreateSession(s.childThread)
       expect(session.turnAdmitted).toBe(true)
       s.cli.reply = (message, process) => process.answer(String(message.uuid), 'typed answer')
-      const typed = await s.d.orch.send('typed meanwhile', false, { threadId: s.childThread, clientRequestId: 'typed-3', source: 'gui' })
+      const typed = await s.d.orch.send('typed meanwhile', false, { starter: 'local', threadId: s.childThread, clientRequestId: 'typed-3', source: 'gui' })
       expect(typed.queued).toBe(true)
       await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'gui' && run.status === 'completed'), 'the typed message to run after the reservation was released', 20_000)
       expect((s.d.orch as any).pendingContinuations.size).toBe(0)

@@ -127,7 +127,7 @@ describe('a bot relays its owner\'s answer to a question of a thread it started'
     })
     d.orch.setBotSupervision((botId) => (names[botId] ? { name: names[botId]! } : undefined))
     const job = d.store.createThread('Fix login', project.id, undefined, { createdByThreadId: chats.b1.id, startedByBot: { botId: 'b1', name: 'alpha' } })
-    d.orch.setThreadPermissionMode(job.id, 'full')
+    d.store.updateThreadMeta(job.id, { permissionMode: 'full' })
     const run = await running(job.id, 'send-job')
     d.orch.appToolTurns.register(appTurn({ threadId: job.id, runId: run.runId }))
 

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
 import { newId } from '../../../src/shared/net'
+import { mine } from '../../access/people'
 const cleanup: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
@@ -25,6 +26,7 @@ async function linked() {
   const { invite } = (await a.net.request('bridge.invite', {})) as { invite: string }
   await b.net.request('bridge.join', { invite })
   const self = a.net.runtime().identity.self()!
+  mine(a.net.runtime().people, b.net.runtime().identity.self()!.node)
   await vi.waitFor(() => expect(b.net.session(self.node).state()).toBe('open'))
   return { a, b, self }
 }

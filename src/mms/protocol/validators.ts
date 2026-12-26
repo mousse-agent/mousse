@@ -884,7 +884,7 @@ function assertRetiredJobMode(v: unknown, name: string): void {
   if (v !== undefined && v !== null && v !== 'agent') throw new Error(`${name} is no longer supported: a job runs as an agent turn`)
 }
 
-/** A job's permission mode. The job's ceiling has no validator: no request may carry one (the key is refused). */
+/** The mode of the threads a job opens (`ScheduledJob.permissionMode`). */
 export function asJobPermissionMode(v: unknown, name = 'permissionMode'): PermissionMode {
   if (!isPermissionMode(v)) throw new Error(`${name} must be ask|accept_edits|auto|full`)
   return v
@@ -970,7 +970,7 @@ export function asScheduledJobPatch(v: unknown): {
   createThread?: boolean
   selection?: ModelOverride | null
   agent?: ScheduledJobAgent | null
-  permissionMode?: PermissionMode | null
+  permissionMode?: PermissionMode
   workspace?: ScheduledJobWorkspace | null
   repeat?: { times?: number } | null
   tellMe?: TellMe
@@ -1013,8 +1013,7 @@ export function asScheduledJobPatch(v: unknown): {
   // `null` clears the field: the job goes back to the default.
   if (o.selection === null) patch.selection = null
   else if (o.selection !== undefined) patch.selection = asJobSelection(o.selection)
-  if (o.permissionMode === null) patch.permissionMode = null
-  else if (o.permissionMode !== undefined) patch.permissionMode = asJobPermissionMode(o.permissionMode)
+  if (o.permissionMode !== undefined) patch.permissionMode = asJobPermissionMode(o.permissionMode)
   if (o.workspace === null) patch.workspace = null
   else if (o.workspace !== undefined) patch.workspace = asJobWorkspace(o.workspace)
   if (o.tellMe !== undefined) patch.tellMe = asTellMe(o.tellMe)

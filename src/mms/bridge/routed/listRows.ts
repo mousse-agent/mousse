@@ -1,6 +1,6 @@
 import { checkoutGroupId, checkoutIconPath, repositoryNames } from '../../../shared/projectCheckoutLink'
 import { readProjectThreadDefaults } from '../../../shared/projectThreadDefaults'
-import { isPermissionMode, normalizePermissionMode } from '../../../shared/permissionMode'
+import { normalizePermissionMode } from '../../../shared/permissionMode'
 import type { Project, Thread, ThreadActivityState } from '../../../shared/types'
 import type { ListsStatus } from '../../../shared/bridge/liveLists'
 import type { ThreadGoal, ThreadGoalState } from '../../../shared/threadGoal'
@@ -137,14 +137,12 @@ export interface RowContext {
 /** A remote subagent stand-in's computer and thread (`Thread.runsOn`), already named as this computer names them. */
 export function runsOnRow(raw: unknown): Thread['runsOn'] | undefined {
   if (!isRecord(raw) || typeof raw.node !== 'string' || typeof raw.computerName !== 'string') return undefined
-  const limit = raw.modeLimit
   return {
     node: raw.node,
     computerName: raw.computerName,
     ...(typeof raw.ref === 'string' ? { ref: raw.ref } : {}),
     ...(raw.local === true ? { local: true as const } : {}),
-    ...(raw.unpaired === true ? { unpaired: true as const } : {}),
-    ...(isRecord(limit) && isPermissionMode(limit.asked) && isPermissionMode(limit.mode) ? { modeLimit: { asked: limit.asked, mode: limit.mode } } : {})
+    ...(raw.unpaired === true ? { unpaired: true as const } : {})
   }
 }
 

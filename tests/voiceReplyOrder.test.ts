@@ -12,7 +12,7 @@
  *
  * Rows come as the service sends them: a tool's is `system`, and none names its turn before the turn ends.
  */
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SpeakOptions } from '../src/renderer/readAloud/playback'
 import { useReadAloudStore } from '../src/renderer/readAloud/readAloudStore'
 import type { SpeechPiece } from '../src/renderer/readAloud/speechText'
@@ -49,7 +49,7 @@ vi.mock('../src/renderer/readAloud/localEngine', () => ({
   disposeLocalEngine() {},
   speakWithLocalStream: (_model: string, pieces: AsyncIterable<{ text: string }>, options: unknown) => mocks.voice(pieces, options)
 }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ gone: {}, speed: 1 }), voiceFor: () => undefined }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ gone: {}, speed: 1, vocabulary: [] }), voiceFor: () => undefined }))
 
 /** The voice takes this long before its first sound, and this long for a character. */
 const VOICE_MS = 300
@@ -167,6 +167,127 @@ it('the last line of a reply that stays open is said while the agent thinks or w
   ends('t1')
   await wait(20_000)
   expect(spoken).toEqual([FULL, CLEAN, 'All tests passed.'])
+})
+
+it('a message written to its end is said at once, and only once', async () => {
+  await ask()
+  show(writes('a1', FULL))
+  await wait(100)
+  expect(spoken).toEqual([])
+  show(wrote('a1', FULL))
+  // The voice's own time and nothing more: the turn goes on, with no tool and no next line to tell.
+  await wait(VOICE_MS + FULL.length * CHAR_MS + 200)
+  expect(spoken).toEqual([FULL])
+  show(wrote('a1', FULL), writes('a2', CLEAN))
+  ends('t1')
+  await wait(20_000)
+  expect(spoken).toEqual([FULL, CLEAN])
+})
+
+it.each([
+  { what: 'a reply cut short by a stop', last: () => row('a1', { content: FULL, streaming: false, incomplete: true }) },
+  { what: 'a message closed in the middle of a sentence', last: () => wrote('a1', 'The build failed bec') }
+])('$what is not taken for a finished line', async ({ last }) => {
+  await ask()
+  show(writes('a1', last().content))
+  await wait(100)
+  show(last())
+  await wait(VOICE_MS + 400)
+  expect(spoken).toEqual([])
+})
+
+it.each([
+  { how: 'replaced', last: 'No.', heard: ['No.'] },
+  { how: 'moved into a part the chat only shows', last: '```chat-only\nYes.\n```', heard: [] }
+])('of words $how just before their message is finished, only what it says at its end is said, at once', async ({ last, heard }) => {
+  await ask()
+  show(writes('a1', 'Yes.'))
+  await wait(100)
+  show(writes('a1', last))
+  show(wrote('a1', last))
+  await wait(VOICE_MS + 'Yes.'.length * CHAR_MS + 100)
+  expect(spoken).toEqual(heard)
+})
+
+describe('a message rewritten while it is written', () => {
+  const LOG = 'I looked at the build log.'
+  /** Long enough that its first words are said before its sentence ends. */
+  const OPENING = 'I looked at the log and it is about the state of the cart today'
+  it.each([
+    { what: 'nothing of it was said', before: 'Yes, it is all', after: 'No, it failed.', heard: ['No, it failed.'] },
+    { what: 'a whole line of it waits', before: 'Yes.', after: 'No.', heard: ['No.'] },
+    { what: 'it moved into a part the chat only shows', before: 'Yes.', after: '```chat-only\nYes.\n```', heard: [] },
+    { what: 'its first sentence was said and stays', before: `${LOG} It all pas`, after: `${LOG} It failed.`, heard: [LOG, 'It failed.'] },
+    { what: 'its first sentence was said and goes', before: `${LOG} It all pas`, after: 'Something else happened.', heard: [LOG] },
+    { what: 'its first paragraph was said, and only the break after it changes', before: `${LOG}\n\nIt all passed.`, after: `${LOG} It failed.`, heard: [LOG, 'It failed.'] },
+    { what: 'the last word said goes on as another', before: OPENING, after: 'I looked at the log and it is about the state of the carton.', heard: ['I looked at the log and it is about the state of the cart'] },
+    { what: 'two words said become one', before: 'The files are now here.\n\nGo on', after: 'The files are nowhere. Stop looking.', heard: ['The files are now here.'] },
+    { what: 'it is in another language', before: 'Yes.', after: 'Цена $5 сегодня.', heard: ['Цена $5 сегодня.'] },
+    { what: 'its first paragraph was said and goes', before: `${LOG}\n\nIt all passed.`, after: 'Something else.\n\nIt failed.', heard: [LOG] }
+  ])('$what: only what it says now is said, once', async ({ before, after, heard }) => {
+    for (const end of ['waits', 'finishes', 'tool', 'turn ends'] as const) {
+      await ask()
+      show(writes('a1', before))
+      await wait(500)
+      show(writes('a1', after))
+      if (end === 'finishes') show(wrote('a1', after))
+      if (end === 'tool') show(tool('c1'))
+      if (end === 'turn ends') ends('t1')
+      await wait(20_000)
+      expect({ end, spoken }).toEqual({ end, spoken: heard })
+      // What comes after it is read as ever.
+      if (end !== 'turn ends') {
+        show(writes('a2', CLEAN))
+        ends('t1')
+        await wait(20_000)
+        expect({ end, spoken }).toEqual({ end, spoken: [...heard, CLEAN] })
+      }
+      session.end()
+      spoken = []
+      transcript = []
+      useAppStore.setState({ messages: [], turnStates: {} })
+      session = new VoiceSession({ target: createThreadVoiceTarget(useAppStore, 'thread', send), settings: { processingCues: false } as never, onChange: () => {} })
+      await session.start()
+    }
+  })
+
+  it('of what became code after its first paragraph, says only that it is there', async () => {
+    await ask()
+    show(writes('a1', `${LOG}\n\nIt all pas`))
+    await wait(500)
+    show(writes('a1', `${LOG}\n\n    print(123)`))
+    ends('t1')
+    await wait(20_000)
+    expect(spoken).toEqual([LOG, "There's a code snippet in chat for your reference."])
+  })
+
+  it.each([
+    { what: 'all of it was said', before: FULL },
+    { what: 'its first sentence was said', before: `${FULL} It is` }
+  ])('once $what and is gone, says nothing more of it, also when it grows', async ({ before }) => {
+    await ask()
+    show(writes('a1', before))
+    await wait(5_000)
+    show(writes('a1', 'No, the disk'))
+    await wait(2_000)
+    show(writes('a1', 'No, the disk is fine.'))
+    await wait(5_000)
+    expect(spoken).toEqual([FULL])
+    show(wrote('a1', 'No, the disk is fine.'), writes('a2', CLEAN))
+    ends('t1')
+    await wait(20_000)
+    expect(spoken).toEqual([FULL, CLEAN])
+  })
+})
+
+it('a finished message written before the words just said is not read as their answer', async () => {
+  await ask()
+  show(writes('a1', FULL))
+  await wait(100)
+  await say('Two.')
+  show(wrote('a1', FULL))
+  await wait(5_000)
+  expect(spoken).toEqual([])
 })
 
 it.each([

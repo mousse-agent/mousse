@@ -59,6 +59,8 @@ describe('merge-back (SPEC §16.2)', () => {
     const queued = await d.orch.send('Queued thought', false, { threadId: parent.id, clientRequestId: 'q-1', forceQueue: true }).catch((e) => e)
     expect(queued).toMatchObject({ code: 'merge_back_pending' })
     const actor = { kind: 'agent' as const, threadId: parent.id, runId: 'tool-run', toolCallId: 'tool-call' }
+    // A run with no mode on record counts as one in Ask.
+    d.store.updateThreadMeta(parent.id, { permissionMode: 'ask' })
     expect(() => d.orch.mcpToolHost().queueCommand!(parent.id, { op: 'enqueue', content: 'from a tool', mode: 'agent' }, { clientRequestId: 'tool-q-1', actor, level: 'lineage' })).toThrow(/merge-back/)
     expect(() => d.orch.assertQueueOpen(forkThreadId)).not.toThrow()
 

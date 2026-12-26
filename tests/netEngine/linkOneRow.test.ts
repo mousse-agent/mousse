@@ -6,7 +6,9 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { SqliteRemoteLists } from '../../src/mms/net/store/remoteLists'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
+import { give, own, personHere } from '../access/people'
 import { eventually as waitFor, type Computer } from './checks/harness'
+import { give, own, personHere } from '../access/people'
 import { computer, device, fabricOf, sshAdd as addOverSsh, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -120,30 +122,30 @@ describe('one row per device', () => {
     expect(from.mms.netEngine.peerRows().filter((row) => row.endpoint === to.endpoint)).toHaveLength(1)
   }, 60_000)
 
-  it('turns a device on that was off, and leaves one off that was turned off while the add ran', async () => {
+  it('leaves a device that is Off as it is, also one put Off while the add ran', async () => {
     const from = await computer(fabric, 'off-from'),
       to = await computer(fabric, 'off-to')
     const { callerOnOwner: node } = await fabric.pair(from, to, { back: false })
-    const off = () => from.dispatch('bridge.policy', { node, blocked: true }, true)
-    const isOff = () => from.mms.net.runtime().policy.isBlocked(node)
-    await off()
+    const off = () => give(from, node, 'off')
+    const isOff = () => personHere(from, node).level === 'off'
+    off()
     const release = from.fake!.hold('peer.addresses.set')
     const added = sshAdd(from, to, 'off-to.test')
     await eventually(() => expect(from.fake!.held('peer.addresses.set')).toBe(1))
     expect(isOff()).toBe(true)
     release()
     expect((await added).node).toBe(node)
-    expect(isOff()).toBe(false)
+    expect(isOff()).toBe(true)
 
     const late = await computer(fabric, 'off-late')
     const hold = from.fake!.hold('peer.addresses.set')
     const adding = sshAdd(from, late, 'off-late.test')
     await eventually(() => expect(from.fake!.held('peer.addresses.set')).toBe(1))
     const { callerOnOwner: other } = await fabric.pair(from, late, { back: false })
-    await from.dispatch('bridge.policy', { node: other, blocked: true }, true)
+    give(from, other, 'off')
     hold()
     expect((await adding).node).toBe(other)
-    expect(from.mms.net.runtime().policy.isBlocked(other)).toBe(true)
+    expect(personHere(from, other).level).toBe('off')
   }, 60_000)
 
   it('leaves no row after an add the other computer turned down', async () => {
@@ -169,11 +171,11 @@ describe('one row per device', () => {
     await eventually(() => expect(devices(from)).toEqual([]))
   }, 60_000)
 
-  it('merges two rows of one device at a start: both directions, the narrower access, the grant that serves', async () => {
+  it('merges two rows of one device at a start: both directions, the grant that serves, and nobody\'s when each was somebody else\'s', async () => {
     const owner = await computer(fabric, 'merge-owner'),
       caller = await computer(fabric, 'merge-caller')
     const { callerOnOwner, grant } = await fabric.pair(owner, caller, { back: false })
-    owner.mms.net.runtime().policy.set(callerOnOwner, { work: true, terminal: false })
+    own(owner, callerOnOwner)
     const other = owner.mms.netEngine.pair({
       endpoint: caller.endpoint,
       fingerprint: 'other',
@@ -183,7 +185,7 @@ describe('one row per device', () => {
       ways: 'out',
       addresses: ['tcp://192.168.64.200:47100']
     })
-    const blocked = owner.mms.netEngine.pair({
+    const third = owner.mms.netEngine.pair({
       endpoint: caller.endpoint,
       fingerprint: 'third',
       name: 'third',
@@ -191,9 +193,7 @@ describe('one row per device', () => {
       state: 'connected',
       ways: 'in'
     })
-    owner.mms.net.runtime().policy.set(blocked.localId, { terminal: true, work: false })
-    // The access of a row that let nothing in is no setting of what the device may do here.
-    owner.mms.net.runtime().policy.set(other.localId, { maxPermissionMode: 'ask' })
+    give(owner, third.localId, 'full')
     const lists = (): SqliteRemoteLists => new SqliteRemoteLists(owner.mms.net.runtime().db, { now: () => 5 } as never)
     lists().setPositions(callerOnOwner, [['t1', 1]])
     lists().setPositions(other.localId, [['t1', 9], ['t2', 2]])
@@ -202,12 +202,7 @@ describe('one row per device', () => {
     await eventually(() => expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner]))
     expect(stored(owner, callerOnOwner)).toMatchObject({ grant, addresses: ['tcp://192.168.64.200:47100'] })
     expect(device(owner, callerOnOwner)?.direction).toBeUndefined()
-    expect(owner.mms.net.runtime().policy.get(callerOnOwner)).toMatchObject({
-      work: false,
-      terminal: false,
-      blocked: false,
-      maxPermissionMode: 'accept_edits'
-    })
+    expect(personHere(owner, callerOnOwner)).toMatchObject({ name: '', level: 'off' })
     expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(true)
     // Its threads stay where they were in the list here.
     expect([...lists().positions(callerOnOwner)]).toEqual([['t1', 1], ['t2', 2]])
@@ -216,7 +211,7 @@ describe('one row per device', () => {
   it('keeps what this computer has of its threads when two rows become one, the newer copies of the two', async () => {
     const owner = await computer(fabric, 'lists-owner'),
       caller = await computer(fabric, 'lists-caller')
-    const { callerOnOwner: into } = await fabric.pair(owner, caller, { back: false })
+    const { callerOnOwner: into } = await fabric.pair(owner, caller)
     const lists = (now: number) => new SqliteRemoteLists(owner.mms.net.runtime().db, { now: () => now } as never)
     const other = (grant: string) =>
       owner.mms.netEngine.pair({ endpoint: caller.endpoint, fingerprint: 'other', name: 'other', grant, state: 'connected' }).localId
@@ -238,7 +233,7 @@ describe('one row per device', () => {
     expect(copies()).toEqual(kept)
   }, 60_000)
 
-  it('keeps a device blocked when one of its two rows was', async () => {
+  it('is still that person\'s when both rows of a device were, and Off as they are', async () => {
     const owner = await computer(fabric, 'block-owner'),
       caller = await computer(fabric, 'block-caller')
     const { callerOnOwner } = await fabric.pair(owner, caller)
@@ -249,9 +244,11 @@ describe('one row per device', () => {
       grant: '4243',
       state: 'connected'
     })
-    owner.mms.net.runtime().policy.set(other.localId, { blocked: true })
+    give(owner, callerOnOwner, 'off')
+    const kim = personHere(owner, callerOnOwner)
+    owner.mms.net.runtime().people.place([other.localId], kim.id)
     await fabric.restartEngine(owner)
     await eventually(() => expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner]))
-    expect(owner.mms.net.runtime().policy.get(callerOnOwner).blocked).toBe(true)
+    expect(personHere(owner, callerOnOwner)).toEqual(kim)
   }, 60_000)
 })

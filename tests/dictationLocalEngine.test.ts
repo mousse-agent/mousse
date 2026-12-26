@@ -78,6 +78,45 @@ it('disposing a meeting worker leaves the shared dictation worker running', asyn
   engine.disposeLocalEngine()
 })
 
+describe('warming a model up for a phone', () => {
+  const samples = () => new Float32Array(SAMPLE_RATE)
+
+  it('leaves another model alone while it transcribes, and replaces it once it is done', async () => {
+    const text = engine.transcribeLocalSamples('moonshine-base', samples())
+    const [transcribing] = FakeWorker.all
+    engine.warmLocalEngine('parakeet-unified-en-0.6b')
+    expect(transcribing.terminated).toBe(false)
+    transcribing.answer(0, 'kept')
+    await expect(text).resolves.toBe('kept')
+
+    engine.warmLocalEngine('parakeet-unified-en-0.6b')
+    expect(transcribing.terminated).toBe(true)
+    expect(FakeWorker.all[1].warms).toHaveLength(1)
+    engine.disposeLocalEngine()
+  })
+
+  it('replaces a model that is only being warmed, so the last choice wins', () => {
+    engine.warmLocalEngine('moonshine-base')
+    engine.warmLocalEngine('parakeet-unified-en-0.6b')
+    expect(FakeWorker.all.map((worker) => worker.terminated)).toEqual([true, false])
+    engine.disposeLocalEngine()
+  })
+
+  it('keeps the model for five minutes after the last warm-up, then unloads it', async () => {
+    vi.useFakeTimers()
+    engine.warmLocalEngine('moonshine-base')
+    const [loaded] = FakeWorker.all
+    loaded.finishWarm(0)
+    await vi.advanceTimersByTimeAsync(4 * 60_000)
+    engine.warmLocalEngine('moonshine-base')
+    await vi.advanceTimersByTimeAsync(4 * 60_000)
+    expect(loaded.terminated).toBe(false)
+    expect(loaded.warms).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(loaded.terminated).toBe(true)
+  })
+})
+
 describe('short recordings on Parakeet', () => {
   // A real spoken phrase ("Can you hear me?", 0.74 s) after 0.4 s of quiet room noise, below the
   // level trimming treats as sound, and 0.1 s after it.
@@ -106,5 +145,18 @@ describe('short recordings on Parakeet', () => {
     // The long clip keeps about 100 ms of its 1 s lead and gains 0.4 s of silence at the end.
     expect(sentLong.length).toBeLessThan(long.length - 0.4 * SAMPLE_RATE)
     expect(sentLong.subarray(-0.4 * SAMPLE_RATE).every((sample) => sample === 0)).toBe(true)
+  })
+
+  it("tells the model the person's names, and none for somebody else's words", async () => {
+    engine.setLocalDictationVocabulary([{ term: 'Xorblatt', soundsLike: ['zorblat'] }])
+    const worker = () => FakeWorker.all.at(-1)!
+    // One worker serves both in turn.
+    for (const [index, names] of [true, false, true].entries()) {
+      const heard = engine.transcribeLocalSamples('moonshine-base', new Float32Array(SAMPLE_RATE), names)
+      await vi.waitFor(() => expect(worker().transcribes).toHaveLength(index + 1))
+      worker().answer(index, 'text')
+      await heard
+    }
+    expect(worker().transcribes.map(({ vocabulary }) => vocabulary)).toEqual([[{ term: 'Xorblatt', soundsLike: ['zorblat'] }], [], [{ term: 'Xorblatt', soundsLike: ['zorblat'] }]])
   })
 })

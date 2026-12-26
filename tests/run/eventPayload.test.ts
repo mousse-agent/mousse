@@ -216,7 +216,7 @@ describe('large run events are stored compressed', () => {
         expect(db.database.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, 'starter')).toBeUndefined()
 
       const upgraded = reopen()
-      expect(db.userVersion()).toBe(43)
+      expect(db.userVersion()).toBe(44)
       expect(upgraded.getRun(runId)!.starter).toBe('unknown')
       expect(new Inbox(upgraded).get(inboxId)!.starter).toBe('unknown')
     })
@@ -228,7 +228,7 @@ describe('large run events are stored compressed', () => {
       const before = rows()
       expect(() => restoreTextPayloads(db)).toThrow()
       expect(rows()).toEqual(before)
-      expect(db.userVersion()).toBe(43)
+      expect(db.userVersion()).toBe(44)
     })
   })
 })

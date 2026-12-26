@@ -36,20 +36,10 @@
   width: 180px;
 }
 
-.devices-inline-form .devices-port-input {
-  width: 80px;
-}
-
 .devices-code {
   font-family: var(--font-mono);
   font-size: 12px;
   overflow-wrap: anywhere;
-}
-
-/* A multi-line command to copy. */
-.devices-code-block {
-  display: block;
-  white-space: pre-wrap;
 }
 
 /* Devices' add and remove dialogs. */
@@ -98,108 +88,10 @@
 .devices-dialog-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
 }
 
-/* What a device did on this computer: recent actions, and the "Always" rules it made. */
-.devices-block-btn:hover:not(:disabled) {
-  color: var(--danger);
-}
-
-.devices-activity {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  max-height: 320px;
-  overflow: auto;
-}
-
-.devices-activity-list,
-.devices-rules {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--settings-fs-small);
-}
-
-.devices-activity-list li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: var(--space-8);
-  padding: var(--space-4) 0;
-  border-top: 1px solid var(--ui-line);
-}
-
-.devices-activity-list li:first-child,
-.devices-rules li:first-child {
-  border-top: 0;
-}
-
-.devices-activity-when {
-  flex: 0 0 64px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.devices-activity-what {
-  color: var(--text-primary);
-}
-
-.devices-activity-what.refused {
-  color: var(--text-secondary);
-}
-
-.devices-activity-who,
-.devices-activity-where {
-  color: var(--text-secondary);
-}
-
-.devices-activity-link {
-  max-width: 260px;
-  overflow: hidden;
-  color: var(--text-primary);
-  text-decoration: underline;
-  text-decoration-color: var(--ui-line-strong);
-  text-overflow: ellipsis;
-  text-underline-offset: 2px;
-  vertical-align: bottom;
-  white-space: nowrap;
-}
-
-.devices-activity-link:hover {
-  background: var(--ui-hover);
-  text-decoration-color: currentColor;
-}
-
-.devices-rules li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-  padding: var(--space-8) 0;
-  border-top: 1px solid var(--ui-line);
-}
-
-.devices-rules li > div {
-  min-width: 0;
-}
-
-.devices-rules .devices-code {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.devices-rule-meta {
-  margin-top: var(--space-4);
-}
-
-/*
- * A phone asks to join, and another computer asks to open its editor here or to use this computer, over every
- * screen, Settings and floating dialogs (the quick action editor) included.
- */
-.modal-overlay.editor-ask-prompt,
+/* A device that asks for something shows over every screen, Settings and floating dialogs (the quick action editor) included. */
 .modal-overlay.access-ask-prompt {
   z-index: calc(var(--z-floating, 50000) + 1);
   /* The prompt renders outside .settings-page, so it carries the tokens its content and buttons use. */
@@ -208,26 +100,6 @@
   --settings-control-h: 28px;
   --settings-fs-row: 13.5px;
   --settings-fs-small: 12.5px;
-}
-
-.editor-ask-prompt .modal-body > .editor-ask-warning {
-  margin-bottom: var(--space-4);
-  font-size: var(--settings-fs-row);
-  font-weight: 600;
-}
-
-.editor-ask-prompt .editor-ask-detail {
-  color: var(--text-secondary);
-  font-size: var(--settings-fs-small);
-}
-
-/* Kind of a device that is not a computer, beside its name. */
-.devices-kind {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  color: var(--text-secondary);
-  font-size: var(--settings-fs-small);
 }
 
 /* Remote machine over SSH: host key, plan, setup steps and commands. */
@@ -259,8 +131,7 @@
   font-size: var(--settings-fs-small);
 }
 
-.devices-steps,
-.devices-plan {
+.devices-steps {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -274,30 +145,6 @@
   padding: var(--space-4) 0;
 }
 
-.devices-plan {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-}
-
-.devices-plan li {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.devices-invite-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-8);
-}
-
-.devices-invite-foot > .settings-muted {
-  margin-right: auto;
-  font-variant-numeric: tabular-nums;
-}
-
 /* The one-time notice about Mousse's Include line, inside the Editors group. */
 .settings-group-rows .side-card-ssh-notice {
   margin: 0;
@@ -305,7 +152,6 @@
 }
 
 /* A device's detail and the account's notes line up with the name, past the kind glyph (28px + 12px). */
-.devices-group .settings-group-rows > .settings-item.indent,
-.account-group .settings-group-rows > .settings-item.indent {
+.devices-group .settings-group-rows > .settings-item.indent {
   padding-left: calc(var(--settings-surface-x) + 40px);
 }

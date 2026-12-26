@@ -76,7 +76,7 @@ describe('Allow for this chat', () => {
     await settle()
     expect(row('Alpha').getAttribute('aria-checked')).toBe('true')
     // Alpha is made private in another window: the grant ends, and Alpha no longer takes these.
-    fake.devices.alpha = { access: { mode: 'this_computer' }, devices: [], offers: false }
+    fake.offersClosed.add('alpha')
     fake.grants[loki.id] = { active: false, recipients: [], ended: 'private' }
     await act(async () => fake.emit.grant(loki.id))
     await settle()

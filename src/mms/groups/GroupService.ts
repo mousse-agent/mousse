@@ -1233,7 +1233,8 @@ export class GroupService {
           })
         for (const { channelId, head, maxRead } of ack.channels) {
           const prev = was.channels.find((c) => c.channelId === channelId)
-          if (!prev || BigInt(head) > BigInt(prev.head)) this.deliver(watch, { groupId, channelId, reason: 'message', head })
+          if (!prev) this.deliver(watch, { groupId, channelId, reason: 'message', head, begins: true })
+          else if (BigInt(head) > BigInt(prev.head)) this.deliver(watch, { groupId, channelId, reason: 'message', head })
           if (maxRead !== undefined && prev?.maxRead !== undefined && BigInt(maxRead) > BigInt(prev.maxRead))
             this.deliver(watch, { groupId, channelId, reason: 'read', maxRead })
         }

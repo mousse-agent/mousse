@@ -31,7 +31,7 @@ describe('the review of #3232', () => {
   /** The caller joins the owner's Send link, its code typed as the owner shows it. */
   async function joinLink(owner: Computer, caller: Computer, back: boolean): Promise<void> {
     const link = await owner.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
-    const joined = caller.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link', back }, true)
+    const joined = caller.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link', ...(back ? { whose: 'me' } : {}) }, true)
     await eventually(() =>
       expect(caller.mms.netEngine.status().joins?.find((item) => item.invitation === link.invitation)?.needsCode).toBe(true)
     )
@@ -62,7 +62,7 @@ describe('the review of #3232', () => {
     const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
     const stopApproving = approveAll(owner)
     try {
-      await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
+      await caller.dispatch('netEngine.join', { ticket: invite.uri, whose: 'me' }, true)
       const fresh = await eventually(() => {
         const row = rowFor(caller, owner)
         expect(row?.state).toBe('connected')

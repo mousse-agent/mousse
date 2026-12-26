@@ -123,7 +123,7 @@ it("never names a Group turn's thread, which another device would stream into th
 it('leaves Group messages behind when the bot moves to another computer', async () => {
   await inGroup()
   await fromBot()
-  await f.bots.service.transferPrepare(bot, MOVE)
+  await f.bots.service.transferPrepare(bot, MOVE, 'local')
   const parts: Buffer[] = []
   for (let offset = 0; ;) {
     const chunk = f.bots.service.transferRead(bot, MOVE, 'bundle', undefined, offset)

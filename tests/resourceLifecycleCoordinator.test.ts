@@ -1,12 +1,19 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile as readRecord } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { ResourceLifecycleCoordinator, type ResourceLifecycleHooks } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
+import { ThreadJournal } from '../src/mms/data/ThreadJournal'
+
+vi.mock('node:fs/promises', async (load) => {
+  const actual = await load<typeof import('node:fs/promises')>()
+  return { ...actual, readFile: vi.fn(actual.readFile) }
+})
 
 const homes: string[] = []
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }) })
@@ -65,6 +72,32 @@ describe('reversible lifecycle moves and recovery', () => {
     expect(store.require('task').operations.at(-1)?.phase).toBe('drained')
     releaseExecutionLeaseHandle(lease)
     expect((await coordinator.recover('task')).state).toBe('trashed')
+  })
+
+  // Windows refuses to move a folder with an open file in it, and the move holds the event loop that would close them.
+  it('moves a thread whose journal is being read ahead, once that read has ended', async () => {
+    let finish = () => {}
+    const held = new Promise<void>((resolve) => { finish = resolve })
+    const { readFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const { location, coordinator } = fixture({
+      onPhase: async (_record, phase) => {
+        if (phase !== 'move-prepared') return
+        void new ThreadJournal(location, { readOnly: true }).readAhead()
+        await vi.waitFor(() => expect(readRecord).toHaveBeenCalled())
+      }
+    })
+    mkdirSync(join(location, 'journal'))
+    writeFileSync(join(location, 'journal', `${'1'.padStart(16, '0')}.json`), JSON.stringify({ schemaVersion: 1, sequence: 1, operationId: 'op', operationType: 'fixture', state: 'completed', createdAt: '2026-01-01T00:00:00.000Z' }))
+    vi.mocked(readRecord).mockImplementationOnce((async (path: string) => { await held; return readFile(path, 'utf8') }) as unknown as typeof readRecord)
+    const moving = coordinator.trash({ taskId: 'task', operationId: 'delete' })
+    await vi.waitFor(() => expect(readRecord).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(existsSync(location)).toBe(true)
+    finish()
+    const trashed = await moving
+    expect(trashed.state).toBe('trashed')
+    expect(existsSync(location)).toBe(false)
+    expect(new ThreadJournal(trashed.location, { readOnly: true }).list()).toHaveLength(1)
   })
 
   it('recovers a rename completed before mapping publication without recreating the old path', async () => {

@@ -84,6 +84,7 @@ function serve(owner: Computer, inbound: EngineConnection, proof: HelloProofPort
   const writes: Array<{ stage: string; bytes: number }> = []
   const host = new EngineHost(inbound, {
     gate: () => undefined,
+    allowed: () => ({ level: 'full', isMe: true }),
     check: () => undefined,
     caller: () => ({ source: 'engine', node: owner.row, grant: '1' }) as never,
     revoked: () => new AbortController().signal,

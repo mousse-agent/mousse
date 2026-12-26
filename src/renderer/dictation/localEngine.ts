@@ -5,6 +5,8 @@ import { frameAudioForModel } from './audioFraming'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
 
 interface Pending {
+  /** False for a warm-up, which another model may replace. */
+  transcribes: boolean
   resolve: (text: string) => void
   reject: (error: Error) => void
 }
@@ -124,8 +126,9 @@ export function createLocalEngine() {
       // Before the request is registered: switching models stops the old worker and fails its requests.
       const target = ensureWorker(model)
       const id = ++lastRequestId
-      pending.set(id, { resolve, reject })
-      target.worker.postMessage(message(id), transfer)
+      const request = message(id)
+      pending.set(id, { resolve, reject, transcribes: request.type === 'transcribe' })
+      target.worker.postMessage(request, transfer)
     })
   }
 
@@ -137,12 +140,14 @@ export function createLocalEngine() {
 
   /**
    * Starts the worker for `modelId` and loads its model, so a recording that starts now does not wait
-   * for loading when it stops. Does nothing more when that model is loaded or loading. A failure is
-   * left for the transcription that follows to report.
+   * for loading when it stops. When that model is loaded or loading it only restarts the idle unload. Never replaces
+   * a model that is transcribing: that would fail the words of whoever is using it. A failure is left for the
+   * transcription that follows to report.
    */
   function warmLocalEngine(modelId: LocalSttModelId): void {
     const model = findLocalSttModel(modelId)
     if (!model) return
+    if (worker && worker.modelId !== model.id && [...pending.values()].some((request) => request.transcribes)) return
     const release = hold()
     const current = ensureWorker(model)
     if (current.warming || current.ready) {
@@ -164,23 +169,24 @@ export function createLocalEngine() {
 
   // Cohere always transcribes verbatim, so it never drops or rephrases words on its own; fillers are
   // removed afterwards by `postProcessTranscript` when the user asks for it.
-  function transcribeSegment(model: LocalSttModel, samples: Float32Array): Promise<string> {
+  function transcribeSegment(model: LocalSttModel, samples: Float32Array, names = true): Promise<string> {
     // Framing always returns a fresh buffer: segments are views of one large buffer, and
     // transferring a view would detach all of it.
     const copy = frameAudioForModel(model, samples)
-    return ask(model, (id) => ({ type: 'transcribe', id, samples: copy, vocabulary, language, cohereStyle: 'verbatim' }), [copy.buffer])
+    return ask(model, (id) => ({ type: 'transcribe', id, samples: copy, vocabulary: names ? vocabulary : [], language, cohereStyle: 'verbatim' }), [copy.buffer])
   }
 
   /**
    * Transcribes one piece of 16 kHz audio (at most the model's longest segment) with a local model.
-   * Live dictation sends each piece as the user pauses (`liveTranscription.ts`).
+   * Live dictation sends each piece as the user pauses (`liveTranscription.ts`). `names` false: somebody else's words,
+   * which the model hears without this person's vocabulary.
    */
-  async function transcribeLocalSamples(modelId: LocalSttModelId, samples: Float32Array): Promise<string> {
+  async function transcribeLocalSamples(modelId: LocalSttModelId, samples: Float32Array, names = true): Promise<string> {
     const model = findLocalSttModel(modelId)
     if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
     const release = hold()
     try {
-      const text = await transcribeSegment(model, samples)
+      const text = await transcribeSegment(model, samples, names)
       if (worker?.modelId === model.id) worker.ready = true
       return text
     } finally {

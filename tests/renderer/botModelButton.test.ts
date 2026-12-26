@@ -94,7 +94,7 @@ afterEach(() => {
 })
 
 /** Pip, living on the owner's laptop, as `bots.remote.list` names it here. */
-const remotePip = (level: 'use' | 'full') => summary('n_laptop:b_pip', { name: 'Pip', lives: { node: 'n_laptop', name: 'Laptop', level } })
+const remotePip = () => summary('n_laptop:b_pip', { name: 'Pip', lives: { node: 'n_laptop', name: 'Laptop' } })
 
 /** What the laptop tells of the provider Pip talks on there: its 5-hour limit with `left` percent left. */
 const told = (left: number, extra: Partial<BotTalkUsage> = {}): BotTalkUsageEvent => ({
@@ -102,24 +102,8 @@ const told = (left: number, extra: Partial<BotTalkUsage> = {}): BotTalkUsageEven
   usage: { state: 'shown', provider: 'claude', limits: [{ label: '5-hour', left }], readAt: new Date().toISOString(), ...extra }
 })
 
-it('with Use bot access there, its button rings what its computer tells and says why its models can\'t be changed, reading and opening nothing', async () => {
-  await open(pooled(72), remotePip('use'))
-  expect(button()?.getAttribute('aria-disabled')).toBe('true')
-  // Until its computer tells anything, the greyed button alone.
-  expect(button()?.title).toBe('Needs Full control on Laptop')
-  expect(ring()).toBeNull()
-  await act(async () => fake.emit.usage(told(44)))
-  expect(button()?.title).toBe('5-hour: 44% left\nNeeds Full control on Laptop')
-  expect(ring()?.getAttribute('data-usage-level')).toBe('getting-low')
-  await act(async () => button()!.click())
-  expect(host.querySelector('[role="dialog"][aria-label="Pip\'s models"]')).toBeNull()
-  expect(fake.client.model).not.toHaveBeenCalled()
-  expect(watchUsage).not.toHaveBeenCalled()
-  expect(fake.calls.some(([name]) => name === 'setSlots')).toBe(false)
-})
-
 it('drops an expired remote usage window instead of showing its stale pre-reset percentage', async () => {
-  await open(pooled(72), remotePip('use'))
+  await open(pooled(72), remotePip())
   const past = new Date(Date.now() - 60_000).toISOString()
   const future = new Date(Date.now() + 3_600_000).toISOString()
   await act(async () => fake.emit.usage(told(12, {
@@ -141,7 +125,7 @@ it('drops an expired remote usage window instead of showing its stale pre-reset 
 })
 
 it('keeps the rows of the newest read of a bot\'s models when an older one answers after it', async () => {
-  await open(pooled(72), remotePip('full'))
+  await open(pooled(72), remotePip())
   const answers: Array<(info: unknown) => void> = []
   fake.client.model = vi.fn(() => new Promise((resolve) => answers.push(resolve))) as never
   const older = useBotsStore.getState().loadModelInfo('n_laptop:b_pip')

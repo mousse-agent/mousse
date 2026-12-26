@@ -47,8 +47,8 @@ export interface MmsWorkflowCoordinatorOptions {
   registry: WorkflowRegistry
   adapters?: WorkflowExecutionAdapters
   installationPolicy?: (record: WorkflowRecordSnapshot, projectId?: string) => Promise<ExecutionPolicyLayer>
-  /** The mode a run started without one is held to: its thread's mode, else the mode new threads start in. */
-  defaultPermissionMode?: (threadId?: string) => PermissionMode
+  /** The mode a run started without one is held to: its thread's mode, fixed from here on, else the mode new threads start in. */
+  defaultPermissionMode?: (threadId?: string, projectId?: string) => PermissionMode
   /**
    * Whether the thread is an incognito chat or a thread of one (`OrchestratorService.isIncognito`): no workflow starts on
    * it, since its inputs would be kept (the admission record, the run store) after the chat is deleted.
@@ -240,7 +240,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
       if (thread && thread.projectId !== projectId) throw new DomainRpcError('project_mismatch', 'Workflow project must match its thread')
       if (projectId && !this.options.projects.getProject(projectId)) throw new DomainRpcError('project_unavailable', 'The selected project is unavailable in this profile')
       const executionKey = thread ? undefined : this.profileId + '/workflow/' + params.requestId
-      const permissionMode = admission.permissionMode ?? this.options.defaultPermissionMode?.(params.threadId)
+      const permissionMode = admission.permissionMode ?? this.options.defaultPermissionMode?.(params.threadId, projectId)
       const base = this.options.installationPolicy ? await this.options.installationPolicy(definition, projectId) : this.defaultPolicy()
       // The run's steps ask or run by the mode it is held to (#338).
       const installationPolicy = permissionMode ? { ...base, approvalEffects: workflowApprovalEffects(permissionMode) } : base
@@ -276,7 +276,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
       atomicWriteJsonSync(path, record)
     }
     this.assertActive()
-    if (record.executionKey) this.options.threads.ensureExecutionThread(record.executionKey, record.threadName, record.request.projectId)
+    if (record.executionKey) this.options.threads.ensureExecutionThread(record.executionKey, record.threadName, record.request.projectId, undefined, { permissionMode: record.request.permissionMode })
     this.ownedScope(record.request)
     const snapshot = await this.runtime.admit(record.request)
     await this.watch(snapshot.manifest.runId)

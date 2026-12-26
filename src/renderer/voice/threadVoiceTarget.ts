@@ -239,7 +239,11 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
         if (message.streaming) streamingTurnId = turnId
         addAttachments(turnId, message)
         if (!kind || kind === 'message' || kind === 'plan_card') {
-          rows.push({ threadId, turnId, rowId: message.id, text: assistantDisplayText(liveTextOver(message.id, message.content)) })
+          const final = message.streaming === false && !message.incomplete
+          rows.push({
+            threadId, turnId, rowId: message.id,
+            text: assistantDisplayText(final ? message.content : liveTextOver(message.id, message.content)), ...(final ? { final } : {})
+          })
         }
       }
       const paused = turn?.phase === 'paused' || activity === 'paused'

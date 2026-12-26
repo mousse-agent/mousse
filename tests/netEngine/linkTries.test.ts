@@ -15,7 +15,7 @@ describe('a Send link used with the right code', () => {
     const link = await host.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
     const shown = () =>
       host.mms.netEngine.status().links?.find((one) => one.invitation === link.invitation)
-    const joined = joiner.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link' }, true)
+    const joined = joiner.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link', whose: 'me' }, true)
     await eventually(() =>
       expect(
         joiner.mms.netEngine.status().joins?.find((one) => one.invitation === link.invitation)

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { atomicWriteJsonSync, fsyncDirectorySync } from '../data/AtomicFs'
+import { stopReadAhead } from '../data/ThreadJournal'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { pathsEqual } from '../profiles/pathSafety'
@@ -159,6 +160,8 @@ export class ResourceLifecycleCoordinator {
             active.phase = 'moved'
           })
         }
+        // Right before the move, with nothing between that lets another read start.
+        await stopReadAhead(operation.from)
         record = await Promise.resolve().then(apply).catch((error: unknown) => {
           if (kind === 'restore' && !applyingMove) this.store.update(request.taskId, (current) => {
             this.assertRunner(current, token)

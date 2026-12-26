@@ -10,7 +10,7 @@ import { useAppStore } from '../stores/appStore'
 import { useBotsStore } from '../stores/botsStore'
 import { useChatsStore } from '../stores/chatsStore'
 import '../styles/computers.css'
-import { HIDDEN_BOT_NAME } from '../../shared/bots/personal/deviceAccess'
+import { HIDDEN_BOT_NAME } from '../../shared/bots/personal/hiddenBot'
 import { remoteSubagentParentId } from '../../shared/threadLineage'
 
 /**
