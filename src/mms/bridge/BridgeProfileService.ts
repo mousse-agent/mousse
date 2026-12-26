@@ -6,7 +6,7 @@ import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
 import type { Clock, RpcCaller, RpcContext } from '../net/contracts'
 import { systemClock } from '../net/clock'
-import { isUnplaced } from '../net/store/people'
+import { changesHands, isUnplaced } from '../net/store/people'
 import { dropRetiredLater } from '../net/store/retired'
 import {
   NetError,
@@ -137,10 +137,12 @@ export class BridgeProfileService {
     services.botReach = botReach
     rt.access.revokePerson = async (change) => {
       if (this.stopped) return
-      const ending = rt.people.unfinished(change.nodes)
-      await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
-      // Cut short by a stop, it stays marked, and the next start ends it. So it does when this can't be written.
-      if (this.stopped) return
+      // Only a handover ends all of it: a new name or level meanwhile leaves the mark.
+      const ending = rt.people.unfinished(change.nodes.filter((node) => changesHands(change.before, node, change.after?.id)))
+      const ended = await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
+      if (ending.length) await this.track(net.editorsHandedOver(change.nodes))
+      // Cut short by a stop, or with a step that failed, it stays marked, and the next start ends it. So it does when this can't be written.
+      if (this.stopped || !ended) return
       try {
         rt.people.finished(ending)
       } catch (error) {

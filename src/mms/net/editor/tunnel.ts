@@ -1124,13 +1124,19 @@ export class EditorTunnels implements SessionTunnelPort {
     for (const claim of this.claims) if (claim.node === node) claim.cancelled ??= 'access_lost'
     for (const entry of [...this.tunnels.values()])
       if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true)
+    // Also while the endpoint isn't ready yet, as right after a start: what an earlier run started is there already.
     const { endpoint } = this.options
-    if (!endpoint?.available()) return
+    if (!endpoint) return
     const cleared = endpoint
       .killDevice(node)
       .catch(() => undefined)
       .then(() => void (this.clearing.get(node) === cleared && this.clearing.delete(node)))
     this.clearing.set(node, cleared)
+  }
+
+  /** Resolves once what the endpoint started for the persons before of `nodes` has been ended. */
+  async handedOver(nodes: readonly NodeId[]): Promise<void> {
+    await Promise.all(nodes.map((node) => this.clearing.get(node)))
   }
 
   private refusal(link: TunnelLink, kind: TunnelKind, opening = false): TunnelReason | undefined {

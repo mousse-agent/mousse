@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { NetDatabase } from '../../src/mms/net/store/database'
-import { SqlitePeople } from '../../src/mms/net/store/people'
+import { isUnplaced, SqlitePeople } from '../../src/mms/net/store/people'
 import { ME } from '../../src/shared/accessByPerson'
 import { EnginePairing } from '../../src/mms/netEngine/pairing'
 import { EnginePeerStore, accountReservation } from '../../src/mms/netEngine/store'
@@ -237,14 +237,21 @@ describe('access under a Plus account grant', () => {
     expect(personHere(owner, comes('9403'))).toMatchObject({ name: 'Kim', level: 'read' })
   }, 120_000)
 
-  it('an Allow here for a device already paired says whose it is from then on', async () => {
+  it('an Allow here for a device already paired says whose it is from then on', async ({ onTestFinished }) => {
     const { owner, phone } = await letInAgain('merge', 9311)
     const node = rowFor(owner, phone)!.localId
+    const { people, access } = owner.mms.net.runtime()
+    const before = people.personOf(node)
+    if (isUnplaced(before, node)) people.place([node], ME)
+    // The computer stops before what was going ends: the handover is on disk with the new person.
+    const revoke = vi.spyOn(access, 'revokePerson').mockResolvedValue()
+    onTestFinished(() => revoke.mockRestore())
     inside(owner).port.place(phone.endpoint, { name: 'Kim', level: 'read' })
     owner.fake!.emit({ ev: 'account' })
     await eventually(() => expect(rowFor(owner, phone)!.grant).toBe('9311'))
     expect(rowFor(owner, phone)!.localId).toBe(node)
     expect(personHere(owner, node)).toMatchObject({ name: 'Kim', level: 'read' })
+    expect(people.unfinished([node])).toHaveLength(1)
   }, 120_000)
 
   it('serves a connection after the account projects its explicit grant', async () => {

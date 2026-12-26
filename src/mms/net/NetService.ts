@@ -84,7 +84,7 @@ import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
 import { SqliteExecutionLedger } from './store/executions'
 import { SqliteOutbox } from './store/outbox'
-import { changesHands, SqlitePeople } from './store/people'
+import { changesHands, handoverCutShort, SqlitePeople } from './store/people'
 import { ME } from '../../shared/accessByPerson'
 import type { Whose } from '../../shared/people'
 import {
@@ -924,6 +924,26 @@ export class NetService {
   }
   private saveConfig(): void {
     this.writeConfig(this.runtime().db)
+  }
+  /**
+   * Before anything starts at a start: with a handover the last run was stopped in, the storage opens now, networking on
+   * or off, and nothing of that device starts until `resumeHandovers`. A storage that can't be read is `start`'s to report.
+   */
+  holdHandovers(): void {
+    const path = join(this.options.profileDir, 'net', 'net.db')
+    try {
+      if (existsSync(path) && handoverCutShort(path)) this.runtime()
+    } catch {
+      // `start` meets the same storage, and says what is wrong with it.
+    }
+  }
+  /** Ends what those handovers left going. */
+  resumeHandovers(): void {
+    this.openedRuntime()?.people.resumeHandovers()
+  }
+  /** Resolves once the editor programs of the persons before of `nodes` have been ended. */
+  async editorsHandedOver(nodes: readonly NodeId[]): Promise<void> {
+    await this.tunnels?.handedOver(nodes)
   }
   async start(): Promise<void> {
     if (!existsSync(join(this.options.profileDir, 'net', 'net.db'))) return

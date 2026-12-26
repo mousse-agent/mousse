@@ -41,7 +41,7 @@ export class PersonAccess {
 
   constructor(
     private readonly options: {
-      people: Pick<SqlitePeople, 'personOf'>
+      people: Pick<SqlitePeople, 'personOf'> & Partial<Pick<SqlitePeople, 'cutShort'>>
       audit: Pick<SqliteBridgeAudit, 'refused'>
     }
   ) {}
@@ -64,7 +64,8 @@ export class PersonAccess {
 
   /** Whether work of `starter`, a bot's turn too, may begin here now. */
   mayStart(starter: Starter): boolean {
-    return starter === 'local' || starter === 'unknown' || this.personOf(starter).level === 'full'
+    if (starter === 'local' || starter === 'unknown') return true
+    return this.personOf(starter).level === 'full' && !this.options.people.cutShort?.(starter)
   }
 
   /** Compares the people behind two starters, not their computers. `unknown` matches only `unknown`. */

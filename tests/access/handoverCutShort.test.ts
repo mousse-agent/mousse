@@ -2,8 +2,9 @@
  * A handover whose computer stopped between saving the new person and ending the work of the one before: the next start
  * ends it. On a real profile, stopped and started again on the same files; the stop is a cleanup that never runs.
  *
- * Inputs: who has the device then (another guest, the same one again, nobody), and what must not be ended: work made
- * after a handover that did finish, and what a new name or a first answer leaves going.
+ * Inputs: who has the device then (another guest, the same one again, nobody); a schedule already due at that start,
+ * networking off; a step that fails, an editor program that ends late and a new name meanwhile, which leave the mark; and
+ * what must not be ended: work made after a handover that did finish, and what a new name or a first answer leaves going.
  */
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -78,6 +79,54 @@ it.each<[string, () => void]>([
   expect(enabled(next)).toBe(true)
 }, 90_000)
 
+it('ends it before anything of theirs that is due can start, with networking off', async () => {
+  const due = (id: string) => {
+    const { store } = mms.scheduled as unknown as { store: { updateJob(id: string, change: object): unknown } }
+    store.updateJob(id, { nextRunAt: '2000-01-01T00:00:00.000Z', state: 'scheduled' })
+  }
+  const [theirs, mine] = [job(node), job('local')]
+  cutShort()
+  peopleOf(mms).place([node], SAM)
+  await mms.stop()
+  vi.restoreAllMocks()
+  mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  for (const id of [theirs, mine]) due(id)
+  const ran: string[] = []
+  const { runner } = mms.scheduled as unknown as { runner: { runIsolated(prompt: string, options: { job?: { id: string }; jobId?: string }): Promise<unknown> } }
+  vi.spyOn(runner, 'runIsolated').mockImplementation(async (_prompt, options) => { ran.push(JSON.stringify(options)); return { ok: true, text: '' } })
+  // Asked in between, by the bots' own start for one.
+  mms.net.holdHandovers()
+  expect([mms.net.access.mayStart(node), mms.net.access.mayStart('local')]).toEqual([false, true])
+  await mms.start()
+  await vi.waitFor(() => expect(ran.length).toBeGreaterThan(0), { timeout: 15_000 })
+  expect(ran.filter((options) => options.includes(theirs))).toEqual([])
+  expect(ran.filter((options) => options.includes(mine))).toHaveLength(1)
+  expect(mms.scheduled.getJob(theirs)).toMatchObject({ enabled: false, pausedReason: 'The device it was made on is somebody else’s now' })
+  expect(mms.net.access.mayStart(node)).toBe(true)
+  await vi.waitFor(() => expect(marks()).toBe(0))
+}, 90_000)
+
+it('stays to be done while a step failed, an editor program still ends or only a name changed', async () => {
+  const theirs = job(node)
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 100))
+  vi.spyOn(mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  peopleOf(mms).place([node], SAM)
+  await settled()
+  peopleOf(mms).change(peopleOf(mms).personOf(node).id, { name: 'Samantha' })
+  await settled()
+  expect([enabled(theirs), marks()]).toEqual([true, 1])
+
+  await restart()
+  let ended = (): void => {}
+  vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<void>((resolve) => (ended = resolve)))
+  mms.bridge.activateBridge()
+  await settled()
+  expect([enabled(theirs), marks()]).toEqual([false, 1])
+  ended()
+  await vi.waitFor(() => expect(marks()).toBe(0))
+}, 90_000)
+
 it('leaves nothing to do after a handover that finished, a new name or a first answer', async () => {
   peopleOf(mms).place([node], SAM)
   await vi.waitFor(() => expect(marks()).toBe(0))
@@ -97,7 +146,7 @@ it('leaves nothing to do after a handover that finished, a new name or a first a
   expect([enabled(sams), enabled(waiting)]).toEqual([true, true])
 }, 90_000)
 
-it('a cleanup that ends late clears its own handover only, and one of a device that goes on is told once more', async () => {
+it('a cleanup that ends late clears its own handover only, and the next start tells the later one, once', async () => {
   cutShort()
   const people = peopleOf(mms)
   people.place([node], SAM)
@@ -105,9 +154,11 @@ it('a cleanup that ends late clears its own handover only, and one of a device t
   people.place([node], ME)
   people.finished(first)
   expect(marks()).toBe(1)
+  await restart()
   const told: unknown[] = []
-  people.onChange((change) => told.push([change.after?.id, change.nodes]))
-  people.resumeHandovers()
+  peopleOf(mms).onChange((change) => told.push([change.after?.id, change.nodes]))
+  mms.net.resumeHandovers()
+  mms.net.resumeHandovers()
   expect(told).toEqual([[ME, [node]]])
 }, 90_000)
 

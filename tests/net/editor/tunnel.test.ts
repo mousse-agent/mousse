@@ -988,6 +988,22 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(fake.served).toHaveLength(2)
   })
 
+  it('given to somebody else before the endpoint is ready, as right after a start, still ends what an earlier run started', async () => {
+    const fake = fakeEndpoint()
+    fake.state.available = false
+    let ended = (): void => {}
+    fake.endpoint.killDevice = (node) => { fake.killed.push(node); return new Promise((resolve) => (ended = resolve)) }
+    const t = await bed({ host: { endpoint: fake.endpoint } })
+    t.host.handOver(CALLER)
+    expect(fake.killed).toEqual([CALLER])
+    let done = false
+    const all = t.host.handedOver([CALLER, newId('node')]).then(() => (done = true))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(done).toBe(false)
+    ended()
+    await all
+  })
+
   it('an open its caller gave up on while it waited for that is never served, and the next one is', async () => {
     const fake = fakeEndpoint()
     let ended = (): void => {}
