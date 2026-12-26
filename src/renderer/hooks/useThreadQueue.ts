@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChatImageAttachment, QueuedMessage, SteerWaitState } from '../../shared/types'
+import { findWords } from '../dictation/missingSpeech'
 import { settleAnsweredItem } from '../lib/answeredItem'
 import { readableError } from '../lib/errorText'
 import { hydrateQueuedImages, queuedImagesVersion, showQueuedImagesOf, subscribeQueuedImages, withQueuedImageBytes } from '../lib/messageImages'
@@ -26,8 +27,13 @@ export const ANSWERED_ITEM_UNCLEAR = 'Couldn’t confirm that your message arriv
 /** Above the composer when Remove finds the message already gone from the queue. */
 export const ALREADY_LEFT_QUEUE = 'That message was no longer queued: it was already sent or removed.'
 
-/** The composer's text with `text` added: alone when the composer is empty, else on a new line after what it has. */
-export function withDraftAppended(current: string, text: string): string {
+/**
+ * The composer's text with `text` added: alone when the composer is empty, else on a new line after what it has. Words
+ * that come `instead` of others written there take their place.
+ */
+export function withDraftAppended(current: string, text: string, instead?: string): string {
+  const place = findWords(current, instead)
+  if (place) return current.slice(0, place.start) + text + current.slice(place.end)
   if (!current.trim()) return text
   return current.endsWith('\n') ? `${current}${text}` : `${current}\n${text}`
 }
