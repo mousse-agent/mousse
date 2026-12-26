@@ -137,10 +137,10 @@ describe('Settings → Devices of another computer', () => {
     expect([...sent('netEngine.remove'), ...sent('bridge.revoke')]).toEqual([])
   })
 
-  const TABLET = { device: 'nod_ipad', name: 'Studio', kind: 'computer', direction: 'both', online: true } as const
+  const OTHER = { device: 'nod_ipad', name: 'Studio', kind: 'computer', direction: 'both', online: true } as const
   it.each<[string, () => void, string, string]>([
-    ['Read-only', () => undefined, 'PC will lose Full on Mac mini', 'Only Mac mini itself can give it back.'],
-    ['Full', () => void view.people[0]!.devices.push({ ...TABLET }), 'PC will no longer be yours on Mac mini', 'Only Mac mini itself or another of your computers can give it back.']
+    ['Read-only', () => void view.people[0]!.devices.push({ ...OTHER, direction: 'out' }), 'PC will lose Full on Mac mini', 'Only Mac mini itself can give it back.'],
+    ['Full', () => void view.people[0]!.devices.push({ ...OTHER }), 'PC will no longer be yours on Mac mini', 'Only Mac mini itself or another of your computers can give it back.']
   ])('asks before it gives this computer itself to somebody else with %s', async (level, before, title, line) => {
     links = await told([device({ node: 'nod_pc', name: 'PC' }), device({ node: LAPTOP, name: 'Laptop' })])
     before()

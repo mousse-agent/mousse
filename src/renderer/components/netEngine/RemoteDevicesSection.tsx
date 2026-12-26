@@ -51,8 +51,8 @@ function lossWords(people: PeopleView, ids: readonly string[], change: DeviceCha
   if (!own?.caller || ('whose' in change && isMe(change.whose as string))) return undefined
   const whose = 'whose' in change ? change.whose : undefined
   const level = typeof whose === 'string' ? people.people.find(({ id }) => id === whose)?.level : whose?.level
-  // Another computer of the owner's changes whose a device is too, but pairs none with that computer.
-  const others = whose !== undefined && people.people.some(({ id, devices }) => isMe(id) && devices.some((device) => !device.caller && device.kind === 'computer'))
+  // Another computer of the owner's that uses that one says whose a device is too, but can't pair one with it.
+  const others = whose !== undefined && people.people.some(({ id, devices }) => isMe(id) && devices.some((device) => !device.caller && device.kind === 'computer' && device.direction !== 'out'))
   return {
     title: level === 'full' ? `${own.name} will no longer be yours on ${name}` : `${own.name} will lose Full on ${name}`,
     line: `Only ${name} itself${others ? ' or another of your computers' : ''} can give it back.`
