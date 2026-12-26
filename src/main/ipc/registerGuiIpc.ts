@@ -4934,6 +4934,7 @@ export function registerGuiIpc(
       return model
     },
     filePath: (modelId, path) => localSttModels.filePath(modelId, path),
+    readFile: (modelId, path) => localSttModels.readFile(modelId, path),
     // As many as on WebAssembly (`speechModelThreads`).
     threads: Math.min(4, Math.ceil(cpus().length / 2))
   })

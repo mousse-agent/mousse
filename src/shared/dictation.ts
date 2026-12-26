@@ -545,6 +545,13 @@ export interface NativeListenRequest {
   maxTokens: number
 }
 
+/** A window's native speech engine, with the model's two small files the window works with, read before they can be deleted. */
+export interface NativeListenerOpened {
+  id: number
+  frontend: Uint8Array
+  tokenizer: Uint8Array
+}
+
 /** The tokens heard, or why the engine could not hear this. An engine that ended rejects instead. */
 export type NativeListenResult = { tokens: number[] } | { error: string }
 

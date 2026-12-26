@@ -21,7 +21,7 @@ import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
 import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, ProviderSpeechRequest, ProviderSpeechResult } from '../shared/readAloud'
-import type { LocalSttModelId, LocalSttModelStatus, NativeListenRequest, NativeListenResult, ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../shared/dictation'
+import type { LocalSttModelId, LocalSttModelStatus, NativeListenRequest, NativeListenResult, NativeListenerOpened, ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../shared/dictation'
 import type { WindowResizeEdge } from '../shared/windowResize'
 import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/updates'
 import { WHATS_NEW_IPC, type WhatsNewState } from '../shared/changelog'
@@ -1839,8 +1839,8 @@ const api = {
       invoke('dictation:readLocalModelFile', modelId, path),
     /** Whether Mousse was started with `MOUSSE_NATIVE_DICTATION=1`: Cohere dictation then runs in the native speech engine. */
     nativeListening: process.env.MOUSSE_NATIVE_DICTATION === '1',
-    /** Opens the native speech engine for a downloaded model; resolves with this window's id for it once the model has loaded. */
-    nativeOpen: (modelId: LocalSttModelId): Promise<number> => invoke('dictation:nativeOpen', modelId),
+    /** Opens the native speech engine for a downloaded model; resolves once the model has loaded. */
+    nativeOpen: (modelId: LocalSttModelId): Promise<NativeListenerOpened> => invoke('dictation:nativeOpen', modelId),
     /** The tokens of one piece of speech; rejects when the engine ended. */
     nativeListen: (id: number, request: NativeListenRequest): Promise<NativeListenResult> => invoke('dictation:nativeListen', id, request),
     /** Lets go of the engine; what it was hearing for this id stops at once. */
