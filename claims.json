@@ -131,6 +131,15 @@
       "expiresAt": "2026-12-27T01:13:00.699Z"
     },
     {
+      "task": "room-for-open-threads",
+      "session": "pc-0db3bc-4167f5",
+      "machine": "pc-0db3bc",
+      "branch": "room-for-open-threads",
+      "paths": [],
+      "claimedAt": "2026-12-26T19:14:07.673Z",
+      "expiresAt": "2026-12-26T21:14:07.673Z"
+    },
+    {
       "task": "stopped-recording-not-resent",
       "session": "pc-edd4ed-2f8228",
       "machine": "pc-edd4ed",
