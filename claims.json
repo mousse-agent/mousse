@@ -172,15 +172,6 @@
       "expiresAt": "2026-12-26T22:17:10.682Z"
     },
     {
-      "task": "room-for-open-threads",
-      "session": "pc-0db3bc-4167f5",
-      "machine": "pc-0db3bc",
-      "branch": "room-for-open-threads",
-      "paths": [],
-      "claimedAt": "2026-12-26T19:14:07.673Z",
-      "expiresAt": "2026-12-26T21:14:07.673Z"
-    },
-    {
       "task": "speech-provider-picker",
       "session": "pc-0db3bc-5da1bf",
       "machine": "pc-0db3bc",
