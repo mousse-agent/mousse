@@ -6,9 +6,9 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { SqliteRemoteLists } from '../../src/mms/net/store/remoteLists'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
-import { give, own, personHere } from '../access/people'
+import { give, letGo, own, personHere } from '../access/people'
 import { eventually as waitFor, type Computer } from './checks/harness'
-import { give, own, personHere } from '../access/people'
+import { give, letGo, own, personHere } from '../access/people'
 import { computer, device, fabricOf, sshAdd as addOverSsh, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -194,6 +194,8 @@ describe('one row per device', () => {
       ways: 'in'
     })
     give(owner, third.localId, 'full')
+    // The lists are read again once each handover is over, which forgets the places of a computer that is not in them.
+    await Promise.all([letGo(owner, callerOnOwner), letGo(owner, third.localId)])
     const lists = (): SqliteRemoteLists => new SqliteRemoteLists(owner.mms.net.runtime().db, { now: () => 5 } as never)
     lists().setPositions(callerOnOwner, [['t1', 1]])
     lists().setPositions(other.localId, [['t1', 9], ['t2', 2]])

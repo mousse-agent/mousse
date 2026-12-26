@@ -174,6 +174,20 @@ describe('a device given to somebody else with Full', () => {
     vi.restoreAllMocks()
   }, 90_000)
 
+  it('editor programs tried again leave the next person’s browser tunnels alone', async () => {
+    const { desk, node } = await paired()
+    await place(desk, node, KIM)
+    const { editor } = (desk.mms.netEngine as unknown as { started: { editor: { tunnels: { handOver(node: NodeId): void }; loopback: { handOver(node: NodeId): void } } } }).started
+    const [programs, browser] = [vi.spyOn(editor.tunnels, 'handOver'), vi.spyOn(editor.loopback, 'handOver')]
+    const failing = vi.spyOn(desk.mms.net, 'editorsHandedOver').mockResolvedValueOnce(false)
+    await place(desk, node, SAM)
+    await soon(() => expect(failing).toHaveBeenCalled())
+    expect([programs, browser].map((each) => each.mock.calls.length)).toEqual([1, 1])
+    await soon(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).unfinished([node])).toEqual([]) })
+    expect([programs, browser].map((each) => each.mock.calls.length)).toEqual([2, 1])
+    vi.restoreAllMocks()
+  }, 90_000)
+
   it('there and back again brings nothing back, also while the device is away', async () => {
     const { desk, laptop, node } = await paired()
     own(desk, node)

@@ -193,7 +193,11 @@ export class SqlitePeople {
       if (changesHands(before, node, after?.id)) {
         this.handed.set(node, this.handovers(node) + 1)
         // Before anybody hears of it: nothing new begins that the end of the old would take with it.
-        if (unended.delete(node)) this.held.set(node, true)
+        // All of what an earlier handover still had to end is this one's now.
+        if (unended.delete(node)) {
+          this.held.set(node, true)
+          this.editorsLeft.delete(node)
+        }
       }
       const key = `${before.id}\n${after?.id ?? ''}`
       const change = changes.get(key) ?? { before, after, nodes: [] }
@@ -202,7 +206,10 @@ export class SqlitePeople {
     }
     // Given away and back in one write: the same person has it, and what was going still ends.
     const back = [...unended].filter((node) => !this.held.has(node))
-    for (const node of back) this.held.set(node, false)
+    for (const node of back) {
+      this.held.set(node, false)
+      this.editorsLeft.delete(node)
+    }
     for (const change of changes.values()) this.tell(change)
     for (const node of back) this.resumeHandovers(node)
   }
@@ -236,10 +243,10 @@ export class SqlitePeople {
   workEnded(handovers: readonly string[]): void {
     this.settle(handovers, `UPDATE ${MARKS} SET handover='${EDITORS}'||handover WHERE handover=? AND handover NOT LIKE '${EDITORS}%'`)
   }
-  /** The handovers of `nodes` whose end is still to come. */
-  unfinished(nodes: readonly NodeId[]): string[] {
+  /** The handovers of `nodes` whose end is still to come; with `editors`, those of which only that is left. */
+  unfinished(nodes: readonly NodeId[], editors?: true): string[] {
     const mark = this.db.database.prepare(`SELECT handover FROM ${MARKS} WHERE node=?`)
-    return nodes.flatMap((node) => mark.all(node).map((row) => String(row.handover)))
+    return nodes.flatMap((node) => mark.all(node).map((row) => String(row.handover))).filter((handover) => !editors || handover.startsWith(EDITORS))
   }
   /** What `handovers` were to end has ended. A later one of the same device stays. */
   finished(handovers: readonly string[]): void {

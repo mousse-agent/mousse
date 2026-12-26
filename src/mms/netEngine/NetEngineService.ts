@@ -3120,7 +3120,7 @@ export class NetEngineService implements EngineDirectoryPort {
       rt.people.onChange(({ before, after, nodes, again, editors }) => {
         if (!again) editor.reconcile()
         for (const node of nodes) {
-          if (changesHands(before, node, after?.id) && peers.get(node)) editor.handOver(node)
+          if (changesHands(before, node, after?.id) && peers.get(node)) editor.handOver(node, editors)
           if (editors || !peers.serving(node)) continue
           // Full is said once it is so, as what is asked for before that is refused; anything less at once.
           const full = after?.level === 'full'

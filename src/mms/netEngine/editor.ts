@@ -380,8 +380,9 @@ export class EngineEditor {
   }
 
   /** `node` is somebody else's now: what the person before had open from it ends, whatever the next one may do. */
-  handOver(node: NodeId): void {
+  handOver(node: NodeId, editorsOnly = false): void {
     this.tunnels.handOver(node)
-    this.loopback.handOver(node)
+    // Tried again, only editor programs are left to end: a browser's tunnels are the next person's by now.
+    if (!editorsOnly) this.loopback.handOver(node)
   }
 }

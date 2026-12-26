@@ -151,7 +151,7 @@ export class BridgeProfileService {
         // What can end now does, also when the mark can't be read: only its end waits for that.
         let ending: string[] | undefined
         try {
-          ending = rt.people.unfinished(given)
+          ending = rt.people.unfinished(given, change.editors)
         } catch (error) {
           console.warn('the mark of a handover could not be read', { nodes: given, error: error instanceof Error ? error.message : String(error) })
         }
@@ -165,12 +165,7 @@ export class BridgeProfileService {
           peopleChanged()
           const editors = await this.track(Promise.all([net.editorsHandedOver(given), services.netEngine?.editorsHandedOver(given) ?? true]))
           if (over()) return
-          if (!editors.includes(false)) {
-            rt.people.finished(ending)
-            const left = rt.people.handingOver()
-            for (const node of given) if (!left.includes(node)) retries.delete(node)
-            return
-          }
+          if (!editors.includes(false)) return allEnded(given, ending)
         }
       } catch (error) {
         if (!given.length) throw error
@@ -182,6 +177,18 @@ export class BridgeProfileService {
       const left = rt.people.handingOver()
       for (const node of given) if (left.includes(node)) retryLater(node)
       peopleChanged()
+    }
+    // Everything has ended. Only noting that is tried again: the next person may have an editor here by then.
+    const allEnded = (given: readonly NodeId[], ending: readonly string[], tries = 0): void => {
+      if (over()) return
+      try {
+        rt.people.finished(ending)
+        const left = rt.people.handingOver()
+        for (const node of given) if (!left.includes(node)) retries.delete(node)
+      } catch (error) {
+        console.warn('a finished handover could not be noted', { nodes: given, error: error instanceof Error ? error.message : String(error) })
+        setTimeout(() => allEnded(given, ending, tries + 1), HANDOVER_RETRIES_MS[Math.min(tries, HANDOVER_RETRIES_MS.length - 1)]).unref?.()
+      }
     }
     const retries = new Map<NodeId, { tries: number; waiting: boolean }>()
     const retryLater = (node: NodeId): void => {

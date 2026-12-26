@@ -44,7 +44,11 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
-  rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
+  try {
+    rmSync(home, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
+  } catch {
+    // The editor helper Windows still holds is left to the temp folder.
+  }
 })
 
 const job = (starter: string) =>
@@ -310,6 +314,42 @@ it('a cleanup tried again looks at no other device, and its end is told, so what
   mms.net.resumeHandovers()
   await soon(() => expect(told).toEqual([[false, true, true], [false, true, true], [true, true, false]]))
   expect(reconciled).toHaveBeenCalledTimes(1)
+}, 90_000)
+
+it('given away again while editor programs of the first handover are left: the second one’s end is its own', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const editors = vi.spyOn(mms.net, 'editorsHandedOver').mockResolvedValue(false)
+  peopleOf(mms).place([node], SAM)
+  await settled()
+  expect([marks(), mms.net.access.waits(node)]).toEqual([1, false])
+  const sams = job(node)
+  const failing = vi.spyOn(mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
+  peopleOf(mms).place([node], { name: 'Lee', level: 'full' })
+  await settled()
+  editors.mockRestore()
+  mms.net.resumeHandovers()
+  await settled()
+  expect([marks(), mms.net.access.waits(node), enabled(sams)]).toEqual([1, true, true])
+  failing.mockRestore()
+  mms.net.resumeHandovers()
+  await soon(() => expect([marks(), mms.net.access.waits(node), enabled(sams)]).toEqual([0, false, false]))
+}, 90_000)
+
+it('once everything has ended, only the note of that is tried again, and no program is looked for', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { tunnels } = mms.net as unknown as { tunnels: { handOver(node: NodeId): void } }
+  const killed = vi.spyOn(tunnels, 'handOver')
+  const noted = vi.spyOn(peopleOf(mms), 'finished').mockImplementation(() => { throw new Error('disk full') })
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  const again = () => timers.mock.calls.find(([work]) => String(work).includes('allEnded'))?.[0] as (() => void) | undefined
+  peopleOf(mms).place([node], SAM)
+  await soon(() => expect(again()).toBeDefined())
+  expect([marks(), mms.net.access.waits(node), killed.mock.calls.length]).toEqual([1, false, 1])
+  noted.mockRestore()
+  mms.net.resumeHandovers()
+  again()!()
+  timers.mockRestore()
+  expect([marks(), killed.mock.calls.length]).toEqual([0, 1])
 }, 90_000)
 
 it('no sweep of editor programs counts a device that waits as one without the right', async () => {
