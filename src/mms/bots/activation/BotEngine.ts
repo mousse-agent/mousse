@@ -1009,7 +1009,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * `changed` with `{botId?, activationId?}` after every change (`bots.changed`), `message` with
    * `{botId, message}` for every new or changed chat row (`bots.message`), `activity` with
-   * `{botId, activationId, chip}` for the live chip (`bots.activity`), and `escalation` with a
+   * `{botId, activationId, chip}` for the live chip (`bots.activity`), `cleared` with `{botId}` once its chat's
+   * messages are deleted (never sent on: a view of the chat starts over), and `escalation` with a
    * `BotEscalationSummary` when a wall asks the owner (the v1 form's event; no longer bridged).
    */
   readonly events = new EventEmitter()
@@ -1700,6 +1701,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch {
       // A listener never undoes a committed change.
     }
+  }
+
+  /** The chat's messages were deleted (`/clear`, `/forget history`, `/reset`): whoever follows it reads it whole again. */
+  private cleared(botId: string): void {
+    try {
+      this.events.emit('cleared', { botId })
+    } catch {
+      // A listener never undoes a committed change.
+    }
+    this.changed({ botId })
   }
 
   /**
@@ -13785,7 +13796,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch (error) {
       console.warn('the epoch of a cleared chat could not be ended', { botId, error: error instanceof Error ? error.message : String(error) })
     }
-    this.changed({ botId })
+    this.cleared(botId)
   }
 
   /**
@@ -13858,7 +13869,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.forgetHeard(botId)
     this.host.memory?.reset(botId)
     this.armDue()
-    this.changed({ botId })
+    this.cleared(botId)
     try { this.host.schedulesChanged?.() } catch { /* the next tick reads it */ }
     // A row that can't run is not a pause: it clears when its pick can run again, which is checked now too.
     await this.recheckStuck(botId).catch(() => {})
