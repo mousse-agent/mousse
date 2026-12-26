@@ -385,6 +385,18 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(child.ops().filter((op) => op === 'groups.create')).toHaveLength(2)
   })
 
+  it.each(['trust_failed', 'access_denied'])('says %s instead of pending, and keeps the operation for another try', async (code) => {
+    const answer = creationChild()
+    let refused = true
+    const { plus, managed } = setup((req) => (refused && req.op === 'groups.pass.supply' ? { error: code } : answer(req)))
+    const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never
+    expect(await managed.create(request)).toEqual({ state: 'failed', errorCode: code })
+    expect(await managed.status(OP)).toEqual({ state: 'retry' })
+    refused = false
+    expect(await managed.create(request)).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
+    expect(plus.posted.filter((p) => p.route === 'reserve')).toHaveLength(1)
+  })
+
   it('supplies an open pass on pass_required and retries the request once', async () => {
     const { child, plus, groups, managed } = setup(creationChild())
     await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)

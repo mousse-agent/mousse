@@ -89,6 +89,7 @@ const creating = [
   'pending',
   'pending-slow',
   'failed',
+  'remove',
   'full',
   'refused',
   'latency',
@@ -131,7 +132,7 @@ if (creating) {
   const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
   if (mode === 'signin') creation.signedIn = false
   if (mode === 'pending' || mode === 'pending-slow') creation['groups.create'] = () => new Promise(() => {})
-  if (mode === 'failed') creation['groups.create'] = async () => ({ state: 'failed', errorCode: 'no_capacity' })
+  if (mode === 'failed' || mode === 'remove') creation['groups.create'] = async () => ({ state: 'failed', errorCode: 'no_capacity' })
   if (mode === 'full') creation.usage = async () => ({ used: 3, limit: 3 })
   if (mode === 'refused') creation['groups.create'] = async () => ({ state: 'failed', errorCode: 'limit' })
   // Made-up service times: ?view=latency&prepare=600&create=4000&read=300
@@ -200,7 +201,7 @@ if (creating || inviting || joining) {
     await type('Group name', 'atlas-launch')
     await click('.group-creation [aria-label="Project"]')
     await click('[role="option"][data-value="project"]')
-    if (!mode.startsWith('pending') && mode !== 'failed' && mode !== 'refused') {
+    if (!mode.startsWith('pending') && !['failed', 'remove'].includes(mode) && mode !== 'refused') {
       await click('.group-creation [aria-label="Pip"]')
       await click('.group-creation [aria-label="Scout"]')
     }
@@ -212,7 +213,8 @@ if (creating || inviting || joining) {
         if (mode === 'connected') await click(primary)
       }
     }
-    if (['signin', 'pending', 'pending-slow', 'failed', 'refused', 'consent'].includes(mode)) await click(primary)
+    if (['signin', 'pending', 'pending-slow', 'failed', 'remove', 'refused', 'consent'].includes(mode)) await click(primary)
+    if (mode === 'remove') await click('.group-pending-actions .settings-btn')
   }
   if (inviting) {
     if (mode === 'invite-settings') await find('.group-info-actions')
