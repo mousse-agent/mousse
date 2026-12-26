@@ -678,7 +678,7 @@ export class ProviderAuthService {
     return usage ? usageText(label, usage) : undefined
   }
 
-  async setSpeechKey(id: string, key: string | null): Promise<void> {
+  async setSpeechKey(id: string, key: string | null, replace = false): Promise<void> {
     if (!isSpeechProvider(id)) throw new Error('Unknown speech provider')
     const trimmed = key?.trim()
     if (key !== null && !/^[!-~]+$/.test(trimmed ?? '')) {
@@ -686,8 +686,19 @@ export class ProviderAuthService {
     }
     try {
       if (key === null) await this.speechKeys.delete(id)
-      else await this.speechKeys.modify(id, async () => ({ type: 'api_key', key: trimmed }))
+      else await this.speechKeys.modify(id, async (current) => {
+        // Check inside the queued write. Another window may have connected since the picker opened.
+        if (Boolean(current) !== replace) {
+          throw new AppError({
+            code: 'speech_key_conflict',
+            message: current ? 'Already connected. Select the provider to replace its key.' : 'This provider was disconnected. Connect it again.',
+            errorInfo: { category: 'conflict', retryable: false }
+          })
+        }
+        return { type: 'api_key', key: trimmed }
+      })
     } catch (cause) {
+      if (cause instanceof AppError) throw cause
       throw new AppError({
         code: 'speech_key_unavailable',
         message: 'Could not update the speech key. Check that your keyring is unlocked and try again.',

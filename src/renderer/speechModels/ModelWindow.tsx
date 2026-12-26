@@ -32,7 +32,7 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
   // Opens where the choice runs; until its models are read that place may not be there yet.
   const [chosenPlace, setPlace] = useState<string | null>(null)
   const place = places.find((entry) => entry.id === (chosenPlace ?? current?.place)) ?? places[0]!
-  const [editing, setEditing] = useState<SpeechProviderId | 'add' | null>(null)
+  const [editing, setEditing] = useState<{ id: SpeechProviderId; connected: boolean } | 'add' | null>(null)
   const available = Object.keys(SPEECH_PROVIDERS).filter(isSpeechProvider).filter((id) =>
     (speechUse(id) === 'both' || speechUse(id) === SPEECH_KINDS[kind].what) && !places.some((entry) => entry.id === `online:${id}`))
   const provider = place.kind === 'online' ? place.id.slice('online:'.length) : ''
@@ -92,10 +92,10 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
           <div key={title} className="sp-rail-group" role="group" aria-label={title}>
             <p className="sp-rail-title" aria-hidden="true">{title}</p>
             {places.filter((entry) => (entry.kind === 'online') === (title === 'Online')).map((entry) => (
-              <PlaceButton key={entry.id} place={entry} on={!find && entry === place && (!editing || editing === provider)} onClick={() => show(entry.id)} />
+              <PlaceButton key={entry.id} place={entry} on={!find && entry === place && (!editing || (editing !== 'add' && editing.connected))} onClick={() => show(entry.id)} />
             ))}
             {title === 'Online' && available.length > 0 && (
-              <button type="button" className={editing && editing !== provider ? 'on' : ''} onClick={() => setEditing('add')}>
+              <button type="button" className={editing === 'add' || (editing && !editing.connected) ? 'on' : ''} onClick={() => setEditing('add')}>
                 <Plus size={14} aria-hidden="true" />
                 <span>Connect provider</span>
               </button>
@@ -106,15 +106,15 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
       {editing === 'add' ? (
         <div className="sp-main sp-connections">
           {available.map((id) => (
-            <button key={id} type="button" className="sp-connect" onClick={() => setEditing(id)}>
+            <button key={id} type="button" className="sp-connect" onClick={() => setEditing({ id, connected: false })}>
               {SPEECH_PROVIDERS[id]}<Plus size={14} aria-hidden="true" />
             </button>
           ))}
         </div>
       ) : editing ? (
-        <SpeechKey key={editing} id={editing} connected={editing === provider}
-          onCancel={() => setEditing(editing === provider ? null : 'add')}
-          onSaved={(removed) => show(removed ? 'here' : `online:${editing}`)} />
+        <SpeechKey key={editing.id} id={editing.id} connected={editing.connected}
+          onCancel={() => setEditing(editing.connected ? null : 'add')}
+          onSaved={(removed) => show(removed ? 'here' : `online:${editing.id}`)} />
       ) : (
         <div className="sp-main" data-tooltip-placement="outside">
           <label className="sp-search">
@@ -126,7 +126,7 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
             <div className="sp-note sp-key-line">
               {sentTo(kind, place.name)}
               {isSpeechProvider(provider) && (
-                <button type="button" className="settings-icon-btn" title="Manage speech key" aria-label={`Manage ${place.name} speech key`} onClick={() => setEditing(provider)}>
+                <button type="button" className="settings-icon-btn" title="Manage speech key" aria-label={`Manage ${place.name} speech key`} onClick={() => setEditing({ id: provider, connected: true })}>
                   <KeyRound size={14} />
                 </button>
               )}

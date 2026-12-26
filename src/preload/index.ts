@@ -1603,7 +1603,8 @@ const api = {
       invoke('webTools:clearApiKey', service)
   },
   providers: {
-    setSpeechKey: (providerId: string, apiKey: string | null): Promise<void> => invoke('providers:setSpeechKey', providerId, apiKey),
+    setSpeechKey: (providerId: string, apiKey: string | null, replace: boolean): Promise<void> =>
+      invoke('providers:setSpeechKey', providerId, apiKey, replace),
     getUsage: () => invoke('providers:getUsage'),
     /** Every provider the usage page shows, with its last reading, before any is read. */
     usageSlots: (): Promise<UsageSlotsResponse> => invoke('providers:usageSlots'),

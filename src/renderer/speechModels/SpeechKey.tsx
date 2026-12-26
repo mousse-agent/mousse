@@ -20,7 +20,7 @@ export function SpeechKey({ id, connected, onCancel, onSaved }: Props) {
     setBusy(true)
     setError('')
     try {
-      await window.mousse.providers.setSpeechKey(id, value)
+      await window.mousse.providers.setSpeechKey(id, value, connected)
       onSaved(value === null)
     } catch (problem) {
       setError(errorText(problem))

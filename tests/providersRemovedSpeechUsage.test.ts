@@ -103,14 +103,16 @@ it('keeps speech keys local to the profile and never replaces, removes or falls 
   const { access } = profileAccess(['pi:openai'])
   const providerId = 'speech-openai'
   const request = { ...audio, providerId, modelId: 'gpt-transcribe' }
-  const setKey = (apiKey: string | null, clientType = 'gui', id = providerId) =>
+  const setKey = (apiKey: string | null, clientType = 'gui', id = providerId, replace = false) =>
     dispatchMethod({ mms: { providerAuth: auth }, connection: { clientType } } as unknown as HandlerContext,
-      'providers.setSpeechKey', { providerId: id, apiKey })
+      'providers.setSpeechKey', { providerId: id, apiKey, replace })
   const before = auth.credentials.get('openai')
   await expect(setKey(null, 'gui', 'openai')).rejects.toThrow()
   await expect(setKey('fixture', 'bridge')).rejects.toThrow()
   await setKey('fixture-one')
-  await setKey('fixture-two')
+  await setKey('fixture-two', 'gui', providerId, true)
+  // A stale Connect form in another window must leave the replacement intact.
+  await expect(setKey('stale-create')).rejects.toMatchObject({ code: 'speech_key_conflict' })
   const send = async (_url: unknown, init?: unknown) => {
     expect(new Headers((init as RequestInit).headers).get('authorization')).toBe('Bearer fixture-two')
     return Response.json({ text: 'Hello' })
