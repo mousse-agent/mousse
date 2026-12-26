@@ -37,7 +37,7 @@ function computer() {
   /** The chat, kept across restarts: message id by request id. */
   const saved = new Map<string, string>()
   let runs = 0
-  const start = (options: { stopAfterSave?: boolean; stopBeforeSave?: boolean; recover?: boolean; refuse?: boolean } = {}) => {
+  const start = (options: { stopAfterSave?: boolean; stopBeforeSave?: boolean; recover?: boolean; refuse?: boolean; gives?: boolean } = {}) => {
     const db = new NetDatabase({ profileDir: dir })
     let closed = false
     const crash = () => {
@@ -56,11 +56,14 @@ function computer() {
       method: 'test.send',
       capability: 'write',
       mutating: true,
+      // As `people.place` is: it never stops half way, and says what came of it.
+      ...(options.gives ? { finishesOnCancel: true, answersOwnCut: () => true } : {}),
       handle: async (params) => {
         runs += 1
         const { clientRequestId } = params as { clientRequestId: string }
         if (options.refuse) throw new RpcRefusal('conflict', 'model_unavailable')
         if (options.stopBeforeSave) return stopped
+        if (options.gives) computed.giving()
         if (!saved.has(clientRequestId)) saved.set(clientRequestId, `m${saved.size + 1}`)
         // The computer stops after the message is saved, before the call is answered or recorded as done.
         if (options.stopAfterSave) return stopped
@@ -86,7 +89,8 @@ function computer() {
     const stateOf = (idem: string) => executions.find({ scope: node, target: 'test.send', trigger: idem })?.state
     return { call, stateOf, crash, stop, handOver: () => rpc.handOver(node), newGrant: () => db.database.exec('DELETE FROM net_rpc_aliases') }
   }
-  return { start, saved, runs: () => runs }
+  const computed = { start, saved, runs: () => runs, giving: (): void => undefined }
+  return computed
 }
 
 describe('a retry of a send whose computer stopped while it ran', () => {
@@ -172,11 +176,22 @@ describe('a retry of a send whose computer stopped while it ran', () => {
     void before.call('cut', 'cut').catch(() => undefined)
     await new Promise((resolve) => setImmediate(resolve))
     before.handOver()
+    // An older build recovers whatever is `uncertain`: it finds nothing that is.
+    expect([before.stateOf('no'), before.stateOf('cut')]).toEqual(['completed', 'completed'])
     before.crash()
 
     const after = c.start()
     for (const key of ['no', 'cut']) await expect(after.call(key, key), key).rejects.toMatchObject({ code: 'outcome_uncertain' })
     expect(c.runs()).toBe(2)
+  })
+
+  it('answers the call that gave the device away itself, and only that one', async () => {
+    const c = computer()
+    const { call, handOver } = c.start({ gives: true })
+    c.giving = handOver
+    await expect(call('mine', 'mine')).resolves.toEqual({ message: 'm1' })
+    await expect(call('mine', 'mine')).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(c.runs()).toBe(1)
   })
 
   it('is told nothing of one that still ran when the device went to somebody else', async () => {
