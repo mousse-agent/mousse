@@ -246,7 +246,7 @@ describe('my devices on the Mousse ID', () => {
   ]
   const names = (label: string) => [...(part(label)?.querySelectorAll('button[data-device-node]') ?? [])].map((item) => text(item))
 
-  it('have a row of their own, the connected ones first, and nobody is asked whose one is', async () => {
+  it('have a row of their own, the connected ones first, and nobody has to say whose one is', async () => {
     const d = daemon({ devices }, {}, { unplaced: [{ device: 'n5', level: 'off' }] })
     await page()
     expect(names('On the Mousse ID')).toEqual(['Laptop', 'Studio', 'Pixel'])
@@ -254,9 +254,10 @@ describe('my devices on the Mousse ID', () => {
     for (const name of ['Laptop', 'Studio', 'Pixel']) {
       await click(pill(name))
       await click(button(`About ${name}`))
-      expect(text(document.querySelector('.dp-duo'))).not.toMatch(/Whose|Mine/)
+      // Its card doesn't say it; its details do, where it can be given less than everything.
+      expect(text(document.querySelector('.dp-side.here'))).not.toMatch(/Whose|Mine/)
+      expect(text(document.querySelector('[role="dialog"]'))).toContain('Whose it isMineChange')
     }
-    // The question stays for one that was paired by hand.
     await click(pill('Workshop'))
     await askWhose('Workshop')
     expect(radio('Mine')?.getAttribute('aria-checked')).toBe('true')

@@ -18,9 +18,6 @@ export interface VersionAction {
 /** Whether its details say anything its card doesn't. */
 export const hasDetails = (view: DeviceView, rename: boolean): boolean => rename || !!view.shortId || !!view.behind || !view.version
 
-/** Whether whose it is can be another answer: a device on the Mousse ID is its owner's, unless it was given to somebody. */
-export const asksWhose = (view: DeviceView, person: PersonRow | undefined): boolean => !!person && !(view.onAccount && isMe(person.id))
-
 /** The device's name here, its version, its id, and whose it is. */
 export function DetailsBox({
   view,

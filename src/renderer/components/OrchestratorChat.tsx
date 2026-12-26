@@ -95,6 +95,7 @@ import { nativeSubagentOverChat, useNativeSubagentViewStore } from '../stores/na
 import { isRunningSubagent, isWorkingSubagent, type SubagentForkRequest } from '../../shared/subagents'
 import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import { stopAllSubagents } from './sideCard/lineageLogic'
+import { CannotWriteNotice } from './CannotWriteNotice'
 import { RemoteSubagentNotice } from './RemoteSubagentNotice'
 import { isWatchOnlyThread, NativeHelperNotice } from './NativeHelperNotice'
 import { mousseToUIMessages, chatStatusFromTurn, reuseUIMessages } from '../chat/adapters/mousseToUI'
@@ -168,6 +169,7 @@ import { newThreadPickFor } from '../lib/newThreadPicks'
 import { chatChoicesOf, type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, workspacePendingKey, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addPlan, addTargets, draftLocalProject, draftProjectPlaces, HERE } from '../lib/addToMachine'
+import { cannotRunOn, cannotStartIn } from '../lib/cannotRun'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin, type ProjectGroup } from '../lib/projectGroups'
 import { newThreadPlace, placeWithoutProject, workspaceInProject, workspaceStaying, workspaceWithoutProject } from '../lib/projectPlace'
 import { AddToMachineDialog } from './AddToMachineDialog'
@@ -505,11 +507,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteDraft = newChat && Boolean(workspace.node)
   // A new chat there is made as soon as its first message has text, so that computer makes its worktree while it is typed.
   const typing = input.trim().length > 0
-  useEffect(() => {
-    if (!remoteDraft || !typing) return
-    prepareRemoteChat(activeThreadId ?? '__blank__', workspace, (projectId, opts) => window.mousse.threads.create(undefined, projectId, opts))
-  }, [remoteDraft, typing, activeThreadId, workspace.node, workspace.projectId, workspace.worktreeEnabled, workspace.baseBranch, workspace.localOnly])
   const remoteNode = (remoteDraft ? workspace.node : activeThread?.node) as NodeId | undefined
+  // The computer the chat runs on, or would, does not let this one work there: the composer takes nothing and says why.
+  const cannotWrite = cannotRunOn(remoteNode, runOnDevices)
+  const prepares = remoteDraft && typing && !cannotWrite
+  useEffect(() => {
+    if (!prepares) return
+    prepareRemoteChat(activeThreadId ?? '__blank__', workspace, (projectId, opts) => window.mousse.threads.create(undefined, projectId, opts))
+  }, [prepares, activeThreadId, workspace.node, workspace.projectId, workspace.worktreeEnabled, workspace.baseBranch, workspace.localOnly])
   // A thread there also offers its project's skills: one of its chats, or the empty one a new chat there was given while
   // the send will still use it. A new chat whose project changed since is read with the project it is drafted in now, so
   // it offers the skills the thread it makes will have.
@@ -1862,7 +1867,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const resendBusy = turnBusy
   // An approval request waits (read at the click; set below once the requests are known).
   const approvalWaitingNow = useRef(false)
-  const watchOnly = isWatchOnlyThread(activeThread)
+  const watchOnly = isWatchOnlyThread(activeThread) || Boolean(cannotWrite)
   // Direct reviews fork this thread after a finished turn: only a local agent thread of this window's own pane, not a
   // new chat, an incognito chat, a bot's thread or one only watched (`reviewEligible`).
   // A reply that is not the running turn's (any reply, with none running): `hasFinishedReply`.
@@ -2804,7 +2809,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // The folders on the computer it runs on. The current one stays visible if it becomes unavailable, so the draft can
   // switch to an available sibling.
   const checkoutChoices = selectedGroup?.members.filter((checkout) => checkout.node === workspace.node &&
-    (checkout.id === workspace.projectId || (!checkout.offline && !checkout.notShared)))
+    (checkout.id === workspace.projectId || !cannotStartIn(checkout, runOnDevices)))
 
   const placeOfProject = (group: ProjectGroup) => newThreadPlace(group, pane.getState().threads, workspace)
   /** Picks the new chat's project: it stays on its computer when that one has the project, else moves to one that does. */
@@ -2992,7 +2997,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const modeUnread = !remoteMode && !defaultModeKnown && !pickedMode && (createsThread ? !remembered?.permissionMode && !lastPickedMode : !activeThread?.permissionMode && !(ownEmptyThread && lastPickedMode))
   const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
   const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
-  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst)
+  const permissionPickDisabled = Boolean(cannotWrite) || firstSendShown || workspacePending || (composerWorking && sendingFirst)
   // First messages waiting in Send for that computer's rules (`handleSend`): woken once they are read, or told no when
   // the chat goes away.
   const remoteRulesWaiters = useRef(new Set<(read: boolean) => void>())
@@ -3075,7 +3080,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const followed = voiceFollowRef.current
   // Where a new chat's voice chat is: the chat it started on until its first message made a thread, then that thread.
   const voiceFollows = followed !== null && activeThreadId === (followed.threadId ?? followed.startedOn)
-  const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
+  const voiceThreadId = !newChat && activeThreadId && !watchOnly ? activeThreadId : null
   const voiceKey = voiceFollows ? followed.key : voiceThreadId ? `thread:${voiceThreadId}` : newChat ? `new:${chatVisit}` : null
   const closedRef = useRef(false)
   useEffect(() => {
@@ -3341,7 +3346,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           />
         )}
             <ChatComposer
-              disabled={workspacePending || !workspaceReady || isWatchOnlyThread(activeThread)}
+              disabled={workspacePending || !workspaceReady || watchOnly}
               input={composerHeld ? '' : input}
               onInputChange={takeComposerDraft}
               draftKey={activeThreadId ?? '__blank__'}
@@ -3368,7 +3373,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               onOpenSkillsSettings={remoteNode ? null : undefined}
               // A subagent on another computer shows the model it runs on there, once that computer said it, and never one of its own.
               run={activeThread?.runsOn && !activeThread.modelOverride ? undefined : {
-                modelReadOnly: Boolean(activeThread?.runsOn),
+                modelReadOnly: Boolean(activeThread?.runsOn || cannotWrite),
                 providers,
                 selectedProviderId,
                 selectedInstanceId,
@@ -3409,6 +3414,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               lastPrompt={lastPrompt}
               {...(voiceChatSource ? { voiceSession: voiceChat } : {})}
               banner={<>
+                <CannotWriteNotice node={remoteNode} why={cannotWrite} />
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
                 {!newChat && activeThreadId && <ComposerTakeaways threadId={activeThreadId} subagents={threadSubagents} />}

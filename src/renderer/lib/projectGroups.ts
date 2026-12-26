@@ -1,6 +1,7 @@
 import type { Project, Thread } from '../../shared/types'
 import { projectGroupIds, projectOriginOf, type GroupableProject as Groupable } from '../../shared/projectGroups'
 import { isThreadStarted } from '../../shared/threadTitle'
+import { cannotStartIn } from './cannotRun'
 
 /**
  * The checkouts of one repository, as the sidebar lists them. Older computers can still supply `sameAs`.
@@ -48,7 +49,7 @@ export function groupFolderMissing(group: ProjectGroup | undefined): boolean {
 
 /** Use the checkout of the last chat started by the user, including archived chats. */
 export function newThreadCheckout(group: ProjectGroup, threads: readonly Thread[]): Project | undefined {
-  const available = group.members.filter((project) => !project.offline && !project.notShared)
+  const available = group.members.filter((project) => !cannotStartIn(project))
   if (available.length < 2) return available[0]
   const byId = new Map(available.map((project) => [project.id, project]))
   let preferred: Project | undefined

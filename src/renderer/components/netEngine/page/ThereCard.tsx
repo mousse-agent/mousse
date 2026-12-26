@@ -3,7 +3,7 @@ import type { PersonRow } from '../../../../shared/people'
 import { ArrowUp, Info, Trash2, Unlink } from '../../../lib/icons'
 import { isMe } from '../../../lib/people'
 import type { DeviceView } from './deviceView'
-import { asksWhose, DetailsBox, hasDetails, type VersionAction } from './DetailsBox'
+import { DetailsBox, hasDetails, type VersionAction } from './DetailsBox'
 import { MousseMark } from './marks'
 import { usePage } from './pageApi'
 import { IconButton, Popup, Side, SideName, TextButton } from './parts'
@@ -101,7 +101,7 @@ export function ThereCard({
     <span title={view.versionDetail}>{words.join(' · ') || (phone ? 'Phone' : unmet ? 'Not connected yet' : 'Computer')}</span>
   )
   const close = () => onBox(undefined)
-  const whose = asksWhose(view, person) && !!page.people?.mayChange
+  const whose = !!person && !!page.people?.mayChange
   return (
     <Side
       id="there"

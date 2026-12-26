@@ -49,6 +49,7 @@ describe('Run on, for a computer this one knows', () => {
     expect(canMoveTo([device], undefined, MINI)).toBe(note === undefined)
     if (note) expect(option.reason).toContain('Mac mini')
     if (fix) expect(option.reason).toContain('Settings, Devices')
+    if (note === 'Read-only') expect(option.reason).toBe('This computer is Read-only on Mac mini. Click to open its card in Settings, Devices.')
     // Picked before, it stays and says the same.
     expect(row(device, MINI)).toMatchObject({ active: true, ...(note ? { note } : {}) })
   })
