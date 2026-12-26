@@ -11,7 +11,7 @@ import type { VoiceModel } from '../../src/shared/voiceModels'
 import { cells, click, closePage, dialog, fakes, model, models, openPage, pickModel, place, press, setUpPage, studioOffer, STUDIO, theirs, type, type RemoteCall } from './speechPage'
 
 const BASE = { source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' } as const
-const heard = (modelId: string, label: string, listen?: number | 'varies'): VoiceModel => ({ providerId: 'openrouter', providerLabel: 'OpenRouter', modelId, label, can: { listen: { live: false } }, ...(listen === undefined ? {} : { price: { listen } }) })
+const heard = (modelId: string, label: string, listen?: number | 'varies'): VoiceModel => ({ providerId: 'openrouter', providerLabel: 'OpenRouter', modelId, label, can: { listen: true }, ...(listen === undefined ? {} : { price: { listen } }) })
 const ONLINE = [heard('el/scribe', 'ElevenLabs: Scribe', 0.2), heard('qwen/asr', 'Qwen: ASR Flash', 'varies'), heard('nv/parakeet', 'NVIDIA: Parakeet Cloud', 0.012), heard('fish/pro:free', 'Fish Audio: Pro (free)', 0), heard('new/one', 'New: One')]
 const opened = (kind: 'dictation' | 'readAloud' = 'dictation') => act(async () => (kind === 'dictation' ? useDictationStore : useReadAloudStore).getState().openPicker())
 const names = () => models().map((row) => row.querySelector('.sp-pick')!.textContent)
@@ -147,7 +147,7 @@ describe('Browse all models', () => {
   })
 
   it('leaves out the columns a provider fills with nothing', async () => {
-    fakes.online = [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper', can: { listen: { live: false } } }]
+    fakes.online = [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper', can: { listen: true } }]
     await openPage()
     await opened()
     await click(place('OpenAI'))

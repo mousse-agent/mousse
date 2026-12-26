@@ -97,8 +97,8 @@ const failOpen: SpeechGateResult = { hasSpeech: true, range: null }
  * as speech) and warns once, so dictation keeps working without it.
  */
 export function createSileroSpeechGate(
-  loadOrt: () => Promise<OrtModule> = () => import('onnxruntime-web'),
-  loadModel: () => Promise<Uint8Array> = defaultModel
+  loadOrt: () => Promise<OrtModule>,
+  loadModel: () => Promise<Uint8Array>
 ): SpeechGate {
   let session: Promise<{ ort: OrtModule; session: Ort.InferenceSession }> | null = null
   let warned = false
@@ -149,19 +149,6 @@ async function frameProbabilities(ort: OrtModule, session: Ort.InferenceSession,
   return probs
 }
 
-async function defaultModel(): Promise<Uint8Array> {
-  const { default: url } = await import('../voice/models/silero_vad.onnx?url')
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`Could not load the voice-activity model (HTTP ${response.status})`)
-  return new Uint8Array(await response.arrayBuffer())
-}
-
-/**
- * What the speech gate decided for a clip: `speech`, `none` (the model was not run), or `off` (no
- * gate for this model, or the detector could not run, so the whole clip went to the model).
- */
-export type SpeechGateOutcome = 'speech' | 'none' | 'off'
-
 /**
  * Runs the speech gate before the model: a clip with no speech returns '' without reaching the
  * model (which would invent text for room noise), Whisper gets the clip cut to the speech plus
@@ -175,15 +162,13 @@ export async function gatedTranscribe(
   samples: Float32Array,
   vocabulary: readonly DictationVocabularyTerm[],
   options: Parameters<SttEngine['transcribe']>[2]
-): Promise<{ text: string; gate: SpeechGateOutcome }> {
+): Promise<string> {
   let audio = samples
-  let outcome: SpeechGateOutcome = 'off'
   if (gate) {
     try {
       const result = await gate.analyze(samples, model.sampleRate)
-      if (!result.hasSpeech) return { text: '', gate: 'none' }
+      if (!result.hasSpeech) return ''
       // A detector that could not run fails open without a range.
-      if (result.range) outcome = 'speech'
       if (result.range) {
         if (model.runtime === 'whisper') {
           audio = trimSamplesToSpeech(samples, model.sampleRate, result.range, SPEECH_MARGIN_SECONDS)
@@ -195,5 +180,5 @@ export async function gatedTranscribe(
       console.warn('Speech detection failed; transcribing the whole clip', error)
     }
   }
-  return { text: await engine.transcribe(audio, vocabulary, options), gate: outcome }
+  return engine.transcribe(audio, vocabulary, options)
 }

@@ -1,5 +1,5 @@
 import { MEETING_CHUNK_SECONDS, MEETING_SAMPLE_RATE, type MeetingAudioChunk, type MeetingRecord, type MeetingSource } from '../../mms/meetings/types'
-import { findLocalSttModel, PROVIDER_STT_MAX_BYTES, type DictationSelection } from '../../shared/dictation'
+import { findLocalSttModel, type DictationSelection } from '../../shared/dictation'
 import type { MicrophoneKind } from '../../shared/microphone'
 import { DEFAULT_PILL_SETTINGS } from '../../shared/pill'
 import { isSilent, MIN_SEGMENT_SECONDS } from '../dictation/audio'
@@ -7,12 +7,10 @@ import { LIVE_CHUNKS, LiveChunker } from '../dictation/liveChunker'
 import { createLocalEngine } from '../dictation/localEngine'
 import { openMicrophone } from '../dictation/microphone'
 import { capturePcm, type PcmCapture } from '../dictation/pcmCapture'
-import { listen } from '../dictation/listen'
-import { encodeWav } from '../speechRelay/audioEncoding'
+import { transcribeWithProvider } from '../dictation/providerEngine'
 import { openSystemAudio, systemAudioAvailability } from './systemAudio'
 
 const MIN_SAMPLES = MIN_SEGMENT_SECONDS * MEETING_SAMPLE_RATE
-const MAX_PROVIDER_SECONDS = (PROVIDER_STT_MAX_BYTES - 44) / (2 * MEETING_SAMPLE_RATE)
 // Capture cannot wait for the disk from an AudioWorklet callback. Bound outstanding IPC writes too.
 const MAX_PENDING_WRITES = 4
 const TRANSCRIPTION_DEADLINE_MS = 60_000
@@ -67,7 +65,7 @@ export async function startMeetingRecorder(options: MeetingRecorderOptions): Pro
   const local = selection.source === 'local' ? findLocalSttModel(selection.modelId) : undefined
   if (selection.source === 'local' && (!local || local.sampleRate !== MEETING_SAMPLE_RATE))
     throw new Error('Choose a supported speech model to record this meeting.')
-  const maxSeconds = Math.min(MEETING_CHUNK_SECONDS, local?.maxSegmentSeconds ?? MAX_PROVIDER_SECONDS)
+  const maxSeconds = Math.min(MEETING_CHUNK_SECONDS, local?.maxSegmentSeconds ?? MEETING_CHUNK_SECONDS)
   const selected = options.sources ?? DEFAULT_PILL_SETTINGS.meeting.sources
   const computer = selected.includes('computer') || selected.includes('computerAudio')
   const availability = computer ? await systemAudioAvailability() : undefined
@@ -422,7 +420,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     try {
       const work = selection.source === 'local'
         ? this.localEngine!.transcribeLocalSamples(selection.modelId, audio)
-        : listen(selection, new Blob([encodeWav(audio, MEETING_SAMPLE_RATE)], { type: 'audio/wav' }))
+        : transcribeWithProvider(selection.providerId, selection.modelId, audio, MEETING_SAMPLE_RATE)
       return await Promise.race([work, deadline])
     } finally {
       clearTimeout(timer)
