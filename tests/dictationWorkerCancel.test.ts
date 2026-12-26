@@ -50,12 +50,32 @@ it.each(WORKERS.flatMap(([model, load]) => (['load', 'check'] as const).map((ste
   send({ type: 'cancel', id: 2 })
   mocks.state.check = async () => ({ hasSpeech: true })
   done()
-  await settle()
+  await vi.waitFor(() => expect(answers).toHaveLength(2))
   // Both are answered, so nobody waits, and neither reached the model.
   expect(answers.map(({ type, id }) => [type, id])).toEqual([['error', 1], ['error', 2]])
   expect(mocks.state.recognized).toBe(0)
   send(speech(3))
-  await settle()
+  await vi.waitFor(() => expect(answers).toHaveLength(3))
   expect(answers.at(-1)).toMatchObject({ type: 'result', id: 3, text: 'heard' })
   expect(mocks.state.recognized).toBe(1)
+})
+
+// A WebAssembly model blocks its worker while it runs, so a cancel sent meanwhile is still unread when the next piece is due.
+it.each(WORKERS)('%s reads the cancel that came while it was busy before it begins the next piece', async (modelId, load) => {
+  await load()
+  send({ type: 'init', modelId })
+  send(speech(1))
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  mocks.state.recognize = async () => {
+    mocks.state.recognize = async () => 'heard'
+    // Waits as a message does: it comes once the worker lets go of its thread.
+    setTimeout(() => send({ type: 'cancel', id: 3 }), 0)
+    return 'heard'
+  }
+  send(speech(2))
+  send(speech(3))
+  send(speech(4))
+  await vi.waitFor(() => expect(answers).toHaveLength(4))
+  expect(answers.map(({ type, id }) => [type, id])).toEqual([['result', 1], ['result', 2], ['error', 3], ['result', 4]])
+  expect(mocks.state.recognized).toBe(3)
 })
