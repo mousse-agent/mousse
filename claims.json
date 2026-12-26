@@ -40,6 +40,23 @@
       "expiresAt": "2026-12-26T20:45:52.946Z"
     },
     {
+      "task": "groups-desktop-preview",
+      "session": "pc-0db3bc-c18a76",
+      "machine": "pc-0db3bc",
+      "branch": "groups-desktop-preview",
+      "paths": [
+        "src/shared/groupsPreview.ts",
+        "electron.vite.config.ts",
+        "scripts/build-cli.mjs",
+        "src/renderer/App.tsx",
+        "src/renderer/components/chats",
+        "src/mms/MmsProfileServices.ts",
+        "src/mms/MousseMainService.ts"
+      ],
+      "claimedAt": "2026-12-26T18:59:49.418Z",
+      "expiresAt": "2026-12-26T20:59:49.418Z"
+    },
+    {
       "task": "handover-ends-editor-connections",
       "session": "pc-edd4ed-7f7fe4",
       "machine": "pc-edd4ed",
