@@ -2,9 +2,10 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { botsFeedSource, botStreamSource, type BotStreamsServices } from '../../../../src/mms/bridge/live/bots'
-import type { LiveSource } from '../../../../src/mms/bridge/live/LiveView'
+import { LiveView, type LiveSource } from '../../../../src/mms/bridge/live/LiveView'
 import type { BotSummary } from '../../../../src/shared/bots/personal/chat'
 import type { NodeId } from '../../../../src/shared/net'
+import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
 
 const BOT = 'bot-0123456789ab'
 const READER = 'nod_reader' as NodeId
@@ -83,4 +84,27 @@ it("tells a bot's chat that its secret cards changed, never what was asked, and 
   ])
   stop()
   expect(secretRequests.listenerCount('changed')).toBe(0)
+})
+
+it.each([
+  ['/clear', (f: BotFixture, botId: string) => f.bots.clearChat(botId, 'local')],
+  ['/reset', (f: BotFixture, botId: string) => f.bots.resetBot(botId, 'local')]
+])('a device away for a moment over a %s gets the chat as it is now, with nothing deleted left', async (_name, clear) => {
+  vi.useRealTimers()
+  const f = botFixture()
+  const { botId } = await createBot(f, { reply: 'Deleted reply.' })
+  const view = new LiveView(botStreamSource({ personalBots: f.bots, orchestrator: new EventEmitter() } as unknown as BotStreamsServices, READER, botId))
+  try {
+    const { batch: before } = await view.batch(READER, undefined)
+    expect(JSON.stringify(before.full)).toContain('Deleted reply.')
+    await clear(f, botId)
+    await f.bots.service.chatSend({ botId, text: 'A new start.', clientRequestId: 'after' })
+    const now = chatOf(f, botId).map((message) => message.id)
+    expect(now.length).toBeGreaterThan(0)
+    const { batch } = await view.batch(READER, before.at)
+    expect((batch.full as { page: { messages: Array<{ id: string }> } } | undefined)?.page.messages.map((message) => message.id)).toEqual(now)
+  } finally {
+    view.close()
+    f.close()
+  }
 })
