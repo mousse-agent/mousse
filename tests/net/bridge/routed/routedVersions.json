@@ -449,9 +449,19 @@
     "digest": "83b9cedb5d27da5e",
     "security": "ceacd93869361a7a"
   },
+  "people.activity": {
+    "version": 1,
+    "digest": "c5d1930d69bc094c",
+    "security": "2455464eaace895f"
+  },
   "people.change": {
     "version": 1,
     "digest": "6fbde1167088efd3",
+    "security": "6f4539c345ae2836"
+  },
+  "people.clearRules": {
+    "version": 1,
+    "digest": "e8cc53ed7c9f4071",
     "security": "6f4539c345ae2836"
   },
   "people.ends": {

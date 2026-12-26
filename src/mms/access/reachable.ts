@@ -92,6 +92,6 @@ export const isReadCall = (method: string): method is ReadCall => (READ_ROWS as 
  * Learning, which sends what the owner said to a model.
  */
 export const OWNER_ONLY: ReadonlySet<string> = new Set([
-  ...['people.place', 'people.change', 'people.ends', 'people.remove', 'people.let'].map(routedNetMethod),
+  ...['people.place', 'people.change', 'people.ends', 'people.remove', 'people.let', 'people.clearRules'].map(routedNetMethod),
   ...Object.values(VOICE_LEARNING_REMOTE_METHODS)
 ])

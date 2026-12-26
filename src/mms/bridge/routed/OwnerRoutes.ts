@@ -23,7 +23,6 @@ import {
   routedKeyForbidden,
   ROUTED_INBOX_ID_KEYS,
   ROUTED_JOB_ID_KEYS,
-  ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_LEDGER_RESULT_MAX_BYTES,
   ROUTED_LOCAL_LIST_FIELDS,
@@ -41,6 +40,7 @@ import {
   ROUTED_STAGE_ITEM_BYTES,
   ROUTED_STAGE_PART_BYTES,
   ROUTED_TRANSPORT_METHODS,
+  isRoutedLargeRead,
   isSendId,
   isStageId,
   routedNetMethod,
@@ -604,7 +604,7 @@ export class OwnerRoutes {
       if (context.signal.aborted)
         throw new DomainRpcError('cancelled', 'The request was cancelled before it started.')
       // Reads whose result can be megabytes build several copies of it; a computer may have two under way.
-      if (ROUTED_LARGE_READS.includes(method)) {
+      if (isRoutedLargeRead(method, params)) {
         this.enterLargeRead(node)
         entered = true
       }
@@ -863,7 +863,7 @@ export class OwnerRoutes {
     const { audit, people, services } = this.options
     const { node } = context.caller
     if (!isReadCall(method)) throw new NetError('forbidden', REFUSAL_WORDS.read_only, { details: { reason: 'read_only' } })
-    const large = ROUTED_LARGE_READS.includes(method)
+    const large = isRoutedLargeRead(method, params)
     if (large) this.enterLargeRead(node)
     try {
       const view = new ReaderView(services, () => people.personOf(node))

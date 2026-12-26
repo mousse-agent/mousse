@@ -26,6 +26,8 @@ afterAll(cleanupAll)
 
 /** What anybody may open, Off too: who each other is, what they may do here, and asking for more. */
 const HANDSHAKE = ['net.info', 'bridge.access.mine']
+/** What a connected device asks for by itself, whenever that falls: its exchange, opened again 100 ms after it ended, and its views. */
+const BY_ITSELF: readonly string[] = [...HANDSHAKE, 'access.open', ...Object.values(VIEW_NAMES)]
 const TRANSFER = ['ready', 'import', 'activate', 'ack', 'retirement'].map((step) => `authority.transfer.${step}`)
 
 /** The names the owner's gate was asked for, and the ones it let through. */
@@ -156,9 +158,9 @@ describe('a person who is Off, over the engine', () => {
       const gate = watchGate(t.owner)
       const said = await open(label, first)
       gate.stop()
-      expect([...gate.asked], what).toEqual([name])
+      expect([...gate.asked].filter((asked) => asked === name || !BY_ITSELF.includes(asked)), what).toEqual([name])
       if (label === 'mousse.hello') expect(gate.passed, what).toContain(name)
-      else expect([said, gate.passed.size], what).toEqual(['off', 0])
+      else expect([said, gate.passed.has(name)], what).toEqual(['off', false])
     }
     // Nothing else opens: every first message the host takes is in the list above, and a new one fails here.
     expect([...listed].sort()).toEqual(Object.entries(OPENINGS).flatMap(([label, firsts]) => Object.keys(firsts!).map((first) => `${label} ${first}`)).sort())
@@ -177,10 +179,8 @@ describe('a person who is Off, over the engine', () => {
       const gate = watchGate(t.owner)
       expect(await open(label, { ...first, [id]: theirs[id] }), first.t).toBe(await open(label, { ...first, [id]: gone[id] }))
       gate.stop()
-      // Asked under one name for both: what the other device's is for is not told either. Views it opens again by itself
-      // meanwhile are none of this.
-      const itsOwn = [...HANDSHAKE, ...Object.values(VIEW_NAMES)]
-      expect([...gate.asked].filter((name) => !itsOwn.includes(name)), first.t).toHaveLength(1)
+      // Asked under one name for both: what the other device's is for is not told either.
+      expect([...gate.asked].filter((name) => !BY_ITSELF.includes(name)), first.t).toHaveLength(1)
     }
   })
 
@@ -337,7 +337,7 @@ describe('what the gate decides', () => {
   }
 
   it('lets the owner change people and Voice Learning from their own computers, and nobody else, whatever their level', () => {
-    expect(OWNER_ONLY.size).toBe(7)
+    expect(OWNER_ONLY.size).toBe(8)
     for (const name of OWNER_ONLY) {
       expect(answers({ id: ME }).ask(name), name).toBe('open')
       expect(answers({}).ask(name), name).toBe('owner_only')
