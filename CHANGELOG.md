@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- With no AI connected, commands that need none, such as /new and /usage, can be sent again.
+- Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
 - Messages that arrive as a new Group channel opens now show up right away.
 - Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
