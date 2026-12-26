@@ -5,7 +5,7 @@
  * - A review's question, and an agent's first task, put back in the queue because their turn could not start yet.
  * - Only what is listed says so. The saved item, which every rule of the queue reads, stays as it was.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { MmsRemoteBackend } from '../../src/mms/bridge/remote/MmsBackend'
 import type { TurnInput } from '../../src/mms/harness/adapter'
 import * as executionLease from '../../src/mms/queue/ThreadExecutionLease'
@@ -84,12 +84,24 @@ describe('who a queued message is from', () => {
   })
 
   describe('a first task put back in the queue because its turn could not start yet', () => {
-    /** Other work holds the folder of each new subagent until `free`. */
+    /** Other work holds the folder of each new subagent until `free`, for every reader of the lease: a turn that is put back waits for it. */
     const heldFolders = (parentDir: string) => {
       const tryAcquire = executionLease.tryAcquireExecutionLease
-      let held = true
-      vi.spyOn(executionLease, 'tryAcquireExecutionLease').mockImplementation((...args) => (held && args[0] !== parentDir ? null : tryAcquire(...args)))
-      return () => { held = false }
+      const held = new Map<string, executionLease.ThreadLeaseHandle | null>()
+      let holding = true
+      vi.spyOn(executionLease, 'tryAcquireExecutionLease').mockImplementation((...args) => {
+        const [dir] = args
+        if (!holding || dir === parentDir) return tryAcquire(...args)
+        if (!held.has(dir)) held.set(dir, tryAcquire(dir, { source: 'other-work' }))
+        return null
+      })
+      const free = () => {
+        holding = false
+        for (const lease of held.values()) if (lease) executionLease.releaseExecutionLeaseHandle(lease)
+        held.clear()
+      }
+      onTestFinished(free)
+      return free
     }
     const waiting = async (w: ReturnType<typeof world>, child: string) => {
       await waitFor(() => w.d.orch.listQueue(child).length === 1, 'the task to wait')
