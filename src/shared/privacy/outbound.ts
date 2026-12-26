@@ -159,6 +159,17 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     ]
   },
   {
+    label: 'Online speech providers',
+    kind: 'contacted',
+    hosts: [
+      'api.cartesia.ai', 'api.deepgram.com', 'api.elevenlabs.io', 'api.groq.com', 'api.inworld.ai',
+      'api.mistral.ai', 'api.openai.com', 'openrouter.ai', 'api.together.ai', 'ai-gateway.vercel.sh', 'api.grok.com'
+    ],
+    when: 'When you use an online listening or speaking model. While OpenRouter is connected, Mousse also checks its public model lists and prices.',
+    sends: 'your recording for transcription or the text to read aloud, along with the model, voice if selected and API key. OpenRouter and Vercel also pass the recording or text to the model provider. Model list requests contain no recording or text.',
+    sources: ['src/mms/providers/voice/speechProviders.ts', 'src/mms/providers/voice/openRouterVoices.ts']
+  },
+  {
     label: 'Bug reports (Mousse and GitHub)',
     kind: 'contacted',
     hosts: ['api.mousse.work', 'api.github.com'],
