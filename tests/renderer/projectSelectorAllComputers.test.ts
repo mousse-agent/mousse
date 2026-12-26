@@ -36,6 +36,8 @@ const { groupProjects } = await import('../../src/renderer/lib/projectGroups')
 const { newThreadPlace, workspaceInProject } = await import('../../src/renderer/lib/projectPlace')
 const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
 const { DeviceSection } = await import('../../src/renderer/components/sideCard/DeviceSection')
+const { ActionsSection } = await import('../../src/renderer/components/sideCard/ActionsSection')
+const { useQuickActionsStore } = await import('../../src/renderer/stores/quickActionsStore')
 const { NewThreadPicker } = await import('../../src/renderer/components/NewThreadPicker')
 const { createAndSelectProjectThread, createAndSelectThread } = await import('../../src/renderer/lib/threadActions')
 
@@ -517,6 +519,16 @@ describe('a computer this one may not work on', () => {
       expect(useAppStore.getState().composerWorkspaceDrafts.__blank__?.projectId).toBe(projectId)
     }, 60_000)
 
+    it('is not where an empty thread set to run there opens again', async () => {
+      setUp({ projectId: miniWeb.id, node: MINI as never, worktreeEnabled: false }, { level })
+      useAppStore.setState((state) => ({ threads: state.threads.map((thread) => ({ ...thread, projectId: 'web' })), activeThreadId: null, lastNewThreadProjectId: miniWeb.id }))
+      void createAndSelectThread()
+      await settle()
+      expect(useAppStore.getState().openingThreadId ?? useAppStore.getState().activeThreadId).toBe(DRAFT)
+      expect(created).toEqual([])
+      expect(draft()).toEqual({ projectId: 'web', worktreeEnabled: expect.any(Boolean) })
+    }, 60_000)
+
     it('shows why, and no message box, in a new chat already set to run there', async () => {
       await mountChat(there, { level })
       useAppStore.getState().setComposerDraft(DRAFT, 'typed before')
@@ -533,6 +545,18 @@ describe('a computer this one may not work on', () => {
       expect(row.querySelector('.composer-workspace-menu-check')).toBeNull()
       expect(row.getAttribute('role')).toBe('menuitem')
       expect(labelled('Project').disabled).toBe(false)
+    }, 60_000)
+
+    it('greys the side card’s actions that would send there, and says why', async () => {
+      setUp(there, { level })
+      const action = (id: string, kind: string) => ({ id, label: id, kind, payload: 'go', createdAt: now, updatedAt: now })
+      useQuickActionsStore.setState({ profileId: 'prf_test', runs: {}, actions: [action('here', 'send-current'), action('new', 'send-new-chat'), action('command', 'bash')] } as never)
+      await act(async () => root.render(createElement(ActionsSection, { threadId: DRAFT, projectId: null } as never)))
+      const rows = [...document.querySelectorAll<HTMLButtonElement>('.side-card-action-run')]
+      // A command from a new chat runs in a terminal here.
+      expect(rows.map((row) => [row.getAttribute('aria-disabled'), row.title])).toEqual([['true', reason], ['true', reason], [null, 'command — Run command']])
+      await act(async () => rows[0]!.click())
+      expect(useQuickActionsStore.getState().runs).toEqual({})
     }, 60_000)
 
     it('shows why, and no message box, in its threads, which can still be read', async () => {

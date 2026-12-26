@@ -3079,7 +3079,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Where a new chat's voice chat is: the chat it started on until its first message made a thread, then that thread.
   const voiceFollows = followed !== null && activeThreadId === (followed.threadId ?? followed.startedOn)
   const voiceThreadId = !newChat && activeThreadId && !watchOnly ? activeThreadId : null
-  const voiceKey = voiceFollows ? followed.key : voiceThreadId ? `thread:${voiceThreadId}` : newChat ? `new:${chatVisit}` : null
+  // None where nothing can be sent: one going on ends with the composer that has its controls.
+  const voiceKey = cannotWrite ? null : voiceFollows ? followed.key : voiceThreadId ? `thread:${voiceThreadId}` : newChat ? `new:${chatVisit}` : null
   const closedRef = useRef(false)
   useEffect(() => {
     closedRef.current = false

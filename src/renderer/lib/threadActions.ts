@@ -436,7 +436,12 @@ export async function createAndSelectProjectThread(projectId: string): Promise<v
   const followsProfilePermissions = project?.threadDefaults?.permissionMode === null
   if (empty && !followsProfileModel && (!followsProfilePermissions || !empty.permissionMode) &&
       (!followsProfileCheckout || empty.worktreeEnabled === store.newThreadWorktree) &&
-      matchesRememberedChoices(empty, remembered)) return selectThread(empty.id)
+      matchesRememberedChoices(empty, remembered)) {
+    // An empty thread whose new chat was set to run on a computer that no longer lets this one work there runs here again.
+    if (cannotRunOn(store.composerWorkspaceDrafts[empty.id]?.node))
+      store.setComposerWorkspaceDraft(empty.id, { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) })
+    return selectThread(empty.id)
+  }
   await openComposerDraft(
     { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) },
     () => window.mousse.threads.create(undefined, projectId, { rememberedChoices: true })
