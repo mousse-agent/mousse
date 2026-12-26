@@ -7,7 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Settings, Devices: your devices on your Mousse ID have their own row again, and Mousse no longer asks whose they are. A new one needs one Allow. Going from one device to another moves smoothly again.
-- A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open, with the message box greyed out.
+- A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
 - When you give a device to somebody else who also has Full, what the person before had going from it now ends: replies, waiting messages, goals, schedules, terminals and editor connections. The page says what stops before you save.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.

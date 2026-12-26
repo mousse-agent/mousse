@@ -1,0 +1,12 @@
+.cannot-write {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  min-height: 44px;
+  padding: 6px 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: center;
+}

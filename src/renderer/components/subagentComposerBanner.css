@@ -49,8 +49,3 @@ button.composer-banner-row:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-/* A composer that takes nothing (`CannotWriteNotice`): its model is greyed like its other controls. */
-.composer:has(.composer-cannot-write) .composer-model-btn {
-  opacity: 0.5;
-}

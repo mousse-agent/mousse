@@ -196,6 +196,7 @@ export function ComposerProjectPicker({ projects: listed, workspace, disabled, d
             className={`composer-workspace-menu composer-workspace-project-menu scrollbar-ultra-thin${folders.size > 0 ? ' composer-workspace-project-menu-wide' : ''}`}
             role="menu"
             aria-label="Select project"
+            data-tooltip-placement="outside"
             style={menu.menuStyle}
             onKeyDown={menu.menuKeyDown}
           >
@@ -230,7 +231,7 @@ export function ComposerProjectPicker({ projects: listed, workspace, disabled, d
                   {(unavailable || moves) && (
                     <span className="composer-workspace-menu-note composer-workspace-menu-hint composer-workspace-project-place">{unavailable?.note ?? nameOf(goesTo)}</span>
                   )}
-                  {entry.id === selectedGroup && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                  {entry.id === selectedGroup && !unavailable && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>
               )
             })}
@@ -698,13 +699,14 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
             className="composer-workspace-menu composer-workspace-device-menu scrollbar-ultra-thin"
             role="menu"
             aria-label="Run on"
+            data-tooltip-placement="outside"
             style={menu.menuStyle}
             onKeyDown={menu.menuKeyDown}
           >
             <div className="composer-workspace-menu-label" aria-hidden="true">Run on</div>
             {run.map((option, index) => {
               const RowIcon = option.id === LOCAL_RUN_ON_ID ? Laptop : Server
-              const elsewhere = option.fix && !option.active
+              const elsewhere = Boolean(option.fix)
               return (
                 <button
                   key={option.id}
@@ -735,7 +737,7 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
                   {option.projects === 'failed' && <RefreshCw size={14} className="composer-workspace-menu-note" aria-hidden="true" />}
                   {option.note && <span className="composer-workspace-menu-note composer-workspace-menu-hint">{option.note}</span>}
                   {elsewhere && <ChevronRight size={14} aria-hidden="true" />}
-                  {option.active && (!option.note || option.fix) && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                  {option.active && !option.note && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>
               )
             })}

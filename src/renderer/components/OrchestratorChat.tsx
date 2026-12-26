@@ -95,7 +95,7 @@ import { nativeSubagentOverChat, useNativeSubagentViewStore } from '../stores/na
 import { isRunningSubagent, isWorkingSubagent, type SubagentForkRequest } from '../../shared/subagents'
 import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import { stopAllSubagents } from './sideCard/lineageLogic'
-import { CannotWriteNotice } from './CannotWriteNotice'
+import { CannotWrite } from './CannotWrite'
 import { RemoteSubagentNotice } from './RemoteSubagentNotice'
 import { isWatchOnlyThread, NativeHelperNotice } from './NativeHelperNotice'
 import { mousseToUIMessages, chatStatusFromTurn, reuseUIMessages } from '../chat/adapters/mousseToUI'
@@ -508,7 +508,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A new chat there is made as soon as its first message has text, so that computer makes its worktree while it is typed.
   const typing = input.trim().length > 0
   const remoteNode = (remoteDraft ? workspace.node : activeThread?.node) as NodeId | undefined
-  // The computer the chat runs on, or would, does not let this one work there: the composer takes nothing and says why.
+  // The computer the chat runs on, or would, does not let this one work there: a line says so where the composer would be.
   const cannotWrite = cannotRunOn(remoteNode, runOnDevices)
   const prepares = remoteDraft && typing && !cannotWrite
   useEffect(() => {
@@ -2997,7 +2997,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const modeUnread = !remoteMode && !defaultModeKnown && !pickedMode && (createsThread ? !remembered?.permissionMode && !lastPickedMode : !activeThread?.permissionMode && !(ownEmptyThread && lastPickedMode))
   const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
   const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
-  const permissionPickDisabled = Boolean(cannotWrite) || firstSendShown || workspacePending || (composerWorking && sendingFirst)
+  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst)
   // First messages waiting in Send for that computer's rules (`handleSend`): woken once they are read, or told no when
   // the chat goes away.
   const remoteRulesWaiters = useRef(new Set<(read: boolean) => void>())
@@ -3345,8 +3345,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             onError={setSendError}
           />
         )}
+            {cannotWrite && remoteNode ? <CannotWrite node={remoteNode} why={cannotWrite} /> : (
             <ChatComposer
-              disabled={workspacePending || !workspaceReady || watchOnly}
+              disabled={workspacePending || !workspaceReady || isWatchOnlyThread(activeThread)}
               input={composerHeld ? '' : input}
               onInputChange={takeComposerDraft}
               draftKey={activeThreadId ?? '__blank__'}
@@ -3373,7 +3374,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               onOpenSkillsSettings={remoteNode ? null : undefined}
               // A subagent on another computer shows the model it runs on there, once that computer said it, and never one of its own.
               run={activeThread?.runsOn && !activeThread.modelOverride ? undefined : {
-                modelReadOnly: Boolean(activeThread?.runsOn || cannotWrite),
+                modelReadOnly: Boolean(activeThread?.runsOn),
                 providers,
                 selectedProviderId,
                 selectedInstanceId,
@@ -3414,7 +3415,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               lastPrompt={lastPrompt}
               {...(voiceChatSource ? { voiceSession: voiceChat } : {})}
               banner={<>
-                <CannotWriteNotice node={remoteNode} why={cannotWrite} />
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
                 {!newChat && activeThreadId && <ComposerTakeaways threadId={activeThreadId} subagents={threadSubagents} />}
@@ -3442,6 +3442,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 onSubmit: () => void handleReviewSendRef.current()
               } : undefined}
             />
+            )}
         {newThreadSettings && (
           <ComposerThreadSettings
             key={`${newThreadKey}:settings`}

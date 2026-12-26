@@ -466,8 +466,8 @@ describe('a computer this one may not work on', () => {
     read: ['Read-only', 'This computer is Read-only on Mac mini'],
     off: ['No access', 'Mac mini hasn’t given this computer access']
   }
-  const composer = () => document.querySelector<HTMLTextAreaElement>('textarea')!
-  const notice = () => document.querySelector('.composer-banner')?.textContent ?? ''
+  const composer = () => document.querySelector<HTMLTextAreaElement>('textarea')
+  const notice = () => document.querySelector('.cannot-write')?.textContent ?? ''
   const here = { projectId: 'web', worktreeEnabled: false }
   const there = { projectId: infra.id, node: MINI as never, worktreeEnabled: false }
 
@@ -517,40 +517,45 @@ describe('a computer this one may not work on', () => {
       expect(useAppStore.getState().composerWorkspaceDrafts.__blank__?.projectId).toBe(projectId)
     }, 60_000)
 
-    it('greys the message box of a new chat already set to run there', async () => {
+    it('shows why, and no message box, in a new chat already set to run there', async () => {
       await mountChat(there, { level })
       useAppStore.getState().setComposerDraft(DRAFT, 'typed before')
       await settle()
-      expect(composer().disabled).toBe(true)
+      expect(composer()).toBeNull()
       expect(notice()).toContain(reason)
       // Nothing is made there for the words that wait.
       expect(created).toEqual([])
-      // Another computer is one pick away.
+      // Another computer is one pick away, and the one it is set to has no tick: it can't be picked.
       expect(labelled('Run on').disabled).toBe(false)
+      await act(async () => labelled('Run on').click())
+      const row = document.querySelector<HTMLElement>(`[role="menu"] [data-node="${MINI}"]`)!
+      expect(row.textContent).toBe(`Mac mini${note}`)
+      expect(row.querySelector('.composer-workspace-menu-check')).toBeNull()
+      expect(row.getAttribute('role')).toBe('menuitem')
       expect(labelled('Project').disabled).toBe(false)
     }, 60_000)
 
-    it('greys the message box of its threads, which can still be read', async () => {
+    it('shows why, and no message box, in its threads, which can still be read', async () => {
       const thread = { ...started(`${MINI}:t1`, infra.id, now), node: MINI }
       setUp(here, { level })
       useAppStore.setState({ activeThreadId: thread.id, threads: [thread], messages: [{ id: 'm1', role: 'user', content: 'First', timestamp: now }] } as never)
       await act(async () => root.render(createElement(OrchestratorChat)))
       await settle()
-      expect(composer().disabled).toBe(true)
+      expect(composer()).toBeNull()
       expect(notice()).toContain(reason)
       // It opens again without a reload.
       await act(async () => useComputersStore.setState((state) => ({
         devices: state.devices.map((device) => ({ ...device, there: { kind: 'level', level: 'full', isMe: false, raise: [], ask: { state: 'none' } } as never }))
       })))
       await settle()
-      expect(composer().disabled).toBe(false)
+      expect(composer()!.disabled).toBe(false)
       expect(notice()).toBe('')
     }, 60_000)
   })
 
   it('changes nothing at Full', async () => {
     await mountChat(there, { level: 'full' })
-    expect(composer().disabled).toBe(false)
+    expect(composer()!.disabled).toBe(false)
     expect(notice()).toBe('')
     await openMenu()
     expect(menuRow(infra.id).getAttribute('aria-disabled')).toBeNull()
