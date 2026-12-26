@@ -6,10 +6,11 @@
  * mounted as a person uses it, with only the daemon stubbed; both on real daemons is `peopleOnServices.test.ts`.
  */
 import { act, createElement } from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DevicesHost } from '../../src/mms/bridge/routed/devicesHost'
 import type { PeerRow } from '../../src/mms/bridge/peers'
 import type { NodeId } from '../../src/shared/net'
+import type { DeviceActivity } from '../../src/shared/bridge/deviceActivity'
 import type { RemoteDevicesView } from '../../src/shared/bridge/remoteDevices'
 import type { AccessThere } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
@@ -60,6 +61,7 @@ const told = (devices: NetEngineDevice[], more: Partial<PeerRow> = {}): Promise<
 let view: PeopleView
 let links: RemoteDevicesView
 let page: ReturnType<typeof daemon>
+let activity: DeviceActivity | undefined
 const lists = (devices: string) =>
   useComputerProjectsStore.setState({
     lists: Object.fromEntries(['nod_mac', 'nod_old', 'nod_ravi'].map((node) => [node, { node, kind: 'ready', revision: 1, live: true, ...(node === 'nod_old' ? {} : { devices }) }])) as never
@@ -72,6 +74,8 @@ const thisOne = () => {
     'people.place': () => (view = { ...view, unplaced: [] }),
     'people.change': there,
     'people.remove': there,
+    'people.activity': () => activity ?? Promise.reject(new Error('offline')),
+    'people.clearRules': ({ ruleId }) => ({ removed: 1, rules: ruleId ? activity!.rules.filter(({ rule }) => rule.id !== ruleId) : [] }),
     'bridge.nodes': () => ({ nodes: COMPUTERS.map(({ node, name }) => ({ node, name, self: false, revoked: false, caps: ['read'], kind: 'computer', state: 'open', source: 'engine', computerStatus: ONLINE })) })
   })
   // What each computer's lists said: Old PC's don't name this page (older Mousse).
@@ -80,6 +84,7 @@ const thisOne = () => {
 
 beforeEach(async () => {
   view = people()
+  activity = undefined
   links = await told([device({ node: LAPTOP, name: 'Laptop' })])
   thisOne()
 })
@@ -133,6 +138,46 @@ describe('Settings → Devices of another computer', () => {
     await click(button('Remove', popup('Remove Laptop')))
     expect(sent('people.remove')).toEqual([{ node: 'nod_mac', device: LAPTOP }])
     expect([...sent('netEngine.remove'), ...sent('bridge.revoke')]).toEqual([])
+  })
+
+  it('shows what a person did there in the words of that computer, and asks it again only when it opens', async () => {
+    const rule = (id: string) => ({ threadId: 'nod_mac:t1', threadName: 'Release notes', rule: { id, permissionKey: 'bash', action: 'command' as const, summary: `npm run ${id}`, grantedUnder: 'full' as const, active: true, createdAt: '' } })
+    // Its clock is an hour behind.
+    const now = Date.now() - 3_600_000
+    activity = {
+      now, since: 0, uncertain: 0, refused: 0, counts: [{ method: 'people.change', count: 1 }],
+      entries: [{ at: now - 120_000, device: 'Laptop', method: 'pty.first_open', kind: 'change', outcome: 'ok', thread: { id: 'nod_mac:t1', name: 'Release notes' } }],
+      reads: { calls: 3, bytes: 2048, hours: [] }, rules: [rule('build'), rule('test')]
+    }
+    view.people[1]!.devices.push({ ...view.people[1]!.devices[0]!, device: 'nod_ipad', name: 'iPad' })
+    await pick()
+    const timers = vi.spyOn(globalThis, 'setInterval')
+    await click(document.querySelector<HTMLElement>('button[title="Ravi: level, projects and what they did on Mac mini"]'))
+    const panel = () => document.querySelector<HTMLElement>('.pp-panel')!
+    expect(text(panel())).toContain('Last 7 days: Changed who may do what on Mac mini (2.0 KiB read)')
+    await click(button('Show', panel()))
+    expect(text(panel())).toContain('2m agoOpened its first terminal on Mac mini in Release notes · Laptop')
+    expect(text(panel())).not.toMatch(/\bhere\b|this computer/)
+    expect(timers.mock.calls.filter(([, ms]) => ms === 10_000)).toEqual([])
+    timers.mockRestore()
+
+    await click([...panel().querySelectorAll('button')].filter((item) => text(item) === 'Clear')[1])
+    expect(sent('people.clearRules')).toEqual([{ node: 'nod_mac', person: 'p-ravi', threadId: 'nod_mac:t1', ruleId: 'test' }])
+    expect(text(panel())).toContain('npm run build')
+    expect(text(panel())).not.toContain('npm run test')
+    await click(button('Clear all', panel()))
+    expect(sent('people.clearRules').at(-1)).toEqual({ node: 'nod_mac', person: 'p-ravi' })
+    expect(text(panel())).not.toContain('Runs without asking')
+    expect(sent('people.activity')).toEqual([{ node: 'nod_mac', person: 'p-ravi' }])
+
+    // Somebody else's computer: its owner's devices are read, and nothing is cleared.
+    view = { ...view, mayChange: false }
+    await act(async () => lists('d2'))
+    await flush()
+    await click(document.querySelector<HTMLElement>('button[title="What its owner’s devices did on Mac mini"]'))
+    await click(button('Show', panel()))
+    expect(text(panel())).toContain('npm run build')
+    expect(['Clear', 'Clear all'].filter((label) => button(label, panel()))).toEqual([])
   })
 
   it.each<[string, () => void, string, string]>([

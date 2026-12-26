@@ -36,7 +36,11 @@ export const PEOPLE_METHODS = [
   /** `{ change: PeopleChange }` → `PersonEnds`: what that change would end. It changes nothing. */
   'people.ends',
   /** `{ device }` → `PeopleView`. Ends every pairing with the device. */
-  'people.remove'
+  'people.remove',
+  /** `{ person }` → `DeviceActivity`: what they did there lately, and the "Always" rules they made. */
+  'people.activity',
+  /** `{ person, threadId?, ruleId? }` → `DeviceRulesCleared`. One of those rules, by its thread and its id, or all of them. */
+  'people.clearRules'
 ] as const
 export type PeopleMethod = (typeof PEOPLE_METHODS)[number]
 
@@ -93,10 +97,7 @@ export interface PeopleView {
   mayChange: boolean
 }
 
-/**
- * `bridge.activity` and `bridge.clearDeviceRules` take `{ person }` (or `{ node }` for one device nobody has placed) and
- * answer for all of the person's devices. Each entry names its device.
- */
+/** One thing a person did (`people.activity`), with the name of the device they did it on. */
 export interface PersonActivityEntry {
   device: string
 }

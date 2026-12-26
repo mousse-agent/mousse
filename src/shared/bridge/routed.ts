@@ -1146,6 +1146,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'people.place': write('computer', ['device', 'whose', 'clientRequestId'], KEYS, { required: ['device', 'whose'] }),
   'people.change': write('computer', ['person', 'name', 'level', 'projects', 'clientRequestId'], KEYS, { required: ['person'] }),
   'people.remove': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
+  // What a person did there and the "Always" rules they made, less anything of a private thread (`PeopleHost`).
+  'people.activity': read('computer', ['person'], KEYS, { required: ['person'] }),
+  'people.clearRules': write('computer', ['person', 'threadId', 'ruleId', 'clientRequestId'], KEYS, { required: ['person'] }),
   // How that computer is connected to each of its devices, as its own Devices page draws it, without keys, addresses or
   // SSH records (`shared/bridge/remoteDevices.ts`). Full reads it, as it does the people. Never an agent's either.
   'devices.read': read('computer', [], KEYS, { version: 3 }),

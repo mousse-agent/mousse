@@ -105,8 +105,8 @@ export function daemon(initial: Partial<NetEngineStatus> = {}, answers: Record<s
         return people()
       case 'net.status':
         return { enabled: false }
-      case 'bridge.activity':
-        return { entries: [], rules: [], counts: [], uncertain: 0, refused: 0, reads: { calls: 0, bytes: 0, hours: [] } }
+      case 'people.activity':
+        return { now: Date.now(), entries: [], rules: [], counts: [], uncertain: 0, refused: 0, reads: { calls: 0, bytes: 0, hours: [] } }
       default:
         return state.status
     }
