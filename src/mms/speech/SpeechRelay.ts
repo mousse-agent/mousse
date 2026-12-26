@@ -68,11 +68,13 @@ interface Recording {
   bytes: number
   /** The device said this is all of it. */
   end: boolean
-  /** Who had the device when it began, and who has it now. */
+  /** Who had the device when it began (`holder`), and who has it now. */
   begunBy: string
   whose: () => string
   /** The device changed hands: nothing of it is heard or told any more, and it stays here so that it is not begun again. */
   stopped?: true
+  /** The no for the device then (`refusedAtEnd`). */
+  no?: Promise<PhoneSpeechRefusal>
   as?: (data: unknown) => unknown
   /** The window's work; absent until the words are asked for. */
   job?: { answer: Promise<unknown>; stop(): void }
@@ -106,7 +108,7 @@ export interface SpeechSubmitOptions {
 const EMPTY_WAIT: SpeechWaitResult = { jobs: [], cancelled: [] }
 const CHANGED_HANDS: PhoneSpeechRefusal = { ok: false, code: 'failed', error: 'This recording was stopped, because whose device this is has changed. Say it again.', stopped: true }
 /** Recordings whose first person is remembered after they are let go: a device can come back to one much later. */
-const REMEMBERED = 500
+const REMEMBERED = 10_000
 
 /**
  * Hands phone speech requests to an open Mousse window of the same profile and carries the
@@ -121,6 +123,8 @@ export class SpeechRelay {
   private readonly recordings = new Map<string, Recording>()
   /** By recording, who had its device when it began. */
   private readonly begunBy = new Map<string, string>()
+  /** By device, how often it changed hands: one that comes back to a person is not as it was before. */
+  private readonly handovers = new Map<string, number>()
   private lastWaitAt: number
   private ended = false
 
@@ -306,7 +310,7 @@ export class SpeechRelay {
     options.signal.addEventListener('abort', cancel, { once: true })
     try {
       const answer = await Promise.race([recording.job?.answer, left])
-      return this.changedHands(recording) ? await Promise.race([this.refusedAtEnd(recording), left]) : answer && this.sent(recording, answer)
+      return this.changedHands(recording) ? await Promise.race([(recording.no ??= this.refusedAtEnd(recording)), left]) : answer && this.sent(recording, answer)
     } finally {
       options.signal.removeEventListener('abort', cancel)
     }
@@ -393,10 +397,20 @@ export class SpeechRelay {
     if (recording) this.dropUpload(recording)
   }
 
+  /** `node` is somebody else's from now on: what is being recorded on it ends at once. */
+  handedOver(node: string): void {
+    this.handovers.set(node, (this.handovers.get(node) ?? 0) + 1)
+    for (const recording of [...this.recordings.values()]) if (recording.node === node) this.changedHands(recording)
+  }
+
+  private holder(node: string, whose: () => string): string {
+    return `${whose()} ${this.handovers.get(node) ?? 0}`
+  }
+
   /** Whether the device is somebody else's than when the recording began; then its work ends here, for good. */
   private changedHands(recording: Recording): boolean {
     if (recording.stopped) return true
-    if (recording.whose() === recording.begunBy) return false
+    if (this.holder(recording.node, recording.whose) === recording.begunBy) return false
     recording.stopped = true
     recording.words = undefined
     this.letGo(recording)
@@ -433,13 +447,13 @@ export class SpeechRelay {
   }
 
   private startRecording(key: string, node: string, whose: () => string): Recording | undefined {
-    const open = [...this.recordings.values()].filter((entry) => entry.node === node && !entry.settled)
-    if (open.length >= PHONE_SPEECH_MAX_UPLOADS) return undefined
-    const begunBy = this.begunBy.get(key) ?? whose()
+    const begunBy = this.begunBy.get(key) ?? this.holder(node, whose)
     if (!this.begunBy.has(key)) {
       this.begunBy.set(key, begunBy)
       if (this.begunBy.size > REMEMBERED) this.begunBy.delete(this.begunBy.keys().next().value!)
     }
+    const open = [...this.recordings.values()].filter((entry) => entry.node === node && !entry.settled)
+    if (open.length >= PHONE_SPEECH_MAX_UPLOADS) return undefined
     const recording: Recording = {
       key, node, begunBy, whose, parts: [], read: 0, bytes: 0, end: false, settled: false, waiting: new Set(), idle: { cancel: () => undefined }
     }
@@ -493,7 +507,8 @@ export class SpeechRelay {
 
   private touch(recording: Recording): void {
     recording.idle.cancel()
-    const ms = recording.end && !recording.settled ? PHONE_SPEECH_WORK_MS : PHONE_SPEECH_IDLE_MS
+    // One that changed hands waits for the device's end as long as the device sends.
+    const ms = (recording.end ? !recording.settled : recording.stopped) ? PHONE_SPEECH_WORK_MS : PHONE_SPEECH_IDLE_MS
     recording.idle = this.clock.setTimeout(() => this.dropUpload(recording), ms)
   }
 

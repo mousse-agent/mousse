@@ -382,6 +382,9 @@ export class BridgeProfileService {
         // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
         routes.pages.dropAll()
       }),
+      rt.people.onChange(({ before, after, nodes }) => {
+        if (before.id !== after?.id) for (const node of nodes) services.speechRelay.handedOver(node)
+      }),
       // Every window of this computer reads its people again, whoever changed them.
       rt.people.onChange(() =>
         services.events.emit({

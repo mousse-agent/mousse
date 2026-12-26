@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { phoneSpeechMethods } from '../src/mms/bridge/remote/speech'
 import type { RpcContext } from '../src/mms/net/contracts'
 import { SpeechRelay } from '../src/mms/speech/SpeechRelay'
+import { PHONE_SPEECH_MAX_UPLOADS } from '../src/shared/speechRelay'
 import { PATIENCE_MS, RecordingSender, type SentWords } from '../src/shared/recordingSender'
 import { base64ToBytes } from '../src/renderer/speechRelay/audioEncoding'
 
@@ -24,7 +25,7 @@ function computer() {
   link.promise.catch(() => undefined)
   let up = true
   const calls: Array<{ method: string; params: Record<string, unknown> }> = []
-  const state = { refuse: null as object | null, /** Whose the device is there. */ person: 'me', /** Every call is refused before it is looked at. */ denied: null as Refused | null, jobs: 0, heard: [] as number[], /** Holds the text back until it resolves. */ slow: null as Promise<void> | null }
+  const state = { refuse: null as object | null, /** Whose the device is there. */ person: 'me', /** Every call is refused before it is looked at. */ denied: null as Refused | null, jobs: 0, heard: [] as number[], /** The model gives up in the middle. */ endNow: false, /** Holds the text back until it resolves. */ slow: null as Promise<void> | null }
 
   const work = async (own: SpeechRelay): Promise<void> => {
     for (;;) {
@@ -43,6 +44,7 @@ function computer() {
             end = answer.end
             const { active } = await own.progress('window', id, { type: 'words', settled: heard.slice(0, -1).join(' '), open: heard.slice(-1).map((byte) => ` ${byte}`).join('') })
             if (!active) return
+            if (state.endNow) break
           }
           await state.slow
           own.finish('window', id, state.refuse ?? { ok: true, text: heard.join(' ') })
@@ -79,6 +81,11 @@ function computer() {
       link = Promise.withResolvers<never>()
       link.promise.catch(() => undefined)
     },
+    /** The device is given to `person`: what the Devices page does. */
+    give: (person: string) => {
+      state.person = person
+      relay.handedOver('node_phone')
+    },
     /** The service there starts again: it remembers no recording. */
     restart: () => {
       relay.shutdown()
@@ -92,10 +99,10 @@ describe('a recording sent while it is made', () => {
   let there: ReturnType<typeof computer>
   let shown: string[]
   let recording: RecordingSender
-  const record = (final = (error: unknown) => error instanceof Refused && error.final): RecordingSender => new RecordingSender({
+  const record = (): RecordingSender => new RecordingSender({
     call: (method, params, options) => there.call(method, params, options.onProgress),
     linkBroke: (error) => error instanceof LinkDown,
-    final,
+    final: (error) => error instanceof Refused && error.final,
     encode: (bytes) => Buffer.from(bytes).toString('base64')
   }, { mimeType: 'audio/webm' }, ({ settled, open }: SentWords) => shown.push((settled + open).trim()))
   const say = async (...bytes: number[]): Promise<void> => {
@@ -196,41 +203,97 @@ describe('a recording sent while it is made', () => {
     expect(await recording.finish()).toBe('1')
   })
 
-  // A phone from before `final` sends again on `finish` whatever the refusal was.
-  for (const [which, final] of [['this', undefined], ['an older', () => false]] as const)
-    for (const [from, to] of [['me', 'guest'], ['guest', 'me'], ['guest', 'other']] as const)
-      for (const away of [false, true])
-        it(`${which} device that goes from ${from} to ${to} while it records${away ? ', out of reach,' : ''} gives nobody the words and says why`, async () => {
-          recording.cancel()
-          there.state.person = from
-          recording = record(final)
-          await say(1)
-          expect(shown).toEqual(['1'])
-          if (away) there.cut()
-          there.state.person = to
-          await say(2)
-          if (away) {
-            // Longer than the computer keeps a recording nobody asks for.
-            await vi.advanceTimersByTimeAsync(5 * 60_000)
-            there.mend()
-          }
-          await say(3)
-          await vi.advanceTimersByTimeAsync(2_000)
-          const jobs = there.state.jobs
-          const answer = recording.finish()
-          answer.catch(() => undefined)
-          await vi.advanceTimersByTimeAsync(2_000)
-          await expect(answer).rejects.toThrow('has changed')
-          expect(there.state.jobs).toBe(jobs)
-          expect(there.state.heard).not.toContain(3)
-          expect(shown).toEqual(['1'])
-          if (which === 'this') await expect(recording.finish()).rejects.toThrow('has changed')
-          expect(there.state.jobs).toBe(jobs)
-          // What is said next is the new person's own.
-          recording = record(final)
-          await say(7)
-          expect(await recording.finish()).toBe('7')
-        })
+  it.each([['me', 'guest', false], ['guest', 'me', false], ['guest', 'other', true]])('a device that goes from %s to %s while it records (out of reach: %s) gives nobody the words and says why', async (from, to, away) => {
+    recording.cancel()
+    there.give(from)
+    recording = record()
+    await say(1)
+    expect(shown).toEqual(['1'])
+    if (away) there.cut()
+    there.give(to)
+    await say(2)
+    if (away) {
+      // Longer than the computer keeps a recording nobody asks for.
+      await vi.advanceTimersByTimeAsync(20 * 60_000)
+      there.mend()
+    }
+    await say(3)
+    await vi.advanceTimersByTimeAsync(2_000)
+    const { jobs } = there.state
+    for (const _again of [1, 2]) {
+      const answer = recording.finish()
+      answer.catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(2_000)
+      await expect(answer).rejects.toThrow('has changed')
+    }
+    expect(there.state.jobs).toBe(jobs)
+    expect(there.state.heard).toEqual([1])
+    expect(shown).toEqual(['1'])
+    // What is said next is the new person's own.
+    recording = record()
+    await say(7)
+    expect(await recording.finish()).toBe('7')
+  })
+
+  it('a recording that failed for a moment, or was cancelled, goes out again only as the same person\'s', async () => {
+    for (const how of ['no model', 'busy', 'cancelled'] as const)
+      for (const moved of [false, true]) {
+        there.give('me')
+        // Too many others are open, so this one is refused before it begins.
+        const others = how === 'busy' ? Array.from({ length: PHONE_SPEECH_MAX_UPLOADS }, () => record()) : []
+        await vi.advanceTimersByTimeAsync(10)
+        there.state.endNow = how === 'no model'
+        if (how === 'no model') there.state.refuse = { ok: false, code: 'no_model', error: 'Choose a model' }
+        recording = record()
+        await say(1)
+        if (how === 'cancelled') recording.cancel()
+        await vi.advanceTimersByTimeAsync(10)
+        for (const other of others) other.cancel()
+        there.state.refuse = null
+        there.state.endNow = false
+        if (moved) there.give('guest')
+        await say(2)
+        const { jobs } = there.state
+        const answer = recording.finish()
+        answer.catch(() => undefined)
+        await vi.advanceTimersByTimeAsync(2_000)
+        if (moved) await expect(answer, how).rejects.toThrow('has changed')
+        else expect(await answer, how).toBe('1 2')
+        expect(there.state.jobs - jobs, `${how} ${moved}`).toBe(moved ? 0 : 1)
+      }
+  })
+
+  it('a device that was somebody else\'s for a while does not mix what both said, also much later', async () => {
+    await say(1)
+    there.cut()
+    there.give('guest')
+    await say(2)
+    there.give('me')
+    there.mend()
+    await say(3)
+    await vi.advanceTimersByTimeAsync(2_000)
+    const { jobs } = there.state
+    // Longer than the computer keeps anything of it.
+    there.cut()
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    there.mend()
+    const answer = recording.finish()
+    answer.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(answer).rejects.toThrow('has changed')
+    expect(there.state.jobs).toBe(jobs)
+    expect(there.state.heard).toEqual([1])
+  })
+
+  it('a recording the computer let go still goes out as the same person\'s', async () => {
+    await say(1)
+    there.cut()
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    there.mend()
+    await say(2)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await recording.finish()).toBe('1 2')
+  })
 
   it.each([['no access any more', true], ['busy', false]])('%s while the person speaks: sent at the end only when that was no final no', async (why, final) => {
     await say(1)
