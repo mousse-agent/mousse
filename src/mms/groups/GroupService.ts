@@ -190,6 +190,13 @@ function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabil
   )
 }
 
+type WatchAck = Omit<GroupWatchReply, 'groupId'> & {
+  resumes: boolean
+  watchId?: string
+  mentions: boolean
+  readSync: boolean
+}
+
 type Pending = {
   id: number
   events: PassNeeded[]
@@ -350,25 +357,17 @@ class Session {
 
   async watch(
     { shown: _shown, ...all }: GroupWatchInput,
-    signal?: AbortSignal,
+    install: (ack: WatchAck) => void,
+    signal: AbortSignal,
     from?: WatchFrom
-  ): Promise<{
-    channels: GroupWatchReply['channels']
-    revision?: string
-    notLive?: GroupNotLive
-    resumes: boolean
-    watchId?: string
-    mentions: boolean
-    readSync: boolean
-    events: PassNeeded[]
-  }> {
+  ): Promise<PassNeeded[]> {
     const {
       result: { capabilities }
     } = await this.ready
     if (this.stopped) throw failure()
     if (!capabilities.includes(GROUP_WATCH)) throw failure('unsupported')
     // A window that closed meanwhile must not take one of the client's slots.
-    if (signal?.aborted) throw failure()
+    if (signal.aborted) throw failure()
     // Opt into live mention markers only when the child advertised `groups.watch.mentions`.
     const mentions = (capabilities as string[]).includes('groups.watch.mentions')
     // Opt into read-sync events only for clients that support Slice 5/9 discovery+read-sync (avoids unknown-field
@@ -391,20 +390,27 @@ class Session {
           }
         : {})
     }
-    const { result: ack, events } = await this.exchange(GROUP_WATCH, request, (value) => validWatchAck(input, value), () =>
-      signal?.aborted ? failure() : undefined
-    )
-    if (this.stopped) throw failure()
-    return {
-      channels: ack.channels.map(({ floor: _floor, ...channel }) => channel),
-      ...(ack.revision ? { revision: ack.revision } : {}),
-      ...(ack.notLive ? { notLive: ack.notLive } : {}),
-      resumes,
-      ...(ack.watchId ? { watchId: ack.watchId } : {}),
-      mentions,
-      readSync,
-      events
-    }
+    return new Promise((resolve, reject) => {
+      this.enqueue(GROUP_WATCH, request, {
+        hold: () => (signal.aborted ? failure() : undefined),
+        reject,
+        accept(ack, events) {
+          if (!validWatchAck(input, ack)) throw failure()
+          // The next frame in this pipe read can already be a change or a revocation for this watch.
+          // Install the reply while parsing it, before the caller's promise can resume.
+          install({
+            channels: ack.channels.map(({ floor: _floor, ...channel }) => channel),
+            revision: ack.revision,
+            notLive: ack.notLive,
+            watchId: ack.watchId,
+            resumes,
+            mentions,
+            readSync
+          })
+          resolve(events)
+        }
+      })
+    })
   }
 
   /**
@@ -468,12 +474,14 @@ class Session {
     }
     const request = this.queue[0]
     if (this.stopped || this.timer || !request || !frame) return
+    // Hello opens the profile and can rewrite it once after an upgrade. Allow the client's full startup deadline.
+    const timeoutMs = request.id === 1 ? 45_000 : 35_000
     this.timer = setTimeout(() => {
       console.warn('[groups] request timed out; stopping client', {
         op: request.id === 1 ? 'hello' : 'request'
       })
       this.stop()
-    }, request.id === 1 ? 5000 : 35000)
+    }, timeoutMs)
     try {
       this.child.stdin.write(frame)
     } catch {
@@ -898,9 +906,8 @@ export class GroupService {
         channels: watchInput.channelIds.map((channelId) => ({ channelId, head: '0' })),
         windows: new Map(),
         shown: new Map(),
-        ready: this.startWatch(session, watchInput, cancel.signal).then(
-          (ack) => {
-            this.acked(created, ack)
+        ready: this.startWatch(session, watchInput, cancel.signal, (ack) => this.acked(created, ack)).then(
+          () => {
             // The windows hear that it is live first.
             queueMicrotask(() => this.mayWorkNow(input.groupId))
           },
@@ -1045,9 +1052,9 @@ export class GroupService {
       pushed.reason === 'reset'
         ? { groupId: pushed.groupId, channelId: pushed.channelId, reason: 'message', head: pushed.floor }
         : pushed
-    if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
     // Another watch of this Group (an old one ending): not this one's.
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
+    if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
     if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
       return true
     if (event.reason === 'read' && !watch.readSync) return true
@@ -1097,7 +1104,7 @@ export class GroupService {
     }
   }
 
-  private acked(watch: Watch, ack: Awaited<ReturnType<Session['watch']>>) {
+  private acked(watch: Watch, ack: WatchAck) {
     watch.channels = ack.channels
     watch.revision = ack.revision
     watch.notLive = ack.notLive
@@ -1133,12 +1140,18 @@ export class GroupService {
     }, event)
   }
 
-  private async startWatch(session: Session, input: GroupWatchInput, signal: AbortSignal, from?: WatchFrom) {
+  private async startWatch(
+    session: Session,
+    input: GroupWatchInput,
+    signal: AbortSignal,
+    install: (ack: WatchAck) => void,
+    from?: WatchFrom
+  ) {
     for (let attempt = 0; ; attempt++) {
       try {
-        const ack = await session.watch(structuredClone(input), signal, from)
-        if (ack.events.length && this.broker) void this.broker(ack.events).catch(() => undefined)
-        return ack
+        const events = await session.watch(structuredClone(input), install, signal, from)
+        if (events.length && this.broker) void this.broker(events).catch(() => undefined)
+        return
       } catch (error) {
         if (
           error instanceof Refused &&
@@ -1215,32 +1228,31 @@ export class GroupService {
           watch.leaving
         )
           return
-        // Its frames can follow the reply at once, before the reply is handled here: they are not another watch's.
-        watch.watchId = undefined
         const was = { channels: watch.channels, revision: watch.revision }
         const wasNotLive = watch.notLive
-        const ack = await this.startWatch(session, watch.input, watch.cancel.signal, was)
-        if (this.disposed || this.session !== session || this.watches.get(groupId) !== watch) return
-        this.acked(watch, ack)
-        watch.passRenewals = 0
-        // Every window of the Group hears which channels are covered now, also after the server was updated.
-        if (wasNotLive || ack.notLive)
-          this.deliver(watch, {
-            groupId,
-            reason: 'coverage',
-            channelIds: ack.channels.map((c) => c.channelId),
-            ...(ack.notLive ? { notLive: ack.notLive } : {})
-          })
-        for (const { channelId, head, maxRead } of ack.channels) {
-          const prev = was.channels.find((c) => c.channelId === channelId)
-          if (!prev) this.deliver(watch, { groupId, channelId, reason: 'message', head, begins: true })
-          else if (BigInt(head) > BigInt(prev.head)) this.deliver(watch, { groupId, channelId, reason: 'message', head })
-          if (maxRead !== undefined && prev?.maxRead !== undefined && BigInt(maxRead) > BigInt(prev.maxRead))
-            this.deliver(watch, { groupId, channelId, reason: 'read', maxRead })
-        }
-        if (then) this.deliver(watch, then)
-        else if (ack.revision && ack.revision !== was.revision)
-          this.deliver(watch, { groupId, reason: 'revision', revision: ack.revision })
+        await this.startWatch(session, watch.input, watch.cancel.signal, (ack) => {
+          if (this.disposed || this.session !== session || this.watches.get(groupId) !== watch) return
+          this.acked(watch, ack)
+          watch.passRenewals = 0
+          // Every window of the Group hears which channels are covered now, also after the server was updated.
+          if (wasNotLive || ack.notLive)
+            this.deliver(watch, {
+              groupId,
+              reason: 'coverage',
+              channelIds: ack.channels.map((c) => c.channelId),
+              ...(ack.notLive ? { notLive: ack.notLive } : {})
+            })
+          for (const { channelId, head, maxRead } of ack.channels) {
+            const prev = was.channels.find((c) => c.channelId === channelId)
+            if (!prev) this.deliver(watch, { groupId, channelId, reason: 'message', head, begins: true })
+            else if (BigInt(head) > BigInt(prev.head)) this.deliver(watch, { groupId, channelId, reason: 'message', head })
+            if (maxRead !== undefined && prev?.maxRead !== undefined && BigInt(maxRead) > BigInt(prev.maxRead))
+              this.deliver(watch, { groupId, channelId, reason: 'read', maxRead })
+          }
+          if (then) this.deliver(watch, then)
+          else if (ack.revision && ack.revision !== was.revision)
+            this.deliver(watch, { groupId, reason: 'revision', revision: ack.revision })
+        }, was)
       } catch (error) {
         if (this.watches.get(groupId) !== watch) return
         this.watches.delete(groupId)

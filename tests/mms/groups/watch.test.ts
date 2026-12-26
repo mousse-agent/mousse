@@ -824,14 +824,23 @@ describe('a client whose watches resume', () => {
     says(child, '1', { reason: 'ended', error: 'unwatched' })
     await settle()
     expect(child.requests.at(-1)!.input).toMatchObject({ channelIds: [ids[0], ids[1]], cursors: { [ids[0]]: '5' }, revision: '8' })
-    await answer(child, '2', { revision: '8', channels: [{ channelId: ids[0], head: '5' }, { channelId: ids[1], head: '1' }] })
+    // The replacement and both channels' next messages arrive in the same pipe read.
+    const channels = [{ channelId: ids[0], head: '5' }, { channelId: ids[1], head: '1' }]
+    child.stdout.emit('data', Buffer.concat([
+      jsonFrame({ re: child.requests.at(-1)!.id, result: { groupId, watchId: '2', revision: '8', channels } }),
+      jsonFrame({ ev: 'groups.changed', groupId, watchId: '2', channelId: ids[1], reason: 'message', head: '2' }),
+      jsonFrame({ ev: 'groups.changed', groupId, watchId: '2', channelId: ids[0], reason: 'message', head: '6' })
+    ]))
+    await settle()
     expect(events).toEqual([
       { groupId, channelId: ids[0], reason: 'message', head: '5' },
       { groupId, channelId: ids[1], reason: 'message', head: '1', begins: true },
-      { groupId, reason: 'revision', revision: '8', channelsAdded: [ids[1]] }
+      { groupId, reason: 'revision', revision: '8', channelsAdded: [ids[1]] },
+      { groupId, channelId: ids[1], reason: 'message', head: '2' },
+      { groupId, channelId: ids[0], reason: 'message', head: '6' }
     ])
-    says(child, '2', { channelId: ids[1], reason: 'message', head: '2' })
-    expect(events.at(-1)).toEqual({ groupId, channelId: ids[1], reason: 'message', head: '2' })
+    const current = await groups.watch({ groupId, channelIds: [ids[0], ids[1]] }, 'w2', vi.fn())
+    expect(current.channels).toEqual([{ channelId: ids[0], head: '6' }, { channelId: ids[1], head: '2' }])
     await groups.close()
   })
 

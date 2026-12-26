@@ -795,9 +795,12 @@ const api = {
     /** `root`: an absolute folder the Files panel browses instead of the thread's (this computer's window only). */
     listDir: (dirPath?: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileEntry[]> =>
       invoke('fs:listDir', dirPath, projectId, threadId, root),
-    /** `folder`: the one an open file was read in; the read is refused once the thread works in another. */
-    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string): Promise<FileText> =>
-      invoke('fs:readFile', filePath, projectId, threadId, root, folder),
+    /**
+     * `folder`: the one an open file was read in; the read is refused once the thread works in another. `revision`:
+     * what was read of it before; the text is left out (`unchanged`) while the file still holds that.
+     */
+    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string): Promise<FileText> =>
+      invoke('fs:readFile', filePath, projectId, threadId, root, folder, revision),
     readAsset: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean): Promise<FileAsset> =>
       invoke('fs:readAsset', filePath, projectId, threadId, root, details),
     /** A preview's size and write time (`mtimeMs` absent from an older daemon), without reading it. */
@@ -1921,6 +1924,11 @@ const api = {
       invoke('app:getActiveProjectPath', threadId),
     getFilesRoot: (threadId?: string | null, fresh?: boolean): Promise<string> =>
       invoke('app:getFilesRoot', threadId, fresh),
+    /**
+     * Asks Chromium to write what the window keeps in `localStorage` to disk soon, instead of up to a minute later.
+     * The answer says only that it was asked, not that anything is written.
+     */
+    flushStorage: (): Promise<void> => invoke('app:flushStorage'),
     restart: (): Promise<void> => invoke('app:restart'),
     navigateMainView: (view: MainView): Promise<void> =>
       invoke('app:navigateMainView', view),

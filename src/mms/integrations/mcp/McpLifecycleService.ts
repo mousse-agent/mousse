@@ -2,6 +2,7 @@ import { existsSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { randomUUID } from 'crypto'
 import type { IntegrationScope, McpServerConfig } from '../../../shared/integrations'
+import { AppError } from '../../../shared/errors'
 import type { McpCreateInput, McpUpdateInput, ManagedMcpRecord } from '../../../shared/integrations/lifecycle'
 import { atomicWriteFile } from '../atomicWrite'
 import {
@@ -12,14 +13,22 @@ import {
 } from '../nativePaths'
 import type { IntegrationRuntimeContext } from '../profileContext'
 import { revisionFromValue } from '../revision'
-import { isAllowedRemoteUrl, McpRegistry } from './McpRegistry'
+import { asRecord, isAllowedRemoteUrl, McpRegistry, mousseMcpServers, type MousseMcpEntry } from './McpRegistry'
 import { McpManager } from './McpManager'
 import { inferMcpAuthMode } from './authMode'
 import { assertOwnedPath } from '../../profiles/pathSafety'
 
+/** One of Mousse's own MCP files: `root` is the whole file, `stored` the part of it that holds the servers. */
 interface ManagedMcpDocument {
+  path: string
+  root: Record<string, unknown>
+  stored: Record<string, unknown>
+  entries: MousseMcpEntry[]
+}
+
+interface McpArchive {
   version: 1
-  servers: Record<string, ManagedMcpEntry>
+  servers: Record<string, unknown>
 }
 
 interface ManagedMcpEntry {
@@ -37,8 +46,11 @@ interface ManagedMcpEntry {
   enabled?: boolean
   enabledTools?: string[]
   deniedTools?: string[]
-  archived?: boolean
 }
+
+/** A refusal in words for the person: any other error reaches the window as a bare "Something went wrong". */
+const refusal = (message: string, cause?: unknown): AppError =>
+  new AppError({ code: 'mcp_change_refused', message, errorInfo: { category: 'invalid', retryable: false } }, cause)
 
 export class McpLifecycleService {
   constructor(
@@ -51,11 +63,11 @@ export class McpLifecycleService {
   async create(input: McpCreateInput): Promise<ManagedMcpRecord> {
     this.validateInput(input)
     const document = await this.readDocument(input.scope, input.projectPath)
-    const installationId = input.scope === 'project'
+    const key = input.scope === 'project'
       ? `mousse-project:${getProjectIdentity(input.projectPath!)}:${randomUUID()}`
       : randomUUID()
     const entry: ManagedMcpEntry = {
-      id: installationId,
+      id: key,
       name: input.name.trim(),
       transport: input.transport,
       command: input.command,
@@ -70,30 +82,31 @@ export class McpLifecycleService {
       enabledTools: input.enabledTools,
       deniedTools: input.deniedTools
     }
-    document.servers[installationId] = entry
-    await this.writeDocument(input.scope, input.projectPath, document)
+    document.stored[key] = entry
+    await this.write(document.path, document.root)
     this.manager.invalidateDiscoveryCache()
-    return this.loadRecord(installationId, input.projectPath)
+    // The file's layout decides the id its list gives the new server.
+    const added = (await this.readDocument(input.scope, input.projectPath)).entries.find((candidate) => candidate.key === key)
+    return this.loadRecord(added?.installationId ?? key, input.projectPath)
   }
 
   async update(input: McpUpdateInput): Promise<ManagedMcpRecord> {
-    const document = await this.readDocument('global', input.projectPath)
-    const projectDocument = input.projectPath
-      ? await this.readDocument('project', input.projectPath)
-      : { version: 1 as const, servers: {} }
-    const found = locateEntryAcrossScopes(document, projectDocument, input.installationId)
-    if (!found) throw new Error(`MCP installation not found: ${input.installationId}`)
-    const currentRevision = revisionFromValue(found.entry)
-    if (input.expectedRevision && input.expectedRevision !== currentRevision) {
+    const found = await this.locate(input.installationId, input.projectPath)
+    const stored = asRecord(found.value)
+    if (!stored) throw refusal('MCP server entry must be an object.')
+    if (input.expectedRevision && input.expectedRevision !== revisionFromValue(stored)) {
       throw new Error('MCP configuration revision conflict. Reload before saving.')
     }
-    const next = { ...found.entry, ...sanitizePatch(input), id: found.entry.id, name: input.name?.trim() ?? found.entry.name }
-    this.validateInput(next)
-    found.document.servers[found.entry.id] = next
-    await this.writeDocument(found.scope, input.projectPath, found.document)
-    await this.manager.restartServer(found.entry.id)
+    const patch = sanitizePatch(input)
+    const name = input.name?.trim() ?? found.name
+    // A server whose entry is broken can still be turned off.
+    const onlyTurnsOff = patch.enabled === false && Object.keys(patch).length === 1 && name === found.name
+    if (!onlyTurnsOff) this.validateInput({ ...stored, ...patch, name })
+    found.document.stored[found.key] = { ...stored, ...patch, ...(name === found.name ? {} : { name }) }
+    await this.write(found.document.path, found.document.root)
+    await this.manager.restartServer(found.installationId)
     this.manager.invalidateDiscoveryCache()
-    return this.loadRecord(found.entry.id, input.projectPath)
+    return this.loadRecord(found.installationId, input.projectPath)
   }
 
   async enable(installationId: string, enabled: boolean, projectPath?: string): Promise<ManagedMcpRecord> {
@@ -101,21 +114,14 @@ export class McpLifecycleService {
   }
 
   async delete(installationId: string, projectPath?: string): Promise<void> {
-    const document = await this.readDocument('global', projectPath)
-    const projectDocument = projectPath
-      ? await this.readDocument('project', projectPath)
-      : { version: 1 as const, servers: {} }
-    const found = locateEntryAcrossScopes(document, projectDocument, installationId)
-    if (!found) throw new Error(`MCP installation not found: ${installationId}`)
-    found.entry.enabled = false
-    found.entry.archived = true
+    const found = await this.locate(installationId, projectPath)
     const archive = await this.readArchive()
-    archive.servers[installationId] = found.entry
-    await atomicWriteFile(getManagedMcpArchivePath(this.context.profileRoot), `${JSON.stringify(archive, null, 2)}\n`)
-    delete found.document.servers[installationId]
-    await this.writeDocument(found.scope, projectPath, found.document)
-    await this.manager.restartServer(installationId)
-    await this.manager.revokeServer(installationId, projectPath).catch(() => {})
+    archive.servers[found.installationId] = { name: found.name, ...(asRecord(found.value) ?? { value: found.value }), enabled: false, archived: true }
+    await this.write(getManagedMcpArchivePath(this.context.profileRoot), archive)
+    delete found.document.stored[found.key]
+    await this.write(found.document.path, found.document.root)
+    await this.manager.restartServer(found.installationId)
+    await this.manager.revokeServer(found.installationId).catch(() => {})
     this.manager.invalidateDiscoveryCache()
   }
 
@@ -124,37 +130,30 @@ export class McpLifecycleService {
   }
 
   private async loadRecord(installationId: string, projectPath?: string): Promise<ManagedMcpRecord> {
-    const globalDocument = await this.readDocument('global', projectPath)
-    const projectDocument = projectPath
-      ? await this.readDocument('project', projectPath)
-      : { version: 1 as const, servers: {} }
-    const stored = locateEntryAcrossScopes(globalDocument, projectDocument, installationId)
-    if (!stored) throw new Error(`MCP installation is not readable: ${installationId}`)
+    const found = await this.locate(installationId, projectPath)
     const snapshot = await this.registry.discover({ projectPath, redactSecrets: true })
-    const server = snapshot.servers.find(
-      (entry) => entry.installationId === stored.entry.id || entry.id === stored.entry.id
-    )
-    if (!server) throw new Error(`MCP installation is not readable: ${installationId}`)
+    const server = snapshot.servers.find((entry) => entry.installationId === found.installationId)
+    if (!server) throw refusal(`MCP installation is not readable: ${installationId}`)
     return {
       installationId: server.installationId ?? server.id,
       server,
       enabled: server.enabled !== false,
       archived: false,
-      revision: revisionFromValue(stored.entry),
+      revision: revisionFromValue(found.value),
       diagnostics: server.diagnostics ?? []
     }
   }
 
-  private validateInput(input: Partial<McpCreateInput & ManagedMcpEntry>): void {
-    if (!input.name?.trim()) throw new Error('MCP server name is required.')
+  private validateInput(input: Partial<McpCreateInput>): void {
+    if (!input.name?.trim()) throw refusal('MCP server name is required.')
     if (input.transport === 'stdio' && !input.command?.trim()) {
-      throw new Error('stdio MCP servers require a command.')
+      throw refusal('stdio MCP servers require a command.')
     }
     if ((input.transport === 'http' || input.transport === 'sse') && !input.url) {
-      throw new Error('Remote MCP servers require a URL.')
+      throw refusal('Remote MCP servers require a URL.')
     }
     if (input.url && !isAllowedRemoteUrl(input.url)) {
-      throw new Error('MCP remote URL must be http(s) without embedded credentials.')
+      throw refusal('MCP remote URL must be http(s) without embedded credentials.')
     }
     if (input.headers) {
       for (const [key, value] of Object.entries(input.headers)) {
@@ -162,38 +161,46 @@ export class McpLifecycleService {
           // Stored, but must not be logged. Presence is enough for validation.
         }
         if (/[\r\n]/.test(key) || /[\r\n]/.test(value)) {
-          throw new Error('MCP headers cannot contain CR/LF characters.')
+          throw refusal('MCP headers cannot contain CR/LF characters.')
         }
       }
     }
   }
 
+  /** The entry in the profile's file, or the project's, that the list shows under this id. Never by name: another server may have it. */
+  private async locate(installationId: string, projectPath?: string): Promise<MousseMcpEntry & { document: ManagedMcpDocument }> {
+    const documents = [await this.readDocument('global')]
+    if (projectPath) documents.push(await this.readDocument('project', projectPath))
+    const [found, ...others] = documents.flatMap((document) =>
+      document.entries.filter((entry) => entry.installationId === installationId).map((entry) => ({ ...entry, document })))
+    if (!found) throw refusal('This MCP server is no longer in the list.')
+    if (others.length) throw refusal(`More than one MCP server has the id ${installationId}, so none was changed.`)
+    return found
+  }
+
   private async readDocument(scope: IntegrationScope, projectPath?: string): Promise<ManagedMcpDocument> {
     const path = this.configPath(scope, projectPath)
-    if (!existsSync(path)) return { version: 1, servers: {} }
     try {
-      const parsed = JSON.parse(await readFile(path, 'utf-8')) as ManagedMcpDocument
-      if (parsed.version === 1 && parsed.servers && typeof parsed.servers === 'object' && !Array.isArray(parsed.servers)) return parsed
-      throw new Error('expected { version: 1, servers: object }')
+      const root = existsSync(path) ? asRecord(JSON.parse(await readFile(path, 'utf-8'))) : { version: 1, servers: {} }
+      const listed = root && mousseMcpServers(root, { source: scope === 'project' ? 'generated-agent' : 'mousse', managed: true })
+      if (root && listed) return { path, root, ...listed }
+      throw new Error('expected an object with servers or mcpServers')
     } catch (error) {
-      throw new Error(`Managed MCP config cannot be read without risking data loss: ${path}`, { cause: error })
+      throw refusal(`Nothing was changed: ${path} could not be read as a list of MCP servers.`, error)
     }
   }
 
-  private async writeDocument(
-    scope: IntegrationScope,
-    projectPath: string | undefined,
-    document: ManagedMcpDocument
-  ): Promise<void> {
-    await this.registry.writeManagedMcpConfig(
-      this.configPath(scope, projectPath),
-      document as unknown as Record<string, unknown>
-    )
+  private async write(path: string, content: unknown): Promise<void> {
+    try {
+      await atomicWriteFile(path, `${JSON.stringify(content, null, 2)}\n`)
+    } catch (error) {
+      throw refusal(`Nothing was changed: ${path} could not be written.`, error)
+    }
   }
 
   private configPath(scope: IntegrationScope, projectPath?: string): string {
     if (scope === 'project') {
-      if (!projectPath) throw new Error('Project path is required for project-scoped MCP config.')
+      if (!projectPath) throw refusal('Project path is required for project-scoped MCP config.')
       return assertOwnedPath(
         this.context.profileRoot,
         getManagedProjectMcpConfigPath(this.context.profileRoot, projectPath),
@@ -207,7 +214,7 @@ export class McpLifecycleService {
     )
   }
 
-  private async readArchive(): Promise<ManagedMcpDocument> {
+  private async readArchive(): Promise<McpArchive> {
     const path = assertOwnedPath(
       this.context.profileRoot,
       getManagedMcpArchivePath(this.context.profileRoot),
@@ -215,36 +222,13 @@ export class McpLifecycleService {
     )
     if (!existsSync(path)) return { version: 1, servers: {} }
     try {
-      const parsed = JSON.parse(await readFile(path, 'utf-8')) as ManagedMcpDocument
+      const parsed = JSON.parse(await readFile(path, 'utf-8')) as McpArchive
       if (parsed.version !== 1 || !parsed.servers || typeof parsed.servers !== 'object' || Array.isArray(parsed.servers)) throw new Error('invalid archive shape')
       return parsed
     } catch (error) {
-      throw new Error(`Managed MCP archive cannot be read without risking data loss: ${path}`, { cause: error })
+      throw refusal(`Nothing was changed: ${path} could not be read.`, error)
     }
   }
-}
-
-function locateEntryAcrossScopes(
-  globalDocument: ManagedMcpDocument,
-  projectDocument: ManagedMcpDocument,
-  installationId: string
-): { document: ManagedMcpDocument; entry: ManagedMcpEntry; scope: IntegrationScope } | undefined {
-  for (const [document, scope] of [
-    [globalDocument, 'global'],
-    [projectDocument, 'project']
-  ] as const) {
-    const entry = document.servers[installationId] ??
-      Object.values(document.servers).find((candidate) => candidate.id === installationId)
-    if (entry) return { document, entry, scope }
-  }
-  const named = [
-    ...Object.values(globalDocument.servers).map((entry) => ({ document: globalDocument, entry, scope: 'global' as const })),
-    ...Object.values(projectDocument.servers).map((entry) => ({ document: projectDocument, entry, scope: 'project' as const }))
-  ].filter(({ entry }) => entry.name === installationId)
-  if (named.length > 1) {
-    throw new Error(`MCP server name is ambiguous; use an installation id: ${installationId}`)
-  }
-  return named[0]
 }
 
 function sanitizePatch(input: McpUpdateInput): Partial<ManagedMcpEntry> {

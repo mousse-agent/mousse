@@ -1305,6 +1305,9 @@ export class ManagedHosted {
     const code = (error as { code?: unknown })?.code
     if (code === 'id_conflict' || code === 'storage_unavailable' || code === 'unsupported')
       return { state: 'failed', errorCode: code }
+    // Refused, not lost. Not noted as over: the Group can be there, so trying again stays the same operation.
+    if (code === 'trust_failed' || code === 'access_denied' || code === 'not_plus' || code === 'update_required')
+      return { state: 'failed', errorCode: code }
     console.warn('hosted Groups: creation stayed pending', { code: logCode(code) })
     // Anything else may have reached Plus or the node: only status can tell.
     return { state: 'pending' }

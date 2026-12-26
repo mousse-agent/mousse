@@ -48,7 +48,7 @@ import { VOICE_LEARNING_METHODS } from '../../shared/voiceLearning'
 
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
 import { clearBrowserCache } from '../browser/clearBrowserCache'
-import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { FILE_TEXT_MAX_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
 import { saveHandedFileCopy, saveHandedFileInPages, saveName } from './handedFiles'
 import type { HandedFileNow } from '../../shared/handedFiles'
@@ -102,7 +102,6 @@ import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechR
 import { windowConnectionEventChannel } from './windowConnectionEvents'
 import {
   LOCAL_STT_MODELS,
-  PROVIDER_STT_MAX_BYTES,
   type ProviderTranscriptionRequest,
   type ProviderTranscriptionResult
 } from '../../shared/dictation'
@@ -468,6 +467,11 @@ function registerHandler(
 /** An activity event the service marked as a turn a person stopped (theirs, or the one that launched it). */
 function stoppedByPerson(data: unknown): boolean {
   return (data as { stoppedByPerson?: unknown } | null)?.stoppedByPerson === true
+}
+
+/** Whether an activity event says the work finished. A thread of another computer seen there at once is idle by the time it is told here. */
+function workFinished(state: ThreadActivityState, data: unknown): boolean {
+  return state === 'completed' || (state === 'idle' && (data as { finished?: unknown } | null)?.finished === true)
 }
 
 /** A secret request that just opened in a thread (`secrets.requests.changed` with `opened`). */
@@ -1435,7 +1439,7 @@ export function registerGuiIpc(
         // owning subagent is still active. Requiring a previous working or
         // waiting state dings exactly once per work cycle.
         if (isThreadActivityActive(previousState)) {
-          if (state === 'completed') {
+          if (workFinished(state, event.data)) {
             notifyThread(event.threadId, 'completed', currentPresentation().getActiveThreadId())
           } else if (state === 'awaiting_input') {
             if (!supervisedWait(event.data)) notifyThread(event.threadId, 'question', currentPresentation().getActiveThreadId())
@@ -1720,7 +1724,7 @@ export function registerGuiIpc(
       // A turn a person stopped (theirs, or the thread that launched it) is not announced to them as stopped.
       // A workflow's step may ask long after the turn that started it ended: news on a thread that was at rest.
       if (!replay && (isThreadActivityActive(previousActivity) || (state === 'awaiting_input' && previousActivity !== state)) && state && !isThreadActivityActive(state) && !(scheduledTurn && state !== 'awaiting_input') && !(state === 'idle' && stoppedByPerson(event.data)) && !(state === 'awaiting_input' && supervisedWait(event.data))) {
-        const kind: ThreadNotificationKind = state === 'completed'
+        const kind: ThreadNotificationKind = workFinished(state, event.data)
           ? 'completed'
           : state === 'awaiting_input'
             ? 'question'
@@ -4063,6 +4067,7 @@ export function registerGuiIpc(
     }
   })
 
+  registerHandler('app:flushStorage', (event) => event.sender.session.flushStorageData())
   registerHandler('app:gitSetup', () => guiMms.gitPrerequisite)
   registerHandler('app:installGit', (event) => {
     if (event.senderFrame !== event.sender.mainFrame || !BrowserWindow.fromWebContents(event.sender)) {
@@ -4177,11 +4182,12 @@ export function registerGuiIpc(
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
 
-  // A read answers the folder and revision of the file; `folder` is the one an open file was read in.
+  // A read answers the folder and revision of the file. An open file is read again with both: `folder` must still be
+  // the one it was read in, and the text is left out while the file still holds `revision`.
   registerHandler(
     'fs:readFile',
-    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string) =>
-      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, ...(folder ? { folder } : {}) })
+    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string) =>
+      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, maxBytes: FILE_TEXT_MAX_BYTES, ...(folder ? { folder } : {}), ...(revision ? { revision } : {}) })
   )
   registerHandler(
     'fs:readAsset',
@@ -4933,7 +4939,6 @@ export function registerGuiIpc(
     async (_e, request: ProviderTranscriptionRequest): Promise<ProviderTranscriptionResult> => {
       const audio = request?.audio
       if (!(audio instanceof Uint8Array)) throw new Error('No recording to transcribe')
-      if (audio.byteLength > PROVIDER_STT_MAX_BYTES) throw new Error('The recording is too long to transcribe with this provider. Record a shorter message.')
       const res = await guiMms.request<{ text: string }>('providers.transcribeAudio', {
         providerId: request.providerId,
         modelId: request.modelId,

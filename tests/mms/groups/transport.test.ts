@@ -164,6 +164,32 @@ describe('profile child transport', () => {
     await groups.close()
   })
 
+  it('lets the client finish opening a large profile before starting the first request timer', async () => {
+    vi.useFakeTimers()
+    const { child, groups } = setup()
+    const result = groups.call('groups.list', {}).catch((error) => error)
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(child.requests).toHaveLength(1)
+    child.receive(hello)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(child.requests[1]).toMatchObject({ op: 'groups.list' })
+    child.receive(frame({ re: 2, result: page }))
+    expect(await result).toEqual(page)
+    await groups.close()
+  })
+
+  it('stops a client that never opens the profile without sending queued work', async () => {
+    vi.useFakeTimers()
+    const { child, groups } = setup()
+    const failed = expect(groups.call('groups.send', send)).rejects.toMatchObject({ code: 'unavailable' })
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(child.kill).toHaveBeenCalledOnce()
+    expect(child.requests).toHaveLength(1)
+    await failed
+    await groups.close()
+  })
+
   it('shares one handshake, accepts split frames and sends one request at a time', async () => {
     const { child, groups, start, changed } = setup()
     const first = groups.call('groups.list', {})

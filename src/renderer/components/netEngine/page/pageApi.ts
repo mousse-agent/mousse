@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { NetEngineStatus } from '../../../../shared/netEngine/local'
-import type { PeopleView } from '../../../../shared/people'
+import type { PeopleChange, PeopleView } from '../../../../shared/people'
 import type { PlatformRequestMethod } from '../../../../shared/platform'
 import type { DeviceView } from './deviceView'
 import { HERE, type Place } from './place'
@@ -37,6 +37,11 @@ export interface PageApi {
   /** Opens Add a device, where one can be added. */
   pair?: () => void
   remove: (node: string) => void
+  /**
+   * On another computer's page: asks first when `change` ends what this computer may do there. What to send with the
+   * change, or undefined when the person doesn't want it after all.
+   */
+  sure?: (change: Extract<PeopleChange, { device: string }>) => Promise<{ confirmed?: true } | undefined>
   /** Settings → This computer, at one of its groups. */
   thisComputer?: (anchor?: string) => void
   /** Reads everything again. */
