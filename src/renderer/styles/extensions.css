@@ -601,6 +601,11 @@
   margin-right: auto;
 }
 
+/* The back arrow lines up with the text below it and sits next to the title. */
+.extension-connect .modal-header > [data-action='use-app-password'] {
+  margin: 0 calc(-1 * var(--space-8));
+}
+
 .extension-accounts-step {
   display: flex;
   flex-direction: column;
