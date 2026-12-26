@@ -1,5 +1,4 @@
 import {
-  BROWSER_DOWNLOAD_MAX_BYTES,
   BROWSER_DOWNLOAD_MAX_RECORDS,
   BROWSER_HOST_MAX_PAGE_TEXT_CHARS,
   BROWSER_HOST_MAX_TABS,
@@ -658,49 +657,31 @@ export class NativeTabs {
       fail('cancelled', tab.downloadDir ? 'The download folder is unavailable.' : 'No download folder is configured for this tab.')
       return
     }
-    const knownTotal = item.getTotalBytes()
-    if (knownTotal > BROWSER_DOWNLOAD_MAX_BYTES) {
-      item.cancel()
-      fail('cancelled', `Exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))} MB download limit.`)
-      return
-    }
     const savePath = pickDownloadPath(dir, name)
     // Calling setSavePath synchronously suppresses Electron's Save dialog.
     item.setSavePath(savePath)
-    let tooLarge = false
-    const onUpdated = () => {
-      if (tooLarge) return
-      if (item.getReceivedBytes() > BROWSER_DOWNLOAD_MAX_BYTES || item.getTotalBytes() > BROWSER_DOWNLOAD_MAX_BYTES) {
-        tooLarge = true
-        item.cancel()
-      }
-    }
-    item.on('updated', onUpdated)
+    // One that could be resumed (a dropped connection) is never "done" by itself: nothing here resumes it, so it failed.
+    let interrupted = false
+    item.on('updated', (_event, state) => {
+      if (state !== 'interrupted' || interrupted) return
+      interrupted = true
+      item.cancel()
+    })
     item.once('done', (_event, state) => {
-      item.off('updated', onUpdated)
       if (!this.tabs.get(id)) {
         if (state !== 'completed') { try { rmSync(savePath, { force: true }) } catch { /* best-effort */ } }
-        return
-      }
-      if (tooLarge) {
-        try { rmSync(savePath, { force: true }) } catch { /* best-effort */ }
-        fail('cancelled', `Exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))} MB download limit.`)
         return
       }
       if (state === 'completed') {
         let size = item.getReceivedBytes()
         try { size = statSync(savePath).size } catch { /* keep reported size */ }
-        if (size > BROWSER_DOWNLOAD_MAX_BYTES) {
-          try { rmSync(savePath, { force: true }) } catch { /* best-effort */ }
-          fail('cancelled', `Exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))} MB download limit.`)
-          return
-        }
         this.recordDownload(tab, { name, status: 'saved', path: savePath, size })
         changed()
         return
       }
       try { rmSync(savePath, { force: true }) } catch { /* best-effort */ }
-      fail(state === 'cancelled' ? 'cancelled' : 'failed', state === 'cancelled' ? 'Download was cancelled.' : 'Download failed.')
+      const cancelled = state === 'cancelled' && !interrupted
+      fail(cancelled ? 'cancelled' : 'failed', cancelled ? 'Download was cancelled.' : 'Download failed.')
     })
   }
 

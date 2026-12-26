@@ -146,7 +146,7 @@ import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, nothingToForkLine, readableError, sendErrorLine } from '../lib/errorText'
 import { openConnectAi, openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
-import { dismissToastByKey, showToast, useToastObstruction } from './ui/Toast'
+import { dismissToastByKey, showToast } from './ui/Toast'
 import { failureTone } from '../lib/actionToast'
 import { isComputerUnreached } from '../../shared/bridge/computerErrors'
 import { editablePrompt, PromptUndoNotice } from './PromptUndoControls'
@@ -929,8 +929,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }
   const pendingRequestId = pendingQuestions?.requestId
   const inputAreaRef = useRef<HTMLDivElement>(null)
-  // Toasts sit above the composer: one over Stop opens under the pointer that pressed it, and a hovered toast stays.
-  useToastObstruction(inputAreaRef)
   const chatRef = useRef<HTMLDivElement>(null)
   const keysInPane = useCallback(() => {
     const focused = document.activeElement

@@ -1,5 +1,6 @@
 import { bindingFor, COMMANDS, defaultBindingFor, formatBinding, parseBinding, reservedMatches, serializeBinding, type CommandId } from '../../commands'
 import { normalizeFontChoice, sameFontChoice } from '../../fontSettings'
+import { GROUPS_PREVIEW } from '../../groupsPreview'
 import { modelChoiceOf } from '../../modelChoice'
 import { DEFAULT_PILL_SETTINGS } from '../../pill'
 import {
@@ -91,7 +92,7 @@ const SETTINGS: Sides<MousseSettings> = {
     threadCompletionSound: 'closed',
     allRemoteThreads: onOff('Notify for all threads on my other devices'),
     botThreads: onOff('Notify for bot threads'),
-    groupMessages: onOff('Group messages'),
+    groupMessages: GROUPS_PREVIEW ? onOff('Group messages') : 'closed',
     events: { completed: channels('has finished'), question: channels('needs you'), idle: channels('has stopped') },
     memoryNotices: onOff('Memory notices')
   },
