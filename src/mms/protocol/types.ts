@@ -493,6 +493,7 @@ export const PROTOCOL_METHODS = [
   'people.place',
   'people.change',
   'people.remove',
+  'people.let',
   // How another computer (`node`) is connected to its devices: routed there, never answered here.
   'devices.read',
   'providers.instances.add',

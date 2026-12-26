@@ -262,6 +262,7 @@ const DECLARED = {
   'people.place': AS_ROUTED,
   'people.change': AS_ROUTED,
   'people.remove': AS_ROUTED,
+  'people.let': AS_ROUTED,
   'providers.instances.add': AS_ROUTED,
   'providers.instances.setSecret': AS_ROUTED,
   'providers.instances.remove': AS_ROUTED,
