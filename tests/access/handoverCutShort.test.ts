@@ -52,12 +52,14 @@ const job = (starter: string) =>
 const enabled = (id: string) => mms.scheduled.getJob(id)?.enabled
 const marks = () => peopleOf(mms).unfinished([node]).length
 /** The computer stops before anything the change ends has ended. */
+/** Editor programs are looked for among all of the computer's, which takes a while on a busy one. */
+const soon = <T>(check: () => T | Promise<T>, { timeout } = { timeout: 15_000 }) => vi.waitFor(check, { timeout })
 /** Time for something late to happen that must not. */
 const pause = () => new Promise((resolve) => setTimeout(resolve, 100))
 /** Resolves once every cleanup that runs now has come to an end, whichever. */
 async function settled(): Promise<void> {
-  const { held } = peopleOf(mms) as unknown as { held: Map<string, boolean> }
-  await vi.waitFor(() => expect([...held.values()]).not.toContain(true), { timeout: 15_000 })
+  const { held, editorsLeft } = peopleOf(mms) as unknown as Record<'held' | 'editorsLeft', Map<string, boolean>>
+  await soon(() => expect([...held.values(), ...editorsLeft.values()]).not.toContain(true), { timeout: 15_000 })
   await pause()
 }
 /** A timer that tries a cleanup again; others may wait as long. */
@@ -101,7 +103,7 @@ it.each<[string, () => void]>([
 
   mms.net.resumeHandovers()
   expect([enabled(theirs), enabled(mine)]).toEqual([false, true])
-  await vi.waitFor(() => expect(marks()).toBe(0))
+  await soon(() => expect(marks()).toBe(0))
   // What is made from now on is the next person's, at another start too.
   const next = job(node)
   await restart()
@@ -122,11 +124,11 @@ it('ends it before anything of theirs that is due can start, with networking off
   mms.net.holdHandovers()
   expect([mms.net.access.mayStart(node), mms.net.access.mayStart('local')]).toEqual([false, true])
   await mms.start()
-  await vi.waitFor(() => expect(ran.length).toBeGreaterThan(0), { timeout: 15_000 })
+  await soon(() => expect(ran.length).toBeGreaterThan(0), { timeout: 15_000 })
   expect(ran).toEqual([mine])
   expect(mms.scheduled.getJob(theirs)).toMatchObject({ enabled: false, pausedReason: 'The device it was made on is somebody else’s now' })
   expect(mms.net.access.mayStart(node)).toBe(true)
-  await vi.waitFor(() => expect(marks()).toBe(0))
+  await soon(() => expect(marks()).toBe(0))
 }, 90_000)
 
 it('stays to be done while a step failed, an editor program still ends or only a name changed', async () => {
@@ -144,9 +146,10 @@ it('stays to be done while a step failed, an editor program still ends or only a
   vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<boolean>((resolve) => (ended = () => resolve(true))))
   mms.net.resumeHandovers()
   await pause()
-  expect([enabled(theirs), marks()]).toEqual([false, 1])
+  // Only an editor connection waits for that: the device is let go.
+  expect([enabled(theirs), marks(), mms.net.access.waits(node)]).toEqual([false, 1, false])
   ended()
-  await vi.waitFor(() => expect(marks()).toBe(0))
+  await soon(() => expect(marks()).toBe(0))
 }, 90_000)
 
 it('while the cleanup keeps failing, only that device’s work waits, over a start too, until a later try works', async () => {
@@ -157,7 +160,7 @@ it('while the cleanup keeps failing, only that device’s work waits, over a sta
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   failing()
   peopleOf(mms).place([node], SAM)
-  await vi.waitFor(() => expect(mms.net.access.waits(node)).toBe(true))
+  await soon(() => expect(mms.net.access.waits(node)).toBe(true))
   const { access } = mms.net.runtime()
   // Sam may read meanwhile, and start or change nothing the next try would take for Kim's.
   expect(() => access.check(node, routedNetMethod('threads.rename'), 'engine')).toThrow()
@@ -172,7 +175,7 @@ it('while the cleanup keeps failing, only that device’s work waits, over a sta
   const ran = runs()
   const timers = vi.spyOn(globalThis, 'setTimeout')
   await mms.start()
-  await vi.waitFor(() => expect(ran).toEqual([lees]), { timeout: 15_000 })
+  await soon(() => expect(ran).toEqual([lees]), { timeout: 15_000 })
   await settled()
   expect([ran, enabled(theirs), marks()]).toEqual([[lees], true, 1])
   expect([node, other].map((each) => [mms.net.access.waits(each), mms.net.access.mayStart(each)])).toEqual([[true, false], [false, true]])
@@ -181,7 +184,7 @@ it('while the cleanup keeps failing, only that device’s work waits, over a sta
   const retry = timers.mock.calls.find(isRetry)![0] as () => void
   timers.mockRestore()
   retry()
-  await vi.waitFor(() => expect(marks()).toBe(0))
+  await soon(() => expect(marks()).toBe(0))
   expect([ran, enabled(theirs), mms.net.access.mayStart(node)]).toEqual([[lees], false, true])
 }, 90_000)
 
@@ -189,12 +192,13 @@ it('nothing new begins from the device while its handover is still being ended, 
   const other = newId('node')
   peopleOf(mms).place([other], { name: 'Lee', level: 'full' })
   let ended = (): void => {}
-  const editors = vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<boolean>((resolve) => (ended = () => resolve(true))))
+  const stopping = vi.spyOn(mms.orchestrator, 'stopRunsOf').mockReturnValue(new Promise<void>((resolve) => (ended = resolve)))
   peopleOf(mms).place([node], SAM)
+  await pause()
   expect([node, other].map((each) => mms.net.access.mayStart(each))).toEqual([false, true])
   ended()
-  await vi.waitFor(() => expect(mms.net.access.mayStart(node)).toBe(true))
-  editors.mockRestore()
+  await soon(() => expect(mms.net.access.mayStart(node)).toBe(true))
+  stopping.mockRestore()
 
   // The runs can't be read: outside every step of the cleanup.
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -202,19 +206,19 @@ it('nothing new begins from the device while its handover is still being ended, 
   const timers = vi.spyOn(globalThis, 'setTimeout')
   const waits = () => timers.mock.calls.filter(isRetry)
   peopleOf(mms).place([node], ME)
-  await vi.waitFor(() => expect(waits()).toHaveLength(1))
+  await soon(() => expect(waits()).toHaveLength(1))
   ;(waits()[0]![0] as () => void)()
-  await vi.waitFor(() => expect(waits()).toHaveLength(2))
+  await soon(() => expect(waits()).toHaveLength(2))
   peopleOf(mms).place([other], SAM)
-  await vi.waitFor(() => expect(waits()).toHaveLength(3))
+  await soon(() => expect(waits()).toHaveLength(3))
   expect(waits().map(([, delay]) => delay)).toEqual([HANDOVER_RETRIES_MS[0], HANDOVER_RETRIES_MS[1], HANDOVER_RETRIES_MS[0]])
   const [, again, others] = waits().map(([work]) => work as () => void)
   timers.mockRestore()
   list.mockRestore()
   again!()
-  await vi.waitFor(() => expect([node, other].map((each) => mms.net.access.waits(each))).toEqual([false, true]))
+  await soon(() => expect([node, other].map((each) => mms.net.access.waits(each))).toEqual([false, true]))
   others!()
-  await vi.waitFor(() => expect(mms.net.access.waits(other)).toBe(false))
+  await soon(() => expect(mms.net.access.waits(other)).toBe(false))
 }, 90_000)
 
 it('ends it as well when Bridge was turned off before the device was given away, and the next person’s work stays', async () => {
@@ -222,7 +226,7 @@ it('ends it as well when Bridge was turned off before the device was given away,
   await mms.bridge.close()
   peopleOf(mms).place([node], SAM)
   expect(mms.net.access.waits(node)).toBe(true)
-  await vi.waitFor(() => expect([marks(), mms.net.access.waits(node)]).toEqual([0, false]))
+  await soon(() => expect([marks(), mms.net.access.waits(node)]).toEqual([0, false]))
   const next = job(node)
   await settled()
   expect([enabled(theirs), enabled(next)]).toEqual([false, true])
@@ -234,14 +238,14 @@ it('a mark that can’t be read is tried again like any failure, without ending 
   const read = vi.spyOn(peopleOf(mms), 'unfinished').mockImplementation(() => { throw new Error('busy') })
   const timers = vi.spyOn(globalThis, 'setTimeout')
   peopleOf(mms).place([node], SAM)
-  await vi.waitFor(() => expect(timers.mock.calls.filter(isRetry)).toHaveLength(1))
+  await soon(() => expect(timers.mock.calls.filter(isRetry)).toHaveLength(1))
   // What was going has ended already: only the end of the wait needs the mark.
   expect([mms.net.access.waits(node), enabled(theirs)]).toEqual([true, false])
   read.mockRestore()
   const [again] = timers.mock.calls.find(isRetry)!
   timers.mockRestore()
   ;(again as () => void)()
-  await vi.waitFor(() => expect(mms.net.access.waits(node)).toBe(false))
+  await soon(() => expect(mms.net.access.waits(node)).toBe(false))
   // Made the moment it is let go.
   const next = job(node)
   await settled()
@@ -262,7 +266,7 @@ it('a change takes effect as it was read before it was saved, and one that can�
   // Nothing is read once it is on disk.
   peopleOf(mms).place([node], SAM)
   expect([peopleOf(mms).personOf(node).name, mms.net.access.mayStart(node)]).toEqual(['Sam', false])
-  await vi.waitFor(() => expect([enabled(theirs), mms.net.access.waits(node)]).toEqual([false, false]))
+  await soon(() => expect([enabled(theirs), mms.net.access.waits(node)]).toEqual([false, false]))
   // Another store's write, which only says so, and one that fails.
   const { database } = mms.net.runtime().db
   const rename = (name: string) => people.db.transaction(() => {
@@ -286,7 +290,7 @@ it('given away and back in one write, what was going still ends', async () => {
   const { db } = mms.net.runtime()
   db.transaction(() => { peopleOf(mms).place([node], SAM); peopleOf(mms).place([node], kim) })
   expect([peopleOf(mms).personOf(node).id, mms.net.access.waits(node)]).toEqual([kim, true])
-  await vi.waitFor(() => expect([marks(), mms.net.access.waits(node), enabled(theirs)]).toEqual([0, false, false]))
+  await soon(() => expect([marks(), mms.net.access.waits(node), enabled(theirs)]).toEqual([0, false, false]))
 }, 90_000)
 
 it('a cleanup tried again looks at no other device, and its end is told, so what was refused is asked for again', async () => {
@@ -304,7 +308,7 @@ it('a cleanup tried again looks at no other device, and its end is told, so what
   await settled()
   pausing.mockRestore()
   mms.net.resumeHandovers()
-  await vi.waitFor(() => expect(told).toEqual([[false, true, true], [false, true, true], [true, true, false]]))
+  await soon(() => expect(told).toEqual([[false, true, true], [false, true, true], [true, true, false]]))
   expect(reconciled).toHaveBeenCalledTimes(1)
 }, 90_000)
 
@@ -314,8 +318,11 @@ it('no sweep of editor programs counts a device that waits as one without the ri
   vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<boolean>((resolve) => (ended = () => resolve(true))))
   peopleOf(mms).place([node], SAM)
   expect(sweeps()).toEqual([node])
+  await soon(() => expect(mms.net.access.waits(node)).toBe(false))
+  // Let go, and its editor programs still being ended.
+  expect([sweeps(), marks()]).toEqual([[node], 1])
   ended()
-  await vi.waitFor(() => expect(mms.net.access.waits(node)).toBe(false))
+  await soon(() => expect([sweeps(), marks()]).toEqual([[], 0]))
 }, 90_000)
 
 it('a storage nobody can read says of no device that it waits, and stops no work', async () => {
@@ -347,8 +354,8 @@ it('a storage that opens only later holds the device from the start, and ends it
   expect([node, 'local'].map((each) => mms.net.access.mayStart(each as NodeId))).toEqual([false, true])
   vi.spyOn(mms.net, 'holdHandovers').mockImplementation(() => {})
   await mms.start()
-  await vi.waitFor(() => expect(marks()).toBe(0))
-  await vi.waitFor(() => expect(ran).toEqual([mine]), { timeout: 15_000 })
+  await soon(() => expect(marks()).toBe(0))
+  await soon(() => expect(ran).toEqual([mine]), { timeout: 15_000 })
   expect([enabled(theirs), mms.net.access.mayStart(node)]).toEqual([false, true])
 }, 90_000)
 
@@ -358,16 +365,25 @@ it('an editor program that could not be ended, or an SSH list that could not be 
   net.saveConfig()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   const save = vi.spyOn(net, 'saveConfig').mockImplementation(() => { throw new Error('disk full') })
+  const theirs = job(node)
   peopleOf(mms).place([node], SAM)
-  await vi.waitFor(() => expect(mms.net.access.waits(node)).toBe(true))
+  await settled()
+  // Their work has ended, so the device is let go, and only that is tried again: never on the next person's work.
+  expect([marks(), mms.net.access.waits(node), enabled(theirs)]).toEqual([1, false, false])
+  const next = job(node)
   save.mockRestore()
   const editors = vi.spyOn(mms.net, 'editorsHandedOver').mockResolvedValueOnce(false)
   mms.net.resumeHandovers()
   await settled()
-  expect([marks(), mms.net.access.waits(node)]).toEqual([1, true])
+  expect([marks(), enabled(next)]).toEqual([1, true])
   editors.mockRestore()
+  // Over a start too.
+  await restart()
+  mms.net.runtime()
+  expect([marks(), mms.net.access.waits(node)]).toEqual([1, false])
   mms.net.resumeHandovers()
-  await vi.waitFor(() => expect([marks(), mms.net.access.waits(node)]).toEqual([0, false]))
+  await soon(() => expect([marks(), mms.net.access.waits(node)]).toEqual([0, false]))
+  expect(enabled(next)).toBe(true)
   await restart()
   mms.net.runtime()
   expect((mms.net as unknown as typeof net).config.editorSystemSshNodes).toEqual([])
@@ -391,7 +407,7 @@ it('looks for a handover only in a folder and a file of its own', async () => {
 
 it('leaves nothing to do after a handover that finished, a new name or a first answer', async () => {
   peopleOf(mms).place([node], SAM)
-  await vi.waitFor(() => expect(marks()).toBe(0))
+  await soon(() => expect(marks()).toBe(0))
   const sams = job(node)
   cutShort()
   peopleOf(mms).change(peopleOf(mms).personOf(node).id, { name: 'Samantha' })

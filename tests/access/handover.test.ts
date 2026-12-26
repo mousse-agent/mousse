@@ -20,6 +20,8 @@ import { NOTHING, WORK, withWork } from './theirWork'
 
 const KIM: Whose = { name: 'Kim', level: 'full' }, SAM: Whose = { name: 'Sam', level: 'full' }
 
+/** Editor programs are looked for among all of the computer's, which takes a while on a busy one. */
+const soon = <T>(check: () => T | Promise<T>, { timeout } = { timeout: 15_000 }) => vi.waitFor(check, { timeout })
 describe('a device given to somebody else with Full', () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 60_000)
@@ -99,7 +101,7 @@ describe('a device given to somebody else with Full', () => {
     expect(await wouldEnd(desk, node, SAM)).toEqual({ ...WORK, messages: 2, terminals: 1 })
     await place(desk, node, SAM)
     expect(shells.map((shell) => shell.pty.killed)).toEqual([true])
-    await vi.waitFor(() => expect(service.waitingFrom([node])).toBe(0), { timeout: 15_000 })
+    await soon(() => expect(service.waitingFrom([node])).toBe(0), { timeout: 15_000 })
     work.finish()
     await work.ended()
   }, 90_000)
@@ -130,7 +132,7 @@ describe('a device given to somebody else with Full', () => {
     const pause = vi.spyOn(desk.mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
     const waits = async () => ((await desk.dispatch('people.list', {}, true)) as PeopleView).people.flatMap(({ name, devices }) => devices.map((each) => [name, each.waits]))
     await give(desk, node, SAM)
-    await vi.waitFor(() => expect(pause).toHaveBeenCalled())
+    await soon(() => expect(pause).toHaveBeenCalled())
     expect(await waits()).toEqual([['Sam', true]])
     expect(['answered', 'refused']).not.toContain(await rename(laptop, host, thread, 'Plan B', 'kims'))
     expect(['answered', 'refused']).not.toContain(await rename(laptop, host, thread, 'Plan C', 'sams'))
@@ -146,8 +148,8 @@ describe('a device given to somebody else with Full', () => {
     pause.mockRestore()
     const told = vi.spyOn(desk.mms.events, 'emit')
     // The try before may still be on its way to failing.
-    await vi.waitFor(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).cutShort(node)).toBe(false) }, { timeout: 15_000 })
-    await vi.waitFor(async () => expect(await waits()).toEqual([['Sam', undefined]]))
+    await soon(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).cutShort(node)).toBe(false) }, { timeout: 15_000 })
+    await soon(async () => expect(await waits()).toEqual([['Sam', undefined]]))
     expect(JSON.stringify(told.mock.calls)).toContain('net-engine')
     expect(desk.mms.scheduled.getJob(job.id)?.enabled).toBe(false)
     expect(await rename(laptop, host, thread, 'Plan B', 'kims')).toBe('outcome_uncertain')
@@ -164,10 +166,10 @@ describe('a device given to somebody else with Full', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const pause = vi.spyOn(desk.mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
     await give(desk, node, { name: 'Sam', level: 'off' })
-    await vi.waitFor(() => expect(pause).toHaveBeenCalled())
+    await soon(() => expect(pause).toHaveBeenCalled())
     const looked = [vi.spyOn(started.editor, 'reconcile'), vi.spyOn(older, 'reconcile')]
     pause.mockRestore()
-    await vi.waitFor(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).cutShort(node)).toBe(false) }, { timeout: 15_000 })
+    await soon(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).cutShort(node)).toBe(false) }, { timeout: 15_000 })
     for (const each of looked) expect(each).not.toHaveBeenCalled()
     vi.restoreAllMocks()
   }, 90_000)

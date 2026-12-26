@@ -1020,6 +1020,26 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(done).toBe(true)
   })
 
+  it('opens to the next person only once whoever else ends programs of the device has, and a sweep that still runs', async () => {
+    const fake = fakeEndpoint()
+    let swept = (): void => {}, elsewhere = (_ended: boolean): void => {}
+    fake.endpoint.sweep = () => new Promise((resolve) => (swept = () => resolve(0)))
+    const t = await bed({ host: { endpoint: fake.endpoint, allowedDevices: () => [], handedOverElsewhere: () => new Promise((resolve) => (elsewhere = resolve)) } })
+    void t.host.sweepStrays()
+    const opening = t.open()
+    await until(() => t.host.count(CALLER) === 1, 'the open to arrive')
+    swept()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(fake.served).toEqual([])
+    elsewhere(true)
+    await opening
+    expect(fake.served).toHaveLength(1)
+    const refused = rejection(t.open())
+    await until(() => t.host.count(CALLER) === 2, 'the open to arrive')
+    elsewhere(false)
+    expect((await refused).reason).toBe('access_lost')
+  })
+
   it('given to somebody else, serves nobody from there while what the person before started could not be ended', async () => {
     const fake = fakeEndpoint()
     const kill = fake.endpoint.killDevice

@@ -194,7 +194,9 @@ describe('profile start order (H4)', () => {
           engine.markStarting(sent.runId)
           engine.markRunning(sent.runId)
           calls.push('net')
-        }
+        },
+        holdHandovers: () => { calls.push('hold') },
+        resumeHandovers: () => { calls.push('resume') }
       },
       // The network engine starts once the daemon is ready (ProfileHost.startNetworkedProfiles), not in the profile's start.
       voiceLearning: { start: () => undefined },
@@ -224,7 +226,7 @@ describe('profile start order (H4)', () => {
     try {
       const startOwned = (MmsProfileServices.prototype as unknown as { startOwned: (this: typeof service) => Promise<void> }).startOwned
       await startOwned.call(service)
-      expect(calls).toEqual(['recover', 'workers', 'scheduled', 'net'])
+      expect(calls).toEqual(['recover', 'hold', 'resume', 'workers', 'scheduled', 'net'])
       expect(meetings.get(meeting.id).state).toBe('interrupted')
       // Boot recovery ran first, so the remote send's live run was not interrupted as a leftover.
       expect(engine.getRun(netRunId)!.status).toBe('running')
