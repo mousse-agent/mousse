@@ -4,7 +4,7 @@
  *
  * Inputs: who has the device then (another guest, the same one again, nobody); a schedule already due at that start,
  * networking off; a step that fails, now and at the next start, an editor program that ends late and a new name meanwhile,
- * which leave the mark; a storage that opens late or isn't one; and
+ * which leave the mark; a storage that opens late, isn't one or can't be read; and
  * what must not be ended: work made after a handover that did finish, and what a new name or a first answer leaves going.
  */
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
@@ -248,24 +248,45 @@ it('a mark that can’t be read is tried again like any failure, without ending 
   expect([marks(), enabled(theirs), enabled(next)]).toEqual([0, false, true])
 }, 90_000)
 
-it('a change that is saved takes effect though nothing can be read after it, and while nobody’s device is known, all wait', async () => {
-  const people = peopleOf(mms) as unknown as { read(): Map<string, unknown>; db: { inTransaction: boolean } }
-  const theirs = job(node)
+it('a change takes effect as it was read before it was saved, and one that can’t be read is not saved', async () => {
+  const people = peopleOf(mms) as unknown as { read(): Map<string, unknown>; db: { inTransaction: boolean; transaction(work: () => void): void } }
+  const other = newId('node')
+  peopleOf(mms).place([other], { name: 'Lee', level: 'full' })
+  const [theirs, lees] = [job(node), job(other)]
   const read = people.read.bind(people)
-  const failing = vi.spyOn(people, 'read').mockImplementation(() => {
-    if (!people.db.inTransaction) throw new Error('busy')
+  let broken = false
+  const reads = vi.spyOn(people, 'read').mockImplementation(() => {
+    if (broken || !people.db.inTransaction) throw new Error('busy')
     return read()
   })
+  // Nothing is read once it is on disk.
   peopleOf(mms).place([node], SAM)
   expect([peopleOf(mms).personOf(node).name, mms.net.access.mayStart(node)]).toEqual(['Sam', false])
   await vi.waitFor(() => expect([enabled(theirs), mms.net.access.waits(node)]).toEqual([false, false]))
+  // Another store's write, which only says so, and one that fails.
+  const { database } = mms.net.runtime().db
+  const rename = (name: string) => people.db.transaction(() => {
+    database.prepare("UPDATE net_person SET name=? WHERE name LIKE 'Sam%'").run(name)
+    peopleOf(mms).written()
+  })
+  rename('Samantha')
+  expect(peopleOf(mms).personOf(node).name).toBe('Samantha')
+  broken = true
+  expect(() => rename('Samuel')).toThrow('busy')
+  expect([peopleOf(mms).personOf(node).name, database.prepare("SELECT name FROM net_person WHERE name LIKE 'Sam%'").get()!.name]).toEqual(['Samantha', 'Samantha'])
+  // Nobody else's work waits for any of it.
+  expect([mms.net.access.mayStart(other), enabled(lees)]).toEqual([true, true])
+  reads.mockRestore()
+}, 90_000)
 
-  // Written by another store, which only says so.
-  mms.net.runtime().db.database.exec("UPDATE net_person SET name='Samantha' WHERE name='Sam'")
-  expect(() => peopleOf(mms).reread()).toThrow('busy')
-  expect([mms.net.access.mayStart(node), mms.net.access.mayStart('local')]).toEqual([false, true])
-  failing.mockRestore()
-  await vi.waitFor(() => expect([peopleOf(mms).personOf(node).name, mms.net.access.mayStart(node)]).toEqual(['Samantha', true]), { timeout: 5_000 })
+it('given away and back in one write, what was going still ends', async () => {
+  const theirs = job(node)
+  const kim = peopleOf(mms).personOf(node).id
+  peopleOf(mms).place([newId('node')], kim)
+  const { db } = mms.net.runtime()
+  db.transaction(() => { peopleOf(mms).place([node], SAM); peopleOf(mms).place([node], kim) })
+  expect([peopleOf(mms).personOf(node).id, mms.net.access.waits(node)]).toEqual([kim, true])
+  await vi.waitFor(() => expect([marks(), mms.net.access.waits(node), enabled(theirs)]).toEqual([0, false, false]))
 }, 90_000)
 
 it('a cleanup tried again looks at no other device, and its end is told, so what was refused is asked for again', async () => {
@@ -297,7 +318,7 @@ it('no sweep of editor programs counts a device that waits as one without the ri
   await vi.waitFor(() => expect(mms.net.access.waits(node)).toBe(false))
 }, 90_000)
 
-it('while nobody can say which devices wait, all do, until the start has tried the storage', async () => {
+it('a storage nobody can read says of no device that it waits, and stops no work', async () => {
   cutShort()
   peopleOf(mms).place([node], SAM)
   const file = mms.net.runtime().db.path
@@ -307,11 +328,7 @@ it('while nobody can say which devices wait, all do, until the start has tried t
   renameSync(file, `${file}-away`)
   mkdirSync(file)
   mms.net.holdHandovers()
-  const may = () => [node, newId('node'), 'local' as const].map((each) => mms.net.access.mayStart(each))
-  expect(may()).toEqual([false, false, true])
-  // It never opens: what was accepted goes on, as it did before.
-  await mms.net.start()
-  expect(may()).toEqual([true, true, true])
+  expect([node, newId('node'), 'local' as const].map((each) => mms.net.access.mayStart(each))).toEqual([true, true, true])
   rmSync(file, { recursive: true })
   renameSync(`${file}-away`, file)
 }, 90_000)

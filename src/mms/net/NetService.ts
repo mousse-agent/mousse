@@ -465,12 +465,12 @@ export class NetService {
   get access(): StarterAccess {
     if (this.state) return this.state.access
     const { heldWhileClosed: held } = this
-    if (held !== 'unknown' && !held.length) return ONLY_ME
-    const waits = (starter: Starter): boolean => starter !== 'local' && starter !== 'unknown' && (held === 'unknown' || held.includes(starter as NodeId))
+    if (!held.length) return ONLY_ME
+    const waits = (starter: Starter): boolean => held.includes(starter as NodeId)
     return { ...ONLY_ME, mayStart: (starter) => !waits(starter), waits }
   }
-  /** The devices of `SqlitePeople.cutShort` while the storage isn't open; `unknown` when it could not be read, until `start` tried it. */
-  private heldWhileClosed: NodeId[] | 'unknown' = []
+  /** The devices of `SqlitePeople.cutShort` while the storage isn't open. */
+  private heldWhileClosed: NodeId[] = []
   /** The start got to where an interrupted handover may be ended: from now on that happens as soon as the storage opens. */
   private handoversGoOn = false
 
@@ -940,11 +940,10 @@ export class NetService {
   /**
    * Before anything starts at a start: with a handover the last run was stopped in, the storage opens now, networking on
    * or off, and nothing of that device starts until what was going has ended. A storage that can't be opened is `start`'s
-   * to report; the devices wait all the same.
+   * to report; the devices wait all the same. One that can't even be read says of no device that it waits, and stops none.
    */
   holdHandovers(): void {
     try {
-      this.heldWhileClosed = 'unknown'
       this.heldWhileClosed = handoversCutShort(this.options.profileDir)
       if (this.heldWhileClosed.length) this.runtime()
     } catch {
@@ -967,10 +966,7 @@ export class NetService {
     return (await this.tunnels?.handedOver(nodes)) ?? true
   }
   async start(): Promise<void> {
-    if (!existsSync(join(this.options.profileDir, 'net', 'net.db'))) {
-      this.heldWhileClosed = []
-      return
-    }
+    if (!existsSync(join(this.options.profileDir, 'net', 'net.db'))) return
     // The protocol checks compile on first use; compile them before messages arrive.
     compileProtocolValidators()
     try {
@@ -983,8 +979,6 @@ export class NetService {
       this.lastError = error instanceof NetError ? error.code : 'internal'
       this.emit()
     }
-    // A storage that can't be opened at all says nothing of any device: what was accepted goes on, as while it is closed.
-    if (this.heldWhileClosed === 'unknown') this.heldWhileClosed = []
     // Written again at every start, so a launcher that moved with an update is found.
     if (this.openedRuntime()) this.syncEditorSsh()
   }

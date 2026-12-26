@@ -155,6 +155,23 @@ describe('a device given to somebody else with Full', () => {
     vi.restoreAllMocks()
   }, 90_000)
 
+  it('given to somebody who is Off: a cleanup tried again, and its end, look at no other device’s editor programs', async () => {
+    const { desk, node } = await paired()
+    await place(desk, node, KIM)
+    const { started } = desk.mms.netEngine as unknown as { started: { editor: { reconcile(): void } } }
+    const older = (desk.mms.net as unknown as { tunnels: { reconcile(): number } }).tunnels
+    desk.mms.scheduled.createJob({ name: 'Report', prompt: 'Go.', schedule: { kind: 'interval', minutes: 60 }, threadId: desk.mms.threads.createThread('Plan').id, starter: node } as never)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const pause = vi.spyOn(desk.mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
+    await give(desk, node, { name: 'Sam', level: 'off' })
+    await vi.waitFor(() => expect(pause).toHaveBeenCalled())
+    const looked = [vi.spyOn(started.editor, 'reconcile'), vi.spyOn(older, 'reconcile')]
+    pause.mockRestore()
+    await vi.waitFor(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).cutShort(node)).toBe(false) }, { timeout: 15_000 })
+    for (const each of looked) expect(each).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
+  }, 90_000)
+
   it('there and back again brings nothing back, also while the device is away', async () => {
     const { desk, laptop, node } = await paired()
     own(desk, node)

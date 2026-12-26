@@ -162,7 +162,7 @@ describe('which device it is', () => {
     })
     const people = new SqlitePeople(db)
     const peers = new EnginePeerStore(db)
-    peers.peopleWritten = () => people.reread()
+    peers.peopleWritten = () => people.written()
     const add = (change: Partial<EnginePeerRow> = {}, reservedFor?: string) =>
       peers.add({ endpoint: KEY, fingerprint: 'f', grant: String(Math.random()), name: 'Mac', state: 'connected', pairedAt: 1, ...change }, reservedFor).localId
     const whose = (node: string | undefined) => people.personOf(node as never).name

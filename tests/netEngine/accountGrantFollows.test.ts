@@ -330,7 +330,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     const db = new NetDatabase({ profileDir: dir })
     const peers = new EnginePeerStore(db)
     const people = new SqlitePeople(db)
-    peers.peopleWritten = () => people.reread()
+    peers.peopleWritten = () => people.written()
     const isMine = (node: NodeId) => people.personOf(node).id === ME
     const tornDown: NodeId[] = []
     const row = peers.add({

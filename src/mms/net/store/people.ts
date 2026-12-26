@@ -35,9 +35,6 @@ export function handoversCutShort(profileDir: string): NodeId[] {
     database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(MARKS) ? marked(database) : []) ?? []
 }
 
-/** When tables that could not be read are read again. */
-const REREAD_MS = 1_000
-
 const PERSON_OF = 'SELECT p.id,p.name,p.level,p.projects FROM net_node_person n JOIN net_person p ON p.id=n.person WHERE n.node=?'
 /**
  * What is kept for a computer the Mousse ID links by itself (`computerReservation`, netEngine/store.ts), and the pairings
@@ -167,25 +164,19 @@ export class SqlitePeople {
     return () => this.listeners.delete(listener)
   }
 
-  /** The tables could not be read after a write: until they can, whose any device is stays open, so every one waits. */
-  private unread = false
-  /**
-   * Reads the tables again, after a write inside another store's transaction (`onPeopleWritten`). A write of this class
-   * brings what it read before it was committed, so it takes effect whatever happens then.
-   */
-  reread(written?: { people: Map<string, Person>; marks: NodeId[] }): void {
+  /** In a transaction that writes any of this, another store's too: it takes effect once on disk, as it was read before. */
+  written(): void {
+    this.db.beforeCommit(this.readWritten)
+  }
+  private readonly readWritten = (): (() => void) => {
+    const [people, marks] = [this.read(), marked(this.db.database)]
+    return () => this.reread(people, marks)
+  }
+  /** Takes what the tables say now, and tells the listeners what became different. */
+  reread(people = this.read(), marks = marked(this.db.database)): void {
     const was = this.byNode
-    let marks: Set<NodeId>
-    try {
-      const now = written ?? { people: this.read(), marks: marked(this.db.database) }
-      this.byNode = now.people
-      marks = new Set(now.marks)
-    } catch (error) {
-      if (!this.unread) setTimeout(() => this.readAgain(), REREAD_MS).unref?.()
-      this.unread = true
-      throw error
-    }
-    this.unread = false
+    this.byNode = people
+    const unended = new Set(marks)
     const changes = new Map<string, { before: Person; after: Person | null; nodes: NodeId[] }>()
     for (const node of new Set([...was.keys(), ...this.byNode.keys()]) as Set<NodeId>) {
       const before = was.get(node) ?? nobody(node)
@@ -194,23 +185,18 @@ export class SqlitePeople {
       if (changesHands(before, node, after?.id)) {
         this.handed.set(node, this.handovers(node) + 1)
         // Before anybody hears of it: nothing new begins that the end of the old would take with it.
-        if (marks.has(node)) this.held.set(node, true)
+        if (unended.delete(node)) this.held.set(node, true)
       }
       const key = `${before.id}\n${after?.id ?? ''}`
       const change = changes.get(key) ?? { before, after, nodes: [] }
       change.nodes.push(node)
       changes.set(key, change)
     }
+    // Given away and back in one write: the same person has it, and what was going still ends.
+    const back = [...unended].filter((node) => !this.held.has(node))
+    for (const node of back) this.held.set(node, false)
     for (const change of changes.values()) this.tell(change)
-  }
-  private readAgain(): void {
-    if (!this.unread || this.db.isClosed) return
-    this.unread = false
-    try {
-      this.reread()
-    } catch {
-      // `reread` tries once more.
-    }
+    for (const node of back) this.resumeHandovers(node)
   }
   private tell(change: AccessChange): void {
     for (const listener of this.listeners) {
@@ -224,7 +210,7 @@ export class SqlitePeople {
 
   /** Whether what `node` has going may still be the person before's: until that has ended, nothing of it starts, and it may only read. */
   cutShort(node: NodeId): boolean {
-    return this.endsWork && (this.unread || this.held.has(node))
+    return this.endsWork && this.held.has(node)
   }
   /** Every device of which that is so. */
   allCutShort(): NodeId[] {
@@ -276,8 +262,7 @@ export class SqlitePeople {
       this.db.database.exec(FORGET_EMPTY)
       const now = this.read()
       for (const [node, before] of was) markHandover(this.db, before, node as NodeId, now.get(node)?.id)
-      const marks = marked(this.db.database)
-      this.db.afterCommit(() => this.reread({ people: now, marks }))
+      this.written()
       return result
     })
   }

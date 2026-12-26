@@ -682,7 +682,7 @@ export class DeviceRegistry {
     this.db.transaction(() => {
       this.db.charge(1)
       placeLike(this.db, from, to)
-      this.db.afterCommit(() => this.peopleWritten?.())
+      this.peopleWritten?.()
     })
   }
 
@@ -696,7 +696,7 @@ export class DeviceRegistry {
       placeLike(this.db, from, to)
       if (before) markHandover(this.db, before, to, personIn(this.db, to)?.id)
       this.forgetPerson(from)
-      this.db.afterCommit(() => this.peopleWritten?.())
+      this.peopleWritten?.()
     })
   }
 
@@ -770,7 +770,7 @@ export class DeviceRegistry {
 
   /** In the caller's transaction. */
   private forgetPerson(node: NodeId): void {
-    if (forgetNode(this.db, node)) this.db.afterCommit(() => this.peopleWritten?.())
+    if (forgetNode(this.db, node)) this.peopleWritten?.()
   }
 
   /**

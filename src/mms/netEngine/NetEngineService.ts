@@ -2801,7 +2801,7 @@ export class NetEngineService implements EngineDirectoryPort {
     else if (!net.v1On())
       throw new NetError('forbidden', NON_KEEPER_MESSAGE, { details: { reason: 'not_keeper' } })
     const peers = this.registry(rt.db)
-    peers.peopleWritten = () => rt.people.reread()
+    peers.peopleWritten = () => rt.people.written()
     const revocations = new Map<NodeId, AbortController>()
     /**
      * A pairing's row while this run of the engine is on. A helper's pipe can close after the profile's database
@@ -3120,9 +3120,10 @@ export class NetEngineService implements EngineDirectoryPort {
         for (const node of nodes) {
           if (changesHands(before, node, after?.id)) editor.handOver(node)
           if (!peers.serving(node)) continue
-          if (!after || after.level === 'off') this.stopServing(node)
           // Full is said once it is so, as what is asked for before that is refused; anything less at once.
-          if (after?.level === 'full' ? !rt.access.waits(node) : !again) this.tellAccess(node)
+          const full = after?.level === 'full'
+          if (!again && (!after || after.level === 'off')) this.stopServing(node)
+          if (full ? !rt.access.waits(node) : !again) this.tellAccess(node)
         }
         this.changed()
       })

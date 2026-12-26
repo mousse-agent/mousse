@@ -108,6 +108,7 @@ export class NetDatabase {
   private bytes = 0
   private doomed: unknown
   private deferred: Array<() => void> = []
+  private readonly finals = new Set<() => () => void>()
   private closed = false
   private writeFault?: 'storage_full' | 'storage_corrupt'
 
@@ -249,12 +250,15 @@ export class NetDatabase {
     this.bytes = 0
     this.doomed = undefined
     this.deferred = []
+    this.finals.clear()
     let result: T
     try {
       this.database.exec('BEGIN IMMEDIATE')
       result = work()
       this.assertSynchronous(result)
       if (this.doomed) throw this.doomed
+      const first = [...this.finals].map((read) => read())
+      this.deferred.unshift(...first)
       this.checkpoint('transaction.beforeCommit')
       this.database.exec('COMMIT')
     } catch (error) {
@@ -306,6 +310,14 @@ export class NetDatabase {
     this.bytes += bytes
     if (this.rows > STORE_TXN_MAX_ROWS || this.bytes > STORE_TXN_MAX_BYTES)
       fail('too_large', 'Net transaction exceeded its row or byte limit.')
+  }
+  /**
+   * `read` runs once at the end of the outermost transaction, when all of it is written: what fails there fails the
+   * transaction. What it returns runs first once that is on disk.
+   */
+  beforeCommit(read: () => () => void): void {
+    if (!this.depth) fail('forbidden', 'A read before the commit requires an active transaction.')
+    this.finals.add(read)
   }
   afterCommit(callback: () => void): void {
     if (this.depth) this.deferred.push(callback)

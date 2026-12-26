@@ -145,6 +145,8 @@ export class BridgeProfileService {
       if (over()) return
       // Only a handover ends all of it: a new name or level meanwhile leaves the mark.
       const given = change.nodes.filter((node) => changesHands(change.before, node, change.after?.id))
+      // The wait is over: views refused meanwhile are asked for again, and nothing ends.
+      if (change.again && !given.length) return this.stopped ? undefined : this.views.recheck(true)
       try {
         // What can end now does, also when the mark can't be read: only its end waits for that.
         let ending: string[] | undefined
