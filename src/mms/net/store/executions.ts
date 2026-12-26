@@ -120,6 +120,11 @@ export class SqliteExecutionLedger implements ExecutionLedger {
       .get(key.scope, key.target, key.trigger)
     return row ? this.record(row) : undefined
   }
+  withhold(scope: string, instead: unknown, id?: ExecutionId): void {
+    this.db.database
+      .prepare(`UPDATE net_executions SET state='completed',result=?,error=NULL WHERE scope=? AND state IN ('completed','uncertain')${id ? ' AND id=?' : ''}`)
+      .run(json(instead), scope, ...(id ? [id] : []))
+  }
   recoverAfterRestart(
     now: number,
     sideEffects?: (record: ExecutionRecord) => void

@@ -83,7 +83,7 @@ function computer() {
         progress() {}
       })
     const stateOf = (idem: string) => executions.find({ scope: node, target: 'test.send', trigger: idem })?.state
-    return { call, stateOf, crash, stop, handOver: () => rpc.handOver(node) }
+    return { call, stateOf, crash, stop, handOver: () => rpc.handOver(node), newGrant: () => db.database.exec('DELETE FROM net_rpc_aliases') }
   }
   return { start, saved, runs: () => runs }
 }
@@ -153,10 +153,24 @@ describe('a retry of a send whose computer stopped while it ran', () => {
     given.handOver()
     given.crash()
     const after = c.start()
+    // A new grant of the pairing forgets which requests it made (`EnginePeerStore.updateReleasing`), not that they were made.
+    after.newGrant()
     for (const key of ['done', 'cut']) await expect(after.call(key, key), key).rejects.toMatchObject({ code: 'outcome_uncertain' })
     expect(c.runs()).toBe(2)
     // What the next person asks is theirs.
     await expect(after.call('new', 'new')).resolves.toEqual({ message: 'm3' })
     await expect(after.call('new', 'new')).resolves.toEqual({ message: 'm3' })
+  })
+
+  it('is told nothing of one that still ran when the device went to somebody else', async () => {
+    const c = computer()
+    const { call, handOver, stop } = c.start({ stopAfterSave: true })
+    const running = call('cut', 'cut')
+    await new Promise((resolve) => setImmediate(resolve))
+    handOver()
+    stop()
+    await expect(running).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    await expect(call('cut', 'cut')).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(c.runs()).toBe(1)
   })
 })

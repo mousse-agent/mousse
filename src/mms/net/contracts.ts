@@ -390,6 +390,8 @@ export interface ExecutionLedger {
   ): ExecutionRecord
   get(id: ExecutionId): ExecutionRecord | undefined
   find(key: ExecutionKey): ExecutionRecord | undefined
+  /** Every request of `scope` that ended with an answer, or with none known (or only `id`), is kept with `instead` as its answer. */
+  withhold(scope: string, instead: unknown, id?: ExecutionId): void
   /**
    * After a process restart: `accepted` becomes `failed`, `running` and
    * `waitingApproval` become `uncertain`. Per-record callback atomically commits
