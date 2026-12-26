@@ -75,7 +75,7 @@ describe('a bot relays its owner\'s answer to a question of a thread it started'
     const names: Record<string, string> = { b1: 'alpha', b2: 'beta' }
     /** A run working in `threadId` now, as a turn's tools need. */
     const running = async (threadId: string, key: string) => {
-      const sent = await d.engine.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'internal' })
+      const sent = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: key, source: 'internal' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       d.engine.markStarting(sent.runId)
       const run = d.engine.markRunning(sent.runId)
@@ -127,7 +127,7 @@ describe('a bot relays its owner\'s answer to a question of a thread it started'
     })
     d.orch.setBotSupervision((botId) => (names[botId] ? { name: names[botId]! } : undefined))
     const job = d.store.createThread('Fix login', project.id, undefined, { createdByThreadId: chats.b1.id, startedByBot: { botId: 'b1', name: 'alpha' } })
-    d.orch.setThreadPermissionMode(job.id, 'full')
+    d.store.updateThreadMeta(job.id, { permissionMode: 'full' })
     const run = await running(job.id, 'send-job')
     d.orch.appToolTurns.register(appTurn({ threadId: job.id, runId: run.runId }))
 

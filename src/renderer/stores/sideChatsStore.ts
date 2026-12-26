@@ -46,13 +46,22 @@ export const useSideChatsStore = create<SideChatsState>((set) => ({
   })
 }))
 
+// As for the open thread: once the store has the new transcript, and before anything else hears of it. Dropped any sooner,
+// a reply that just ended reads as its first words again, and voice chat reads it aloud twice.
+useSideChatsStore.subscribe(({ transcripts }, previous) => {
+  if (transcripts === previous.transcripts) return
+  for (const [threadId, before] of Object.entries(previous.transcripts)) {
+    const now = transcripts[threadId]
+    if (now && now !== before) dropSettledLiveText(now, before)
+  }
+})
+
 function writeTranscript(threadId: string, change: (current: readonly ChatMessage[]) => readonly ChatMessage[]): void {
   useSideChatsStore.setState((state) => {
     const current = state.transcripts[threadId]
     if (!current) return state
     const next = change(current)
     if (next === current) return state
-    dropSettledLiveText(next, current)
     return { transcripts: { ...state.transcripts, [threadId]: next } }
   })
   // A copy no panel shows can still grow (another panel keeps its events coming): it is held to the limits too.

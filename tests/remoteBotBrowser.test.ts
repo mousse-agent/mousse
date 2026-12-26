@@ -142,7 +142,7 @@ describe('BotRouter remote browser routing', () => {
 
   it('surfaces loss of access, and refuses outdated peers', async () => {
     const denied = makeRouter({ refuses: 'forbidden' })
-    await expect(denied.router.browserView(guiCtx(), q)).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(denied.router.browserView(guiCtx(), q)).rejects.toMatchObject({ code: 'computer_forbidden' })
 
     const outdated = makeRouter({ versions: {} })
     await expect(outdated.router.browserView(guiCtx(), q)).rejects.toMatchObject({ code: 'computer_outdated' })

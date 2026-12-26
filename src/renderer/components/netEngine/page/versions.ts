@@ -3,6 +3,10 @@ export const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS
 
 export const platformWord = (platform: string | undefined): string | undefined => (platform ? (PLATFORM_WORDS[platform] ?? platform) : undefined)
 
+/** The computer whose page it is, by what it is. */
+export const computerWord = (platform: string | undefined): string =>
+  ({ darwin: 'Mac', win32: 'Windows', linux: 'Linux' })[platform ?? ''] ?? ''
+
 /** `0.3.1-nightly.20261221.370` counts its nightlies across versions, so its last number alone tells two apart. */
 const NIGHTLY = /-nightly\.\d+\.(\d+)$/
 

@@ -36,7 +36,7 @@ function fixture(kind: 'pure' | 'approval' | 'input' = 'pure') {
       start: (request, admission) => runtime.admit({
         profileId: id, definitionId: request.definitionId, revisionId: request.revisionId,
         expectedDraftSemanticHash: request.expectedDraftSemanticHash, requestId: request.requestId,
-        input: request.input, threadId: 'owned-fixture-thread', actor: { kind: 'workflow' }, source: admission.source,
+        input: request.input, threadId: 'owned-fixture-thread', actor: { kind: 'workflow' }, source: admission.source, starter: admission.starter,
         installationPolicy: policy
       })
     })
@@ -96,7 +96,7 @@ describe('workflow run domain over the real durable engine', () => {
     const replay = await f.request<WorkflowRunView>('workflowRuns.start', f.start)
     expect(replay.runId).toBe(accepted.runId)
     expect((await f.runtime.list({ profileId }))).toHaveLength(1)
-    expect((await f.runtime.get(accepted.runId, { profileId })).manifest.source).toBe('gui')
+    expect((await f.runtime.get(accepted.runId, { profileId })).manifest).toMatchObject({ source: 'gui', starter: 'local' })
     await expect(f.request('workflowRuns.start', { ...f.start, input: { changed: true } })).rejects.toMatchObject({ code: 'WORKFLOW_CONCURRENCY_CONFLICT' })
     const list = await f.request<WorkflowRunListPage>('workflowRuns.list', { profileId })
     expect(list.runs.map((run) => run.runId)).toEqual([accepted.runId])

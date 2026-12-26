@@ -1,7 +1,7 @@
 /**
  * Two real daemons paired and connected over the engine (`Fabric`, with its fake helpers): `owner` runs the threads and
- * `caller` is the computer whose window works on them. The caller's router is switched on, the owner lets other
- * computers work on its threads, and a call is made the way the protocol server makes it, as a `gui`
+ * `caller` is the computer whose window works on them. Each is one of the other's owner's own. The caller's
+ * router is switched on, and a call is made the way the protocol server makes it, as a `gui`
  * connection of the caller.
  */
 import { expect, onTestFinished, vi } from 'vitest'
@@ -11,7 +11,9 @@ import type { RoutedClient, RoutedClientDeps } from '../../../../src/mms/bridge/
 import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
 import type { EngineCaller } from '../../../../src/mms/net/contracts'
-import type { NodePolicyChange } from '../../../../src/mms/net/store/nodePolicy'
+import type { ProjectScope } from '../../../../src/shared/accessByPerson'
+import type { Level } from '../../../../src/shared/people'
+import { letThem, peopleOf } from '../../../access/people'
 import type { DomainConnectionContext } from '../../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import type { NodeId } from '../../../../src/shared/net'
@@ -62,12 +64,25 @@ export interface ProtocolEvent {
 
 export type ClientType = 'gui' | 'cli' | 'bridge' | 'test'
 
-export async function linked({ startDaemons = false } = {}) {
+/** `features`: what the helpers say they can do, beside what every one can (`FakeNetwork.features`). */
+export async function linked({ startDaemons = false, features = [] as string[] } = {}) {
   const fabric = new Fabric()
+  if (features.length) {
+    fabric.network.minor = 2
+    fabric.network.bothWays = true
+    fabric.network.features.push(...features)
+  }
   // A lost connection is dialled again by the helper itself, as the real one does.
   fabric.network.keeper = { told: async () => undefined }
   cleanups.push(() => fabric.close())
+  let at = 0
   const computer = async (name: string) => {
+    // Helpers that list features dial by address.
+    if (features.length) {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.67.${++at}:47100`])
+      fabric.network.ports.set(identity, 47100)
+    }
     const made = await fabric.computer(name)
     homeOf.set(made.mms, made.home)
     if (startDaemons) await made.mms.start()
@@ -80,6 +95,8 @@ export async function linked({ startDaemons = false } = {}) {
   return {
     ...linkOf({ owner: owner.mms, caller: caller.mms, node, callerNode, events: caller.events }),
     fabric,
+    /** Another computer beside the two, linked to neither. */
+    computer,
     ownerComputer: owner,
     callerComputer: caller,
     /** The caller's own id, as it knows itself. */
@@ -94,10 +111,6 @@ export async function linked({ startDaemons = false } = {}) {
     } satisfies EngineCaller,
     /** The caller's connection to the owner, for a call made below its router. */
     session: () => caller.mms.netEngine.client(node),
-    /** What the owner lets the caller do, changed in the owner's own window. */
-    policy: (change: NodePolicyChange) => owner.dispatch('bridge.policy', { node: callerNode, ...change }, true),
-    /** The owner's "Work on threads from other devices" switch. */
-    workOnThreads: (enabled: boolean) => owner.dispatch('netEngine.workOnThreads', { enabled }, true),
     /** The connection between them is lost, as a path that went; it comes back by itself. */
     dropLink: () => fabric.network.cut(owner.endpoint, caller.endpoint),
     /** Runs `work` while the owner is out of reach, as when it sleeps, and connects to it again after. */
@@ -223,6 +236,8 @@ export function linkOf({
     thread,
     qualified,
     insideOwner,
+    /** The caller is somebody else's from the first time on, and they may do this much. It was the owner's own before. */
+    may: (level: Level, projects?: ProjectScope) => letThem(peopleOf(owner), callerNode, level, projects),
     /** Resolves with the error a call is refused with. */
     refused: async (run: Promise<unknown>): Promise<{ code: string; message: string; details?: unknown }> => {
       try {

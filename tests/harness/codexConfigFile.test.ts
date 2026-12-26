@@ -8,7 +8,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { readCodexConfigFile, writeCodexSetting } from '../../src/mms/harness/vendors/codex/codexConfigFile'
 import { readCodexConfig, routeOffer } from '../../src/mms/harness/vendors/codex/providerRoute'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { PiStubAdapter } from '../support/piStub'
 
 /**
@@ -179,11 +179,10 @@ const codexAdapter = (): ProviderAdapter => ({
 describe('the gateway on a Codex home shared with the terminal', () => {
   function codexGateway(codexHome: string, stored?: Record<string, unknown>) {
     let value: unknown = stored ? { codex: { driver: 'codex', enabled: true, config: stored } } : undefined
-    let seedVersion: number | undefined = stored ? 1 : undefined
-    const instances = new ProviderInstanceService({
-      store: { read: () => ({ instances: value, seedVersion }), write: (next) => { value = next.instances; seedVersion = next.seedVersion } },
+    const instances = withBuiltInAgents(new ProviderInstanceService({
+      store: { read: () => ({ instances: value }), write: (next) => { value = next.instances } },
       providerAuth: { credentials: { listProviderIds: () => [] } }
-    })
+    }))
     const changed = vi.fn(async () => {})
     const base = adapterDriver(codexAdapter())
     const driver = {
@@ -223,11 +222,10 @@ describe('the gateway on a Codex home shared with the terminal', () => {
     const codexHome = tempDir()
     const profileHome = tempDir()
     let value: unknown
-    let seedVersion: number | undefined
-    const instances = new ProviderInstanceService({
-      store: { read: () => ({ instances: value, seedVersion }), write: (next) => { value = next.instances; seedVersion = next.seedVersion } },
+    const instances = withBuiltInAgents(new ProviderInstanceService({
+      store: { read: () => ({ instances: value }), write: (next) => { value = next.instances } },
       providerAuth: { credentials: { listProviderIds: () => [] } }
-    })
+    }))
     const base = adapterDriver(codexAdapter())
     // Codex's own rules for homes: a separate (managed) entry always has one of its own.
     const driver = { ...base, multiInstance: true, privateHome: true, privateHomeFor: (config: { setup?: string }) => (config.setup === 'managed' ? 'required' as const : 'allowed' as const), decodeConfig: decodeCodexConfig }
@@ -267,11 +265,10 @@ describe('the gateway on a Codex home shared with the terminal', () => {
     const path = join(codexHome, 'config.toml')
     writeFileSync(path, ORIGINAL)
     let value: unknown
-    let seedVersion: number | undefined
-    const instances = new ProviderInstanceService({
-      store: { read: () => ({ instances: value, seedVersion }), write: (next) => { value = next.instances; seedVersion = next.seedVersion } },
+    const instances = withBuiltInAgents(new ProviderInstanceService({
+      store: { read: () => ({ instances: value }), write: (next) => { value = next.instances } },
       providerAuth: { credentials: { listProviderIds: () => [] } }
-    })
+    }))
     // The user's own Codex home, pointed at a temporary folder: nothing here touches the real ~/.codex.
     const previous = process.env.CODEX_HOME
     process.env.CODEX_HOME = codexHome

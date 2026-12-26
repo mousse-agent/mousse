@@ -23,7 +23,7 @@ const device = { kind: 'device' } as const
 /** One profile: its own instance map over its own credentials. */
 function profile(credentials: PiInstallationCredentials) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-pi-add-'))
-  let state: StoredProviderInstances = { instances: {}, seedVersion: 1 }
+  let state: StoredProviderInstances = { instances: {} }
   let writes = 0
   const instances = new ProviderInstanceService({
     store: { read: () => ({ ...state }), write: (next) => { state = { ...next }; writes += 1 } },
@@ -110,7 +110,7 @@ describe('review round 1', () => {
   it('a failed tombstone write leaves the provider and its key as they were', async () => {
     const credentials = new PiInstallationCredentials()
     credentials.keys.set('openrouter', 'fixture-key')
-    let state: StoredProviderInstances = { instances: { 'pi:openrouter': { driver: 'pi', enabled: true } }, seedVersion: 1 }
+    let state: StoredProviderInstances = { instances: { 'pi:openrouter': { driver: 'pi', enabled: true } } }
     let failWrites = false
     const instances = new ProviderInstanceService({
       store: {

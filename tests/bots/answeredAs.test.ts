@@ -13,7 +13,7 @@ import { systemClock } from '../../src/mms/net/clock'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../src/mms/queue/ThreadExecutionLease'
 import { readLists, readSource, watchSource } from '../net/bridge/live/readSource'
 import type { RpcContext } from '../../src/mms/net/contracts'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 import { withSlots } from '../../src/shared/bots/personal/modelSlots'
 import type { NodeId } from '../../src/shared/net/ids'
@@ -58,6 +58,7 @@ describe('threads answered as a bot', () => {
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
     mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    withBuiltInAgents(mms.providerInstances)
     bots = (mms as unknown as { botStore: BotStore }).botStore
     memory = new BotMemoryStore({ db: bots.db })
     mms.personalBots!.createBot(bot)
@@ -94,7 +95,7 @@ describe('threads answered as a bot', () => {
       onChange: (listener) => { listeners.add(listener); return () => listeners.delete(listener) }
     }
     const list = (reader: string) => readLists(mms, reader).threads.find((row) => row.id === thread.id)
-    const source = () => new ThreadSource(mms, new MmsRemoteBackend(mms), thread.id, { of: () => 'ask', onChange: () => () => undefined })
+    const source = () => new ThreadSource(mms, new MmsRemoteBackend(mms), thread.id)
     const snapshot = (reader: string) => (readSource(source(), reader) as { thread: Thread }).thread
     for (const read of [list, snapshot]) {
       expect(read('reached')).toMatchObject({ answeredAs: thread.answeredAs })
@@ -170,7 +171,7 @@ describe('threads answered as a bot', () => {
     const { thread } = await create()
     memory.save(bot.id, { lane: 'chat', kind: 'owner', text: 'Private garden notes.' })
     const engine = mms.runEngine
-    const sent = await engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'interrupted', source: 'gui' })
+    const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'interrupted', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('Could not start the run that asks for approval.')
     engine.markStarting(sent.runId)
     engine.markRunning(sent.runId)

@@ -22,8 +22,7 @@ export interface RemoteSubagentRecord {
   /** The task as the far thread receives it. Kept so a start cut off by a restart can be finished. */
   prompt: string
   /**
-   * The most the task may run in there: no looser than the run that sent it. That computer narrows it further
-   * to the limit it set for this one (`RemoteSubagents.advanceStart`), so Full access is used only when both allow it.
+   * The most the task may run in there: no looser than the run that sent it.
    */
   permissionMode: PermissionMode
   /**
@@ -217,6 +216,12 @@ export class RemoteSubagentRecords {
       .statement('SELECT * FROM remote_subagents WHERE child_thread_id = ? ORDER BY created_at, rowid')
       .all(childThreadId)
       .map(fromRow)
+  }
+
+  /** The latest task of the subagent whose thread on `node` is `remoteThreadId`, if a thread here started one there. */
+  getByRemoteThread(node: string, remoteThreadId: string): RemoteSubagentRecord | null {
+    const row = this.store.db.statement('SELECT * FROM remote_subagents WHERE node = ? AND remote_thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(node, remoteThreadId)
+    return row ? fromRow(row) : null
   }
 
   /** Every task with something left to do on its computer, oldest first. */

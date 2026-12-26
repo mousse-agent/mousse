@@ -1,3 +1,6 @@
+import type { NodeId } from '../../../shared/net'
+import type { RunRecord } from '../types'
+
 /**
  * Which runs on a subagent's thread are follow-ups a person made (issue #142, D2). Such a run gets
  * a delegation row of its own, so the parent hears its result as a new completion.
@@ -93,4 +96,12 @@ export function transferModeOf(source: string | undefined, run: { continuationOf
   // A Continue after a restart or an approval carries on the run it continues, whoever pressed it.
   if (source === 'resume' || source === 'resume_now' || run.continuationOf) return 'continue'
   return 'submit'
+}
+
+/** Turns Mousse starts for work that began elsewhere: their starter wrote no message for them. */
+const UNWRITTEN_SOURCES: ReadonlySet<string> = new Set([...CARRIES_ON_SOURCES, ...PAUSE_HELD_SOURCES, 'delegation', 'goal', 'bot'])
+
+/** The other computer or phone whose message began the run, if one did. */
+export function senderOf(run: Pick<RunRecord, 'starter' | 'source'>): NodeId | undefined {
+  return run.starter === 'local' || run.starter === 'unknown' || UNWRITTEN_SOURCES.has(run.source) ? undefined : run.starter
 }

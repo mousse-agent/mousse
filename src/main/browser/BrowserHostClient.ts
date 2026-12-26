@@ -345,6 +345,8 @@ export class BrowserHostClient {
       this.rememberRequestId(session, message.requestId)
       const controller = session.inFlight.get(message.requestId)
       if (controller) controller.abort(message.reason ?? 'cancelled')
+      // Its place is free: the service sends the request that waited for it right behind.
+      session.inFlight.delete(message.requestId)
       return
     }
 

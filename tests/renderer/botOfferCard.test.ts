@@ -21,11 +21,10 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
-const { BotDevicesRow } = await import('../../src/renderer/components/bots/BotDevices')
 
 const MAC = 'nod_mac'
 const loki = summary(`${MAC}:loki`, { name: 'Loki', lives: { node: MAC, name: 'Mac mini' } })
-const alpha = summary('alpha', { name: 'Alpha', reach: 'chosen' })
+const alpha = summary('alpha', { name: 'Alpha' })
 const beta = summary('beta', { name: 'Beta' })
 const WORDS = 'Build 412 fails:\n**login** page <b>step 3</b>.'
 const OFFER = '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10'
@@ -100,24 +99,5 @@ describe('an offered message on the computer it is for', () => {
     await settle()
     expect(stateLine()).toBe('Sent to Alpha')
     expect(fake.client.offerSend).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('which bots here take offered messages', () => {
-  it('Make private closes a bot of this computer to them first; a bot of another computer is left to its own', async () => {
-    await open(alpha, [])
-    await act(async () => useBotsStore.getState().makePrivate('alpha'))
-    expect(fake.client.setOffers).toHaveBeenCalledWith('alpha', false)
-    // Closed before it is private, so it never shows private while it takes them.
-    expect(vi.mocked(fake.client.setOffers).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(fake.client.setDevices).mock.invocationCallOrder[0]!)
-    await act(async () => useBotsStore.getState().makePrivate(loki.id))
-    expect(fake.client.setOffers).toHaveBeenCalledTimes(1)
-  })
-
-  it('a bot whose offered messages could not be closed is not made private', async () => {
-    await open(alpha, [])
-    vi.mocked(fake.client.setOffers).mockRejectedValueOnce(Object.assign(new Error('Bots are unavailable.'), { code: 'bots_unavailable' }))
-    await act(async () => useBotsStore.getState().makePrivate('alpha'))
-    expect(fake.client.setDevices).not.toHaveBeenCalled()
   })
 })

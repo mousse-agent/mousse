@@ -1,9 +1,11 @@
 import { useMemo } from 'react'
 import { deviceLinks } from '../../../../shared/netEngine/deviceState'
 import type { NetEngineStatus } from '../../../../shared/netEngine/local'
+import { pairWays, triedOver } from '../../../../shared/netEngine/pairWays'
 import { heldDevices, type Device } from '../../../lib/netDevices'
 import { legacyListed, type LegacyNet } from '../legacyRows'
 import { engineView, legacyView, orderViews, type DeviceView } from './deviceView'
+import { HERE } from './place'
 
 /** Every device once, the ones that are here first; `held` are old-networking devices that wait for a yes. */
 export function useDeviceViews({
@@ -25,15 +27,23 @@ export function useDeviceViews({
     const known = new Set(paired.map((device) => device.node))
     const rowOf = (node: string) =>
       nodes.find((item) => item.node === node) ?? listed.find((item) => item.node === node && item.alternateRoute)
-    const old = { current, now, keepsList: !!legacy.status?.self?.isAuthority }
+    const old = (device: Device): DeviceView => ({
+      ...legacyView(device, { current, now, keepsList: !!legacy.status?.self?.isAuthority }),
+      row: device,
+      legacy: device
+    })
     return {
       views: orderViews([
-        ...deviceLinks(paired).map((link) => engineView(link, rowOf(link.device.node), { status, current, now })),
+        ...deviceLinks(paired).map(({ device, others }): DeviceView => {
+          const row = rowOf(device.node)
+          const facts = { device, others: others.map((other) => other.node), ways: pairWays(device, status), tried: triedOver(device) }
+          return { ...engineView(facts, row, { current, now, place: HERE }), ...(row ? { row } : {}) }
+        }),
         ...legacyListed(legacy.devices)
           .filter((device) => !known.has(device.node))
-          .map((device) => legacyView(device, old))
+          .map(old)
       ]),
-      held: heldDevices(legacy.devices).map(({ device }) => legacyView(device, old))
+      held: heldDevices(legacy.devices).map(({ device }) => old(device))
     }
   }, [status, legacy.status, legacy.devices, nodes, listed, current])
 }

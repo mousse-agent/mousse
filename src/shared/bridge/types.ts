@@ -60,7 +60,7 @@ export interface BridgeRemoteParams {
     before: string
     limit?: number
   }
-  /** One page of a reply too large for one RPC reply (`{ paged }`), held for a minute for the caller that got it. */
+  /** One page of a read's reply too large for one RPC reply (`{ paged }`), held for a minute for the caller that got it. */
   'reply.page': {
     id: string
     index: number
@@ -119,7 +119,7 @@ export interface BridgeRemoteParams {
   }
   'composer.options': {
     threadId?: string
-    /** A new chat's project there (its id there): its skills are offered too. Ignored with `threadId`. */
+    /** A new chat's project there (its id there): its skills are offered too, and its own default mode is `permission.defaultMode`. Ignored with `threadId`. */
     projectId?: string
   }
   'threads.setModel': {
@@ -145,6 +145,9 @@ export interface BridgeRemoteParams {
   'orchestrator.abort': {
     threadId: string
     run: RpcId
+  }
+  'thread.prepare': {
+    threadId: string
   }
   'orchestrator.isTurnActive': {
     threadId: string

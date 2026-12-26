@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import {
-  legacyProviderForInstance,
-  seedProviderInstances
-} from '../../src/shared/providerInstances'
+import { legacyProviderForInstance } from '../../src/shared/providerInstances'
 
 const codeOf = (fn: () => unknown): string | undefined => {
   try {
@@ -24,44 +21,16 @@ describe('provider metadata', () => {
   })
 })
 
-describe('instance seeding', () => {
-  it('extends a never-seeded stored map with missing seeds and never overwrites a stored entry', () => {
-    const stored = {
-      claude: { driver: 'claude', enabled: false, config: { note: 'mine' } },
-      codex: { driver: 'codex', enabled: false },
-      'pi:openai': 'malformed but stored',
-      custom: { driver: 'pi', enabled: true }
-    }
-    const { instances, added } = seedProviderInstances(stored)
-    expect(instances.claude).toEqual({ driver: 'claude', enabled: false, config: { note: 'mine' } })
-    expect(instances.codex).toEqual({ driver: 'codex', enabled: false })
-    expect(instances['pi:openai']).toBe('malformed but stored')
-    expect(instances.custom).toEqual({ driver: 'pi', enabled: true })
-    expect(added).toEqual(['antigravity'])
-    // The input is not mutated.
-    expect(Object.keys(stored)).toEqual(['claude', 'codex', 'pi:openai', 'custom'])
-  })
-
-  it('does not add a vendor agent back to a seeded profile', () => {
-    // A profile marked as seeded whose user deleted Claude Code and Antigravity.
-    const { instances, added, seedVersion } = seedProviderInstances({ codex: { driver: 'codex', enabled: true } }, 1)
-    expect(instances).toEqual({ codex: { driver: 'codex', enabled: true } })
-    expect(added).toEqual([])
-    expect(seedVersion).toBe(1)
-  })
-})
-
 describe('ProviderInstanceService', () => {
-  /** `seedVersion` absent: a profile that was never seeded. */
-  const service = (stored?: unknown, credentials: string[] = [], seedVersion?: unknown) => {
-    const store = { value: stored, seedVersion, removed: undefined as unknown, writes: 0, fail: undefined as Error | undefined }
+  const service = (stored?: unknown, credentials: string[] = []) => {
+    const store = { value: stored, removed: undefined as unknown, writes: 0, fail: undefined as Error | undefined }
     const instances = new ProviderInstanceService({
       store: {
         read: () => {
           if (store.fail) throw store.fail
-          return { instances: store.value, seedVersion: store.seedVersion, removed: store.removed }
+          return { instances: store.value, removed: store.removed }
         },
-        write: (next) => { store.value = next.instances; store.seedVersion = next.seedVersion; store.removed = next.removed; store.writes += 1 }
+        write: (next) => { store.value = next.instances; store.removed = next.removed; store.writes += 1 }
       },
       providerAuth: {
         credentials: { listProviderIds: () => credentials },
@@ -73,54 +42,32 @@ describe('ProviderInstanceService', () => {
     return { instances, store }
   }
 
-  it('records the seed version with the seeds and keeps an unmarked disabled Codex disabled', () => {
-    const fresh = service(undefined, [], null)
-    fresh.instances.list()
-    expect(fresh.store.seedVersion).toBe(1)
-    expect((fresh.store.value as Record<string, unknown>).codex).toEqual({ driver: 'codex', enabled: true })
-    const old = service({ antigravity: { driver: 'antigravity', enabled: true }, claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: false } }, [], null)
-    expect(old.instances.list().codex).toEqual({ driver: 'codex', enabled: false })
-    // Only the marker is written; later reads write nothing.
-    expect(old.store).toMatchObject({ seedVersion: 1, writes: 1 })
-    old.instances.list()
-    expect(old.store.writes).toBe(1)
+  it('a new profile has no entries, whatever keys it holds, and reading writes nothing', () => {
+    const { instances, store } = service(undefined, ['openai'])
+    expect(instances.list()).toEqual({})
+    for (const id of ['claude', 'codex', 'antigravity']) expect(codeOf(() => instances.resolve(id)), id).toBe('provider_instance_unknown')
+    expect(store).toMatchObject({ value: undefined, writes: 0 })
   })
 
-  it('never seeds or writes after a failed read, and keeps the last map it read', () => {
+  it('a profile that has entries keeps exactly those, one turned off among them', () => {
+    const stored = { claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: false } }
+    const { instances, store } = service(stored)
+    expect(instances.list()).toEqual(stored)
+    expect(store.writes).toBe(0)
+  })
+
+  it('keeps the last map it read after a failed read', () => {
     const { instances, store } = service({ claude: { driver: 'claude', enabled: false, config: { note: 'mine' } } })
     expect(instances.list().claude).toEqual({ driver: 'claude', enabled: false, config: { note: 'mine' } })
-    const writes = store.writes
     store.fail = new Error('settings unreadable')
     store.value = undefined
     expect(instances.list().claude).toEqual({ driver: 'claude', enabled: false, config: { note: 'mine' } })
     expect(codeOf(() => instances.resolve('claude'))).toBe('provider_instance_disabled')
-    expect(store.writes).toBe(writes)
     expect(instances.storeError()).toBe('settings unreadable')
-    // A profile that was never read successfully still works from in-memory seeds, unsaved.
-    const cold = service(undefined)
-    cold.store.fail = new Error('locked')
-    expect(cold.instances.list().claude).toEqual({ driver: 'claude', enabled: true })
-    expect(cold.store.writes).toBe(0)
     store.fail = undefined
     store.value = { claude: { driver: 'claude', enabled: true } }
     instances.list()
     expect(instances.storeError()).toBeUndefined()
-  })
-
-  it('lists no model API for a saved key alone: only an add makes its entry', () => {
-    const { instances, store } = service(undefined, ['openai'])
-    expect(Object.keys(instances.list())).toEqual(['antigravity', 'claude', 'codex'])
-    expect(store.value).not.toHaveProperty('pi:openai')
-  })
-
-  it('removes a vendor agent for good: it is not seeded again on the next read', () => {
-    const { instances, store } = service(undefined, ['openai'])
-    expect(Object.keys(instances.list())).toContain('claude')
-    instances.removeEntry('claude')
-    expect(store.value).not.toHaveProperty('claude')
-    expect(instances.list()).not.toHaveProperty('claude')
-    expect(store.value).not.toHaveProperty('claude')
-    expect(codeOf(() => instances.resolve('claude'))).toBe('provider_instance_unknown')
   })
 
   it('ignores malformed stored entries on read without rewriting them', () => {
@@ -131,18 +78,18 @@ describe('ProviderInstanceService', () => {
   })
 
   it('derives metadata from the selected instance', () => {
-    const { instances } = service()
+    const { instances } = service({ antigravity: { driver: 'antigravity', enabled: true } })
     expect(instances.normalize({ instanceId: 'antigravity', llmProvider: 'openai', model: 'gemini' })).toEqual({ instanceId: 'antigravity', llmProvider: 'antigravity', model: 'gemini' })
   })
 })
 
 describe('removed instances (tombstones)', () => {
   const service = (stored: Record<string, unknown>, credentials: string[], removed?: unknown) => {
-    const store = { value: stored as unknown, seedVersion: 1 as unknown, removed, writes: 0 }
+    const store = { value: stored as unknown, removed, writes: 0 }
     const instances = new ProviderInstanceService({
       store: {
-        read: () => ({ instances: store.value, seedVersion: store.seedVersion, removed: store.removed }),
-        write: (next) => { store.value = next.instances; store.seedVersion = next.seedVersion; store.removed = next.removed; store.writes += 1 }
+        read: () => ({ instances: store.value, removed: store.removed }),
+        write: (next) => { store.value = next.instances; store.removed = next.removed; store.writes += 1 }
       },
       providerAuth: {
         credentials: { listProviderIds: () => credentials },

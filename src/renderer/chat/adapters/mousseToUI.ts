@@ -1,7 +1,8 @@
 import { streamingAppletPresentation } from '../../components/applets/streamPresentation'
 import type { ChatMessage, TurnEnd } from '../../../shared/types'
+import type { ThreadSenders } from '../../../shared/people'
 import { handedFilesOf } from '../../../shared/handedFiles'
-import { agentMessageWords } from '../../../shared/agentMessageWords'
+import { agentMessageWords, isPersonsReviewQuestion } from '../../../shared/agentMessageWords'
 import type { UIMessage } from 'ai'
 import { isToolTimelineMessage, RESTART_INTERRUPTED_TEXT, TURN_STOPPED_TEXT } from '../../../shared/types'
 import { retriesOf, retriesPhrase } from '../../../shared/providerRetry'
@@ -412,8 +413,12 @@ function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string)
   }
 }
 
-/** Who sent a turn: a person on another of the user's computers. Keyed by run id, which is the `turnId` of the turn's messages. */
-export type TurnSenders = Readonly<Record<string, { name: string }>>
+/** Who sent a message, when it wasn't sent on this device: by the `turnId` of the turn it started, or by its own id when it joined one. */
+export type TurnSenders = Readonly<ThreadSenders['senders']>
+
+/** `message` says who sent it (`user-message.tsx` shows it). */
+export const withSender = (message: UIMessage, sender: TurnSenders[string] | undefined): UIMessage =>
+  sender ? { ...message, metadata: { ...(message.metadata as object | undefined), sentFrom: sender } } : message
 
 /** A reply's text as the transcript shows it: without the "(Stopped)" line a stopped reply ends with. */
 export function assistantDisplayText(content: string): string {
@@ -659,7 +664,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     // raw — images already render as previews via msg.images, other files
     // become file pills below.
     // A message another thread's agent sent shows that agent's words, without the header and closing line Mousse wrote
-    // around them for the model; which agent is said by the bubble's header, from the stored origin.
+    // around them for the model; which agent is said by the bubble's header, from the stored origin. The question of a
+    // review the person started is their own message.
     const agentOrigin = msg.role === 'user' && msg.origin?.kind === 'agent' ? msg.origin : undefined
     const text = agentOrigin ? agentMessageWords(msg.content ?? '', agentOrigin) : msg.content ?? ''
     let displayText = msg.role === 'assistant' ? assistantDisplayText(text) : text
@@ -683,10 +689,10 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     if (msg.role === 'user' && msg.steered) base.metadata = { ...(base.metadata as object | undefined), steered: true, ...(steerState ? { steerState } : {}) }
     // A copy of a sent message the service has: no clock while it waits to be saved.
     if (msg.role === 'user' && isTakenCopy(msg)) base.metadata = { ...(base.metadata as object | undefined), taken: true }
-    // The turn a person on another of the user's computers sent says so (the sender is kept on the run, not on the message).
-    const sender = msg.role === 'user' && msg.turnId && !msg.steered ? senders?.[msg.turnId] : undefined
-    if (sender) base.metadata = { ...(base.metadata as object | undefined), sentFrom: { name: sender.name } }
-    if (agentOrigin) base.metadata = { ...(base.metadata as object | undefined), origin: agentOrigin }
+    // One sent on another device says so (the sender is kept on the run, not on the message).
+    const sender = msg.role === 'user' ? senders?.[(msg.steered ? msg.id : msg.turnId) ?? ''] : undefined
+    if (sender) base.metadata = { ...(base.metadata as object | undefined), sentFrom: sender }
+    if (agentOrigin && !isPersonsReviewQuestion(msg.content ?? '', agentOrigin)) base.metadata = { ...(base.metadata as object | undefined), origin: agentOrigin }
     const subagentNotice = msg.role === 'user' && otherNotice?.length ? otherNotice : undefined
     if (subagentNotice) base.metadata = { ...(base.metadata as object | undefined), subagentNotice }
     // The same for the message a turn the provider started itself opens with: the background tasks it reports.

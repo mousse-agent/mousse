@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { KEPT_COMMANDS } from '../../src/mms/run/MovedCommands'
@@ -60,7 +60,7 @@ describe('a command that went on in the background', () => {
       runAuth: async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })
     })
     // The `claude` instance runs on this service through the real driver, live host included.
-    const instances = new ProviderInstanceService()
+    const instances = withBuiltInAgents()
     instances.setEntry('claude', { driver: 'claude', enabled: true, config: { binaryPath: binary } })
     const d = phase6Daemon(dir, [], { pid, drivers: [claudeCodeDriver({ builtIn: () => service })], instances })
     stops.push(async () => service.stop(), d.stop)
@@ -80,7 +80,7 @@ describe('a command that went on in the background', () => {
     const d = daemon(home, 1, reap)
     const thread = d.store.createThread('Tests')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    const done = d.orch.send('run the tests', false, { threadId: thread.id, clientRequestId: 'turn-1' })
+    const done = d.orch.send('run the tests', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' })
     done.catch(() => undefined)
     const waits = () => d.orch.getTurnState(thread.id).step?.kind === 'command'
     await waitFor(waits, 'the reply to wait for the command')
@@ -104,7 +104,7 @@ describe('a command that went on in the background', () => {
   let sends = 0
   /** Sends "next" and returns the prompt Claude Code got. */
   const next = async (d: Daemon, id: string): Promise<string> => {
-    await d.orch.send('next', false, { threadId: id, clientRequestId: `next-${++sends}` })
+    await d.orch.send('next', false, { starter: 'local', threadId: id, clientRequestId: `next-${++sends}` })
     const content = d.cli.last.inputs.at(-1)!.message.content
     return typeof content === 'string' ? content : content.map((block) => (block.type === 'text' ? block.text : '')).join('')
   }
@@ -142,7 +142,7 @@ describe('a command that went on in the background', () => {
     expect(w.d.orch.getTurnState(w.id)).toMatchObject({ step: { kind: 'command', command: 'npm test' } })
     const answer = w.d.cli.reply!
     w.d.cli.reply = undefined
-    expect(w.d.orch.steerThreadOrEnqueue(w.id, 'also the README', { source: 'gui-steer' })).toMatchObject({ steered: true })
+    expect(w.d.orch.steerThreadOrEnqueue(w.id, 'also the README', { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: true })
     await waitFor(() => w.d.cli.last.inputs.length === 2, 'the message to reach the agent')
     expect(w.d.orch.getTurnState(w.id).step).toEqual({ kind: 'waiting' })
     answer(w.d.cli.last.inputs[1]!, w.d.cli.last)
@@ -160,7 +160,7 @@ describe('a command that went on in the background', () => {
   describe('the reply waits, and the thread has something else to do', () => {
     type Started = Awaited<ReturnType<typeof start>>
     /** What Enter does while the agent works. */
-    const queue = (w: Started, text: string) => w.d.orch.send(text, false, { threadId: w.id, clientRequestId: `queued-${++sends}` })
+    const queue = (w: Started, text: string) => w.d.orch.send(text, false, { starter: 'local', threadId: w.id, clientRequestId: `queued-${++sends}` })
     const turnOf = (w: Started, text: string) => w.d.orch.getMessages(w.id).find((message) => message.role === 'user' && message.content === text)?.turnId
     /** The next reply waits for the same command, on the same process, and takes its end. */
     const takesOver = async (w: Started, text: string) => {
@@ -191,7 +191,7 @@ describe('a command that went on in the background', () => {
       const w = await start()
       const answer = w.d.cli.reply!
       w.d.cli.reply = undefined
-      w.d.orch.steerThreadOrEnqueue(w.id, 'first', { source: 'gui-steer' })
+      w.d.orch.steerThreadOrEnqueue(w.id, 'first', { starter: 'local', source: 'gui-steer' })
       await waitFor(() => w.d.cli.last.inputs.length === 2, 'the steer to reach the agent')
       await queue(w, 'also the README')
       expect(w.d.orch.isActiveTurnRunning(w.id)).toBe(true)
@@ -239,7 +239,7 @@ describe('a command that went on in the background', () => {
       const w = await start()
       const answer = w.d.cli.reply!
       w.d.cli.reply = undefined
-      const steer = (text: string) => w.d.orch.steerThreadOrEnqueue(w.id, text, { source: 'gui-steer' })
+      const steer = (text: string) => w.d.orch.steerThreadOrEnqueue(w.id, text, { starter: 'local', source: 'gui-steer' })
       const read = (index: number, ...frames: Parameters<FakeClaudeCli['emit']>) => w.d.cli.last.emit(messageStart(String(w.d.cli.last.inputs[index]!.uuid)), ...frames)
       steer('first')
       await waitFor(() => w.d.cli.last.inputs.length === 2, 'the first message to reach the agent')
@@ -308,7 +308,7 @@ describe('a command that went on in the background', () => {
     await w.done.catch(() => undefined)
     const reply = w.d.cli.reply
     w.d.cli.reply = (message, claude) => claude.emit(resultFrame({ uuids: [String(message.uuid)], error: 'invalid request' }))
-    await w.d.orch.send('next', false, { threadId: w.id, clientRequestId: 'refused' }).catch(() => undefined)
+    await w.d.orch.send('next', false, { starter: 'local', threadId: w.id, clientRequestId: 'refused' }).catch(() => undefined)
     w.d.cli.reply = reply
     expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
   })
@@ -317,7 +317,7 @@ describe('a command that went on in the background', () => {
   const refused = async (d: Daemon, id: string, ...first: Parameters<FakeClaudeCli['emit']>) => {
     const reply = d.cli.reply
     d.cli.reply = (message, claude) => claude.emit(...first, resultFrame({ uuids: [String(message.uuid)], error: 'invalid request' }))
-    await d.orch.send('next', false, { threadId: id, clientRequestId: `refused-${++sends}` }).catch(() => undefined)
+    await d.orch.send('next', false, { starter: 'local', threadId: id, clientRequestId: `refused-${++sends}` }).catch(() => undefined)
     d.cli.reply = reply
   }
   const crashed = async (w: Awaited<ReturnType<typeof start>>) => {
@@ -440,7 +440,7 @@ describe('a command that went on in the background', () => {
 
     it('Undo of the reply that took over the wait and heard the end', async () => {
       const w = await start()
-      await w.d.orch.send('also the README', false, { threadId: w.id, clientRequestId: `queued-${++sends}` })
+      await w.d.orch.send('also the README', false, { starter: 'local', threadId: w.id, clientRequestId: `queued-${++sends}` })
       await w.done
       await waitFor(() => w.replies().at(-1) === 'Answered.' && w.waits(), 'the next reply to wait')
       w.write('\n[exited with code 3]\n')

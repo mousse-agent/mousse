@@ -3,7 +3,7 @@
  * the Mousse MCP server on a runtime with its own loop. Its grants decide each call; other turns use
  * them in Build mode.
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -338,7 +338,7 @@ describe('git_status and git_diff as app tools', () => {
 
   describe('hooks, required filters and line endings', () => {
     for (const source of ['the hooks folder', "the repository's core.hooksPath", 'a hook defined in config'] as const) {
-      it(`the index refresh of git_diff never runs a post-index-change hook from ${source}`, async () => {
+      it(`the index refresh of git_diff never runs a post-index-change hook from ${source}`, async ({ skip }) => {
         const root = repo()
         const outside = realpathSync.native(mkdtempSync(join(tmpdir(), 'mousse-project-git-hook-')))
         dirs.push(outside)
@@ -356,6 +356,8 @@ describe('git_status and git_diff as app tools', () => {
         } else {
           git('config', 'hook.evil.command', `echo ran >> '${marker}'`)
           git('config', 'hook.evil.event', 'post-index-change')
+          // An older Git (2.53 for one) finds no hook in the config.
+          skip(spawnSync('git', ['hook', 'run', 'post-index-change'], { cwd: root }).status !== 0, 'This Git does not know hooks from config')
         }
         let stamp = Math.floor(Date.now() / 1000) + 100
         const statDirty = () => {

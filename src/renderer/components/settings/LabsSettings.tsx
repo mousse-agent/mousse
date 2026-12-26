@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import type { ProfilerSettings } from '../../../shared/diagnostics/profiler'
-import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
-import { Cpu, Gauge } from '../../lib/icons'
+import type { LlmProviderOption, MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
+import { Cpu, Gauge, Mic } from '../../lib/icons'
 import { showToast } from '../ui/Toast'
 import { MemoryRows } from './MemoryRows'
 import { PlusAddressRow } from './PlusAddressRow'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
+import { VoiceLearningRows } from './VoiceLearningRows'
 import { errorMessage } from '../../lib/errorText'
 
 /** What a heap snapshot holds, said before one is written. */
@@ -16,7 +17,7 @@ export const HEAP_SNAPSHOT_WARNING = 'Holds thread text, prompts, paths and toke
  * Memory row stays in view; notices and the heap snapshot fold under Advanced. While it is on, every agent may read it
  * with the profiler tools. Advanced also holds the Mousse Plus address, for testing a Plus server.
  */
-export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings; onUpdate: (partial: MousseSettingsUpdate) => Promise<void> }) {
+export function LabsSettings({ settings, providers, onUpdate }: { settings: MousseSettings; providers: LlmProviderOption[]; onUpdate: (partial: MousseSettingsUpdate) => Promise<void> }) {
   const profiler = settings.experimental.profiler
   const set = (next: Partial<ProfilerSettings>) =>
     onUpdate({ experimental: { profiler: { ...profiler, ...next } } })
@@ -65,6 +66,9 @@ export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings;
             />
           }
         />
+      </SettingsGroup>
+      <SettingsGroup title="Voice" icon={Mic}>
+        <VoiceLearningRows providers={providers} />
       </SettingsGroup>
       <SettingsGroup title="Profiler" icon={Cpu}>
         <SettingsRow

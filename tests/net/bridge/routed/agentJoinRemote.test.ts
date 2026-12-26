@@ -8,24 +8,26 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AdapterHost, TurnControl, TurnInput, TurnResult, TurnSink } from '../../../../src/mms/harness/adapter'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { PlannedSettleNotice } from '../../../../src/mms/orchestrator/settleNotices'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import { ROUTED_AGENT_JOIN_KEY, ROUTED_AGENT_JOIN_SINCE } from '../../../../src/shared/bridge/routed'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { qualifyId } from '../../../../src/shared/threadRef'
+import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
+import { mine as ownDevice, peopleOf } from '../../../access/people'
 import { appToolRegistry, appTurn } from '../../../run/appToolsFixture'
 import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import { PI, piAdapter, ScriptedAdapter, waitFor } from '../../../run/phase6Fixture'
 import { cleanupAll, cleanups, linked } from './routerFixture'
 
 type Loose = Record<string, any>
+/** A window of the owner's own. */
+const localConnection = { id: 'owner-window', clientType: 'gui', isGui: true, isAlive: () => true }
 let t: Awaited<ReturnType<typeof linked>>
-let policy: SqliteNodePolicy
 let repo: string
 let owner: ReadingAdapter
 let seq = 0
@@ -63,11 +65,10 @@ const folder = (): string => {
   return path
 }
 const callerOrch = (): Loose => t.caller.orchestrator as unknown as Loose
-const portOf = (): RemoteComputersPort => callerOrch().remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => callerOrch().computerNames
 
 beforeAll(async () => {
   t = await linked({ startDaemons: true })
-  policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   const path = folder()
   git(path, 'init', '-q')
   git(path, 'commit', '-q', '--allow-empty', '-m', 'root')
@@ -88,7 +89,6 @@ beforeEach(() => {
   const pi = piAdapter(() => 'answer')
   owner = new ReadingAdapter(pi.driver, pi.capabilities, () => 'Built with it.')
   t.owner.orchestrator.setHarness(testHarness({ adapters: [owner], profileHome: t.owner.getProfileHomeDir() }))
-  policy.set(t.callerNode, { blocked: false, maxPermissionMode: 'accept_edits', agentReach: 'launched' })
   delivered = []
   vi.spyOn(callerOrch(), 'executeTurn').mockResolvedValue({ message: '', actions: [] })
   const queue = callerOrch().queueSettleNotice.bind(t.caller.orchestrator)
@@ -102,11 +102,11 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** An agent here in `mode`, and a thread it launched there in which a reply runs in `reply`. */
-async function working({ mode = 'accept_edits', reply = 'accept_edits' }: { mode?: PermissionMode; reply?: PermissionMode } = {}) {
+/** An agent here in `mode`, and a thread it launched there in which a reply runs in `reply`, started from here or by the person there. */
+async function working({ mode = 'accept_edits', reply = 'accept_edits', startedThere = false }: { mode?: PermissionMode; reply?: PermissionMode; startedThere?: boolean } = {}) {
   const project = t.caller.projects.openProject(repo)
   const thread = t.caller.threads.createThread(`Launcher ${++seq}`, project.id, project.path, { permissionMode: mode } as never)
-  const run = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `join-launcher-${seq}`, source: 'gui' })
+  const run = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `join-launcher-${seq}`, source: 'gui' })
   if (run.status !== 'accepted') throw new Error('launcher run not accepted')
   t.caller.runEngine.markStarting(run.runId)
   t.caller.runEngine.markRunning(run.runId)
@@ -121,9 +121,9 @@ async function working({ mode = 'accept_edits', reply = 'accept_edits' }: { mode
   }
   await tool('thread_create', { kind: 'thread', computer: t.node, title: `Worker ${seq}`, clientRequestId: `join-launch-${seq}` })
   const far = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id).at(-1)!.remoteThreadId!
-  // The person at that computer starts the reply there, in the thread's mode.
-  t.owner.orchestrator.setThreadPermissionMode(far, reply)
-  const sent = await t.owner.orchestrator.send(`held ${seq}`, false, { threadId: far, clientRequestId: `join-reply-${seq}`, awaitMode: 'ack' })
+  // The reply there, in the thread's mode.
+  t.owner.threads.updateThreadMeta(far, { permissionMode: reply })
+  const sent = await t.owner.orchestrator.send(`held ${seq}`, false, { threadId: far, starter: startedThere ? 'local' : t.callerNode, clientRequestId: `join-reply-${seq}`, awaitMode: 'ack' })
   await waitFor(() => owner.prompts.some((turn) => turn.runId === sent.runId) && Boolean(t.owner.runEngine.bindingForRun(sent.runId!)), 'the reply there')
   const calls = vi.spyOn(portOf(), 'call')
   return {
@@ -172,16 +172,23 @@ describe('work an agent sends a thread that is writing a reply on another comput
     expect(owner.prompts).toHaveLength(1)
   }, 60_000)
 
-  it.each([
-    ['its own mode', 'ask', 'accept_edits', 'accept_edits', 'ask'],
-    // The agent is in full access here, and that computer lets this one's agents edit at most.
-    ['that computer\'s limit for this device', 'full', 'accept_edits', 'full', 'accept_edits']
-  ] as const)('never joins a reply looser than %s', async (_what, mode, limit, reply, runs) => {
-    policy.set(t.callerNode, { maxPermissionMode: limit })
-    const w = await working({ mode, reply })
+  it('gives no work to a thread there in a looser mode: that computer refuses the message, the note and the queued one', async () => {
+    const w = await working({ mode: 'ask', reply: 'accept_edits' })
+    for (const args of [{ content: 'do more' }, { content: 'do more', queue: true }, { content: 'use v2', intent: 'note', runId: w.reply }])
+      await expect(w.send(args)).rejects.toThrow('That thread may do more than this one.')
+    expect(t.owner.runEngine.queue.list(w.far)).toEqual([])
+    expect(t.owner.runEngine.listRuns(w.far).map((run) => run.runId)).toEqual([w.reply])
+    owner.release()
+  }, 60_000)
+
+  it('never joins a reply somebody else started there: work runs as a turn of its own, a note is refused', async () => {
+    t.may('full')
+    onTestFinished(() => ownDevice(peopleOf(t.owner), t.callerNode))
+    const w = await working({ startedThere: true })
     const sent = await w.send({ content: 'do more' })
-    expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'ceiling_exceeded' })
-    await ranNext(w, sent, runs)
+    expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'other_starter' })
+    await expect(w.send({ content: 'use v2', intent: 'note', runId: w.reply })).rejects.toThrow('Somebody else started run')
+    await ranNext(w, sent, 'accept_edits')
   }, 60_000)
 
   it('a computer from before this is sent the message as always, and it waits there', async () => {
@@ -212,7 +219,7 @@ describe('work an agent sends a thread that is writing a reply on another comput
   describe('a note to it', () => {
     const steer = (w: Awaited<ReturnType<typeof working>>, runId?: string) => {
       const host = callerOrch().mcpToolHost() as AppToolHost
-      const reach = host.remoteThreads!.reach(w.thread.id, qualifyId(t.node, w.far)) as Loose
+      const reach = host.remoteThreads!.reach({ threadId: w.thread.id, runId: w.actor.runId }, qualifyId(t.node, w.far)) as Loose
       expect(reach).toMatchObject({ ok: true })
       return host.remoteThreads!.steer(reach as never, runId, 'use v2', { clientRequestId: `note-${seq}`, actor: w.actor })
     }
@@ -302,5 +309,47 @@ describe('work an agent sends a thread that is writing a reply on another comput
     await w.send({ content: 'agent two' })
     expect(t.owner.orchestrator.listQueue(w.far).map((item) => /(agent|person) (one|two|last)/.exec(item.content)![0])).toEqual(order)
     emptyQueue(w.far)
+  }, 60_000)
+})
+
+describe('who sent the messages of a thread on another computer (`threads.senders`)', () => {
+  it('names the device where it is another of mine, and the person where it is somebody else, for a message that joined a reply too', async () => {
+    const far = t.owner.threads.createThread('Two people').id
+    const asked = { threadId: t.qualified(far) }
+    const here = async () => ((await t.dispatch('threads.senders', asked)) as Loose).senders
+    const there = async () =>
+      ((await dispatchMethod({ mms: t.owner, connection: localConnection, globalSequence: () => 0 } as never, 'threads.senders', { threadId: far })) as Loose).senders
+    const idOf = (content: string): string => t.owner.orchestrator.getOrCreateSession(far).messages.find((message) => message.content === content)!.id
+
+    const first = (await t.owner.orchestrator.send(`held ${++seq} there`, false, { threadId: far, source: 'gui', starter: 'local', localSender: true, clientRequestId: `senders-${seq}`, awaitMode: 'ack' })).runId!
+    await waitFor(() => owner.prompts.length === 1 && Boolean(t.owner.runEngine.bindingForRun(first)), 'the reply there')
+    await t.dispatch('orchestrator.steer', { ...asked, text: 'joined from here', clientRequestId: `senders-steer-${seq}` })
+    t.owner.orchestrator.steerThreadOrEnqueue(far, 'joined there', { source: 'gui', starter: 'local', localSender: true })
+    await waitFor(() => owner.read.length === 2, 'both messages in the reply')
+    // One that waits says it as well, and is from whoever edited it last.
+    await t.dispatch('orchestrator.send', { ...asked, content: 'waits', forceQueue: true, clientRequestId: `senders-wait-${seq}` })
+    const waits = t.owner.orchestrator.listQueue(far)[0]!.id
+    expect((await there())[waits]).toEqual({ device: 'caller computer' })
+    expect((await here())[waits]).toBeUndefined()
+    t.owner.orchestrator.editQueuedItem(far, waits, { content: 'edited there' }, { source: 'gui', starter: 'local', localSender: true })
+    expect((await there())[waits]).toBeUndefined()
+    emptyQueue(far)
+    owner.release()
+    await waitFor(() => t.owner.runEngine.getRun(first)?.status === 'completed', 'the end of the reply')
+    const second = ((await t.dispatch('orchestrator.send', { ...asked, content: 'sent from here', clientRequestId: `senders-send-${seq}` })) as Loose).runId as string
+    await waitFor(() => t.owner.runEngine.getRun(second)?.status === 'completed', 'the turn sent from here')
+
+    const mine = idOf('joined from here')
+    expect(await there()).toEqual({ [mine]: { device: 'caller computer' }, [second]: { device: 'caller computer' } })
+    expect(await here()).toEqual({})
+    t.may('full')
+    try {
+      expect(await there()).toEqual({ [mine]: { device: 'caller computer', person: 'Kim' }, [second]: { device: 'caller computer', person: 'Kim' } })
+      expect(await here()).toMatchObject({ [first]: { device: 'owner computer' }, [idOf('joined there')]: { device: 'owner computer' } })
+      t.may('read')
+      expect(await t.refused(here())).toMatchObject({ code: 'computer_forbidden', details: { reason: 'read_only', node: t.node } })
+    } finally {
+      ownDevice(peopleOf(t.owner), t.callerNode)
+    }
   }, 60_000)
 })

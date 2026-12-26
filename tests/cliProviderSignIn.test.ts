@@ -64,7 +64,7 @@ function profile(driver: HarnessDriver) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-cli-sign-in-'))
   // A profile without providers.
   let stored: unknown = {}
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const harness: Harness = testHarness({ profileHome: home, instances, drivers: [driver] })
   const connection = new AbortController()
   cleanups.push(() => rmSync(home, { recursive: true, force: true }), () => harness.stop())

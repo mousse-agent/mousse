@@ -9,6 +9,7 @@ import { secretOutcomeText, type SecretRequestInput, type SecretRequestOutcome }
 import { SECRET_RUN_DEFAULT_TIMEOUT_MS, SECRET_RUN_MAX_TIMEOUT_MS, type BotSecretContain, type SecretForCommand, type SecretRunResult } from '../../../secrets/runWithSecrets'
 import type { SecretMasker } from '../../../secrets/secretMasking'
 import { BOT_COMMAND_TOOL } from '../../../../shared/bots/personal/manifest'
+import type { BotOwnerWait } from '../../../../shared/bots/personal/authority'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
 import { botSandboxRefusal } from '../../../../shared/bots/personal/sandbox'
 import { botRunnerFolders } from '../../../bots/sandbox/mousseRunner'
@@ -18,7 +19,7 @@ export interface SecretToolHost {
   fetch?(input: SecretFetchInput): Promise<ToolOutcome>
   prepareFetch?(input: SecretFetchInput): PreparedSecretFetch
   /** Puts the private card in the thread and waits for the person, the turn's end or the profile's secret wait. */
-  request(threadId: string, input: SecretRequestInput, signal: AbortSignal, options?: { bot?: boolean; runId?: string }): Promise<SecretRequestOutcome>
+  request(threadId: string, input: SecretRequestInput, signal: AbortSignal, options?: { bot?: boolean; chat?: BotOwnerWait; runId?: string }): Promise<SecretRequestOutcome>
   /** Ends the thread's requests (an in-process turn stopped). */
   endThread(threadId: string): void
   /** Whether the thread's agents may use the secret by name. */
@@ -183,7 +184,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       ...(typeof args.format === 'string' ? { format: args.format } : {}),
       ...(typeof args.name === 'string' ? { name: args.name } : {})
     }
-    const ask = () => service.request(threadId, input, ctx.signal, { bot: Boolean(ctx.turn.bot), runId: ctx.turn.runId })
+    const ask = (chat?: BotOwnerWait) => service.request(threadId, input, ctx.signal, { bot: Boolean(ctx.turn.bot), ...(chat ? { chat } : {}), runId: ctx.turn.runId })
     const run = async (): Promise<ToolOutcome> => secretOutcomeText(await (ctx.turn.bot?.waitsForOwner ? ctx.turn.bot.waitsForOwner(ask) : ask()))
     if (ctx.transport === 'mcp') return run()
     ctx.timeline?.record({ kind: 'build_tool_call', title: `Asked for a secret: ${label}`, summary: 'The assistant asked the user for a secret.', details: ['Tool: secret_request'], response: JSON.stringify({ label, reason }) }, 'start')

@@ -1,7 +1,8 @@
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Starter } from '../src/shared/accessByPerson'
 import type { ExecutionPolicyLayer } from '../src/shared/execution/types'
 import type { AgentExecutorAdapter, SandboxAdapter, WorkspaceFileAdapter } from '../src/shared/workflows'
 import { ExecutionPolicyService } from '../src/mms/execution/ExecutionPolicyService'
@@ -556,6 +557,20 @@ describe('WorkflowRunService', () => {
     expect((snap.result as { sandbox: boolean }).sandbox).toBe(true)
     expect(requestPath).toMatch(/scripts_run-[0-9a-f]{16}\.mjs$/)
     expect(localCalled).toBe(false)
+  })
+
+  it('keeps who started a run when the same request comes again, and reads a run from before as not known', async () => {
+    const profileRoot = tempDir('mousse-starter-')
+    const { registry, published } = await publishExample(profileRoot)
+    const service = new WorkflowRunService({ profileId: 'p1', profileRoot, registry, policy: new ExecutionPolicyService(), cancellation: new CancellationRegistry(), adapters: { agent: countingAgent(() => undefined) } })
+    const start = (starter: Starter) => service.admit({ requestId: 'once', starter, profileId: 'p1', threadId: 't1', actor: { kind: 'workflow' }, source: 'cli', definitionId: published.definitionId, revisionId: published.head?.revisionId, input: { files: ['a.txt'] }, installationPolicy: INSTALL })
+    const { runId } = (await start('local')).manifest
+    expect((await start(`nod_${'7'.repeat(26)}`)).manifest).toMatchObject({ runId, starter: 'local' })
+    await vi.waitFor(async () => expect((await service.get(runId, { profileId: 'p1' })).manifest.state).toBe('waiting-approval'))
+    const path = join(profileRoot, 'workflow-runs', runId, 'manifest.json')
+    const { starter: _starter, ...before } = JSON.parse(readFileSync(path, 'utf8'))
+    writeFileSync(path, JSON.stringify(before))
+    expect((await service.get(runId, { profileId: 'p1' })).manifest.starter).toBe('unknown')
   })
 
   it('continues valid run inventory when an orphan manifest is corrupt', async () => {

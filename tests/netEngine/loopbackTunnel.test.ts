@@ -5,10 +5,11 @@
  */
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server, type Socket } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { TunnelMessage } from '../../src/shared/net/wire'
-import { EngineEditor, type EngineEditorRights } from '../../src/mms/netEngine/editor'
+import { PersonAccess } from '../../src/mms/access/PersonAccess'
+import { EngineEditor } from '../../src/mms/netEngine/editor'
 import { classOf } from '../../src/mms/netEngine/helper/connections'
 import type { EngineClient } from '../../src/mms/netEngine/session/client'
 import { Channel, type EngineConnection, type EngineLabel } from '../../src/mms/netEngine/session/transport'
@@ -56,14 +57,27 @@ const noEndpoint: EditorEndpointPort = {
   sweep: async () => 0
 }
 
-function editor(rights: EngineEditorRights, saysLoopback: () => boolean, audit: Array<{ method: string; outcome: string }>) {
+interface Rights {
+  on: boolean
+  level: Level
+}
+
+function editor(rights: Rights, saysLoopback: () => boolean, rows: Array<{ method: string; outcome: string }>) {
+  const audit = {
+    record: (row: { method: string; outcome: string }) => rows.push(row),
+    refused: (_node: NodeId, method: string, outcome: string) => rows.push({ method, outcome }),
+    has: () => true,
+    countRead: () => {}
+  }
+  const people = { personOf: (id: string) => ({ id, name: 'Kim', level: rights.level, projects: null }) }
   return new EngineEditor({
     rt: {
-      audit: { record: (row: { method: string; outcome: string }) => audit.push(row), has: () => true, countRead: () => {} },
+      audit,
+      access: new PersonAccess({ people, audit, sees: () => true } as never),
       keys: undefined
     } as never,
     directory: '',
-    rights,
+    rights: { on: () => rights.on, row: () => ({ grant: '1' }), connected: () => true },
     devices: () => [],
     saysLoopback,
     useSystemSsh: () => false,
@@ -78,23 +92,12 @@ function bed(options: { says?: boolean } = {}) {
   const { outbound, inbound } = fakeLink({ ownerOnCaller: ownerNode, callerOnOwner: viewerNode, grant: '1', endpoint: 'e' })
   const rights = {
     on: true,
-    blocked: false,
-    terminal: true,
-    work: true
-  }
-  const ownerRights: EngineEditorRights = {
-    on: () => rights.on,
-    row: () => ({ grant: '1' }),
-    blocked: () => rights.blocked,
-    connected: () => true,
-    workOnThreads: () => rights.work,
-    editor: () => false,
-    terminal: () => rights.terminal
+    level: 'full' as Level
   }
   const audit: Array<{ method: string; outcome: string }> = []
-  const owner = editor(ownerRights, () => true, audit)
+  const owner = editor(rights, () => true, audit)
   inbound.onStream((stream) => owner.accept(inbound, stream))
-  const viewer = editor(ownerRights, () => options.says !== false, [])
+  const viewer = editor(rights, () => options.says !== false, [])
   /** The streams the viewer opened, with the class each travels in. */
   const opened: Array<{ label: EngineLabel; cls: string }> = []
   const connection: EngineConnection = Object.assign(Object.create(outbound) as EngineConnection, {
@@ -171,10 +174,9 @@ describe('a loopback tunnel between two engine ends', () => {
   })
 
   it.each([
-    ['the device may not open terminals there', (r: { terminal: boolean }) => (r.terminal = false), 'terminal_off'],
-    ['the owner turned "Work on threads" off', (r: { work: boolean }) => (r.work = false), 'setting_off'],
-    ['the device is blocked', (r: { blocked: boolean }) => (r.blocked = true), 'blocked'],
-    ['networking is off there', (r: { on: boolean }) => (r.on = false), 'net_off']
+    ['its person may only read there', (r: Rights) => (r.level = 'read'), 'capability'],
+    ['its person is Off there', (r: Rights) => (r.level = 'off'), 'blocked'],
+    ['networking is off there', (r: Rights) => (r.on = false), 'net_off']
   ] as const)('is refused when %s, and connects nothing', async (_what, change, reason) => {
     const server = await upperServer()
     const t = bed()
@@ -183,13 +185,13 @@ describe('a loopback tunnel between two engine ends', () => {
     expect(server.connections()).toBe(0)
   })
 
-  it('ends an open tunnel when the device loses the right to open terminals', async () => {
+  it('ends an open tunnel when its person is put below Full', async () => {
     const server = await upperServer()
     const t = bed()
     const tunnel = await t.viewer.loopback.open(t.link, { port: server.port })
-    t.rights.terminal = false
+    t.rights.level = 'read'
     t.owner.reconcile()
-    await expect(tunnel.closed).resolves.toBe('terminal_off')
+    await expect(tunnel.closed).resolves.toBe('access_lost')
     expect(t.owner.loopback.list()).toEqual([])
   })
 })
@@ -255,6 +257,29 @@ describe('the owner\'s end of a loopback tunnel', () => {
     expect(heard.filter((header) => header.t === 'tunnel.opened')).toEqual([])
     expect(server.connections()).toBe(1)
     expect(server.open()).toBe(0)
+  })
+
+  it('given to somebody else, ends the tunnels that device has open here, and one the owner is still opening', async () => {
+    const server = await upperServer()
+    const t = bed()
+    const tunnel = await t.viewer.loopback.open(t.link, { port: server.port })
+    const id = randomBytes(16).toString('hex')
+    const channel = new Channel(t.outbound.open('mousse.tunnel'))
+    const heard: Array<Record<string, unknown>> = []
+    channel.onMessage(({ header }) => heard.push(header))
+    channel.send({ t: 'tunnel.open', tunnel: id, kind: 'loopback', port: server.port })
+    while (!t.owner.loopback.has(id)) await new Promise((resolve) => setImmediate(resolve))
+    expect(heard).toEqual([])
+    // The next person has Full too: no right is lost.
+    t.owner.handOver(t.viewerNode)
+    await expect(tunnel.closed).resolves.toBe('access_lost')
+    await vi.waitFor(() => expect(heard).toMatchObject([{ t: 'tunnel.close', reason: 'access_lost' }]))
+    expect(t.owner.loopback.list()).toEqual([])
+    await vi.waitFor(() => expect(server.open()).toBe(0))
+    // Whoever has it now opens anew.
+    const next = await t.viewer.loopback.open(t.link, { port: server.port })
+    expect(await roundTrip(next, 'hi')).toBe('HI')
+    next.close()
   })
 
   it('checks the address again past the wire schema', async () => {

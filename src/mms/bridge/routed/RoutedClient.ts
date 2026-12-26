@@ -295,8 +295,6 @@ export class RoutedClient {
     const known = new Set(routedKeysAt(row, version))
     for (const [key, value] of Object.entries(params))
       if (value !== undefined && !known.has(key)) return { outdated: true, key }
-    if (method === 'threads.setPermissionMode' && params.mode === 'auto' && version < 2)
-      return { outdated: true, key: 'mode' }
     // The owner knows `files` but not videos in it: it would refuse them only after they were uploaded.
     const videoSince = (ROUTED_VIDEO_FILES_SINCE as Readonly<Record<string, number>>)[method]
     if (videoSince !== undefined && version < videoSince && threadFilesHaveVideo(params[ROUTED_FILES_KEY]))

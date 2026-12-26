@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, type AgentApp } from '@agentclientprotocol/sdk'
 import { expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
@@ -20,6 +21,7 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
   mkdirSync(workspace)
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  withBuiltInAgents(main.providerInstances)
   await main.start()
   try {
     main.settings.set({ provider: { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'account-model' } })
@@ -37,7 +39,7 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
             delivery.consumed(batch.token)
           }
         })
-        expect(main.orchestrator.steerActiveTurn('accepted guidance', input.threadId)).toBe(true)
+        expect(main.orchestrator.steerActiveTurn('accepted guidance', input.threadId, 'local')).toBe(true)
         await vi.waitFor(() => expect(read).toEqual(['accepted guidance']))
         unregister()
       }
@@ -48,6 +50,7 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
     const project = main.projects.openProject(workspace)
     const thread = main.threads.createThread('Existing conversation', project.id, workspace)
     await main.orchestrator.send({ content: 'first request', mode: 'agent' }, false, {
+      starter: 'local',
       threadId: thread.id
     })
     expect(chat).toHaveBeenCalledOnce()
@@ -59,7 +62,7 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
       expect.objectContaining({ role: 'user', content: 'accepted guidance', steered: true }),
       expect.objectContaining({ role: 'assistant', content: 'ACP answer' })
     ]))
-    await main.orchestrator.send({ content: 'second request', mode: 'agent' }, false, { threadId: thread.id })
+    await main.orchestrator.send({ content: 'second request', mode: 'agent' }, false, { starter: 'local', threadId: thread.id })
     expect(inputs[1]?.history).toContain('first request')
     expect(inputs[1]?.history).toContain('accepted guidance')
     expect(inputs[1]?.history).toContain('ACP answer')
@@ -109,7 +112,7 @@ it.each([
   try {
     const project = d.projects.openProject(workspace)
     const thread = d.store.createThread('Verification notice', project.id, workspace)
-    await d.orch.send({ content: 'what changed?', mode: 'agent' }, false, { threadId: thread.id, clientRequestId: 'req-verify' })
+    await d.orch.send({ content: 'what changed?', mode: 'agent' }, false, { starter: 'local', threadId: thread.id, clientRequestId: 'req-verify' })
     const messages = d.orch.getMessages(thread.id)
     // The notice is in no row: not as the reply, nor as the failed turn's incomplete words.
     expect(messages.filter((message) => message.content.includes('Verification Required'))).toEqual([])

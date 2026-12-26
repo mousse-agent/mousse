@@ -61,7 +61,7 @@ describe('Git foundation through daemon protocol', () => {
     })
     mms.orchestrator.setHarness(testHarness({ adapters: [adapter], profileHome: mms.getProfileHomeDir() }))
     const project = mms.projects.openProject(f.repo)
-    const thread = mms.threads.createThread('Actual main agent', project.id)
+    const thread = mms.threads.createThread('Actual main agent', project.id, undefined, { started: true })
     const result = await client.request<{ message: string }>('orchestrator.send', { threadId: thread.id, content: 'Write value.txt in this task.', mode: 'agent' })
     expect(result.message).toContain('Wrote task bytes')
     const metadata = new ThreadWorkspaceManager(mms.threads.getThreadDir(thread.id)).load()!

@@ -279,6 +279,8 @@ describe('a worktree made from a spare', () => {
     const lock = join(git(cwd, 'rev-parse', '--absolute-git-dir'), 'index.lock')
     await waitUntil(() => existsSync(lock) && existsSync(filter) && readFileSync(filter, 'utf8').endsWith('\n'), 'Git to write the index')
     const writer = () => (JSON.parse(readFileSync(join(directory, 'workspace-checkout.json'), 'utf8')) as { writer: { pid: number; locks?: string[] } }).writer
+    // Git can be this far before Mousse has written down which process it is.
+    await waitUntil(() => Boolean(writer().pid), 'the record of Git')
     /** What the next message does first, also after a restart: nothing here is known but what is on the disk. */
     const next = () => new ThreadWorkspaceManager(directory).resumeInterruptedProvision(repo, lease)
     return { manager, directory, lease, cwd, lock, stop: () => stop.abort(), stopped, writer, next, filter: Number(readFileSync(filter, 'utf8')), letGo: () => rmSync(hold, { force: true }) }

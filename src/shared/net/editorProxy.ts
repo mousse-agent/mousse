@@ -103,8 +103,6 @@ export function proxyMessage(reason: ProxyRefusal | ProxyLocalProblem, computer?
     switch (reason) {
       case 'offline':
         return `${computerFailureLine('offline', name)}.`
-      case 'editor_off':
-        return `Editor connections are off for this computer on ${they}.`
       case 'no_ssh_server':
         return `${name} has no SSH server.`
       case 'no_host_key':
@@ -116,8 +114,6 @@ export function proxyMessage(reason: ProxyRefusal | ProxyLocalProblem, computer?
       case 'capability':
       case 'access_lost':
         return `This computer is not allowed to work on ${they}.`
-      case 'setting_off':
-        return `${name} is not letting its other computers work on its threads.`
       case 'net_off':
         return `Mousse Net is turned off on ${they}.`
       case 'limit':

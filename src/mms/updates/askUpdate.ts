@@ -74,7 +74,7 @@ export async function askUpdate(rpc: Rpc, params: UpdateThereParams): Promise<Re
     if (!status) throw new NetError('internal')
     return status
   } catch (error) {
-    if (error instanceof NetError && (error.code === 'forbidden' || error.code === 'policy_denied'))
+    if (error instanceof NetError && error.code === 'forbidden')
       return { job: params.job ?? '', phase: 'failed', error: 'forbidden', runningTurns: 0 }
     throw error
   }

@@ -74,7 +74,7 @@ describe('bot work through thread_create in the production registry', () => {
     const call = caller(turn)
     const first = await call()
     if (ending === 'failed') await runDispatch(f, first.runId, 1, { status: 'failed' })
-    else await f.bots.service.workStop(botId, first.runId)
+    else await f.bots.service.workStop(botId, first.runId, 'local')
     const retry = await call({ ...request, retryFrom: first.attempt })
     expect(retry.runId).not.toBe(first.runId)
     expect(retry.replayed).toBeUndefined()

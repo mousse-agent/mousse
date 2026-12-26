@@ -1,6 +1,6 @@
 # Isolated profiles
 
-Status: slices 1, 2 and 4 built. Tracking issue: #4079.
+Status: slices 1 to 4 built. Tracking issue: #4079.
 
 ## Problem
 
@@ -10,7 +10,7 @@ Profiles on one computer looked separate but used one set of keys. Any profile c
 
 - **Keys and sign-ins belong to a profile.** Another profile never uses, shows or removes them, and no run falls back to another profile's key or to the environment.
 - **Sharing is done by hand.** To use an API key in two profiles, enter it in both. There is no "share with profile", because it would need rules for who owns, changes and deletes the key.
-- **An entry exists because a person added it.** A saved key alone lists nothing.
+- **An entry exists because a person added it.** A new profile has none, the first of an installation too. Neither a saved key nor a sign-in on the computer adds one.
 - **API keys in the environment are the default profile's**, as its other environment secrets are. The computer's cloud credentials (Bedrock, Vertex) work in another profile once a person adds them there.
 - **Per computer:** the public model lists, agents' programs, repository locks, and the GitHub account. `gh`, Git credentials and SSH keys belong to the computer's user, so a GitHub account per profile would only look isolated.
 
@@ -52,7 +52,9 @@ The old files are only read, a profile's own keys are never replaced, and `profi
 **Accepted limits**
 
 - A key used only for speech or web search leaves no history. It may have to be entered again in a profile that is not the default one.
-- Until slice 3, Claude Code and Codex on the computer's own setup still see a key in the environment, in every profile.
+- Profiles made before slice 3 keep the entries they have, so one that was given Claude Code, Codex and Antigravity on this computer's sign-in still uses it. Sign out or Remove ends that in the profile.
+- A profile opened in an older version is given those three entries again, and keeps them after updating.
+- Claude Code and Codex on the computer's own setup still see a key in the environment, in every profile that has such an entry.
 - A key added in an older version after going back must be added again after updating.
 
 ## Slices

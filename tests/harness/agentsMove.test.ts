@@ -44,7 +44,7 @@ function fixture(keys: { exported?: string; adopted?: string[] } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-move-'))
   homes.push(home)
   let stored: Record<string, unknown> = { 'pi:fake': { driver: 'pi', enabled: true }, codex: { driver: 'codex', enabled: true } }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances as Record<string, unknown> } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances as Record<string, unknown> } } })
   // The device default named the model API; the profile's settings rewrite it.
   let deviceDefault = { instanceId: 'pi:fake', llmProvider: 'fake', model: 'fake-model' }
   const agent = new Agent('codex')
@@ -160,7 +160,7 @@ describe('moving pi:anthropic to Claude Code on its API key', () => {
       'claude:api': { driver: 'claude', enabled: true, config: { home: 'private', loginMethod: 'api_key', displayName: 'Claude Code (API key)', ...options.claudeConfig } },
       'claude:old': { driver: 'claude', enabled: true, config: { home: 'default', loginMethod: 'api_key', displayName: 'Old key entry' } }
     }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances as Record<string, unknown> } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances as Record<string, unknown> } } })
     const adopted: Array<[string, string]> = []
     const claude = new Agent('claude')
     // As the real driver: several entries, each API-key one in a home of its own.

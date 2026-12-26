@@ -41,7 +41,7 @@ export const ownStream = (authority: NodeId, user: UserId, caller: NodeId): Stre
   id: newId('stream'),
   kind: 'node.artifact',
   authority,
-  artifact: { user, caller, rpc: newId('rpc'), method: 'test.read', capability: 'read' },
+  artifact: { user, caller, rpc: newId('rpc'), method: 'thread.snapshot', capability: 'read' },
   createdAt: systemClock.now()
 })
 

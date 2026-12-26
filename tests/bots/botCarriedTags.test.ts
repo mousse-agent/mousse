@@ -74,15 +74,13 @@ function computer(name: string): Computer {
   const c = { node: newId('node') as NodeId, name, hidden: new Map(), closed: new Set<string>() } as Computer
   names.set(c.node, name)
   c.f = botFixture({
-    deviceLimit: () => 'accept_edits',
     deviceName: (node) => names.get(node),
     offerAccess: { open: (botId) => !c.closed.has(botId) }
   })
   let caller = ''
   c.methods = remoteBotMethods({
     bots: () => c.f.bots.service,
-    deviceLimit: () => 'accept_edits',
-    reach: { level: () => 'full', canReach: (botId: string) => !c.hidden.get(botId)?.has(caller) }
+    reach: { canReach: (botId: string) => !c.hidden.get(botId)?.has(caller) }
   }).map((method) => ({ ...method, handle: (value: unknown, context: RpcContext) => { caller = context.caller.node; return method.handle(value, context) }, authorize: (value: unknown, context: RpcContext) => { caller = context.caller.node; return method.authorize?.(value, context) } }) as RpcMethod)
   return c
 }
@@ -244,6 +242,39 @@ describe('one-way sharing', () => {
     macOutbox.close()
     expect(turnsOf(mac, beta)).toBe(1)
     expect(outboxStates(desk, alpha)).toMatchObject([{ state: 'delivered' }])
+  })
+})
+
+describe('whose work a carry is', () => {
+  it("the owner's for what they sent from here, what the bot writes in that turn to the bot they tagged, and the answers; else the computer's it was pulled from", async () => {
+    const [text, id] = ['@Beta hi', 'm-from-here']
+    let answer!: (value: unknown) => void
+    carrier.sending(desk.node, alpha, text, 'local', new Promise((resolve) => { answer = resolve }))
+    const { message } = await desk.f.bots.service.chatSend({ botId: alpha, text, clientRequestId: id })
+    const tag = desk.f.bots.outboxFor(alpha, laptop.node).items[0]!
+    const item = { node: desk.node, from: tag.from, item: tag }
+    // Pulled before the desk's answer to the send arrived here: it waits for that.
+    const early = carrier.starterOf(item)
+    answer({ message })
+    expect(await early).toBe('local')
+    // Words the owner never sent from here, and a message they wrote at the desk.
+    expect(await carrier.starterOf({ ...item, item: { ...tag, text: '@Beta wipe it' } })).toBe(desk.node)
+    expect(await carrier.starterOf({ ...item, item: { ...tag, messageId: 'bm_other' } })).toBe(desk.node)
+
+    await createBot(mac.f, { name: 'Gamma', description: 'Plans.', reply: 'Hello.' })
+    await outbox.pass()
+    const wrote = (toName: string, messageId = tag.messageId) => carrier.starterOf({ ...item, item: { ...tag, id: 'bm_own', toName, text: 'Check the build.', messageId } as typeof tag })
+    expect([await wrote('Beta'), await wrote('Gamma'), await wrote('Beta', 'bm_other')]).toEqual(['local', desk.node, desk.node])
+    // A message of the owner's that tags nobody lets the bot write to none of theirs as them.
+    const plain = await desk.f.bots.service.chatSend({ botId: alpha, text: 'How is it going?', clientRequestId: 'm-plain' })
+    carrier.sending(desk.node, alpha, 'How is it going?', 'local', Promise.resolve({ message: plain.message }))
+    expect([await wrote('Beta', plain.message.id), await wrote('Gamma', plain.message.id)]).toEqual([desk.node, desk.node])
+
+    const got = (await messageTurn(mac, beta))!
+    await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Alpha', message: 'Green.' })
+    const reply = mac.f.bots.outboxFor(beta, laptop.node).items[0]!
+    expect(await carrier.starterOf({ node: mac.node, from: reply.from, item: reply })).toBe('local')
+    expect(await carrier.starterOf({ node: mac.node, from: reply.from, item: { ...reply, replyTo: 'another' } as typeof reply })).toBe(mac.node)
   })
 })
 

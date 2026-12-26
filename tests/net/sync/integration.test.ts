@@ -1824,12 +1824,12 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     ).toBe(0)
     expect(await connection.b.rpc('test.dto', { valid: true }, options)).toEqual({ effects: 1 })
   })
-  it('rechecks parameter-independent family policy and persisted selected capability without replaying request hooks', async () => {
+  it('rechecks parameter-independent policy and persisted selected capability without replaying request hooks', async () => {
     const p = await profiles(),
       executions = new SqliteExecutionLedger(p.aDb)
     let enabled = true
     const policy = vi.fn((method, _peer, capability) => {
-      expect(method.family).toBe('bridge')
+      expect(method.method).toBe('test.kept')
       expect(capability).toBe('write')
       if (!enabled) throw new NetError('disabled')
     })
@@ -1844,8 +1844,7 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
       expect(params).toEqual({ selected: 'write' })
     })
     rpc.register({
-      method: 'test.family',
-      family: 'bridge',
+      method: 'test.kept',
       capability: 'read',
       capabilityFor: (params) => (params as { selected: 'write' }).selected,
       mutating: true,
@@ -1857,9 +1856,9 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     const id = newId('rpc')
     expect(
       await connection.b.rpc(
-        'test.family',
+        'test.kept',
         { selected: 'write' },
-        { id, idem: 'family', deadlineMs: 5000 }
+        { id, idem: 'kept', deadlineMs: 5000 }
       )
     ).toEqual({ retained: true })
     expect(

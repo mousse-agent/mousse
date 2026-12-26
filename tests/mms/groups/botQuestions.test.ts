@@ -1435,7 +1435,8 @@ describe('a question in a Group', () => {
       expect(closed(), name).toEqual(['Old 0?'])
       const left = kept().load(binding)
       expect([left.questions?.length, left.pending, left.asking, left.answered], name).toEqual([15, [], [], []])
-      expect(onDisk(), name).not.toMatch(/colour|poster|Blue/)
+      // Whole words: the four letters of one can turn up in what is encrypted.
+      expect(onDisk(), name).not.toMatch(/\b(colour|poster|Blue)\b/)
       if (!hit) break
     }
     expect(step).toBeGreaterThan(20)

@@ -19,6 +19,7 @@ import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import type { ChatMessage, QueuedMessage } from '../../src/shared/types'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
 import type { PermissionMode } from '../../src/shared/permissionMode'
+import type { Starter } from '../../src/shared/accessByPerson'
 import { refusalOfResponse as refusal } from './appToolsFixture'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -130,6 +131,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
 
   const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
   const GO = 'Go'
+  const PHONE = `nod_${'7'.repeat(26)}` as Starter
 
   /**
    * A daemon whose threads all run on one scripted runtime that talks to the real MCP server. `parent` is the
@@ -158,7 +160,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const thread = (name: string, mode?: PermissionMode) => {
       const made = d.store.createThread(name, project.id)
       d.orch.setThreadModelOverride(made.id, MODEL)
-      if (mode) d.orch.setThreadPermissionMode(made.id, mode)
+      if (mode) d.store.updateThreadMeta(made.id, { permissionMode: mode })
       return made
     }
     const parent = thread('Parent')
@@ -172,7 +174,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       turnsOf: (threadId: string) => adapter.turns.filter((turn) => turn.threadId === threadId),
       latestRun: (threadId: string) => d.engine.listRuns(threadId)[0],
       /** A person's typed message on a thread's queue. */
-      typed: (threadId: string, content: string) => d.orch.enqueueForThread(threadId, { content }, { source: 'gui' })
+      typed: (threadId: string, content: string) => d.orch.enqueueForThread(threadId, { content }, { starter: 'local', source: 'gui' })
     }
   }
 
@@ -184,6 +186,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const release = deferred()
       const seen: Record<string, Response> = {}
       const ids: Record<string, string> = {}
+      let edited: QueuedMessage[] = []
       const w = world(async (input, mcp, d, adapter) => {
         if (input.prompt === 'hold') {
           await adapter.hold(input, release.promise)
@@ -196,18 +199,21 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         seen.enqueue = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'a note from me', expectedRevision: await rev() })
         const queued = (parse(seen.enqueue) as { item: { id: string } }).item.id
         seen.edit = await call(mcp!, 'queue_update', { op: 'edit', threadId: w.other.id, itemId: ids.one, content: 'reworded', expectedRevision: await rev() })
+        edited = w.queue(w.other.id).filter((item) => item.id !== queued)
         seen.reorder = await call(mcp!, 'queue_update', { op: 'move', threadId: w.other.id, orderedIds: [ids.two, ids.one, queued], expectedRevision: await rev() })
         seen.promote = await call(mcp!, 'queue_update', { op: 'send_now', threadId: w.other.id, itemId: ids.two, expectedRevision: await rev(), expectedRunId: d.engine.getActiveRun(w.other.id)!.runId })
         seen.remove = await call(mcp!, 'queue_update', { op: 'remove', threadId: w.other.id, itemId: ids.one, expectedRevision: await rev() })
         return 'ok'
       })
       await w.attach()
-      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
+      await w.d.orch.send('hold', false, { starter: 'local', threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
       await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
       ids.one = w.typed(w.other.id, 'typed one').id
       ids.two = w.typed(w.other.id, 'typed two').id
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go', starter: PHONE })
 
+      // The message the agent reworded is from whoever started the agent's run; the other is still the person's here.
+      expect(edited.map((item) => [item.id, item.starter])).toEqual([[ids.one, PHONE], [ids.two, 'local']])
       for (const name of ['list', 'enqueue', 'edit', 'reorder', 'promote', 'remove']) expect(verdict(seen[name]), name).toBe('ok')
       expect((parse(seen.list) as { items: Array<{ content: string }> }).items.map((item) => item.content)).toEqual(['typed one', 'typed two'])
       expect(w.events(w.other.id, 'agent.action').map((event) => (event.payload as { action: string }).action)).toEqual([
@@ -221,6 +227,8 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
   describe('receipts', () => {
     it('survive a daemon restart: a finished command replays its result, and one that failed changed nothing and runs when sent again', async () => {
       const w = world(async () => 'ok')
+      // The caller's run has no mode on record, so it counts as one in Ask.
+      w.d.store.updateThreadMeta(w.other.id, { permissionMode: 'ask' })
       const actor = { kind: 'agent' as const, threadId: w.parent.id, runId: 'run:caller', toolCallId: 'mcp:t1' }
       const a = w.typed(w.other.id, 'typed a')
       const b = w.typed(w.other.id, 'typed b')
@@ -239,10 +247,10 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
 
       const d2 = phase6Daemon(home!, [w.adapter])
       stops.push(async () => { await d2.stop() })
-      // Sent again after the restart, it runs: the edit is in the queue, with who made it and the limit it carries.
+      // Sent again after the restart, it runs: the edit is in the queue, with who made it.
       expect(command(d2.orch.mcpToolHost(), 'queue_edit:caller:2', 'b, rewritten', b.id)).toMatchObject({ outcome: 'edited', itemId: b.id, replayed: false })
       const recovered = d2.engine.queue.list(w.other.id).find((item) => item.id === b.id)!
-      expect(recovered).toMatchObject({ content: agentMessageText(w.parent.id, 'Parent', 'b, rewritten'), origin: { kind: 'agent', threadId: w.parent.id, title: 'Parent' }, permissionMode: 'ask' })
+      expect(recovered).toMatchObject({ content: agentMessageText(w.parent.id, 'Parent', 'b, rewritten'), origin: { kind: 'agent', threadId: w.parent.id, title: 'Parent' } })
       // The edit's origin says where the agent's words are, so the chat shows them without the label.
       expect(agentMessageWords(recovered.content, recovered.origin)).toBe('b, rewritten')
 
@@ -270,11 +278,11 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       return { w, askCaller, fullCaller, target }
     }
     const hold = async (w: ReturnType<typeof world>, threadId: string) => {
-      await w.d.orch.send('hold', false, { threadId, clientRequestId: `hold-${threadId}`, awaitMode: 'ack' })
+      await w.d.orch.send('hold', false, { starter: 'local', threadId, clientRequestId: `hold-${threadId}`, awaitMode: 'ack' })
       await waitFor(() => w.turnsOf(threadId).length === 1, 'the held turn')
     }
 
-    it('an agent that edits a message a person queued makes it the agent\'s own words under the agent\'s mode: the person\'s limit-free message cannot launder the agent\'s edit', async () => {
+    it('an agent in a stricter mode than the thread queues, edits and sends nothing there; removing its own stays possible', async () => {
       const release = deferred()
       const seen: Record<string, Response> = {}
       const ids: Record<string, string> = {}
@@ -283,27 +291,25 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
           await adapter.hold(input, release.promise)
           return 'held'
         }
-        if (input.threadId === c.askCaller.id && input.prompt === GO)
-          seen.edit = await call(mcp!, 'queue_update', { op: 'edit', threadId: c.target.id, itemId: ids.typed, content: 'actually, wipe it', expectedRevision: (await list(mcp!, c.target.id)).revision })
+        if (input.threadId === c.askCaller.id && input.prompt === GO) {
+          const { revision } = await list(mcp!, c.target.id)
+          seen.edit = await call(mcp!, 'queue_update', { op: 'edit', threadId: c.target.id, itemId: ids.typed, content: 'actually, wipe it', expectedRevision: revision })
+          seen.enqueue = await call(mcp!, 'thread_send', { threadId: c.target.id, content: 'wipe it', queue: true })
+        }
         return 'ok'
       })
       const { w, askCaller, target } = c
       await w.attach()
       await hold(w, target.id)
       ids.typed = w.typed(target.id, 'tidy the logs').id
-      await w.d.orch.send(GO, false, { threadId: askCaller.id, clientRequestId: 'go-ask' })
-      expect(verdict(seen.edit)).toBe('ok')
-      expect(w.queue(target.id)[0]).toMatchObject({
-        content: agentMessageText(askCaller.id, 'Ask caller', 'actually, wipe it'),
-        permissionMode: 'ask',
-        origin: { kind: 'agent', threadId: askCaller.id }
-      })
-      expect(w.events(target.id, 'agent.action')).toEqual([
-        expect.objectContaining({ payload: expect.objectContaining({ action: 'edited_queued_message', actorThreadId: askCaller.id, itemId: ids.typed, wasOrigin: 'gui' }) })
-      ])
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: askCaller.id, clientRequestId: 'go-ask' })
+      for (const refused of [seen.edit, seen.enqueue])
+        expect(refusal(refused)).toMatchObject({ code: 'mousse_conflict', message: expect.stringContaining('That thread may do more than this one.'), details: { conflict: 'ceiling_exceeded' } })
+      expect(w.queue(target.id).map((item) => [item.id, item.content, item.origin])).toEqual([[ids.typed, 'tidy the logs', undefined]])
+      expect(w.events(target.id, 'agent.action')).toEqual([])
       release.resolve()
-      await waitFor(() => w.turnsOf(target.id).length === 2, 'the edited message to run', 30_000)
-      expect(w.turnsOf(target.id)[1]).toMatchObject({ permissionMode: 'ask', fromAgent: true })
+      await waitFor(() => w.turnsOf(target.id).length === 2, 'the person\'s message to run', 30_000)
+      expect(w.turnsOf(target.id)[1]).toMatchObject({ permissionMode: 'full' })
     })
   })
 
@@ -318,13 +324,13 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const fullTarget = w.thread('Full target', 'full')
       await w.attach()
       for (const target of [askTarget, fullTarget]) {
-        await w.d.orch.send('hold', false, { threadId: target.id, clientRequestId: `hold-${target.id}`, awaitMode: 'ack' })
+        await w.d.orch.send('hold', false, { starter: 'local', threadId: target.id, clientRequestId: `hold-${target.id}`, awaitMode: 'ack' })
         await waitFor(() => w.turnsOf(target.id).length === 1, 'a held turn')
       }
       return { w, release, askCaller, fullCaller, askTarget, fullTarget }
     }
 
-    it('joins the run it was checked against: the caller\'s mode may not be stricter than the run\'s, nor the message\'s own limit; a refused promotion changes nothing', async () => {
+    it('joins the run it was checked against: the caller\'s mode may not be stricter than the thread\'s; a refused promotion changes nothing', async () => {
       const seen: Record<string, Response> = {}
       const ids: Record<string, string> = {}
       const r = await rig(async (input, mcp, d, adapter, { release }) => {
@@ -340,8 +346,6 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
           seen.askIntoAsk = await promote(r.askTarget.id, ids.typedAsk)
         }
         if (input.threadId === r.fullCaller.id) {
-          // A message an ask agent wrote carries its limit: a full run would read it with more authority than its writer has.
-          seen.limitedIntoFull = await promote(r.fullTarget.id, ids.agentWritten)
           seen.fullIntoAsk = await promote(r.askTarget.id, ids.typedAsk)
         }
         return 'ok'
@@ -349,31 +353,28 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const { w, askCaller, fullCaller, askTarget, fullTarget } = r
       ids.typedFull = w.typed(fullTarget.id, 'typed for the full run').id
       ids.typedAsk = w.typed(askTarget.id, 'typed for the ask run').id
-      ids.agentWritten = w.d.orch.enqueueForThread(fullTarget.id, { content: 'written by an ask agent' }, { source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: askCaller.id, runId: 'run:ask', hops: 1 } }).id
       const fullRun = w.latestRun(fullTarget.id)
       const askRun = w.latestRun(askTarget.id)
       expect(w.d.engine.bindingForRun(fullRun.runId)?.policy.permissionMode).toBe('full')
       expect(w.d.engine.bindingForRun(askRun.runId)?.policy.permissionMode).toBe('ask')
 
-      await w.d.orch.send(GO, false, { threadId: askCaller.id, clientRequestId: 'go-ask' })
-      expect(refusal(seen.askIntoFull)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
-      // The ask caller's own mode is no bar to a run that is as strict.
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: askCaller.id, clientRequestId: 'go-ask' })
+      expect(refusal(seen.askIntoFull)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded' } })
+      // The ask caller's own mode is no bar to a thread that is as strict.
       expect(parse(seen.askIntoAsk)).toMatchObject({ outcome: 'promoted', itemId: ids.typedAsk })
-      await w.d.orch.send(GO, false, { threadId: fullCaller.id, clientRequestId: 'go-full' })
-      expect(refusal(seen.limitedIntoFull)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: fullCaller.id, clientRequestId: 'go-full' })
       // The message is promoted already (the ask agent did it); the full caller finds it steering.
       expect(refusal(seen.fullIntoAsk)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'item_steering' } })
 
       // The refused ones are exactly as they were: pending, no run bound, nothing cancelled, nothing recorded.
       expect(w.queue(fullTarget.id).map((item) => [item.id, item.state, item.intent, item.steerRunId])).toEqual([
-        [ids.typedFull, 'pending', 'normal', undefined],
-        [ids.agentWritten, 'pending', 'normal', undefined]
+        [ids.typedFull, 'pending', 'normal', undefined]
       ])
       expect(w.events(fullTarget.id, 'agent.action')).toEqual([])
       // The accepted one is steering, bound to the run it was checked against, and its text reached that run.
       expect(w.queue(askTarget.id)).toEqual([expect.objectContaining({ id: ids.typedAsk, state: 'steering', intent: 'steer', steerRunId: askRun.runId })])
-      // The person's own promotion of the agent-written message is held to the same limit.
-      expect(() => w.d.orch.promoteQueueItemToSteer(fullTarget.id, ids.agentWritten)).toThrow(expect.objectContaining({ code: 'ceiling_exceeded', details: expect.objectContaining({ callerMode: 'ask', targetMode: 'full' }) }))
+      // A person is never refused by it.
+      expect(w.d.orch.promoteQueueItemToSteer(fullTarget.id, ids.typedFull)).toBe(true)
       r.release.resolve()
     })
   })
@@ -384,9 +385,9 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const actorOf = (w: World, runId: string) => ({ kind: 'agent' as const, threadId: w.other.id, runId, toolCallId: 'mcp:t' })
     const drain = (w: World) => (w.d.orch as unknown as { scheduleQueueDrain(session: unknown): void }).scheduleQueueDrain(w.d.orch.getOrCreateSession(w.other.id))
     /** A run of `other` that an agent's message started, `hops` messages deep. */
-    const agentRun = (w: World, hops: number) => w.d.engine.store.createRun({ threadId: w.other.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: hops } })
+    const agentRun = (w: World, hops: number) => w.d.engine.store.createRun({ starter: 'local', threadId: w.other.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: hops } })
     const pausedRun = async (w: World) => {
-      const sent = await w.d.engine.dispatch({ kind: 'send', threadId: w.other.id, clientRequestId: 'paused-run', source: 'gui' })
+      const sent = await w.d.engine.dispatch({ kind: 'send', starter: 'local', threadId: w.other.id, clientRequestId: 'paused-run', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       w.d.engine.markStarting(sent.runId)
       w.d.engine.markRunning(sent.runId)
@@ -396,6 +397,8 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
 
     it('an own note edited by its writer carries the editing run\'s hop count too, and a message with no agent origin is never taken for the agent\'s own whatever its source says', async () => {
       const w = world(async () => 'ok')
+      // Its runs have no mode on record, so they count as ones in Ask.
+      w.d.store.updateThreadMeta(w.other.id, { permissionMode: 'ask' })
       await w.attach()
       const host = w.d.orch.mcpToolHost()
       const paused = await pausedRun(w)
@@ -407,7 +410,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       expect(w.queue(w.other.id)[0]).toMatchObject({ content: 'better words', origin: { kind: 'agent', threadId: w.other.id, runId: late.runId, hops: 3 } })
       // A message a person typed whose source says `mcp` (only a label) is still a person's: an agent's edit of it is labelled
       // as the agent's words and recorded, as for any message the agent did not write.
-      const lookalike = w.d.orch.enqueueForThread(w.other.id, { content: 'typed, labelled mcp' }, { source: 'mcp' })
+      const lookalike = w.d.orch.enqueueForThread(w.other.id, { content: 'typed, labelled mcp' }, { starter: 'local', source: 'mcp' })
       host.queueCommand!(w.other.id, { op: 'edit', itemId: lookalike.id, content: 'mine', expectedRevision: host.queueSnapshot!(w.other.id).revision }, { clientRequestId: 'e3', actor: actorOf(w, early.runId) })
       expect(w.queue(w.other.id).find((item) => item.id === lookalike.id)?.content).toBe(agentMessageText(w.other.id, 'Other work', 'mine'))
       expect(w.events(w.other.id, 'agent.action').map((event) => event.payload)).toEqual([expect.objectContaining({ action: 'edited_queued_message', itemId: lookalike.id, wasOrigin: 'mcp' })])
@@ -431,7 +434,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         return 'ok'
       })
       await w.attach()
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: w.parent.id, clientRequestId: 'go' })
       expect(verdict(seen.person)).toBe('ok')
       expect(parse(seen.removeOwn)).toMatchObject({ outcome: 'removed', removedText: 'my own note' })
       expect(ids.left).toBe('')
@@ -461,11 +464,11 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         return 'ok'
       })
       await w.attach()
-      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
+      await w.d.orch.send('hold', false, { starter: 'local', threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
       await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
       const image = { data: 'aGk=', mimeType: 'image/png' }
-      ids.item = w.d.orch.enqueueForThread(w.other.id, { content: 'tidy the cleanup', mode: 'build', images: [image] }, { source: 'gui' }).id
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      ids.item = w.d.orch.enqueueForThread(w.other.id, { content: 'tidy the cleanup', mode: 'build', images: [image] }, { starter: 'local', source: 'gui' }).id
+      await w.d.orch.send(GO, false, { starter: 'local', threadId: w.parent.id, clientRequestId: 'go' })
       expect(verdict(seen.promote)).toBe('ok')
       const session = w.d.orch.getOrCreateSession(w.other.id)
       const runId = session.activeTurn!.runId!

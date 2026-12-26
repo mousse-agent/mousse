@@ -7,6 +7,7 @@ import type { HarnessCaps } from '../../../shared/harness/types'
 import { decodeInstanceConfig, type DriverRuntime, type DriverSettingsFile, type HarnessDriver } from '../../harness/driver'
 import { createHarnessGateway, type Harness, type HarnessGatewayOptions } from '../../harness/gateway'
 import { UserQuestionService } from '../../orchestrator/UserQuestionService'
+import { ANTIGRAVITY_INSTANCE_ID, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID } from '../../../shared/providerInstances'
 import { ProviderInstanceService } from '../../harness/instanceMap'
 import type { ProviderAdapter } from '../../harness/adapter'
 import type { McpTurnBinding } from '../mcp/appTools/registry'
@@ -60,6 +61,17 @@ export function adapterDriver(adapter: ProviderAdapter, extra: Partial<HarnessCa
   }
 }
 
+/**
+ * Adds the agents on this computer's own setup (`claude`, `codex`, `antigravity`), as a person would in Add provider.
+ * A new profile has no entries, so a test that runs on one of these adds them first. Entries it has stay as they are.
+ */
+export function withBuiltInAgents(instances = new ProviderInstanceService()): ProviderInstanceService {
+  const present = instances.list()
+  for (const driver of [ANTIGRAVITY_INSTANCE_ID, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID] as const)
+    if (!present[driver] && !instances.isRemoved(driver)) instances.setEntry(driver, { driver, enabled: true })
+  return instances
+}
+
 /** A gateway for tests: adapters (and drivers) over an instance map, no login-shell capture. */
 export function testHarness(options: {
   adapters?: ProviderAdapter[]
@@ -75,7 +87,7 @@ export function testHarness(options: {
     questions: new UserQuestionService(),
     shellPath: async () => ({ entries: [], source: 'failed' }),
     ...rest,
-    instanceMap: instances ?? new ProviderInstanceService(),
+    instanceMap: instances ?? withBuiltInAgents(),
     drivers: [...adapters.map((adapter) => adapterDriver(adapter)), ...drivers]
   })
 }

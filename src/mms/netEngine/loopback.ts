@@ -16,7 +16,7 @@ import {
 } from '../../shared/net/tunnel'
 import type { TunnelMessage, TunnelOpenMessage } from '../../shared/net/wire'
 import type { Clock, SessionTunnelPort, TunnelLink } from '../net/contracts'
-import { TunnelError, TunnelPipe, type PipeIo } from '../net/editor/tunnel'
+import { refusalOf, TunnelError, TunnelPipe, type PipeIo, type TunnelRefusal } from '../net/editor/tunnel'
 import type { SqliteBridgeAudit } from '../net/store/audit'
 
 /**
@@ -32,9 +32,8 @@ import type { SqliteBridgeAudit } from '../net/store/audit'
  * reaches a server the owner's own programs could reach on its loopback, never its network.
  *
  * **It is terminal access.** A terminal there could reach the same servers (`curl localhost:5173`), so a tunnel follows
- * the rule of a terminal: the device must be paired, connected, not blocked, hold the pairing's live grant, the owner's
- * "Work on threads" switch must be on, and the device must be allowed to work on threads and open terminals there. The
- * same check runs again on every change for every live tunnel (`reconcile`), so a tunnel never outlives the right.
+ * the rule of a terminal: the device must be paired and connected, hold the pairing's live grant, and its person must have Full there. The same
+ * check runs again on every change for every live tunnel (`reconcile`), so a tunnel never outlives the right.
  *
  * **Never this computer's own loopback.** The caller's side opens nothing on its own computer: a refused, failed or
  * unsupported open rejects with a `TunnelError`, and the caller says so to the browser. A computer whose hello does not
@@ -43,8 +42,6 @@ import type { SqliteBridgeAudit } from '../net/store/audit'
 
 const FAR_END_CONNECT_MS = 3_000
 const OPEN_WINDOW_MS = 60_000
-/** A kind of refusal is written to the audit at most once in this long for a device. */
-const REFUSAL_ROW_WINDOW_MS = 60_000
 /** A device's use of one port is written to the audit at most once in this long: a page opens many connections. */
 const OPEN_ROW_WINDOW_MS = 10 * 60_000
 const SEND_RETRY_MS = 25
@@ -72,9 +69,8 @@ export interface LoopbackClientTunnel {
 
 export interface LoopbackTunnelOptions {
   clock: Clock
-  audit: Pick<SqliteBridgeAudit, 'record'>
-  /** Why `link`'s device may not have a loopback tunnel here now, or undefined. Read for every open and every change. */
-  refusal(link: TunnelLink): TunnelReason | undefined
+  audit: Pick<SqliteBridgeAudit, 'record' | 'refused'>
+  refusal: TunnelRefusal
   perNode?: number
   total?: number
   opensPerMinute?: number
@@ -152,7 +148,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
   /** Host opens in progress, by id and by device: they count against the limits before anything is awaited. */
   private readonly reserved = new Map<string, NodeId>()
   /** Host opens in progress that their opener closed meanwhile: they open nothing. */
-  private readonly cancelled = new Set<string>()
+  private readonly cancelled = new Map<string, TunnelReason | undefined>()
   /** Places to a device granted to opens from here that have not made their tunnel yet. */
   private readonly granted = new Map<NodeId, number>()
   private readonly opens = new Map<NodeId, number[]>()
@@ -222,7 +218,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
           const entry = this.tunnels.get(message.tunnel)
           if (entry?.link === link) this.finish(entry, entry.role === 'host' ? 'closed' : message.reason, false)
           // Closed while its far end is being reached: it opens nothing when the connection comes.
-          else if (!entry && this.reserved.get(message.tunnel) === link.peer.node) this.cancelled.add(message.tunnel)
+          else if (!entry && this.reserved.get(message.tunnel) === link.peer.node) this.cancelled.set(message.tunnel, undefined)
           return
         }
       }
@@ -256,8 +252,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
     const id = message.tunnel
     if (this.tunnels.has(id) || this.reserved.has(id)) return
     const refuse = (reason: TunnelReason): void => {
-      if (reason === 'terminal_off' || reason === 'limit')
-        this.recordLimited(`refused ${node} ${reason}`, REFUSAL_ROW_WINDOW_MS, { node, method: 'browser.open', outcome: reason, kind: 'refused' })
+      if (reason === 'limit') this.options.audit.refused(node, 'browser.open', reason)
       this.tell(link, { t: 'tunnel.close', tunnel: id, reason })
     }
     // Checked again past the wire schema: a port, and a loopback address or none. Anything else is not a loopback open.
@@ -265,7 +260,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
       return refuse('protocol')
     const target: LoopbackTarget = { port: message.port, ...(message.host ? { host: message.host } : {}) }
     if (!this.allowOpen(node)) return refuse('rate_limited')
-    const gate = this.safeRefusal(link)
+    const gate = this.refusal(link, true)
     if (gate) return refuse(gate)
     if (this.hostCount(node) >= this.perNode || this.hostCount() >= this.total) return refuse('limit')
     this.reserved.set(id, node)
@@ -277,8 +272,10 @@ export class LoopbackTunnels implements SessionTunnelPort {
         return refuse('no_server')
       }
       // The opener closed it meanwhile (the stream is gone): the socket is let go below, and no slot is kept.
+      const given = this.cancelled.get(id)
+      if (given) return refuse(given)
       if (this.cancelled.has(id) || link.state() !== 'open') return
-      const again = this.safeRefusal(link)
+      const again = this.refusal(link)
       if (again) return refuse(again)
       const entry: Entry = {
         id,
@@ -296,12 +293,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
       this.tunnels.set(id, entry)
       socket = undefined
       entry.release.push(link.onClosed(() => this.finish(entry, 'session_closed', false)))
-      this.recordLimited(`open ${node} ${target.port}`, OPEN_ROW_WINDOW_MS, {
-        node,
-        method: 'browser.open',
-        outcome: `port ${target.port}`,
-        kind: 'change'
-      })
+      this.recordOpen(node, target.port)
       try {
         await link.sendTunnel({ t: 'tunnel.opened', tunnel: id })
       } catch {
@@ -316,18 +308,15 @@ export class LoopbackTunnels implements SessionTunnelPort {
     }
   }
 
-  private recordLimited(
-    key: string,
-    windowMs: number,
-    row: { node: NodeId; method: string; outcome: string; kind: 'refused' | 'change' }
-  ): void {
+  private recordOpen(node: NodeId, port: number): void {
     const now = this.options.clock.monotonic()
+    const key = `${node} ${port}`
     const last = this.rows.get(key)
-    if (last !== undefined && now - last < windowMs) return
+    if (last !== undefined && now - last < OPEN_ROW_WINDOW_MS) return
     if (this.rows.size >= 512) for (const [name, at] of this.rows) if (now - at >= OPEN_ROW_WINDOW_MS) this.rows.delete(name)
     this.rows.set(key, now)
     try {
-      this.options.audit.record(row)
+      this.options.audit.record({ node, method: 'browser.open', outcome: `port ${port}`, kind: 'change' })
     } catch {
       // An audit that cannot be written does not decide the tunnel.
     }
@@ -338,7 +327,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
   /**
    * Opens a tunnel to `target` on the loopback of the computer at the other end of `link`. Rejects with a `TunnelError`:
    * `unsupported` when that computer's hello did not say `loopback-tunnel` (nothing is sent to it then), `offline`,
-   * `timeout`, `cancelled`, or that computer's refusal (`terminal_off`, `no_server`, `blocked`...).
+   * `timeout`, `cancelled`, or that computer's refusal (`capability`, `no_server`, `blocked`...).
    */
   async open(link: LoopbackLink, target: LoopbackTarget, signal?: AbortSignal): Promise<LoopbackClientTunnel> {
     if (!isPort(target.port) || (target.host !== undefined && !isLoopbackHost(target.host)))
@@ -481,12 +470,19 @@ export class LoopbackTunnels implements SessionTunnelPort {
     let ended = 0
     for (const entry of [...this.tunnels.values()]) {
       if (entry.role !== 'host') continue
-      const why = this.safeRefusal(entry.link)
+      const why = this.refusal(entry.link)
       if (!why) continue
       this.finish(entry, why === 'capability' ? 'access_lost' : why, true)
       ended++
     }
     return ended
+  }
+
+  /** `node` is somebody else's now: the tunnels it has to this computer end, and one that is being opened never opens. */
+  handOver(node: NodeId): void {
+    for (const [id, owner] of this.reserved) if (owner === node) this.cancelled.set(id, 'access_lost')
+    for (const entry of [...this.tunnels.values()])
+      if (entry.role === 'host' && entry.link.peer.node === node) this.finish(entry, 'access_lost', true)
   }
 
   /** Ends every tunnel, both ways. */
@@ -496,12 +492,8 @@ export class LoopbackTunnels implements SessionTunnelPort {
     return open.length
   }
 
-  private safeRefusal(link: TunnelLink): TunnelReason | undefined {
-    try {
-      return this.options.refusal(link)
-    } catch {
-      return 'capability'
-    }
+  private refusal(link: TunnelLink, opening = false): TunnelReason | undefined {
+    return refusalOf(() => this.options.refusal(link, 'loopback', opening))
   }
 
   private finish(entry: Entry, reason: EndReason, notify: boolean): void {

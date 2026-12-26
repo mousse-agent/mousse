@@ -1,11 +1,10 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
-import { describePermissionMode, isPermissionMode, isStricter, PERMISSION_MODES, type PermissionMode } from '../../../shared/permissionMode'
+import { describePermissionMode, isPermissionMode, PERMISSION_MODES } from '../../../shared/permissionMode'
 import type { NodeId } from '../../../shared/net'
 import type { ProjectSettingsChange } from '../../../shared/projectThreadDefaults'
 import type { Project } from '../../../shared/types'
 import { runWithToast } from '../../lib/actionToast'
 import { attachCheckout } from '../../lib/attachCheckout'
-import { computerComposerOptions, readComputerModels } from '../../lib/computerModels'
 import { isOtherComputer, UNKNOWN_COMPUTER_NAME, useComputers } from '../../lib/computers'
 import { errorText, ipcErrorLine } from '../../lib/errorText'
 import { FloatingPortal } from '../../lib/floatingLayer'
@@ -147,27 +146,6 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
   const modelNode = targetNodes.length === 1 ? targetNodes[0] as NodeId | undefined : undefined
   const modelOptions = useProjectModelOptions(targets)
   const nameId = useId()
-  const remoteNodes = JSON.stringify(targetNodes.filter(Boolean))
-  const [permissionLimits, setPermissionLimits] = useState<{ nodes: string; limits: PermissionMode[] }>()
-  useEffect(() => {
-    const nodes = JSON.parse(remoteNodes) as NodeId[]
-    let current = true
-    const refresh = () => {
-      void Promise.all(nodes.map(async (node) => {
-        const recent = await readComputerModels(node).catch(() => undefined)
-        return (recent ?? computerComposerOptions(node))?.permission?.limit ?? 'ask'
-      })).then((limits) => {
-        if (current) setPermissionLimits({ nodes: remoteNodes, limits })
-      })
-    }
-    refresh()
-    window.addEventListener('focus', refresh)
-    return () => {
-      current = false
-      window.removeEventListener('focus', refresh)
-    }
-  }, [remoteNodes])
-
   useEffect(() => {
     if (!project || project.repositories !== undefined) return
     let live = true
@@ -287,9 +265,7 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
               ...PERMISSION_MODES.map((mode) => ({
                 value: mode,
                 label: <PermissionModeLabel mode={mode}>{describePermissionMode(mode)}</PermissionModeLabel>,
-                textValue: describePermissionMode(mode),
-                disabled: remoteNodes !== '[]' && (permissionLimits?.nodes !== remoteNodes ||
-                  permissionLimits.limits.some((limit) => isStricter(limit, mode)))
+                textValue: describePermissionMode(mode)
               }))
             ]}
             onChange={(mode) => {

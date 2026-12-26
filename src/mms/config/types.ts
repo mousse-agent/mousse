@@ -18,13 +18,10 @@ export interface MousseProvidersConfig {
   llmProvider: string
   model: string
   /**
-   * Provider instances of this profile, keyed by instance id (SPEC §13.8). Seeded on load by
-   * `ProviderInstanceService`; stored entries are never rewritten. Kept as stored (malformed
+   * Provider instances of this profile, keyed by instance id (SPEC §13.8): the ones a person added. Kept as stored (malformed
    * entries included) and validated when read.
    */
   instances?: Record<string, unknown>
-  /** Seed version `instances` was last seeded with (`PROVIDER_INSTANCE_SEED_VERSION`). */
-  instancesSeedVersion?: number
   /**
    * Instance ids removed from this profile (tombstones). Authoritative over `instances`: a listed
    * id is absent even when an older build re-seeded an entry for it. Only an explicit add clears one.
@@ -80,8 +77,8 @@ export interface ScheduledJobDefinition {
   bot?: ScheduledJob['bot']
   workspace?: ScheduledJob['workspace']
   permissionMode?: ScheduledJob['permissionMode']
-  permissionCeiling?: ScheduledJob['permissionCeiling']
-  heldTo?: ScheduledJob['heldTo']
+  /** Absent on a job saved before it was recorded. */
+  starter?: ScheduledJob['starter']
   createdBy?: ScheduledJob['createdBy']
   accessCap?: ScheduledJob['accessCap']
   expiresAt?: ScheduledJob['expiresAt']
@@ -111,6 +108,7 @@ export interface ScheduledJobRuntime {
   runClaim?: ScheduledJob['runClaim']
   pendingOccurrence?: ScheduledJob['pendingOccurrence']
   pendingTrigger?: ScheduledJob['pendingTrigger']
+  pressedBy?: ScheduledJob['pressedBy']
   pendingEvent?: ScheduledJob['pendingEvent']
   lastEventRunAt?: ScheduledJob['lastEventRunAt']
   eventLog?: ScheduledJob['eventLog']

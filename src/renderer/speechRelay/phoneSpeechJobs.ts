@@ -6,6 +6,7 @@ import {
   type DictationSelection,
   type LocalSttModelId
 } from '../../shared/dictation'
+import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { localModelBytes, type LocalModelManifest, type LocalModelState, type LocalModelStatus } from '../../shared/localModels'
 import {
   LOCAL_TTS_MODELS,
@@ -18,7 +19,9 @@ import {
 import {
   PHONE_SPEECH_AUDIO_PART_BYTES,
   PHONE_SPEECH_METHODS,
+  SPEECH_HOST_MAX_MESSAGE_BYTES,
   SPEECH_SPEEDS,
+  type LearnedWriting,
   type NamedSpeechModel,
   type PhoneSpeechAudioPart,
   type PhoneSpeechChoice,
@@ -30,14 +33,16 @@ import {
   type PhoneSpeechProviderModel,
   type PhoneSpeechRefusal,
   type PhoneSpeechSelection,
+  type PhoneSpeechWords,
   type SpeechAudioAnswer,
   type SpeechJobInput
 } from '../../shared/speechRelay'
 import { listsItsVoiceModels, voiceOf } from '../../shared/voiceModels'
+import type { LiveWords } from '../dictation/liveWords'
 import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '../readAloud/speechText'
 import { forOlderComputer, notReadyText, RemoteSpeechError } from '../speech/olderComputer'
 import type { RemoteSpeechModel, SpeechPreferences } from '../speech/speechPreferences'
-import { goneText, speechRoute } from '../speech/speechRoute'
+import { goneText, speechNode, speechRoute } from '../speech/speechRoute'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import { base64ToBytes, bytesToBase64, encodeWav } from './audioEncoding'
@@ -69,12 +74,15 @@ export interface PhoneSpeechDeps {
   setVoice?(selection: ReadAloudSelection, voice: string): void
   setReduceNoise?(reduceNoise: boolean): void
   onLocalStatus(kind: PhoneSpeechKind, listener: (status: LocalModelStatus) => void): () => void
-  transcribe(recording: Blob, selection: DictationSelection, onPartial: (text: string) => void, signal: AbortSignal): Promise<string>
-  /**
-   * Transcribes a recording with the local model in `selection` while it arrives: `push` takes its bytes in order,
-   * `finish` answers with the cleaned-up text once every byte is in. Throws for a recording it cannot read as it comes.
-   */
-  listen(selection: LocalDictationSelection, onPartial: (text: string) => void): Promise<ListeningDictation>
+  /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
+  /** `names`: the owner speaks, whose own vocabulary is used. */
+  listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void, names: boolean): Promise<ListeningDictation>
+  /** Writes the names voice chat knows here in a text and in the words so far, with the `learned` ones given; `used` gets those written. */
+  voiceNames?: {
+    learned(): readonly DictationVocabularyTerm[]
+    text(text: string, learned: readonly DictationVocabularyTerm[], used?: Set<DictationVocabularyTerm>): string
+    words(words: LiveWords, learned: readonly DictationVocabularyTerm[], used?: Set<DictationVocabularyTerm>): LiveWords
+  }
   /** Hands over each clip and waits for `onClip` before going on, so a slow phone holds synthesis back. */
   synthesizeLocal(
     modelId: LocalTtsModelId,
@@ -108,21 +116,15 @@ export interface PhoneSpeechRoute {
     params: Record<string, unknown>,
     options: { signal: AbortSignal; onProgress?: (data: unknown) => void }
   ): Promise<unknown>
-  /** Uploads a recording to `node` and transcribes it there; a refusal throws an error with its `code`. */
-  transcribe(
-    node: string,
-    recording: Blob,
-    options: { signal: AbortSignal; onPartial: (text: string) => void; model?: PhoneSpeechChoice }
-  ): Promise<string>
+  /** Sends a recording to `node` while it arrives here; a refusal there rejects `finish` with an error with its `code`. */
+  listen(node: string, about: { mimeType: string; model?: PhoneSpeechChoice }, onWords: (words: LiveWords) => void): ListeningDictation
   /** What `node` is called, for messages. */
   name(node: string): string
 }
 
-export type LocalDictationSelection = Extract<DictationSelection, { source: 'local' }>
-
-/** A recording being transcribed while it arrives (`PhoneSpeechDeps.listen`). */
+/** A recording being transcribed while it arrives: `add` takes its bytes in order, `finish` gives the text once all are in. */
 export interface ListeningDictation {
-  push(bytes: Uint8Array): void
+  add(bytes: Uint8Array): void
   finish(): Promise<string>
   cancel(): void
 }
@@ -144,9 +146,9 @@ const cancelled = (): PhoneSpeechRefusal => refuse('failed', 'The request was ca
 /**
  * Sends progress one message at a time without holding the job up: while a send is out, newer
  * messages replace each other and only the latest goes next. For messages that each say where
- * things stand, like the text so far or a download state.
+ * things stand, like the text so far or a download state. `as` shapes one as it goes, not while it waits.
  */
-function latestOnly(io: PhoneSpeechIo): (data: unknown) => void {
+function latestOnly(io: PhoneSpeechIo, as: (data: unknown) => unknown = (data) => data): (data: unknown) => void {
   let sending = false
   let next: { data: unknown } | null = null
   const pump = async (): Promise<void> => {
@@ -155,7 +157,7 @@ function latestOnly(io: PhoneSpeechIo): (data: unknown) => void {
       while (next) {
         const { data } = next
         next = null
-        if (io.signal.aborted || !(await io.progress(data))) return
+        if (io.signal.aborted || !(await io.progress(as(data)))) return
       }
     } finally {
       sending = false
@@ -221,11 +223,12 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
     takesModel: true,
     kind,
     selection: publicSelection(selection),
+    ...(speechNode(kind, preferences, selection) ? { runsElsewhere: true as const } : {}),
     ...(voice ? { voice } : {}),
     ...(voiceIds.length && new TextEncoder().encode(JSON.stringify(voiceIds)).length <= MAX_VOICE_BYTES ? { modelVoices: voiceIds } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
-      : { reduceNoise: false }),
+      : { reduceNoise: false, warmKeepsListening: true as const, takesVoice: true as const }),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
     providers: offered.filter((model) => !apart.includes(model)),
     ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),
@@ -423,76 +426,59 @@ async function chosenModel<K extends PhoneSpeechKind>(kind: K, job: SpeechJobInp
   return refuse('no_model', notReadyText(manifest?.label ?? named.modelId))
 }
 
-async function transcribe(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
-  if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
-  const selection = await chosenModel('dictation', job, deps)
-  if ('ok' in selection) return selection
-  if (io.signal.aborted) return cancelled()
-  if (!job.audioBase64) return refuse('invalid', 'The recording is empty.')
-  const notify = latestOnly(io)
-  const recording = new Blob([base64ToBytes(job.audioBase64)], { type: String(job.params.mimeType ?? 'audio/webm') })
-  try {
-    const text = await deps.transcribe(recording, selection, (partial) => notify({ type: 'partial', text: partial }), io.signal)
-    return { ok: true, text: text.trim() }
-  } catch (error) {
-    return refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
-  }
+/**
+ * What `write` makes with the learned names, and beside it, where they changed it, the names in it and the same without
+ * them. Without them alone when both do not fit in one message.
+ */
+function withLearned<T extends object>(names: readonly DictationVocabularyTerm[], write: (learned: readonly DictationVocabularyTerm[], used?: Set<DictationVocabularyTerm>) => T): T & { learned?: LearnedWriting } {
+  const used = new Set<DictationVocabularyTerm>()
+  const written = write(names, used)
+  const without = write([])
+  if (JSON.stringify(written) === JSON.stringify(without)) return written
+  const both = { ...written, learned: { names: [...used], without: without as Record<string, string> } }
+  return new TextEncoder().encode(JSON.stringify(both)).length > SPEECH_HOST_MAX_MESSAGE_BYTES - 1024 ? without : both
 }
 
-/**
- * Transcribes a phone's recording while the phone still sends it, with the local dictation model, so that when the
- * phone asks for the text only its end is left. A refusal here costs nothing: when the phone asks for the text, the
- * whole recording is transcribed instead (`transcribe`), which also covers provider models, a computer chosen under
- * "Run on" and a model chosen only after a `no_model` answer. Settings changed while the recording arrived refuse it
- * too (`settingsChanged`), so the whole recording is transcribed under the new ones.
- */
-async function listen(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
-  if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
-  const selection = await chosenModel('dictation', job, deps)
-  if ('ok' in selection) return selection
-  if (selection.source !== 'local' || !io.audio) return refuse('unavailable', 'This model transcribes whole recordings.')
-  if (io.signal.aborted) return cancelled()
-  const notify = latestOnly(io)
-  let listening: ListeningDictation | undefined
+/** Turns the other device's recording into text while it still sends it, here or on the computer chosen under "Run on". */
+async function listen(
+  io: PhoneSpeechIo,
+  start: (onWords: (words: LiveWords | null) => void) => ListeningDictation | Promise<ListeningDictation>,
+  /** Writes voice chat's names, for a recording of voice chat; absent for dictation. */
+  names?: PhoneSpeechDeps['voiceNames']
+): Promise<unknown> {
+  const notify = latestOnly(io, (words) => ({ type: 'words', ...(names ? withLearned(names.learned(), (learned, used) => names.words(words as LiveWords, learned, used)) : (words as LiveWords)) }) satisfies PhoneSpeechWords)
+  const listening = await start((words) => { if (words) notify(words) })
+  const stop = (): void => listening.cancel()
+  io.signal.addEventListener('abort', stop, { once: true })
   try {
-    listening = await deps.listen(selection, (partial) => notify({ type: 'partial', text: partial }))
     for (let next = 0, end = false; !end; ) {
-      const answer = await io.audio(next)
-      if (io.signal.aborted) {
-        listening.cancel()
-        return cancelled()
-      }
-      for (const piece of answer.pieces) listening.push(base64ToBytes(piece))
+      const answer = await io.audio!(next)
+      if (io.signal.aborted) return cancelled()
+      for (const piece of answer.pieces) listening.add(base64ToBytes(piece))
       next += answer.pieces.length
       end = answer.end
     }
-    const before = settingsChanged(job, selection, deps)
-    if (before) {
-      listening.cancel()
-      return before
-    }
-    const text = await listening.finish()
+    const heard = await listening.finish()
     if (io.signal.aborted) return cancelled()
-    return settingsChanged(job, selection, deps) ?? { ok: true, text: text.trim() }
+    return { ok: true, ...(names ? withLearned(names.learned(), (learned, used) => ({ text: names.text(heard, learned, used).trim() })) : { text: heard.trim() }) }
   } catch (error) {
-    listening?.cancel()
-    if (io.signal.aborted) return cancelled()
-    return refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
+    stop()
+    throw error
+  } finally {
+    io.signal.removeEventListener('abort', stop)
   }
 }
 
-/**
- * A refusal when the settings a `listen` job started with no longer hold once the phone asks for the text: speech
- * service turned off, another dictation model chosen (unless the job names its own), or dictation moved to another computer under "Run on". The
- * whole recording is then transcribed under the current settings instead.
- */
-function settingsChanged(job: SpeechJobInput, started: LocalDictationSelection, deps: PhoneSpeechDeps): PhoneSpeechRefusal | null {
+async function listenHere(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
   if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
-  const current = deps.dictationSelection()
-  if (!job.params.model && (current?.source !== 'local' || current.modelId !== started.modelId))
-    return refuse('unavailable', 'The dictation model changed while the recording arrived.')
-  if (forwardNode(job, deps)) return refuse('unavailable', 'Dictation runs on another computer.')
-  return null
+  const selection = await chosenModel('dictation', job, deps)
+  if ('ok' in selection) return selection
+  if (io.signal.aborted) return cancelled()
+  try {
+    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords, job.from?.owner === true), job.params.voice === true ? deps.voiceNames : undefined)
+  } catch (error) {
+    return io.signal.aborted ? cancelled() : refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
+  }
 }
 
 /** Streams one clip of audio to the phone in pieces; false once the phone stopped listening. */
@@ -623,7 +609,8 @@ function refusalOf(value: unknown): PhoneSpeechRefusal | null {
   if (typeof code !== 'string' || !REFUSAL_CODES.has(code)) return null
   const message = value instanceof Error ? value.message : ok === false ? error : null
   if (typeof message !== 'string') return null
-  return refuse(code as PhoneSpeechErrorCode, message || 'The computer could not do that.')
+  const refusal = refuse(code as PhoneSpeechErrorCode, message || 'The computer could not do that.')
+  return (value as { stopped?: unknown }).stopped === true ? { ...refusal, stopped: true } : refusal
 }
 
 /**
@@ -707,19 +694,18 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
       case 'delete':
         answer = await call(PHONE_SPEECH_METHODS.deleteModel, { kind, modelId })
         break
-      case 'transcribe': {
-        if (!job.audioBase64) return refuse('invalid', 'The recording is empty.')
-        const notify = latestOnly(io)
-        const recording = new Blob([base64ToBytes(job.audioBase64)], { type: String(job.params.mimeType ?? 'audio/webm') })
-        const text = await route.transcribe(node, recording, {
-          signal: stop.signal,
-          onPartial: (partial) => notify({ type: 'partial', text: partial }),
-          ...(named ? { model: named.model } : {})
-        })
-        return { ok: true, text: text.trim() }
+      case 'listen': {
+        const about = { mimeType: String(job.params.mimeType), ...(named ? { model: named.model } : {}) }
+        return await listen(io, (onWords) => route.listen(node, about, onWords), job.params.voice === true ? deps.voiceNames : undefined)
       }
       case 'warm':
-        answer = await call(PHONE_SPEECH_METHODS.warm, { kind, ...named })
+        if (kind === 'dictation') {
+          // On an older computer it could stop a dictation that is running there with another model. One that is safe
+          // takes a named model, so it is asked once, never again without the name as an older one is (`call`).
+          if ((await readOffer())?.warmKeepsListening !== true) return refuse('unavailable', `${name} needs a Mousse update before its dictation model can be loaded ahead.`)
+          if (stop.signal.aborted) return cancelled()
+          answer = await route.call(node, PHONE_SPEECH_METHODS.warm, { kind, ...named }, { signal: stop.signal })
+        } else answer = await call(PHONE_SPEECH_METHODS.warm, { kind, ...named })
         break
       case 'speak': {
         // Each piece of audio goes on to the phone in order; a phone that stopped listening stops the reading there.
@@ -747,7 +733,8 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
       const { serveRemoteSpeech, takesModel, providers = [], onlyWhenPicked = [] } = answer as Partial<PhoneSpeechOptions>
       // What runs is what this computer asks for there, not that computer's own choice.
       const used = mine && takesModel ? { providers: [...providers, ...onlyWhenPicked], onlyWhenPicked: undefined, selection: { ...mine.model, label: mine.label }, ...(mine.voice && !job.params.model ? { voice: mine.voice } : {}) } : {}
-      return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false }
+      // Voice chat's names are written here, whichever computer listens.
+      return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false, takesVoice: kind === 'dictation' ? true : undefined }
     }
     return answer
   } catch (error) {
@@ -768,8 +755,6 @@ export async function runPhoneSpeechJob(job: SpeechJobInput, deps: PhoneSpeechDe
   const profileId = deps.profileId()
   try {
     const node = forwardNode(job, deps)
-    // The other computer gets the whole recording when the phone asks for the text.
-    if (node && job.op === 'listen') return refuse('unavailable', 'Dictation runs on another computer.')
     if (node) return await forward(job, node, deps, io, profileId)
     switch (job.op) {
       case 'options':
@@ -784,10 +769,8 @@ export async function runPhoneSpeechJob(job: SpeechJobInput, deps: PhoneSpeechDe
         return await deleteModel(job.kind, String(job.params.modelId ?? ''), deps, io, profileId)
       case 'configure':
         return configure(job.params, deps, io, profileId)
-      case 'transcribe':
-        return await transcribe(job, deps, io)
       case 'listen':
-        return await listen(job, deps, io)
+        return await listenHere(job, deps, io)
       case 'speak':
         return await speak(job, deps, io)
       case 'warm':

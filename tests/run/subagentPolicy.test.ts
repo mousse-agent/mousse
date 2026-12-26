@@ -140,7 +140,7 @@ describe('delegated child policy', () => {
     expect(new Set(callable)).toEqual(READ_ONLY_MOUSSE_TOOLS)
   })
 
-  it('a child starts at its lineage ceiling, cannot be set above it, and follows a tightened ancestor on its next turn (depth 2)', async () => {
+  it('a child is made in the mode of the thread that makes it, and so is its own child (depth 2)', async () => {
     const started: Record<string, { childThreadId: string; childRunId: string }> = {}
     const { d, claude, thread } = daemon(
       async (delegation) => {
@@ -156,29 +156,16 @@ describe('delegated child policy', () => {
     // The turn is over once its checkpoint is recorded, which is after its run completes: a send before that queues.
     const done = (run: { childRunId: string; childThreadId: string }) => waitFor(() => d.engine.getRun(run.childRunId)?.status === 'completed' && !d.orch.isConversationHistoryBusy(run.childThreadId), 'a child run')
 
-    d.orch.setThreadPermissionMode(thread.id, 'accept_edits')
-    expect(d.engine.store.listEvents(thread.id).filter((event) => event.type === 'thread.permission_mode')).toHaveLength(1)
+    d.store.updateThreadMeta(thread.id, { permissionMode: 'accept_edits' })
     await d.orch.send('Delegate it', false, { threadId: thread.id, clientRequestId: 'parent' })
     await done(started.child)
     // The child is stored at the parent's mode and runs in it.
     expect(modeOf(started.child.childThreadId)).toBe('accept_edits')
     expect(turnsOf(started.child.childThreadId)[0].input.permissionMode).toBe('accept_edits')
-    expect(() => d.orch.setThreadPermissionMode(started.child.childThreadId, 'full')).toThrowError(expect.objectContaining({ code: 'permission_mode_above_ceiling' }))
-    expect(modeOf(started.child.childThreadId)).toBe('accept_edits')
 
     await d.orch.send('Nest', false, { threadId: started.child.childThreadId, clientRequestId: 'nest' })
     await done(started.grandchild)
     expect(modeOf(started.grandchild.childThreadId)).toBe('accept_edits')
-
-    // Tightening the root narrows the grandchild on its next turn; its stored mode is untouched.
-    d.orch.setThreadPermissionMode(thread.id, 'ask')
-    await d.orch.send('Look again', false, { threadId: started.grandchild.childThreadId, clientRequestId: 'again-ask' })
-    expect(turnsOf(started.grandchild.childThreadId).at(-1)?.input.permissionMode).toBe('ask')
-    expect(modeOf(started.grandchild.childThreadId)).toBe('accept_edits')
-
-    // Loosening it restores the grandchild's own mode, which never exceeds the child's.
-    d.orch.setThreadPermissionMode(thread.id, 'full')
-    await d.orch.send('Look again', false, { threadId: started.grandchild.childThreadId, clientRequestId: 'again-full' })
     expect(turnsOf(started.grandchild.childThreadId).at(-1)?.input.permissionMode).toBe('accept_edits')
   }, 60_000)
 

@@ -8,7 +8,7 @@ import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handler
 
 const answered = { chainId: 'chain:run-1', sent: 1, stopped: 0, failed: 0 }
 
-function contextFrom(clientType: string | undefined, bridgeCaller?: { node: string; maxPermissionMode: string }) {
+function contextFrom(clientType: string | undefined, bridgeCaller?: { node: string }) {
   const answerChainHold = vi.fn(async () => answered)
   const ctx = {
     mms: { threads: { getThread: () => ({ id: 't1' }) }, orchestrator: { answerChainHold } },
@@ -34,15 +34,15 @@ it("takes the answer of a person at a Mousse window, for the card's batch", asyn
   await expect(dispatchMethod(ctx, 'threads.chainHold', unnamed)).rejects.toMatchObject({ code: 'invalid_params' })
 })
 
-// A window on another of the person's computers: its router marks the call, and the device's limit here goes with it.
-it("takes a routed answer only with the window mark its router sets, held to the device's limit", async () => {
-  const device = { node: 'laptop', maxPermissionMode: 'ask' }
+// A window on another of the person's computers: its router marks the call.
+it("takes a routed answer only with the window mark its router sets", async () => {
+  const device = { node: 'laptop' }
   const unmarked = contextFrom('bridge', device)
   await expect(dispatchMethod(unmarked.ctx, 'threads.chainHold', params)).rejects.toMatchObject({ code: 'forbidden' })
   expect(unmarked.answerChainHold).not.toHaveBeenCalled()
   const marked = contextFrom('bridge', device)
   await expect(dispatchMethod(marked.ctx, 'threads.chainHold', { ...params, window: 'person' })).resolves.toEqual(answered)
-  expect(marked.answerChainHold).toHaveBeenCalledWith('t1', 'chain:run-1', 'continue', { holdId: 'hold-1', deviceLimit: 'ask' })
+  expect(marked.answerChainHold).toHaveBeenCalledWith('t1', 'chain:run-1', 'continue', { holdId: 'hold-1' })
   // The mark is a routed call's: a window here does not send it.
   await expect(dispatchMethod(contextFrom('gui').ctx, 'threads.chainHold', { ...params, window: 'person' })).rejects.toMatchObject({ code: 'invalid_params' })
 })

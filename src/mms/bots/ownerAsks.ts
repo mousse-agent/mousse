@@ -5,7 +5,6 @@ import type { BotStore } from './store/BotStore'
 import { BOT_JOB_ENDED } from '../../shared/bots/personal/jobs'
 import { MAX_BOT_ITEM_TEXT_CHARS } from '../../shared/bots/personal/items'
 import { threadLink } from '../../shared/threadLink'
-import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 
 export const OWNER_ASK_REQUEST_PREFIX = 'bot-owner-ask:'
 /** The ids of the asks Mousse saves by itself from a turn's work (`OwnerAsks.autoSave`). */
@@ -131,7 +130,7 @@ const OWNER_SOURCE = "(kind = 'owner_msg' OR (kind = 'notice' AND source_key LIK
 export class OwnerAsks {
   constructor(private readonly store: BotStore) {}
 
-  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore, limit?: PermissionMode) {
+  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore) {
     const source = this.store.get(
       `SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND ${OWNER_SOURCE} AND redacted_at IS NULL`,
       botId, `bm:${messageId}`
@@ -150,7 +149,7 @@ export class OwnerAsks {
       return texts.map((text, index) => {
         const label = text.trim().replace(/\s+/g, ' ')
         if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error(`Give each ask one non-empty line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (got ${label.length}).`)
-        return this.insertAsk(botId, messageId, first + index, activationId, `ask_${randomUUID()}`, label, source, memory, limit)
+        return this.insertAsk(botId, messageId, first + index, activationId, `ask_${randomUUID()}`, label, source, memory)
       })
     })
   }
@@ -160,7 +159,7 @@ export class OwnerAsks {
    * of that work). Its id comes from the message and the work (`request`), so the same work asked for again, by a retry
    * or after a restart, finds the same ask, whose launch then replays instead of starting a second time.
    */
-  autoSave(botId: string, messageId: string, activationId: string, request: string, label: string, memory: BotMemoryStore, limit?: PermissionMode): string {
+  autoSave(botId: string, messageId: string, activationId: string, request: string, label: string, memory: BotMemoryStore): string {
     const source = this.store.get(
       `SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND ${OWNER_SOURCE} AND redacted_at IS NULL`,
       botId, `bm:${messageId}`
@@ -171,7 +170,7 @@ export class OwnerAsks {
       if (this.store.get('SELECT 1 FROM bot_owner_asks WHERE ask_id = ?', ask)) return ask
       const line = label.trim().replace(/\s+/g, ' ')
       const text = !line ? 'Work you asked for' : line.length > MAX_BOT_ITEM_TEXT_CHARS ? `${line.slice(0, MAX_BOT_ITEM_TEXT_CHARS - 1).trimEnd()}…` : line
-      this.insertAsk(botId, messageId, this.nextOrdinal(botId, messageId), activationId, ask, text, source, memory, limit)
+      this.insertAsk(botId, messageId, this.nextOrdinal(botId, messageId), activationId, ask, text, source, memory)
       return ask
     })
   }
@@ -181,12 +180,12 @@ export class OwnerAsks {
     return typeof max === 'number' ? max + 1 : 0
   }
 
-  private insertAsk(botId: string, messageId: string, ordinal: number, activationId: string, ask: string, label: string, source: number, memory: BotMemoryStore, limit?: PermissionMode) {
+  private insertAsk(botId: string, messageId: string, ordinal: number, activationId: string, ask: string, label: string, source: number, memory: BotMemoryStore) {
     const result = saveBotItem(memory, botId, { text: label, source, lane: 'chat', activationId, inConversation: true, ownerAsk: ask })
     if ('error' in result) throw new Error(result.reason)
     this.store.run(
-      'INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, permission_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      ask, botId, messageId, ordinal, activationId, result.item.id, limit ?? null, this.store.now()
+      'INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ask, botId, messageId, ordinal, activationId, result.item.id, this.store.now()
     )
     return { ask, item: result.item.id, text: result.item.text }
   }
@@ -273,12 +272,11 @@ export class OwnerAsks {
    * Hands saved ask `ask` of bot `botId` to bot `to`, for the owner's tap that approved exactly that (the caller checked
    * it), in the transaction that delivers bot `to` the message `messageId`: one row of the ask's ledger, so the ask, its
    * item and its ledger stay where they are and only the assignment moves. Refused while the ask is someone else's, has
-   * a launch that was not refused, or was handed on already: a handoff never races its sender's own launch. `limit`:
-   * the device the tap came from, which the recipient's work is held to.
+   * a launch that was not refused, or was handed on already: a handoff never races its sender's own launch.
    */
-  handoff(input: { botId: string; ask: string; from: string; caller: string; to: string; messageId: string; text: string; limit?: PermissionMode }): string {
+  handoff(input: { botId: string; ask: string; from: string; caller: string; to: string; messageId: string; text: string }): string {
     return this.store.db.transaction(() => {
-      const { botId, ask, from, caller, to, messageId, text, limit } = input
+      const { botId, ask, from, caller, to, messageId, text } = input
       if (this.homeOf(ask) !== botId || this.assignee(ask) !== botId) throw new Error('That saved ask is not yours to hand on.')
       const launched = this.store.get(
         `SELECT request_key, thread_id FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused' ORDER BY attempt DESC LIMIT 1`, ask)
@@ -288,9 +286,9 @@ export class OwnerAsks {
       const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
       const now = this.store.now()
       this.store.run(
-        `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'send', ?, ?, ?, ?, 'launched', ?, ?)`, ask, attempt, botId, from, caller, key, `bot:${to}`,
-        JSON.stringify({ $op: 'handoff', to, message: messageId, text }), limit ?? null, now, now
+        `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'send', ?, ?, ?, 'launched', ?, ?)`, ask, attempt, botId, from, caller, key, `bot:${to}`,
+        JSON.stringify({ $op: 'handoff', to, message: messageId, text }), now, now
       )
       return key
     })
@@ -407,7 +405,7 @@ export class OwnerAsks {
 
   reserve<T>(input: {
     botId: string; ask: string; from: string; caller: string; kind: OwnerAskLaunchKind; destination: string
-    payload: T; mayStart: boolean; retryFrom?: string; workEnded: (workId: string) => boolean; limit?: PermissionMode
+    payload: T; mayStart: boolean; retryFrom?: string; workEnded: (workId: string) => boolean
     /** More work on the ask's own thread (`continue`), or carrying on the run a restart cut off there (`recover`, `after`). */
     operation?: OwnerAskOperation; after?: string; fence?: string
   }): OwnerAskLaunch<T> {
@@ -457,10 +455,9 @@ export class OwnerAsks {
       const attempt = Number(latest?.attempt ?? 0) + 1
       const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
       const now = this.store.now()
-      const ceiling = this.ceilingOf(ask, input.limit)
       this.store.run(
-        `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`, ask, attempt, botId, from, caller, kind, key, destination, JSON.stringify(payload), ceiling ?? null, now, now
+        `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`, ask, attempt, botId, from, caller, kind, key, destination, JSON.stringify(payload), now, now
       )
       return { ask, key, payload, fresh: true }
     })
@@ -474,7 +471,7 @@ export class OwnerAsks {
    */
   private reserveContinuation<T>(input: {
     botId: string; ask: string; from: string; caller: string; kind: OwnerAskLaunchKind; destination: string
-    payload: T; limit?: PermissionMode; operation?: OwnerAskOperation; after?: string; fence?: string
+    payload: T; operation?: OwnerAskOperation; after?: string; fence?: string
   }, previous: Record<string, unknown> | undefined): OwnerAskLaunch<T> {
     const { botId, ask, from, caller, destination, payload } = input
     if (this.assignee(ask) !== botId) throw new Error('That saved ask is unavailable.')
@@ -494,28 +491,12 @@ export class OwnerAsks {
     const attempt = Number(previous.attempt) + 1
     const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
     const now = this.store.now()
-    const ceiling = this.ceilingOf(ask, input.limit)
     const stored = { ...(payload as Record<string, unknown>), $op: input.operation, ...(input.after ? { $after: input.after } : {}), ...(input.fence ? { $fence: input.fence } : {}) }
     this.store.run(
-      `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'send', ?, ?, ?, ?, 'reserved', ?, ?, ?)`, ask, attempt, botId, from, caller, key, destination, JSON.stringify(stored), ceiling ?? null, destination, now, now
+      `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, state, thread_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'send', ?, ?, ?, 'reserved', ?, ?, ?)`, ask, attempt, botId, from, caller, key, destination, JSON.stringify(stored), destination, now, now
     )
     return { ask, key, payload, fresh: true, ...(input.operation ? { operation: input.operation } : {}), ...(input.after ? { after: input.after } : {}), ...(input.fence ? { fence: input.fence } : {}) }
-  }
-
-  /**
-   * The most an operation on the ask may run in: the turn's device (`limit`), held to the device the owner saved the ask
-   * from and, for an ask handed on, to the device their tap that handed it came from.
-   */
-  private ceilingOf(ask: string, limit: PermissionMode | undefined): PermissionMode | undefined {
-    let ceiling = limit
-    const narrow = (value: unknown) => {
-      if (value == null) return
-      ceiling = narrowPermissionMode(ceiling ?? 'full', isPermissionMode(value) ? value : 'ask')
-    }
-    narrow(this.store.get('SELECT permission_limit FROM bot_owner_asks WHERE ask_id = ?', ask)?.permission_limit)
-    narrow(this.handoffRow(ask)?.device_json)
-    return ceiling
   }
 
   byKey(botId: string, key: string): string | undefined {
@@ -537,11 +518,6 @@ export class OwnerAsks {
       botId: String(row.bot_id), ask: String(row.ask_id), activationId: String(row.activation_id), destination: String(row.destination),
       ...(operation ? { operation } : {}), ...(after ? { after, thread: String(row.destination) } : {})
     }
-  }
-
-  limit(botId: string, key: string): PermissionMode | undefined {
-    const value = this.store.get('SELECT device_json FROM bot_owner_ask_launches WHERE bot_id = ? AND request_key = ?', botId, key)?.device_json
-    return value == null ? undefined : isPermissionMode(value) ? value : 'ask'
   }
 
   settle(botId: string, key: string, result: OwnerAskLaunchResult) {

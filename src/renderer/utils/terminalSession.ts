@@ -1,4 +1,3 @@
-import { parseTerminalOffMessage } from '../../shared/bridge/routed'
 import { errorText, isSessionClosing, serviceFailureLine } from '../lib/errorText'
 
 /** What the terminal panel says when a terminal on another computer could not be opened. */
@@ -15,12 +14,6 @@ export interface TerminalNotice {
  */
 export function terminalNoticeFor(error: unknown): TerminalNotice {
   const text = errorText(error)
-  const off = parseTerminalOffMessage(text)
-  if (off)
-    return {
-      message: `Terminals from this computer are off on ${off.computer}.`,
-      hint: `On ${off.computer}, open Devices and turn on Terminals for this computer.`
-    }
   return { message: text.replace(/^Error invoking remote method '[^']+': (?:\w+: )?/, '') }
 }
 

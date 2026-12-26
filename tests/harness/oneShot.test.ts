@@ -79,7 +79,7 @@ function setup() {
     models: pi.models
   }
   let stored: unknown = { 'pi:openai': { driver: 'pi', enabled: true }, codex: { driver: 'codex', enabled: true } }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const harness = testHarness({
     adapters: [agent],
     drivers: [piDriver({ credentials: () => credentials as never })],
@@ -156,7 +156,7 @@ describe('a local server model through the gateway', () => {
       models: pi.models
     }
     let stored: unknown = { 'pi:local-ollama': { driver: 'pi', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = testHarness({ drivers: [piDriver({ credentials: () => credentials as never })], instances, profileHome: home })
     harnesses.push(harness)
     return { harness, pi }

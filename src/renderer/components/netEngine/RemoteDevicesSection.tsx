@@ -1,331 +1,116 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { computerFailureLine } from '../../../shared/bridge/computerErrors'
-import {
-  cutsCaller,
-  type RemoteDevice,
-  type RemoteDevicePolicyChange,
-  type RemoteDevicesOperation,
-  type RemoteDevicesView,
-  type RemoteDevicesWrite
-} from '../../../shared/bridge/remoteDevices'
-import type { Running } from '../../../shared/bridge/workRunning'
-import {
-  dismissDevicesWrite,
-  retryDevicesWrite,
-  useRemoteDevices,
-  writeRemoteDevices,
-  type DevicesFailure,
-  type DevicesWriteState,
-  type RemoteDevicesState
-} from '../../lib/devicesComputer'
-import { Trash2 } from '../../lib/icons'
-import { Switch } from '../settings/SettingsRow'
+import type { RemoteDevicesView } from '../../../shared/bridge/remoteDevices'
+import { useComputerProjectsStore } from '../../lib/computerProjects'
+import { useComputersStore } from '../../lib/computers'
+import { askPeople, useAnswer } from '../../lib/people'
 import { DelayedLoader } from '../ui/DelayedLoader'
-import { Modal } from '../ui/Modal'
-import { Select } from '../ui/Select'
-import { LineWords } from './page/Between'
-import { DevicePills } from './page/DevicePills'
-import { DevicesHead } from './page/DevicesHead'
-import type { DeviceView } from './page/deviceView'
-import { HereCard, type HerePage } from './page/HereCard'
 import { followCards } from './page/cardMotion'
-import { PageProvider, type PageApi, type PageCall } from './page/pageApi'
-import { Duo } from './page/PairView'
-import { IconButton, Line, Side, SideName, TextButton } from './page/parts'
-import { RunningDialog, type RunningAsk } from './page/RunningDialog'
-import { platformWord, shortVersion } from './page/versions'
+import { DevicesBody, pageDevices } from './page/DevicesBody'
+import { DevicesHead, FIND_FROM } from './page/DevicesHead'
+import { orderViews, remoteView } from './page/deviceView'
+import { PageProvider, type PageApi } from './page/pageApi'
+import { TextButton } from './page/parts'
+import type { Opened } from './page/People'
+import { placeOf } from './page/place'
+import { usePageRequests } from './page/usePageRequests'
+import { computerWord } from './page/versions'
 import '../../styles/devices.css'
 import './engine.css'
 import './page/devices-page.css'
 
-/** "10:42", the time a computer went offline, as the line names it. */
-const clock = (at: number): string => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-
-/** The one muted line under the toolbar: why the page can't be changed, or nothing when it can. */
-export function remoteDevicesLine(state: RemoteDevicesState, name: string, self: string): string | undefined {
-  switch (state.kind) {
-    case 'loading':
-      return undefined
-    case 'ready':
-      return state.view.level === 'full' ? undefined : `${name} lets ${self} view its devices. Full control is set on ${name}.`
-    case 'stale':
-      return `${failureWords(state.failure, name, state.since)}. Showing its last settings.`
-    case 'unavailable':
-      if (state.failure === 'update') return `Update Mousse on ${name} to see its devices here.`
-      if (state.failure === 'denied') return `${name} doesn't share its devices with ${self}.`
-      return `${failureWords(state.failure, name)}.`
-  }
+/** Its answer with the times in it moved from that computer's clock to this one's. */
+function onThisClock(view: RemoteDevicesView, now: number): RemoteDevicesView {
+  const ahead = now - view.now
+  const devices = view.devices.map((device) => ({
+    ...device,
+    ...(device.lastSeenAt === undefined ? {} : { lastSeenAt: device.lastSeenAt + ahead }),
+    ...(device.link?.directMisses
+      ? { link: { ...device.link, directMisses: device.link.directMisses.map((miss) => ({ ...miss, at: miss.at + ahead })) } }
+      : {})
+  }))
+  return { ...view, now, devices }
 }
 
-function failureWords(failure: DevicesFailure, name: string, since?: number): string {
-  if (failure === 'offline' && since) return `${name} is offline (since ${clock(since)})`
-  if (failure === 'error') return `${name} didn’t answer`
-  return computerFailureLine(failure, name)
-}
-
-/** One change's state, where it was made: on its way, refused with why, or its answer lost until Check. */
-function WriteLine({ write, name, onRetry }: { write: DevicesWriteState; name: string; onRetry: () => void }) {
-  if (write.kind === 'refused')
-    return (
-      <p role="alert" className="dp-warn">
-        {write.why}
-      </p>
-    )
-  if (write.kind === 'saving')
-    return (
-      <p className="dp-muted dp-saving" data-saving="">
-        <DelayedLoader size="small" delayMs={0} label={`Saving on ${name}`} />
-        Saving on {name}…
-      </p>
-    )
-  return (
-    <div className="dp-foot">
-      <span className="dp-warn">{write.denied ? `May have happened. Access changed on ${name}.` : 'May have happened'}</span>
-      <TextButton onClick={onRetry}>Check</TextButton>
-    </div>
-  )
-}
-
-/** One device of that computer's list, as the page shows a device. */
-function rowView(row: RemoteDevice, place: string, removable: boolean): DeviceView {
-  const platform = platformWord(row.platform)
-  return {
-    node: row.device,
-    others: [],
-    name: row.name,
-    phone: row.kind === 'phone',
-    ...(platform ? { platform } : {}),
-    ...(row.version ? { version: shortVersion(row.version), versionDetail: `Mousse ${row.version}` } : {}),
-    fromAccount: false,
-    inside: row.direction === 'out' ? 'never' : row.policy.blocked ? 'blocked' : 'on',
-    policy: row.policy,
-    ...(row.kind === 'phone' ? {} : { outside: row.direction === 'in' ? ('never' as const) : ('on' as const) }),
-    online: row.online,
-    line: row.removing
-      ? { tone: 'warn', text: `Removing from ${place}…`, detail: `Started on ${place}, not finished.` }
-      : row.online
-        ? { tone: 'ok', text: 'Connected', quiet: true }
-        : { tone: 'off', text: 'Offline', quiet: true },
-    ways: [],
-    removable,
-    stale: false
-  }
+/** Who that computer's devices belong to, and how it is connected to each: read together, so they are of one moment. */
+const askThere = async (node: string) => {
+  const [people, devices] = await Promise.all([
+    askPeople('people.list', { node }),
+    window.mousse.platformRequest.request<RemoteDevicesView>('devices.read', { node })
+  ])
+  return { people, there: onThisClock(devices, Date.now()) }
 }
 
 /**
- * A change waiting for the person to confirm it: one that ends this computer's own Full control there, or removing a
- * device there. Without `title` and `line` it is the Full control one.
- */
-interface Cut {
-  action: string
-  run: () => void
-  title?: string
-  line?: string
-}
-
-/**
- * Settings → Devices of another of the user's computers (`node`, called `name`), as that computer answers it: its
- * devices and what each may do there, and its "Let my other devices work here". Full control there makes it editable;
- * anything else shows it read-only with one line saying why. A change says it is being saved until that computer's
- * receipt; a change that ends this computer's own Full control there asks first.
+ * Settings → Devices of another of the owner's computers (`node`, called `name`): the page that computer shows of itself,
+ * drawn by the same parts (`DevicesBody`) from what it answers. It decides who may change its people.
  */
 export function RemoteDevicesSection({ node, name, picker, onBack }: { node: string; name: string; picker: ReactNode; onBack: () => void }) {
-  const { state, writes } = useRemoteDevices(node)
-  const [selected, setSelected] = useState<string>()
-  const [shown, setShown] = useState<HerePage>('home')
-  const [cut, setCut] = useState<Cut>()
-  const [asking, setAsking] = useState<RunningAsk>()
+  const { answer, asked, read } = useAnswer(node, () => askThere(node))
+  const status = useComputersStore((state) => state.statuses[node]?.kind)
+  // Its lists say when something changed there.
+  const changed = useComputerProjectsStore((state) => state.lists[node]?.devices)
+  useEffect(read, [read, status, changed])
+  const { error, ...requests } = usePageRequests(read)
+  const [chosen, setChosen] = useState<Opened | null>()
+  const [removing, setRemoving] = useState<string>()
+  const [find, setFind] = useState('')
   const root = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => (root.current ? followCards(root.current) : undefined), [])
-  const list: RemoteDevicesView | undefined = state.kind === 'ready' || state.kind === 'stale' ? state.view : undefined
-  const callerRow = list?.devices.find((row) => row.caller)
-  const self = callerRow?.name ?? 'This computer'
-  const editable = state.kind === 'ready' && state.view.level === 'full'
-  const line = remoteDevicesLine(state, name, self)
-  const row = list?.devices.find((item) => item.device === selected) ?? list?.devices[0]
 
-  /** Sends one change, asking first when it ends this computer's own Full control there. */
-  const change = (
-    key: string,
-    method: RemoteDevicesWrite,
-    params: Record<string, unknown>,
-    operation: RemoteDevicesOperation,
-    action: string,
-    ask?: Pick<Cut, 'title' | 'line'>
-  ) => {
-    // Lowering a device's access, or removing it, while its threads run there asks what becomes of them first.
-    const does = ({ policy: 'lower', block: 'off', remove: 'remove', workOnThreads: undefined } as const)[operation.kind]
-    const send = (confirmed: boolean, running: Running | undefined = does && 'ask') =>
-      void writeRemoteDevices(node, name, key, method, { ...params, ...(confirmed ? { confirmed } : {}), ...(running ? { running } : {}) }, {
-        onNeedsConfirm: () => setCut({ action, run: () => send(true, running) }),
-        onWorkRunning: (work) =>
-          setAsking({
-            name: row?.name ?? 'It',
-            work,
-            change: does!,
-            place: name,
-            onChoose: (choice) => {
-              setAsking(undefined)
-              if (choice) send(confirmed, { then: choice, runs: work.runs })
-            }
-          })
-      })
-    dismissDevicesWrite(node, key)
-    if (callerRow && cutsCaller(operation, callerRow.device, callerRow.policy)) setCut({ action, run: () => send(true) })
-    else if (ask) setCut({ action, run: () => send(false), ...ask })
-    else send(false)
-  }
-  const lines = (prefix: string) =>
-    Object.entries(writes)
-      .filter(([key]) => key.startsWith(prefix))
-      .map(([key, write]) => <WriteLine key={key} write={write} name={name} onRetry={() => void retryDevicesWrite(node, name, key)} />)
-
-  const device = row?.device ?? ''
-  const prefix = `${device}:`
-  // While one change of this device is on its way, its other controls wait too: each write names the row it saw.
-  const waiting = Object.entries(writes).some(([key, write]) => key.startsWith(prefix) && write.kind === 'saving')
-  const setPolicy = (fields: RemoteDevicePolicyChange) =>
-    row &&
-    change(
-      `${prefix}${Object.keys(fields).join()}`,
-      'devices.policy',
-      { device, change: fields, revision: row.revision },
-      { kind: 'policy', device, change: fields },
-      'Lower access'
-    )
-  const remove = () =>
-    row &&
-    change(
-      `${prefix}remove`,
-      'devices.remove',
-      { device, revision: row.revision },
-      { kind: 'remove', device },
-      'Remove',
-      // A removal already started there: Remove again only finishes it.
-      row.removing ? undefined : { title: `Remove ${row.name} from ${name}?`, line: `${name} and ${row.name} can’t use each other any more.` }
-    )
-  // The cards ask for the same two things as on this computer's own page; here they are sent to that computer.
-  const send = async ({ params }: PageCall): Promise<boolean> => {
-    const { node: _node, blocked, ...fields } = params
-    if (!row) return false
-    if (typeof blocked === 'boolean')
-      change(`${prefix}block`, 'devices.block', { device, blocked, revision: row.revision }, { kind: 'block', device, blocked }, 'Turn off')
-    else setPolicy(fields as RemoteDevicePolicyChange)
-    return true
-  }
+  const failure = status && status !== 'online' ? computerFailureLine(status, name) : asked && !answer ? `${name} didn’t answer` : undefined
+  const mayChange = !failure && !!answer?.people.mayChange
+  const people = useMemo(() => answer && { ...answer.people, mayChange }, [answer, mayChange])
+  const owned = answer?.people.mayChange !== false
+  const place = useMemo(() => placeOf(name, node, owned), [name, node, owned])
+  const views = useMemo(
+    () => (answer ? orderViews(answer.there.devices.map((item) => remoteView(item, answer.there, place, mayChange, Date.now()))) : []),
+    [answer, place, mayChange]
+  )
+  const line = failure ? `${failure}.` : people && !mayChange ? 'Only its owner changes this.' : undefined
   const page: PageApi = {
-    platform: '',
-    busy: !editable || waiting,
-    act: (method, params) => send({ method, params }),
-    change: (_message, call) => send(call),
-    attempt: (call) => send(call).then(() => undefined),
-    pair: () => undefined,
-    remove,
-    thisComputer: () => undefined,
-    reload: () => undefined
+    place,
+    people,
+    // Whose a device is, what a person may do and removing a device: the rest is done on that computer itself.
+    can: (method) => mayChange && method.startsWith('people.'),
+    current: answer?.there.about.version,
+    platform: computerWord(answer?.there.about.platform),
+    ...requests,
+    remove: (device) => {
+      setChosen({ device })
+      setRemoving(device)
+    },
+    reload: read
   }
-  const view = row && rowView(row, name, editable)
-  const work = list?.workOnThreads
+  const count = pageDevices(people, views).all.length
   return (
     <PageProvider value={page}>
-      <div ref={root} className="dp" data-remote-devices={node} data-remote-state={state.kind}>
-        <DevicesHead computerMenu={picker} />
+      <div ref={root} className="dp" data-remote-devices={node}>
+        <DevicesHead computerMenu={picker} find={count >= FIND_FROM ? { text: find, onText: setFind } : undefined} />
         <p className="dp-banner">
           <span>
-            <b>You’re changing {name}</b>, not this computer.{line && <span className="dp-muted"> {line}</span>}
+            <b>{line ? 'You’re looking at' : 'You’re changing'} {name}</b>, not this computer.{line && <span className="dp-muted"> {line}</span>}
           </span>
           <TextButton onClick={onBack}>Back to this computer</TextButton>
         </p>
-        {state.kind === 'loading' && <DelayedLoader size="small" label={`Reading ${name}'s devices`} />}
-        {list && !list.devices.length && <p className="dp-note">No devices on {name}.</p>}
-        {list && list.devices.length > 0 && (
-          <DevicePills
-            pills={list.devices.map((item) => {
-              const { node: id, name: label, phone, line: status } = rowView(item, name, false)
-              return { node: id, name: label, phone, tone: status.tone, status: status.text, fromAccount: false }
-            })}
-            selected={device}
-            onSelect={(next) => {
-              setSelected(next)
-              setShown('home')
-            }}
-          />
+        {error && (
+          <p role="alert" className="chat-error dp-note">
+            {error}
+          </p>
         )}
-        {row && view && (
-          <Duo ways={1} stale={state.kind === 'stale'}>
-            <HereCard view={view} shown={shown} onShow={setShown} place={{ name, note: <>{lines(prefix)}</> }} />
-            <div key={device} className="dp-mid">
-              <div className="dp-slot" role="status">
-                <LineWords line={view.line} bare />
-              </div>
-              {view.line.detail && <small className="dp-muted">{view.line.detail}</small>}
-            </div>
-            <Side
-              id="there"
-              label={row.name}
-              node={device}
-              shape={view.phone ? (view.tablet ? 'tablet' : 'phone') : undefined}
-              manage={
-                <IconButton label={row.removing ? `Remove ${row.name} again` : `Remove ${row.name}…`} danger disabled={page.busy} onClick={remove}>
-                  <Trash2 size={14} />
-                  {view.phone && <span>Remove</span>}
-                </IconButton>
-              }
-            >
-              <SideName
-                name={row.name}
-                sub={
-                  row.caller
-                    ? 'This computer'
-                    : [view.platform, view.version && `Mousse ${view.version}`].filter(Boolean).join(' · ') || (view.phone ? 'Phone' : 'Computer')
-                }
-              />
-              {!view.phone && (
-                <p className="dp-muted">{view.outside === 'on' ? `${name} can use it. ${row.name} decides what for.` : `${name} doesn’t use it.`}</p>
-              )}
-            </Side>
-          </Duo>
-        )}
-        {work && (
-          <div className="dp-remote-work">
-            <Line label={`Your devices can work on ${name}`} title={`Off, no other device opens or changes ${name}’s threads.`}>
-              <Switch
-                checked={work.on}
-                label={`Your devices can work on ${name}`}
-                disabled={!editable || writes['workOnThreads']?.kind === 'saving'}
-                onChange={(enabled) =>
-                  change('workOnThreads', 'devices.workOnThreads', { enabled, revision: work.revision }, { kind: 'workOnThreads', enabled }, 'Turn off')
-                }
-              />
-            </Line>
-            {lines('workOnThreads')}
-          </div>
-        )}
+        {!asked && <DelayedLoader size="small" label={`Reading ${name}'s devices`} />}
+        {people && !count && <p className="dp-note">No devices on {name}.</p>}
+        <DevicesBody
+          views={views}
+          notices={mayChange}
+          chosen={chosen}
+          onChoose={setChosen}
+          removing={removing}
+          onRemoving={setRemoving}
+          find={find}
+          stale={!!failure}
+        />
       </div>
-
-      {asking && <RunningDialog ask={asking} />}
-      {cut && (
-        <Modal open title={cut.title ?? `${self} will lose Full control on ${name}`} onClose={() => setCut(undefined)}>
-          <p className="settings-muted">{cut.line ?? `Only ${name} itself can give it back.`}</p>
-          <div className="devices-dialog-actions">
-            <button type="button" className="settings-btn" onClick={() => setCut(undefined)}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className={cut.action === 'Remove' ? 'settings-btn danger-fill' : 'settings-btn'}
-              data-action="confirm-cut"
-              onClick={() => {
-                const run = cut.run
-                setCut(undefined)
-                run()
-              }}
-            >
-              {cut.action}
-            </button>
-          </div>
-        </Modal>
-      )}
     </PageProvider>
   )
 }

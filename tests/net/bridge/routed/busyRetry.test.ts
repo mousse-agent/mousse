@@ -30,6 +30,9 @@ function computer(busy: () => boolean) {
   const ran: string[] = []
   const refused: string[] = []
   new EngineHost(link.inbound, {
+    gate: () => undefined,
+    allowed: () => ({ level: 'full', isMe: true }),
+    check: () => undefined,
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => Date.now(),

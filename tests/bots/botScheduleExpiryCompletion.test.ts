@@ -40,7 +40,7 @@ it.each(['queued', 'waiting_grant', 'blocked', 'paused'] as const)('expiry withd
 
 it.each([false, true])('an executing run reports after expiry without a wall card (%s)', async wall => {
   const schedule = add()
-  f.book.update(f.scheduler.getJob(schedule.jobId)!, { tellMe: 'needs_you' })
+  f.book.update(f.scheduler.getJob(schedule.jobId)!, { tellMe: 'needs_you' }, 'local')
   await f.tickSchedules(new Date(T0 + 5 * MIN))
   const row = ownRun(), turn = await start(f, row.id)
   await f.tickSchedules(new Date(T0 + 8 * MIN))

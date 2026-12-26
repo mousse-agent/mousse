@@ -36,20 +36,13 @@ export interface BotThreads {
   threadWorkModel?(botId: string, work: { slot?: string }): BotModelPick | null
   /**
    * The turn (activation) when it may start, message, stop or archive the owner's threads (a chat turn its owner's
-   * message or tapped answer started, or a run), with `limit`: the permission limit of the other device that message came from
-   * (absent: this computer's own window). Undefined for any other turn. A subagent's turn on `threadId` holds no more than
-   * its delegation inherited (read-only, or the narrower limit). Never throws.
+   * message or tapped answer started, or a run). Undefined for any other turn, and for a subagent's turn on `threadId`
+   * whose delegation is read-only. Never throws.
    */
-  ownerTurn?(activationId: string, threadId?: string): { limit?: PermissionMode } | undefined
+  ownerTurn?(activationId: string, threadId?: string): Record<string, never> | undefined
   /** Whether the current bot turn may use this durable launch receipt. */
   ownerAskLaunchAllowed?(botId: string, activationId: string, key: string): boolean
-  ownerAskLaunchLimit?(botId: string, key: string): PermissionMode | undefined
-  ownerAskRemoteAllowed?(key: string, mode: PermissionMode): boolean
-  /**
-   * The bot and other device the turn is held to, with the limit saved for it (`readOnly`: saved but unreadable), for a
-   * job it makes to keep (`ScheduledJob.heldTo`). Undefined: this computer's own turn, held to no device.
-   */
-  ownerDevice?(activationId: string): { botId: string; node?: string; limit: PermissionMode; readOnly?: true } | undefined
+  ownerAskRemoteAllowed?(key: string): boolean
   /**
    * The bot's chat thread (its home) for any of its threads (its chat, its work, a subagent, a consult): what it owns as
    * one bot, whichever turn made it (the scheduled jobs it made, the secrets its owner gave it). Undefined when the thread
@@ -258,6 +251,14 @@ export interface BotQuickCalls {
   mcpReadOnly(tool: BotMcpTool): boolean
 }
 
+/** What a call of a chat turn that waits for its owner is given (`BotAuthority.waitsForOwner`). */
+export interface BotOwnerWait {
+  /** Aborted once the owner wrote in the chat (or had, unread): the call stops waiting, so the bot reads it. */
+  personWrote: AbortSignal
+  /** The owner answered request `requestId` after the call stopped waiting: a chat turn of its own is told `text`. */
+  late(requestId: string, text: string): void
+}
+
 /**
  * A bot activation's authority over one turn, registered with the turn's app tools (never in the
  * run policy, which carries only `RunPolicy.authority`'s kind and digest).
@@ -384,7 +385,7 @@ export interface BotAuthority {
    * A call of this chat turn that waits for its owner's answer runs in here: until it returns the turn answers nothing,
    * so what the turn held back starts (`BotEngine.waitsForOwnerTurn`). Absent outside a chat turn.
    */
-  waitsForOwner?<T>(wait: () => Promise<T>): Promise<T>
+  waitsForOwner?<T>(wait: (owner: BotOwnerWait) => Promise<T>): Promise<T>
   /** The activation's request and tool-call counts: one atomic row, shared by its main run and consults. */
   counters: CounterScope
   time: ActiveTimeScope

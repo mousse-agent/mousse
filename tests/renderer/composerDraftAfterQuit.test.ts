@@ -56,7 +56,7 @@ function stubBridge(): void {
     threads: section({
       get: () => Promise.resolve(thread),
       setWorktreeEnabled: () => Promise.resolve(thread),
-      applySettings: () => Promise.resolve({ ok: true, thread }),
+      applyModel: () => Promise.resolve({ ok: true, thread }),
       select: () => Promise.resolve()
     }),
     orchestrator: section({

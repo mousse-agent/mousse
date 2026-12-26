@@ -1,5 +1,6 @@
 import { isToastShown, showToast, type ToastTone } from '../components/ui/Toast'
 import { isComputerUnreached, localOnlyRefusal, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
+import { askFullAction } from './askAccess'
 import { isSessionClosing, readableError } from './errorText'
 
 /** The toast line for a failed action: "Could not archive · <the error's first line>". */
@@ -45,7 +46,7 @@ export function resetLocalOnlyRefusalsForTests(): void {
 /**
  * Runs an action the person started and shows its failure as a toast, never only in the console.
  * `retry` adds a Retry button; pass it only when running the action again is safe (pin, archive,
- * rename). Resolves to whether the action went through. A window that is closing shows nothing.
+ * rename). Refused by another computer's owner, it offers to ask for Full instead. Resolves to whether the action went through. A window that is closing shows nothing.
  */
 export async function runWithToast(verb: string, run: () => Promise<unknown>, options: { retry?: boolean } = {}): Promise<boolean> {
   try {
@@ -58,11 +59,12 @@ export async function runWithToast(verb: string, run: () => Promise<unknown>, op
     const refusal = localOnlyRefusal(error)
     // It counts as shown: the same refusal soon after, as a read the window repeats, adds nothing.
     if (refusal) localOnlyShown.set(localOnlyKey(refusal), Date.now())
+    const ask = askFullAction(error)
     showToast({
       message: failureLine(verb, error),
       tone: failureTone(error),
       ...(refusal ? { key: localOnlyKey(refusal) } : {}),
-      ...(options.retry ? { action: { label: 'Retry', run: () => void runWithToast(verb, run, options) } } : {})
+      ...(ask ? { action: ask } : options.retry ? { action: { label: 'Retry', run: () => void runWithToast(verb, run, options) } } : {})
     })
     return false
   }

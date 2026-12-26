@@ -1849,7 +1849,11 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     try {
       const store = this.options.blobs
       if (cancelled.aborted) return
-      if (!store || !this.options.authority?.canFetchBlob(stream, blob, this.peer))
+      if (
+        !store ||
+        this.options.isStreamBlocked?.(stream, this.peer) ||
+        !this.options.authority?.canFetchBlob(stream, blob, this.peer)
+      )
         throw new NetError('forbidden')
       const size = store.size(blob)
       if (size === undefined || offset > size || size > DEFAULT_MAX_BLOB_BYTES)

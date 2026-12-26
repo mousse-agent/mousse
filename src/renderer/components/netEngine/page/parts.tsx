@@ -1,5 +1,4 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { ChevronLeft } from '../../../lib/icons'
 import type { BotLook } from '../../../../shared/bots/personal/look'
 import { BotFace } from '../../bots/face/BotFace'
 import { hasOpenDialog } from '../../ui/Modal'
@@ -155,20 +154,6 @@ export const SideName = ({ name, mark, sub }: { name: string; mark?: ReactNode; 
     <b title={name}>{name}</b>
     {mark && <span className="dp-who-mark">{mark}</span>}
     {sub && <small>{sub}</small>}
-  </div>
-)
-
-/** The top of a page inside this computer's card, with the way back. */
-export const PageHead = ({ title, sub, onBack, children }: { title: string; sub?: string; onBack: () => void; children?: ReactNode }) => (
-  <div className="dp-page-head">
-    <IconButton label="Back" onClick={onBack}>
-      <ChevronLeft size={15} />
-    </IconButton>
-    <span className="dp-head-text">
-      <b>{title}</b>
-      {sub && <small title={sub}>{sub}</small>}
-    </span>
-    {children}
   </div>
 )
 

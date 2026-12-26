@@ -302,8 +302,6 @@ interface SpeechPreferencesState {
   setDictationNode: (node: string | null) => void
   setRemoteModel: (node: string, kind: PhoneSpeechKind, model: RemoteSpeechModel | null) => void
   rememberOnline: (kind: PhoneSpeechKind, model: PickedOnlineModel) => void
-  /** A model of this computer was picked: a computer that is gone is not waited for any more. */
-  forgetGone: (kind: PhoneSpeechKind) => void
   /** Takes in where the saved computers are now (`followSpeechComputers`). */
   followComputers: (computers: readonly NamedSpeechComputer[]) => void
 }
@@ -359,9 +357,6 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     setServeRemoteSpeech: (serveRemoteSpeech) => update({ serveRemoteSpeech }),
     setReadAloudNode: (node) => choose('readAloud', node),
     setDictationNode: (node) => choose('dictation', node),
-    forgetGone: (kind) => {
-      if (get().preferences.gone[kind]) choose(kind, null)
-    },
     followComputers: (computers) => {
       const { preferences } = get()
       const next = followSpeechComputers(preferences, computers)

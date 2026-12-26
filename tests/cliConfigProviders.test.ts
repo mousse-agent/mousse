@@ -23,7 +23,7 @@ afterEach(async () => {
 function daemon() {
   const home = mkdtempSync(join(tmpdir(), 'mousse-cli-providers-'))
   const credentials = new PiInstallationCredentials()
-  let state: StoredProviderInstances = { instances: {}, seedVersion: 1 }
+  let state: StoredProviderInstances = { instances: {} }
   const instances = new ProviderInstanceService({ store: { read: () => ({ ...state }), write: (next) => { state = { ...next } } }, providerAuth: credentials })
   const harness = testHarness({
     profileHome: home,

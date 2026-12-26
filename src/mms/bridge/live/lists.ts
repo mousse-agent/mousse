@@ -6,7 +6,8 @@ import type {
   ListsProject,
   ListsState,
   ListsStatus,
-  ListsThread
+  ListsThread,
+  WaitingMessage
 } from '../../../shared/bridge/liveLists'
 import type { NodeId } from '../../../shared/net'
 import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
@@ -20,6 +21,7 @@ import type { ModelListRevisionPort } from '../remote/modelListRevision'
 import { phoneBotSummary } from '../remote/RemoteBots'
 import { TurnMarks, type TurnMarksServices } from '../remote/turnMarks'
 import type { GroupsMark } from '../../groups/groupsMark'
+import type { ParentMessages } from '../../run/ParentMessages'
 import { ForReader, type LiveSink, type LiveSource } from './LiveView'
 
 /** Collects a burst (a send renames, reorders and starts a turn) into one look at what changed. */
@@ -51,7 +53,7 @@ export type ListsServices = Pick<
   'projects' | 'threads' | 'orchestrator' | 'questions' | 'events' | 'threadRuntimes'
 > & {
   personalBots?: ListsBotsPort | null
-  /** Which devices reach which bot: a device's lists carry only the bots it reaches. */
+  /** Which device sees which bot: a device's lists carry only the bots it sees. */
   botReach?: BotReachPort
   /** Whether a thread waits on a secret, which only the owner types: such a wait is never the bot's (`ListsMarks`). */
   secretRequests?: TurnMarksServices['secretRequests']
@@ -113,6 +115,7 @@ export class ListsSource implements LiveSource {
   private models?: string
   private devices?: string
   private groups?: string
+  private voiceLearning?: string
   private groupsAudience?: string
   private sink?: LiveSink
 
@@ -127,19 +130,22 @@ export class ListsSource implements LiveSource {
 
   constructor(
     private readonly services: ListsServices,
-    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort; groups?: Pick<GroupsMark, 'revision' | 'onChange' | 'shared' | 'audience'> } = {}
+    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort; groups?: Pick<GroupsMark, 'revision' | 'onChange' | 'shared' | 'audience'>; voiceLearning?: ModelListRevisionPort; messages?: Pick<ParentMessages, 'waiting' | 'onChange'> } = {}
   ) {}
 
   full(reader: NodeId): ListsState {
     // What changed a moment ago is in the state too, and is known as sent: its removal is told like any other.
     this.flush()
+    const waiting = this.waitingFor(reader)
     return {
       projects: this.projects.value,
       threads: [...this.rows.values()].map((row) => (row.namesBot ? this.forReader(row.thread, reader) : row.thread)),
       bots: this.botsOf(this.bots.value, reader),
       ...(this.models ? { models: this.models } : {}),
       ...(this.devices ? { devices: this.devices } : {}),
-      ...(this.groups && this.revisions.groups?.shared(reader) ? { groups: this.groups } : {})
+      ...(this.voiceLearning ? { voiceLearning: this.voiceLearning } : {}),
+      ...(this.groups && this.revisions.groups?.shared(reader) ? { groups: this.groups } : {}),
+      ...(waiting.length ? { waiting } : {})
     }
   }
 
@@ -201,8 +207,16 @@ export class ListsSource implements LiveSource {
           for (const row of this.rows.values()) if (row.namesBot) this.sendRow(row)
         })
       )
-    for (const revision of [this.revisions.models, this.revisions.devices, this.revisions.groups])
+    for (const revision of [this.revisions.models, this.revisions.devices, this.revisions.groups, this.revisions.voiceLearning])
       if (revision) disposers.push(revision.onChange(part('revisions')))
+
+    // Told to the computer it is for and to no other, under a key of its own.
+    if (this.revisions.messages)
+      disposers.push(
+        this.revisions.messages.onChange((node) =>
+          sink.change(`waiting\n${node}`, 'lists.waiting' satisfies ListsChange['type'], new ForReader((reader) => (reader === node ? this.waitingFor(reader) : undefined)))
+        )
+      )
 
     const look = setInterval(() => {
       this.lookAtAll = true
@@ -468,11 +482,18 @@ export class ListsSource implements LiveSource {
     return hidden ? bots.filter((bot) => !hidden(bot.id)) : bots
   }
 
+  private waitingFor(reader: NodeId): WaitingMessage[] {
+    const see = otherComputersSee(this.services.threads)
+    return (this.revisions.messages?.waiting(reader) ?? []).filter((message) => see(message.threadId))
+  }
+
   private lookAtRevisions(): void {
     const models = this.revisions.models?.revision()
     const devices = this.revisions.devices?.revision()
     if (models !== this.models) this.sink!.change('models', 'lists.models', (this.models = models) ?? null)
     if (devices !== this.devices) this.sink!.change('devices', 'lists.devices', (this.devices = devices) ?? null)
+    const voiceLearning = this.revisions.voiceLearning?.revision()
+    if (voiceLearning !== this.voiceLearning) this.sink!.change('voiceLearning', 'lists.voiceLearning', (this.voiceLearning = voiceLearning) ?? null)
     this.lookAtGroups()
   }
 

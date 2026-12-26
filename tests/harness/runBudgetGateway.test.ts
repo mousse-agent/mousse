@@ -8,7 +8,7 @@ import type { HarnessCaps } from '../../src/shared/harness/types'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 // PR 4 4b2 through the real gateway: the run's budget reaches the runtime, attempts share it, a
@@ -41,7 +41,7 @@ function setup(caps: Partial<HarnessCaps> = {}) {
     interrupt: async () => 'not_active'
   }
   let stored: unknown
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
+  const instances = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
   const harness = testHarness({ drivers: [adapterDriver(adapter, { budgets: 'hard', ...caps })], instances, profileHome: home })
   const turn = async (runId: string, patch: Partial<TurnSpec> & { maxTurns?: number } = {}) => {
     const { maxTurns = 1, ...rest } = patch

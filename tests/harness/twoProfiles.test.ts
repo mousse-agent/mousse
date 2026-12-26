@@ -11,7 +11,7 @@ import { piDriver } from '../../src/mms/harness/drivers/pi'
 import { ProviderInstanceService, type StoredProviderInstances } from '../../src/mms/harness/instanceMap'
 import { PiStubAdapter } from '../support/piStub'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { PiInstallationCredentials } from './fixtures/piInstallationCredentials'
 
 const homes: string[] = []
@@ -27,8 +27,7 @@ function profile(): { services: MmsProfileServices; stored: () => Record<string,
   const home = mkdtempSync(join(tmpdir(), 'mousse-profile-'))
   homes.push(home)
   let stored: unknown
-  let seedVersion: number | undefined
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
+  const instances = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
   // Claude Code takes further entries (an API-key one among them), as the real driver does.
   const harness = testHarness({ adapters: [pi], drivers: [{ ...adapterDriver(claude), multiInstance: true, privateHome: true }], instances, profileHome: home })
   return { services: { harness, providerInstances: instances } as unknown as MmsProfileServices, stored: () => (stored ?? {}) as Record<string, unknown> }
@@ -52,6 +51,7 @@ describe('provider methods on two profiles', () => {
   it('snapshots and mutations reach only the bound profile', async () => {
     const personal = profile()
     const work = profile()
+    const untouched = personal.stored()
     const context = (services: MmsProfileServices) => ({ mms: services, globalSequence: () => 0 }) as unknown as HandlerContext
 
     await dispatchMethod(context(work.services), 'providers.instances.setEnabled', { instanceId: 'claude', scope: { kind: 'device' }, enabled: false })
@@ -59,7 +59,7 @@ describe('provider methods on two profiles', () => {
 
     expect(work.stored().claude).toMatchObject({ enabled: false })
     // Mutating work did not write into the untouched personal profile.
-    expect(personal.stored()).toEqual({})
+    expect(personal.stored()).toEqual(untouched)
     const workSnapshots = await dispatchMethod(context(work.services), 'providers.snapshots', { scope: { kind: 'device' } }) as { snapshots: Array<{ instanceId: string; enabled: { device: boolean } }> }
     const personalSnapshots = await dispatchMethod(context(personal.services), 'providers.snapshots', { scope: { kind: 'device' } }) as { snapshots: Array<{ instanceId: string; enabled: { device: boolean } }> }
     expect(workSnapshots.snapshots.find((entry) => entry.instanceId === 'claude')?.enabled.device).toBe(false)
@@ -74,7 +74,7 @@ describe('provider methods on two profiles', () => {
       const credentials = new PiInstallationCredentials()
       const home = mkdtempSync(join(tmpdir(), 'mousse-profile-pi-'))
       homes.push(home)
-      let state: StoredProviderInstances = { instances: {}, seedVersion: 1 }
+      let state: StoredProviderInstances = { instances: {} }
       const instances = new ProviderInstanceService({ store: { read: () => ({ ...state }), write: (next) => { state = { ...next } } }, providerAuth: credentials })
       const harness = testHarness({ drivers: [piDriver({ credentials: () => credentials as never })], instances, profileHome: home })
       return { services: { harness, providerInstances: instances } as unknown as MmsProfileServices, state: () => state, credentials }

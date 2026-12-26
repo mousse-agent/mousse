@@ -1,3 +1,4 @@
+import type { Starter } from '../../../../shared/accessByPerson'
 import { pageSetting } from '../../../bots/pageChecks'
 import { guardPackText, MEMORY_SECRET_MARKER } from '../../../bots/memory/guard'
 import { createHash } from 'node:crypto'
@@ -20,7 +21,7 @@ import { BOT_SERVER_ASK_SCHEMA_TEXT } from '../../../../shared/bots/personal/loc
 import { DEFAULT_EVENT_WAKE_HOURS, PR_WAKE_ON, pullRequestOf, SILENT_REPLY, THREAD_WAKE_ON, WAKE_ON_DESCRIPTION, WAKE_ON_PROBLEM, wakeOnFits, WATCH_REQUEST_REPLAYED, type PullRequestWakeOn, type ThreadWakeOn } from '../../../../shared/bots/personal/wakes'
 import { DEFAULT_WATCHER_MINUTES, MAX_WATCHER_MINUTES } from '../../../bots/watchers'
 import { TERMINAL_READ_DEFAULT_LINES, TERMINAL_READ_MAX_LINES, terminalPage } from '../../../terminals/terminalText'
-import type { BotActivityContext, BotActivitySink, BotToolHost, BotWorkModel } from '../../../bots/seams'
+import type { BotActivityContext, BotActivitySink, BotToolHost, BotWorkModel, BotWorkNoteOutcome } from '../../../bots/seams'
 import type { BotImageMaker } from '../../../bots/images/BotImageMaker'
 import { botProfileText } from '../../../bots/profile'
 import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYE_COLOURS, BOT_EYES, BOT_KINDS, type BotLook } from '../../../../shared/bots/personal/look'
@@ -621,6 +622,7 @@ interface BotCall {
   deps: BotAppToolDeps
   botId: string
   activationId: string
+  starter: Starter
   lane: BotLane
   memoryLane: BotLane
   activity: BotActivityContext
@@ -637,6 +639,7 @@ function botCall(deps: (() => BotAppToolDeps | undefined) | undefined, ctx: Tool
     deps: resolved,
     botId: activation.botId,
     activationId: activation.activationId,
+    starter: activation.starter,
     lane: activation.lane,
     memoryLane: activation.memoryLane ?? 'run',
     // App tools know the activation; the sink finds its current dispatch.
@@ -658,7 +661,7 @@ function workTitleOf(call: BotCall, workId: string): string | undefined {
  * owner is in the first person ("I'll use that tab from here on") rather than about a job that "knows" something. A
  * note that came too late, or to work that stopped part-way, says so, and offers to do the job again.
  */
-export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' | 'start' | 'ended' | 'held' | 'question' | 'approval' | 'waiting', note: string, title?: string, options?: { fromOwner?: boolean }): string {
+export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' | 'start' | Exclude<BotWorkNoteOutcome, 'noted' | 'not_found'>, note: string, title?: string, options?: { fromOwner?: boolean }): string {
   const job = title ? `"${title}"` : 'that job'
   // A turn the owner did not start (a job notice, a wake): the update is the bot's own, and the owner is not waiting on a
   // promise about it. Their report comes from the work itself.
@@ -674,6 +677,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
       case 'approval': return `${Job} waits for the owner's Send or Not now on its held action, so this update was not added. ${notAdded}`
       case 'question': return `${Job} waits for the owner's answer to the question you asked them and takes nothing else until then, so this update was not added. It is not their answer: never pass it on with request_answer. ${notAdded}`
       case 'waiting': return `${Job} carries on by itself when its time or event comes, so this update was not added. ${notAdded}`
+      case 'other_starter': return `Somebody else started ${job}, so this update was not added. ${notAdded}`
     }
   }
   const line = note.replace(/\s+/g, ' ').trim()
@@ -688,6 +692,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
     case 'start': return `When you start on ${job} (or carry on with it), you also do this: ${said} ${speak} ("I'll … when I get to it").`
     case 'ended': return `You had already finished ${job} before the owner said this, so it was not used. Tell them so as yourself, and offer to do it again with this ("I'd already finished it; want me to do it again with that?").`
     case 'waiting': return `${job} carries on by itself when its time or event comes; stop it if it is no longer needed.`
+    case 'other_starter': return `Somebody else started ${job}, so this was not added. Start a new piece of work for it, or tell them so.`
     case 'held': return `You stopped part-way on ${job} and it can't go on as it is, so this can't be used there. Tell them so as yourself, and offer to stop it and start again with this.`
     case 'approval': return `${job} waits for Send or Not now on its held action. This note was not added. Tell the owner their answer is needed there first.`
     case 'question': return `${job.charAt(0).toUpperCase()}${job.slice(1)} waits for the owner's answer to the question you asked them, and takes nothing else until then, so this was not added. If their words answer that question, pass them on with request_answer (requestId: its id, in your situation; answer: their words). Otherwise tell them, as yourself, that you need their answer to it first.`
@@ -1095,7 +1100,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (call.lane !== 'chat') return error(CHAT_ONLY)
         if (typeof args.runId !== 'string' || !args.runId) return error(`Stopping work needs its id as runId (see ${WORK_LIST}).`)
         const title = workTitleOf(call, args.runId)
-        const result = await call.deps.host.work.stop(call.botId, args.runId)
+        const result = await call.deps.host.work.stop(call.botId, args.runId, call.starter)
         call.deps.activity?.onAppResult(call.activity, 'work_stop', { result, ...(title ? { title } : {}) })
         if (result === 'not_found') return error(`You have no work with that id. See ${WORK_LIST}.`)
         return json({ result, note: result === 'stopped' ? `You stopped${title ? ` "${title}"` : ' it'}. Tell the owner as yourself ("I've stopped…").` : 'You had already finished it, so there was nothing to stop. Tell the owner so, as yourself.' })
@@ -1481,9 +1486,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           const call = botCall(deps, ctx)
           if (isOutcome(call)) return call
           if (!call.deps.host.bots) return error(BOT_MESSAGES_OFF)
-          const bots = call.deps.host.bots.list(call.botId).map(({ botId: _botId, ...bot }) => bot)
+          const bots = call.deps.host.bots.list(call.botId, call.starter).map(({ botId: _botId, ...bot }) => bot)
           // The owner's other computers whose bots can't be messaged now, each with why: never a bot left out unsaid.
-          const computers = call.deps.host.bots.elsewhere?.() ?? []
+          const computers = call.deps.host.bots.elsewhere?.(call.starter) ?? []
           return json({
             bots,
             ...(computers.length ? { computers } : {}),

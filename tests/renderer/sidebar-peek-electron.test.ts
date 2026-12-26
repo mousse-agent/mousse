@@ -12,6 +12,7 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 type Rect = { left: number; right: number; top: number; bottom: number }
 type Evidence = { rail: Rect; trigger: Rect; pane: Rect; sidebar: Rect; besideRail: string | null; rendererErrors: string[] }
@@ -26,7 +27,7 @@ it('opens the hover peek flush against the rail, with its edge strip there too',
     await build({ entryPoints: [resolve('tests/fixtures/sidebar-peek/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_SIDEBAR_PEEK_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })

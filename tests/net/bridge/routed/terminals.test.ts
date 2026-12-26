@@ -48,7 +48,6 @@ function threadFolder(o: Owner, threadId: string, projectPath: string): string {
 
 async function opened(o: Owner) {
   const spawned = fakeShells(o.f.mms.ptyManager, resources)
-  o.policy.set(o.f.callerNode, { terminal: true })
   const { t, path } = folderThread(o)
   const reply = await create(o, t.id)
   if (!reply.ok) throw new Error(`pty.create refused: ${reply.error.code}: ${reply.error.message}`)
@@ -66,7 +65,6 @@ describe('where a routed terminal starts', () => {
   it('takes a folder inside the thread’s own, and never starts in one outside it', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
     const { t, path } = folderThread(o)
     mkdirSync(join(path, 'sub'))
     const home = threadFolder(o, t.id, path)

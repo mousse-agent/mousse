@@ -151,13 +151,13 @@ describe('a subagent on another entry is never held less tightly than its work',
     await job.prepared.authority.subagents!.start({ title: 'Slow', brief: 'Take your time.' })
     const slow = await startSubagent(f, subagentNs(job.id)[0])
     let removing: Promise<unknown> | undefined
-    if (how === 'the owner\'s Stop') await f.bots.stop(job.id)
+    if (how === 'the owner\'s Stop') await f.bots.stop(job.id, 'local')
     else if (how === 'the end of its window') {
       f.timers.filter((timer) => timer.ms === BOT_TURN_WINDOW_MS).at(-1)!.fn()
       await flush()
     }
     else {
-      removing = f.bots.remove(botId).catch((error: unknown) => error)
+      removing = f.bots.remove(botId, 'local').catch((error: unknown) => error)
       await flush()
     }
     // It shares the work's stop: its turn ends at once, and the work's settle stops its run.

@@ -6,7 +6,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { maskSecret, readClaudeSettingsFile, writeClaudeSetting } from '../../src/mms/harness/vendors/claude/claudeSettingsFile'
 import { classifyRoutedMethod } from '../../src/shared/bridge/routed'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import type { HarnessGatewayEvent } from '../../src/mms/harness/gateway'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { PiStubAdapter } from '../support/piStub'
@@ -206,11 +206,10 @@ const claudeAdapter = (): ProviderAdapter => ({
 
 function harnessWithConfigDir(configDir: string, profileHome = tempDir()) {
   let value: unknown
-  let seedVersion: number | undefined
-  const instances = new ProviderInstanceService({
-    store: { read: () => ({ instances: value, seedVersion }), write: (next) => { value = next.instances; seedVersion = next.seedVersion } },
+  const instances = withBuiltInAgents(new ProviderInstanceService({
+    store: { read: () => ({ instances: value }), write: (next) => { value = next.instances } },
     providerAuth: { credentials: { listProviderIds: () => [] } }
-  })
+  }))
   // The user's own Claude home, pointed at a temporary folder while the test runs: nothing here
   // touches the real ~/.claude.
   const previous = process.env.CLAUDE_CONFIG_DIR

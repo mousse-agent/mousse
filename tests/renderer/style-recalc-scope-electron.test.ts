@@ -7,6 +7,7 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 // Opening a long thread adds elements to its transcript in several steps (rows, code colours, buttons). With a
 // :has() on an ancestor whose subject is any element, Chromium restyled the whole window at each step: a long
@@ -21,7 +22,7 @@ it('restyles only a few elements when one is added to a long transcript, with ev
     await build({ entryPoints: [resolve('tests/fixtures/style-recalc-scope/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_STYLE_RECALC_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })

@@ -157,7 +157,7 @@ async function world(chatScript?: (input: TurnInput, mcp: Mcp) => Promise<Reply>
     let instances: unknown = { [MODEL.instanceId]: { driver: 'pi', enabled: true } }
     const harness = testHarness({
       drivers: [adapterDriver(new ScriptedRuntime(chatScript ?? script(daemon)), { toolControl: 'exact', botControl: 'exact', runtime: { configured: () => true, models: () => [{ id: MODEL.model, label: MODEL.model, images: vision }] } })],
-      instances: new ProviderInstanceService({ store: { read: () => ({ instances, seedVersion: 1 }), write: (next) => { instances = next.instances } } }),
+      instances: new ProviderInstanceService({ store: { read: () => ({ instances }), write: (next) => { instances = next.instances } } }),
       profileHome: home
     })
     mms.harness = harness
@@ -307,7 +307,7 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     const cleared = scenario === 'clear during work'
     if (cleared) {
       await vi.waitFor(() => expect(workerStarted).toBe(true), { timeout: 30_000 })
-      await bots.service.chatClear(BOT)
+      await bots.service.chatClear(BOT, 'local')
       releasesWork()
     }
     const expected = scenario === 'partial' ? partial : answer

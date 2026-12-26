@@ -188,7 +188,7 @@ describe('profile start order (H4)', () => {
       net: {
         // A remote send arrives as soon as the network starts: its turn is a run that starts at once.
         start: async () => {
-          const sent = await engine.dispatch({ kind: 'send', threadId: 'remote-thread', clientRequestId: 'remote-msg', source: 'remote' })
+          const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'remote-thread', clientRequestId: 'remote-msg', source: 'remote' })
           if (sent.status !== 'accepted') throw new Error('send rejected')
           netRunId = sent.runId
           engine.markStarting(sent.runId)
@@ -197,9 +197,12 @@ describe('profile start order (H4)', () => {
         }
       },
       // The network engine starts once the daemon is ready (ProfileHost.startNetworkedProfiles), not in the profile's start.
+      voiceLearning: { start: () => undefined },
       netEngine: { start: async () => { calls.push('netEngine') }, startHelper: async () => { calls.push('netEngine') } },
       orchestrator: {
         recoverRunEngineOnBoot: () => { engine.reconcileOnBoot(); calls.push('recover') },
+        writeExistingThreadModes: () => null,
+        threadPermissionMode: () => 'accept_edits',
         scheduleStartupQueueRecovery: () => undefined,
         startPreparedWorkspaceCleanup: () => undefined
       },

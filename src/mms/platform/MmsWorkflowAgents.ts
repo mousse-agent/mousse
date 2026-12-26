@@ -601,8 +601,8 @@ export class MmsWorkflowAgents {
       `Workflow agent ${request.idempotencyKey.slice(0, 12)}`,
       context.projectId,
       { parentTaskId: context.threadId, runId: context.runId },
-      // A workflow started in a private thread keeps its agents' threads private too.
-      { localOnly: this.originIsLocalOnly(context.threadId) }
+      // A workflow started in a private thread keeps its agents' threads private too. A definition's turn runs in Ask.
+      { localOnly: this.originIsLocalOnly(context.threadId), permissionMode: 'ask' }
     )
     this.writeInvocation({
       version: 1, profileId: context.profileId, idempotencyKey: request.idempotencyKey,
@@ -628,6 +628,7 @@ export class MmsWorkflowAgents {
         input: userMessage,
         runId: request.idempotencyKey,
         source: agentSource(context.source),
+        starter: manifest.starter,
         // The node's workspace mutation lease is held for the whole call: its mutations run under it.
         host: writer ? withWriter(host, <T>(run: () => Promise<T>) => run()) : host,
         context: {

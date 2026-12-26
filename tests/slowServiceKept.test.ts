@@ -153,7 +153,6 @@ linux('held as a whole and then running again: kept, and its running turn and ba
   await rpc.request('providers.instances.add', { driver: 'pi', config: { provider: providerId } })
   await rpc.request('providers.local.checkTools', { providerId, modelId: 'demo:latest' })
   const { thread } = await rpc.request<{ thread: { id: string } }>('threads.create', { name: 'Build', permissionMode: 'full' })
-  await rpc.request('threads.setPermissionMode', { threadId: thread.id, mode: 'full' })
   await rpc.request('threads.setModel', { threadId: thread.id, model: { instanceId: `pi:${providerId}`, llmProvider: providerId, model: 'demo:latest' } })
   await rpc.request('orchestrator.send', { threadId: thread.id, content: 'Start the build', await: 'ack', clientRequestId: 'build-1' })
   await until(() => model.state.replying, Boolean, 60_000, `the turn never got to its reply: ${model.asked.join('\n')}`)

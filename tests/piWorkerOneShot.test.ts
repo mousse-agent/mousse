@@ -52,7 +52,7 @@ describe('pi:worker from the title listing to the answer', () => {
     const models = { ...auth.models, getModel: (provider: string, id: string) => (provider === 'amazon-bedrock' && id === BEDROCK_MODEL ? bedrockModel(stub.url) : auth.models.getModel(provider as never, id as never)), getModels: (provider: string) => auth.models.getModels(provider as never) }
     const credentials = { has: (id: string) => auth.has(id), getConfiguredLlmProviders: () => auth.getConfiguredLlmProviders(), getConfiguredProviders: () => auth.getConfiguredProviders(), getProviderDisplayName: (id: string) => auth.getProviderDisplayName(id), credentials: auth.credentials, models }
     let stored: unknown = { 'pi:amazon-bedrock': { driver: 'pi', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = testHarness({ drivers: [piDriver({ credentials: () => credentials as never, worker: { script } })], instances, profileHome: person.profile })
     cleanups.push(() => harness.stop())
     // The entry's check, which a launched route waits for.

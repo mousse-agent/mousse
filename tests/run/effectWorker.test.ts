@@ -240,9 +240,9 @@ describe('EffectWorker', () => {
       }
     })
     worker.start()
-    const first = store.createRun({ threadId: 't', source: 'gui' }).runId
+    const first = store.createRun({ starter: 'local', threadId: 't', source: 'gui' }).runId
     outbox.enqueue({ threadId: 't', runId: first, kind: 'turn.start' })
-    const next = store.createRun({ threadId: 't', source: 'gui' }).runId
+    const next = store.createRun({ starter: 'local', threadId: 't', source: 'gui' }).runId
     outbox.enqueue({ threadId: 't', runId: next, kind: 'turn.start' })
     await waitFor(() => started.length === 1, 'the first turn')
     await new Promise((resolve) => setTimeout(resolve, 30))

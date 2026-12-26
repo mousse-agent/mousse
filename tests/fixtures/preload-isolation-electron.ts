@@ -11,7 +11,6 @@ import { getDefaultSettings } from '../../src/shared/settings'
 const config = JSON.parse(readFileSync(process.env.MOUSSE_PRELOAD_CONFIG!, 'utf8')) as {
   home: string; endpoint: string; ownerToken: string; preload: string; evidence: string; userData: string; first: string; second: string
 }
-if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', config.userData)
 runWithoutGpu({ app, BrowserWindow })
 setTimeout(() => app.exit(2), 40_000).unref()

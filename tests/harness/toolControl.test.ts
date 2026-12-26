@@ -93,7 +93,7 @@ describe('the gateway on an uncontrolled instance', () => {
     homes.push(home)
     const adapter = new SelfApproving()
     let stored: unknown = { codex: { driver: 'codex', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const notices: Array<[string, string]> = []
     const harness = testHarness({ drivers: [adapterDriver(adapter, { toolControl: 'uncontrolled' })], instances, profileHome: home })
     harness.setLiveHost({ notice: (threadId, text) => notices.push([threadId, text]) })

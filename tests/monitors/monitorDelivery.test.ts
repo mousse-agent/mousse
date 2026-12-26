@@ -35,7 +35,7 @@ describe('monitor notices', () => {
 
   it('a Stop\'s end notice waits for the next turn; an event wakes the idle thread, and both ride in its notice', async () => {
     const { f, threadId, rows, wakes } = await idle()
-    postNote(f.engine, 'monitor:mon-0:1', event({ monitorId: 'mon-0', end: { reason: 'thread_stopped' }, attention: 'none' }), threadId)
+    postNote(f.engine, 'monitor:mon-0:1', event({ monitorId: 'mon-0', end: { reason: 'thread_stopped' }, attention: 'none' }), threadId, 'local')
     f.reconciler.runOnce()
     expect(rows().map((row) => row.status)).toEqual(['pending'])
     expect(wakes()).toEqual([])
@@ -46,9 +46,9 @@ describe('monitor notices', () => {
     }
     f.engine.on('event', wake)
     try {
-      postNote(f.engine, 'monitor:mon-1:1', event({ events: ['check "build" failed'] }), threadId)
+      postNote(f.engine, 'monitor:mon-1:1', event({ events: ['check "build" failed'] }), threadId, 'local')
       // Posting the same key again (a retry) adds nothing.
-      expect(postNote(f.engine, 'monitor:mon-1:1', event({ events: ['check "build" failed'] }), threadId).replayed).toBe(true)
+      expect(postNote(f.engine, 'monitor:mon-1:1', event({ events: ['check "build" failed'] }), threadId, 'local').replayed).toBe(true)
       await new Promise((resolve) => setImmediate(resolve))
       expect(wakes()).toHaveLength(1)
       expect(rows().map((row) => row.status)).toEqual(['delivered', 'delivered'])

@@ -25,7 +25,7 @@ import { EventEmitter } from 'events'
 import { redactSecrets } from '../../shared/errors'
 import type { RunPolicy, TurnOrigin } from '../../shared/harness/types'
 import { ALWAYS_OPTION_ID, ALWAYS_OPTION_LABEL } from '../../shared/permissionKeys'
-import { permissionModeAllows, type PermissionAction, type PermissionMode } from '../../shared/permissionMode'
+import { type PermissionAction, type PermissionMode } from '../../shared/permissionMode'
 import type { PendingApprovalInfo, PendingUserQuestions, UserQuestionAnswers, UserQuestionAttachments } from '../../shared/types'
 import {
   canAnswerApproval,
@@ -98,11 +98,6 @@ export interface ApprovalContext {
    * offered or made.
    */
   permissionMode?: PermissionMode
-  /**
-   * The mode a rule is checked against: the run's mode, or the thread's own when that is stricter now (a change
-   * applies to the next turn, but a rule pauses at once). Defaults to the run's mode, else the strictest.
-   */
-  currentMode?: PermissionMode
   /** The run's approvals policy: a standing rule only answers where the run asks (`ask`). */
   approvals: RunPolicy['approvals']
   /** A person started the turn (`startedByPerson`): the only kind of turn a standing rule may answer or be offered in. */
@@ -422,7 +417,7 @@ export class UserQuestionService extends EventEmitter {
       const eligible = Boolean(context?.runId && fingerprint && !approval.reason && !approval.helper && context.approvals === 'ask' && context.startedByPerson && context.permissionMode)
       if (eligible && context && fingerprint) {
         try {
-          const rule = binding.store.matchRule(threadId, approval.permissionKey, fingerprint, context.currentMode ?? context.permissionMode ?? 'ask')
+          const rule = binding.store.matchRule(threadId, approval.permissionKey, fingerprint, context.permissionMode ?? 'ask')
           const allow = approval.options.find((option) => option.decision === 'allow' && option.scope !== 'always')
           const first = questions[0]
           if (rule && allow && first) {
@@ -796,22 +791,6 @@ export class UserQuestionService extends EventEmitter {
       }
     }
     return [...this.savedPending(threadId), ...out]
-  }
-
-  /**
-   * The thread's requests as a person on another of their computers sees them. "Always for this thread"
-   * stays on a request only where the device may make that rule: the action is one its permission limit
-   * lets run without asking, and the provider does not keep the request for a person. This is the rule
-   * `canAnswerApproval` applies when the rule is asked for, so the card never offers what would be refused.
-   */
-  listPendingForDevice(threadId: string, limit: PermissionMode): Array<PendingUserQuestions & { threadId: string }> {
-    return this.listShownForThread(threadId).map((entry) => {
-      const action = this.pending.get(entry.requestId)?.approval?.action ?? this.binding?.store.get(entry.requestId)?.action
-      const reserved = (entry as { approval?: PendingApprovalInfo }).approval?.reason !== undefined
-      if (!entry.questions.some((question) => question.options?.some((option) => option.scope === 'always'))) return entry
-      // An approval whose action is not known fails closed.
-      return !reserved && action !== undefined && permissionModeAllows(limit, action) ? entry : withoutStandingRules(entry)
-    })
   }
 
   listAllPending(): Array<PendingUserQuestions & { threadId: string }> {

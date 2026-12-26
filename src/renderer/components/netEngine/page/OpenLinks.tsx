@@ -3,7 +3,7 @@ import type { NetEngineInvite, NetEngineStatus } from '../../../../shared/netEng
 import { usePage } from './pageApi'
 import { TextButton } from './parts'
 import { WayIcon } from './marks'
-import { inWayName } from './pairWays'
+import { inWayName } from '../../../../shared/netEngine/pairWays'
 import { copiedInvite, useOnlyShown } from './useShownInvite'
 
 const minutes = (expiresAt: number, now: number): string => {

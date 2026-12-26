@@ -1,8 +1,7 @@
 import type { ReactNode } from 'react'
 import { ArrowUp, Info, Trash2, Unlink } from '../../../lib/icons'
-import type { DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
-import { DetailsBox, type VersionAction } from './DetailsBox'
+import { DetailsBox, hasDetails, type VersionAction } from './DetailsBox'
 import { MousseMark } from './marks'
 import { usePage } from './pageApi'
 import { IconButton, Popup, Side, SideName, TextButton } from './parts'
@@ -28,12 +27,15 @@ const FromAccount = () => (
 function Manage({ view, box, onBox, children }: { view: DeviceView; box?: ThereBox; onBox: (box: ThereBox | undefined) => void; children?: ReactNode }) {
   const { name, phone, fromAccount, removable } = view
   const verb = fromAccount ? 'Unlink' : 'Remove'
+  const rename = usePage().can('bridge.nickname')
   return (
     <>
-      <IconButton label={`Name, version and ID of ${name}`} opens open={box === 'details'} onClick={() => onBox(box === 'details' ? undefined : 'details')}>
-        <Info size={14} />
-        {phone && <span>Details</span>}
-      </IconButton>
+      {hasDetails(view, rename) && (
+        <IconButton label={rename ? `Name, version and ID of ${name}` : `Version and ID of ${name}`} opens open={box === 'details'} onClick={() => onBox(box === 'details' ? undefined : 'details')}>
+          <Info size={14} />
+          {phone && <span>Details</span>}
+        </IconButton>
+      )}
       {removable && (
         <IconButton label={`${verb} ${name}…`} opens open={box === 'remove'} danger onClick={() => onBox(box === 'remove' ? undefined : 'remove')}>
           {fromAccount ? <Unlink size={14} /> : <Trash2 size={14} />}
@@ -48,6 +50,7 @@ function Manage({ view, box, onBox, children }: { view: DeviceView; box?: ThereB
 /** The right side: the device, in its own shape, and what this computer can do on it. The device decides that, so nothing here edits it. */
 export function ThereCard({
   view,
+  mine,
   box,
   onBox,
   update,
@@ -57,6 +60,8 @@ export function ThereCard({
   onUndoSetup
 }: {
   view: DeviceView
+  /** One of the owner's own. */
+  mine: boolean
   box?: ThereBox
   onBox: (box: ThereBox | undefined) => void
   /** Update, beside a version that is behind. */
@@ -64,7 +69,7 @@ export function ThereCard({
   /** What can be done about its version, and where, as its details say it. */
   version?: VersionAction
   versionNote?: string
-  onRename: (name: string | undefined) => Promise<void>
+  onRename?: (name: string | undefined) => Promise<void>
   onUndoSetup?: () => void
 }) {
   const page = usePage()
@@ -97,7 +102,7 @@ export function ThereCard({
   return (
     <Side
       id="there"
-      label={phone ? name : `What you can do on ${name}`}
+      label={phone ? name : `What ${page.place.node ? page.place.name : 'you'} can do on ${name}`}
       shape={shapeOf(view)}
       node={view.node}
       manage={
@@ -116,22 +121,7 @@ export function ThereCard({
       }
     >
       <SideName name={name} mark={view.fromAccount && <FromAccount />} sub={sub} />
-      {!phone && !unmet && <Uses view={view} />}
+      {!phone && !unmet && <Uses view={view} mine={mine} />}
     </Side>
   )
 }
-
-/** The right side of a device that isn't let in yet: only what it said about itself. */
-export const AskingDevice = ({ ask }: { ask: DeviceAsk }) => (
-  <Side id="there" label={ask.name} shape={ask.phone ? 'phone' : undefined}>
-    <SideName name={ask.name} mark={ask.kind === 'account' && <FromAccount />} sub={ask.platform ?? 'Not let in yet'} />
-    <div className="dp-said">
-      {ask.shortId && (
-        <p title="It shows the same one, so you can tell it’s yours.">
-          <span className="dp-muted">ID</span> <code>{ask.shortId}</code>
-        </p>
-      )}
-      <p className="dp-muted">{ask.kind === 'account' ? 'It signed in with your Mousse ID.' : 'It used a code or link from this computer.'}</p>
-    </div>
-  </Side>
-)
