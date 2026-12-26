@@ -2,6 +2,17 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-clear-starts-view-over",
+      "session": "pc-0db3bc-5f79a6",
+      "machine": "pc-0db3bc",
+      "branch": "bot-clear-starts-view-over",
+      "paths": [
+        "src/mms/bridge/live/bots.ts"
+      ],
+      "claimedAt": "2026-12-26T20:22:21.166Z",
+      "expiresAt": "2026-12-26T22:22:21.166Z"
+    },
+    {
       "task": "groups-automatic-recovery",
       "session": "pc-0db3bc-e3ab7c",
       "machine": "pc-0db3bc",
