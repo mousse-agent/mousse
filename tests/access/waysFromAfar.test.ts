@@ -79,6 +79,7 @@ describe('the ways to a device, changed from another computer', () => {
     expect(setWay.mock.calls).toEqual([[deskThere, 'tunnel', false]])
     setWay.mockRestore()
     expect(await outcome({ device: deskThere, do: 'off', way: 'tunnel', force: true })).not.toBe('done')
+    await expect(new DevicesHost(mac.mms).change(pcThere, { device: deskThere, do: 'off', way: 'tunnel', force: true })).rejects.toMatchObject({ details: { reason: 'bad_way' } })
     expect(addresses(deskThere)).toContain(TUNNEL)
   }, 60_000)
 

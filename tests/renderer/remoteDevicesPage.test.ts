@@ -356,6 +356,15 @@ describe('a device of another computer, as that computer shows it', () => {
     expect(['netEngine.way.set', 'netEngine.route.choose', 'netEngine.retry'].flatMap(sent)).toEqual([])
   })
 
+  it('offers no way that computer can’t pick, and leaves a pairing to whoever sits there', async () => {
+    await shown(pairing({ route: 'relay', viaDestination: RELAY, relay: { allowed: [RELAY] }, inbound: { ways: ['tailnet'] } }))
+    await lane('tailnet')
+    expect(labels('Tailscale')).toEqual(['Turn off'])
+    await shown(pairing({ state: 'finishing', online: false, unfinished: true, linkValid: true } as Partial<NetEngineDevice>))
+    expect(text(document.querySelector('.dp-fix'))).toContain('Pairing didn’t finish')
+    expect(button('Try again')).toBeUndefined()
+  })
+
   it('lists only what was turned off there to bring back', async () => {
     await shown(pairing({ route: 'relay', viaDestination: RELAY, relay: { allowed: [RELAY] }, waysOff: ['tailnet'] }))
     await click(button('Add a way'))
