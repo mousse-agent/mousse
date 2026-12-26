@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MAX_LISTENERS_PER_OWNER, NativeListeners, type NativeListenersOptions } from '../src/main/dictation/NativeListeners'
 import type { NativeTtsOwner } from '../src/main/readAloud/NativeTtsSlots'
-import { listenFrame, loadListenerFrame } from '../src/main/readAloud/voiceEngineProtocol'
+import { listenFrame } from '../src/main/readAloud/voiceEngineProtocol'
 import { createCohereEngine } from '../src/renderer/dictation/cohereEngine'
 import { serveNativeListening } from '../src/renderer/dictation/nativeListening'
 import { COHERE_TRANSCRIBE_2_NANO, type NativeListenRequest } from '../src/shared/dictation'
@@ -68,7 +68,7 @@ async function opened(native: NativeListeners, by: NativeTtsOwner): Promise<{ id
   return { id: await opening, engine }
 }
 
-afterEach(() => { vi.unstubAllGlobals(); wasm.mockClear() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); wasm.mockClear() })
 
 describe('the native speech engine in main', () => {
   it('has one engine for all windows, and each gets its own words in turn', async () => {
@@ -111,12 +111,10 @@ describe('the native speech engine in main', () => {
     const { id, engine } = await opened(native, me)
     const theirs = await native.open(other, 'cohere')
     const running = native.listen(me, id, SPEECH)
-    const queued = native.listen(me, id, SPEECH)
     const next = native.listen(other, theirs, SPEECH)
     await settle()
     leave(me)
     await expect(running).rejects.toThrow('window closed')
-    await expect(queued).rejects.toThrow('window closed')
     expect([engine.killed, engine.kinds.at(-1)]).toEqual([false, 3])
     // The other window's piece goes once the engine let go of the stopped one, even if that had just finished.
     expect(engine.ids).toHaveLength(1)
@@ -149,56 +147,91 @@ describe('the native speech engine in main', () => {
   })
 
   it('ends an engine that hangs, while loading and while hearing, but counts no time spent in the queue', async () => {
-    const native = listeners({ deadlineMs: 60 })
-    await expect(native.open(owner(), 'cohere')).rejects.toThrow('in time')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const native = listeners({ deadlineMs: 100 })
+    const loading = expect(native.open(owner(), 'cohere')).rejects.toThrow('in time')
+    await settle()
+    vi.advanceTimersByTime(100)
+    await loading
     expect(FakeEngine.all[0].killed).toBe(true)
-    const me = owner()
+    const [me, other] = [owner(1), owner(2)]
     const { id, engine } = await opened(native, me)
     const first = native.listen(me, id, SPEECH)
-    const second = native.listen(me, id, SPEECH)
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    const second = native.listen(other, await native.open(other, 'cohere'), SPEECH)
+    await settle()
+    vi.advanceTimersByTime(99)
     engine.answer(6, engine.ids[0], [1])
     expect(await first).toEqual({ tokens: [1] })
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    vi.advanceTimersByTime(99)
     expect(engine.killed).toBe(false)
-    await expect(second).rejects.toThrow('in time')
+    const late = expect(second).rejects.toThrow('in time')
+    vi.advanceTimersByTime(1)
+    await late
   })
 
-  it('deletes a model only once the engine has let go of it, and opens it for nobody meanwhile', async () => {
+  it('deletes a model only once every process let go of it, one deletion at a time, and opens it for nobody meanwhile', async () => {
     const native = listeners()
-    const { engine } = await opened(native, owner())
-    const remove = vi.fn(async () => 'deleted')
-    const deleting = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, remove)
+    const me = owner()
+    const { id, engine } = await opened(native, me)
+    const removed: string[] = []
+    // The window that deletes lets go first, as the settings page does; its process is still exiting then.
+    native.close(me, id)
+    expect(engine.killed).toBe(true)
+    const first = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, async () => { removed.push('first'); throw new Error('locked') })
+    const second = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, async () => { removed.push('second') })
+    const failed = expect(first).rejects.toThrow('locked')
     await settle()
-    expect([engine.killed, remove.mock.calls.length]).toEqual([true, 0])
+    expect(removed).toEqual([])
     await expect(native.open(owner(2), 'cohere')).rejects.toThrow('being deleted')
     engine.exit()
-    expect(await deleting).toBe('deleted')
+    await failed
+    await second
+    expect(removed).toEqual(['first', 'second'])
     await opened(native, owner(2))
+  })
 
-    // One that is still finding its files starts no process afterwards.
-    let found: () => void = () => undefined
-    const finding = listeners({ filePath: async (_id, path) => { await new Promise<void>((resolve) => { const before = found; found = () => { before(); resolve() } }); return path } })
-    const opening = expect(finding.open(owner(), 'cohere')).rejects.toThrow('deleted')
-    await finding.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, remove)
-    await opening
-    found()
+  it('hears what another window waits for before its model is deleted', async () => {
+    const native = listeners()
+    const [me, other] = [owner(1), owner(2)]
+    const { id, engine } = await opened(native, me)
+    const pieces = [native.listen(me, id, SPEECH), native.listen(other, await native.open(other, 'cohere'), SPEECH)]
     await settle()
+    const remove = vi.fn(async () => undefined)
+    const deleting = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, remove)
+    await settle()
+    engine.answer(6, engine.ids[0], [1])
+    engine.answer(6, engine.ids[1], [2])
+    expect(await Promise.all(pieces)).toEqual([{ tokens: [1] }, { tokens: [2] }])
+    await settle()
+    expect([engine.killed, remove.mock.calls.length]).toEqual([true, 0])
+    engine.exit()
+    await deleting
+    expect(remove).toHaveBeenCalled()
+  })
+
+  it('starts no process for a model that was deleted while its files were looked up', async () => {
+    let found: () => void = () => undefined
+    const looking = new Promise<void>((resolve) => { found = resolve })
+    const native = listeners({ filePath: async (_id, path) => { await looking; return path } })
+    const opening = expect(native.open(owner(), 'cohere')).rejects.toThrow('deleted')
+    await native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, async () => undefined)
+    await opening
     found()
     await settle()
     expect(FakeEngine.all).toHaveLength(0)
   })
 
-  it('refuses too many listeners, a missing engine and features of another size', async () => {
+  it('refuses too many listeners, a second piece at once, a missing engine and speech that is not what it says', async () => {
     const native = listeners()
     const me = owner()
-    await opened(native, me)
+    const { id } = await opened(native, me)
+    void native.listen(me, id, SPEECH).catch(() => undefined)
+    expect(() => native.listen(me, id, SPEECH)).toThrow('still hearing')
     for (let count = 1; count < MAX_LISTENERS_PER_OWNER; count++) await native.open(me, 'cohere')
     await expect(native.open(me, 'cohere')).rejects.toThrow('Too many')
     await expect(listeners({ spawn: () => { throw new Error('not part of this build') } }).open(owner(), 'cohere')).rejects.toThrow('not part')
     expect(() => listenFrame(1, { ...SPEECH, frames: 4 })).toThrow('another size')
-    expect(() => listenFrame(1, { ...SPEECH, prompt: [-1] })).toThrow()
-    expect(loadListenerFrame({ encoder: 'é', cacheInit: 'c', decoder: 'd', threads: 4, heads: 4, headSize: 128 })).toHaveLength(4 + 13 + 6 + 5 + 5)
+    for (const wrong of [{ prompt: [-1] }, { prompt: [2 ** 63] }, { maxTokens: 2 ** 32 + 512 }]) expect(() => listenFrame(1, { ...SPEECH, ...wrong })).toThrow('not speech')
   })
 })
 
@@ -248,11 +281,13 @@ describe('dictation with the native engine', () => {
     expect(api.nativeClose).toHaveBeenCalledWith(9)
 
     const second = start()
-    second.ask(1)
+    second.ask(1, SPEECH)
+    const heard = api.nativeListen.mock.calls.length
     second.end()
     load(10)
     await settle()
     expect(api.nativeClose).toHaveBeenCalledWith(10)
     expect(second.worker.postMessage).not.toHaveBeenCalled()
+    expect(api.nativeListen).toHaveBeenCalledTimes(heard)
   })
 })
