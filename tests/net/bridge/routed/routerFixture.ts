@@ -37,6 +37,19 @@ export function scriptTurns(mms: MousseMainService, script: Script): void {
   )
 }
 
+/** An answered approval of a thread and the "Always" rule it made, as the run engine keeps them; its id is `fp-<requestId>`. */
+export function alwaysRule(mms: MousseMainService, threadId: string, requestId: string, answeredBy: unknown): void {
+  const db = mms.runEngine.store.db
+  db.statement(
+    `INSERT INTO approval_requests(request_id, thread_id, instance_id, provider, action, permission_key, fingerprint, questions, answer_path, status, answered_by, created_at)
+     VALUES(?, ?, 'i', 'p', 'command', 'bash', ?, '[]', 'live', 'answered', ?, '2026-01-01T00:00:00Z')`
+  ).run(requestId, threadId, `fp-${requestId}`, JSON.stringify(answeredBy))
+  db.statement(
+    `INSERT INTO approval_rules(thread_id, fingerprint, permission_key, action, summary, granted_under, source_request_id, created_at)
+     VALUES(?, ?, 'bash', 'command', ?, 'accept_edits', ?, '2026-01-01T00:00:00Z')`
+  ).run(threadId, `fp-${requestId}`, `run ${requestId}`, requestId)
+}
+
 /**
  * Holds every real turn at the scripted provider until the test releases them. `entered` is the first one held, whichever
  * thread it is in; a test with more than one waits for the run it means with `holds`.
@@ -260,17 +273,4 @@ export function linkOf({
       throw new Error('The call was not refused.')
     }
   }
-}
-
-/** An answered approval and the "Always" rule it made, as the run engine keeps them. */
-export function alwaysRule(mms: MousseMainService, threadId: string, requestId: string, answeredBy: unknown): void {
-  const { db } = mms.runEngine.store
-  db.statement(
-    `INSERT INTO approval_requests(request_id, thread_id, instance_id, provider, action, permission_key, fingerprint, questions, answer_path, status, answered_by, created_at)
-     VALUES(?, ?, 'i', 'p', 'command', 'bash', ?, '[]', 'live', 'answered', ?, '2026-01-01T00:00:00Z')`
-  ).run(requestId, threadId, `fp-${requestId}`, JSON.stringify(answeredBy))
-  db.statement(
-    `INSERT INTO approval_rules(thread_id, fingerprint, permission_key, action, summary, granted_under, source_request_id, created_at)
-     VALUES(?, ?, 'bash', 'command', ?, 'accept_edits', ?, '2026-01-01T00:00:00Z')`
-  ).run(threadId, `fp-${requestId}`, `run ${requestId}`, requestId)
 }

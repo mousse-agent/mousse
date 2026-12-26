@@ -1,10 +1,10 @@
 /**
  * How a computer is connected to each of its devices, for its Devices page as another computer shows it (`devices.read`).
- * What each may do there is `deviceAccess.list` (`shared/access.ts`), and every change is a `deviceAccess.*` one. Whoever
- * reads the one reads the other.
+ * What each may do there is `deviceAccess.list` (`shared/access.ts`). Whoever reads the one reads the other, and changes
+ * both: what a device may do (`deviceAccess.*`) and the ways to it (`devices.way`).
  */
 import type { LinkFacts } from '../netEngine/deviceState'
-import type { NetEngineDevice, NetEngineDirectMiss } from '../netEngine/local'
+import type { DeviceWay, NetEngineDevice, NetEngineDirectMiss } from '../netEngine/local'
 import type { RemoteWay } from '../netEngine/pairWays'
 import type { SelfUpdateReport } from '../updates'
 
@@ -81,3 +81,17 @@ export interface RemoteDevicesView {
   about: { version: string; platform: string }
   devices: RemoteDevice[]
 }
+
+/**
+ * What `devices.way` does with the ways of one device, each as that computer's own page does it: use this one first, pick
+ * by itself again, connect again now, and one way off or on for both directions.
+ */
+export const WAY_STEPS = ['use', 'automatic', 'retry', 'off', 'on'] as const
+export type WayStep = (typeof WAY_STEPS)[number]
+/** `{ device, do, way? }`: a way by its kind, never where it leads. The two that are about every way name none. */
+export interface WayChange {
+  device: string
+  do: WayStep
+  way?: DeviceWay
+}
+export const namesWay = (step: WayStep): boolean => step !== 'automatic' && step !== 'retry'

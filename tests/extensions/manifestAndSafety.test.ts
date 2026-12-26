@@ -105,6 +105,8 @@ describe('validateExtensionManifest', () => {
     ['connectHosts without network permission', m => (m.contributes.sidePanels[0].capabilities.connectHosts = ['cdn.acme.dev']), /'network:cdn.acme.dev'/],
     ['panel entry not html', m => (m.contributes.sidePanels[0].entry = 'panel/app.js'), /\.html/],
     ['unknown panel capability', m => (m.contributes.sidePanels[0].capabilities.camera = true), /additional properties/],
+    ['more than five highlights', m => (m.highlights = ['1', '2', '3', '4', '5', '6']), /highlights/],
+    ['a highlight that is not one short line', m => (m.highlights = ['x'.repeat(81)]), /highlights/],
     ['duplicate panel ids', m => m.contributes.sidePanels.push({ ...m.contributes.sidePanels[0] }), /declared twice/]
   ]
   it.each(invalid)('rejects: %s', (_name, mutate, message) => {

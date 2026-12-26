@@ -257,6 +257,7 @@ const DECLARED = {
   'providers.events': AS_ROUTED,
   'deviceAccess.list': AS_ROUTED,
   'devices.read': AS_ROUTED,
+  'devices.way': AS_ROUTED,
   'deviceAccess.ends': AS_ROUTED,
   'deviceAccess.set': AS_ROUTED,
   'deviceAccess.remove': AS_ROUTED,

@@ -2025,9 +2025,14 @@ export class BotStore {
     return this.all(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = ? AND status IN (${marks}) ORDER BY created_at, rowid`, botId, lane, ...statuses).map((row) => this.activationOf(row))
   }
 
-  /** A lane's newest activation, in the order they were made (two made in the same millisecond keep it). */
-  newestActivation(botId: string, lane: BotLane): BotActivationRow | undefined {
-    const row = this.get('SELECT * FROM bot_activations WHERE bot_id = ? AND lane = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', botId, lane)
+  /**
+   * The newest turn of the bot's own chat, in the order they were made (two made in the same millisecond keep it): none
+   * of a chat Group's (`isGroupTurnKey`), nor a copy an earlier build made of one (`isGroupTurnCopy`).
+   */
+  newestOwnChatTurn(botId: string): BotActivationRow | undefined {
+    const row = this.get(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = 'chat' AND idempotency_key NOT GLOB 'botmsg:group-*'
+      AND NOT (idempotency_key GLOB 'resume:*' AND COALESCE(json_extract(trigger_json, '$.fromBot.botId'), '') GLOB ?)
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`, botId, `group-${'[0-9a-f]'.repeat(32)}:*`)
     return row ? this.activationOf(row) : undefined
   }
 

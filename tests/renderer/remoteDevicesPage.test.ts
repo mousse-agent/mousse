@@ -6,10 +6,11 @@
  * mounted as a person uses it, with only the daemon stubbed; both on real daemons is `modesOnServices.test.ts`.
  */
 import { act, createElement } from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DevicesHost } from '../../src/mms/bridge/routed/devicesHost'
 import type { PeerRow } from '../../src/mms/bridge/peers'
 import type { NodeId } from '../../src/shared/net'
+import type { DeviceActivity } from '../../src/shared/bridge/deviceActivity'
 import type { RemoteDevicesView } from '../../src/shared/bridge/remoteDevices'
 import type { AccessThere } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
@@ -61,6 +62,7 @@ const told = (devices: NetEngineDevice[], more: Partial<PeerRow> = {}): Promise<
 let view: AccessView
 let links: RemoteDevicesView
 let page: ReturnType<typeof daemon>
+let activity: DeviceActivity | undefined
 const lists = (devices: string) =>
   useComputerProjectsStore.setState({
     lists: Object.fromEntries(['nod_mac', 'nod_old', 'nod_read'].map((node) => [node, { node, kind: 'ready', revision: 1, live: true, ...(node === 'nod_old' ? {} : { devices }) }])) as never
@@ -72,6 +74,9 @@ const thisOne = () => {
     'devices.read': () => links,
     'deviceAccess.set': there,
     'deviceAccess.remove': there,
+    'deviceAccess.activity': () => activity ?? Promise.reject(new Error('offline')),
+    'deviceAccess.clearRules': ({ ruleId }) => ({ removed: 1, rules: ruleId ? activity!.rules.filter(({ rule }) => rule.id !== ruleId) : [] }),
+    'devices.way': () => ({ ok: true }),
     'bridge.nodes': () => ({ nodes: COMPUTERS.map(({ node, name }) => ({ node, name, self: false, revoked: false, caps: ['read'], kind: 'computer', state: 'open', source: 'engine', computerStatus: ONLINE })) })
   })
   // What each computer's lists said: Old PC's don't name this page (older Mousse).
@@ -82,6 +87,7 @@ beforeEach(async () => {
   view = modes()
   const mode = (level: 'off' | 'read') => ({ access: { here: { level, change: 'now' as const } } })
   links = await told([device({ node: LAPTOP, name: 'Laptop', ...mode('read') }), device({ node: 'nod_tab', name: 'Tablet', deviceKind: 'phone', online: false, ...mode('off') })])
+  activity = undefined
   thisOne()
 })
 afterEach(unmount)
@@ -130,6 +136,38 @@ describe('Settings → Devices of another computer', () => {
     await click(button('Remove', popup('Remove Laptop')))
     expect(sent('deviceAccess.remove')).toEqual([{ node: 'nod_mac', device: LAPTOP }])
     expect([...sent('netEngine.remove'), ...sent('bridge.revoke')]).toEqual([])
+  })
+
+  it('shows what was done there from a device in the words of that computer, and asks it again only when it opens', async () => {
+    const rule = (id: string) => ({ threadId: 'nod_mac:t1', threadName: 'Release notes', rule: { id, permissionKey: 'bash', action: 'command' as const, summary: `npm run ${id}`, grantedUnder: 'full' as const, active: true, createdAt: '' } })
+    // Its clock is an hour behind.
+    const now = Date.now() - 3_600_000
+    activity = {
+      now, since: 0, uncertain: 0, refused: 0, counts: [{ method: 'deviceAccess.set', count: 1 }],
+      entries: [{ at: now - 120_000, method: 'pty.first_open', kind: 'change', outcome: 'ok', thread: { id: 'nod_mac:t1', name: 'Release notes' } }],
+      reads: { calls: 3, bytes: 2048, hours: [] }, rules: [rule('build'), rule('test')]
+    }
+    await pick()
+    await open(LAPTOP)
+    const timers = vi.spyOn(globalThis, 'setInterval')
+    await click(button('About Laptop'))
+    const panel = () => popup('About Laptop')!
+    expect(text(panel())).toContain('Last 7 days: Changed what a device may do on Mac mini (2.0 KiB read)')
+    await click(button('Show', panel()))
+    expect(text(panel())).toContain('2m agoOpened its first terminal on Mac mini in Release notes')
+    expect(text(panel())).not.toMatch(/\bhere\b|this computer/)
+    expect(timers.mock.calls.filter(([, ms]) => ms === 10_000)).toEqual([])
+    timers.mockRestore()
+
+    await click([...panel().querySelectorAll('button')].filter((item) => text(item) === 'Clear')[1])
+    const asked = { node: 'nod_mac', device: LAPTOP }
+    expect(sent('deviceAccess.clearRules')).toEqual([{ ...asked, threadId: 'nod_mac:t1', ruleId: 'test' }])
+    expect(text(panel())).toContain('npm run build')
+    expect(text(panel())).not.toContain('npm run test')
+    await click(button('Clear all', panel()))
+    expect(sent('deviceAccess.clearRules').at(-1)).toEqual(asked)
+    expect(text(panel())).not.toContain('Runs without asking')
+    expect(sent('deviceAccess.activity')).toEqual([asked])
   })
 
   it.each<[string, () => void, string, string]>([
@@ -183,14 +221,6 @@ describe('Settings → Devices of another computer', () => {
     await click(button('Save', here()))
     expect(sent('deviceAccess.set')).toEqual([{ node: 'nod_mac', device: LAPTOP, level: 'full' }])
     expect(sent('netEngine.access.let')).toEqual([])
-  })
-
-  it('shows what was done there from the device that is open', async () => {
-    await pick()
-    await open(LAPTOP)
-    await click(button('About Laptop'))
-    expect(sent('deviceAccess.activity')).toEqual([{ node: 'nod_mac', device: LAPTOP }])
-    expect(text(popup('About Laptop'))).toContain('on Mac mini')
   })
 
   it('goes back to this computer once this one no longer has Full there', async () => {
@@ -280,9 +310,81 @@ describe('a device of another computer, as that computer shows it', () => {
     await both(pairing(relayed))
     const asked = ['netEngine.status', 'deviceAccess.list', 'devices.read'].map((method) => sent(method).length)
     await click(document.querySelector<HTMLElement>('[data-way="tailnet"] .dp-lane'))
-    expect(text(popup('Tailscale'))).toBe('It runs through your Tailscale network.')
-    expect(popup('Tailscale')!.querySelectorAll('button')).toHaveLength(0)
+    expect(text(popup('Tailscale'))).toBe('It runs through your Tailscale network.Use this oneTurn off')
     expect(['Add a way', 'Update', 'Add a device', 'Ask for Full'].filter((label) => button(label))).toEqual([])
     expect(['netEngine.status', 'deviceAccess.list', 'devices.read'].map((method) => sent(method).length)).toEqual(asked)
+  })
+
+  const labels = (label: string) => [...(popup(label)?.querySelectorAll('button') ?? [])].map(text)
+  const lane = (way: string) => click(document.querySelector<HTMLElement>(`[data-way="${way}"] .dp-lane`))
+  /** Mac mini's page with `one` on it, where the devices of `callers` are this computer itself. */
+  const shown = async (one: NetEngineDevice, ...callers: string[]) => {
+    unmount()
+    view = modes()
+    for (const item of view.devices) if (callers.includes(item.device)) item.caller = true
+    links = await told([one])
+    thisOne()
+    await pick()
+    // The first of a few devices is open already.
+    if (!document.querySelector(`.dp-pill.selected[data-device-node="${one.node}"]`)) await open(one.node)
+  }
+
+  it('changes a way on that computer by its kind, and asks this computer nothing', async () => {
+    await shown(pairing({ ...relayed, routeChoice: { ...relayed.routeChoice!, preferred: 'tcp://100.101.7.2:47100' } }))
+    await lane('tailnet')
+    await click(button('Use this one'))
+    await click(button('Pick for me'))
+    await lane('lan')
+    await click(button('Try again'))
+    await lane('tailnet')
+    await click(button('Turn off'))
+    const asked = { node: 'nod_mac', device: LAPTOP }
+    expect(sent('devices.way')).toEqual([
+      { ...asked, do: 'use', way: 'tailnet' },
+      { ...asked, do: 'automatic' },
+      { ...asked, do: 'retry' },
+      { ...asked, do: 'off', way: 'tailnet' }
+    ])
+    expect(isToastShown('devices-change')).toBe(true)
+    expect(['netEngine.way.set', 'netEngine.route.choose', 'netEngine.retry'].flatMap(sent)).toEqual([])
+  })
+
+  it('offers no way that computer can’t pick, and leaves a pairing to whoever sits there', async () => {
+    await shown(pairing({ route: 'relay', viaDestination: RELAY, relay: { allowed: [RELAY] }, inbound: { ways: ['tailnet'] } }))
+    await lane('tailnet')
+    expect(labels('Tailscale')).toEqual(['Turn off'])
+    await shown(pairing({ state: 'finishing', online: false, unfinished: true, linkValid: true } as Partial<NetEngineDevice>))
+    expect(text(document.querySelector('.dp-fix'))).toContain('Pairing didn’t finish')
+    expect(button('Try again')).toBeUndefined()
+  })
+
+  it('lists only what was turned off there to bring back', async () => {
+    await shown(pairing({ route: 'relay', viaDestination: RELAY, relay: { allowed: [RELAY] }, waysOff: ['tailnet'] }))
+    await click(button('Add a way'))
+    expect([...popup('Add a way')!.querySelectorAll('.dp-option')].map(text)).toEqual(['TailscaleTurn back on'])
+    await click(document.querySelector<HTMLElement>('.dp-option'))
+    expect(sent('devices.way')).toEqual([{ node: 'nod_mac', device: LAPTOP, do: 'on', way: 'tailnet' }])
+  })
+
+  it('offers nothing that would cut a device off from afar, and no change while that computer is away', async () => {
+    // The last way that works.
+    await shown(pairing({ ...relayed, addresses: [], direction: 'in', inbound: { ways: ['relay'], route: 'relay' }, routeChoice: undefined }))
+    await lane('relay')
+    expect(labels('Your own relay')).toEqual([])
+    // This computer itself: chosen from here, never turned off.
+    await shown(pairing(relayed), LAPTOP)
+    await lane('tailnet')
+    expect(labels('Tailscale')).toEqual(['Use this one'])
+    const away = async () => {
+      await act(async () => takeComputerStatus({ node: 'nod_mac', status: { ...ONLINE, kind: 'offline', revision: 2 } } as never))
+      await flush()
+    }
+    await shown(pairing(relayed))
+    await away()
+    await lane('tailnet')
+    expect(labels('Tailscale').filter((label) => label !== 'Close')).toEqual([])
+    await shown(pairing({ state: 'offline', online: false, direction: 'in', waysOff: ['lan'] }))
+    await away()
+    expect(button('Add a way')).toBeUndefined()
   })
 })

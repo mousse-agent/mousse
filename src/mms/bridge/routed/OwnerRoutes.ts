@@ -23,7 +23,6 @@ import {
   routedKeyForbidden,
   ROUTED_INBOX_ID_KEYS,
   ROUTED_JOB_ID_KEYS,
-  ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_LEDGER_RESULT_MAX_BYTES,
   ROUTED_LOCAL_LIST_FIELDS,
@@ -41,6 +40,7 @@ import {
   ROUTED_STAGE_ITEM_BYTES,
   ROUTED_STAGE_PART_BYTES,
   ROUTED_TRANSPORT_METHODS,
+  isRoutedLargeRead,
   isSendId,
   isStageId,
   routedNetMethod,
@@ -230,6 +230,9 @@ function looksAbsolute(path: string): boolean {
   )
 }
 
+/** Settings → Devices of this computer, for another one. */
+const ofDevicesPage = (method: string): boolean => method.startsWith('deviceAccess.') || method.startsWith('devices.')
+
 /**
  * Checks a routed call's params against its row before it is admitted: exactly the row's keys (many
  * handlers ignore extra keys, so the owner does not rely on them), the keys no routed call may carry,
@@ -402,7 +405,7 @@ export class OwnerRoutes {
   private readonly remoteAgent: RemoteAgentCalls
   /** What its devices may do here, read and changed from another one (`deviceAccess.*`). */
   readonly deviceAccess: DeviceAccessHost
-  /** How it is connected to its devices (`devices.read`). */
+  /** How it is connected to its devices (`devices.read`), and the ways to them changed (`devices.way`). */
   private readonly devices: DevicesHost
 
   register(): void {
@@ -535,7 +538,7 @@ export class OwnerRoutes {
       // What this computer's devices may do: only one of its paired computers, never a phone, may ask or look up what it was
       // answered. Whoever takes their own access away is still told that it was done, even when the call was stopped
       // while the change ran (`DeviceAccessHost` never stops half way).
-      ...(method.startsWith('deviceAccess.') || method === 'devices.read'
+      ...(ofDevicesPage(method)
         ? {
             authorize: (_params: unknown, context: RpcContext) => this.deviceAccess.admit(context.caller.node),
             authorizeResult: (_execution: unknown, caller: RpcContext['caller']) => this.deviceAccess.admit(caller.node),
@@ -591,9 +594,9 @@ export class OwnerRoutes {
     // The first folder it registers as a project here, in the same way.
     const firstFolder = method === 'projects.open' && !audit.has(node, 'project.first_open')
     // The first change a device makes on a thread here, in any form (a send, a rename, a save, a Git action).
-    // A change of what a device may do is not work on its threads.
+    // A change of what a device may do, or how it connects, is not work on its threads.
     const firstUse =
-      row.durable && !row.sequenced && !row.terminal && !method.startsWith('deviceAccess.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
+      row.durable && !row.sequenced && !row.terminal && !ofDevicesPage(method) && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
     let slot: TerminalClaim | undefined
     const request = `${node}\n${String(params.clientRequestId)}`
     // Read before the question is answered: a send that ends meanwhile is asked about once more, never called missing.
@@ -604,7 +607,7 @@ export class OwnerRoutes {
       if (context.signal.aborted)
         throw new DomainRpcError('cancelled', 'The request was cancelled before it started.')
       // Reads whose result can be megabytes build several copies of it; a computer may have two under way.
-      if (ROUTED_LARGE_READS.includes(method)) {
+      if (isRoutedLargeRead(method, params)) {
         this.enterLargeRead(node)
         entered = true
       }
@@ -700,6 +703,10 @@ export class OwnerRoutes {
         const { clientRequestId: _request, ...asked } = params
         result = await this.deviceAccess.handle(node, method as AccessMethod, asked)
       } else if (method === 'devices.read') result = await this.devices.read(node)
+      else if (method === 'devices.way') {
+        const { clientRequestId: _request, ...asked } = params
+        result = await this.devices.change(node, asked)
+      }
       else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after, params.ack) ?? { cursor: 0, events: [] }
@@ -862,7 +869,7 @@ export class OwnerRoutes {
     const { audit, access, services } = this.options
     const { node } = context.caller
     if (!isReadCall(method)) throw new NetError('forbidden', REFUSAL_WORDS.read_only, { details: { reason: 'read_only' } })
-    const large = ROUTED_LARGE_READS.includes(method)
+    const large = isRoutedLargeRead(method, params)
     if (large) this.enterLargeRead(node)
     try {
       const view = new ReaderView(services, () => access.of(context.caller))

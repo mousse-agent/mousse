@@ -24,6 +24,9 @@ import { osVault } from '../../fixtures/osVault'
 const vault = osVault()
 vi.mock('../../../src/mms/providers/secretCodec', async (original) => ({ ...(await original<object>()), createSecretCodec: () => vault }))
 
+const build = vi.hoisted(() => ({ groups: true }))
+vi.mock('../../../src/shared/groupsPreview', () => ({ get GROUPS_PREVIEW() { return build.groups } }))
+
 type Chat = ClaudeSubscriptionProviderService['chat']
 const hex = (c: string) => c.repeat(32)
 let home: string
@@ -244,6 +247,34 @@ it.each(damages)('nor of one that goes on after a restart, when it is %s, also o
   expect(onDisk(word)).toEqual([])
   repair()
   await open()
+}, 60_000)
+
+it('asks the model nothing of a Group turn cut off by a restart into a build without Groups, answers private notices there, and goes on with it once Groups are back', async () => {
+  vi.mocked(main.claudeSubscription.chat).mockImplementationOnce((input) => new Promise((_resolve, reject) => { seen.push(input); input.signal?.addEventListener('abort', () => reject(new Error('stopped'))) }))
+  void mention('canary-held').catch(() => undefined)
+  await vi.waitFor(() => expect(seen.at(-1)!.prompt).toContain('canary-held'), { timeout: 15_000 })
+  const held = store.laneActivations('inv', 'chat', ['running'])[0].id
+  await main.stop()
+  const turns = seen.length
+  const askedFor = (word: string) => seen.slice(turns).filter((input) => input.prompt.includes(word)).length
+  build.groups = false
+  try {
+    await open()
+    await expect(mention('canary-refused')).rejects.toMatchObject({ code: 'groups_off' })
+    // The same side of the chat, so it runs after anything of the Group's that would.
+    await bots.receiveBotMessage({ botId: 'inv', from: { node: 'node-1', botId: hex('e'), name: 'x', chain: 0 }, message: 'canary-meanwhile', messageId: hex('6'), device: { limit: 'ask' }, origin: 'webhook' })
+    await vi.waitFor(() => expect(store.lastEndedActivation('inv')).toMatchObject({ status: 'done', result: 'Found canary-meanwhile' }), { timeout: 15_000 })
+    expect([askedFor('canary-held'), askedFor('canary-refused'), askedFor('canary-meanwhile')]).toEqual([0, 0, 1])
+    expect(store.activation(held)).toMatchObject({ status: 'paused', endedAt: null })
+    await saved()
+    await main.stop()
+    expect([onDisk('canary-held'), onDisk('canary-refused')]).toEqual([[], []])
+  } finally {
+    build.groups = true
+  }
+  await open()
+  await vi.waitFor(() => expect(store.activation(held)?.status).toBe('done'), { timeout: 15_000 })
+  expect(askedFor('canary-held')).toBe(1)
 }, 60_000)
 
 it('answers its private notices again when their thread’s meta.json is cut short, and keeps what was said there', async () => {

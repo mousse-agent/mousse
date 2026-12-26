@@ -359,6 +359,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'projects.open',
   ...ACCESS_METHODS,
   'devices.read',
+  'devices.way',
   ...BUG_REPORT_METHODS,
   ...VOICE_LEARNING_METHODS,
   ...SPEECH_HOST_METHODS,
@@ -4065,6 +4066,7 @@ export function registerGuiIpc(
     }
   })
 
+  registerHandler('app:flushStorage', (event) => event.sender.session.flushStorageData())
   registerHandler('app:gitSetup', () => guiMms.gitPrerequisite)
   registerHandler('app:installGit', (event) => {
     if (event.senderFrame !== event.sender.mainFrame || !BrowserWindow.fromWebContents(event.sender)) {

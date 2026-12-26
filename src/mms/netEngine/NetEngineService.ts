@@ -3435,7 +3435,12 @@ export class NetEngineService implements EngineDirectoryPort {
           }
         }
       },
-      attach: (connection) => this.attach(connection),
+      attach: (connection) => {
+        connection.onFull = () => {
+          for (const listener of [...this.fullListeners]) listener(connection.peer)
+        }
+        return this.attach(connection)
+      },
       name: () => this.selfName(),
       profile: () => helperProfileId(this.options.profileId)
     })
@@ -3720,10 +3725,10 @@ export class NetEngineService implements EngineDirectoryPort {
    * One whole way to a device (Same network, Tailscale, a tunnel, SSH, a relay) on or off, in both directions: its way
    * in, and every route this computer dials it on. The last one is turned off only with `force`.
    */
-  async setWay(node: NodeId, way: DeviceWay, on: boolean, force = false): Promise<void> {
+  async setWay(node: NodeId, way: DeviceWay, on: boolean, force = false, ask?: () => void): Promise<void> {
     this.require()
     try {
-      await this.deviceWays.set(node, way, on, force)
+      await this.deviceWays.set(node, way, on, force, ask)
     } finally {
       this.tellAccess(node)
     }
@@ -4049,6 +4054,12 @@ export class NetEngineService implements EngineDirectoryPort {
   onComputerStatus(listener: (node: NodeId) => void): () => void {
     return this.statuses.onChange((node) => listener(node))
   }
+  /** Hears each computer to which something that stays open waits for a place (`EngineConnection.onFull`). */
+  onFull(listener: (node: NodeId) => void): () => void {
+    this.fullListeners.add(listener)
+    return () => this.fullListeners.delete(listener)
+  }
+  private readonly fullListeners = new Set<(node: NodeId) => void>()
   online(node: NodeId): boolean {
     return this.computerStatus(node)?.kind === 'online'
   }

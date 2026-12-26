@@ -253,6 +253,7 @@ export const GIT_ACCESS = {
   'providers.events': 'none',
   'deviceAccess.list': 'none',
   'devices.read': 'none',
+  'devices.way': 'none',
   'deviceAccess.ends': 'none',
   'deviceAccess.set': 'none',
   'deviceAccess.remove': 'none',

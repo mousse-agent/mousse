@@ -168,6 +168,16 @@ describe('the "Always" rules a device made', () => {
 })
 
 describe('the words for what a device did', () => {
+  it('name the computer it was done on when they are read on another one', () => {
+    const place = { name: 'Studio', at: 'on Studio' }
+    const said = (method: string, outcome = 'ok', kind: 'change' | 'refused' = 'change') => describeActivityEntry({ method, outcome, kind }, place)
+    expect(said('thread.first_use')).toBe('Made its first change on Studio')
+    expect(said('browser.open')).toBe('Opened a server of Studio in its browser')
+    expect(said('pty.close', 'owner_stopped; in 12 B; out 0 B')).toBe('A terminal ended: stopped on Studio (typed 12 B, shown 0 B)')
+    expect(said('editor.open', 'no_ssh_server', 'refused')).toBe('Refused: Studio has no SSH server running (tried: opened its editor on Studio)')
+    expect(describeDeviceActivity([{ method: 'deviceAccess.set', count: 2 }], place)).toBe('Changed what devices may do on Studio 2 times')
+  })
+
   it('has words for every change a routed row can make', () => {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       if (row.durable) expect(AUDITED_CHANGE_METHODS, method).toContain(method)

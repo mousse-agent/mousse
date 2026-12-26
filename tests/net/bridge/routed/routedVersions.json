@@ -205,9 +205,14 @@
     "security": "6f4539c345ae2836"
   },
   "devices.read": {
-    "version": 3,
+    "version": 4,
     "digest": "e1b2634dfa7c5469",
     "security": "2455464eaace895f"
+  },
+  "devices.way": {
+    "version": 1,
+    "digest": "17a4a2aef7629c56",
+    "security": "6f4539c345ae2836"
   },
   "editor.folder": {
     "version": 1,

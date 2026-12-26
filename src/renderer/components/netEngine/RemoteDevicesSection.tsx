@@ -85,8 +85,8 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const page: PageApi = {
     place,
     access,
-    // What a device may do, and removing one: the rest is done on that computer itself.
-    can: (method) => mayChange && method.startsWith('deviceAccess.'),
+    // What a device may do, its ways, and removing one: the rest is done on that computer itself.
+    can: (method) => mayChange && (method.startsWith('deviceAccess.') || method === 'devices.way'),
     current: answer?.there.about.version,
     platform: computerWord(answer?.there.about.platform),
     ...requests,

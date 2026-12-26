@@ -161,6 +161,7 @@ const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider'
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
 // Settings → Devices of this computer, changed from another computer with Full here.
 const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
+const DEVICE_WAY: Phrase = phrase('Changed how a device connects', 'changed how a device connects', 'changed how devices connect {n} times')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
 const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
 const SECRET_REVOKE: Phrase = phrase('Revoked shared secrets', 'revoked shared secrets', 'revoked shared secrets {n} times')
@@ -337,6 +338,7 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.signOut': PROVIDER_SIGN_IN,
   'deviceAccess.set': DEVICE_ACCESS,
   'deviceAccess.remove': DEVICE_REMOVE,
+  'devices.way': DEVICE_WAY,
   'deviceAccess.clearRules': RULES,
   'secrets.share': SECRET_SHARE,
   'secrets.shares.revoke': SECRET_REVOKE,

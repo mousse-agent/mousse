@@ -18,6 +18,7 @@ import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
 import type { HeardPart } from '../../../shared/heardReply'
 import type { VoiceValues } from '../../../shared/voiceAsk'
+import { GROUPS_PREVIEW } from '../../../shared/groupsPreview'
 import { GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isMemoryChoiceOf, type GroupBotTool } from '../../../shared/groups'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
@@ -119,7 +120,7 @@ import {
   MAX_BOT_SYSTEM_TEXT_BYTES,
   botSystemTextSize
 } from '../../../shared/bots/personal/definition'
-import { addedPermissions, BOT_EXTENSION_SWITCH, BOT_FULL_TRUST_PERMISSION, botExtensionIdValid, botExtensionSwitch, intersectManifest, isBotExtensionSwitch, manifestSubset, mcpIdentity, narrowManifest, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
+import { addedPermissions, BOT_EXTENSION_SWITCH, BOT_FULL_TRUST_PERMISSION, botExtensionIdValid, botExtensionSwitch, intersectManifest, isBotExtensionSwitch, manifestSubset, mcpIdentity, narrowManifest, normalizeBotExtensions, withFullTrust, withoutExtensions } from '../../../shared/bots/personal/manifest'
 import { copyPick, customSlotsOf, imagePickOf, isPinned, limitFamilyOf, limitOnPick, pickProblemText, plainLabel, rowName, samePick, samePickTarget, sameStoredPick, slotsOf, slotsWith, stuckRowsOf, turnModelOf, UNPICKED_SLOTS, withCustomSlot, withImagePick, withSlots, type BotPickMiss, type BotStuckEntry, type BotTurnModel } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelOption, BotSystemInstructions } from '../../../shared/bots/personal/methods'
 import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
@@ -145,7 +146,7 @@ import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, botSandboxAllowanceOf, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
-import { BOT_MESSAGE_KEY_PREFIX, groupMentionInput, groupTurnOf, isGroupTurnKey, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_KEY_PREFIX, groupMentionInput, groupTurnOf, isGroupTurnCopy, isGroupTurnKey, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, BOT_CARRY_NOT_YET, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, withoutChips, type BotCarriedMessage, type BotCarryRefusal, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
@@ -789,6 +790,9 @@ const PAUSED_REMINDER_RETRY_MS = 60 * 60_000
 const PAUSED_HINT_KEY = 'paused-hint'
 /** Why a turn the owner's Pause cut off while it ran waits (`pauseBot`): it goes on where it was on Resume. */
 const OWNER_PAUSED = 'owner_paused'
+/** The `end_reason` of a Group's turn cut off in a build without Groups: it goes on at the start of one that has them (`holdGroupTurn`). */
+const GROUPS_OFF = 'groups_off'
+const GROUPS_OFF_TEXT = 'Bots answer in no Group in this version of Mousse.'
 /**
  * Why a paused run waits for its owner to decide (Continue, Mark done or Stop): its tool calls were cut off or how its run
  * ended is not known, it was cut off twice, it lost its wall, or it could not be read back after a restart. A later run
@@ -1008,7 +1012,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * `changed` with `{botId?, activationId?}` after every change (`bots.changed`), `message` with
    * `{botId, message}` for every new or changed chat row (`bots.message`), `activity` with
-   * `{botId, activationId, chip}` for the live chip (`bots.activity`), and `escalation` with a
+   * `{botId, activationId, chip}` for the live chip (`bots.activity`), `cleared` with `{botId}` once its chat's
+   * messages are deleted (never sent on: a view of the chat starts over), and `escalation` with a
    * `BotEscalationSummary` when a wall asks the owner (the v1 form's event; no longer bridged).
    */
   readonly events = new EventEmitter()
@@ -1699,6 +1704,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch {
       // A listener never undoes a committed change.
     }
+  }
+
+  /** The chat's messages were deleted (`/clear`, `/forget history`, `/reset`): whoever follows it reads it whole again. */
+  private cleared(botId: string): void {
+    try {
+      this.events.emit('cleared', { botId })
+    } catch {
+      // A listener never undoes a committed change.
+    }
+    this.changed({ botId })
   }
 
   /**
@@ -2963,6 +2978,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
+   * Whether this is a chat Group's turn in a build without Groups (`GROUPS_PREVIEW`): it is kept as it is, and neither
+   * starts, goes on nor holds a place that the bot's other turns wait for. So is, in every build, the copy that an earlier
+   * one made of such a turn for the owner's chat (`isGroupTurnCopy`): what is said in a Group is not answered there.
+   */
+  private groupTurnHeld(row: Pick<BotActivationRow, 'idempotencyKey' | 'trigger'>): boolean {
+    return (!GROUPS_PREVIEW && isGroupTurnKey(row.idempotencyKey)) || isGroupTurnCopy(row)
+  }
+
+  /**
    * The bot's activations that hold a slot of `lane` now: running (waiting for the internet included) or at a wall. In
    * the chat lane, those of one side (`ChatSide`): the owner's turns and the notices' each have a slot of their own.
    */
@@ -2971,7 +2995,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A chat turn the owner's Pause cut off keeps its slot once the bot is resumed, so it goes on before what waited.
     if (lane === 'chat' && !this.pauseHolds(botId))
       rows.push(...this.store.laneActivations(botId, 'chat', ['paused']).filter((row) => row.endReason === OWNER_PAUSED))
-    return lane === 'chat' && side ? rows.filter((row) => chatSideOf(row) === side) : rows
+    // One held without Groups goes nowhere, so nothing waits behind it.
+    return rows.filter((row) => !this.groupTurnHeld(row) && (lane !== 'chat' || !side || chatSideOf(row) === side))
   }
 
   /** Parking persists immediately; its runtime keeps its slot until the executor settles the turn. */
@@ -3075,7 +3100,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private nextChat(botId: string, side: ChatSide): BotActivationRow | undefined {
     // A held call's result turn waits for Resume while the bot is paused (Resume pumps the chat again).
     const paused = Boolean(this.store.registry(botId)?.pausedReason)
-    const queued = this.store.laneActivations(botId, 'chat', ['queued']).filter((row) => !(paused && provenanceOf(row) === 'action_result'))
+    const queued = this.store.laneActivations(botId, 'chat', ['queued']).filter((row) => !(paused && provenanceOf(row) === 'action_result') && !this.groupTurnHeld(row))
     // A message from the owner's own bot reads as the owner's message but runs on the notices' side (`chatSideOf`).
     if (side === 'owner') return queued.find((row) => ownerChatTurn(row) && !unattendedChatTurn(row)) ?? queued.find((row) => !unattendedChatTurn(row))
     // A notice a turn already took in or was offered (a notice turn's batch, or its next step) is answered there, never twice.
@@ -4111,6 +4136,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row || !dispatch || dispatch.threadId !== payload.threadId || (dispatch.runId !== null && dispatch.runId !== payload.runId))
       return refuse('bot_dispatch_unknown', 'This run is not a dispatch of a bot activation.')
     if (row.status !== 'running') return refuse('bot_activation_not_running', 'The activation is not running.')
+    if (this.groupTurnHeld(row)) return refuse(GROUPS_OFF, GROUPS_OFF_TEXT)
     if (dispatch.startedAt !== null) return refuse('bot_dispatch_started', 'This dispatch already started.')
     // Never sent with nothing: the Group's mention is taken again (`receiveBotMessage`).
     if (row.wordsUnreadable?.input || dispatch.wordsUnreadable) {
@@ -4932,12 +4958,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const permission = switchedOffPermission(off)
       if (permission) manifest = withoutPermission(manifest, permission)
     }
-    if (extensionsOff.size && manifest.extensions?.length) {
-      const { extensions, ...rest } = manifest
-      const kept = normalizeBotExtensions(extensions.filter((id) => !extensionsOff.has(id)))
-      manifest = kept ? { ...rest, extensions: kept } : rest
-    }
-    return manifest
+    return withoutExtensions(manifest, extensionsOff)
   }
 
   /**
@@ -7817,21 +7838,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }))
   }
 
-  /**
-   * Connects an installed extension to the bot, or disconnects it (Mousse Extensions Rule 7; the extension page's Bots
-   * switch, About → Can use, `extensions.setConnection` with `kind: 'bot'`). Off keeps an `extension:<id>` row beside the
-   * grant (`BotStore.setBotExtensionConnection`): the grant and its digest stay, and the very next skill load or MCP call
-   * of a running turn is refused. On: forgets that row when the grant already names it; otherwise the owner's own action
-   * adds it to the published revision and approves the wider grant at once, as an owner's Allow does.
-   */
   /** Every live bot's connection state for one extension, read straight from `BotStore` / `BotManifest.extensions`. */
-  extensionConnections(extensionId: string): Array<{ botId: string; name: string; connected: boolean; disabled: boolean }> {
-    const rows: Array<{ botId: string; name: string; connected: boolean; disabled: boolean }> = []
+  extensionConnections(extensionId: string): Array<{ botId: string; name: string; connected: boolean }> {
+    const rows: Array<{ botId: string; name: string; connected: boolean }> = []
     for (const bot of this.service.list().bots) {
       const grant = this.store.activeGrant(bot.id)
       const inGrant = grant?.manifest.extensions?.includes(extensionId) === true
       const connected = inGrant && this.store.botExtensionConnected(bot.id, extensionId)
-      rows.push({ botId: bot.id, name: bot.name, connected, disabled: inGrant && !connected })
+      rows.push({ botId: bot.id, name: bot.name, connected })
     }
     return rows
   }
@@ -7865,6 +7879,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   onExtensionDisconnected?: (botId: string, extensionId: string) => void
 
+  /**
+   * Connects an installed extension to the bot, or disconnects it (Mousse Extensions Rule 7; the extension page's Bots
+   * switch, About → Can use, `extensions.setConnection` with `kind: 'bot'`). Off keeps an `extension:<id>` row beside the
+   * grant (`BotStore.setBotExtensionConnection`): the grant and its digest stay, and the very next skill load or MCP call
+   * of a running turn is refused. On: forgets that row when the grant already names it; otherwise the owner's own action
+   * adds it to the published revision and approves the wider grant at once, as an owner's Allow does.
+   */
   setExtensionConnection(botId: string, extensionId: string, connected: boolean): void {
     this.definitionOf(botId)
     if (!botExtensionIdValid(extensionId)) throw new BotEngineError('invalid_params', 'An extension id is invalid.')
@@ -7888,6 +7909,28 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.releaseChatProcess(botId)
     this.store.db.transaction(() => this.chat.post({ id: `bm_permission_${randomUUID()}`, botId, author: 'bot', kind: 'notice', text: connected ? `I can use the ${extensionId} extension now.` : `I can't use the ${extensionId} extension for now.` }))
     this.changed({ botId })
+  }
+
+  /**
+   * An extension was uninstalled with its data: no bot of this profile keeps it, connected or switched off, so a later
+   * install starts with no bot. A disconnect alone would leave it in the grant, to come back with the switch.
+   */
+  forgetExtension(extensionId: string): void {
+    for (const { botId } of this.store.listRegistry()) {
+      this.alone.forgetExtension(botId, extensionId)
+      if (!this.store.activeGrant(botId)?.manifest.extensions?.includes(extensionId)) continue
+      try {
+        this.setExtensionConnection(botId, extensionId, false)
+        this.store.db.transaction(() => {
+          this.store.forgetDisabledPermission(botId, botExtensionSwitch(extensionId))
+          this.narrowGrant(botId, (manifest) => withoutExtensions(manifest, new Set([extensionId])), true)
+        })
+      } catch (error) {
+        // Its definition is missing or damaged, so its grant can't be rewritten: switched off, it has no access either.
+        this.store.setBotExtensionConnection(botId, extensionId, false)
+        console.warn('an uninstalled extension was only switched off for a bot', { botId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
   }
 
   /**
@@ -8745,7 +8788,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; browserResumed?: boolean; unanswered?: boolean; resumed?: true }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
     const row = this.store.activation(activationId)
-    if (!row || !from.includes(row.status)) return 'none'
+    if (!row || !from.includes(row.status) || this.groupTurnHeld(row)) return 'none'
     // A paused bot's chat turn answered at its wall goes on at Resume (`continueAnsweredWalls`), not now.
     if (row.lane === 'chat' && row.status === 'waiting_grant' && this.pauseHolds(row.botId)) return 'none'
     if (this.cancelRemovedScheduleRun(row)) return 'none'
@@ -9081,6 +9124,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const row = this.store.activation(activationId)
     if (!row) throw new BotEngineError('activation_not_found', 'No activation with that id.')
     if (row.status !== 'paused' && row.status !== 'blocked') throw new BotEngineError('bot_not_paused', 'Only a paused or blocked activation can be continued.')
+    if (this.groupTurnHeld(row)) throw new BotEngineError(GROUPS_OFF, GROUPS_OFF_TEXT)
     if (row.endReason === OWNER_PAUSED && this.pauseHolds(row.botId)) throw new BotEngineError('bot_paused', 'The bot is paused. Resume it, and this goes on where it was.')
     // Work that waits to go on goes on by its own way: its ask's answer, or the usage limit's reset (or Resume).
     if (workWaits(row)) {
@@ -11229,6 +11273,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const states = [row.threadId, home].filter((id): id is string => Boolean(id)).map((id) => this.threadState(id))
     if (states.includes('trashed')) return end('cancelled', 'thread_trashed')
     if (states.includes('missing')) return end('failed', 'thread_missing')
+    if (this.groupTurnHeld(row)) return this.holdGroupTurn(row, runs)
+    // Held by a build without Groups: decided below from where it was cut off, as if this start came right after.
+    if (row.status === 'paused' && row.endReason === GROUPS_OFF) {
+      if (!this.store.moveActivation(row.id, ['paused'], 'running', { endReason: null })) return
+      row = this.store.activation(row.id)!
+    }
     // Row 13: a queued activation starts when its bot is free. Paused and blocked ones wait for the owner; work that
     // waits to go on gets the notice Mousse stopped before posting, and goes on when its lane is free (`pump`).
     if (row.status === 'queued' || row.status === 'paused' || row.status === 'blocked') {
@@ -11392,6 +11442,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     await this.continueWith(row.id, ['running'], { restart: true })
+  }
+
+  /**
+   * A Group's turn that a build without Groups finds at its start. One that ran is cut off and kept (`GROUPS_OFF`), with
+   * what it was asked and did; one that waits, for its place or for its owner, stays as it is. A run that never started
+   * would count as work for as long as Groups are off: a dispatch not sent yet takes its place, as after any restart. A
+   * copy (`isGroupTurnCopy`) never goes on, so it gets none: its words are not sealed.
+   */
+  private holdGroupTurn(row: BotActivationRow, runs: RunEngine): void {
+    if (row.status !== 'running' && row.endReason !== GROUPS_OFF) return
+    if (row.status === 'running') this.store.moveActivation(row.id, ['running'], 'paused', { endReason: GROUPS_OFF })
+    const main = this.store.lastMainDispatch(row.id)
+    // Words that can't be read now would be lost in the copy: the next start tries again.
+    if (!main || main.wordsUnreadable) return
+    const queued = (runId: string | null) => runId !== null && runs.getRun(runId)?.status === 'queued'
+    if (queued(main.runId) && !isGroupTurnCopy(row)) {
+      const n = this.store.nextDispatchN(row.id)
+      this.store.insertDispatch({ activationId: row.id, n, kind: 'continue', clientRequestId: `${row.id}:d${n}`, threadId: main.threadId, prompt: main.prompt, policyDigest: row.grantDigest, send: main.send })
+    }
+    for (const { runId } of this.store.dispatches(row.id))
+      if (queued(runId)) runs.markTerminal(runId!, 'cancelled', { error: 'bot_dispatch_restarted' })
   }
 
   private grantHolds(row: BotActivationRow): boolean {
@@ -13572,15 +13643,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The chat turn Resume answers again: the newest one, when a usage limit ended it and nothing in the chat lane runs
-   * or waits. None when the bot can't run now (its approval, its thread in the trash): Resume still clears the pause.
+   * or waits. A Group's turns count for neither, in any build: what is said there stays there. None when the bot can't
+   * run now (its approval, its thread in the trash): Resume still clears the pause.
    * Its key keeps the owner's start (`chat:`, `answer:`), as `chat:after:` does, so the retry still holds the owner's
    * threads and memory (`threadsActOf`, `memoryLaneOf`). A start that may act without the owner (a wake, a thread's
    * notice, a question's default) follows the `resume:` (`resume:wake:<id>`), so the retry may act as its original
    * could. Any other start (another bot's message) is `resume:` alone, which acts as that message's turn could.
    */
   private chatToRetry(botId: string): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {
-    if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).length) return undefined
-    const row = this.store.newestActivation(botId, 'chat')
+    if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).some((row) => !isGroupTurnKey(row.idempotencyKey) && !isGroupTurnCopy(row))) return undefined
+    const row = this.store.newestOwnChatTurn(botId)
     if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual') return undefined
     return this.chatRetryOf(botId, row)
   }
@@ -13751,7 +13823,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch (error) {
       console.warn('the epoch of a cleared chat could not be ended', { botId, error: error instanceof Error ? error.message : String(error) })
     }
-    this.changed({ botId })
+    this.cleared(botId)
   }
 
   /**
@@ -13824,7 +13896,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.forgetHeard(botId)
     this.host.memory?.reset(botId)
     this.armDue()
-    this.changed({ botId })
+    this.cleared(botId)
     try { this.host.schedulesChanged?.() } catch { /* the next tick reads it */ }
     // A row that can't run is not a pause: it clears when its pick can run again, which is checked now too.
     await this.recheckStuck(botId).catch(() => {})
@@ -16320,6 +16392,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const registry = this.store.registry(input.botId)
     if (!registry) throw new BotEngineError('bot_not_found', 'This bot is gone.')
     const senderId = qualifyId(input.from.node, input.from.botId)
+    if (!GROUPS_PREVIEW && isGroupTurnKey(botMessageKey(senderId, input.messageId))) throw new BotEngineError(GROUPS_OFF, GROUPS_OFF_TEXT)
     const before = this.store.activationByKey(botMessageKey(senderId, input.messageId))
     // A Group's mention whose turn a restart left without its words comes again with them: its turn starts over, unless
     // that already happened once.
@@ -16608,7 +16681,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   isIdle(botId: string, { within = 30 * 60_000 }: { within?: number } = {}): boolean {
     if (this.store.activationsIn(botId, ['queued', 'running', 'waiting_grant', 'blocked'])
-      .some((row) => row.status !== 'blocked' || (workWaits(row) && row.endReason !== 'waiting'))) return false
+      .some((row) => !this.groupTurnHeld(row) && (row.status !== 'blocked' || (workWaits(row) && row.endReason !== 'waiting')))) return false
     if (this.watchers.list(botId).length) return false
     try {
       if (this.launchedThreads(botId).some(launchedActive)) return false

@@ -94,7 +94,8 @@ export class DeviceAccessHost {
   private mayChange(caller: NodeId | undefined): boolean {
     return caller === undefined || (this.isComputer(caller) && this.store()?.of(caller).level === 'full')
   }
-  private requireFull(caller: NodeId | undefined): SqliteDeviceAccess {
+  /** Asked before a read, and again right before each change. */
+  requireFull(caller: NodeId | undefined): SqliteDeviceAccess {
     if (!this.mayChange(caller)) throw new AccessRefused('read_only')
     const store = this.store()
     if (!store) throw new DomainRpcError('disabled', 'Turn networking on first.')
@@ -243,7 +244,7 @@ export class DeviceAccessHost {
 }
 
 /** Reads a NetError of an owner function as the refusal it is: it changed nothing. */
-function asRefusal(error: unknown): unknown {
+export function asRefusal(error: unknown): unknown {
   return error instanceof NetError ? new DomainRpcError(error.code, error.message || 'That was not changed.', error.details) : error
 }
 

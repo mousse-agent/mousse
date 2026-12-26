@@ -1,15 +1,12 @@
 /**
  * What is done on one computer from another one with Full there, through both routers and over a real pairing: changing
- * what the computer you sit at may do, which that computer can't take back, letting in a device that was only used
- * there, and reading what was done there from a device.
+ * what the computer you sit at may do, which that computer can't take back, and letting in a device that was only used
+ * there.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DeviceAccessHost } from '../../src/mms/access/DeviceAccessHost'
 import type { AccessMethod, AccessView } from '../../src/shared/access'
-import type { DeviceActivity, DeviceRulesCleared } from '../../src/shared/bridge/deviceActivity'
 import type { NodeId } from '../../src/shared/net'
-import { qualifyId } from '../../src/shared/threadRef'
-import { alwaysRule } from '../net/bridge/routed/routerFixture'
 import { Fabric, approveAll, codeOf, eventually, rowFor, type Computer } from '../netEngine/checks/harness'
 import { give, modeHere } from './modes'
 
@@ -138,45 +135,5 @@ describe('a computer that changes itself on another one', () => {
     // What it may read there is nothing now, and the change went through.
     expect(await fromPc('deviceAccess.set', { device: pcThere, level: 'read', confirmed: true })).toEqual({ devices: [], tickable: [] })
     expect(modeHere(mac, pcThere).level).toBe('read')
-  }, 60_000)
-})
-
-describe('what was done on a computer from a device, read on another one', () => {
-  it('names nothing of a private thread, and Clear takes only the rules made on that device', async () => {
-    const { device } = await onlyUsed('afar-guest', 6)
-    give(mac, device, 'full')
-    const { threads, orchestrator } = mac.mms
-    const { audit } = mac.mms.net.runtime()
-    const shared = threads.createThread('Release notes', undefined, undefined, { started: true })
-    const secret = threads.createThread('Gift ideas', undefined, undefined, { started: true, localOnly: true })
-    const below = threads.createThread('Under the gifts', undefined, undefined, { started: true, lineage: { rootThreadId: secret.id, parentThreadId: secret.id } } as never)
-    for (const { id } of [shared, secret, below]) {
-      audit.record({ node: device, method: 'threads.rename', thread: id, outcome: 'ok', kind: 'change' })
-      alwaysRule(mac.mms, id, `made-in-${id}`, { kind: 'user', via: 'bridge', node: device })
-    }
-    alwaysRule(mac.mms, shared.id, 'on-the-mac', { kind: 'user', via: 'gui' })
-    alwaysRule(mac.mms, shared.id, 'on-the-pc', { kind: 'user', via: 'bridge', node: pcThere })
-    const rules = (id: string) => orchestrator.listApprovalRules(id).map((rule) => rule.id).sort()
-
-    const told = await fromPc<DeviceActivity>('deviceAccess.activity', { device })
-    const there = qualifyId(macHere, shared.id)
-    expect(told.entries.filter(({ method }) => method === 'threads.rename')).toEqual([
-      { at: expect.any(Number), method: 'threads.rename', kind: 'change', outcome: 'ok', thread: { id: there, name: 'Release notes' } }
-    ])
-    expect(told.rules.map((row) => [row.threadId, row.threadName, row.rule.id])).toEqual([[there, 'Release notes', `fp-made-in-${shared.id}`]])
-    for (const hidden of ['Gift ideas', 'Under the gifts', secret.id, below.id]) expect(JSON.stringify(told)).not.toContain(hidden)
-    // Its own page tells all of it.
-    const near = (await mac.dispatch('deviceAccess.activity', { device }, true)) as DeviceActivity
-    for (const shown of ['Release notes', 'Gift ideas', 'Under the gifts']) expect(JSON.stringify(near)).toContain(shown)
-
-    // A private thread, named anyway, is answered as one that isn't there.
-    const clear = (rule: { threadId?: string; ruleId?: string } = {}) => fromPc<DeviceRulesCleared>('deviceAccess.clearRules', { device, ...rule })
-    const named = (id: string) => clear({ threadId: qualifyId(macHere, id), ruleId: `fp-made-in-${id}` }).then(({ removed }) => removed, codeOf)
-    expect(await named(secret.id)).toBe(await named('thread-nowhere'))
-    expect(rules(secret.id)).toHaveLength(1)
-
-    expect(await clear({ threadId: there, ruleId: 'fp-on-the-mac' })).toMatchObject({ removed: 0 })
-    expect(await clear()).toMatchObject({ rules: [] })
-    expect(rules(shared.id)).toEqual(['fp-on-the-mac', 'fp-on-the-pc'])
   }, 60_000)
 })

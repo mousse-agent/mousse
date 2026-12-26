@@ -12,8 +12,8 @@ import { EDITOR_SSH_TOAST_MS, EditorSshToast } from '../../src/renderer/componen
 
 describe('placement in a 1200 x 800 window', () => {
   const window = { width: 1200, height: 800 }
-  const composer = (right: number, top = 700, bottom = 790) => ({ top, right, bottom })
-  const footer = { top: 720, right: 1200, bottom: 800 }
+  const composer = (right: number, top = 700, bottom = 790) => ({ top, right, bottom, left: 60 })
+  const footer = { top: 720, right: 1200, bottom: 800, left: 760 }
   // The stack ends 12px from the window's right edge and keeps 8px from what it avoids: 296px starts at 892, 272px at 916.
   it.each([
     ['nothing there', [], 'corner', 12, 296],
@@ -29,9 +29,41 @@ describe('placement in a 1200 x 800 window', () => {
     expect(placeToasts(window, boxes)).toMatchObject({ at, bottom, width, maxHeight: 800 - bottom - 48 })
   })
 
+  // A web page is drawn over everything of the app's, so a toast under it can't be seen.
+  const page = (left: number) => ({ top: 124, right: 1192, bottom: 792, left })
+  const floating = { top: 52, right: 1184, bottom: 284, left: 864 }
+  it.each([
+    ['left of a page in the panel', [composer(760, 350, 480)], [page(768)], 444, 12, 296, 740],
+    ['left of it and above the message box', [composer(760)], [page(768)], 444, 108, 296, 644],
+    ['beside a page in the widest panel', [composer(332)], [page(332)], 880, 108, 296, 644],
+    ['with its narrowest room left of a page', [], [page(296)], 916, 12, 272, 740],
+    ['above a page with too little room to its left', [composer(94)], [page(102)], 12, 684, 296, 68],
+    ['under the floating browser', [], [floating], 12, 12, 296, 496],
+    ['left of the floating browser when a tall message box takes the room under it', [composer(1180, 350)], [floating], 348, 458, 296, 294]
+  ] as const)('%s', (_name, boxes, pages, right, bottom, width, maxHeight) => {
+    expect(placeToasts(window, boxes, pages)).toMatchObject({ right, bottom, width, maxHeight })
+  })
+
   it('stays inside a window narrower than itself', () => {
     expect(placeToasts({ width: 280, height: 600 }, []).width).toBe(256)
   })
+})
+
+it('shows left of the web page on screen, and back in the corner once the page is gone', async () => {
+  const viewport = document.createElement('div')
+  viewport.className = 'native-browser-viewport'
+  document.body.append(viewport)
+  // jsdom lays nothing out: the page fills the right half, from under its toolbar to the bottom of the window.
+  const { innerWidth: w, innerHeight: h } = window
+  viewport.getBoundingClientRect = () => new DOMRect(w / 2, 124, w / 2 - 8, h - 132)
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () => root.render(createElement(ToastHost)))
+  await act(async () => { showToast({ message: 'report.pdf could not be saved' }) })
+  const right = () => document.querySelector<HTMLElement>('.ui-toaster')!.style.right
+  expect(right()).toBe(`${w / 2 + 12}px`)
+  viewport.remove()
+  await vi.waitFor(() => expect(right()).toBe('12px'))
+  act(() => { root.unmount(); dismissToast() })
 })
 
 describe('what ends a toast', () => {

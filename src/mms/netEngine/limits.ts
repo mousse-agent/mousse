@@ -67,7 +67,10 @@ export interface EngineLimits {
   appStreamCreditBytes: number
   /** Part of the budget only interactive streams may hold. */
   appInteractiveReserveBytes: number
-  /** Streams one connection may have open, both directions counted; this computer queues its own opens past it. */
+  /**
+   * Streams one connection may have open, both directions counted; this computer queues its own opens past it. The
+   * helper is started with the same number (`helperEnv`).
+   */
   appStreamsPerConnection: number
   /**
    * Places of `appStreamsPerConnection` that streams which stay open (subscriptions and tunnels) never take, so a call
@@ -299,7 +302,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   appCreditBudgetBytes: 8 * 1024 * 1024,
   appStreamCreditBytes: 256 * 1024,
   appInteractiveReserveBytes: 1024 * 1024,
-  appStreamsPerConnection: 32,
+  appStreamsPerConnection: 64,
   appCallReserve: 8,
   appUserActionReserve: 2,
   refusedStreamRetryFirstMs: 50,

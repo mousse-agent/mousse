@@ -107,7 +107,7 @@ export interface BotStreamsBotsPort {
   feedTelling(botId: string): BotFeedTelling & { readSeq: number }
   /** How many messages the bot keeps waiting for computer `reader` (`BotEngine.outboxWaiting`). */
   outboxWaiting?(botId: string, reader: string): number
-  /** `changed`, `message` and `activity`, as `bots.changed`, `bots.message` and `bots.activity`. */
+  /** `changed`, `message` and `activity`, as `bots.changed`, `bots.message` and `bots.activity`; `cleared` when a chat's messages were deleted. */
   events: Emitter
 }
 
@@ -339,10 +339,13 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       }
       // Each message goes once the pictures it shows are described, in the order they came.
       const described = bots.service.describedMessages?.((id) => deviceFiles(bots.service, id))
+      let clears = 0
       const message = (event: { botId?: unknown; message?: BotChatMessage }): void => {
         if (event?.botId !== botId || !event.message) return
+        const before = clears
         const go = (shown: { botId: string; message: BotChatMessage }): void => {
-          if (stopped) return
+          // A message whose pictures were still being described when the chat was cleared is deleted.
+          if (stopped || before !== clears) return
           if (shown.message.author === 'bot') writing.clear()
           sink.change(
             `message\n${shown.message.id}`,
@@ -355,6 +358,14 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         else go({ botId, message: event.message })
         // Its unread count, last line and telling metadata move with it.
         refreshRow()
+      }
+      // Which messages a clear deleted is never said, and a reader that was away hears only what came since: everyone
+      // starts over with the chat as it is now.
+      const cleared = (event: { botId?: unknown }): void => {
+        if (event?.botId !== botId) return
+        clears += 1
+        writing.clear()
+        sink.restart()
       }
       const activity = (event: { botId?: unknown; activationId?: string; chip?: BotChip | null; status?: string }): void => {
         if (event?.botId !== botId || typeof event.activationId !== 'string') return
@@ -420,6 +431,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       bots.events.on('changed', changed)
       bots.events.on('message', message)
       bots.events.on('activity', activity)
+      bots.events.on('cleared', cleared)
       services.orchestrator.on('thread-message', added)
       services.orchestrator.on('thread-message-updated', updated)
       services.orchestrator.on('voice-ask', voiceAsk)
@@ -437,6 +449,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         bots.events.off('changed', changed)
         bots.events.off('message', message)
         bots.events.off('activity', activity)
+        bots.events.off('cleared', cleared)
         services.orchestrator.off('thread-message', added)
         services.orchestrator.off('thread-message-updated', updated)
         services.orchestrator.off('voice-ask', voiceAsk)
