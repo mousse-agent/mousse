@@ -7,12 +7,15 @@
  * late, and at startup, when another turn is the thread's latest), the notices' conversation, which runs on the same
  * thread, the thread's live stream to the owner's other devices, and a move of the bot to one of them.
  */
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { botThreadsForCatchUp } from '../../../src/mms/bots/memory/capture'
 import { createProfileBotMemory } from '../../../src/mms/bots/memory/profileMemory'
 import type { ChatMessage } from '../../../src/shared/types'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
+
+// Bots answer in a Group only in a build with Groups.
+vi.mock('../../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
 
 const hex = (c: string) => c.repeat(32)
 const SEL = { instanceId: 'claude', model: 'claude-opus' }

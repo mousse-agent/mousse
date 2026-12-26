@@ -452,13 +452,13 @@ Built strictly on Mousse's shared primitives (`SettingsGroup`, `SettingsRow`, `S
    - Add **Extensions** rail item in the top group after **Automations** (`data-mousse="rail-item" data-mousse-item="extensions"`), with a small amber dot only when an extension has `update-pending-approval`.
 2. **Extensions Page (`ExtensionsPage.tsx` + `ExtensionDetailView.tsx`):**
    - Header: `"Extensions"`, `Segmented` (`Installed` | `Marketplace` — defaults to `Installed` when ≥1 installed, else `Marketplace`), `SettingsSearch`, and a neutral `…` menu for **"Install local package…"** and **"Manage registries…"**.
-   - **Installed:** One `SettingsGroup` listing icon, name, one-line summary, status word/dot (`Ready`, `Update pending`, `Failed`), and right-aligned `Switch`. Row click opens **Detail view** with sibling `SettingsGroup` sections:
-     - **Header:** Icon, name, publisher + trust badge (`Official` / `Verified` / `Community` / `Local`), version, action buttons (`Update` / `Rollback` / `Uninstall`).
-     - **Connections:**
-       - `Threads`: `Select` (`All threads` | `Per project only` | `Off`)
-       - `Bots`: one `SettingsRow` per existing Bot with a `Switch` (backed directly by `BotStore` / `BotManifest.extensions` — no duplicate state).
+   - **Installed:** One `SettingsGroup` listing icon, name, one status line (what is missing, its accounts, or what is wrong; else its summary), the faces of the bots that can use it, a gear, a `…` menu and its `Switch`. The gear or a row click opens the **Detail view**:
+     - **Header:** Icon, name, "Made by" line with a check for Mousse's own or its trust tier, a `…` menu (`Update to` / `Go back to` / `Uninstall`) and its `Switch`.
+     - **Set up:** until its required settings have a value, one card with the next step in place of the sections below.
+     - **Accounts:** the connected accounts of a `kind: 'accounts'` setting.
+     - **Who can use it:** the bots that have it, each with a `Switch`, + to add another (backed directly by `BotStore` / `BotManifest.extensions` — no duplicate state), and `Threads` (`All threads` | `Per project only` | `Off`).
      - **Settings:** Auto-rendered `SettingsRow` controls from `contributes.settings` (non-secret values in `settings/<id>.json`, `kind: 'secret'` stored in `ext.<id>.<key>`).
-     - **Permissions & Contributions:** Plain-language disclosure, highlighting local executables clearly.
+     - **Details** (folded): what it does on this computer in plain words, its exact commands behind "Show the command", and its version.
    - **Marketplace:** Search + category pills, `SettingsGroup` rows with trust badge + `Install` button opening a compact `ui/Modal` permission review sheet (listing effective authority & explicit local-executable warning).
 3. **Threads (`MainViewTabs`, `MainViewPanel`, `surfaces.ts`, `threadPanels.ts`):**
    - Add `'extensionPanel'` to `MainView` with active tab keyed by `extensionPanelKey` (`<extensionId>:<panelId>`) stored in `threadPanels.ts` + reconciled against MMS open panel sessions.
@@ -469,7 +469,7 @@ Built strictly on Mousse's shared primitives (`SettingsGroup`, `SettingsRow`, `S
    - `BotAboutPanel → Can use`: dedicated **Extensions** section above generic MCP/Skills — one grouped row per installed extension (`Switch` + expandable disclosure of bundled MCP tools with `Asks first`/`Always`/`Blocked` control, skills, and side panel).
    - `BotSidePanel`: mounts the shared `ExtensionPanelView` and lists connected Bot extension panels in its `+` picker, storing open tabs per `botId` reconciled against MMS open sessions (so summons to an inactive Bot persist when opened).
 5. **Settings → Agents → Skills & MCP (`IntegrationsWorkspace.tsx`):**
-   - Skills and MCP servers with `source: 'extension'` show a quiet `From <Extension Name>` subtitle with an icon link to open that extension in the Extensions page (no duplicate delete/edit controls).
+   - Lists only the skills and MCP servers people added themselves. Those with `source: 'extension'` are left out: the Extensions page is their one place.
 
 ---
 

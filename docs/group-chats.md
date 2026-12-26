@@ -18,11 +18,14 @@ VITE_MOUSSE_GROUPS_PREVIEW=1 npm run dist:linux            # an app for the team
   don't agree.
 - Off, the Chats sidebar has no Groups, and Settings, its search and the bots' settings tools don't name the Group
   notification setting. The changelog and "What's new" leave out what is about Groups. No window lists, reads or watches a Group, so there are no notifications either. The service
-  answers for no Group bot and doesn't ask Plus for Groups.
+  answers for no Group bot and doesn't ask Plus for Groups. If a bot was answering a Group mention or had one waiting,
+  it keeps the request on hold (`BotEngine.groupTurnHeld`). Its private chats and reminders still work. When Groups
+  are back on, the usual restart rules apply, so the bot may answer an old mention.
+  In any build, a bot's **Resume** after a usage limit answers only its own chat again, never a Group mention.
 - Off, nothing saved is removed: Groups, bot bindings, notes, replies that wait and half-made Groups are there again
   in a build with the switch on. Two things go on as before, on this computer only: kept messages are deleted when
   their time is over, and signing out of Mousse ID takes that account's Groups off this computer.
-- A test sees what people get, so Groups are off in it. One that is about Groups in the window mocks
+- A test sees what people get, so Groups are off in it. One that is about Groups in the window, or runs a bot's Group turn, mocks
   `src/shared/groupsPreview`, as `tests/renderer/groupsWorkspace.test.ts` does.
 
 `CHANGELOG.md` itself keeps every line, and a build with the switch on shows them all. Write the feature with a capital
@@ -60,11 +63,13 @@ this adapter.
   invitation, or just left is never joined this way: another key could take the place of its own.
 - Until its name is read, or when this device is refused, a Group is called "Group from another device". The name the
   client makes up from the Space's id never leaves MMS.
-- Nothing asks on a timer. A list that failed is owed until Plus says something, the stream connects again, or a window
-  opens or comes back to the front.
-- Without the stream (an older Plus or helper, or no connection) Groups are listed when a window opens or comes back. A
-  device that made, joined, left or deleted a Group also tells the connected devices of its Mousse ID
-  (`ListsState.groups`, `GroupsMark`), and they ask Plus once. That word is random, names no Group and gives no access.
+- While the list is right, nothing asks on a timer. A list that failed is tried again after growing pauses of 1 second up
+  to a minute (`groupRetry`), until it works or the account signs out. A word from Plus, or a window that opens or comes
+  back to the front, ends the pause. After a refusal that asking again can't change (`LIST_REFUSED`), only those ask.
+- Without the stream (an older Plus or helper, or no connection) Groups are listed when a window opens or comes back, and
+  tried again in the same way when that fails. A device that made, joined, left or deleted a Group also tells the
+  connected devices of its Mousse ID (`ListsState.groups`, `GroupsMark`), and they ask Plus. That word is random, names
+  no Group and gives no access.
 
 ## Reading and sending
 
@@ -76,8 +81,9 @@ this adapter.
 - A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring new messages in
   every channel of the Group, however many there are, and nothing is read on a timer. When they stop, only the
   connection is tried again, with growing pauses of up to 30 seconds. Once it is back, what came meanwhile is read
-  once: new messages, how far the Group was read elsewhere, and its details if its revision changed. After access was
-  refused twice within a minute, Mousse waits until the list of Groups changes or the window comes back.
+  once: new messages, how far the Group was read elsewhere, its details if its revision changed, and its unread counts
+  if another of its channels has new messages. After access was refused twice within a minute, Mousse waits until the
+  list of Groups changes or the window comes back.
 - MMS keeps what it saw last of each watched Group. With a client that offers `groups.watch.resume` it goes on from
   there when it renews a pass or adds a new channel, so nothing in between is missed. An older client watches the first
   8 channels; the others are read when they are opened and when the window comes back.
@@ -89,12 +95,14 @@ this adapter.
   after the one on screen. Each word about one has its unread counts read once.
 - A Group bot reads its mentions when a message arrives, and once whenever its watch starts. An open ownership offer is
   looked at when a message arrives, and once when its time is over.
-- A read that failed is not repeated by time. It is owed, and done once at the next word: the service says that it may
-  work now (`GroupService.mayWorkNow`), the live connection is back, the list of Groups changed, the person comes back to
-  the window, or presses **Retry**. The service says so once when its client runs again, a request slot is free, a live
-  connection to that Group was made, or Plus answered. When a read fails although the live connection seems to work, that
-  connection is made again once. A server that stays busy after that is asked again at the next of these words.
-- Only a broken connection is tried again with growing pauses: the client process, and the live connection to a Group.
+- A read of messages, details or unread counts that failed is owed. When the failure passes with time (a busy server, a
+  lost connection), it is done again after growing pauses of up to a minute (`src/renderer/stores/groupReads.ts`),
+  and never before the wait the server asked for. A refusal is not repeated by time. Both are done again at the next
+  word: the service says that it may work now (`GroupService.mayWorkNow`), the live connection is back, the list of
+  Groups changed, the person comes back to the window, or presses **Retry**. The service says so once when its client
+  runs again, a request slot is free, a live connection to that Group was made, or Plus answered. When a read fails
+  although the live connection seems to work, that connection is made again once.
+- A broken connection is tried again with growing pauses too: the client process, and the live connection to a Group.
 - Reading a channel marks it as read. While nobody can see the window it reads none, and says so (`groups.away`), so that
   a read of it that still waits in the service is not sent either. It reads once when it shows again.
 - A new message shows a system notification with its Group, channel, writer and first words (`GroupAlerts` in
