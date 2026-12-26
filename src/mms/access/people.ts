@@ -104,7 +104,8 @@ export class PeopleHost {
       (store?.list() ?? [{ id: ME, name: 'Me', level: 'full', projects: null } as Person]).map((person) => [person.id, { ...person, devices: [] }])
     )
     const unplaced: PeopleView['unplaced'] = []
-    for (const { device, nodes } of devices) {
+    for (const { device: known, nodes } of devices) {
+      const device = store && nodes.some((node) => store.cutShort(node)) ? { ...known, waits: true as const } : known
       const seen = new Set<string>()
       for (const node of nodes) {
         const person = store?.personOf(node)

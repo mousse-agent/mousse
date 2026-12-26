@@ -72,6 +72,8 @@ export interface PersonDevice {
   caller?: true
   /** Its removal started and has not finished: remove it again. */
   removing?: true
+  /** It went to somebody else, and what the person before left going is still being ended: until then it may only read. */
+  waits?: true
 }
 
 /** A person as the page shows them. Each has a device: somebody whose last one goes is forgotten. */

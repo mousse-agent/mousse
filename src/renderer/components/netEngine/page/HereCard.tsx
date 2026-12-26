@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import type { PersonRow, Whose } from '../../../../shared/people'
-import { deviceOf, isMe } from '../../../lib/people'
+import { deviceOf, isMe, WAITS } from '../../../lib/people'
 import { ChevronDown } from '../../../lib/icons'
 import type { DeviceView } from './deviceView'
 import { DeviceIcon } from './marks'
@@ -65,6 +65,7 @@ export function HereCard({ view, person }: { view: DeviceView; person?: PersonRo
             </span>
           )}
         </Line>
+        {device?.waits && <p className="dp-muted dp-waits">{WAITS}</p>}
         {out && (
           <Line label="Doesn’t use it" title={why}>
             {here?.change === 'now' && person && page.can('netEngine.access.let') && (
