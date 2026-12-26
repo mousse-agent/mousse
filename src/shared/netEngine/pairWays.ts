@@ -235,7 +235,10 @@ export interface PairWay {
 }
 
 /** A way as another computer hears of it (`devices.read`): how it does, and nothing that says where. */
-export type RemoteWay = Omit<PairWay, 'address' | 'own' | 'key'>
+export type RemoteWay = Omit<PairWay, 'address' | 'own' | 'key'> & {
+  /** That computer can be told to use it first: it has a `key` there. */
+  pick?: true
+}
 
 /** Each way by name. */
 export const WAY_NAME: Readonly<Record<DeviceWay, string>> = Object.freeze({
@@ -443,6 +446,9 @@ const FORM_NOTE: Partial<Record<DeviceWay, string>> = {
   ssh: 'Needs your login there'
 }
 
+/** A way that was turned off: one click brings it back. */
+export const turnedOff = (way: DeviceWay): WayToAdd => ({ way, name: WAY_NAME[way], how: 'on', note: 'Turn back on' })
+
 /**
  * The ways that aren't in use with `device` yet, the ones that can be added first, each with what it needs.
  */
@@ -460,7 +466,7 @@ export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | und
     const item = (how: WayToAdd['how'], note: string, extra: Partial<WayToAdd> = {}): WayToAdd[] => [
       { way, name: WAY_NAME[way], how, note, ...extra }
     ]
-    if (off.has(way)) return item('on', 'Turn back on')
+    if (off.has(way)) return [turnedOff(way)]
     if (device.reach?.off.includes(way)) return item('none', `Turned off on ${device.name}`)
     // It dials this computer: what its own relay is, this computer never hears. It may come in over the one this
     // computer is on, once its grant lets it.

@@ -3,6 +3,7 @@ import type { NetEngineStatus } from '../../../../shared/netEngine/local'
 import type { PeopleChange, PeopleView } from '../../../../shared/people'
 import type { PlatformRequestMethod } from '../../../../shared/platform'
 import type { DeviceView } from './deviceView'
+import { wayCall } from './wayCalls'
 import { HERE, type Place } from './place'
 
 /** One request the page makes, as `platformRequest.request` takes it. */
@@ -72,6 +73,6 @@ export function canFix(page: PageApi, view: DeviceView): boolean {
     case 'connect':
       return page.can('bridge.connect')
     default:
-      return page.can('netEngine.retry')
+      return !!wayCall(page, view, 'retry')
   }
 }

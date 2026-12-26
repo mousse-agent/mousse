@@ -30,6 +30,7 @@ import type {
 } from '../../shared/groups'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
+import { readRetry, type ReadRetry } from './groupReads'
 import { showToast } from '../components/ui/Toast'
 import { createGroupOutbox, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -106,6 +107,8 @@ function conversation(
   let switched = false
   // The view whose messages were last read to the end: a gap in it is one the reader saw open.
   let caughtUp: GroupView | undefined
+  // The channel whose messages could not be read, until they are or another one is opened.
+  let failing: { id: string; error: unknown; retry: ReadRetry } | undefined
   // The reader's place in the channel last shown, kept while its view is read again.
   let place: { target: object; at: ReadingPlace } | undefined
   function invalidate() {
@@ -399,7 +402,7 @@ function conversation(
      * Reads what is new since the messages shown, and joins it to them. `latest` starts over at the latest messages.
      * Fails with `limit` when messages the reader had open cannot be joined to the new ones: they stay as they are.
      */
-    async open(view: GroupView, latest = false) {
+    async readNew(view: GroupView, latest = false) {
       const id = key(view)
       const since = holds(view.group.groupId, view.channel.channelId)
       if (!latest && !store.getState().history.has(id)) await restore(view.group, view.channel.channelId)
@@ -452,6 +455,34 @@ function conversation(
         else if (open) throw error
       }
       caughtUp = view
+    },
+    /**
+     * Shows the newest messages (`readNew`). When that fails and can work later, the channel is asked to read again by
+     * itself. Until the wait its server asked for is over it fails without asking, unless the person did (`hurry`).
+     */
+    async open(view: GroupView, latest = false) {
+      const id = key(view)
+      if (failing && failing.id !== id) {
+        failing.retry.stop()
+        failing = undefined
+      }
+      if (failing?.retry.held()) throw failing.error
+      failing?.retry.stop()
+      try {
+        await this.readNew(view, latest)
+      } catch (error) {
+        if (!current(view)) throw error
+        const retry = failing?.retry ?? readRetry(invalidate)
+        failing = { id, error, retry }
+        retry.failed(error)
+        throw error
+      }
+      if (failing?.id !== id) return
+      failing.retry.stop()
+      failing = undefined
+    },
+    hurry() {
+      failing?.retry.hurry()
     },
     /** Shows the message in the channel at once and empties the draft; the outbox delivers it in the background. */
     send(view: GroupView, text: string, mentions: readonly string[] = []) {
@@ -673,9 +704,19 @@ export function profileGroups(profile: string) {
   }
   // The uncovered channel of the watched Group that its server was last asked to watch instead of another.
   let moved: string | undefined
+  // How far each channel of a Group had come when the server last said so, by a message or as its watch started.
+  const heads = new Map<string, Map<string, string>>()
+  const noteHeads = (groupId: string, channels: unknown) => {
+    if (Array.isArray(channels)) heads.set(groupId, new Map(channels.map((c: GroupWatchReply['channels'][number]) => [c.channelId, c.head])))
+  }
   // The other listed Groups, for their unread counts.
   const others = otherGroups({
-    watch: async (groupId, channelIds) => (await askToWatch(groupId, channelIds)) as Partial<GroupWatchReply> | null,
+    async watch(groupId, channelIds) {
+      const token = generation
+      const reply = (await askToWatch(groupId, channelIds)) as Partial<GroupWatchReply> | null
+      if (token === generation) noteHeads(groupId, reply?.channels)
+      return reply
+    },
     note: noteCoverage,
     unwatch: (groupId) => void request('groups.unwatch', { groupId }).catch(() => {}),
     read: (groupId) => call('groups.info', { groupId }),
@@ -800,6 +841,8 @@ export function profileGroups(profile: string) {
         const shown = state().view
         chat.store.setState({ live: liveFor(shown?.group.groupId === target ? shown.channel.channelId : undefined) })
         const here = shown?.group.groupId === target
+        const known = heads.get(target)
+        noteHeads(target, channels)
         // What came while nothing watched is read once: the Group's details unless they are still the same, which reads
         // the channel too, how far it was read elsewhere, and what an ownership offer came to.
         const missed = interrupted
@@ -807,17 +850,23 @@ export function profileGroups(profile: string) {
         // What could not be read on the way is read now.
         opening()
         state().resumeOwed('back')
+        // A message in another channel does not change the Group's revision: their counts are read for it, once.
+        const further = channels.some(({ channelId, head }) => {
+          const before = known?.get(channelId)
+          return channelId !== shown?.channel.channelId && (before === undefined ? missed : before !== head)
+        })
         const details = missed && here && (revision === undefined || revision !== shown.group.revision)
         // Messages that arrived between the first read and the watch's start are read now, after the shown head.
         if (!details && here && covered.has(shown.channel.channelId)) chat.invalidate()
-        if (!missed) return
-        if (details) {
+        if (missed && details) {
           behind = shown.group.revision
-          void state().reread()
-        } else
+          void state().reread('told')
+        } else if (missed)
           for (const { channelId, maxRead } of channels)
             if (maxRead !== undefined) changed({ groupId: target, channelId, reason: 'read', maxRead })
-        state().bumpTransferSignal()
+        // Reading the Group again brings the counts too.
+        if (further && !state().refreshing) others.read(target)
+        if (missed) state().bumpTransferSignal()
       },
       (error: unknown) => {
         if (outdated()) return
@@ -829,7 +878,7 @@ export function profileGroups(profile: string) {
         // Not one of these channels any more: as when a running watch ends for it.
         if (code === 'access_denied') return changed({ groupId: target, reason: 'ended', error: code })
         // The Group changed since its channels were read: the next watch asks for those it has now.
-        if (code === 'stale_revision') void state().reread()
+        if (code === 'stale_revision') void state().reread('told')
         const full = code === 'limit'
         chat.store.setState({ live: full ? 'full' : 'reconnecting' })
         if (full) waitForWord()
@@ -972,6 +1021,11 @@ export function profileGroups(profile: string) {
     }
     // What an ended watch could not cover says nothing about the next one.
     if (event.reason === 'ended') noteCoverage(event.groupId)
+    if (event.reason === 'message') {
+      const known = heads.get(event.groupId)
+      const before = known?.get(event.channelId)
+      if (known && (before === undefined || BigInt(event.head) > BigInt(before))) known.set(event.channelId, event.head)
+    }
     if (event.groupId !== watching) {
       others.changed(event)
       // An answer to an ownership offer is a message there, and has to be handled within a minute.
@@ -1011,7 +1065,7 @@ export function profileGroups(profile: string) {
       })
       if (updated) {
         useGroupsStore.setState({ groups })
-        if (hadUnread) void state().reread()
+        if (hadUnread) void state().reread('told')
       }
     } else if (event.reason === 'revision') {
       if (covered) covered = afterRevision(covered, event)
@@ -1020,7 +1074,7 @@ export function profileGroups(profile: string) {
         // Deleted, or this person is no longer let in: nothing of it is shown while the Group is read again.
         void state().refresh()
         chat.forgotten({ groupId: event.groupId, channelId: view.channel.channelId })
-      } else void state().reread()
+      } else void state().reread('told')
     }
     else if (event.error === 'unwatched') {
       clearWatchRetry()

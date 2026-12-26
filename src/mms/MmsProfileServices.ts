@@ -151,6 +151,7 @@ import { ExtensionCatalogService } from './extensions/ExtensionCatalogService'
 import { ExtensionInstallerService } from './extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from './extensions/ExtensionIntegrationBridge'
 import { ExtensionSecrets } from './extensions/extensionSecrets'
+import { ExtensionAccounts } from './extensions/extensionAccounts'
 import type { ExtensionDomainServices } from './extensions/registerMethods'
 import { ExtensionMediaLeaseStore } from './extensions/ExtensionMediaLeaseStore'
 import { ExtensionPanelError, ExtensionPanelSessionService, type ExtensionMcpSessionMeta, type ExtensionPanelDispatch, type ExtensionPanelOwner, type ExtensionPanelToolInfo } from './extensions/ExtensionPanelSessionService'
@@ -160,7 +161,7 @@ import type { ExtensionPanelDomainServices } from './extensions/registerPanelMet
 import { isRecordRunning } from './extensions/ExtensionInstallerService'
 import { bindExtensionToolHost, isPersonMessage, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
 import { ownBotOf, ownBotOfFamily } from '../shared/threadLineage'
-import type { ExtensionsChangedEventData, InstalledExtensionRecord } from '../shared/extensions/types'
+import { EXTENSION_ACCOUNT_CHECK_METHOD, type ExtensionsChangedEventData, type InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
 import type { SshRecordView } from '../shared/net/local'
 import type { ProfileHost } from './profiles/ProfileHost'
@@ -3793,6 +3794,15 @@ export class MmsProfileServices {
         emitChanged({ extensionIds: [], reason: 'catalog' })
       }
     })
+    const accounts = new ExtensionAccounts({
+      secrets,
+      getRecord: (extensionId) => store.getInstalled(extensionId),
+      isActive: (record) => installer?.isGenerationActive(record.extensionId, record.generation) === true,
+      askExtension: (extensionId, serverId, params, signal) => this.mcpManager.requestExtension(`ext:${extensionId}:${serverId}`, EXTENSION_ACCOUNT_CHECK_METHOD, params, signal),
+      // Running servers keep the old value until they restart: close them so the next call starts with the new one.
+      changed: (extensionId) => bridge.reconcile('settings', [extensionId]),
+      statusChanged: (extensionId) => emitChanged({ extensionIds: [extensionId], reason: 'settings' })
+    })
     installer = new ExtensionInstallerService({
       store,
       catalog,
@@ -3801,13 +3811,15 @@ export class MmsProfileServices {
       // Leases and media end first (synchronously, before anything waits), then the servers are awaited to exit: no read
       // admitted before the fence can hand bytes over while the MCP processes stop.
       teardown: async (extensionId, reason, generation) => {
+        accounts.cancelConnect(extensionId)
         await this.extensionPanels?.panels.teardownExtension(extensionId, generation, reason)
         await bridge.teardown(extensionId)
       },
       reconcile: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
-      deleteSecrets: (extensionId, slots) => secrets.deleteSlots(extensionId, slots),
+      deleteSecrets: (extensionId) => accounts.forget(extensionId),
       // Uninstall with its data: panel session files go too, so a reinstall never reopens an old session.
-      deleteSessions: (extensionId) => this.extensionPanels?.panels.deleteExtensionSessions(extensionId) ?? Promise.resolve()
+      deleteSessions: (extensionId) => this.extensionPanels?.panels.deleteExtensionSessions(extensionId) ?? Promise.resolve(),
+      forgetInBots: (extensionId) => this.personalBots?.forgetExtension(extensionId)
     })
     this.skillsRegistry.setExtensionSkillProvider(bridge)
     this.mcpRegistry.setExtensionServerProvider(bridge)
@@ -3823,6 +3835,7 @@ export class MmsProfileServices {
     )
     this.extensionPanels = this.createExtensionPanels(homeDir, store, bridge, installer)
     this.platform.onDispose(() => {
+      accounts.dispose()
       this.skillsRegistry.setExtensionSkillProvider(undefined)
       this.mcpRegistry.setExtensionServerProvider(undefined)
       this.mcpManager.setExtensionLaunchResolver(undefined)
@@ -3835,6 +3848,7 @@ export class MmsProfileServices {
       catalog,
       installer,
       secrets,
+      accounts,
       bridge,
       ready,
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),

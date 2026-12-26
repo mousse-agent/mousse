@@ -5,7 +5,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { createProfileBotMemory } from '../../../src/mms/bots/memory/profileMemory'
 import { GROUP_WORDS_LOST } from '../../../src/mms/bots/store/BotStore'
@@ -16,6 +16,9 @@ import { questionAsksOf } from '../../../src/shared/bots/personal/questions'
 import type { BotTurnPayload } from '../../../src/mms/run/types'
 import { osVault } from '../../fixtures/osVault'
 import { botFixture, createBot, finish, flush, payloadOf, start, type BotFixture } from '../../bots/botFixture'
+
+// Bots answer in a Group only in a build with Groups.
+vi.mock('../../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
 
 const hex = (c: string) => c.repeat(32)
 const ASKED = 'canary-asked'

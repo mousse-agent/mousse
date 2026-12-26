@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { ME, type Person } from '../../shared/accessByPerson'
+import { ME, type Person, type PersonId } from '../../shared/accessByPerson'
 import { NetError, type NodeId } from '../../shared/net/index'
 import {
   isLevel,
@@ -18,6 +18,7 @@ import {
   type PersonRow
 } from '../../shared/people'
 import { withRealName } from '../bridge/deviceNicknames'
+import { clearDeviceRules, deviceActivityOf } from '../bridge/deviceActivity'
 import type { PeerRow } from '../bridge/peers'
 import { pairingsOf, removeDevice } from '../bridge/routed/deviceRuns'
 import type { MmsProfileServices } from '../MmsProfileServices'
@@ -57,6 +58,17 @@ function parseChange(value: unknown): PeopleChange {
   }
 }
 
+function personIn({ person, ...rest }: Record<string, unknown>): PersonId {
+  if (!isPersonId(person) || Object.keys(rest).length) throw bad('person is one of the listed people.')
+  return person
+}
+/** One rule, by its thread and its id together; undefined for all of them. */
+function ruleIn(threadId: unknown, ruleId: unknown): { threadId: string; ruleId: string } | undefined {
+  if (threadId === undefined && ruleId === undefined) return undefined
+  if (typeof threadId !== 'string' || !threadId || typeof ruleId !== 'string' || !ruleId) throw bad('A rule is named by its thread and its id.')
+  return { threadId, ruleId }
+}
+
 /**
  * The people this computer knows and their devices (`people.*`), for its own windows and `mousse-cli`, and for another
  * computer. Who may ask is the gate's (`PersonAccess`: Full to read, the owner's own to change); it is asked again here
@@ -74,6 +86,12 @@ export class PeopleHost {
   async handle(caller: NodeId | undefined, method: PeopleMethod, params: Record<string, unknown>): Promise<unknown> {
     if (method === 'people.list') return this.list(caller)
     if (method === 'people.ends') return this.ends(caller, parseChange(params.change))
+    if (method === 'people.activity') return deviceActivityOf(this.records(caller), personIn(params))
+    if (method === 'people.clearRules') {
+      const { threadId, ruleId, ...whose } = params
+      this.requireMine(caller)
+      return clearDeviceRules(this.records(caller), personIn(whose), ruleIn(threadId, ruleId))
+    }
     const run = this.chain.then(this.work(caller, method, params))
     this.chain = run.catch(() => undefined)
     return run
@@ -96,6 +114,17 @@ export class PeopleHost {
   /** Refuses a caller that is not one of this computer's paired computers, before anything is looked up. */
   admit(caller: NodeId): void {
     if (!this.isComputer(caller)) throw notAComputer()
+  }
+
+  /** What the audit and the rules of this computer are read from, for `caller`. */
+  private records(caller: NodeId | undefined): Parameters<typeof deviceActivityOf>[0] {
+    const { services } = this
+    const runtime = services.net.openedRuntime()
+    if (!runtime) throw new DomainRpcError('disabled', 'Turn networking on first.')
+    const { peers } = services
+    // Another computer hears each device's own name, never a nickname given on this computer.
+    const name = (node: NodeId): string => (caller === undefined ? peers.name(node, 'another computer') : peers.realName(node, 'another computer'))
+    return { services, runtime, now: Date.now(), name, afar: caller !== undefined }
   }
 
   private isMine(caller: NodeId | undefined): boolean {
@@ -288,7 +317,7 @@ export class PeopleHost {
 }
 
 /** Reads a NetError of an owner function as the refusal it is: it changed nothing. */
-function asRefusal(error: unknown): unknown {
+export function asRefusal(error: unknown): unknown {
   return error instanceof NetError ? new DomainRpcError(error.code, error.message || 'That was not changed.', error.details) : error
 }
 

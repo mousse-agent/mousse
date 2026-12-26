@@ -614,6 +614,12 @@ function withExtensions(extensions: readonly string[] | undefined): { extensions
   return ids ? { extensions: ids } : {}
 }
 
+/** The manifest without the extensions `off`. */
+export function withoutExtensions(manifest: BotManifest, off: ReadonlySet<string>): BotManifest {
+  const { extensions, ...rest } = manifest
+  return { ...rest, ...withExtensions(extensions?.filter((id) => !off.has(id))) }
+}
+
 /** An extension connection's switch id (`BotStore.disabledPermissions`): `extension:<extensionId>`. */
 export const BOT_EXTENSION_SWITCH = 'extension:'
 

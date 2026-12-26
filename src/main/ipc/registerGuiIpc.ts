@@ -28,7 +28,6 @@ import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
-import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
@@ -340,7 +339,6 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...NET_ENGINE_LOCAL_METHODS,
   ...ROLLOUT_METHOD_LIST,
   ...BRIDGE_HUB_LOCAL_METHODS,
-  ...BRIDGE_ACTIVITY_METHODS,
   'threads.senders',
   ...BRIDGE_LISTS_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
@@ -361,6 +359,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'projects.open',
   ...PEOPLE_METHODS,
   'devices.read',
+  'devices.way',
   ...BUG_REPORT_METHODS,
   ...VOICE_LEARNING_METHODS,
   ...SPEECH_HOST_METHODS,
@@ -4067,6 +4066,7 @@ export function registerGuiIpc(
     }
   })
 
+  registerHandler('app:flushStorage', (event) => event.sender.session.flushStorageData())
   registerHandler('app:gitSetup', () => guiMms.gitPrerequisite)
   registerHandler('app:installGit', (event) => {
     if (event.senderFrame !== event.sender.mainFrame || !BrowserWindow.fromWebContents(event.sender)) {
