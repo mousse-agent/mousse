@@ -1308,7 +1308,9 @@ export class GroupService {
     guard?: GroupSendGuard
   ): Promise<T> {
     const renewed = { read: false, request: false }
-    let sent = input
+    // Even a device with one private server may be adding a device that knows several.
+    const deviceList = op === 'groups.devices' && (input as { action: string }).action === 'list'
+    let sent = deviceList ? { ...(input as object), includeServer: true } : input
     for (;;) {
       try {
         const { result, events } = await session.call(op, sent, requireChat, valid, guard)
@@ -1316,6 +1318,11 @@ export class GroupService {
         return result
       } catch (error) {
         if (!(error instanceof Refused)) throw error
+        // Older clients reject the extra field. Only repeat this read, never drop the server from an add.
+        if (deviceList && sent !== input && error.code === 'invalid_request') {
+          sent = input
+          continue
+        }
         const part = error.unsent ? 'read' : 'request'
         const refuse = (code: string) => (error.unsent ? new Unsent(code) : failure(code))
         const [event] = error.events

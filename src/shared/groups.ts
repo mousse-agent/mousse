@@ -429,6 +429,8 @@ export type GroupDevice = { deviceId: string; current: boolean; revoked: boolean
 /** A device of this member asking to be added, shown with its comparison code. */
 export type DeviceRequest = { requestId: string; comparison: string; expires: number }
 export type DeviceList = Group & {
+  /** Private server key fingerprint. Pass it unchanged to the new device. */
+  server?: string
   group: string
   memberId: string
   devices: GroupDevice[]
@@ -439,7 +441,7 @@ export type DevicesInput =
   | (Group & { action: 'list'; cursor?: string; revoked?: boolean })
   | (Edit & { action: 'approve'; requestId: string })
   | (Edit & { action: 'revoke'; deviceId: string })
-  | { action: 'add'; operationId: string; group: string; memberId: string }
+  | { action: 'add'; operationId: string; group: string; memberId: string; server?: string }
 export type DevicesResult =
   | DeviceList
   | (Revision & { deviceId: string })

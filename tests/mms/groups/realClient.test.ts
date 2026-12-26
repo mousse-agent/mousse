@@ -27,7 +27,7 @@ describe('the provisioned key file', () => {
   })
 })
 
-function provision(home: string) {
+function provision(home: string, extraServerKey?: string) {
   const dir = join(home, 'groups')
   mkdirSync(dir, { mode: 0o700 })
   const group = randomBytes(16).toString('hex')
@@ -44,10 +44,14 @@ function provision(home: string) {
       address: '127.0.0.1:9',
       serverKey: server.getPublicKey('hex', 'uncompressed'),
       spki: randomBytes(32).toString('hex'),
-      groups: [group]
+      groups: [group],
+      servers: extraServerKey
+        ? [{ address: '127.0.0.1:10', ca: 'second.der', serverKey: extraServerKey, spki: randomBytes(32).toString('hex') }]
+        : undefined
     })
   )
   file('ca.der', randomBytes(64))
+  if (extraServerKey) file('second.der', randomBytes(64))
   file(group + '.key', secret32(owner.getPrivateKey()))
 }
 
@@ -115,6 +119,22 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       )
     } finally {
       await groups.close()
+    }
+  }, 20000)
+
+  it('opens a two-server profile and refuses an ambiguous or unknown destination before adding a device', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'spaces-servers-'))
+    const groups = new GroupService('two', root, vi.fn())
+    try {
+      const second = createECDH('prime256v1')
+      provision(root, second.generateKeys('hex', 'uncompressed'))
+      const add = { action: 'add', operationId: 'add-1', group: randomBytes(16).toString('hex'), memberId: randomBytes(16).toString('hex') } as const
+      await expect(groups.call('groups.devices', add)).rejects.toMatchObject({ code: 'invalid_request' })
+      await expect(groups.call('groups.devices', { ...add, server: '00'.repeat(32) })).rejects.toMatchObject({ code: 'trust_failed' })
+      await expect(groups.capabilities()).resolves.toContain('groups.devices')
+    } finally {
+      await groups.close()
+      rmSync(root, { recursive: true, force: true })
     }
   }, 20000)
 

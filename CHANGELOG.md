@@ -36,6 +36,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
 - A Group channel you were added to while disconnected now gets new messages as soon as you are back. Before, they could stay missing.
 - When a Group's server is busy or away for a moment, its messages, details and unread counts now catch up by themselves. Before, they could stay behind until something else happened.
+- One desktop profile can now open Groups from several private servers and remembers which server each Group uses.
 - Groups show their messages again after the Mousse window is reloaded. Before, every Group could say "Could not load messages" until you hid the window and came back.
 - Voice chat on your computer now also uses the names you listed under "Names to spell right".
 - Names you listed under "Names to spell right" now also work with speech models that take no list. "Tailskill" becomes Tailscale and "Open Code" becomes OpenCode.

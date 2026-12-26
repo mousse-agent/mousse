@@ -47,6 +47,18 @@ support all five operations (`groups.list`, `groups.info`, `groups.channels.info
 Enrollment, invitations, Group settings changes and bot commands are outside
 this adapter.
 
+## Groups on several private servers
+
+One desktop profile can hold Groups on several private servers. Keep the first server in the existing fields of
+`groups/profile.json`. Put additional servers in `servers`, each with its own `address`, `serverKey`, `spki`, `ca`
+(the name of its DER certificate file in that folder) and `groups`. Each provisioned Group needs its own key file.
+The client remembers the server for each Group across restarts. Changing the list of servers does not move a Group.
+
+When the app lists your devices in a private Group, it asks for the server key fingerprint too. An add request
+on another device can name that server in `server`. It must do so if the new device knows more than one private
+server. Hosted Groups use Mousse ID instead. Invitations stay available in a mixed profile, but a Group on a
+loopback address still cannot issue a link.
+
 ## Groups from your other devices
 
 - Plus says which Groups an account has, and lets another device of the account in only while
