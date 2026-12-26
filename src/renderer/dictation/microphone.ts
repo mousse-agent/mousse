@@ -4,7 +4,6 @@ import rnnoiseWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise.wasm?url'
 import rnnoiseSimdWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url'
 import { createLevelMeter, type AudioLevels } from '../speech/audioLevels'
 import primarySpeakerWorkletUrl from '../speech/primarySpeakerWorklet.ts?worker&url'
-import { keepOnSpeakers } from './pcmCapture'
 
 /** The microphone as dictation records it. `stop` releases the device and any audio processing. */
 export interface Microphone {
@@ -160,7 +159,6 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
       void context.close().catch(() => undefined)
       return plainMicrophone(input)
     }
-    keepOnSpeakers(context)
     const source = context.createMediaStreamSource(input)
     const output = context.createMediaStreamDestination()
     const meter = createLevelMeter(context)
