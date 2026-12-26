@@ -26,20 +26,6 @@
       "expiresAt": "2026-12-26T22:56:28.127Z"
     },
     {
-      "task": "groups-stop-personal-turns",
-      "session": "pc-0db3bc-94fcb9",
-      "machine": "pc-0db3bc",
-      "branch": "groups-stop-personal-turns",
-      "paths": [
-        "src/mms/bots/activation/BotEngine.ts",
-        "tests/bots/groupTurnsOff.test.ts",
-        "tests/mms/groups",
-        "docs/group-chats.md"
-      ],
-      "claimedAt": "2026-12-26T21:22:40.550Z",
-      "expiresAt": "2026-12-26T23:22:40.550Z"
-    },
-    {
       "task": "groups-visible-after-reload",
       "session": "pc-0db3bc-0acb5d",
       "machine": "pc-0db3bc",
