@@ -128,7 +128,8 @@ const ENDS: ReadonlyArray<readonly [keyof PersonEnds, string]> = [
   ['messages', 'waiting message'],
   ['goals', 'goal'],
   ['schedules', 'schedule'],
-  ['terminals', 'terminal']
+  ['terminals', 'terminal'],
+  ['editors', 'editor connection']
 ]
 /** "Stops 2 turns and 1 schedule." */
 export function endsText(ends: PersonEnds): string {

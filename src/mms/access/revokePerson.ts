@@ -40,6 +40,7 @@ export function endsOf(services: MmsProfileServices, nodes: readonly NodeId[]): 
   const work = workOf(services, nodes)
   const queued = work.queuedRuns()
   const { chains } = services.runEngine
+  const editors = services.net.editorsOf(nodes) + services.netEngine.editorsOf(nodes)
   return {
     turns: work.turns().filter((run) => !queued.has(run.runId)).length,
     messages:
@@ -48,7 +49,8 @@ export function endsOf(services: MmsProfileServices, nodes: readonly NodeId[]): 
       (services.personalBots?.service.waitingFrom(nodes) ?? 0),
     goals: work.goals().length,
     schedules: work.schedules().length,
-    terminals: services.routedTerminals?.openOf(nodes) ?? 0
+    terminals: services.routedTerminals?.openOf(nodes) ?? 0,
+    ...(editors ? { editors } : {})
   }
 }
 
