@@ -469,7 +469,7 @@ function ToastStack({ rows, notices, onGone }: {
   useEffect(() => { if (focusWithin && !section.current?.contains(document.activeElement)) setFocusWithin(false) })
   const expanded = hovered || focusWithin
   const now = useNow(rows.length > 0)
-  const { at, ...place } = useToastPlacement()
+  const { at, width, ...place } = useToastPlacement()
   const count = rows.filter((row) => !row.leaving).length
   let depth = 0
   return (
@@ -479,7 +479,7 @@ function ToastStack({ rows, notices, onGone }: {
         className={`ui-toaster ui-toast-stack${expanded ? ' is-expanded' : ''}`}
         data-placement={at}
         aria-label="Notifications"
-        style={place}
+        style={{ ...place, '--toast-width': `${width}px` } as CSSProperties}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
         onFocus={() => setFocusWithin(true)}

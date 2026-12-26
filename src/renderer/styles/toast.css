@@ -12,13 +12,14 @@
   z-index: var(--z-floating, 50000);
 }
 
-/* The app's stack; `bottom`, `width` and `max-height` come from toastPlacement.ts. Its children run upwards from the
+/* The app's stack; `bottom`, `max-height` and `--toast-width` come from toastPlacement.ts. Its children run upwards from the
    bottom, so a stack taller than its room starts scrolled to the newest toast. */
 .ui-toast-stack {
   right: 12px;
   display: flex;
   flex-direction: column-reverse;
   box-sizing: content-box;
+  width: var(--toast-width);
   gap: 8px;
   transition: bottom var(--ui-dur-slow, 0.2s) var(--toast-ease);
 }
@@ -52,6 +53,8 @@ html[data-theme='light'] .ui-toaster {
 .ui-toaster-list {
   position: relative;
   display: flex;
+  /* Not the stack's own width, which a scrollbar narrows. */
+  width: var(--toast-width);
   flex-shrink: 0;
   flex-direction: column-reverse;
   gap: 8px;
