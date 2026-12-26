@@ -16,7 +16,7 @@ export interface VoiceConnection {
 export interface ListenRequest {
   modelId: string
   audio: Uint8Array
-  /** Recorded container type, e.g. `audio/webm;codecs=opus`. */
+  /** What kind of sound file it is, e.g. `audio/wav`. */
   mimeType: string
 }
 

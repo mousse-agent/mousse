@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- With no AI connected, commands that need none, such as /new and /usage, can be sent again.
+- Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
 - Messages that arrive as a new Group channel opens now show up right away.
 - Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
@@ -21,6 +23,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
 - A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
 - A message someone else sent, or you sent from another device, now says who it is from, also while it waits, when it joined a running reply and in threads on another computer.
+- This computer no longer limits you to sending 4,096 messages across all your Groups.
+- If the connection drops while setting up a Group, Mousse no longer says it cannot trust the server.
 - A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
 - A Group channel you were added to while disconnected now gets new messages as soon as you are back. Before, they could stay missing.
 - Voice chat on your computer now also uses the names you listed under "Names to spell right".
@@ -664,6 +668,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse opens in a few seconds again when you have many chats and a blocked device. Before, it could hang for half a minute after each start, and once more two minutes later.
 - `mousse-cli --profile <name> config providers add`, `sign-in` and `sign-out` sign one profile in and out from a terminal, also over SSH.
 - Dictation and voice chat from your phone, or on a model of another computer, now show the words while you speak too, and a recording no longer stops after five minutes. When the connection drops for a moment, nothing you said is lost.
+- With an online speech model, your words now appear in pieces while you speak: in the message box, in the pill and in voice chat. A recording can be as long as you like, and stretches where nobody speaks are not sent, so you don't pay for them. A piece that fails is tried again, and when that does not help you keep the rest of your words and Retry hears only what is missing.
+- On a Mac, dictation, voice chat and meeting notes no longer lose words after 30 seconds. Before, that could happen on a slow or busy Mac.
 - Settings → Storage shows how much space files in chats take, by kind, and can remove them from your archived threads. A removed file then says "Removed to free space".
 - On Linux, Mousse connects again a few seconds sooner after "Restart to update", when it runs as a service that starts at login.
 - After a crash or a restart of a frozen Mousse, the window is connected again much sooner. Before, checking a big history could take up to 20 seconds.

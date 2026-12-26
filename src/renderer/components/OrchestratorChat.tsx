@@ -3043,7 +3043,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const composerHeld = firstSendShown && workspacePending
   const composerSendBlocked = preparingSends.has(workspacePendingKey(profileId, activeThreadId))
     ? 'Preparing message…'
-    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : noAi ? 'Connect an AI first' : null)
+    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : null)
   // A file the message can't take is refused as it is attached, with a line naming it above the composer.
   const attachRules = useMemo(() => ({ remote: Boolean(remoteNode), onRefused: setSendError }), [remoteNode])
   const newThreadKey = `${profileId}:${activeThreadId ?? '__blank__'}`
@@ -3083,6 +3083,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const voiceChatSource = useMemo(() => {
     if (!voiceKey) return undefined
     const voicePane = { getState: pane.getState, subscribe: pane.subscribe, closed: () => closedRef.current }
+    const keepIn = (threadId: string | null, text: string, instead?: string) => {
+      flushComposerDraft()
+      keepUnsentWords(threadId, text, instead)
+    }
     // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
     // It resolves once the thread has the message (saved or queued), not when the turn it starts ends: voice chat then
     // sends what is said next at once (voiceTarget.ts). Words that are not sent wait in the composer, once.
@@ -3093,8 +3097,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const keep = () => {
         if (kept) return
         kept = true
-        flushComposerDraft()
-        keepUnsentWords(threadId, text)
+        keepIn(threadId, text)
       }
       const admit = () => {
         admitted = true
@@ -3122,10 +3125,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     })
     const threadId = voiceThreadId
     if (threadId && voiceKey === `thread:${threadId}`) {
-      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voicePane, threadId, send) }
+      return { key: voiceKey, keep: (text: string, instead?: string) => keepIn(threadId, text, instead), target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voicePane, threadId, send) }
     }
+    let follow: { key: string; startedOn: string | null; threadId: string | null } | undefined
     return {
       key: voiceKey,
+      keep: (text: string, instead?: string) => keepIn(follow?.threadId ?? follow?.startedOn ?? null, text, instead),
       target: async () => {
         const { createNewChatVoiceTarget } = await import('../voice/threadVoiceTarget')
         // Started again on the thread a new chat's voice chat made: it follows that thread, under the same key.
@@ -3133,13 +3138,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         // `onThread` names one only when the send makes another.
         const held = voiceFollowRef.current
         const active = pane.getState().activeThreadId
-        const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: active }
-        voiceFollowRef.current = follow
-        return createNewChatVoiceTarget(voicePane, () => follow.threadId, (text, options) =>
-          send(text, options, (made) => { follow.threadId = made }))
+        const now = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: active }
+        voiceFollowRef.current = follow = now
+        return createNewChatVoiceTarget(voicePane, () => now.threadId, (text, options) =>
+          send(text, options, (made) => { now.threadId = made }))
       }
     }
-  }, [voiceKey, voiceThreadId, pane])
+  }, [voiceKey, voiceThreadId, pane, flushComposerDraft])
   const voiceChat = useVoiceChat(voiceChatSource)
 
   return (
@@ -3349,6 +3354,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               onAttachedFilesChange={setAttachedFiles}
               attachmentStatus={preparation.statuses}
               sendBlocked={composerHeld ? null : composerSendBlocked}
+              noAi={noAi && !composerHeld}
               attachRules={attachRules}
               messageLimit={MMS_PROTOCOL_MAX_TEXT_LENGTH}
               voiceMessages={composerHeld ? NO_VOICE_MESSAGES : voiceMessages}
