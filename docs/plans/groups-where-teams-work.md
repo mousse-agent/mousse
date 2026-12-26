@@ -1,6 +1,6 @@
 # Groups: where a team works
 
-**Status:** agreed with the owner on 25 December 2026, and ready to build. Four reviewers read it, and what they found is worked in. Nothing of it is built yet.
+**Status:** agreed with the owner on 25 December 2026, and ready to build. Implementation has started. Section 11 records the foundation chosen for the first proof and what remains untested.
 
 **Who reads this:** whoever is in charge of Groups, called the lead here, and the people and agents who build it with them. It stands on its own. Agents start at section 13 and come back here for the reasons.
 
@@ -464,7 +464,7 @@ Checked with real apps on real devices, not with the tests alone:
 
 ## 11. To prove before the foundation is designed in full
 
-Each is a small throwaway test with a yes or no:
+These six questions guide the first proof. Section 11.6 separates what ran from what remains open.
 
 1. The encryption library (OpenMLS) runs on the phones, and a Group of 100 people with several devices each stays quick. Say what happens at 1,000.
 2. A new member reads the messages up to the making of the link with nobody online, and the newer ones as soon as one device or the bot is.
@@ -473,7 +473,106 @@ Each is a small throwaway test with a yes or no:
 5. A Group bot can be kept to its folders on a Mac and on Linux, so that a message in a channel can't make it read the rest of the disk, or the files of another channel.
 6. A server is restored from a copy made before a removal, with somebody offline. The removed device stays out, and everyone can still read each other.
 
-This part is costly to change once people have real Groups. So it goes through the level 3 process of the [design skill](../../moostack/skills/design/SKILL.md): three proposals from different model families, then a council. **The simplest design that keeps the rules of section 5 wins.**
+### 11.1 Decision for the first proof
+
+On 27 December 2026 the council chose **C, signed logs and a separate key for each channel**, by two votes to one. The server orders the messages. Devices decide who can read them from signed changes. A second machine, called the **keeper**, records changes of access before the server confirms them. It can copy ordinary messages in batches. That distinction is what makes C worth trying on one rented server.
+
+This selects the design to prove. It does not settle the wire format or clear any release check. The original C allowed a join to finish while the keeper slept and let a link alone open history. Both conflict with section 5. The rules below replace those parts of C.
+
+| Proposal | Why build it or pass it over | Votes |
+|---|---|---|
+| A. Every publication goes through an independent journal. Each channel uses MLS. | Strongest answer to a stale server. Every message and file also waits for another machine. Keep its checks on restart and its way of giving history only to the person who joined. | 1 |
+| B. Merge signed changes to membership and use MLS keys for each period of membership. | Reopening without an up-to-date second copy can undo a removal. A link containing the current key also opens messages written after it was made. Keep the separate types for people, computers and programs, and the way a channel determines a bot's access to files. | 0 |
+| C. One ordered Group log, device lists that merge, channel keys sealed separately to each reader. | The chat can catch up from stored records. A change of readers costs work in proportion to the number of devices. The key format needs independent review. | 2 |
+
+The eight marks below, in order, cover ownership, enforcement by shared code, future features, replaceable parts, transition, recovery, confidentiality and proof. **M** means met, **P** partly met and **N** not met. They grade the proposals as written, before the changes here. There is no combined score.
+
+| Reviewer | A | B | C | Choice |
+|---|---|---|---|---|
+| 1 | M M M P M M M P | P P M M M N P P | M P P M P P P P | C |
+| 2 | M M M P M M M M | P P P P P N N P | P P P M M N N P | A |
+| 3 | M M M P M M M P | M P P P P P P M | M M M M P P M P | C |
+
+### 11.2 Who decides
+
+Desktop, phone and bot computers will run the same Rust code from `mousse-spaces`. Server and clients replay the same access rules. These are responsibilities to test separately, regardless of how many crates hold them.
+
+| Part | Owns | Test without |
+|---|---|---|
+| Device key store | Device signing and decryption keys. Only the public keys leave it. | A server |
+| `groups-log` | A pure decision from signed entries about people, roles, channels and which changes require fresh keys | A database or network |
+| `groups-keys` | Sealing, opening and verifying key records for the exact recipients supplied by the log | UI or role policy |
+| `groups-content` | Reading one record and combining changes into the chat | Secrets or a server |
+| `groups-client` | Durable drafts, outgoing work, confirmed receipts, one connection per server and each device's searchable copy | A particular app or transport |
+| `groups-server` | One ordered writer per Group, stored encrypted records, position and retry indexes | Readable message content |
+| Keeper | Independently durable access history, current writer generation and invitation deposits | The serving disk |
+| `groups-push` | Opaque delivery addresses and sealed notifications | The chat database |
+
+**People.** The first signed entry identifies the person. Later entries name the earlier entries they have seen. Adding a device takes the signatures of both the new device and an authorized device, recovery credential or trusted issuer. The same key can never identify a second person. Pairing a computer for thread access adds nothing here. A Plus sign-in may authorize an addition to that person's list, visibly. This is the trust in Plus described in section 12.
+
+A valid removal permanently retires the named device key. A grant by a device removed at the same time falls away, including additions that depend on that grant. An earlier grant the removal already knew about stands. Two valid simultaneous removals both stand. A grant known to precede the removal of its issuer still stands. A later independent grant can admit a new key after seeing the removal. When two devices remove each other, recovery can add a new device. The result must depend only on the signed entries, in either order. Recovery restores the person and their roles. A recovery code cannot silently open the archive. A current reader supplies history to the new device. If no reader or usable copy remains, signing in cannot recreate the lost contents.
+
+**Groups.** A Group starts with a signed first entry, made locally. Each proposed change names its operation ID and the position and hash the author saw. The server checks the author's current authority and orders accepted changes by generation, position and predecessor hash. A grant based on a view before the relevant removal cannot put anyone back. A new grant after the removal can. Retries return the original receipt. Reuse of an ID with different intent is refused. Demotion or removal closes the unused links that depended on that authority.
+
+Each private channel has a separate signed log. Commit its changes by hash in Group order. A participant verifies only the proofs they need. A guest must learn no other channel's name, keys or roster. Losing Group membership ends all channel grants even where the removing admin has no access. Coming back grants no old private access or thread control.
+
+### 11.3 Confirming access and restoring a server
+
+A self-hoster designates a second failure domain during setup. It may be an existing computer running the open keeper, or an always-on service. Plus provides one separately from the Group server. A second folder on the same VPS cannot do this job. A storage service is an option only if it can enforce a single conditional append and durable recovery. Storage alone cannot decide who receives an invitation deposit.
+
+1. The server checks the signed intent, records it as pending and immediately stops affected access on a removal. It serializes competing changes. Pending grants give no rights.
+2. The keeper checks the previous hash and writer generation, records the signed change and its dependencies durably, then returns a receipt. This includes device changes, roles, joins, removals, spent links, private grants and the key records needed to resume. A join and spending its link are one change.
+3. The server records the receipt before saying the change succeeded. If either answer is lost, resume by the same ID. A joiner's device alone is insufficient as the second copy. The joiner may be offline during recovery.
+4. On **every start**, including a normal reboot, prove current state to the keeper with a fresh challenge. During recovery accept only evidence and reconciliation. Ask returning devices for newer signed entries. Check the complete confirmed history, reject gaps and fence the previous writer before opening. Neither an owner override nor a token in a machine image proves freshness. If the keeper has itself rolled back, stay closed until an independent current copy can be established.
+5. Moving follows the same rule. Copy the encrypted data, drain the final difference, then commit the admin-signed new addresses, pins and successor generation once. Before that point the old writer can resume. Afterwards only the destination writes. Keep positions and receipts. Devices follow the signed address chain as in section 3.
+
+**When the keeper sleeps**, changes of access wait. A running server can continue ordinary chat under its current authority only while it can still establish that it is the sole current writer. Local reading and writing continue during a hold. A restart waits for the keeper. For uninterrupted joins and recovery, choose an always-on keeper independent of the inviter. Keep unsynced messages on the sending devices. Report backup lag over a minute to admins. The one-minute recovery target remains unproven during an outage.
+
+**First decision to test.** An older signed list can be genuine and still omit a removal. A disconnected device cannot tell. Test a partition, a restored machine including its memory, an old writer still alive after takeover and a server withholding a confirmed removal. A stale writer must not expose newly submitted content to an old reader. A check after uploading ciphertext under an obsolete key is too late. If C needs the keeper on every publication to meet this requirement, return to A and measure the cost before building dependent features. Do not claim uninterrupted service or silently weaken rule 16.
+
+### 11.4 Keys, links and history
+
+Use established implementations of standard HPKE (RFC 9180) to seal a random channel key separately to each eligible device and bot. The candidate suite uses P-256, HKDF-SHA256 and AES-256-GCM. The maker signs the key record, its channel, the covered log positions, its recipients and its predecessor references. Validate the audience against the logs. Keep content keys, signing keys, notification keys and any future call keys separate. Never export a device's private key.
+
+A removal, lost device, bot departure or new invitation ends the old key's use for new messages. The next sender supplies a fresh key before sending. A private channel needs no help from the admin who removed the member. Concurrent valid keys at the same position must remain readable. Bind each message to its author, operation, channel, key and access history. A stale attempt keeps its intent and ID while the client refreshes access and seals it again. A permanent refusal leaves the person's work available locally.
+
+**One link, one recipient.**
+
+1. Reserve the public channel positions at link creation. An eligible holder prepares encrypted history up to those positions, with the original signatures, excluding private content and revocable shares. Reuse sealed pages where the allowed contents are unchanged. Never include a key that opens later messages.
+2. Put the secret part of the link in its fragment. Place the separately wrapped history key with the keeper. Neither the server's stored copy nor possession of the link alone should open the history. Activate the invitation only after the deposit is durable.
+3. Check the signed invitation, expiry, issuer's current rights, joining person's signed request and proof from their device. Spend the link and admit the winner atomically. Release the wrapped deposit sealed to that device alone. Persist the answer so that an identical authenticated retry after a lost reply recovers it. Refuse a second claimant.
+4. The winner can read the prefix with the inviter offline. A current device or bot in each channel checks the signed join and current rights before providing the missing interval. Verify original authorship at each recorded position. A trusted service can admit a person but cannot issue history keys.
+
+The keeper must release deposits only as agreed. Test expired and spent links, a competing claimant, loss of the winner's response and a post-link message sent before redemption. This design does not automatically recover from unnoticed theft of a channel key. Require an independent protocol review before fixing the format. Reconsider MLS for chat if the review or phone measurements rule out sealed channel keys. Calls retain their own MLS group and media connection.
+
+### 11.5 What crosses a connection
+
+- **Write locally first.** Save the full intent in the encrypted client store before clearing the composer or connecting. In a new Group, create the local identity, first channel and pending messages together. Reopen to the same work. Retry in order using stable IDs. A scheduled message shares its ID across the person's devices. Resolve uncertain results before repeating outside effects.
+- **One WebSocket per server.** Each attached Group has separate permissions, queues and progress. Resume only the affected Group after a gap. Keep one reconnect loop with increasing, randomized pauses after failures. A signal during an attempt survives until it finishes. No healthy polling. Silence in a quiet Group alone cannot prove a move.
+- **One independently readable row.** Sign the outer version, Group, channel, author, ID, key reference, observed log positions, class and sealed body commitment. Keep text, names, file names, links, quotes, reply roots, reactions and fallback content inside. The server sees identifiers, membership, times, size, addresses and who should be alerted. Retain an unsupported row for a newer app. Isolate a damaged row. Unknown essential authority changes stop dependent writes until the client understands them.
+- **Content.** Durable events cover messages, edits, removals, reactions, replies, pins, questions, answers, work, reminders and shares. State records cover names, settings, topics, statuses and work cards. Typing and presence expire. A person's private stream holds read positions, drafts, saved items and schedules. Apply section 4's conflict table. Keep original import attribution separate from the importer's signature. Files use resumable encrypted chunks over HTTPS and become visible after completion.
+- **Computers.** Distinguish a person, a Group computer, a personally hosted installation and a write-only program. Each bot has its own identity. Bind every turn, file tool, extension, subprocess, note and result to the Group, bot and channel. A current signed grant is required before starting work, changing settings, acting externally or sending a result. Only the person's own signed instruction starts work on their device. A revocable share carries a reference, with separate keys. Withdrawal stops future release and queued control. A program can post encrypted records using a channel's public delivery key without any reading key.
+- **Notifications.** Send a signed encrypted preview to an opaque address. The phone checks it against a small separate set of current notification keys and a replay record. Never open the chat database from the notification handler. Use generic text when verification or key access fails. Respect lock-screen privacy. The main app synchronizes the actual message.
+
+### 11.6 Evidence and next checks
+
+| Experiment | Observed | Still to show |
+|---|---|---|
+| OpenMLS 0.10 with SQLite | A bulk addition at 300 devices took 5 ms on Linux and 22 ms on Android emulation. At 3,000 it took 57 and 131 ms. The tested codec rewrote 650 KB or 6.3 MB per message with five old epochs. | Catch-up at 3,000 did not finish on Android. Physical phones and iOS MLS remain unchecked. |
+| Standard HPKE on Linux | Five batches per size, 32 bytes per recipient, all opened and compared. Median serial sealing took 1.96 ms for 4 devices, 204 ms for 400 and 2.04 s for 4,000. Each result used 113 bytes before addressing and framing. | Key generation, opening, signatures, disk and network are outside those timings. Measure the first send after a change on both phones against section 7. |
+| Offline join | An external MLS join worked with current group information. A sealed history sample opened the prefix. | Older information failed after a key change. The sample did not prove one-use admission or the original authorship of the gap. |
+| Concurrent changes and recovery | A one-round signed SQLite model converged in both orders. A stale backup readmitted a removed phone. A current independent copy kept it out. | Real key changes, multiple rounds, two independent machines and loss during confirmation. |
+| Phone previews | Android 15 emulation passed 25 checks with local delivery. A direct call to an iOS extension opened a test preview in 3.5 ms. | Simulated iOS push did not invoke the extension. Real delivery and locked physical phones remain unchecked. |
+| Channel folders | Linux isolated synthetic scopes. The existing Mac profile exposed unrelated temporary files and blocked Git. A more restrictive trial passed the tested commands. | The actual bot still selects files by bot ID. Prove the full path with real provider tools and subprocesses on both systems. |
+
+**First proof, in order.** These are proposed commands for package 4. They do not exist yet. Every denial needs a successful case for an authorized participant.
+
+1. `groups-bench restore` runs a server and keeper on independent machines. Stop either before and after confirmation. Restore an older copy with the confirmer off. Check the receipts, spent link, active writer, withheld removal and surviving readers.
+2. `groups-bench path --both` runs section 10's creation, offline invite, interrupted join, sending, phone catch-up and removal on self-hosted and Plus-like servers. Repeat with a private channel and a Group computer. Check the server, backup, logs and notification payloads for known test words.
+3. `groups-bench devices` repeats on physical phones, including locked delivery, two profiles and a week offline. Check provider and folder isolation on Linux and macOS. Use a test push project for delivery. Ask before any production change.
+4. `groups-bench load` measures section 7 with encryption, including the first message after a membership change, interrupted uploads and a quiet neighbouring Group. Record the observed results even when a target is missed.
+
+**Transition.** Build behind `VITE_MOUSSE_GROUPS_PREVIEW=1` for the team and bench. Keep separate store identities and paths. Leave earlier files intact and refuse incompatible versions. Move the desktop service and phone bridge to the same client before retiring their separate retries and watches. Retire the personal bot bridge before adding the new bots. Inventory any hosted data and get approval before deletion. After package 22 passes, enable both apps together and remove the build switch. Version negotiation and self-hosting stay.
 
 ## 12. Left out, and still open
 
@@ -495,7 +594,7 @@ The foundation leaves room for it: a call gets its own keys from the keys of its
 
 **Known and accepted:**
 
-- A Group is as available as its one server. Backups and moving are what we do about it.
+- A running Group depends on its server. Confirming changes of access and restarting also require the independent copy described in section 11.3.
 - A server that is off doesn't know of a removed device until it is back.
 - All profiles on a computer run as one macOS user, so an agent with full access in one could read another's files. People who don't trust each other use separate macOS accounts. A Group bot is kept to its folders (section 11, test 5).
 - Plus, or somebody who can sign in as a person, could add a device for that person. That is the price of signing in and being done. We say so, and don't claim that Plus can't.
