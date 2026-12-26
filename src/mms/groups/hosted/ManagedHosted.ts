@@ -9,6 +9,7 @@ import type {
   GroupSummary,
   HostedSyncResult
 } from '../../../shared/groups'
+import { groupRetry, type GroupRetry } from '../../../shared/groupRetry'
 import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
 import { groupProfileHasIssuers, groupProfileProvisioned, provisionHostedProfile } from '../pipe'
@@ -171,6 +172,11 @@ export const UNREAD_GROUP_NAME = 'Group from another device'
 const JOIN_AGAIN_MS = 60_000
 const DISCOVERY_PAGE_LIMIT = 64
 const DISCOVERY_MAX_PAGES = 32
+/**
+ * What Plus or the helper says to a list that asking again doesn't change: only a word from Plus, a window or another
+ * sign-in can. Everything else (busy, no answer, one that can't be read) is tried again.
+ */
+const LIST_REFUSED = new Set(['unauthorized', 'unlinked', 'not_linked', 'not_plus', 'unsupported', 'unknown_op', 'invalid'])
 /** How long one create waits for Plus to prepare the Group before it answers `pending`. */
 const SETUP_WAIT_MS = 10_000
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
@@ -524,9 +530,11 @@ export class ManagedHosted {
   private syncInFlight?: Promise<HostedSyncResult>
   private syncInFlightGen?: number
   private syncLast?: Promise<HostedSyncResult>
+  private syncLastGen?: number
   private disposed = false
   dispose() {
     this.disposed = true
+    this.endRetry()
     for (const wake of [...this.waiting]) wake()
     clearTimeout(this.timer)
     this.timer = undefined
@@ -655,13 +663,20 @@ export class ManagedHosted {
   private listedSeq?: number
   /** No list succeeded for this account yet, or a later one failed. */
   private owed = true
-  private catchingUp = false
-  /** Counts what Plus said, also when the number was the same: it is there again. */
-  private words = 0
+  /** The sign-in whose missing list is being read. */
+  private catchingUp?: number
+  /** The pauses between lists that failed. Only there from a failure until a list worked or was refused. */
+  private retry?: GroupRetry
+  /** The last list was refused for good: nothing asks again until something new is heard. */
+  private refused = false
+  /** Counts what is worth asking at once for: a word from Plus, also with the same number, or a window. */
+  private nudges = 0
+  /** A word from Plus that nothing went on with yet, and whether a creation waited for it. */
+  private word?: { making: boolean }
 
   /**
    * What the stream from Plus says. Groups are listed once for each new number, also for one that moved while this
-   * computer was away: it is the first thing said after connecting. A list that failed is owed until the next word.
+   * computer was away: it is the first thing said after connecting. A list that failed is read again by `catchUp`.
    */
   heardFromPlus({ live, seq }: { live: boolean; seq?: number }): void {
     if (this.disposed) return
@@ -669,14 +684,33 @@ export class ManagedHosted {
     if (seq !== undefined) this.heardSeq = seq
     for (const wake of [...this.waiting]) wake()
     if (!live) return
-    this.words++
     this.passDue = true
-    // One that is being made here may be able to go on now, or to open, also when no Group is new.
-    const making = this.unfinished()
-    void this.catchUp().then(() => {
-      if (this.passDue && !this.disposed) this.joinAgain()
-      if (making && !this.disposed) this.child.relist()
-    })
+    this.word = { making: this.word?.making || this.unfinished() }
+    this.nudge()
+    void this.catchUp().then(() => this.goOn())
+  }
+
+  /**
+   * What waited for a word goes on: Groups to join, and one that is being made here, which may be able to go on now, or
+   * to open, also when no Group is new. Once for each word, however often the list is tried.
+   */
+  private goOn(made = false) {
+    const making = made || this.word?.making
+    this.word = undefined
+    if (this.disposed) return
+    if (this.passDue) this.joinAgain()
+    if (making) this.child.relist()
+  }
+
+  private nudge() {
+    this.nudges++
+    this.refused = false
+    this.retry?.wake()
+  }
+
+  private endRetry() {
+    this.retry?.wake()
+    this.retry = undefined
   }
 
   private readonly waiting = new Set<() => void>()
@@ -713,24 +747,36 @@ export class ManagedHosted {
     return this.owed || (this.heardSeq !== undefined && this.heardSeq !== this.listedSeq)
   }
 
+  /** Reads the list until nothing is missing: at once for what is new, and after growing pauses when it failed. */
   private async catchUp(): Promise<void> {
-    if (this.catchingUp) return
-    this.catchingUp = true
+    const gen = this.currentGen()
+    if (this.catchingUp === gen) return
+    this.catchingUp = gen
+    let paused = false
     try {
-      while (!this.disposed && this.transport.linked() && this.behind()) {
+      while (!this.disposed && this.currentGen() === gen && this.transport.linked() && this.behind() && !this.refused) {
         // One that began before this word may have missed what it is about.
-        if (this.syncInFlight) {
+        if (this.syncInFlight && this.syncInFlightGen === gen) {
           await this.syncInFlight.catch(() => undefined)
+          paused = false
           continue
         }
-        const words = this.words
+        // A window can have settled it meanwhile, so what is missing is looked at again after the pause.
+        if (this.retry && !paused) {
+          await this.retry.wait()
+          paused = true
+          continue
+        }
+        paused = false
+        const making = this.unfinished()
         const { synced } = await this.sync()
+        // Not after each try that failed: that would only ask the client, and through the windows Plus, again and again.
+        if (!synced && !this.word) continue
         await this.recheck()
-        // One that failed waits for the next word, unless that came meanwhile.
-        if (!synced && words === this.words) return
+        this.goOn(synced && making)
       }
     } finally {
-      this.catchingUp = false
+      if (this.catchingUp === gen) this.catchingUp = undefined
     }
   }
 
@@ -741,6 +787,7 @@ export class ManagedHosted {
   requestSync(): void {
     if (this.disposed || !this.transport.linked()) return
     this.joinAgain()
+    this.nudge()
     if (this.live) return void this.catchUp()
     void this.sync().then(() => this.recheck())
   }
@@ -784,7 +831,8 @@ export class ManagedHosted {
   /** What a window that opened or came back asks for: the last list while Plus tells every change, else a new one. */
   syncShared(): Promise<HostedSyncResult> {
     this.joinAgain()
-    if (this.live && !this.behind() && this.syncLast) return this.syncLast
+    // A new helper is known by its generation before it says anything: what the last one listed is not its answer.
+    if (this.live && !this.behind() && this.syncLast && this.syncLastGen === this.currentGen()) return this.syncLast
     return this.sync()
   }
 
@@ -795,6 +843,9 @@ export class ManagedHosted {
     this.live = false
     this.heardSeq = this.listedSeq = this.syncLast = undefined
     this.owed = true
+    this.refused = false
+    this.word = undefined
+    this.endRetry()
     this.made.clear()
     this.forgetListed()
     for (const wake of [...this.waiting]) wake()
@@ -843,8 +894,8 @@ export class ManagedHosted {
   /**
    * Read-only discovery from paged `POST /v1/spaces/list` (bounded page limit + cursor cycle guard + `linkGeneration`
    * fence). Syncs only `state === 'active'` entries to `groups.hosted.sync` without generating keys or logging in.
-   * Concurrent calls for the same generation share one. One that failed is owed: it runs at the next word from Plus, or
-   * when a window opens or comes back, never on a timer.
+   * Concurrent calls for the same generation share one. One that failed is owed: `catchUp` tries it again after growing
+   * pauses, or at once at the next word from Plus or when a window opens or comes back, unless it was refused for good.
    */
   sync(): Promise<HostedSyncResult> {
     if (this.disposed) return Promise.resolve({ synced: false, active: 0, pruned: 0, stale: true })
@@ -852,15 +903,26 @@ export class ManagedHosted {
     const gen = this.currentGen()
     if (this.syncInFlight && this.syncInFlightGen === gen) return this.syncInFlight
     const seq = this.heardSeq
+    const nudges = this.nudges
     const run = this.runSync(gen)
-      .then((result) => {
+      .then(({ refused, ...result }): HostedSyncResult => {
         if (this.disposed || this.currentGen() !== gen) return result
         this.owed = !result.synced
         if (result.synced) {
           this.listedSeq = seq
+          this.refused = false
+          this.endRetry()
           // Plus answers, for this account: a pass that could not be had before may be had now.
           if (this.keysOwed) void this.scheduledRefresh()
           this.child.mayWorkNow?.()
+        } else if (refused && nudges === this.nudges) {
+          this.refused = true
+          this.endRetry()
+        } else {
+          this.retry ??= groupRetry()
+          // Something was heard while it ran: that is asked for at once.
+          if (nudges !== this.nudges) this.retry.wake()
+          void this.catchUp()
         }
         return result
       })
@@ -872,13 +934,15 @@ export class ManagedHosted {
       })
     this.syncInFlight = run
     this.syncLast = run
-    this.syncInFlightGen = gen
+    this.syncInFlightGen = this.syncLastGen = gen
     return run
   }
 
-  private async runSync(gen: number): Promise<HostedSyncResult> {
+  /** `refused`: asking again changes nothing. It never leaves this class. */
+  private async runSync(gen: number): Promise<HostedSyncResult & { refused?: boolean }> {
     const stale = (): HostedSyncResult => ({ synced: false, active: 0, pruned: 0, stale: true })
-    const failed = (): HostedSyncResult => ({ synced: false, active: 0, pruned: 0 })
+    const failed = (refused = false) => ({ synced: false, active: 0, pruned: 0, refused })
+    const code = (error: unknown) => String((error as { code?: unknown })?.code)
     if (this.disposed || this.currentGen() !== gen) return stale()
     if (!this.transport.linked()) return failed()
     try {
@@ -889,7 +953,14 @@ export class ManagedHosted {
     }
     const available = await this.availability().catch((): HostedAvailability => 'hosted_unsupported')
     if (this.disposed || this.currentGen() !== gen) return stale()
-    if (available !== 'ready') return failed()
+    if (available !== 'ready') {
+      // Also said while the helper or the client can't answer, which passes. A running client that lacks the operations
+      // stays without them.
+      const running = available === 'hosted_unsupported' && (await this.transport.available().catch(() => false))
+      const known = running ? await this.child.listed().catch((): string[] => []) : []
+      if (this.disposed || this.currentGen() !== gen) return stale()
+      return failed(known.length > 0 && !MANAGED_OPS.every((op) => known.includes(op)))
+    }
     let capabilities: string[]
     try {
       capabilities = await this.child.listed()
@@ -898,7 +969,7 @@ export class ManagedHosted {
       return failed()
     }
     if (this.disposed || this.currentGen() !== gen) return stale()
-    if (!capabilities.includes('groups.hosted.sync')) return failed()
+    if (!capabilities.includes('groups.hosted.sync')) return failed(capabilities.length > 0)
 
     type DiscoveredSpace = {
       spaceId: string
@@ -922,14 +993,15 @@ export class ManagedHosted {
       let reply: SpacesReply
       try {
         reply = await this.transport.post('list', encodeCbor(request))
-      } catch {
+      } catch (error) {
         if (this.disposed || this.currentGen() !== gen) return stale()
-        return failed()
+        return failed(LIST_REFUSED.has(code(error)))
       }
       if (this.disposed || this.currentGen() !== gen) return stale()
       const body = map(reply)
       const items = body?.get(1)
-      if (reply.status !== 200 || !body || !Array.isArray(items)) return failed()
+      if (reply.status !== 200) return failed(reply.status < 500 && LIST_REFUSED.has(String(items)))
+      if (!body || !Array.isArray(items)) return failed()
       // Plus sends top-level key `3: 1` (unsigned int) only when new-device enrollment (auto-bind) is enabled.
       if (page === 0) {
         if (body.get(3) !== 1) {
@@ -986,9 +1058,9 @@ export class ManagedHosted {
       const pruned = typeof result.pruned === 'number' ? result.pruned : 0
       if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete)
       return { synced: true, active: typeof result.active === 'number' ? result.active : active.size, pruned }
-    } catch {
+    } catch (error) {
       if (this.disposed || this.currentGen() !== gen) return stale()
-      return failed()
+      return failed(code(error) === 'unsupported')
     }
   }
 
