@@ -29,18 +29,6 @@
       "expiresAt": "2026-12-25T17:48:46.823Z"
     },
     {
-      "task": "bots-start-quick",
-      "session": "pc-0db3bc-4624d8",
-      "machine": "pc-0db3bc",
-      "branch": "bots-start-quick",
-      "paths": [
-        "src/mms/bots/activation/BotEngine.ts",
-        "tests/bots/botLanes.test.ts"
-      ],
-      "claimedAt": "2026-12-25T08:15:12.497Z",
-      "expiresAt": "2026-12-25T10:15:12.497Z"
-    },
-    {
       "task": "ctrl-enter-latest",
       "session": "pc-0db3bc-0ea098",
       "machine": "pc-0db3bc",
@@ -52,19 +40,6 @@
       ],
       "claimedAt": "2026-12-25T14:26:51.782Z",
       "expiresAt": "2026-12-25T16:26:51.782Z"
-    },
-    {
-      "task": "finish-interrupted-handover",
-      "session": "pc-edd4ed-d201fe",
-      "machine": "pc-edd4ed",
-      "branch": "finish-interrupted-handover",
-      "paths": [
-        "src/mms/net/store/people.ts",
-        "src/mms/bridge/BridgeProfileService.ts",
-        "src/renderer"
-      ],
-      "claimedAt": "2026-12-26T08:26:09.682Z",
-      "expiresAt": "2026-12-26T10:26:09.682Z"
     },
     {
       "task": "handover-ends-editor-connections",
@@ -89,17 +64,6 @@
       ],
       "claimedAt": "2026-12-26T00:12:01.212Z",
       "expiresAt": "2026-12-26T02:50:20.328Z"
-    },
-    {
-      "task": "new-profile-opens",
-      "session": "pc-0db3bc-6c7edd",
-      "machine": "pc-0db3bc",
-      "branch": "new-profile-opens",
-      "paths": [
-        "src/main/mms/PresentationState.ts"
-      ],
-      "claimedAt": "2026-12-25T06:26:26.853Z",
-      "expiresAt": "2026-12-25T08:26:26.853Z"
     },
     {
       "task": "reader-view",
