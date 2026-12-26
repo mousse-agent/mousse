@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHttpsBoundedFetch, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
 import { createHttpsArtifactDownloader, ExtensionInstallerService, type ExtensionInstallerOptions } from '../../src/mms/extensions/ExtensionInstallerService'
@@ -393,6 +394,15 @@ describe('installer (real ZIP packages)', () => {
     await rejectsWithCode(h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority }), 'id_claimed_by_registry')
     const { record } = await h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority, developerOverride: true })
     expect(record).toMatchObject({ trustTier: 'local', status: 'ready', source: { kind: 'local', developerOverride: true } })
+  })
+
+  it('sideloads a ZIP whose files are not compressed, as the extensions repo packs them', async () => {
+    const v1 = release('1.0.0')
+    const file = join(h.root, 'stored.mousse-ext')
+    await writeFile(file, zipSync(unzipSync(v1.zip), { level: 0 }))
+    const { record } = await h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority })
+    expect(record).toMatchObject({ status: 'ready', version: '1.0.0' })
+    expect(await readFile(join(h.store.blobDir(record!.sha256), 'skills/hello/SKILL.md'), 'utf8')).toContain('Say hello.')
   })
 
   it('sideloads exactly the ZIP snapshot it inspected, even if the source file changes meanwhile', async () => {

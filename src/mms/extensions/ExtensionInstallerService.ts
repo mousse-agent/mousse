@@ -1004,16 +1004,20 @@ function openEntryStream(zip: yauzl.ZipFile, entry: yauzl.Entry): Promise<NodeJS
   })
 }
 
+/** Reads with events, not `for await`: yauzl marks an uncompressed entry's stream destroyed before it is read, and `for await` then never ends. */
 async function readEntry(zip: yauzl.ZipFile, entry: yauzl.Entry, maxBytes: number): Promise<Buffer> {
   const stream = await openEntryStream(zip, entry)
   const chunks: Buffer[] = []
   let total = 0
-  for await (const chunk of stream as AsyncIterable<Buffer>) {
-    total += chunk.length
-    if (total > maxBytes) throw new ExtensionInstallError('invalid_manifest', `${MANIFEST_FILE} is too large.`)
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks)
+  return new Promise((resolve, reject) => {
+    stream.on('error', reject)
+    stream.on('end', () => resolve(Buffer.concat(chunks)))
+    stream.on('data', (chunk: Buffer) => {
+      total += chunk.length
+      if (total > maxBytes) reject(new ExtensionInstallError('invalid_manifest', `${MANIFEST_FILE} is too large.`))
+      else chunks.push(chunk)
+    })
+  })
 }
 
 /** Every entry of a folder, validated like ZIP entries. Symbolic links and special files are refused. */
