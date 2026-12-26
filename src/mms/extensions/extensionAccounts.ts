@@ -4,24 +4,28 @@
  *
  * Google accounts sign in with the installed-app loopback flow (RFC 8252): each account brings its own Desktop app key
  * (a Personal-mode OAuth client the person made), Mousse listens on 127.0.0.1 on a free port, opens Google's consent
- * page (the window opens the address this returns), and trades the code for a refresh token with PKCE. Tokens, client
- * secrets and app passwords never leave this module except into the secret store: not in answers, logs or errors.
+ * page (the window opens the address this returns), and trades the code for a refresh token with PKCE. An app password
+ * is tried by the extension itself before it is saved. Tokens, client secrets and app passwords leave this module only
+ * for the secret store, Google and that extension: never in answers, logs or errors.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { checkGoogleKey, normalizeAccountEmail, normalizeAppPassword } from '../../shared/extensions/accountKeys'
-import { extensionSecretName } from '../../shared/extensions/manifest'
+import { extensionSecretName, serverReadingSecret } from '../../shared/extensions/manifest'
 import type {
+  ExtensionAccountCheck,
   ExtensionAccountRow,
   ExtensionAccountsSecret,
   ExtensionAccountsSpec,
   ExtensionAccountsView,
+  ExtensionAppPasswordRequest,
   ExtensionGoogleSignInStartRequest,
   ExtensionSettingContribution,
   ExtensionStoredAccount,
   InstalledExtensionRecord
 } from '../../shared/extensions/types'
+import { logWarn } from '../log/diag'
 import type { ExtensionSecrets } from './extensionSecrets'
 
 export class ExtensionAccountError extends Error {
@@ -109,7 +113,7 @@ export const GOOGLE_ENDPOINTS = {
 
 export type GoogleEndpoints = { auth: string; token: string; revoke: string }
 
-export const NO_ANSWER_MESSAGE = 'No answer from Google. Make sure you signed in with the same Google account that made the key: a Personal key works only for that account.'
+export const NO_ANSWER_MESSAGE = 'No answer from Google. Sign in with the account that made the key. If Google says the app is blocked, ask your company\'s IT to allow it.'
 
 /** A Google OAuth error code (from the redirect or the token endpoint) as a sentence a person can act on. */
 export function googleErrorMessage(code: string): string {
@@ -123,8 +127,9 @@ export function googleErrorMessage(code: string): string {
     case 'redirect_uri_mismatch':
       return 'This key isn\'t a Desktop app key.'
     case 'org_internal':
+      return 'This key only works inside the company that made it. Make the key with the account you want to connect.'
     case 'admin_policy_enforced':
-      return 'Your Google Workspace admin blocks this app. Use an app password instead, or ask your admin.'
+      return 'Your company\'s IT blocks this app. Ask them to allow it.'
     case 'invalid_grant':
       return 'Google no longer accepts this sign-in. Sign in again.'
     default:
@@ -149,19 +154,27 @@ export function emailFromIdToken(idToken: unknown): string | undefined {
 // The service
 // ---------------------------------------------------------------------------------------------------------------------
 
-export type GoogleAccountStatus = NonNullable<ExtensionAccountRow['status']>
+export type AccountStatus = NonNullable<ExtensionAccountRow['status']>
+type GoogleAccount = Extract<ExtensionStoredAccount, { method: 'google' }>
+type Installed = Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>
 
-interface SignInAttempt {
+/** One try at connecting an account: a Google sign-in or an app-password check. At most one runs per extension. */
+interface ConnectAttempt {
   attemptId: string
   extensionId: string
   controller: AbortController
-  result: Promise<{ email: string }>
+  /** Google only: settles once the browser came back and the account is saved. */
+  result?: Promise<{ email: string }>
 }
 
 export interface ExtensionAccountsOptions {
   secrets: ExtensionSecrets
   /** The current installed record, read again before each write (the extension may be gone by then). */
   getRecord: (extensionId: string) => InstalledExtensionRecord | undefined
+  /** Whether the extension runs now. Accounts are added only while it does, so none is written back during an uninstall. */
+  isActive?: (record: InstalledExtensionRecord) => boolean
+  /** Sends `EXTENSION_ACCOUNT_CHECK_METHOD` to one of the extension's own servers and returns its answer. */
+  askExtension: (extensionId: string, serverId: string, params: { key: string; account: ExtensionStoredAccount }, signal: AbortSignal) => Promise<unknown>
   /** Restarts the extension's servers and tells windows (`changed('settings', [extensionId])`). */
   changed: (extensionId: string) => Promise<void>
   endpoints?: GoogleEndpoints
@@ -176,9 +189,13 @@ export interface ExtensionAccountsOptions {
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
 const STATUS_CACHE_MS = 60_000
 const REQUEST_TIMEOUT_MS = 15_000
+/** One account check, with the time the extension's server may take to start. */
+const CHECK_TIMEOUT_MS = 45_000
+const REFUSED_MESSAGE = 'This email and app password were not accepted.'
+const NOT_CHECKED_MESSAGE = 'Couldn\'t check this account. Try again.'
 
 /** The `accounts` setting `key` of `record`, or an error naming why it can't be used. */
-export function accountsSetting(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, key: string): ExtensionSettingContribution & { accounts: ExtensionAccountsSpec } {
+export function accountsSetting(record: Installed, key: string): ExtensionSettingContribution & { accounts: ExtensionAccountsSpec } {
   const setting = (record.manifest.contributes?.settings ?? []).find((item) => item.key === key)
   if (!setting || setting.kind !== 'accounts' || !setting.accounts) throw new ExtensionAccountError('not_accounts_setting', `${record.extensionId} has no accounts setting named '${key}'.`)
   return setting as ExtensionSettingContribution & { accounts: ExtensionAccountsSpec }
@@ -187,8 +204,9 @@ export function accountsSetting(record: Pick<InstalledExtensionRecord, 'extensio
 export class ExtensionAccounts {
   private readonly endpoints: GoogleEndpoints
   private readonly fetch: typeof fetch
-  private readonly attempts = new Map<string, SignInAttempt>()
-  private readonly statusCache = new Map<string, { at: number; statuses: Record<string, GoogleAccountStatus> }>()
+  private readonly attempts = new Map<string, ConnectAttempt>()
+  /** The last answer about each account, and when that check began. */
+  private readonly statuses = new Map<string, { at: number; status: AccountStatus }>()
 
   constructor(private readonly options: ExtensionAccountsOptions) {
     this.endpoints = options.endpoints ?? GOOGLE_ENDPOINTS
@@ -203,58 +221,74 @@ export class ExtensionAccounts {
     return parseAccountsSecret(this.options.secrets.read(extensionSecretName(record.extensionId, key)))
   }
 
-  private async write(extensionId: string, key: string, update: (current: ExtensionAccountsSecret) => ExtensionAccountsSecret): Promise<void> {
+  /** The installed record while accounts can be added to it. */
+  private runningRecord(extensionId: string): InstalledExtensionRecord {
     const record = this.options.getRecord(extensionId)
     if (!record) throw new ExtensionAccountError('not_installed', `${extensionId} is not installed.`)
+    if (this.options.isActive?.(record) === false) throw new ExtensionAccountError('not_running', `Turn ${record.manifest.name} on first.`)
+    return record
+  }
+
+  private async write(record: Installed, key: string, update: (current: ExtensionAccountsSecret) => ExtensionAccountsSecret): Promise<void> {
     accountsSetting(record, key)
-    const next = update(this.read(record, key))
+    const before = this.read(record, key)
+    const next = update(before)
     if (next.accounts.length === 0) this.options.secrets.delete(record, key)
     else this.options.secrets.set(record, key, JSON.stringify(next))
-    await this.options.changed(extensionId)
+    // The change is saved: a server that wouldn't restart must not read as a failed change, nor skip the revoke below.
+    await this.options.changed(record.extensionId).catch(() => logWarn('ExtensionAccounts', `${record.extensionId} could not be restarted after its accounts changed`))
+    for (const account of before.accounts) if (account.method === 'google') await this.revokeUnlessUsed(record, key, account)
   }
 
-  /** Updates one account's cached status after a sign-in (`ok`) or a sign-out (gone). */
-  private markStatus(extensionId: string, key: string, email: string, status: GoogleAccountStatus | undefined): void {
-    const cached = this.statusCache.get(`${extensionId}\u0000${key}`)
-    if (!cached) return
-    const { [email]: _previous, ...rest } = cached.statuses
-    cached.statuses = status ? { ...rest, [email]: status } : rest
+  /** Asks Google to end a sign-in Mousse dropped (best effort), unless a saved account still uses it or its grant. */
+  private async revokeUnlessUsed(record: Installed, key: string, dropped: Pick<GoogleAccount, 'clientId' | 'refreshToken'> & { email?: string }): Promise<void> {
+    // Google ends the whole grant of an account and a key, not one token: another token of the same pair keeps it.
+    const used = this.read(record, key).accounts.some((account) =>
+      account.method === 'google' && account.clientId === dropped.clientId && (dropped.email === undefined || account.email === dropped.email))
+    if (!used) await this.post(this.endpoints.revoke, { token: dropped.refreshToken }).catch(() => undefined)
   }
 
-  /** The accounts without anything secret, with the last status check when one is fresh. */
-  view(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, key: string): ExtensionAccountsView {
+  private statusKey(extensionId: string, key: string, email: string): string {
+    return [extensionId, key, email].join('\u0000')
+  }
+
+  /** Keeps a check's answer, unless the account was connected again after that check began. */
+  private setStatus(id: string, status: AccountStatus, at: number): void {
+    const known = this.statuses.get(id)
+    if (known && known.at > at) return
+    // Not reaching Google says nothing new about the account.
+    this.statuses.set(id, { at, status: status === 'unreachable' && known ? known.status : status })
+  }
+
+  /** The accounts without anything secret, each with the last answer about it. */
+  view(record: Installed, key: string): ExtensionAccountsView {
     accountsSetting(record, key)
     const secret = this.read(record, key)
-    const cached = this.statusCache.get(`${record.extensionId}\u0000${key}`)
-    const statuses = cached && this.now() - cached.at < (this.options.statusCacheMs ?? STATUS_CACHE_MS) ? cached.statuses : {}
     return {
       extensionId: record.extensionId,
       key,
-      accounts: secret.accounts.map((account) => ({
-        email: account.email,
-        method: account.method,
-        isDefault: account.email === secret.default,
-        addedAt: account.addedAt,
-        // A status is Google's answer about a Google sign-in: an account now on an app password has none.
-        ...(account.method === 'google' && statuses[account.email] ? { status: statuses[account.email] } : {})
-      }))
+      accounts: secret.accounts.map((account) => {
+        const status = this.statuses.get(this.statusKey(record.extensionId, key, account.email))?.status
+        return { email: account.email, method: account.method, isDefault: account.email === secret.default, addedAt: account.addedAt, ...(status ? { status } : {}) }
+      })
     }
   }
 
-  /** Tries a token refresh for each Google account (reused for a minute) and returns the view with each status. */
-  async checkStatus(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, key: string): Promise<ExtensionAccountsView> {
+  /** Asks whether each account still works (an answer is reused for a minute) and returns the view with each status. */
+  async checkStatus(record: Installed, key: string): Promise<ExtensionAccountsView> {
     accountsSetting(record, key)
-    const cacheKey = `${record.extensionId}\u0000${key}`
-    const cached = this.statusCache.get(cacheKey)
-    if (!cached || this.now() - cached.at >= (this.options.statusCacheMs ?? STATUS_CACHE_MS)) {
-      const secret = this.read(record, key)
-      const entries = await Promise.all(secret.accounts.flatMap((account) => (account.method === 'google' ? [this.refreshStatus(account).then((status) => [account.email, status] as const)] : [])))
-      this.statusCache.set(cacheKey, { at: this.now(), statuses: Object.fromEntries(entries) })
-    }
+    const at = this.now()
+    await Promise.all(this.read(record, key).accounts.map(async (account) => {
+      const id = this.statusKey(record.extensionId, key, account.email)
+      const known = this.statuses.get(id)
+      if (known && at - known.at < (this.options.statusCacheMs ?? STATUS_CACHE_MS)) return
+      const status = account.method === 'google' ? await this.refreshStatus(account) : (await this.checkAccount(record, key, account)).status
+      this.setStatus(id, status === 'refused' ? 'needs_sign_in' : status, at)
+    }))
     return this.view(record, key)
   }
 
-  private async refreshStatus(account: Extract<ExtensionStoredAccount, { method: 'google' }>): Promise<GoogleAccountStatus> {
+  private async refreshStatus(account: GoogleAccount): Promise<AccountStatus> {
     try {
       const response = await this.post(this.endpoints.token, {
         grant_type: 'refresh_token',
@@ -264,37 +298,71 @@ export class ExtensionAccounts {
       })
       if (response.ok) return 'ok'
       const error = await googleErrorCode(response)
-      if (['invalid_grant', 'invalid_client', 'unauthorized_client', 'deleted_client'].includes(error ?? '')) return 'needs_sign_in'
+      if (['invalid_grant', 'invalid_client', 'unauthorized_client', 'deleted_client', 'admin_policy_enforced'].includes(error ?? '')) return 'needs_sign_in'
       return 'unreachable'
     } catch {
       return 'unreachable'
     }
   }
 
-  async addAppPassword(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, key: string, rawEmail: string, rawPassword: string): Promise<ExtensionAccountsView> {
+  /** Has the extension try an app-password account. Only it knows the mail service, so its one line is what people read. */
+  private async checkAccount(record: Installed, key: string, account: Extract<ExtensionStoredAccount, { method: 'app-password' }>, signal?: AbortSignal): Promise<ExtensionAccountCheck> {
+    const serverId = serverReadingSecret(record.manifest.contributes?.mcpServers, key)
+    const limit = AbortSignal.timeout(CHECK_TIMEOUT_MS)
+    let answer: Partial<ExtensionAccountCheck> | undefined
+    try {
+      if (serverId) answer = await this.options.askExtension(record.extensionId, serverId, { key, account }, signal ? AbortSignal.any([signal, limit]) : limit) as typeof answer
+    } catch {
+      // The server didn't start, didn't answer or doesn't know the request; its error may quote it, so it goes nowhere.
+    }
+    if (answer?.status === 'ok') return { status: 'ok' }
+    const said = typeof answer?.message === 'string' ? answer.message.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+    const message = said && !said.includes(account.appPassword) ? said : undefined
+    return answer?.status === 'refused' ? { status: 'refused', message: message ?? REFUSED_MESSAGE } : { status: 'unreachable', message: message ?? NOT_CHECKED_MESSAGE }
+  }
+
+  /** Connects an account by app password: the extension tries it first, and only a working one is saved. */
+  async connectAppPassword(request: ExtensionAppPasswordRequest): Promise<ExtensionAccountsView> {
+    const record = this.runningRecord(request.extensionId)
+    const { key } = request
     if (!accountsSetting(record, key).accounts.appPassword) throw new ExtensionAccountError('not_supported', 'This extension doesn\'t take app passwords.')
-    const email = normalizeAccountEmail(rawEmail)
-    if (!email) throw new ExtensionAccountError('invalid_email', 'Enter the email address of the Google account.')
-    const appPassword = normalizeAppPassword(rawPassword)
-    if (!appPassword) throw new ExtensionAccountError('invalid_app_password', 'An app password is 16 letters.')
-    await this.write(record.extensionId, key, (current) => upsertAccount(current, { email, method: 'app-password', appPassword, addedAt: new Date(this.now()).toISOString() }))
+    const email = normalizeAccountEmail(request.email)
+    if (!email) throw new ExtensionAccountError('invalid_email', 'Enter the whole email address.')
+    const appPassword = normalizeAppPassword(request.appPassword)
+    if (!appPassword) throw new ExtensionAccountError('invalid_app_password', 'An app password is 16 letters. It isn\'t your Google password.')
+    const attempt = this.begin(record.extensionId, request.attemptId)
+    const { signal } = attempt.controller
+    try {
+      const account = { email, method: 'app-password' as const, appPassword, addedAt: new Date(this.now()).toISOString() }
+      const checked = await this.checkAccount(record, key, account, signal)
+      if (signal.aborted) throw abortReason(signal)
+      if (checked.status !== 'ok') throw new ExtensionAccountError(`account_${checked.status}`, checked.message ?? NOT_CHECKED_MESSAGE)
+      await this.save(record.extensionId, key, account)
+      return this.view(record, key)
+    } finally {
+      this.end(attempt)
+    }
+  }
+
+  /** Saves an account that was just shown to work. */
+  private async save(extensionId: string, key: string, account: ExtensionStoredAccount): Promise<void> {
+    const record = this.runningRecord(extensionId)
+    this.statuses.set(this.statusKey(extensionId, key, account.email), { at: this.now(), status: 'ok' })
+    await this.write(record, key, (current) => upsertAccount(current, account))
+  }
+
+  async setDefault(record: Installed, key: string, rawEmail: string): Promise<ExtensionAccountsView> {
+    const email = rawEmail.trim().toLowerCase()
+    await this.write(record, key, (current) => setDefaultAccount(current, email))
     return this.view(record, key)
   }
 
-  async setDefault(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, key: string, rawEmail: string): Promise<ExtensionAccountsView> {
+  /** Disconnects an account; a Google sign-in is revoked with it. */
+  async remove(record: Installed, key: string, rawEmail: string): Promise<ExtensionAccountsView> {
     const email = rawEmail.trim().toLowerCase()
-    await this.write(record.extensionId, key, (current) => setDefaultAccount(current, email))
-    return this.view(record, key)
-  }
-
-  /** Signs an account out: removes it, then asks Google to revoke its refresh token (best effort). */
-  async remove(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, key: string, rawEmail: string): Promise<ExtensionAccountsView> {
-    const email = rawEmail.trim().toLowerCase()
-    const removed = this.read(record, key).accounts.find((account) => account.email === email)
-    if (!removed) throw new ExtensionAccountError('account_not_found', `${email} isn't connected.`)
-    await this.write(record.extensionId, key, (current) => removeAccount(current, email))
-    this.markStatus(record.extensionId, key, email, undefined)
-    if (removed.method === 'google') await this.post(this.endpoints.revoke, { token: removed.refreshToken }).catch(() => undefined)
+    if (!this.read(record, key).accounts.some((account) => account.email === email)) throw new ExtensionAccountError('account_not_found', `${email} isn't connected.`)
+    this.statuses.delete(this.statusKey(record.extensionId, key, email))
+    await this.write(record, key, (current) => removeAccount(current, email))
     return this.view(record, key)
   }
 
@@ -302,7 +370,8 @@ export class ExtensionAccounts {
    * Starts Sign in with Google: checks the key, listens on 127.0.0.1, and returns Google's consent page address for
    * the window to open. A new start for the same extension cancels the one before it. `finishGoogleSignIn` waits.
    */
-  async startGoogleSignIn(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, request: ExtensionGoogleSignInStartRequest): Promise<{ attemptId: string; authUrl: string }> {
+  async startGoogleSignIn(request: ExtensionGoogleSignInStartRequest): Promise<{ authUrl: string }> {
+    const record = this.runningRecord(request.extensionId)
     const spec = accountsSetting(record, request.key).accounts.google
     if (!spec) throw new ExtensionAccountError('not_supported', 'This extension doesn\'t sign in with Google.')
     let clientId: string
@@ -321,13 +390,20 @@ export class ExtensionAccounts {
       clientSecret = key.clientSecret
     }
 
-    this.cancelGoogleSignIn(record.extensionId)
-    const controller = new AbortController()
+    // Known from here on, so a cancel or a second start that comes before the listener is up still ends this one.
+    const attempt = this.begin(record.extensionId, request.attemptId)
+    const { controller } = attempt
     const scopes = [...new Set([...spec.scopes, 'openid', 'email'])]
     const state = randomBytes(32).toString('base64url')
     const verifier = randomBytes(48).toString('base64url')
     const challenge = createHash('sha256').update(verifier).digest('base64url')
-    const callback = await listenForCallback(state, controller.signal)
+    let callback: Awaited<ReturnType<typeof listenForCallback>>
+    try {
+      callback = await listenForCallback(state, controller.signal)
+    } catch (error) {
+      this.end(attempt)
+      throw error
+    }
     const redirectUri = `http://127.0.0.1:${callback.port}`
     const authUrl = new URL(this.endpoints.auth)
     authUrl.search = new URLSearchParams({
@@ -344,64 +420,68 @@ export class ExtensionAccounts {
     }).toString()
 
     const timer = setTimeout(() => controller.abort(new ExtensionAccountError('timed_out', NO_ANSWER_MESSAGE)), this.options.signInTimeoutMs ?? SIGN_IN_TIMEOUT_MS)
-    const attempt: SignInAttempt = {
-      attemptId: randomUUID(),
-      extensionId: record.extensionId,
-      controller,
-      result: (async () => {
+    attempt.result = (async () => {
+      try {
+        const code = await callback.code
+        const tokens = await this.exchange({ code, clientId, clientSecret, redirectUri, verifier }, controller.signal)
+        const email = emailFromIdToken(tokens.id_token)
+        let saved = false
         try {
-          const code = await callback.code
-          const tokens = await this.exchange({ code, clientId, clientSecret, redirectUri, verifier }, controller.signal)
-          const email = emailFromIdToken(tokens.id_token)
           if (!email) throw new ExtensionAccountError('no_email', 'Google didn\'t say which account signed in. Try again.')
           if (expectedEmail && email !== expectedEmail) throw new ExtensionAccountError('wrong_account', `You signed in as ${email}. Sign in as ${expectedEmail} instead.`)
-          if (controller.signal.aborted) throw abortReason(controller.signal)
           const granted = typeof tokens.scope === 'string' && tokens.scope.trim() ? tokens.scope.trim().split(/\s+/) : scopes
-          await this.write(record.extensionId, request.key, (current) => upsertAccount(current, {
-            email,
-            method: 'google',
-            clientId,
-            clientSecret,
-            refreshToken: tokens.refresh_token,
-            scopes: granted,
-            addedAt: new Date(this.now()).toISOString()
-          }))
-          this.markStatus(record.extensionId, request.key, email, 'ok')
+          if (spec.scopes.some((scope) => !granted.includes(scope))) throw new ExtensionAccountError('missing_access', 'Google didn\'t give all the access this needs. Sign in again and allow everything it asks for.')
+          if (controller.signal.aborted) throw abortReason(controller.signal)
+          await this.save(record.extensionId, request.key, { email, method: 'google', clientId, clientSecret, refreshToken: tokens.refresh_token, scopes: granted, addedAt: new Date(this.now()).toISOString() })
+          saved = true
           return { email }
         } finally {
-          clearTimeout(timer)
-          callback.close()
+          if (!saved) await this.revokeUnlessUsed(record, request.key, { clientId, refreshToken: tokens.refresh_token, ...(email ? { email } : {}) })
         }
-      })()
-    }
+      } finally {
+        clearTimeout(timer)
+        callback.close()
+      }
+    })()
     void attempt.result.catch(() => undefined)
-    this.attempts.set(record.extensionId, attempt)
-    return { attemptId: attempt.attemptId, authUrl: authUrl.toString() }
+    return { authUrl: authUrl.toString() }
   }
 
   /** Waits for the sign-in `startGoogleSignIn` began and returns the account it added. */
   async finishGoogleSignIn(extensionId: string, attemptId: string): Promise<{ email: string }> {
     const attempt = this.attempts.get(extensionId)
-    if (!attempt || attempt.attemptId !== attemptId) throw new ExtensionAccountError('sign_in_not_running', 'This sign-in has ended. Start it again.')
+    if (!attempt?.result || attempt.attemptId !== attemptId) throw new ExtensionAccountError('sign_in_not_running', 'This sign-in has ended. Start it again.')
     // Kept until read, so an answer that came back before this call is not lost.
     try {
       return await attempt.result
     } finally {
-      if (this.attempts.get(extensionId) === attempt) this.attempts.delete(extensionId)
+      this.end(attempt)
     }
   }
 
-  cancelGoogleSignIn(extensionId: string): boolean {
+  private begin(extensionId: string, attemptId: string): ConnectAttempt {
+    this.cancelConnect(extensionId)
+    const attempt: ConnectAttempt = { attemptId, extensionId, controller: new AbortController() }
+    this.attempts.set(extensionId, attempt)
+    return attempt
+  }
+
+  private end(attempt: ConnectAttempt): void {
+    if (this.attempts.get(attempt.extensionId) === attempt) this.attempts.delete(attempt.extensionId)
+  }
+
+  /** Ends the running attempt to connect an account, or only the one named: nothing of it is saved. */
+  cancelConnect(extensionId: string, attemptId?: string): boolean {
     const attempt = this.attempts.get(extensionId)
-    if (!attempt) return false
+    if (!attempt || (attemptId !== undefined && attempt.attemptId !== attemptId)) return false
+    this.end(attempt)
     attempt.controller.abort(new ExtensionAccountError('cancelled', 'Sign-in was cancelled.'))
-    this.attempts.delete(extensionId)
     return true
   }
 
-  /** Ends every sign-in (the daemon is stopping). */
+  /** Ends every attempt (the daemon is stopping). */
   dispose(): void {
-    for (const extensionId of [...this.attempts.keys()]) this.cancelGoogleSignIn(extensionId)
+    for (const extensionId of [...this.attempts.keys()]) this.cancelConnect(extensionId)
   }
 
   private async exchange(input: { code: string; clientId: string; clientSecret: string; redirectUri: string; verifier: string }, signal: AbortSignal): Promise<{ refresh_token: string; id_token?: unknown; scope?: unknown }> {
@@ -513,8 +593,11 @@ async function listenForCallback(state: string, signal: AbortSignal): Promise<{ 
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => resolve())
   })
-  if (signal.aborted) onAbort()
-  else signal.addEventListener('abort', onAbort, { once: true })
+  if (signal.aborted) {
+    onAbort()
+    throw abortReason(signal)
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
   return {
     port: (server.address() as AddressInfo).port,
     code,

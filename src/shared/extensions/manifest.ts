@@ -17,6 +17,7 @@ import {
   type EffectiveAuthorityLocalCommand,
   type EffectiveAuthorityPanelCapabilities,
   type ExtensionAccountsSpec,
+  type ExtensionMcpServerContribution,
   type ExtensionCatalog,
   type ExtensionCatalogSignatureEnvelope,
   type ExtensionCatalogValidation,
@@ -60,6 +61,12 @@ const GOOGLE_SCOPE_PATTERN = /^(?:https:\/\/www\.googleapis\.com\/auth\/[A-Za-z0
 /** Setting kinds whose value lives in the profile secret store (`ext.<extensionId>.<key>`), never in plain settings. */
 export function isSecretSettingKind(kind: string): boolean {
   return kind === 'secret' || kind === 'accounts'
+}
+
+/** The id of the first MCP server whose env or headers read `${secret:<slotKey>}`. */
+export function serverReadingSecret(servers: readonly ExtensionMcpServerContribution[] | undefined, slotKey: string): string | undefined {
+  const reference = `\${secret:${slotKey}}`
+  return servers?.find((server) => Object.values((server.transport === 'stdio' ? server.env : server.headers) ?? {}).some((value) => value.includes(reference)))?.id
 }
 
 /** The profile secret name of an extension's secret slot. */
@@ -397,13 +404,13 @@ const manifestSchema: AnySchema = {
                     properties: {
                       scopes: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true, items: text(256) },
                       setupUrl: text(2048),
-                      helpUrl: text(2048)
+                      note: text(200)
                     }
                   },
                   appPassword: {
                     type: 'object',
                     additionalProperties: false,
-                    properties: { helpUrl: text(2048), note: text(500) }
+                    properties: { createUrl: text(2048), note: text(200), noteUrl: text(2048) }
                   }
                 }
               }
@@ -644,18 +651,19 @@ function checkSecretReferences(errors: string[], where: string, values: Record<s
 }
 
 /** An `accounts` setting offers at least one way in, asks only for Google scopes, and links only to https pages. */
-function checkAccountsSpec(errors: string[], where: string, spec: ExtensionAccountsSpec | undefined): void {
+function checkAccountsSpec(errors: string[], where: string, spec: ExtensionAccountsSpec | undefined, server: string | undefined): void {
   if (!spec || (!spec.google && !spec.appPassword)) {
     errors.push(`${where}: an 'accounts' setting needs accounts.google or accounts.appPassword`)
     return
   }
+  if (spec.appPassword && !server) errors.push(`${where}: accounts.appPassword needs an MCP server that reads this setting, to check an account before it is saved`)
   spec.google?.scopes.forEach((scope, index) => {
     if (!GOOGLE_SCOPE_PATTERN.test(scope)) errors.push(`${where}/accounts/google/scopes/${index}: '${scope}' is not a Google API scope (https://www.googleapis.com/auth/... or https://mail.google.com/)`)
   })
   const links: Array<[string, string | undefined]> = [
     ['google/setupUrl', spec.google?.setupUrl],
-    ['google/helpUrl', spec.google?.helpUrl],
-    ['appPassword/helpUrl', spec.appPassword?.helpUrl]
+    ['appPassword/createUrl', spec.appPassword?.createUrl],
+    ['appPassword/noteUrl', spec.appPassword?.noteUrl]
   ]
   for (const [path, url] of links) {
     if (url === undefined) continue
@@ -711,7 +719,7 @@ function semanticManifestErrors(manifest: ExtensionManifest, contributes: Extens
       need(where, 'secrets', `a${setting.kind === 'accounts' ? 'n accounts' : ' secret'} setting`)
       if (hasDefault) errors.push(`${where}: a ${setting.kind} setting cannot have a default`)
     }
-    if (setting.kind === 'accounts') checkAccountsSpec(errors, where, setting.accounts)
+    if (setting.kind === 'accounts') checkAccountsSpec(errors, where, setting.accounts, serverReadingSecret(contributes.mcpServers, setting.key))
     else if (setting.accounts !== undefined) errors.push(`${where}: only 'accounts' settings take accounts`)
     if (setting.options !== undefined && setting.kind !== 'select') errors.push(`${where}: only 'select' settings take options`)
     if ((setting.minimum !== undefined || setting.maximum !== undefined) && setting.kind !== 'number') errors.push(`${where}: only 'number' settings take minimum/maximum`)

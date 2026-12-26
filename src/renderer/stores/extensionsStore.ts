@@ -2,8 +2,10 @@ import { create } from 'zustand'
 import type {
   EffectiveAuthority,
   ExtensionAccountsView,
+  ExtensionAppPasswordRequest,
   ExtensionCatalogListing,
   ExtensionConnectionsView,
+  ExtensionGoogleSignInStartRequest,
   ExtensionInstallRequest,
   ExtensionManifest,
   ExtensionMediaRequest,
@@ -127,18 +129,17 @@ export interface ExtensionsState {
   updateSettings: (request: ExtensionSettingsUpdateRequest) => Promise<ExtensionSettingsView>
   setSecret: (extensionId: string, slot: string, value: string) => Promise<void>
   deleteSecret: (extensionId: string, slot: string) => Promise<void>
-  /** Reads an `accounts` setting; `check` also asks Google whether each sign-in still works (cached a minute). */
+  /** Reads an `accounts` setting; `check` also asks whether each account still works (cached a minute). */
   loadAccounts: (extensionId: string, key: string, options?: { check?: boolean }) => Promise<ExtensionAccountsView>
   /**
    * Sign in with Google: checks the key, opens Google's page in the browser (`open`), and waits for the person to
-   * come back. A saved account's `email` signs it in again with its own key. Resolves with the account's email.
+   * come back. A saved account's `email` signs it in again with its own key.
    */
-  signInWithGoogle: (
-    request: { extensionId: string; key: string; keyJson?: string; clientId?: string; clientSecret?: string; email?: string },
-    open: (url: string) => void
-  ) => Promise<string>
-  cancelGoogleSignIn: (extensionId: string) => Promise<void>
-  addAppPassword: (request: { extensionId: string; key: string; email: string; appPassword: string }) => Promise<void>
+  signInWithGoogle: (request: ExtensionGoogleSignInStartRequest, open: (url: string) => void) => Promise<void>
+  /** Has the extension try an email and app password; the account is saved only when it works. */
+  connectAppPassword: (request: ExtensionAppPasswordRequest) => Promise<void>
+  /** Ends a sign-in or check this window began; nothing of it is saved. */
+  cancelConnect: (extensionId: string, attemptId: string) => Promise<void>
   setDefaultAccount: (extensionId: string, key: string, email: string) => Promise<void>
   removeAccount: (extensionId: string, key: string, email: string) => Promise<void>
   selectExtension: (extensionId: string | null) => void
@@ -161,6 +162,8 @@ let listSeq = 0
 let catalogSeq = 0
 let sessionsSeq = 0
 let syncSeq = 0
+/** Moves on when the window goes to another profile. */
+let profileSeq = 0
 let lastCatalogQuery: string | undefined
 const mediaInFlight = new Map<string, Promise<ExtensionMediaResponse>>()
 
@@ -186,6 +189,14 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
       set({ error: extensionErrorText(error) })
       throw error
     }
+  }
+
+  /** Shows an answer about accounts, unless the window went to another profile while it was on its way. */
+  const showAccounts = async (answer: Promise<ExtensionAccountsView>): Promise<ExtensionAccountsView> => {
+    const profile = profileSeq
+    const view = await answer
+    if (profile === profileSeq) set((state) => ({ accounts: { ...state.accounts, [accountsKey(view.extensionId, view.key)]: view } }))
+    return view
   }
 
   return {
@@ -343,32 +354,18 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
     },
     loadAccounts: async (extensionId, key, options) => {
       const request = { extensionId, key }
-      const view = options?.check ? await api().accounts.checkStatus(request) : await api().accounts.list(request)
-      set((state) => ({ accounts: { ...state.accounts, [accountsKey(extensionId, key)]: view } }))
-      return view
+      return showAccounts(options?.check ? api().accounts.checkStatus(request) : api().accounts.list(request))
     },
     signInWithGoogle: async (request, open) => {
-      const { attemptId, authUrl } = await api().accounts.startGoogleSignIn(request)
+      const { extensionId, key, attemptId } = request
+      const { authUrl } = await api().accounts.startGoogleSignIn(request)
       open(authUrl)
-      const { email, view } = await api().accounts.finishGoogleSignIn({ extensionId: request.extensionId, key: request.key, attemptId })
-      set((state) => ({ accounts: { ...state.accounts, [accountsKey(request.extensionId, request.key)]: view } }))
-      return email
+      await showAccounts(api().accounts.finishGoogleSignIn({ extensionId, key, attemptId }).then((result) => result.view))
     },
-    cancelGoogleSignIn: async (extensionId) => {
-      await api().accounts.cancelGoogleSignIn({ extensionId })
-    },
-    addAppPassword: async (request) => {
-      const view = await api().accounts.addAppPassword(request)
-      set((state) => ({ accounts: { ...state.accounts, [accountsKey(request.extensionId, request.key)]: view } }))
-    },
-    setDefaultAccount: async (extensionId, key, email) => {
-      const view = await api().accounts.setDefault({ extensionId, key, email })
-      set((state) => ({ accounts: { ...state.accounts, [accountsKey(extensionId, key)]: view } }))
-    },
-    removeAccount: async (extensionId, key, email) => {
-      const view = await api().accounts.remove({ extensionId, key, email })
-      set((state) => ({ accounts: { ...state.accounts, [accountsKey(extensionId, key)]: view } }))
-    },
+    connectAppPassword: async (request) => { await showAccounts(api().accounts.connectAppPassword(request)) },
+    cancelConnect: async (extensionId, attemptId) => { await api().accounts.cancelConnect({ extensionId, attemptId }) },
+    setDefaultAccount: async (extensionId, key, email) => { await showAccounts(api().accounts.setDefault({ extensionId, key, email })) },
+    removeAccount: async (extensionId, key, email) => { await showAccounts(api().accounts.remove({ extensionId, key, email })) },
     selectExtension: (selectedExtensionId) => set({ selectedExtensionId }),
 
     refreshPanelSessions: async () => {
@@ -470,6 +467,7 @@ export function connectExtensionsStore(): () => void {
     catalogSeq += 1
     sessionsSeq += 1
     syncSeq += 1
+    profileSeq += 1
     lastCatalogQuery = undefined
     mediaInFlight.clear()
     useExtensionsStore.setState({

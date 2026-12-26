@@ -560,32 +560,37 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   }
   register({
     method: 'extensions.accounts.list',
+    refs: 'none',
     validate: (params) => accountTarget(params),
     handle: async (services, params) => accountsOf(services).view(requireRecord(services, params.extensionId), params.key)
   })
   register({
     method: 'extensions.accounts.checkStatus',
+    refs: 'none',
     validate: (params) => accountTarget(params),
     handle: (services, params) => accountsOf(services).checkStatus(requireRecord(services, params.extensionId), params.key)
   })
   register({
     method: 'extensions.accounts.startGoogleSignIn',
+    refs: 'none',
     write: true,
     validate: (params) => {
-      const { p, extensionId: id, key } = accountTarget(params, ['keyJson', 'clientId', 'clientSecret', 'email'])
+      const { p, extensionId: id, key } = accountTarget(params, ['attemptId', 'keyJson', 'clientId', 'clientSecret', 'email'])
       return {
         extensionId: id,
         key,
+        attemptId: text(p.attemptId, 'attemptId', { max: 64 })!,
         keyJson: text(p.keyJson, 'keyJson', { optional: true, max: 16 * 1024 }),
         clientId: text(p.clientId, 'clientId', { optional: true, max: 512 }),
         clientSecret: text(p.clientSecret, 'clientSecret', { optional: true, max: 512 }),
         email: text(p.email, 'email', { optional: true, max: 320 })
       }
     },
-    handle: (services, params) => accountsOf(services).startGoogleSignIn(requireRecord(services, params.extensionId), params)
+    handle: (services, params) => accountsOf(services).startGoogleSignIn(params)
   })
   register({
     method: 'extensions.accounts.finishGoogleSignIn',
+    refs: 'none',
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'key', 'attemptId'])
@@ -597,22 +602,28 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     }
   })
   register({
-    method: 'extensions.accounts.cancelGoogleSignIn',
-    write: true,
-    validate: (params) => ({ extensionId: extensionId(domainObject(params, ['profileId', 'extensionId']).extensionId) }),
-    handle: async (services, params) => ({ cancelled: accountsOf(services).cancelGoogleSignIn(params.extensionId) })
-  })
-  register({
-    method: 'extensions.accounts.addAppPassword',
+    method: 'extensions.accounts.cancelConnect',
+    refs: 'none',
     write: true,
     validate: (params) => {
-      const { p, extensionId: id, key } = accountTarget(params, ['email', 'appPassword'])
-      return { extensionId: id, key, email: text(p.email, 'email', { max: 320 })!, appPassword: text(p.appPassword, 'appPassword', { max: 64 })! }
+      const p = domainObject(params, ['profileId', 'extensionId', 'attemptId'])
+      return { extensionId: extensionId(p.extensionId), attemptId: text(p.attemptId, 'attemptId', { max: 64 })! }
     },
-    handle: (services, params) => accountsOf(services).addAppPassword(requireRecord(services, params.extensionId), params.key, params.email, params.appPassword)
+    handle: async (services, params) => ({ cancelled: accountsOf(services).cancelConnect(params.extensionId, params.attemptId) })
+  })
+  register({
+    method: 'extensions.accounts.connectAppPassword',
+    refs: 'none',
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = accountTarget(params, ['attemptId', 'email', 'appPassword'])
+      return { extensionId: id, key, attemptId: text(p.attemptId, 'attemptId', { max: 64 })!, email: text(p.email, 'email', { max: 320 })!, appPassword: text(p.appPassword, 'appPassword', { max: 256 })! }
+    },
+    handle: (services, params) => accountsOf(services).connectAppPassword(params)
   })
   register({
     method: 'extensions.accounts.setDefault',
+    refs: 'none',
     write: true,
     validate: (params) => {
       const { p, extensionId: id, key } = accountTarget(params, ['email'])
@@ -622,6 +633,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.accounts.remove',
+    refs: 'none',
     write: true,
     validate: (params) => {
       const { p, extensionId: id, key } = accountTarget(params, ['email'])

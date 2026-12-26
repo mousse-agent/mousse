@@ -149,15 +149,32 @@ export interface ExtensionSidePanelContribution {
 
 export type ExtensionSettingKind = 'string' | 'boolean' | 'number' | 'select' | 'secret' | 'accounts'
 
-/** How people add an account to an `accounts` setting. */
+/** How people add an account to an `accounts` setting. With both, the app password comes first. */
 export interface ExtensionAccountsSpec {
   /**
    * Sign in with Google, each account with its own Google OAuth client (a Personal-mode Desktop app key the person
    * makes). `scopes` are `https://www.googleapis.com/auth/...` or `https://mail.google.com/`; Mousse adds `openid email`.
+   * `setupUrl` is where the key is made, `note` one line under the steps.
    */
-  google?: { scopes: string[]; setupUrl?: string; helpUrl?: string }
-  /** An email and a 16-letter Google app password, for accounts that can't sign in with a key. */
-  appPassword?: { helpUrl?: string; note?: string }
+  google?: { scopes: string[]; setupUrl?: string; note?: string }
+  /**
+   * An email and a 16-letter Google app password. `createUrl` is where one is made; `note` is one line under the field,
+   * linked to `noteUrl`. Mousse asks the extension whether the account works (`EXTENSION_ACCOUNT_CHECK_METHOD`).
+   */
+  appPassword?: { createUrl?: string; note?: string; noteUrl?: string }
+}
+
+/**
+ * The MCP request Mousse sends to the extension's server that reads `${secret:<key>}`, with `{ key, account }` (an
+ * `ExtensionStoredAccount`): before it saves an app-password account, and later for its status. It is not a tool, so
+ * agents never see it. The server answers with an `ExtensionAccountCheck`.
+ */
+export const EXTENSION_ACCOUNT_CHECK_METHOD = 'mousse/accounts/check'
+
+/** `refused`: the account itself doesn't work. `unreachable`: it couldn't be checked now. `message` is one plain line. */
+export interface ExtensionAccountCheck {
+  status: 'ok' | 'refused' | 'unreachable'
+  message?: string
 }
 
 export interface ExtensionSettingOption {
@@ -744,7 +761,7 @@ export interface ExtensionAccountRow {
   method: 'google' | 'app-password'
   isDefault: boolean
   addedAt: string
-  /** Google accounts after a status check: `needs_sign_in` when Google no longer accepts the saved sign-in. */
+  /** After a check: `needs_sign_in` when the saved sign-in or app password is no longer accepted. */
   status?: 'ok' | 'needs_sign_in' | 'unreachable'
 }
 
@@ -754,14 +771,27 @@ export interface ExtensionAccountsView {
   accounts: ExtensionAccountRow[]
 }
 
-/** Starts Sign in with Google: a new key (`keyJson`, or `clientId` and `clientSecret`) or an account's saved key (`email`). */
+/**
+ * Starts Sign in with Google: a new key (`keyJson`, or `clientId` and `clientSecret`) or an account's saved key (`email`).
+ * The window names each attempt to connect an account (`attemptId`), so it can cancel one before the first answer.
+ */
 export interface ExtensionGoogleSignInStartRequest {
   extensionId: string
   key: string
+  attemptId: string
   keyJson?: string
   clientId?: string
   clientSecret?: string
   email?: string
+}
+
+/** Checks an email and app password and, only when they work, saves the account. */
+export interface ExtensionAppPasswordRequest {
+  extensionId: string
+  key: string
+  attemptId: string
+  email: string
+  appPassword: string
 }
 
 export interface ExtensionSettingsUpdateRequest {

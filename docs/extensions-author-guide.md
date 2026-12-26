@@ -176,23 +176,48 @@ pasting a token. At most one per extension.
   "label": "Accounts",
   "kind": "accounts",
   "accounts": {
+    "appPassword": {
+      "createUrl": "https://myaccount.google.com/apppasswords",
+      "note": "Needs 2-Step Verification",
+      "noteUrl": "https://myaccount.google.com/signinoptions/two-step-verification"
+    },
     "google": {
       "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
       "setupUrl": "https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop",
-      "helpUrl": "https://support.google.com/cloud/answer/15549945"
-    },
-    "appPassword": { "helpUrl": "https://myaccount.google.com/apppasswords" }
+      "note": "If the account has Advanced Protection, use Gmail in the side browser instead."
+    }
   }
 }
 ```
 
-- `google` offers Sign in with Google. Each account brings its own Google key (a Desktop app OAuth client, best made
+- `appPassword`: an email and a 16-letter Google app password. `createUrl` is where the "Create one" link goes; `note`
+  is one line under the field, a link when `noteUrl` is set. Your server must be able to check an account (below).
+- `google`: Sign in with Google. Each account brings its own Google key (a Desktop app OAuth client, best made
   in Google's Personal mode, which needs no verification and keeps sign-ins from expiring); `setupUrl` is where the
-  "Create your Google key" button goes. Mousse runs the sign-in (loopback redirect, PKCE, offline access) and adds
-  `openid email` to your `scopes`, which must be `https://www.googleapis.com/auth/...` or `https://mail.google.com/`.
-- `appPassword` also offers "Use an app password instead": an email and a 16-letter Google app password. `note`
-  replaces the default line under the fields.
+  "Create your Google key" button goes, `note` one line under the steps. Mousse runs the sign-in (loopback redirect,
+  PKCE, offline access) and adds `openid email` to your `scopes`, which must be `https://www.googleapis.com/auth/...` or
+  `https://mail.google.com/`.
+- With both, the dialog asks for an app password, and "Work or school account?" leads to the Google key.
 - Links are `https:` only.
+
+**Checking an account.** Mousse knows nothing about the service behind an app password, so it asks you: before it saves
+an account, and when your extension's page opens, to show **Reconnect** on one that stopped working. It sends an MCP
+request to your first server that reads `${secret:<key>}`. It isn't a tool, so agents never see it:
+
+```json
+{ "method": "mousse/accounts/check",
+  "params": { "key": "accounts", "account": { "email": "x@gmail.com", "method": "app-password", "appPassword": "…", "addedAt": "…" } } }
+```
+
+Sign in once with exactly that account (it may not be saved yet), keep nothing, and answer within 30 seconds:
+
+- `{ "status": "ok" }`: Mousse saves it.
+- `{ "status": "refused", "message": "…" }`: the account doesn't work (a wrong or cancelled password, access turned off).
+- `{ "status": "unreachable", "message": "…" }`: you couldn't tell (no network, a busy service). A saved account keeps
+  the status it had.
+
+`message` is one short plain line, shown in the dialog as it is; never put the password in it. Without a usable answer
+nothing is saved. Google sign-ins are checked by Mousse itself.
 
 Read the value with `"env": { "GMAIL_ACCOUNTS": "${secret:accounts}" }`. It is JSON, written only by Mousse:
 

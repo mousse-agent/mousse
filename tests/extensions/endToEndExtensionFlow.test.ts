@@ -38,7 +38,7 @@ vi.mock('electron', () => ({
 const { ExtensionMediaProxy } = await import('../../src/main/extensions/ExtensionMediaProxy')
 import { main as registryMain } from '../../scripts/build-extension-registry.mjs'
 import { validateExtensionManifest } from '../../src/shared/extensions/manifest'
-import type { EffectiveAuthority, ExtensionRegistryConfig, InstalledExtensionRecord } from '../../src/shared/extensions/types'
+import { EXTENSION_ACCOUNT_CHECK_METHOD, type EffectiveAuthority, type ExtensionRegistryConfig, type InstalledExtensionRecord } from '../../src/shared/extensions/types'
 import { ExtensionStateStore } from '../../src/mms/extensions/ExtensionStateStore'
 import { ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
 import { ExtensionInstallerService, isRecordRunning } from '../../src/mms/extensions/ExtensionInstallerService'
@@ -178,6 +178,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({ id: message.id, result: { tools } })
   } else if (message.method === 'tools/call') {
     send({ id: message.id, result: call(params.name, params.arguments ?? {}, params._meta?.['mousse/session']) })
+  } else if (message.method === 'mousse/accounts/check') {
+    send({ id: message.id, result: { status: 'refused', message: params.key + ' ' + params.account.email } })
   } else if (message.method === 'ping') {
     send({ id: message.id, result: {} })
   } else {
@@ -566,6 +568,14 @@ describe('Mousse Extensions end to end: a packaged video editor', () => {
     expect(JSON.stringify(seen)).not.toContain(AMBIENT)
     // The value is stored under ext.<id>.<slot>.
     expect(secrets.read(`ext.${EXT_ID}.licenseKey`)).toBe(LICENSE)
+  })
+
+  it('carries an account check to the running server, which no agent can call', async () => {
+    const account = { email: 'me@example.com', method: 'app-password', appPassword: 'abcdefghijklmnop', addedAt: '' }
+    await expect(mcp.requestExtension(SERVER_ID, EXTENSION_ACCOUNT_CHECK_METHOD, { key: 'accounts', account })).resolves.toMatchObject({ status: 'refused', message: 'accounts me@example.com' })
+    await expect(mcp.requestExtension(SERVER_ID, 'mousse/unknown', {})).rejects.toThrow('Method not found')
+    await expect(mcp.requestExtension('ext:nobody.else:engine', EXTENSION_ACCOUNT_CHECK_METHOD, { key: 'accounts', account })).rejects.toThrow('No extension server')
+    expect((await mcp.listTools(SERVER_ID)).map((tool) => tool.toolName)).toEqual(['trim_clip', 'get_timeline'])
   })
 
   it('gives an extension only to a bot connected to it, and keeps the bot\'s session its own', async () => {

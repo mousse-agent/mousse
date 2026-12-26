@@ -29,6 +29,7 @@ import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdat
 import { ipcResult } from '../shared/ipcFailure'
 import type {
   ExtensionAccountsView,
+  ExtensionAppPasswordRequest,
   ExtensionCatalogListRequest,
   ExtensionCatalogListResponse,
   ExtensionConnectionsView,
@@ -324,11 +325,13 @@ export interface ExtensionsApi {
     list(request: { extensionId: string; key: string }): Promise<ExtensionAccountsView>
     checkStatus(request: { extensionId: string; key: string }): Promise<ExtensionAccountsView>
     /** Checks the key and returns Google's consent page address, for the window to open. */
-    startGoogleSignIn(request: ExtensionGoogleSignInStartRequest): Promise<{ attemptId: string; authUrl: string }>
+    startGoogleSignIn(request: ExtensionGoogleSignInStartRequest): Promise<{ authUrl: string }>
     /** Waits for the browser sign-in to come back (up to five minutes). */
     finishGoogleSignIn(request: { extensionId: string; key: string; attemptId: string }): Promise<{ email: string; view: ExtensionAccountsView }>
-    cancelGoogleSignIn(request: { extensionId: string }): Promise<{ cancelled: boolean }>
-    addAppPassword(request: { extensionId: string; key: string; email: string; appPassword: string }): Promise<ExtensionAccountsView>
+    /** Has the extension try the account, and saves it only when it works. */
+    connectAppPassword(request: ExtensionAppPasswordRequest): Promise<ExtensionAccountsView>
+    /** Ends a sign-in or check that is running; nothing of it is saved. */
+    cancelConnect(request: { extensionId: string; attemptId: string }): Promise<{ cancelled: boolean }>
     setDefault(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
     remove(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
   }
@@ -459,8 +462,8 @@ const api = {
       checkStatus: request => invoke('extensions:accounts-check-status', request),
       startGoogleSignIn: request => invoke('extensions:accounts-start-google-sign-in', request),
       finishGoogleSignIn: request => invoke('extensions:accounts-finish-google-sign-in', request),
-      cancelGoogleSignIn: request => invoke('extensions:accounts-cancel-google-sign-in', request),
-      addAppPassword: request => invoke('extensions:accounts-add-app-password', request),
+      connectAppPassword: request => invoke('extensions:accounts-connect-app-password', request),
+      cancelConnect: request => invoke('extensions:accounts-cancel-connect', request),
       setDefault: request => invoke('extensions:accounts-set-default', request),
       remove: request => invoke('extensions:accounts-remove', request)
     },

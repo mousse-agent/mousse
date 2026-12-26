@@ -532,19 +532,73 @@
   gap: var(--space-4);
 }
 
-/* An `accounts` setting (ExtensionAccountsGroup): row actions sit in one line; the add dialog is three short steps. */
-.extension-account-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
+/* An `accounts` setting (ExtensionAccountsGroup): one line per account; a long address shortens, its controls never wrap. */
+.extension-account > .settings-item-text {
+  flex: 1 1 0;
+}
+
+.extension-account .settings-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.extension-account > .settings-item-control {
+  flex: none;
+}
+
+.settings-btn.extension-account-reconnect {
+  color: var(--warning);
 }
 
 .extension-account-waiting {
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
-  color: var(--text-secondary);
+}
+
+/* The connect dialog: a label sits close to its field, and the fields a step apart. */
+.extension-account-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
   font-size: var(--settings-fs-small);
+  color: var(--text-secondary);
+}
+
+.extension-account-form > .provider-login-input {
+  margin-bottom: var(--space-8);
+}
+
+.extension-account-form > p {
+  margin: 0;
+}
+
+.extension-account-form > [role='alert'] {
+  margin-top: var(--space-8);
+}
+
+.extension-account-label {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.extension-account-link {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--settings-fs-small);
+  color: var(--text-secondary);
+}
+
+.extension-account-link:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.modal-footer > .extension-account-link {
+  margin-right: auto;
 }
 
 .extension-accounts-step {
@@ -588,6 +642,6 @@
   color: var(--danger);
 }
 
-.extension-accounts-add .provider-login-actions .provider-login-linkbutton {
+.extension-accounts-add .provider-login-actions .extension-account-link {
   align-self: center;
 }

@@ -161,7 +161,7 @@ import type { ExtensionPanelDomainServices } from './extensions/registerPanelMet
 import { isRecordRunning } from './extensions/ExtensionInstallerService'
 import { bindExtensionToolHost, isPersonMessage, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
 import { ownBotOf, ownBotOfFamily } from '../shared/threadLineage'
-import type { ExtensionsChangedEventData, InstalledExtensionRecord } from '../shared/extensions/types'
+import { EXTENSION_ACCOUNT_CHECK_METHOD, type ExtensionsChangedEventData, type InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
 import type { SshRecordView } from '../shared/net/local'
 import type { ProfileHost } from './profiles/ProfileHost'
@@ -3792,6 +3792,14 @@ export class MmsProfileServices {
         emitChanged({ extensionIds: [], reason: 'catalog' })
       }
     })
+    const accounts = new ExtensionAccounts({
+      secrets,
+      getRecord: (extensionId) => store.getInstalled(extensionId),
+      isActive: (record) => installer?.isGenerationActive(record.extensionId, record.generation) === true,
+      askExtension: (extensionId, serverId, params, signal) => this.mcpManager.requestExtension(`ext:${extensionId}:${serverId}`, EXTENSION_ACCOUNT_CHECK_METHOD, params, signal),
+      // Running servers keep the old value until they restart: close them so the next call starts with the new one.
+      changed: (extensionId) => bridge.reconcile('settings', [extensionId])
+    })
     installer = new ExtensionInstallerService({
       store,
       catalog,
@@ -3800,6 +3808,7 @@ export class MmsProfileServices {
       // Leases and media end first (synchronously, before anything waits), then the servers are awaited to exit: no read
       // admitted before the fence can hand bytes over while the MCP processes stop.
       teardown: async (extensionId, reason, generation) => {
+        accounts.cancelConnect(extensionId)
         await this.extensionPanels?.panels.teardownExtension(extensionId, generation, reason)
         await bridge.teardown(extensionId)
       },
@@ -3821,12 +3830,6 @@ export class MmsProfileServices {
       (error: unknown) => console.warn('extensions could not be loaded', error instanceof Error ? error.message : String(error))
     )
     this.extensionPanels = this.createExtensionPanels(homeDir, store, bridge, installer)
-    const accounts = new ExtensionAccounts({
-      secrets,
-      getRecord: (extensionId) => store.getInstalled(extensionId),
-      // Running servers keep the old value until they restart: close them so the next call starts with the new one.
-      changed: (extensionId) => bridge.reconcile('settings', [extensionId])
-    })
     this.platform.onDispose(() => {
       accounts.dispose()
       this.skillsRegistry.setExtensionSkillProvider(undefined)
