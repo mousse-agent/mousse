@@ -105,6 +105,9 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
           await runNetEngineCommand(args)
         } else await (await import('./commands/netEngine')).runNetEngine(args)
         break
+      case 'people':
+        await (await import('./commands/people')).runPeople(args)
+        break
       case 'bridge': {
         const { isBridgeHubCommand, runBridgeHubCommand } = await import('./commands/bridge')
         if (isBridgeHubCommand(args)) {

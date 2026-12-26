@@ -3,7 +3,6 @@
  * other one uses it no more, that connection is gone and it calls by itself, also after both started again.
  */
 import { afterAll, expect, it } from 'vitest'
-import { accessPreset } from '../../../src/shared/net/accessPresets'
 import { stopsLettingIn } from '../linkStateKit'
 import { CHECK_ROUTE, Fabric, ONE_WAY, eventually, rowFor, type Computer } from './harness'
 
@@ -21,8 +20,8 @@ async function allowed(other: Computer, asker: Computer): Promise<void> {
   await fabric.pair(asker, other, { back: false })
   await fabric.connect(other, rowFor(other, asker)!.localId)
   const node = rowFor(asker, other)!.localId
-  await eventually(() => expect(device(asker, other)?.access.there).toMatchObject({ kind: 'level', raise: ['view', 'work', 'full'] }), 20_000)
-  await asker.dispatch('netEngine.access.ask', { node, level: 'work' }, true)
+  await eventually(() => expect(device(asker, other)?.access.there).toMatchObject({ kind: 'level', raise: ['read', 'full'] }), 20_000)
+  await asker.dispatch('netEngine.access.ask', { node, level: 'full' }, true)
   const ask = await eventually(() => {
     const [first] = other.mms.netEngine.status().accessAsks ?? []
     expect(first).toBeTruthy()
@@ -30,7 +29,7 @@ async function allowed(other: Computer, asker: Computer): Promise<void> {
   }, 20_000)
   await other.dispatch(
     'netEngine.access.answer',
-    { node: ask.node, request: ask.request, yes: true, access: accessPreset('work').fields },
+    { node: ask.node, request: ask.request, yes: true, whose: 'me' },
     true
   )
   await eventually(() => expect(asker.mms.netEngine.online(node)).toBe(true), 30_000)

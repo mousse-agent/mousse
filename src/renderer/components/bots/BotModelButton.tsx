@@ -111,7 +111,7 @@ function UsageRing({ left }: { left: number }) {
 }
 
 /**
- * A bot of another computer has its rows there, set from here with Full bot access while that computer is reached;
+ * A bot of another computer has its rows there, set from here with Full while that computer is reached;
  * otherwise the button shows greyed, saying why. Its ring is of the provider it talks on there, as that computer tells it.
  */
 export function BotModelButton({ bot }: { bot: BotSummary }) {
@@ -127,7 +127,7 @@ function BlockedButton({ bot, blocked }: { bot: BotSummary; blocked: string }) {
 }
 
 /**
- * A bot of another computer reached here without Full bot access (Use): its models are set up there, so there is no
+ * A bot of another computer reached here without Full (Use): its models are set up there, so there is no
  * menu, but its ring shows what its computer tells of the provider it talks on, with why the models can't be changed.
  * Until its computer has told anything it is the greyed button.
  */

@@ -16,10 +16,7 @@ export type TerminalEnd =
   /** A person on this computer stopped it. */
   | 'owner_stopped'
   | 'blocked'
-  | 'terminal_off'
-  /** The owner's switch for other computers went off. */
-  | 'setting_off'
-  /** The device lost "Works on threads", or was revoked. */
+  /** Whoever has the device no longer has Full, or it was revoked. */
   | 'access_lost'
   /** Net or Bridge was turned off, or the profile closed. */
   | 'net_off'
@@ -100,9 +97,8 @@ const sleep = (ms: number): Promise<void> =>
  * - **Input.** Numbered calls: each `(computer, terminal, number)` is applied once, in number order, and a
  *   resend of one that was already applied (a reply that got lost) is answered without typing it again.
  *   Calls may be sent without waiting for each reply; they are put back in order here. Held to a steady rate.
- * - **Ending.** A block, the device's terminal switch going off, the owner's switch going off, the device
- *   losing "Works on threads" and Net or Bridge being turned off end every terminal it opened. A device that goes away
- *   keeps them, and shows them again when it is back. Each end is audited with the bytes that went in and out.
+ * - **Ending.** Its person no longer having Full, the device losing "Works on threads" and Net or Bridge being
+ *   turned off end every terminal it opened. A device that goes away keeps them, and shows them again when it is back. Each end is audited with the bytes that went in and out.
  */
 export class RoutedTerminals implements RoutedTerminalsPort {
   private readonly entries = new Map<string, Entry>()
@@ -341,6 +337,10 @@ export class RoutedTerminals implements RoutedTerminalsPort {
   }
 
   // ------------------------------------------------------------------ ending
+
+  openOf(nodes: readonly string[]): number {
+    return [...this.entries.values()].filter((entry) => nodes.includes(entry.node)).length
+  }
 
   /** Ends the terminals of `node` (or, without one, of every computer). Returns how many were stopped. */
   end(reason: TerminalEnd, node?: NodeId): number {

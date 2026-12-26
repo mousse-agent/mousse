@@ -599,6 +599,7 @@ describe('the helper, as the app sees it', () => {
 
     new EngineHost(hostConn, {
       gate: () => undefined,
+      allowed: () => ({ level: 'full', isMe: true }),
       check: () => undefined,
       caller: () => ({ node: 'client' as NodeId }) as never,
       name: () => 'Host',
@@ -1053,6 +1054,7 @@ describe('a value sent with a message, read slower than it comes', () => {
       attach: async (connection) =>
         void new EngineHost(connection, {
           gate: () => undefined,
+          allowed: () => ({ level: 'full', isMe: true }),
           check: () => undefined,
           caller: () => ({ node: 'node' as NodeId, grant: '1' }),
           revoked: () => new AbortController().signal,

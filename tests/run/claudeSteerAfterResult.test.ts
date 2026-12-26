@@ -62,7 +62,7 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
     const thread = d.store.createThread('Steer')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
 
-    const first = d.orch.send('first', false, { threadId: thread.id, clientRequestId: 'turn-1' })
+    const first = d.orch.send('first', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' })
     await waitFor(() => cli.processes.length === 1 && cli.last.inputs.length === 1, 'the first prompt to be read')
     expect(d.orch.steerThreadOrEnqueue(thread.id, 'STEER', { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: true })
     await waitFor(() => cli.last.inputs.length === 2, 'the steer to be pushed')
@@ -117,7 +117,7 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
       // The next prompt goes to the same process, which runs a turn for the old steer first (it may run twice). Only
       // that turn's first frame names the steer.
       t.claude.onInput = null
-      const second = t.d.orch.send('second', false, { threadId: t.thread.id, clientRequestId: 'turn-2' })
+      const second = t.d.orch.send('second', false, { starter: 'local', threadId: t.thread.id, clientRequestId: 'turn-2' })
       await waitFor(() => t.claude.inputs.length === 4, 'the next prompt to be read')
       t.claude.emit(lifecycle(t.steer, 'started'))
       t.claude.answer(t.steer, 'STEERANSWER-1STEERANSWER-2', ['STEERANSWER-1', 'STEERANSWER-2'])

@@ -7,7 +7,8 @@ import { HARNESS_CAP_KEYS, type HarnessCaps } from '../../src/shared/harness/typ
 
 // SPEC §13.2: every capability key has a reader outside the drivers, and that reader is called
 // somewhere. A key nobody reads, or a reader nobody calls, is a promise nothing keeps. Readers live
-// in the run engine and the harness gateway; drivers (and the adapters they wrap) only declare.
+// in the run engine, the harness gateway and the permission modes both sides share; drivers (and the adapters they wrap)
+// only declare.
 const repoRoot = resolve(__dirname, '..', '..')
 const readerRoots = [join(repoRoot, 'src', 'mms', 'run'), join(repoRoot, 'src', 'mms', 'harness')]
 const srcRoot = join(repoRoot, 'src')
@@ -27,7 +28,7 @@ const READERS = {
   contextUsage: ['contextGauge'],
   toolControl: ['toolControlLevel'],
   botControl: ['botControlLevel'],
-  autoPermissionMode: ['autoPermissionModeAvailable'],
+  autoPermissionMode: ['supportedPermissionModes'],
   budgets: ['budgetsLevel'],
   spendLimits: ['spendLimitLevel']
 } satisfies Record<keyof HarnessCaps, string[]>
@@ -50,8 +51,8 @@ function codeLines(source: string): string[] {
 }
 
 describe('capability readers', () => {
-  const runSources = readerRoots.flatMap(sources)
   const allSources = sources(srcRoot)
+  const runSources = [...readerRoots.flatMap(sources), ...allSources.filter(({ path }) => path === 'src/shared/permissionMode.ts')]
 
   it('scans the run engine and gateway sources outside the drivers', () => {
     expect(runSources.some(({ path }) => path === 'src/mms/run/CommandPolicy.ts')).toBe(true)

@@ -21,6 +21,8 @@ import {
   type NetEngineReach,
   type NetEngineStatus
 } from '../../shared/netEngine/local'
+import { ME } from '../../shared/accessByPerson'
+import { isPersonName, type Level, type PeopleView, type Whose } from '../../shared/people'
 import { NET_ENGINE_HELP } from '../help'
 
 /** What a `net-engine` command line asks for, checked before anything connects. */
@@ -29,8 +31,7 @@ export type NetEngineCliRequest =
   | { kind: 'devices' }
   /** `way`: the way the device comes in by to pair. */
   | { kind: 'invite'; way: NetEngineWay }
-  /** `both`: the other computer may use this one too (Connect's "Also let"); unset pairs one way. */
-  | { kind: 'join'; ticket: string; yes: boolean; both: boolean }
+  | { kind: 'join'; ticket: string; yes: boolean }
   | { kind: 'remove'; device: string }
   | { kind: 'addresses'; device: string; routes: string[] }
   | { kind: 'routes'; config: NetEngineRoutesChange; test: boolean }
@@ -121,9 +122,7 @@ export function prepareNetEngineCommand(args: ParsedArgs): NetEngineCliRequest {
         invalid('This link is damaged. Ask for a new one.')
       }
       const yes = args.flags.get('yes')
-      const both = args.flags.get('both')
-      if (both !== undefined && both !== true) invalid('--both takes no value.')
-      return { kind: 'join', ticket: first, yes: yes === true, both: both === true }
+      return { kind: 'join', ticket: first, yes: yes === true }
     }
     case 'remove':
       if (!first || rest.length) invalid('net-engine remove takes one device.')
@@ -497,7 +496,8 @@ async function invite(client: NetEngineCliClient, io: NetEngineCliIO, way: NetEn
       answered.add(approval.request)
       const answer = io.tty ? await io.ask(`Is ${approval.name} (${approval.device}) next to you? [y/N] `) : undefined
       const yes = /^y(es)?$/i.test(answer?.trim() ?? '')
-      await client.request(NET_ENGINE_CLI_METHODS.approve, { request: approval.request, yes })
+      const whose = yes && !approval.person ? await whoseIsIt(client, io, approval.name) : undefined
+      await client.request(NET_ENGINE_CLI_METHODS.approve, { request: approval.request, yes, ...(whose ? { whose: whose.whose } : {}) })
       if (yes) allowed = true
       else io.say(`${approval.name} was not let in.`)
     }
@@ -508,6 +508,29 @@ async function invite(client: NetEngineCliClient, io: NetEngineCliIO, way: NetEn
       return 1
     }
     await io.changed(io.interrupted)
+  }
+}
+
+/**
+ * Whose the other computer is, and what they may do here: me, somebody on the list, or somebody new, who may read. Nothing
+ * typed: nobody's yet.
+ */
+async function whoseIsIt(client: NetEngineCliClient, io: NetEngineCliIO, computer: string): Promise<{ whose: Whose; level: Level } | undefined> {
+  for (;;) {
+    const typed = (await io.ask(`Whose is ${computer}? Type me, or a name: `))?.trim()
+    if (!typed) {
+      io.say('It can do nothing here until you say whose it is: mousse-cli people.')
+      return undefined
+    }
+    if (typed.toLowerCase() === ME) return { whose: ME, level: 'full' }
+    const { people } = await client.request<PeopleView>('people.list', {})
+    const known = people.filter((person) => person.name.toLowerCase() === typed.toLowerCase())
+    if (known.length === 1) return { whose: known[0]!.id, level: known[0]!.level }
+    if (!known.length && isPersonName(typed)) {
+      io.say(`${typed} can read threads here. Change it with mousse-cli people.`)
+      return { whose: { name: typed, level: 'read' }, level: 'read' }
+    }
+    io.say(known.length ? 'More than one person has that name.' : 'A name has up to 64 characters.')
   }
 }
 
@@ -554,9 +577,12 @@ async function join(
   const destination = (entry: NetEngineJoinPreview['destinations'][number]): string =>
     entry.cls === 'relay' ? entry.label : `${entry.label} (${entry.cls})`
   const other = preview.name ?? facts.name ?? 'the computer in this link'
+  // Whose it is says whether it may use this computer too.
+  const whose = await whoseIsIt(client, io, other)
+  const both = !!whose && whose.level !== 'off'
   io.say(
     [
-      request.both
+      both
         ? `Connect to ${other}? It will also be able to use this computer.`
         : `Connect to ${other}? One way: it won't be able to use this computer.`,
       `It will contact: ${preview.destinations.map(destination).join(', ') || 'nothing (no address it can use)'}`
@@ -602,14 +628,14 @@ async function join(
     // Connect approves the destinations listed above (§1.3); nothing of this computer's is shared beyond the LAN.
     const answer = await client.request<{ node: string; status: NetEngineStatus }>(
       NET_ENGINE_CLI_METHODS.join,
-      { ticket: request.ticket, arrival: 'link', ...(confirmed ? { confirmed } : {}), back: request.both },
+      { ticket: request.ticket, arrival: 'link', ...(confirmed ? { confirmed } : {}), ...(whose ? { whose: whose.whose } : {}) },
       engineLimits().cliJoinWaitMs
     )
     const row = answer.status?.devices?.find((device) => device.node === answer.node)
     const name = row?.name ?? preview.name ?? 'the other computer'
     io.emit(
       { node: answer.node },
-      request.both
+      both
         ? `Paired with ${name}. The other direction finishes on its own.`
         : `Paired with ${name}, one way: this computer uses it.`
     )
@@ -680,9 +706,10 @@ async function sshAdd(
       if (!newLabel) invalid('A new profile needs a label.')
     } else invalid('Pick one of the numbers listed.')
   }
+  const whose = io.tty ? await whoseIsIt(client, io, listed.computer || host) : undefined
   const added = await client.request<{ node: string; status: NetEngineStatus }>(
     NET_ENGINE_CLI_METHODS.sshConnect,
-    { routeId, target: request.target, host, user, ...(selector ? { selector } : { newLabel }) },
+    { routeId, target: request.target, host, user, ...(whose ? { whose: whose.whose } : {}), ...(selector ? { selector } : { newLabel }) },
     wait
   )
   const row = added.status?.devices?.find((device) => device.node === added.node)

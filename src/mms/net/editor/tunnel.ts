@@ -53,10 +53,8 @@ import { isHostKey } from './sshConfig'
  * tunnel therefore cannot become an open proxy.
  *
  * **It is shell access.** An SSH login on that server is a shell as the user. So a tunnel follows the rules
- * of a terminal (docs/net/threat-model.md): the device needs "Works on threads", must not be blocked, the
- * owner's switch for other computers must be on, and its own switch, "Editor connections from this device",
- * must be on (off by default). The same checks run again, on every change, for every live tunnel: a block,
- * the switch going off, the owner's switch going off, a lost grant, a revoke and Net being turned off end
+ * of a terminal (docs/net/threat-model.md): the device's person needs Full. It is asked again on every change,
+ * for every live tunnel: a person put below Full, a lost grant, a revoke and Net being turned off end
  * every tunnel of the device at once. Each open and each end is audited, with the bytes that went each way
  * and the path.
  */
@@ -91,8 +89,6 @@ const FORCED_ENDS: ReadonlySet<string> = new Set<TunnelReason>([
   'net_off',
   'blocked',
   'capability',
-  'setting_off',
-  'editor_off',
   'access_lost'
 ])
 
@@ -450,6 +446,7 @@ export interface CheckAnswer {
 type EndReason = TunnelEnd | 'timeout' | 'cancelled' | 'offline'
 
 interface Claim {
+  id: string
   node: NodeId
   link: TunnelLink
   cancelled?: TunnelReason
@@ -465,7 +462,7 @@ export interface ClientTunnel {
   transport?: string
   /**
    * Resolves when the tunnel is over, with why (`closed` for an ordinary end, `offline` when the session was
-   * lost, or the other computer's reason: `blocked`, `editor_off`...). The stream itself only ends.
+   * lost, or the other computer's reason: `blocked`, `limit`...). The stream itself only ends.
    */
   closed: Promise<TunnelFailure>
   close(): void
@@ -483,7 +480,7 @@ export function refusalOf(ask: () => TunnelReason | undefined): TunnelReason | u
   try {
     return ask()
   } catch (error) {
-    return error instanceof AccessRefused && isTunnelReason(error.why) ? error.why : 'capability'
+    return error instanceof AccessRefused && error.why === 'off' ? 'blocked' : 'capability'
   }
 }
 
@@ -534,6 +531,8 @@ export interface EditorTunnelOptions {
 export class EditorTunnels implements SessionTunnelPort {
   private readonly tunnels = new Map<string, Entry>()
   private readonly claims = new Set<Claim>()
+  /** Devices given to somebody else whose programs are still being ended: the next connection waits for that. */
+  private readonly clearing = new Map<NodeId, Promise<void>>()
   private readonly opens = new Map<NodeId, number[]>()
   /** When each device's checks were asked: they have a limit of their own, apart from the opens. */
   private readonly checks = new Map<NodeId, number[]>()
@@ -643,6 +642,8 @@ export class EditorTunnels implements SessionTunnelPort {
           // that the device is done; what a computer says about why it refused or ended matters to the one that asked.
           if (entry?.link === link)
             this.finish(entry, entry.role === 'host' ? 'closed' : message.reason, false)
+          // Given up on while it is still being opened: it opens nothing later.
+          else if (!entry) for (const claim of this.claims) if (claim.id === message.tunnel && claim.link === link) claim.cancelled ??= 'closed'
           return
         }
       }
@@ -698,7 +699,7 @@ export class EditorTunnels implements SessionTunnelPort {
       return refuse('limit')
     }
     // The slot is taken before anything is awaited, so two opens made at once cannot both pass.
-    const claim: Claim = { node, link }
+    const claim: Claim = { id, node, link }
     this.claims.add(claim)
     let socket: Duplex | undefined
     let keys: TunnelHostKey[]
@@ -707,6 +708,8 @@ export class EditorTunnels implements SessionTunnelPort {
     const endpoint = this.endpointInUse(node)
     try {
       if (endpoint) {
+        // Or it could reach the editor's server of the person before, or be ended along with it.
+        await this.clearing.get(node)
         // Mousse's own endpoint: no SSH server of the system, nothing to connect to or to vouch for but its key.
         try {
           keys = endpoint.hostKeys()
@@ -1106,6 +1109,28 @@ export class EditorTunnels implements SessionTunnelPort {
     // server outlives the connection that started it and its session, and a block must reach it.
     void this.sweepStrays()
     return ended
+  }
+
+  /** How many tunnels the devices `nodes` have open to this computer. */
+  openOf(nodes: readonly NodeId[]): number {
+    return [...this.tunnels.values()].filter((entry) => entry.role === 'host' && nodes.includes(entry.node)).length
+  }
+
+  /**
+   * `node` is somebody else's now, who may have tunnels too: those of the person before end, one on its way as well, and
+   * so does everything the endpoint started for it, or the next connection would find their editor's server running.
+   */
+  handOver(node: NodeId): void {
+    for (const claim of this.claims) if (claim.node === node) claim.cancelled ??= 'access_lost'
+    for (const entry of [...this.tunnels.values()])
+      if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true)
+    const { endpoint } = this.options
+    if (!endpoint?.available()) return
+    const cleared = endpoint
+      .killDevice(node)
+      .catch(() => undefined)
+      .then(() => void (this.clearing.get(node) === cleared && this.clearing.delete(node)))
+    this.clearing.set(node, cleared)
   }
 
   private refusal(link: TunnelLink, kind: TunnelKind, opening = false): TunnelReason | undefined {

@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
-export type PathRefusal = 'path_outside_folder' | 'path_protected' | 'path_needs_full_access'
+export type PathRefusal = 'path_outside_folder' | 'path_protected'
 
 /** A path another computer may not read or change. `code` says which kind of refusal it is. */
 export class PathContainmentError extends Error {

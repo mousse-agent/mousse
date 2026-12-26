@@ -8,6 +8,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
 import { linkState } from '../../../src/shared/netEngine/deviceState'
+import { own } from '../../access/people'
 import { approveAll, eventually as waitFor, inviteWay, REAL_HELPER, type Computer } from './harness'
 import { computer, fabricOf, sleep, stopsLettingIn } from '../linkStateKit'
 
@@ -81,11 +82,11 @@ describe('journeys of two computers', () => {
   it('is connected both ways on both computers within moments of Allow', async () => {
     const [a, b] = await Promise.all([computer(fabric, 'allow-a'), computer(fabric, 'allow-b')])
     const invite = await a!.dispatch('netEngine.invite', { way: inviteWay() }, true)
-    const joining = b!.dispatch('netEngine.join', { ticket: invite.uri }, true)
+    const joining = b!.dispatch('netEngine.join', { ticket: invite.uri, whose: 'me' }, true)
     await eventually(() => expect(a!.mms.netEngine.status().approvals).toHaveLength(1))
-    await a!.dispatch('netEngine.approve', { request: a!.mms.netEngine.status().approvals[0]!.request, yes: true }, true)
+    await a!.dispatch('netEngine.approve', { request: a!.mms.netEngine.status().approvals[0]!.request, yes: true, whose: 'me' }, true)
     const allowed = Date.now()
-    await joining
+    own(b!, ((await joining) as { node: NodeId }).node)
     const states = () => [a!, b!].map((on) => on.mms.netEngine.status().devices.map((row) => `${linkState(row).kind} ${row.direction ?? 'both'}`))
     await eventually(() => expect(states()).toEqual([['connected both'], ['connected both']]))
     // Under one `pairingRetryMs` (5 s): a last step that was cut off does not leave it half paired for that long.
@@ -165,8 +166,8 @@ describe('journeys of two computers', () => {
       const { a, b, bOnA, aOnB } = await paired(link ? 'late-l' : 'late-s')
       fabric.decide = (row) => (row.from === a.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
       await remove(a, bOnA)
-      const invite = await a.dispatch('netEngine.invite', { way: inviteWay(), ...(link ? { kind: 'link' } : {}) }, true)
-      const joining = b.dispatch('netEngine.join', { ticket: invite.uri, ...(link ? { arrival: 'link', back: true } : {}) }, true) as Promise<unknown>
+      const invite = await a.dispatch('netEngine.invite', { way: inviteWay(), ...(link ? { kind: 'link', whose: 'me' } : {}) }, true)
+      const joining = b.dispatch('netEngine.join', { ticket: invite.uri, ...(link ? { arrival: 'link' } : {}), whose: 'me' }, true) as Promise<unknown>
       joining.catch(() => undefined)
       await eventually(() =>
         link
@@ -184,7 +185,7 @@ describe('journeys of two computers', () => {
           const { code } = a.mms.netEngine.pairing().inviteShare(invite.invitation)
           await b.dispatch('netEngine.join.code', { invitation: invite.invitation, code }, true)
         }
-        await joining
+        own(b, ((await joining) as { node: NodeId }).node)
       } finally {
         stop()
       }
@@ -202,8 +203,8 @@ describe('journeys of two computers', () => {
       expect(await sees(a, b)).toEqual({ listed: ['connected out'], ended: [], letsIn: 0, dials: 1 })
       expect(await sees(b, a)).toEqual({ listed: ['connected in'], ended: [], letsIn: 1, dials: 0 })
       // What each may do on the other: the one left using it, all it had; the other way, nothing until it asks.
-      expect(a.mms.netEngine.status().devices[0]?.access.there).toMatchObject({ kind: 'level', level: 'work' })
-      expect(b.mms.netEngine.status().devices[0]?.access.there).toMatchObject({ kind: 'level', level: 'none' })
+      expect(a.mms.netEngine.status().devices[0]?.access.there).toMatchObject({ kind: 'level', level: 'full' })
+      expect(b.mms.netEngine.status().devices[0]?.access.there).toMatchObject({ kind: 'level', level: 'off' })
     }
     await eventually(settled)
     await Promise.all([fabric.restartEngine(a), fabric.restartEngine(b)])
@@ -228,7 +229,7 @@ describe('journeys of two computers', () => {
     const invite = await a.dispatch('netEngine.invite', { way: 'tailnet' }, true)
     const stop = approveAll(a)
     try {
-      await b.dispatch('netEngine.join', { ticket: invite.uri, back: false, share: [] }, true)
+      await b.dispatch('netEngine.join', { ticket: invite.uri, whose: { name: 'Lee', level: 'off' } }, true)
     } finally {
       stop()
     }

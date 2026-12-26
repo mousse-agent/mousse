@@ -77,7 +77,7 @@ function withLinks(text: string): ReactNode {
 }
 
 function MemoryEntry({ bot, entry, focused }: { bot: BotSummary; entry: BotMemoryEntry; focused: boolean }) {
-  // A bot of another computer is read from here at Use; editing or forgetting an entry needs Full bot access there.
+  // A bot of another computer is read from here at Use; editing or forgetting an entry needs Full there.
   const blocked = botSetupBlock(bot)
   const [mode, setMode] = useState<'view' | 'edit' | 'forget'>('view')
   const [words, setWords] = useState(entry.text ?? '')

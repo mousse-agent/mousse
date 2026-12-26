@@ -41,7 +41,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-const write = (text: string, id: string, node?: string) => f.bots.service.chatSend({ botId, text, clientRequestId: id, ...(node ? { from: { limit: 'full', node } } : {}) })
+const write = (text: string, id: string, node?: string) => f.bots.service.chatSend({ botId, text, clientRequestId: id, ...(node ? { from: { node } } : {}) })
 const running = () => f.store.laneActivations(botId, 'chat', ['running'])
 
 /** The turn that answers the owner's message. */
@@ -146,7 +146,7 @@ describe("a bot's card while its owner writes to it", () => {
     await request(turn)
     await write('Never mind', 'second')
     await flush()
-    await f.bots.service.chatStop(botId, running()[0]!.id)
+    await f.bots.service.chatStop(botId, running()[0]!.id, 'local')
     await finish(f, turn.payload, 'interrupted')
     requests.answer(HOME, requests.list(HOME)[0]!.requestId, VALUE, 'day')
     await flush()

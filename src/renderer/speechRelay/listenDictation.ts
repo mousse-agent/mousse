@@ -12,12 +12,14 @@ import type { ListeningDictation } from './phoneSpeechJobs'
 /**
  * Another device's recording transcribed while it arrives, the way this computer's own dictation transcribes while the
  * user speaks (`liveTranscription.ts`). A computer sends plain sound and a phone WebM/Opus; both are read as they come.
- * What cannot be read that way (another format, a damaged file) is decoded once all of it is here.
+ * What cannot be read that way (another format, a damaged file) is decoded once all of it is here. `names`: whether it is
+ * this computer's owner speaking, whose own vocabulary is used; nobody else's words use or show it.
  */
 export async function listenDictation(
   selection: DictationSelection,
   mimeType: string,
-  onWords: (words: LiveWords | null) => void
+  onWords: (words: LiveWords | null) => void,
+  names: boolean
 ): Promise<ListeningDictation> {
   const sampleRate = selection.source === 'local' ? (findLocalSttModel(selection.modelId)?.sampleRate ?? PHONE_SPEECH_PCM_RATE) : PHONE_SPEECH_PCM_RATE
   let feed: (samples: Float32Array) => void = () => undefined
@@ -32,9 +34,10 @@ export async function listenDictation(
       }
       return { flush: async () => undefined, close: () => undefined }
     },
-    onWords: (words) => onWords(postProcessWords(words, selection))
+    names,
+    onWords: (words) => onWords(postProcessWords(words, selection, names))
   })
-  const finish = async (): Promise<string> => postProcessDictation(await live.finish().text, selection)
+  const finish = async (): Promise<string> => postProcessDictation(await live.finish().text, selection, names)
   if (mimeType === PHONE_SPEECH_PCM) {
     return { add: (bytes) => feed(samplesOfPcm(bytes)), finish, cancel: () => live.cancel() }
   }

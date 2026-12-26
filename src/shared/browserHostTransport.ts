@@ -23,7 +23,7 @@ export const BROWSER_HOST_METHODS = [
   'browser.host.control'
 ] as const
 
-/** Maximum concurrent in-flight host requests per profile (matches connection_event pending cap). */
+/** Maximum concurrent in-flight host requests per profile (matches connection_event pending cap); more wait their turn. */
 export const BROWSER_HOST_MAX_PENDING_REQUESTS = 8
 /** Default timeout for a single browser host request before cancelling it. */
 export const BROWSER_HOST_DEFAULT_TIMEOUT_MS = 15_000

@@ -32,9 +32,8 @@ import type { SqliteBridgeAudit } from '../net/store/audit'
  * reaches a server the owner's own programs could reach on its loopback, never its network.
  *
  * **It is terminal access.** A terminal there could reach the same servers (`curl localhost:5173`), so a tunnel follows
- * the rule of a terminal: the device must be paired, connected, not blocked, hold the pairing's live grant, the owner's
- * "Work on threads" switch must be on, and the device must be allowed to work on threads and open terminals there. The
- * same check runs again on every change for every live tunnel (`reconcile`), so a tunnel never outlives the right.
+ * the rule of a terminal: the device must be paired and connected, hold the pairing's live grant, and its person must have Full there. The same
+ * check runs again on every change for every live tunnel (`reconcile`), so a tunnel never outlives the right.
  *
  * **Never this computer's own loopback.** The caller's side opens nothing on its own computer: a refused, failed or
  * unsupported open rejects with a `TunnelError`, and the caller says so to the browser. A computer whose hello does not
@@ -149,7 +148,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
   /** Host opens in progress, by id and by device: they count against the limits before anything is awaited. */
   private readonly reserved = new Map<string, NodeId>()
   /** Host opens in progress that their opener closed meanwhile: they open nothing. */
-  private readonly cancelled = new Set<string>()
+  private readonly cancelled = new Map<string, TunnelReason | undefined>()
   /** Places to a device granted to opens from here that have not made their tunnel yet. */
   private readonly granted = new Map<NodeId, number>()
   private readonly opens = new Map<NodeId, number[]>()
@@ -219,7 +218,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
           const entry = this.tunnels.get(message.tunnel)
           if (entry?.link === link) this.finish(entry, entry.role === 'host' ? 'closed' : message.reason, false)
           // Closed while its far end is being reached: it opens nothing when the connection comes.
-          else if (!entry && this.reserved.get(message.tunnel) === link.peer.node) this.cancelled.add(message.tunnel)
+          else if (!entry && this.reserved.get(message.tunnel) === link.peer.node) this.cancelled.set(message.tunnel, undefined)
           return
         }
       }
@@ -273,6 +272,8 @@ export class LoopbackTunnels implements SessionTunnelPort {
         return refuse('no_server')
       }
       // The opener closed it meanwhile (the stream is gone): the socket is let go below, and no slot is kept.
+      const given = this.cancelled.get(id)
+      if (given) return refuse(given)
       if (this.cancelled.has(id) || link.state() !== 'open') return
       const again = this.refusal(link)
       if (again) return refuse(again)
@@ -326,7 +327,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
   /**
    * Opens a tunnel to `target` on the loopback of the computer at the other end of `link`. Rejects with a `TunnelError`:
    * `unsupported` when that computer's hello did not say `loopback-tunnel` (nothing is sent to it then), `offline`,
-   * `timeout`, `cancelled`, or that computer's refusal (`terminal_off`, `no_server`, `blocked`...).
+   * `timeout`, `cancelled`, or that computer's refusal (`capability`, `no_server`, `blocked`...).
    */
   async open(link: LoopbackLink, target: LoopbackTarget, signal?: AbortSignal): Promise<LoopbackClientTunnel> {
     if (!isPort(target.port) || (target.host !== undefined && !isLoopbackHost(target.host)))
@@ -475,6 +476,13 @@ export class LoopbackTunnels implements SessionTunnelPort {
       ended++
     }
     return ended
+  }
+
+  /** `node` is somebody else's now: the tunnels it has to this computer end, and one that is being opened never opens. */
+  handOver(node: NodeId): void {
+    for (const [id, owner] of this.reserved) if (owner === node) this.cancelled.set(id, 'access_lost')
+    for (const entry of [...this.tunnels.values()])
+      if (entry.role === 'host' && entry.link.peer.node === node) this.finish(entry, 'access_lost', true)
   }
 
   /** Ends every tunnel, both ways. */

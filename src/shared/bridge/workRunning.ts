@@ -1,24 +1,16 @@
 /**
- * Lowering what a device may do here (`bridge.policy`, `devices.policy`, `devices.block`) or removing it
- * (`netEngine.remove`, `bridge.revoke`, `devices.remove`) while threads it started still run here with more than that.
- * The caller says what becomes of them (`running`): `ask`, refuse with `work_running` and change nothing, so a person
- * can choose; or the person's answer, which names the threads it was asked about (`RunningWork.runs`) and is asked
- * again when another one runs by then. Without `running` the change is made and only a block stops anything.
+ * Removing a device (`netEngine.remove`, `bridge.revoke`) while threads it started still run here.
+ * They stop with it. The caller asks first (`running`): `ask`, refuse with `work_running` and change nothing, so a person
+ * can choose; or the person's yes, which names the threads it was asked about (`RunningWork.runs`) and is asked again
+ * when another one runs by then. Without `running` nothing is asked.
  */
 export type Running = 'ask' | RunningAnswer
 export interface RunningAnswer {
-  /** `finish`: they end in the access they began with. `stop`: they stop. A block stops them always: it takes no `finish`. */
-  then: 'finish' | 'stop'
   /** `RunningWork.runs` of the question this answers. */
   runs: string
 }
-export const isRunning = (value: unknown): value is Running => {
-  if (value === 'ask') return true
-  const { then, runs } = (value ?? {}) as Partial<RunningAnswer>
-  return (then === 'finish' || then === 'stop') && typeof runs === 'string'
-}
-export const letsFinish = (running: Running | undefined): boolean =>
-  typeof running === 'object' && running.then === 'finish'
+export const isRunning = (value: unknown): value is Running =>
+  value === 'ask' || typeof ((value ?? {}) as Partial<RunningAnswer>).runs === 'string'
 
 export const WORK_RUNNING = 'work_running'
 

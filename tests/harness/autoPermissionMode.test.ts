@@ -1,8 +1,7 @@
 /**
  * The Auto permission mode (issue #419): a thread set to Auto runs in the agent's own auto mode only on
- * an agent that has one (`HarnessCaps.autoPermissionMode`). Anywhere else it runs exactly as
- * Auto-accept edits would, and never gets more access than that. The mode is resolved again for every
- * turn, so moving a thread to another provider applies the rule again.
+ * an agent that has one (`HarnessCaps.autoPermissionMode`). Anywhere else a mode nobody picked becomes what
+ * Auto-accept edits would, and a turn is refused rather than run in another mode.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,7 +9,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_CODE_CAPS, claudeCodeCaps } from '../../src/mms/harness/drivers/claudeCode'
 import { CODEX_CAPS, CODEX_PERMISSION_LIMITS } from '../../src/mms/harness/drivers/codex'
-import { autoPermissionModeAvailable, checkPermissionMode } from '../../src/mms/harness/policy'
+import { checkPermissionMode } from '../../src/mms/harness/policy'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter, TurnInput, TurnResult } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
@@ -94,7 +93,6 @@ describe('Auto on the shared permission model', () => {
   })
 
   it('refuses at dispatch a binding recorded in Auto on an instance without an auto mode', () => {
-    expect(autoPermissionModeAvailable({})).toBe(false)
     expect(checkPermissionMode(caps({ autoPermissionMode: true }), { permissionMode: 'auto' }, 'Claude Code')).toEqual({ ok: true })
     expect(checkPermissionMode(caps({ autoPermissionMode: false }), { permissionMode: 'auto' }, 'Claude Code', 'claude'))
       .toMatchObject({ ok: false, error: { code: 'permission_mode_unenforceable', instanceId: 'claude', supportedModes: ['ask', 'accept_edits', 'full'] } })
@@ -174,26 +172,13 @@ describe('the gateway with Auto', () => {
     expect(claude.turns.map((turn) => turn.permissionMode)).toEqual(['auto'])
   })
 
-  it('binds Auto as Auto-accept edits would bind on an agent without one, keeping what the thread asked for', async () => {
-    const { harness, codex, resolved, spec } = fixture()
-    const auto = await harness.bind(resolved('codex'), { mode: 'agent', permissionMode: 'auto' })
-    const edits = await harness.bind(resolved('codex'), { mode: 'agent', permissionMode: 'accept_edits' })
-    expect(auto.policy.permissionMode).toBe(edits.policy.permissionMode)
-    expect(auto.policy).toMatchObject({ permissionMode: 'ask', requestedPermissionMode: 'auto', approvals: 'ask' })
-    await harness.startTurn(spec(auto, 'codex')).result
-    expect(codex.turns.map((turn) => turn.permissionMode)).toEqual(['ask'])
-  })
-
-  it('applies the rule again when the thread moves to another provider and back', async () => {
-    const { harness, resolved } = fixture()
-    const modes: Array<PermissionMode | undefined> = []
-    for (const instanceId of ['claude', 'codex', 'claude'] as const) {
-      const preview = harness.previewPermissionMode(resolved(instanceId), 'auto')
-      const binding = await harness.bind(resolved(instanceId), { mode: 'agent', permissionMode: 'auto' })
-      expect(preview.mode).toBe(binding.policy.permissionMode)
-      modes.push(binding.policy.permissionMode)
-    }
-    expect(modes).toEqual(['auto', 'ask', 'auto'])
+  it('refuses to bind a mode the agent does not have, and never binds a stricter one instead', async () => {
+    const { harness, codex, resolved } = fixture()
+    for (const permissionMode of ['auto', 'accept_edits'] as const)
+      await expect(harness.bind(resolved('codex'), { mode: 'agent', permissionMode })).rejects.toMatchObject({ code: 'permission_mode_unenforceable', message: expect.stringContaining(' has no ') })
+    expect((await harness.bind(resolved('codex'), { mode: 'agent', permissionMode: 'ask' })).policy).toMatchObject({ permissionMode: 'ask', approvals: 'ask' })
+    expect((await harness.bind(resolved('claude'), { mode: 'agent', permissionMode: 'auto' })).policy.permissionMode).toBe('auto')
+    expect(codex.turns).toEqual([])
   })
 
   it('refuses a binding forged in Auto on the agent without an auto mode, before the provider is touched', async () => {

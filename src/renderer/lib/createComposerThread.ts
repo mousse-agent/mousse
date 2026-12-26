@@ -37,20 +37,20 @@ export function composerBaseBranch(workspace: { projectId?: string; worktreeEnab
 /**
  * Whether sending the new chat makes a thread instead of using the empty one shown. An empty thread is reused only
  * where the chat is to run: the same computer, the same project, and the same mode (Private is fixed when a thread
- * is created). A worktree from another branch also takes a new thread. A local model or mode picked before the
- * daemon finished creating the draft is applied on creation with the rest of the picks. The
+ * is created). A worktree from another branch also takes a new thread. A local model picked before the
+ * daemon finished creating the draft is applied on creation; a mode goes with the first message. The
  * composer and `prepareComposerThread` both ask this, so what the composer shows is what the send makes.
  */
 export function composerCreatesThread(
   thread: Pick<Thread, 'projectId' | 'node' | 'localOnly'> | undefined,
-  workspace: Pick<ComposerWorkspace, 'projectId' | 'node' | 'localOnly' | 'baseBranch' | 'model' | 'permissionMode'> & { worktreeEnabled?: boolean }
+  workspace: Pick<ComposerWorkspace, 'projectId' | 'node' | 'localOnly' | 'baseBranch' | 'model'> & { worktreeEnabled?: boolean }
 ): boolean {
   return (
     !thread ||
     thread.projectId !== workspace.projectId ||
     (thread.node ?? undefined) !== (workspace.node ?? undefined) ||
     Boolean(thread.localOnly) !== Boolean(workspace.localOnly) ||
-    (!workspace.node && Boolean(workspace.model || workspace.permissionMode)) ||
+    (!workspace.node && Boolean(workspace.model)) ||
     composerBaseBranch(workspace) !== undefined
   )
 }
@@ -83,8 +83,8 @@ export async function prepareComposerThread(deps: {
   started?: boolean
   create: (projectId: string | undefined, opts: { worktreeEnabled: boolean; node?: NodeId; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; model?: ModelOverride; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'>; rememberedChoices?: boolean }) => Promise<Thread>
   /**
-   * The model and permission mode the composer shows. A thread made on this computer is made with them, so a send that
-   * fails after it was made, and is retried on it, still runs with them. Another computer sets them afterwards.
+   * The model and permission mode the composer shows. A new thread is made with them, so a send that fails after it was
+   * made, and is retried on it, still runs with them.
    */
   shown?: { model?: ModelOverride; permissionMode?: PermissionMode }
   /** Which of the shown values the person picked (the checkout comes from `workspace.worktreePicked`); only those are remembered. */
@@ -130,8 +130,8 @@ export async function prepareComposerThread(deps: {
           ...(workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
           ...expiry,
           ...(baseBranch ? { baseBranch } : {}),
-          ...(!workspace.node && deps.shown?.model ? { model: deps.shown.model } : {}),
-          ...(!workspace.node && deps.shown?.permissionMode ? { permissionMode: deps.shown.permissionMode } : {}),
+          ...(deps.shown?.model ? { model: deps.shown.model } : {}),
+          ...(deps.shown?.permissionMode ? { permissionMode: deps.shown.permissionMode } : {}),
           ...(pickedOnCreate.length && !workspace.node ? { picked: pickedOnCreate } : {}),
           ...(deps.rememberedChoices && !workspace.node ? { rememberedChoices: true } : {})
         }))

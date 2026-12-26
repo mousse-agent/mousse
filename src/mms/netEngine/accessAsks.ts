@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
-import { isAccessPresetId, type AccessPresetId } from '../../shared/net/accessPresets'
 import type { AccessAsk } from '../../shared/netEngine/deviceAccess'
+import type { AskedLevel } from '../../shared/people'
 import { engineLimits } from './limits'
 
 /**
- * Asking another computer's owner for a level there (`docs/plans/device-access.md`). What this computer asks for now is
+ * Asking another computer's owner for a level there (`docs/plans/access-by-person.md`). What this computer asks for now is
  * a state, not an event: it is said as a whole on every exchange that opens and with each change, numbered, so one that
  * is repeated, late or lost on the way changes nothing. Nothing said here gives a level: only the owner's Allow does.
  *
@@ -39,7 +39,7 @@ export interface AskingPort {
 
 interface Asked {
   n: number
-  level: AccessPresetId
+  level: AskedLevel
   state: Exclude<AccessAsk['state'], 'none'>
   timer?: ReturnType<typeof setTimeout>
 }
@@ -64,13 +64,13 @@ export class Asking {
   }
 
   /** What is said to `node` now. */
-  said(node: NodeId): { t: 'access.asks'; run: string; n: number; level?: AccessPresetId } {
+  said(node: NodeId): { t: 'access.asks'; run: string; n: number; level?: AskedLevel } {
     const ask = this.asks.get(node)
     return { t: 'access.asks', run: this.run, n: this.turns.get(node) ?? 0, ...(ask?.state === 'waiting' ? { level: ask.level } : {}) }
   }
 
   /** Asks for `level`; another level takes the place of the one asked for. */
-  ask(node: NodeId, level: AccessPresetId): void {
+  ask(node: NodeId, level: AskedLevel): void {
     const before = this.asks.get(node)
     if (before?.state === 'waiting' && before.level === level) return
     clearTimeout(before?.timer)
@@ -136,7 +136,7 @@ export type AskedStanding = 'ask' | 'met' | 'never' | 'later' | 'gone'
 
 export interface AskedPort {
   say(node: NodeId, header: { t: string; [key: string]: unknown }): void
-  standing(node: NodeId, level: AccessPresetId): AskedStanding
+  standing(node: NodeId, level: AskedLevel): AskedStanding
   changed(): void
 }
 
@@ -144,7 +144,7 @@ export interface AskedPort {
 export interface AskedRequest {
   run: string
   n: number
-  level?: AccessPresetId
+  level?: AskedLevel
   /** The owner sees it (the Allow prompt). */
   shown?: true
   decision?: AccessDecision
@@ -165,7 +165,7 @@ export class AskedOf {
     const { run, n, level } = header
     if (!only(header, level === undefined ? ['t', 'run', 'n'] : ['t', 'run', 'n', 'level'])) return
     if (typeof run !== 'string' || !ID.test(run) || !isCount(n)) return
-    if (level !== undefined && !isAccessPresetId(level)) return
+    if (level !== undefined && level !== 'read' && level !== 'full') return
     const before = this.requests.get(node)
     if (before?.run === run && n <= before.n) {
       // Said again: its answer did not get there, say. An older one is over.
@@ -214,7 +214,7 @@ export class AskedOf {
   }
 
   /** The prompts this owner sees. */
-  shown(): Array<{ node: NodeId; request: string; level: AccessPresetId }> {
+  shown(): Array<{ node: NodeId; request: string; level: AskedLevel }> {
     return [...this.requests].flatMap(([node, request]) =>
       request.shown && request.level ? [{ node, request: requestId(request), level: request.level }] : [])
   }

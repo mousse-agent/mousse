@@ -67,8 +67,8 @@ describe('a one-shot message to a thread on another computer', () => {
   // The owner's run engine is driven directly: these daemons' stood-in turns never reach the terminal write.
   it('keeps the reply there of a send from here, so a wait from here reads it; a person\'s turn there keeps none', async () => {
     const engine = t.owner.runEngine
-    const ended = async (threadId: string, options: { sentFrom?: string }, text: string): Promise<string> => {
-      const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `kept-${++seq}`, source: 'gui', ...options } as never)
+    const ended = async (threadId: string, starter: string, text: string): Promise<string> => {
+      const sent = await engine.dispatch({ kind: 'send', starter, threadId, clientRequestId: `kept-${++seq}`, source: 'gui' } as never)
       if (sent.status !== 'accepted') throw new Error('not accepted')
       engine.markStarting(sent.runId)
       engine.markRunning(sent.runId)
@@ -76,15 +76,15 @@ describe('a one-shot message to a thread on another computer', () => {
       return sent.runId
     }
     const thread = t.thread()
-    const fromHere = await ended(thread.id, { sentFrom: t.callerNode }, 'Deployed to staging.')
+    const fromHere = await ended(thread.id, t.callerNode, 'Deployed to staging.')
     expect(readRunResultText(engine.store, thread.id, fromHere)).toBe('Deployed to staging.')
     const waited = await t.dispatch('runs.wait', { threadId: t.qualified(thread.id), runId: fromHere, timeoutMs: 1_000 }, t.connection('cli-wait', 'cli'))
     expect(waited).toMatchObject({ status: 'finished', resultText: 'Deployed to staging.' })
     // A long reply is kept only in part, enough for a reader here to see it was cut.
-    const long = await ended(thread.id, { sentFrom: t.callerNode }, 'x'.repeat(20_000))
+    const long = await ended(thread.id, t.callerNode, 'x'.repeat(20_000))
     expect(readRunResultText(engine.store, thread.id, long)).toHaveLength(REMOTE_SEND_RESULT_MAX_CHARS)
     // A message a person sends on that computer itself: its text stays in its transcript only.
-    const local = await ended(thread.id, {}, 'A local answer.')
+    const local = await ended(thread.id, 'local', 'A local answer.')
     expect(readRunResultText(engine.store, thread.id, local)).toBeUndefined()
   }, 120_000)
 

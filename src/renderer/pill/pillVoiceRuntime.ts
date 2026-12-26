@@ -2,6 +2,7 @@ import type { PillSettings } from '../../shared/pill'
 import type { AudioLevels } from '../speech/audioLevels'
 import { useDictationStore } from '../dictation/dictationStore'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
+import { learnedNames } from '../voice/learnedNames'
 import { currentSpeechPreferences, useSpeechPreferences } from '../speech/speechPreferences'
 import { speechRoute } from '../speech/speechRoute'
 import { useAppStore } from '../stores/appStore'
@@ -31,6 +32,8 @@ export function missingSpeechModel(): 'dictation' | 'read aloud' | null {
   useReadAloudStore.getState().syncProfile(profileId)
   useSpeechPreferences.setState({ profileId: null })
   const preferences = currentSpeechPreferences()
+  // The pill is a window of its own: known before the first turn ends.
+  learnedNames()
   if (!speechRoute('dictation', preferences, useDictationStore.getState().selection)) return 'dictation'
   if (!speechRoute('readAloud', preferences, useReadAloudStore.getState().selection)) return 'read aloud'
   return null

@@ -44,7 +44,7 @@ describe('a bot chat on epochs', () => {
     ['a failed turn', async (turn: Awaited<ReturnType<typeof chatTurn>>) => { await finish(f, turn.payload, 'failed') }],
     ['/clear', async (turn: Awaited<ReturnType<typeof chatTurn>>) => {
       await finish(f, turn.payload, 'completed', { text: 'OK.' })
-      await f.bots.clearChat(botId)
+      await f.bots.clearChat(botId, 'local')
     }],
     ['a forget', async (turn: Awaited<ReturnType<typeof chatTurn>>) => {
       memory.save(botId, { lane: 'chat', kind: 'owner', text: 'My PIN hint is the dog.', activationId: turn.activation.id })

@@ -4,7 +4,7 @@
 // dated notes calibration left; Remove takes a note out of the next run's first message.
 import { Fragment } from 'react'
 import type { AutomationInbox } from '../../../../shared/automationInbox'
-import type { AutomationItem } from '../../../../shared/automations'
+import { pausedText, type AutomationItem } from '../../../../shared/automations'
 import { describeSchedule } from '../../../../shared/scheduleLabel'
 import { CircleX, Loader2, X } from '../../../lib/icons'
 import { RowMenu, type RowMenuItem } from '../../integrations/RowMenu'
@@ -114,7 +114,7 @@ export function ManageTable({ automations, inbox, expanded, toggling = {}, onTog
                     <td data-testid="inbox-manage-next">
                       {pending !== undefined ? <span className="inbox-cell is-pending" role="status">{pending ? 'Resuming…' : 'Pausing…'}</span>
                         : offline ? <span className="inbox-cell" title={`${item.computer.name} is offline: it runs when that computer is back`}>Offline</span>
-                          : !on ? <span className="inbox-cell">Paused</span>
+                          : !on ? <span className="inbox-cell" title={pausedText(item)}>{pausedText(item)}</span>
                             : <NextRun text={item.next ? ownedWhenText(item.next.at, now, item.computer, viewerZone) : '—'} />}
                     </td>
                     <td data-testid="inbox-manage-last">

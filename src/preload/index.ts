@@ -16,7 +16,7 @@ import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
 import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { HandedFileNow } from '../shared/handedFiles'
-import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
+import type { RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
@@ -117,6 +117,7 @@ import type {
   MainView,
   OrchestratorResponse,
   PermissionMode,
+  ThreadForkOptions,
   Project,
   PtyCreateRequest,
   PtyCreateResult,
@@ -987,9 +988,7 @@ const api = {
     openRemote: (editorId: string, threadId: string): Promise<RemoteOpenResult> =>
       invoke('editors:openRemote', editorId, threadId),
     /** How this computer reaches the computer that runs a thread, for an editor. */
-    remoteRoute: (threadId: string): Promise<RemoteRoute> => invoke('editors:remoteRoute', threadId),
-    /** Asks the computer that runs a thread to allow editor connections from this one. A person there answers. */
-    askAccess: (threadId: string): Promise<RemoteAskResult> => invoke('editors:askAccess', threadId)
+    remoteRoute: (threadId: string): Promise<RemoteRoute> => invoke('editors:remoteRoute', threadId)
   },
   /** A file or folder of this computer by its absolute path (a bot's file chip or picture); each refuses one that is not there. */
   localFiles: {
@@ -1425,9 +1424,11 @@ const api = {
     compact: (threadId: string, focus?: string): Promise<void> => invoke('threads:compact', threadId, focus),
     /** Stops the thread's running `/compact`; the full history stays. */
     stopCompaction: (threadId: string): Promise<void> => invoke('threads:stopCompaction', threadId),
-    /** `/fork`: a new thread from the thread's latest finished turn, selected. */
-    /** Forks after the thread's latest finished turn, or after the turn `atRunId` names (a message's `turnId`). */
-    fork: (threadId: string, options?: { atRunId?: string }): Promise<{ threadId: string }> => invoke('threads:fork', threadId, options),
+    /**
+     * Forks after the thread's latest finished turn, or after the turn `atRunId` names (a message's `turnId`), and
+     * selects the fork. `permissionMode` and `model` are the fork's own, else it has the thread's.
+     */
+    fork: (threadId: string, options?: ThreadForkOptions): Promise<{ threadId: string }> => invoke('threads:fork', threadId, options),
     /** A side chat of the thread: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
     newSideChat: (threadId: string): Promise<{ threadId: string }> => invoke('threads:newSideChat', threadId),
     /** Holds a thread of another computer in view while this window shows it unselected (an open side chat), or lets go. */
@@ -1449,18 +1450,11 @@ const api = {
     setWorktreeEnabled: (threadId: string, enabled: boolean, picked?: boolean): Promise<Thread | { ok: false; code: 'worktree_locked'; message: string }> =>
       invoke('threads:setWorktreeEnabled', threadId, enabled, picked),
     /**
-     * Sets a new chat's thread's model and then its permission mode, each only while its settings revision is
-     * `ifRevision` and then the one the previous set returned. Never retried; a refusal answers with its code and the
-     * thread as it now is (`computer_outdated`: that computer is too old to set them conditionally).
+     * Sets a new chat's thread's model, only while its settings revision is `ifRevision`. Never retried; a refusal
+     * answers with its code and the thread as it now is.
      */
-    applySettings: (
-      threadId: string,
-      settings: { model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode },
-      ifRevision: number
-    ): Promise<{ ok: true; thread?: Thread } | { ok: false; code: string; message: string; thread?: Thread }> =>
-      invoke('threads:applySettings', threadId, settings, ifRevision),
-    setPermissionMode: (threadId: string, mode: PermissionMode): Promise<Thread> =>
-      invoke('threads:setPermissionMode', threadId, mode),
+    applyModel: (threadId: string, model: NonNullable<ThreadForkOptions['model']>, ifRevision: number): Promise<{ ok: true; thread: Thread } | { ok: false; code: string; message: string; thread?: Thread }> =>
+      invoke('threads:applyModel', threadId, model, ifRevision),
     /**
      * Archives (`archived`) or unarchives the thread. An archive that would stop what the thread still runs is refused
      * with what that is (`thread_busy`), unless `force` (Stop and archive).
@@ -1823,6 +1817,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, ask: unknown) => cb(ask)
       ipcRenderer.on('speech:voiceAsk', handler)
       return () => ipcRenderer.removeListener('speech:voiceAsk', handler)
+    },
+    /** Voice Learning's switch, model or words changed, here or from a phone (`voiceLearning.*`). */
+    onLearningChanged: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('speech:learningChanged', handler)
+      return () => ipcRenderer.removeListener('speech:learningChanged', handler)
     }
   },
 
@@ -1949,6 +1949,15 @@ const api = {
       ipcRenderer.on('notifications:openBot', handler)
       return () => ipcRenderer.removeListener('notifications:openBot', handler)
     },
+    /** A Group message's notification was clicked: open its channel. */
+    onOpenGroup: (cb: (at: { groupId: string; channelId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, at: Parameters<typeof cb>[0]) => cb(at)
+      ipcRenderer.on('notifications:openGroup', handler)
+      return () => ipcRenderer.removeListener('notifications:openGroup', handler)
+    },
+    /** The Group channel on screen in this window (null: none), so its messages don't notify while it is. */
+    setViewedGroup: (at: { groupId: string; channelId: string } | null): Promise<void> =>
+      invoke('notifications:viewGroup', at),
     /** The bot whose chat this window shows (null: none), so its replies don't notify while it is on screen. */
     setViewedBot: (botId: string | null): Promise<void> =>
       invoke('notifications:viewBot', botId),
@@ -1988,12 +1997,6 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, status: NetStatus) => cb(status)
       ipcRenderer.on('net:updated', handler)
       return () => ipcRenderer.removeListener('net:updated', handler)
-    },
-    /** Another computer asked this one for editor connections, or an ask was answered or ran out: read the waiting asks again. */
-    onEditorAsks: (cb: () => void): (() => void) => {
-      const handler = () => cb()
-      ipcRenderer.on('net:editor-asks', handler)
-      return () => ipcRenderer.removeListener('net:editor-asks', handler)
     }
   },
   netEngine: {

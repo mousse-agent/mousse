@@ -427,6 +427,11 @@ export class ThreadMonitors {
     return this.jobs.stopOwner({ kind: 'thread', threadId }, { end: { reason: 'thread_stopped' }, tag: notify ? 'none' : 'silent', forget: !notify }).length
   }
 
+  /** Ends everything started by a run `by` names, in every thread. No agent is told. */
+  stopSetBy(by: (runId: string | undefined) => boolean): void {
+    for (const job of this.own()) if (by(setByRunOf(job).setByRun)) this.stop(threadOf(job), job.id)
+  }
+
   /** Mousse is closing: everything ends untold; the record stays, so the next start tells each thread. */
   close(): void {
     this.closed = true

@@ -212,6 +212,11 @@ export class ThreadWakes {
       .map((wake) => ({ wakeId: wake.id, brief: wake.brief, setAt: wake.setAt, dueAt: wake.dueAt, ...(wake.event ? { waitsFor: wakeEventLabel(wake.event) } : {}) }))
   }
 
+  /** Cancels every wake set by a run `by` names, in every thread. No agent is told. */
+  cancelSetBy(by: (runId: string | undefined) => boolean): void {
+    for (const wake of this.record.wakes.filter((wake) => by(wake.setByRun))) this.cancel(wake.threadId, wake.id)
+  }
+
   /**
    * Whether the thread has a wake-up still to come; with `doneOf`, besides one waiting for that thread to be done (so two
    * threads waiting for each other to be done don't hold each other for ever).

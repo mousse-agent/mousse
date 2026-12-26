@@ -1,5 +1,6 @@
+import type { Level } from '../../../shared/people'
 import { isBotLiveKind, readPosition, readSubject, type LivePosition, type LiveSubject } from '../../../shared/bridge/live'
-import { BOT_BROWSER_WATCH, VIEW_NAMES } from '../../../shared/net/accessClasses'
+import { BOT_BROWSER_WATCH, VIEW_NAMES } from '../../access/reachable'
 import { NetError } from '../../../shared/net/errors'
 import type { BlobId, EventId, RpcId, StreamId } from '../../../shared/net'
 import { THREAD_VIEW_STREAM_METHOD } from '../../../shared/bridge/routed'
@@ -153,6 +154,8 @@ export interface EngineHostPort {
     about?: HelloAbout
   ): void
   isPhone?(caller: EngineCaller): boolean
+  /** What whoever has the caller may do here now, and whether that is this computer's own owner. */
+  allowed(caller: EngineCaller): { level: Level; isMe: boolean }
   /** The session features said in the hello reply (`SESSION_FEATURES` without it). */
   features?(): readonly string[]
   /**
@@ -259,7 +262,7 @@ export class EngineHost {
     const watch = this.accessWatch
     if (!watch?.isOpen()) return
     try {
-      watch.send({ t: 'access.changed' })
+      watch.send({ t: 'access.changed', ...this.port.allowed(this.port.caller(this.connection)) })
     } catch {
       watch.reset('closed')
     }
@@ -308,13 +311,14 @@ export class EngineHost {
     this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features, deviceKind, helloAbout(h))
   }
 
-  /** Today's hello reply. It names the role of the caller's grant (§8.4); what the caller may do is its access here. */
+  /** Today's hello reply. `access`: what the caller may do here; the role of its grant (§8.4) says nothing of that. */
   private helloReply(role: string | undefined): EngineMessage['header'] {
     return {
       t: 'hello',
       proto: 1,
       name: this.port.name(),
       features: [...(this.port.features?.() ?? SESSION_FEATURES)],
+      access: this.port.allowed(this.port.caller(this.connection)),
       ...(role ? { role } : {})
     }
   }
@@ -597,6 +601,9 @@ export class EngineHost {
     // next one); only a revocation does.
     const deadline = AbortSignal.timeout(deadlineMs)
     const signal = AbortSignal.any([deadline, this.port.revoked(caller)])
+    const left = new AbortController()
+    channel.onEnd(() => left.abort())
+    if (!channel.isOpen()) left.abort()
     try {
       const result = await this.port.rpc.dispatch(
         h.method,
@@ -606,6 +613,7 @@ export class EngineHost {
           id,
           caller,
           signal,
+          left: left.signal,
           connection: this.lifetime.signal,
           deadlineAt: this.port.now() + deadlineMs,
           progress: (data) => {

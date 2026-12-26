@@ -2,6 +2,7 @@ import { subjectKey, type LivePosition, type LiveSubject } from '../../../shared
 import { NetError, type NodeId } from '../../../shared/net'
 import type { Channel } from '../../netEngine/session/transport'
 import { LiveView, LIVE_VIEW_LIMITS, type LiveSource, type LiveViewLimits } from './LiveView'
+import type { LiveReaders } from './reader'
 import { ViewStream } from './ViewStream'
 
 /** A view nobody reads is kept this long, so a device whose connection dropped continues where it was. */
@@ -19,6 +20,8 @@ export interface LiveViewsOptions {
    * row says depends on the reader throughout (bots).
    */
   source(subject: LiveSubject, reader: NodeId): { source: LiveSource; key?: string; limits?: Partial<LiveViewLimits> }
+  /** Who reads, once people have levels: anyone who isn't Full gets views of their own. Absent: every device is Full. */
+  readers?: LiveReaders
   /** What only takes time to find out: whether a terminal belongs to the thread it is named with. */
   admit?(subject: LiveSubject, reader: NodeId): Promise<void>
   /** `reader` left the subject: it let go of it, or its connection dropped and it did not come back. */
@@ -53,9 +56,17 @@ export class LiveViews {
     after: LivePosition | undefined,
     may: () => void
   ): Promise<void> {
+    const { readers } = this.options
+    const person = readers?.personOf(reader)
+    const scope = JSON.stringify([person?.id, person?.level, person?.projects])
     const check = (): void => {
       if (this.closed) throw new NetError('peer_offline')
       may()
+      if (!readers || !person) return
+      // What the person may do here changed: the device asks again, and gets the whole state of what it may read then.
+      const now = readers.personOf(reader)
+      if (JSON.stringify([now.id, now.level, now.projects]) !== scope) throw new NetError('cancelled')
+      if (now.level !== 'full') readers.check(now, subject)
     }
     check()
     if (this.options.admit) {
@@ -63,7 +74,10 @@ export class LiveViews {
       check()
     }
     if (!channel.isOpen()) return
-    const { source, key: shared, limits } = this.options.source(subject, reader)
+    const limited = person && person.level !== 'full' ? person : undefined
+    const { source, key: shared, limits } = limited
+      ? { source: readers!.source(limited, subject), key: `${scope}\n${subjectKey(subject)}` }
+      : this.options.source(subject, reader)
     const key = shared ?? subjectKey(subject)
     let held = this.views.get(key)
     if (!held) this.views.set(key, (held = { view: new LiveView(source, { ...LIVE_VIEW_LIMITS, ...limits }) }))
@@ -73,11 +87,13 @@ export class LiveViews {
       view: held.view,
       channel,
       reader,
-      ...(after ? { after } : {}),
+      // Where a reader stopped doesn't count: they may see less now, and are given the whole state.
+      ...(after && !limited ? { after } : {}),
       check,
       gone: (dropped) => {
         this.streams.delete(stream)
-        this.letGo(key, held)
+        if (!limited) this.letGo(key, held)
+        else if (!held.view.readers.size) this.drop(key, held)
         if (this.options.left) this.leaves(subject, reader, dropped ? undefined : LEFT_MS)
       }
     })

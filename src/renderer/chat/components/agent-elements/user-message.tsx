@@ -29,6 +29,7 @@ import { showToast } from "../../../components/ui/Toast";
 import { showQuote } from "../../../stores/chatNavigationStore";
 import { sentMessageWords } from "../../../lib/composerReply";
 import { agentOriginOfMessage } from "../../adapters/agentOrigin";
+import type { TurnSenders } from "../../adapters/mousseToUI";
 import { AgentMessageRow } from "./agent-message-row";
 import { markdownPreviewText } from "./utils/preview-text";
 
@@ -232,8 +233,7 @@ export const UserMessage = memo(function UserMessage({
   if (!text && images.length === 0 && files.length === 0 && references.length === 0) return null;
 
   // A turn sent from another of the user's computers says which one.
-  const sentFromName = (message.metadata as { sentFrom?: { name?: unknown } } | undefined)?.sentFrom?.name;
-  const sentFrom = typeof sentFromName === "string" && sentFromName ? sentFromName : undefined;
+  const sentFrom = (message.metadata as { sentFrom?: TurnSenders[string] } | undefined)?.sentFrom;
 
   const lightboxImages = userMessageImages(message);
   // In a conversation its one preview steps through all of the conversation's images; alone, through this prompt's.
@@ -404,8 +404,8 @@ export const UserMessage = memo(function UserMessage({
       )}
       </div>
       {sentFrom && (
-        <span className="chat-user-sent-from" title={`Sent from ${sentFrom}`}>
-          from {sentFrom}
+        <span className="chat-user-sent-from" title={`Sent from ${sentFrom.device}`}>
+          from {sentFrom.person ?? sentFrom.device}
         </span>
       )}
     </div>

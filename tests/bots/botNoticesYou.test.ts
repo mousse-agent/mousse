@@ -193,7 +193,7 @@ it('a held message that posted, was read and was cleared away never makes a late
   const posted = chatOf(f, botId).at(-1)!
   expect(posted.text).toBe('Prices: the V15 is cheapest.')
   f.bots.markRead(botId, posted.seq)
-  await f.bots.service.chatClear(botId)
+  await f.bots.service.chatClear(botId, 'local')
   const tellings: BotTelling[] = []
   f.bots.events.on('tell', (telling: BotTelling) => tellings.push(telling))
   f.bots.setTellingWindows(1)

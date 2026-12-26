@@ -48,7 +48,7 @@ vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
 }))
 vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine, synthesizeWithLocalModel: mocks.synthesizeWithLocalModel }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
-  currentSpeechPreferences: () => ({ reduceNoise: true, gone: {}, ...mocks.preferences }),
+  currentSpeechPreferences: () => ({ reduceNoise: true, gone: {}, vocabulary: [], ...mocks.preferences }),
   voiceFor: () => 'warm-voice',
   takeSettingsSpeed: (settings: MousseSettings) => { Object.assign(mocks.preferences, settings.speech) }
 }))
@@ -440,6 +440,56 @@ it.each([
     await vi.waitFor(() => expect(pauseAudio).toHaveBeenLastCalledWith(false))
     expect(abortAudio).not.toHaveBeenCalled()
   }
+})
+
+it.each([
+  { from: 'a model on this computer', selection: { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' } },
+  { from: 'an online model', selection: { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' } }
+])('sends a turn with the names the person listed ($from)', async ({ selection }) => {
+  mocks.selection = selection
+  mocks.preferences = { vocabulary: [{ term: 'Tailscale', soundsLike: [] }] }
+  mocks.transcribeLocalSamples.mockResolvedValue('Connect through Tailskill, um, first.')
+  mocks.transcribeRecording.mockResolvedValue('Connect through Tailskill, um, first.')
+  await start()
+  frames(12, 0.9)
+  frames(25, 0)
+  // Only the name changes: a voice turn keeps the words as they were said.
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Connect through Tailscale, um, first.', expect.anything()))
+})
+
+it.each([
+  { heard: 'Okay.', does: 'lets the reply go on' },
+  { heard: 'Wait.', does: 'stops the reply' }
+])('"$heard" over a reply $does, also when a listed name has that spelling, and is never sent', async ({ heard }) => {
+  mocks.preferences = { vocabulary: [{ term: 'Okta', soundsLike: ['okay'] }, { term: 'Wade', soundsLike: ['wait'] }] }
+  mocks.transcribeLocalSamples.mockResolvedValue(heard)
+  await start()
+  chat.reply('Here is the answer, and it goes on for a while.')
+  audio.onPlaying?.()
+  await afterFlush()
+  frames(12, 0.9)
+  frames(25, 0)
+  if (heard === 'Wait.') await vi.waitFor(() => expect(abortAudio).toHaveBeenCalled())
+  else await vi.waitFor(() => expect(pauseAudio).toHaveBeenLastCalledWith(false))
+  expect(chat.target.send).not.toHaveBeenCalled()
+})
+
+it.each([
+  { heard: 'Okay, okay.', shown: 'Okta, Okta.', stops: false },
+  { heard: 'Wait.', shown: 'Wade.', stops: true }
+])('words still being said count as heard while the listed names are shown ($heard)', async ({ heard, shown, stops }) => {
+  mocks.preferences = { vocabulary: [{ term: 'Okta', soundsLike: ['okay'] }, { term: 'Wade', soundsLike: ['wait'] }] }
+  mocks.transcribeLocalSamples.mockResolvedValue(heard)
+  await start()
+  chat.reply('Here is the answer, and it goes on for a while.')
+  audio.onPlaying?.()
+  await afterFlush()
+  // Long enough for a first piece, then a pause that ends the piece but not the turn.
+  frames(110, 0.9)
+  frames(12, 0)
+  await vi.waitFor(() => expect(session!.snapshot.words?.settled).toBe(shown))
+  expect(abortAudio.mock.calls.length > 0).toBe(stops)
+  expect(chat.target.send).not.toHaveBeenCalled()
 })
 
 it('voices the first cues ahead only with a voice on this computer, and stops the moment a reply needs the voice', async () => {
@@ -960,6 +1010,22 @@ describe('what was not heard of a reply', () => {
 })
 
 describe('no word is lost', () => {
+  it('words that wait for the ones before them to be taken are written with the names known when they go', async () => {
+    mocks.preferences = { vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }] }
+    await start()
+    const taken = Promise.withResolvers<void>()
+    vi.mocked(chat.target.send).mockReturnValueOnce(taken.promise)
+    say('First')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['First']))
+    say('Open moose')
+    await turned()
+    // Transcribed by now, and only waiting for the first message.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    mocks.preferences = { vocabulary: [] }
+    taken.resolve()
+    await vi.waitFor(() => expect(sentWords()).toEqual(['First', 'Open moose']))
+  })
+
   it('two quick utterances arrive in the order they were said, whichever is transcribed first', async () => {
     await start()
     const first = Promise.withResolvers<string>()
