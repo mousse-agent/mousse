@@ -1,3 +1,4 @@
+import { GROUPS_PREVIEW } from '../../shared/groupsPreview'
 import { MOUSSE_BUILTIN_TOOL_GROUPS, MOUSSE_BUILTIN_TOOLS } from '../../shared/integrations'
 import { COMMANDS_IN_DISPLAY_ORDER } from '../../shared/commands'
 import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
@@ -66,7 +67,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Archive private threads after', section: 'general', anchor: 'general-private-expiry', keywords: ['private', 'expire', 'expiry', 'auto archive', 'auto delete', 'timer', 'incognito', 'chats'] },
   { title: 'All threads on my other devices', section: 'general', anchor: 'general-remote-notifications', keywords: ['notifications', 'remote', 'computers'] },
   { title: 'Notify for bot threads', section: 'general', anchor: 'general-bot-thread-notifications', keywords: ['notifications', 'bots', 'hidden', 'sidebar'] },
-  { title: 'Group messages', section: 'general', anchor: 'general-group-notifications', keywords: ['notifications', 'groups', 'channels', 'alerts', 'mute'] },
+  ...(GROUPS_PREVIEW ? [{ title: 'Group messages', section: 'general', anchor: 'general-group-notifications', keywords: ['notifications', 'groups', 'channels', 'alerts', 'mute'] } as const] : []),
   { title: 'Updates', section: 'general', anchor: 'general-updates', keywords: ['version', 'check for updates', 'about', 'upgrade'] },
   { title: 'Changelog', section: 'general', anchor: 'general-changelog', keywords: ["what's new", 'release notes', 'changes', 'versions', 'history'] },
   { title: 'Error reports', section: 'general', anchor: 'general-error-reports', keywords: ['bug report', 'report an error', 'feedback'] },

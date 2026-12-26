@@ -5,6 +5,7 @@ import { AlertTriangle, ArrowUpRight, CircleAlert, CircleCheck, Plug, Plus, Rota
 import { useAppStore } from '../../stores/appStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { asError, downloadPackage, snapshotItems } from './integrationUi'
+import { Modal } from '../ui/Modal'
 import { AddSkillDialog, SkillEditorDialog, type TestSkill } from './SkillDialogs'
 import { McpConnectionDialog } from './McpConnectionDialog'
 import { RowMenu } from './RowMenu'
@@ -34,7 +35,7 @@ export interface IntegrationsWorkspaceProps {
   policy?: IntegrationPolicy
   skillModel?: SkillModelBinding
 }
-type Dialog = { kind: 'skill-create' | 'mcp-create' } | { kind: 'skill-edit' | 'mcp-edit'; id: string } | null
+type Dialog = { kind: 'skill-create' | 'mcp-create' } | { kind: 'skill-edit' | 'mcp-edit' | 'mcp-delete'; id: string } | null
 
 /** Key personal data before rendering so profile switches never show stale rows. */
 export function IntegrationsWorkspace(props: IntegrationsWorkspaceProps) {
@@ -45,6 +46,8 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
   const [snapshot, setSnapshot] = useState<IntegrationPlatformSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  /** What went wrong with one server, shown in its row. */
+  const [serverError, setServerError] = useState<{ id: string; message: string } | null>(null)
   const [pending, setPending] = useState<string | null>(null)
   const [dialog, setDialog] = useState<Dialog>(null)
   const generation = useRef(0)
@@ -81,31 +84,33 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
   const servers = byName<McpServerConfig>([...serverGroups.own, ...items.servers.filter(fromExtension)])
   const selectedSkill = dialog?.kind === 'skill-edit' ? items.skills.find((skill) => itemId(skill) === dialog.id) : undefined
   const selectedMcp = dialog?.kind === 'mcp-edit' ? items.servers.find((server) => itemId(server) === dialog.id) : undefined
+  const deletedMcp = dialog?.kind === 'mcp-delete' ? items.servers.find((server) => itemId(server) === dialog.id) : undefined
 
   const afterChange = async () => { await Promise.all([load(true), policy?.refresh()]) }
   const close = () => setDialog(null)
   const saved = () => { close(); void afterChange() }
   const common = { client, profileId, projectId, onClose: close, onSaved: saved }
 
-  const run = async (id: string, task: () => Promise<unknown>) => {
-    setPending(id); setError(null)
+  const run = async (id: string, task: () => Promise<unknown>, fail: (message: string) => void = setError) => {
+    setPending(id); setError(null); setServerError(null)
     try { await task(); await afterChange() }
-    catch (cause) { setError(asError(cause)) }
+    catch (cause) { fail(asError(cause)) }
     finally { setPending(null) }
   }
+  const failServer = (server: SkillDescriptor | McpServerConfig) => (message: string) => setServerError({ id: itemId(server), message })
   const toggle = (kind: Kind, item: SkillDescriptor | McpServerConfig, next: boolean) => run(itemId(item), async () => {
     const params = { profileId, projectId, installationId: itemId(item), enabled: next }
     if (kind === 'skills') await client.enableSkill(params)
     else await client.enableMcp(params)
-  })
+  }, kind === 'mcp' ? failServer(item) : undefined)
   const exportZip = (skill: SkillDescriptor) => run(itemId(skill), async () => {
     const exported = await client.exportSkill({ profileId, projectId, installationId: itemId(skill), format: 'zip' })
     downloadPackage(exported.fileName, exported.base64, exported.contentType)
   })
   const archive = (skill: SkillDescriptor) => void run(itemId(skill), () => client.archiveSkill({ profileId, projectId, installationId: itemId(skill) }))
   const remove = (server: McpServerConfig) => {
-    if (!window.confirm(`Delete ${server.name}?`)) return
-    void run(itemId(server), () => client.deleteMcp({ profileId, projectId, installationId: itemId(server) }))
+    close()
+    void run(itemId(server), () => client.deleteMcp({ profileId, projectId, installationId: itemId(server) }), failServer(server))
   }
 
   return <div className="skills-mcp-lists" data-integrations-workspace="" data-profile-id={profileId} data-project-id={projectId ?? ''}>
@@ -134,14 +139,15 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
       {loading ? <p className="skills-mcp-state" role="status">Loading servers…</p>
         : servers.length === 0 ? <p className="skills-mcp-state">No MCP servers yet.</p>
           : servers.map((server) => fromExtension(server) ? <ExtensionItemRow key={itemId(server)} kind="mcp" item={server} /> : <McpRow key={itemId(server)} server={server} on={isOn('mcp', server)} busy={pending === itemId(server)}
-            check={mcpConnections.checks[itemId(server)]}
+            check={mcpConnections.checks[itemId(server)]} error={serverError?.id === itemId(server) ? serverError.message : undefined}
             onToggle={(next) => void toggle('mcp', server, next)} onEdit={() => setDialog({ kind: 'mcp-edit', id: itemId(server) })}
             onSignIn={() => void mcpConnections.authenticate(server)} onCancelSignIn={() => void mcpConnections.cancel(server)}
-            onDelete={() => remove(server)} />)}
+            onDelete={() => setDialog({ kind: 'mcp-delete', id: itemId(server) })} />)}
     </SettingsGroup>
     {loading ? null : <OtherAppsGroup kind="mcp" rows={serverGroups.otherApps} />}
     {dialog?.kind === 'skill-create' ? <AddSkillDialog {...common} scope={scope} initialMode="create" /> : null}
     {selectedSkill ? <SkillEditorDialog key={itemId(selectedSkill)} {...common} skill={selectedSkill} onTestSkill={onTestSkill} skillModel={skillModel} /> : null}
+    {deletedMcp ? <DeleteServerDialog name={deletedMcp.name} onClose={close} onDelete={() => remove(deletedMcp)} /> : null}
     {dialog?.kind === 'mcp-create' || selectedMcp ? <McpConnectionDialog key={selectedMcp ? itemId(selectedMcp) : 'new'} {...common} scope={scope} server={selectedMcp}
       onSaved={(added) => {
         saved()
@@ -206,6 +212,13 @@ function SkillRow({ skill, on, busy, onToggle, onEdit, onExport, onArchive }: {
   />
 }
 
+function DeleteServerDialog({ name, onClose, onDelete }: { name: string; onClose: () => void; onDelete: () => void }) {
+  return <Modal open title={`Delete ${name}?`} className="integration-modal integration-confirm" onClose={onClose} footer={<>
+    <button type="button" className="settings-btn" onClick={onClose}>Cancel</button>
+    <button type="button" className="settings-btn btn-danger" data-action="confirm-delete-mcp" onClick={onDelete}>Delete</button>
+  </>}>{null}</Modal>
+}
+
 type StatusTone = 'ok' | 'warn' | 'bad'
 
 const STATUS_GLYPHS = { ok: CircleCheck, warn: AlertTriangle, bad: CircleAlert } as const
@@ -230,8 +243,8 @@ function mcpStatus(server: McpServerConfig, on: boolean, check: McpConnectionChe
   return { text: check.result?.error ?? 'Can’t connect', needsSignIn, signingIn, tone: 'bad' }
 }
 
-function McpRow({ server, on, busy, check, onToggle, onEdit, onSignIn, onCancelSignIn, onDelete }: {
-  server: McpServerConfig; on: boolean; busy: boolean; check: McpConnectionCheck | undefined
+function McpRow({ server, on, busy, check, error, onToggle, onEdit, onSignIn, onCancelSignIn, onDelete }: {
+  server: McpServerConfig; on: boolean; busy: boolean; check: McpConnectionCheck | undefined; error?: string
   onToggle: (next: boolean) => void; onEdit: () => void; onSignIn: () => void; onCancelSignIn: () => void; onDelete: () => void
 }) {
   // Only Mousse's own servers come here; other apps' servers are in OtherAppsGroup.
@@ -240,7 +253,10 @@ function McpRow({ server, on, busy, check, onToggle, onEdit, onSignIn, onCancelS
     className="skills-mcp-row"
     data-mcp-card={itemId(server)}
     title={server.name}
-    description={<span className={`skills-mcp-line${status.tone ? ` settings-status-${status.tone}` : ''}`} role={on ? 'status' : undefined} title={check?.result?.error ?? status.text}>{status.tone ? <StatusGlyph tone={status.tone} /> : null}{status.text}</span>}
+    description={<>
+      <span className={`skills-mcp-line${status.tone ? ` settings-status-${status.tone}` : ''}`} role={on ? 'status' : undefined} title={check?.result?.error ?? status.text}>{status.tone ? <StatusGlyph tone={status.tone} /> : null}{status.text}</span>
+      {error ? <span className="skills-mcp-row-error settings-status-bad" role="alert">{error}</span> : null}
+    </>}
     control={<>
       {on && status.needsSignIn ? <button type="button" className="settings-btn" onClick={onSignIn}>Sign in</button> : null}
       {on && status.signingIn ? <button type="button" className="settings-icon-btn" title="Cancel sign-in" aria-label="Cancel sign-in" onClick={onCancelSignIn}><X size={14} /></button> : null}

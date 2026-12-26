@@ -7,6 +7,7 @@ import {
   type NotificationChannels,
   type ThreadNotificationEvent
 } from '../../../shared/settings'
+import { GROUPS_PREVIEW } from '../../../shared/groupsPreview'
 import { AppNotification, Bell, Monitor, VolumeHigh, type IconComponent } from '../../lib/icons'
 import { showToast } from '../ui/Toast'
 import { threadToastInput } from '../../lib/threadToasts'
@@ -121,18 +122,20 @@ export function NotificationSettingsGroup({
           />
         }
       />
-      <SettingsRow
-        title="Group messages"
-        anchor="general-group-notifications"
-        description="New messages in your Groups, except in muted channels."
-        control={
-          <Switch
-            label="Notify for Group messages"
-            checked={notifications.groupMessages !== false}
-            onChange={(groupMessages) => void onUpdate({ notifications: { ...notifications, groupMessages } })}
-          />
-        }
-      />
+      {GROUPS_PREVIEW && (
+        <SettingsRow
+          title="Group messages"
+          anchor="general-group-notifications"
+          description="New messages in your Groups, except in muted channels."
+          control={
+            <Switch
+              label="Notify for Group messages"
+              checked={notifications.groupMessages !== false}
+              onChange={(groupMessages) => void onUpdate({ notifications: { ...notifications, groupMessages } })}
+            />
+          }
+        />
+      )}
     </SettingsGroup>
   )
 }
