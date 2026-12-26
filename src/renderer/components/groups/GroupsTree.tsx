@@ -201,16 +201,17 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
           </section>
         )
       })}
-      {pending.map(({ request: { opId, name }, error: failed }) => {
+      {pending.map(({ request: { opId, name }, error: failed, made }) => {
         if (!words.every((w) => foldText(name + ' general').includes(w))) return null
         const selected = active && !target && shownPending === opId
         const show = () => void openPendingGroup(opId)
+        const why = !failed ? 'Being set up' : !made ? 'Not set up' : failed === 'unopened' ? 'Not ready' : unreachableWords(failed)
         return (
           <section key={opId} aria-label={name}>
             <div className="group-line" data-selected={(failed && selected) || undefined}>
               <button
                 className="group-link"
-                aria-label={'Open ' + name + (failed ? ', not created' : ', being set up')}
+                aria-label={`Open ${name}, ${why.toLowerCase()}`}
                 aria-current={(failed && selected) || undefined}
                 onClick={show}
               >
@@ -219,7 +220,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 </span>
                 <span className="chat-list-name">{name}</span>
                 {failed ? (
-                  <span className="group-off">{failed === 'unopened' ? 'Not ready' : 'Not created'}</span>
+                  <span className="group-off">{why}</span>
                 ) : (
                   <DelayedLoader size="small" label={'Setting up ' + name} className="group-pending" />
                 )}
