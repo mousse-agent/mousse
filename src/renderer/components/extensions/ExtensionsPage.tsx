@@ -1,17 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type MouseEvent } from 'react'
 import type { ExtensionCatalogListing, ExtensionSummary } from '../../../shared/extensions/types'
-import { AlertTriangle, ArrowLeft, CircleCheck, RefreshCw, Shield } from '../../lib/icons'
-import { useAppStore } from '../../stores/appStore'
+import { ArrowLeft, RefreshCw } from '../../lib/icons'
 import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { RowMenu } from '../integrations/RowMenu'
 import { SettingsSearch } from '../settings/SettingsSearch'
-import { Segmented, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
+import { Segmented, SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
-import { ExtensionDetailView } from './ExtensionDetailView'
+import { ExtensionDetailView, ExtensionUninstallModal } from './ExtensionDetailView'
 import { ExtensionInstallModal, type ExtensionInstallTarget } from './ExtensionInstallModal'
 import { ExtensionRegistriesModal } from './ExtensionRegistriesModal'
 import { ExtensionScreenshotGallery, ExtensionScreenshotStrip } from './ExtensionScreenshots'
-import { describeAuthority, ExtensionLogo, matchesQuery, statusLabel, TrustBadge } from './extensionUi'
+import { ExtensionBotFaces, ExtensionDetails, ExtensionLogo, ExtensionRowControls, extensionStatusLine, ExtensionSwitch, MadeBy, matchesQuery, missingSettingsOf, TrustBadge, type ExtensionActions } from './extensionUi'
 import '../../styles/settings.css'
 import '../../styles/extensions.css'
 
@@ -23,7 +22,8 @@ const TABS = [
 ]
 
 /**
- * The Extensions rail page: installed extensions with their switches, the marketplace, and one extension's page.
+ * The Extensions rail page, the one place for everything about an extension: what is installed, the marketplace, and one
+ * extension's page. The gear or a click on an installed one opens its page; ⋯ updates or uninstalls it.
  * One readable column; the catalog is read the first time Marketplace shows, and synced from its sources when nothing
  * is cached yet (a fresh desktop). Refresh syncs again; a source that failed shows one line with Retry.
  */
@@ -42,13 +42,16 @@ export function ExtensionsPage() {
   const syncErrors = useExtensionsStore((s) => s.syncErrors)
   const registries = useExtensionsStore((s) => s.registries)
   const setEnabled = useExtensionsStore((s) => s.setEnabled)
+  const update = useExtensionsStore((s) => s.update)
+  const rollback = useExtensionsStore((s) => s.rollback)
   const inspectLocal = useExtensionsStore((s) => s.inspectLocal)
-  const initialId = useAppStore((s) => s.extensionsInitialId)
+  const loadAccounts = useExtensionsStore((s) => s.loadAccounts)
 
   const [chosenTab, setChosenTab] = useState<Tab | null>(null)
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<string | null>(null)
   const [installTarget, setInstallTarget] = useState<ExtensionInstallTarget | null>(null)
+  const [uninstallingId, setUninstallingId] = useState<string | null>(null)
   const [selectedListingKey, setSelectedListingKey] = useState<string | null>(null)
   const [registriesOpen, setRegistriesOpen] = useState(false)
   const [pending, setPending] = useState<string | null>(null)
@@ -58,9 +61,19 @@ export function ExtensionsPage() {
   // Until the person picks a tab: Installed when something is installed, else the marketplace.
   const tab: Tab = chosenTab ?? (loaded && installed.length === 0 ? 'marketplace' : 'installed')
 
-  useEffect(() => { if (initialId) selectExtension(initialId) }, [initialId, selectExtension])
   // Leaving the page forgets the open extension: the rail item always comes back to the list.
   useEffect(() => () => selectExtension(null), [selectExtension])
+  // Whether the accounts still work, so a row can say one stopped. The service reuses an answer for a minute.
+  const accountKeys = installed.flatMap(({ record, accounts }) => {
+    const key = accounts.length > 0 && record.status !== 'disabled' && record.manifest.contributes?.settings?.find((setting) => setting.kind === 'accounts')?.key
+    return key ? [`${record.extensionId} ${key}`] : []
+  }).join('\n')
+  useEffect(() => {
+    for (const row of accountKeys.split('\n').filter(Boolean)) {
+      const [extensionId, key] = row.split(' ')
+      void loadAccounts(extensionId!, key!, { check: true }).catch(() => undefined)
+    }
+  }, [accountKeys, loadAccounts])
   useEffect(() => {
     if (tab !== 'marketplace' || catalogRequested) return
     setCatalogRequested(true)
@@ -77,7 +90,8 @@ export function ExtensionsPage() {
 
   const selected = selectedId ? installed.find((summary) => summary.record.extensionId === selectedId) : undefined
   const selectedListing = selectedListingKey ? listings.find((listing) => `${listing.registryId}:${listing.entry.id}` === selectedListingKey) : undefined
-  const installedIds = useMemo(() => new Set(installed.map((summary) => summary.record.extensionId)), [installed])
+  const installedById = useMemo(() => new Map(installed.map((summary) => [summary.record.extensionId, summary])), [installed])
+  const uninstalling = uninstallingId ? installedById.get(uninstallingId) : undefined
   const categories = useMemo(() => [...new Set(listings.flatMap((listing) => listing.entry.categories ?? []))].sort(), [listings])
   const shownInstalled = installed
     .filter((summary) => matchesQuery(query, summary.record.manifest.name, summary.record.manifest.description, summary.record.manifest.publisher))
@@ -86,17 +100,42 @@ export function ExtensionsPage() {
     .filter((listing) => !category || listing.entry.categories?.includes(category))
     .filter((listing) => matchesQuery(query, listing.entry.name, listing.entry.summary, listing.publisher.displayName))
 
-  const toggle = async (summary: ExtensionSummary, enabled: boolean) => {
+  const run = async (summary: ExtensionSummary, task: () => Promise<unknown>) => {
     setPending(summary.record.extensionId)
     setError(null)
-    try {
-      await setEnabled({ extensionId: summary.record.extensionId, expectedGeneration: summary.record.generation, enabled })
-    } catch (cause) {
-      setError(extensionErrorText(cause))
-    } finally {
-      setPending(null)
-    }
+    try { await task() } catch (cause) { setError(extensionErrorText(cause)) } finally { setPending(null) }
   }
+  const open = (extensionId: string) => {
+    setError(null)
+    setSelectedListingKey(null)
+    selectExtension(extensionId)
+  }
+  const target = ({ record }: ExtensionSummary) => ({ extensionId: record.extensionId, expectedGeneration: record.generation })
+  const actions: ExtensionActions = {
+    pending,
+    open,
+    toggle: (summary, enabled) => void run(summary, () => setEnabled({ ...target(summary), enabled })),
+    update: (summary) => {
+      if (summary.record.pendingUpdate) { setInstallTarget({ kind: 'update', summary }); return }
+      void run(summary, async () => {
+        await update(target(summary))
+        // One that asks for more waits for an answer: ask it now.
+        const waiting = useExtensionsStore.getState().installed.find((row) => row.record.extensionId === summary.record.extensionId)
+        if (waiting?.record.pendingUpdate) setInstallTarget({ kind: 'update', summary: waiting })
+      })
+    },
+    rollback: (summary) => void run(summary, () => rollback(target(summary))),
+    uninstall: (summary) => setUninstallingId(summary.record.extensionId)
+  }
+  /** One that needs an account or a key opens on its page, at that step. */
+  const installDone = (extensionId: string) => {
+    const summary = useExtensionsStore.getState().installed.find((row) => row.record.extensionId === extensionId)
+    if (summary && missingSettingsOf(summary).length > 0) open(extensionId)
+  }
+  const dialogs = <>
+    {installTarget && <ExtensionInstallModal target={installTarget} onClose={() => setInstallTarget(null)} onDone={installDone} />}
+    {uninstalling && <ExtensionUninstallModal summary={uninstalling} onClose={() => setUninstallingId(null)} />}
+  </>
 
   const installLocal = async () => {
     setError(null)
@@ -113,9 +152,10 @@ export function ExtensionsPage() {
     return <section className="extensions-page settings-scope" aria-label="Extensions">
       <div className="extensions-page-body">
         <div className="extensions-content">
-          <ExtensionDetailView key={selected.record.extensionId} summary={selected} onBack={() => selectExtension(null)} />
+          <ExtensionDetailView key={selected.record.extensionId} summary={selected} actions={actions} error={error} onBack={() => { setError(null); selectExtension(null) }} />
         </div>
       </div>
+      {dialogs}
     </section>
   }
 
@@ -126,18 +166,15 @@ export function ExtensionsPage() {
           <ExtensionListingView
             key={`${selectedListing.registryId}:${selectedListing.entry.id}`}
             listing={selectedListing}
-            installed={installedIds.has(selectedListing.entry.id)}
+            installed={installedById.get(selectedListing.entry.id)}
+            actions={actions}
             stale={staleRegistryIds.includes(selectedListing.registryId)}
             onBack={() => setSelectedListingKey(null)}
             onInstall={() => setInstallTarget({ kind: 'registry', listing: selectedListing })}
-            onOpenInstalled={() => {
-              setSelectedListingKey(null)
-              selectExtension(selectedListing.entry.id)
-            }}
           />
         </div>
       </div>
-      {installTarget && <ExtensionInstallModal target={installTarget} onClose={() => setInstallTarget(null)} />}
+      {dialogs}
     </section>
   }
 
@@ -162,9 +199,7 @@ export function ExtensionsPage() {
           loaded={loaded}
           summaries={shownInstalled}
           filtered={query.trim() !== ''}
-          pending={pending}
-          onOpen={(id) => selectExtension(id)}
-          onToggle={(summary, next) => void toggle(summary, next)}
+          actions={actions}
           onBrowse={() => setChosenTab('marketplace')}
         /> : <>
           {categories.length > 0 && <div className="extensions-categories" role="group" aria-label="Category">
@@ -179,25 +214,26 @@ export function ExtensionsPage() {
             {(catalogLoading || syncing) && listings.length === 0 ? <div className="extensions-loader"><DelayedLoader label="Loading extensions" /></div>
               : shownListings.length === 0 ? <p className="settings-muted extension-group-line">{query || category ? 'Nothing matches.' : 'Nothing listed yet.'}</p>
                 : shownListings.map((listing) => <ListingRow key={`${listing.registryId}:${listing.entry.id}`} listing={listing}
-                  installed={installedIds.has(listing.entry.id)} stale={staleRegistryIds.includes(listing.registryId)}
+                  installed={installedById.get(listing.entry.id)} actions={actions} stale={staleRegistryIds.includes(listing.registryId)}
                   onOpen={() => setSelectedListingKey(`${listing.registryId}:${listing.entry.id}`)}
                   onInstall={() => setInstallTarget({ kind: 'registry', listing })} />)}
           </SettingsGroup>
         </>}
       </div>
     </div>
-    {installTarget && <ExtensionInstallModal target={installTarget} onClose={() => setInstallTarget(null)} />}
+    {dialogs}
     {registriesOpen && <ExtensionRegistriesModal onClose={() => setRegistriesOpen(false)} />}
   </section>
 }
 
-function InstalledList({ loaded, summaries, filtered, pending, onOpen, onToggle, onBrowse }: {
+/** A click anywhere on a row that is not one of its controls. */
+const onRowClick = (open: () => void) => (event: MouseEvent) => { if (!(event.target as HTMLElement).closest('button, a, input')) open() }
+
+function InstalledList({ loaded, summaries, filtered, actions, onBrowse }: {
   loaded: boolean
   summaries: ExtensionSummary[]
   filtered: boolean
-  pending: string | null
-  onOpen: (extensionId: string) => void
-  onToggle: (summary: ExtensionSummary, enabled: boolean) => void
+  actions: ExtensionActions
   onBrowse: () => void
 }) {
   if (!loaded) return <div className="extensions-loader"><DelayedLoader label="Loading extensions" /></div>
@@ -209,48 +245,47 @@ function InstalledList({ loaded, summaries, filtered, pending, onOpen, onToggle,
   return <SettingsGroup>
     {summaries.map((summary) => {
       const { record } = summary
-      const status = statusLabel(record.status)
-      const on = record.status !== 'disabled'
-      const description = record.manifest.description ?? record.manifest.publisher
-      return <SettingsRow key={record.extensionId} className="extension-row" data-extension-id={record.extensionId}
-        leading={<ExtensionLogo src={summary.iconDataUrl} name={record.manifest.name} />}
-        title={<button type="button" className="extension-row-open" onClick={() => onOpen(record.extensionId)}>
-          {record.manifest.name}
-          {status && <span className={`settings-status-${status.tone} extension-status`} title={record.failure?.message ?? record.revocation?.reason}>
-            <span className="extension-status-dot" aria-hidden="true" />{status.text}
-          </span>}
-        </button>}
-        description={<span className="extension-line" title={description}>{description}</span>}
-        control={<Switch checked={on} label={record.manifest.name} disabled={pending === record.extensionId || record.status === 'revoked'}
-          onChange={(next) => onToggle(summary, next)} />}
-      />
+      const open = () => actions.open(record.extensionId)
+      const status = extensionStatusLine(summary)
+      return <div key={record.extensionId} className="extension-listing-block extension-row-clickable" data-extension-id={record.extensionId} onClick={onRowClick(open)}>
+        <SettingsRow className="extension-row"
+          leading={<ExtensionLogo src={summary.iconDataUrl} name={record.manifest.name} />}
+          title={<button type="button" className="extension-row-open" title={record.manifest.name} onClick={open}>{record.manifest.name}</button>}
+          description={<span className={`extension-line${status.tone ? ` settings-status-${status.tone}` : ''}`} data-extension-status="" title={status.text}>{status.text}</span>}
+          control={<>
+            <ExtensionBotFaces botIds={summary.connectedBotIds} />
+            {summary.missingSettings.length > 0 && record.status !== 'disabled' && record.status !== 'revoked' && <button type="button" className="settings-btn" data-action="set-up" aria-label={`Set up ${record.manifest.name}`} onClick={open}>Set up</button>}
+            <ExtensionRowControls summary={summary} actions={actions} />
+            <ExtensionSwitch summary={summary} actions={actions} />
+          </>} />
+      </div>
     })}
   </SettingsGroup>
 }
 
-function ListingRow({ listing, installed, stale, onOpen, onInstall }: {
+function ListingRow({ listing, installed, actions, stale, onOpen, onInstall }: {
   listing: ExtensionCatalogListing
-  installed: boolean
+  /** The installed copy: its row opens its page and has its gear and ⋯. */
+  installed?: ExtensionSummary
+  actions: ExtensionActions
   stale: boolean
   onOpen: () => void
   onInstall: () => void
 }) {
   const { entry, publisher } = listing
+  const open = installed ? () => actions.open(entry.id) : onOpen
   const unavailable = listing.revoked || !listing.resolved || stale
   const screenshotCount = entry.screenshots?.length ?? 0
   return <div className="extension-listing-block extension-row-clickable" data-listing-id={entry.id}
-    onClick={(event) => {
-      if ((event.target as HTMLElement).closest('button, a, input')) return
-      onOpen()
-    }}>
+    onClick={onRowClick(open)}>
     <SettingsRow className="extension-row"
       leading={<ExtensionLogo src={listing.iconDataUrl} name={entry.name} />}
-      title={<button type="button" className="extension-row-open" onClick={onOpen}>{entry.name}</button>}
+      title={<button type="button" className="extension-row-open" onClick={open}>{entry.name}</button>}
       description={<span className="extension-line" title={entry.summary}>
         <span className="extension-publisher">{publisher.displayName} <TrustBadge tier={publisher.trustTier} /></span> · {entry.summary}
       </span>}
       control={installed
-        ? <CircleCheck size={16} className="settings-status-ok" aria-label="Installed" />
+        ? <ExtensionRowControls summary={installed} actions={actions} />
         : <button type="button" className="settings-btn" data-action="install" disabled={unavailable}
           title={listing.revoked ? 'Withdrawn by its source' : !listing.resolved ? 'Not available for this computer' : undefined}
           aria-label={`Install ${entry.name}`} onClick={onInstall}>Install</button>}
@@ -266,33 +301,28 @@ function ListingRow({ listing, installed, stale, onOpen, onInstall }: {
   </div>
 }
 
-/** Marketplace preview page for one listing: logo, summary, preview screenshots and requested permissions. */
-function ExtensionListingView({ listing, installed, stale, onBack, onInstall, onOpenInstalled }: {
+/** Marketplace preview page for one listing: logo, summary, preview screenshots and Details. */
+function ExtensionListingView({ listing, installed, actions, stale, onBack, onInstall }: {
   listing: ExtensionCatalogListing
-  installed: boolean
+  installed?: ExtensionSummary
+  actions: ExtensionActions
   stale: boolean
   onBack: () => void
   onInstall: () => void
-  onOpenInstalled: () => void
 }) {
   const { entry, publisher, resolved } = listing
   const unavailable = listing.revoked || !resolved || stale
-  const permissions = resolved ? describeAuthority(resolved.effectiveAuthority) : []
   return <div className="extension-detail" data-listing-detail={entry.id}>
     <button type="button" className="settings-btn extension-back" onClick={onBack}><ArrowLeft size={14} />Marketplace</button>
     <header className="extension-detail-head">
       <ExtensionLogo src={listing.iconDataUrl} size="lg" name={entry.name} />
       <div className="extension-detail-title">
         <h2 className="settings-page-title">{entry.name}</h2>
-        <span className="extension-detail-meta">
-          <span className="extension-publisher">{publisher.displayName} <TrustBadge tier={publisher.trustTier} /></span>
-          {resolved ? ` · ${resolved.version}` : ''}
-          {entry.license ? ` · ${entry.license}` : ''}
-        </span>
+        <MadeBy publisher={publisher.displayName} tier={publisher.trustTier} />
       </div>
       <div className="extension-detail-actions">
         {installed
-          ? <button type="button" className="settings-btn" onClick={onOpenInstalled}>Manage</button>
+          ? <ExtensionRowControls summary={installed} actions={actions} />
           : <button type="button" className="settings-btn" data-action="install" disabled={unavailable}
             title={listing.revoked ? 'Withdrawn by its source' : !resolved ? 'Not available for this computer' : undefined}
             onClick={onInstall}>Install</button>}
@@ -305,12 +335,6 @@ function ExtensionListingView({ listing, installed, stale, onBack, onInstall, on
       name={entry.name}
       expectedCount={entry.screenshots?.length ?? 0}
     />
-    {permissions.length > 0 && <SettingsGroup title="Permissions" icon={Shield}>
-      {permissions.map((line) => <SettingsRow key={line.key} data-authority={line.key}
-        title={<span className={line.tone === 'danger' ? 'settings-status-bad extension-danger-line' : undefined}>
-          {line.tone === 'danger' && <AlertTriangle size={14} aria-hidden="true" />}{line.text}
-        </span>}
-        description={line.detail ? <span className="extension-line" title={line.detail}>{line.detail}</span> : undefined} />)}
-    </SettingsGroup>}
+    {resolved && <ExtensionDetails authority={resolved.effectiveAuthority} version={resolved.version} />}
   </div>
 }

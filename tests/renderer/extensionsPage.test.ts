@@ -11,6 +11,7 @@ import type {
   EffectiveAuthority,
   ExtensionCatalogListing,
   ExtensionConnectionsView,
+  ExtensionSettingContribution,
   ExtensionSummary
 } from '../../src/shared/extensions/types'
 
@@ -24,6 +25,7 @@ const { NavigationRail } = await import('../../src/renderer/components/Navigatio
 const { activeRailPage, escapeLeavesRailPage, openRailPage, sidebarProfileShown, toggleRailPage } = await import('../../src/renderer/lib/railPages')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useCommandRegistry } = await import('../../src/renderer/commands/commandRegistry')
+const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { connectExtensionsStore, useExtensionsStore } = await import('../../src/renderer/stores/extensionsStore')
 
 const NO_AUTHORITY: EffectiveAuthority = { permissions: [], localCommands: [], remoteOrigins: [], secretSlots: [], panelCapabilities: [], summonablePanels: [] }
@@ -57,7 +59,9 @@ const studio = (over: Partial<ExtensionSummary['record']> = {}): ExtensionSummar
     updatedAt: '2026-12-01T00:00:00.000Z',
     ...over
   },
-  connectedBotIds: []
+  connectedBotIds: [],
+  missingSettings: [],
+  accounts: []
 })
 
 const cutterListing: ExtensionCatalogListing = {
@@ -71,17 +75,18 @@ const notesListing: ExtensionCatalogListing = {
   registryId: 'official',
   entry: { id: 'acme.notes', publisher: 'acme', name: 'Notes', summary: 'Keeps meeting notes.', categories: ['Writing'], versions: [] },
   publisher: { id: 'acme', displayName: 'Acme', trustTier: 'official' },
-  resolved: { version: '1.0.0', target: 'universal', effectiveAuthority: NO_AUTHORITY },
+  resolved: { version: '1.0.0', target: 'linux-x64', effectiveAuthority: cutterAuthority },
   revoked: false
 }
 
 function fakeExtensions(installed: ExtensionSummary[]) {
+  useBotsStore.setState({ bots: [], loaded: true })
   let connections: ExtensionConnectionsView = {
     extensionId: 'acme.studio',
     threadPolicy: 'all',
     projectOverrides: [],
     mutedThreadIds: [],
-    bots: [{ botId: 'b-garden', name: 'Garden', connected: false, disabled: false }]
+    bots: [{ botId: 'b-garden', name: 'Garden', connected: true }, { botId: 'b-kai', name: 'Kai', connected: false }]
   }
   const api = {
     list: vi.fn(async () => ({ extensions: installed, registries: [] })),
@@ -92,7 +97,7 @@ function fakeExtensions(installed: ExtensionSummary[]) {
     update: vi.fn(async () => ({ generation: 8 })),
     setEnabled: vi.fn(async () => ({ generation: 8 })),
     rollback: vi.fn(),
-    uninstall: vi.fn(),
+    uninstall: vi.fn(async () => ({ generation: 8 })),
     addRegistry: vi.fn(),
     removeRegistry: vi.fn(),
     connections: vi.fn(async () => connections),
@@ -121,7 +126,7 @@ let root: Root
 let disconnect: () => void = () => undefined
 
 beforeEach(() => {
-  useAppStore.setState({ ...closed, extensionsInitialId: null, threadsSidebarOpen: true })
+  useAppStore.setState({ ...closed, threadsSidebarOpen: true })
   useCommandRegistry.setState({ overlays: [] })
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -213,16 +218,25 @@ describe('Extensions page', () => {
     expect(host.querySelector('[data-extension-id="acme.studio"]')).toBeNull()
   })
 
-  it('reviews an install, warns about the local program, and approves exactly the authority shown', async () => {
+  /** The review of one marketplace install, as text without the folded commands. */
+  const review = async (id: string) => {
+    await click(host.querySelector(`[data-listing-id="${id}"] [data-action="install"]`)!)
+    const shown = dialog()!.cloneNode(true) as HTMLElement
+    for (const folded of shown.querySelectorAll('[hidden]')) folded.remove()
+    return shown
+  }
+
+  it('reviews an install from a publisher Mousse doesn’t know: one warning, the exact command on request, and it approves exactly that', async () => {
     const api = await mount([])
-    await click(host.querySelector('[data-listing-id="acme.cutter"] [data-action="install"]')!)
-    const review = dialog()!
-    expect(review.textContent).toContain('Runs a local program on your computer')
-    expect(review.textContent).toContain('${extensionRoot}/bin/render --stdio')
-    expect(review.textContent).toContain('api.cutter.dev')
+    const shown = await review('acme.cutter')
+    expect(shown.querySelector('[role="note"]')!.textContent).toBe('This can run programs on your computer. Only install it if you trust who made it.')
+    expect(shown.textContent).toContain('Connects to api.cutter.dev')
+    expect(shown.textContent).not.toContain('${extensionRoot}')
+    await click(dialog()!.querySelector('.settings-more-btn')!)
+    expect(dialog()!.querySelector('.settings-more-body:not([hidden])')!.textContent).toBe('${extensionRoot}/bin/render --stdio')
     expect(api.install).not.toHaveBeenCalled()
 
-    await click(review.querySelector('[data-action="confirm-install"]')!)
+    await click(dialog()!.querySelector('[data-action="confirm-install"]')!)
     await flush()
     expect(api.install).toHaveBeenCalledWith({
       source: 'registry',
@@ -234,25 +248,183 @@ describe('Extensions page', () => {
     expect(dialog()).toBeNull()
   })
 
-  it('turning an installed extension off sends the generation the page read', async () => {
+  it('an official install that runs a program says so calmly, with the same command to read', async () => {
+    await mount([])
+    const shown = await review('acme.notes')
+    expect(shown.querySelector('[role="note"]')).toBeNull()
+    expect(shown.textContent).toContain('Runs as a program on this computer')
+    expect(dialog()!.textContent).toContain('${extensionRoot}/bin/render --stdio')
+  })
+
+  it('an update that asks for more waits, and its review says only what is new', async () => {
+    const before = { ...cutterAuthority, permissions: ['mcp:local-process' as const], remoteOrigins: [] }
+    const none = { permissions: [], localCommands: [], remoteOrigins: [], secretSlots: [], panelCapabilities: [], summonablePanels: [] }
+    const pending = { version: '1.3.0', target: 'linux-x64' as const, sha256: 'b'.repeat(64), approvedAuthority: cutterAuthority,
+      authorityDiff: { widened: true, added: { ...none, remoteOrigins: ['https://api.cutter.dev'] }, changed: { localCommands: cutterAuthority.localCommands, panelCapabilities: [] }, removed: none } }
+    const api = await mount([studio({ status: 'update-pending-approval', approvedAuthority: before, pendingUpdate: pending })])
+    expect(line()).toBe('An update is waiting for your OK')
+    await rowMenu('update')
+    expect([...dialog()!.querySelectorAll('[data-authority]')].map((row) => row.firstChild!.textContent)).toEqual(['Changes the program it runs on this computer', 'Connects to api.cutter.dev'])
+    await click(dialog()!.querySelector('[data-action="confirm-install"]')!)
+    await flush()
+    expect(api.update).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, approvedAuthority: cutterAuthority, expectedSha256: 'b'.repeat(64) })
+  })
+
+  const installedRow = () => host.querySelector<HTMLElement>('[data-extension-id="acme.studio"]')!
+  const line = () => host.querySelector('[data-extension-status]')?.textContent
+  const page = () => host.querySelector('[data-extension-detail="acme.studio"]')
+  const rowMenu = async (name: string, row: HTMLElement = installedRow()) => {
+    await click(row.querySelector('[aria-haspopup="menu"]')!)
+    await click(document.querySelector(`[role="menu"] [data-action="${name}"]`)!)
+    await flush()
+  }
+  const settings = (...list: ExtensionSettingContribution[]) => ({ manifest: { ...studio().record.manifest, highlights: ['Cut clips'], contributes: { settings: list } } })
+  const key: ExtensionSettingContribution = { key: 'apiKey', label: 'API key', kind: 'secret', required: true }
+  const accountsSetting: ExtensionSettingContribution = { key: 'accounts', label: 'Accounts', kind: 'accounts', required: true, accounts: { appPassword: {} } }
+  const account = (email: string, status?: 'ok' | 'needs_sign_in') => ({ email, method: 'app-password' as const, isDefault: false, addedAt: 'a', ...(status ? { status } : {}) })
+
+  it.each<[string, ExtensionSummary, string, boolean]>([
+    ['nothing to set up', studio(), 'Edits video with agents.', false],
+    ['nothing to set up and no description', { ...studio({ manifest: { ...studio().record.manifest, description: undefined } }), publisherName: 'Acme' }, 'Made by Acme', false],
+    ['a missing key', { ...studio(settings(key)), missingSettings: ['apiKey'] }, 'Not connected yet', true],
+    ['a saved key, which nothing checked', studio(settings(key)), 'Edits video with agents.', false],
+    ['a missing choice', { ...studio(settings({ key: 'region', label: 'Region', kind: 'string', required: true })), missingSettings: ['region'] }, 'Not set up yet', true],
+    ['no account', { ...studio(settings(accountsSetting)), missingSettings: ['accounts'] }, 'Not connected yet', true],
+    ['turned off with no account', { ...studio({ ...settings(accountsSetting), status: 'disabled' }), missingSettings: ['accounts'] }, 'Not connected yet', false],
+    ['one account', { ...studio(settings(accountsSetting)), accounts: [account('me@gmail.com')] }, 'me@gmail.com', false],
+    ['three accounts', { ...studio(settings(accountsSetting)), accounts: [account('a@x.io'), account('b@x.io', 'ok'), account('c@x.io')] }, '3 accounts', false],
+    ['its account stopped', { ...studio(settings(accountsSetting)), accounts: [account('me@gmail.com', 'needs_sign_in')] }, 'Stopped working', false],
+    ['one of its accounts stopped', { ...studio(settings(accountsSetting)), accounts: [account('a@x.io'), account('b@x.io', 'needs_sign_in')] }, 'b@x.io stopped working', false],
+    ['it failed', studio({ status: 'failed', failure: { code: 'start', message: 'The program didn’t start.' } }), 'The program didn’t start.', false],
+    ['withdrawn', studio({ status: 'revoked', revocation: { reason: 'Malware', revokedAt: 'a' } }), 'Withdrawn: Malware', false]
+  ])('the status line with %s', async (_kind, summary, text, setUp) => {
+    await mount([summary])
+    expect(line()).toBe(text)
+    expect(installedRow().querySelector('[data-action="set-up"]') !== null).toBe(setUp)
+  })
+
+  it('the gear, the row and Set up open its page; its switch and ⋯ do not', async () => {
+    const api = await mount([{ ...studio(settings(key)), missingSettings: ['apiKey'] }])
+    const back = () => click(host.querySelector('.extension-back')!)
+    for (const selector of ['[data-action="open-extension"]', '[data-extension-status]', '[data-action="set-up"]']) {
+      await click(installedRow().querySelector(selector)!)
+      expect(page()).not.toBeNull()
+      await back()
+    }
+    await click(installedRow().querySelector('[role="switch"]')!)
+    await flush()
+    expect(api.setEnabled).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, enabled: false })
+    const accountsOf = (extensionId: string) => ({ [`${extensionId}:accounts`]: { extensionId, key: 'accounts', accounts: [] } })
+    await act(async () => useExtensionsStore.setState({ accounts: { ...accountsOf('acme.studio'), ...accountsOf('acme.studio.pro') } }))
+    await rowMenu('uninstall')
+    expect(page()).toBeNull()
+    await click(dialog()!.querySelector('[data-action="confirm-uninstall"]')!)
+    await flush()
+    expect(useExtensionsStore.getState().accounts).toEqual(accountsOf('acme.studio.pro'))
+    expect(api.uninstall).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, removeData: false })
+  })
+
+  it('Update is in ⋯ only when there is one', async () => {
     const api = await mount([studio()])
-    await click(host.querySelector('[data-extension-id="acme.studio"] [role="switch"]')!)
+    await click(installedRow().querySelector('[aria-haspopup="menu"]')!)
+    expect(document.querySelector('[role="menu"]')!.textContent).toBe('Uninstall')
+    await click(installedRow().querySelector('[aria-haspopup="menu"]')!)
+    await act(async () => useExtensionsStore.setState({ installed: [{ ...studio(), availableUpdate: { version: '1.3.0', authorityDiff: {} as never } }] }))
+    await rowMenu('update')
+    expect(api.update).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7 })
+  })
+
+  it('in the Marketplace an installed one has the gear and ⋯, and the rest Install', async () => {
+    const api = await mount([studio()])
+    api.catalog.mockResolvedValue({ listings: [cutterListing, { ...notesListing, entry: { ...notesListing.entry, id: 'acme.studio', name: 'Studio' } }], staleRegistryIds: [] })
+    await click(radio('Marketplace'))
+    await flush()
+    const row = host.querySelector<HTMLElement>('[data-listing-id="acme.studio"]')!
+    expect(row.querySelector('[data-action="install"]')).toBeNull()
+    expect(host.querySelector('[data-listing-id="acme.cutter"] [data-action="install"]')).not.toBeNull()
+    await rowMenu('uninstall', row)
+    expect(dialog()!.textContent).toContain('Uninstall Studio?')
+    await click(dialog()!.querySelector('.modal-close')!)
+    await click(row.querySelector('[data-action="open-extension"]')!)
+    expect(page()).not.toBeNull()
+  })
+
+  it('after an install that needs setting up, its page opens; one that needs nothing stays in the list', async () => {
+    const installed: ExtensionSummary[] = []
+    await mount(installed)
+    const install = async (id: string, summary: ExtensionSummary) => {
+      await click(radio('Marketplace'))
+      await flush()
+      await click(host.querySelector(`[data-listing-id="${id}"] [data-action="install"]`)!)
+      installed.push({ ...summary, record: { ...summary.record, extensionId: id } })
+      await click(dialog()!.querySelector('[data-action="confirm-install"]')!)
+      await flush()
+    }
+    await install('acme.notes', studio())
+    expect(host.querySelector('[data-extension-detail]')).toBeNull()
+    await install('acme.cutter', { ...studio(settings(key)), missingSettings: ['apiKey'] })
+    expect(host.querySelector('[data-extension-detail="acme.cutter"]')).not.toBeNull()
+  })
+
+  it('a page that needs a key leads to its field, says what it can do, and hides who can use it until then', async () => {
+    const api = await mount([{ ...studio(settings(key)), missingSettings: ['apiKey'] }])
+    await click(installedRow())
+    await flush()
+    expect(page()!.textContent).toContain('Add your key to start')
+    expect(page()!.textContent).toContain('Cut clips')
+    expect(page()!.textContent).not.toContain('Who can use it')
+    expect(page()!.querySelector('input')).toBeNull()
+    await click(page()!.querySelector('[data-action="set-up"]')!)
+    expect(document.activeElement).toBe(page()!.querySelector('input'))
+
+    api.list.mockResolvedValue({ extensions: [studio(settings(key))], registries: [] })
+    await act(async () => useExtensionsStore.getState().refresh())
+    await flush()
+    expect(page()!.textContent).toContain('Who can use it')
+    expect(page()!.textContent).not.toContain('Cut clips')
+  })
+
+  it('its page has the switch and only the bots that have it; + gives it to another, and one switched off stays in place', async () => {
+    const api = await mount([studio()])
+    await click(installedRow())
+    await flush()
+    const bot = (id: string) => page()!.querySelector<HTMLButtonElement>(`[data-bot-id="${id}"] [role="switch"]`)
+    expect(bot('b-garden')!.getAttribute('aria-checked')).toBe('true')
+    expect(bot('b-kai')).toBeNull()
+
+    await click(page()!.querySelector('[aria-label="Add a bot"]')!)
+    expect(document.querySelector('[role="menu"]')!.textContent).toBe('Kai')
+    await click(document.querySelector('[data-action="add-bot-b-kai"]')!)
+    await flush()
+    expect(api.setConnection).toHaveBeenCalledWith({ extensionId: 'acme.studio', kind: 'bot', botId: 'b-kai', connected: true })
+    expect(bot('b-kai')!.getAttribute('aria-checked')).toBe('true')
+    expect(page()!.querySelector('[aria-label="Add a bot"]')).toBeNull()
+
+    await click(bot('b-garden')!)
+    await flush()
+    expect(api.setConnection).toHaveBeenCalledWith({ extensionId: 'acme.studio', kind: 'bot', botId: 'b-garden', connected: false })
+    expect(bot('b-garden')!.getAttribute('aria-checked')).toBe('false')
+    await click(host.querySelector('.extension-back')!)
+    await click(installedRow())
+    await flush()
+    expect(bot('b-garden')).toBeNull()
+
+    await click(page()!.querySelector('.extension-detail-actions [role="switch"]')!)
     await flush()
     expect(api.setEnabled).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, enabled: false })
   })
 
-  it('an extension page lists bots, and a bot switch connects that bot', async () => {
-    const api = await mount([studio()])
-    await click(host.querySelector('[data-extension-id="acme.studio"] .extension-row-open')!)
+  it('Details are plain words, with the exact command behind a button', async () => {
+    await mount([studio({ approvedAuthority: { ...cutterAuthority, permissions: [...cutterAuthority.permissions, 'skills', 'secrets'], secretSlots: ['apiKey'] } })])
+    await click(installedRow())
     await flush()
-    expect(api.connections).toHaveBeenCalledWith({ extensionId: 'acme.studio' })
-    const botSwitch = () => host.querySelector<HTMLButtonElement>('[data-bot-id="b-garden"] [role="switch"]')!
-    expect(botSwitch().getAttribute('aria-checked')).toBe('false')
-
-    await click(botSwitch())
-    await flush()
-    expect(api.setConnection).toHaveBeenCalledWith({ extensionId: 'acme.studio', kind: 'bot', botId: 'b-garden', connected: true })
-    expect(botSwitch().getAttribute('aria-checked')).toBe('true')
+    const command = page()!.querySelector<HTMLElement>('.settings-advanced .settings-more-body')!
+    expect([command.hidden, command.textContent]).toEqual([true, '${extensionRoot}/bin/render --stdio'])
+    await click(page()!.querySelector('.settings-advanced .settings-more-btn')!)
+    expect(command.hidden).toBe(false)
+    command.remove()
+    const rows = [...page()!.querySelectorAll('.settings-advanced .settings-item')].map((row) => row.textContent)
+    expect(rows).toEqual(['Runs as a program on this computer Show the command', 'Connects to api.cutter.dev', 'Keeps what you enter on this computer', 'Adds a side panel', 'Adds instructions for your agents', 'Version1.2.0'])
   })
 })
 
@@ -344,5 +516,194 @@ describe('Marketplace sync', () => {
     await click(host.querySelector('[data-extension-gallery="acme.cutter"] .extension-gallery-hero')!)
     await flush()
     expect(dialog()?.querySelector('.extension-lightbox-img')?.getAttribute('src')).toBe(shotUrl)
+  })
+})
+
+describe('An accounts setting', () => {
+  const APP_PASSWORDS = 'https://myaccount.google.com/apppasswords'
+  const TWO_STEP = 'https://myaccount.google.com/signinoptions/two-step-verification'
+  const KEY_JSON = JSON.stringify({ installed: { client_id: '1234-abc.apps.googleusercontent.com', client_secret: 'GOCSPX-x' } })
+  const GOOD = 'abcd efgh ijkl mnop'
+  const withAccounts = () => studio({
+    manifest: {
+      ...studio().record.manifest,
+      contributes: { settings: [{ key: 'accounts', label: 'Accounts', kind: 'accounts', accounts: {
+        appPassword: { createUrl: APP_PASSWORDS, note: 'Needs 2-Step Verification', noteUrl: TWO_STEP },
+        google: { scopes: ['https://mail.google.com/'], setupUrl: 'https://console.cloud.google.com/auth/overview/personal', note: 'Advanced Protection: use the side browser.' }
+      } }] }
+    }
+  })
+  type Row = { email: string; method: string; isDefault: boolean; addedAt: string; status?: string }
+  const row = (email: string, over: Partial<Row> = {}): Row => ({ email, method: 'app-password', isDefault: false, addedAt: 'a', status: 'ok', ...over })
+  const type = (field: HTMLTextAreaElement | HTMLInputElement, text: string) => act(async () => {
+    const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, text)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const action = (name: string, within: ParentNode | null = document) => within?.querySelector<HTMLButtonElement>(`[data-action="${name}"]`) ?? null
+  const account = (email: string) => host.querySelector(`[data-account="${email}"]`)
+  const alertText = () => dialog()?.querySelector('[role="alert"]')?.textContent
+  const menu = async (email: string, name: string) => {
+    await click(account(email)!.querySelector('[aria-haspopup="menu"]')!)
+    await click(action(name)!)
+    await flush()
+  }
+
+  /** The service: `mail` answers a connect by app password, `google` settles the browser sign-in. */
+  async function openAccounts(rows: Row[]) {
+    let accounts = rows
+    const view = () => ({ extensionId: 'acme.studio', key: 'accounts', accounts })
+    const upsert = (next: Row) => { accounts = [...accounts.filter((item) => item.email !== next.email), { ...next, isDefault: accounts.length === 0 }]; return view() }
+    const mail = { answer: (_password: string): Promise<void> => Promise.resolve() }
+    const google = { finish: (_email: string) => undefined as void, authUrl: Promise.resolve('https://accounts.google.com/consent') }
+    const api = {
+      list: vi.fn(async () => view()),
+      checkStatus: vi.fn(async () => view()),
+      startGoogleSignIn: vi.fn(async (_request: { attemptId: string }) => ({ authUrl: await google.authUrl })),
+      finishGoogleSignIn: vi.fn(() => new Promise((resolve) => { google.finish = (email) => resolve({ email, view: upsert(row(email, { method: 'google' })) }) })),
+      connectAppPassword: vi.fn(async (request: { email: string; appPassword: string; attemptId: string }) => { await mail.answer(request.appPassword); return upsert(row(request.email)) }),
+      cancelConnect: vi.fn(async (_request: { attemptId: string }) => ({ cancelled: true })),
+      setDefault: vi.fn(async (request: { email: string }) => { accounts = accounts.map((item) => ({ ...item, isDefault: item.email === request.email })); return view() }),
+      remove: vi.fn(async (request: { email: string }) => { accounts = accounts.filter((item) => item.email !== request.email); return view() })
+    }
+    const extensions = fakeExtensions([withAccounts()])
+    ;(extensions as Record<string, unknown>).accounts = api
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    disconnect = connectExtensionsStore()
+    await act(async () => root.render(createElement(ExtensionsPage)))
+    await flush()
+    await click(host.querySelector('[data-extension-id="acme.studio"] .extension-row-open')!)
+    await flush()
+    return { api, open, mail, google }
+  }
+  const fill = async (email: string | null, password: string) => {
+    const [emailField, passwordField] = [...dialog()!.querySelectorAll('input')]
+    if (email !== null) await type(emailField!, email)
+    await type(passwordField!, password)
+  }
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('connects by app password: a failed check says why and keeps the dialog, a good one lists the account', async () => {
+    const { api, open, mail } = await openAccounts([])
+    await click(action('add-account')!)
+    for (const link of [...dialog()!.querySelectorAll<HTMLButtonElement>('form button')]) await click(link)
+    expect(open.mock.calls.map(([url]) => url)).toEqual([APP_PASSWORDS, TWO_STEP])
+    expect(action('connect')!.disabled).toBe(true)
+
+    mail.answer = async () => { throw new Error('Gmail didn\'t accept this.') }
+    await fill('me@gmail.com', 'wrongwrongwrongw')
+    await click(action('connect')!)
+    await flush()
+    expect(alertText()).toBe('Gmail didn\'t accept this.')
+    expect(account('me@gmail.com')).toBeNull()
+
+    mail.answer = async () => undefined
+    await fill(null, GOOD)
+    expect(alertText()).toBeUndefined()
+    await click(action('connect')!)
+    await flush()
+    expect(dialog()).toBeNull()
+    expect(account('me@gmail.com')).not.toBeNull()
+    expect(api.connectAppPassword).toHaveBeenLastCalledWith({ extensionId: 'acme.studio', key: 'accounts', attemptId: expect.any(String), email: 'me@gmail.com', appPassword: GOOD })
+    // The password is nowhere on the page or in what the window keeps.
+    expect(document.documentElement.outerHTML + JSON.stringify(useExtensionsStore.getState())).not.toContain(GOOD)
+  })
+
+  it('closing the dialog during a check ends that check, and its late answer changes nothing', async () => {
+    const { api, mail } = await openAccounts([])
+    let fail!: (error: Error) => void
+    mail.answer = () => new Promise((_resolve, reject) => { fail = reject })
+    await click(action('add-account')!)
+    await fill('me@gmail.com', GOOD)
+    await click(action('connect')!)
+    await click(dialog()!.querySelector('.modal-close')!)
+    expect(dialog()).toBeNull()
+    expect(api.cancelConnect).toHaveBeenCalledWith({ extensionId: 'acme.studio', attemptId: api.connectAppPassword.mock.calls[0]![0].attemptId })
+
+    await click(action('add-account')!)
+    await act(async () => fail(new Error('late')))
+    await flush()
+    expect(alertText()).toBeUndefined()
+  })
+
+  it('a work account: the same dialog shows the Google key steps, goes back, and signs in in the browser', async () => {
+    const { api, open, google } = await openAccounts([row('me@gmail.com', { isDefault: true })])
+    await click(action('add-account')!)
+    await click(action('use-google-key')!)
+    expect(dialog()!.textContent).toContain('Advanced Protection: use the side browser.')
+    await click(action('use-app-password')!)
+    expect(action('connect')).not.toBeNull()
+    await click(action('use-google-key')!)
+
+    const textarea = dialog()!.querySelector('textarea')!
+    await type(textarea, JSON.stringify({ web: { client_id: '1234-abc.apps.googleusercontent.com', client_secret: 'GOCSPX-x' } }))
+    expect(alertText()).toBe('This is a Web application key. Make a Desktop app key instead.')
+    expect(action('sign-in-google')!.disabled).toBe(true)
+    await type(textarea, KEY_JSON)
+    await click(action('sign-in-google')!)
+    await flush()
+    expect(api.startGoogleSignIn).toHaveBeenCalledWith({ extensionId: 'acme.studio', key: 'accounts', attemptId: expect.any(String), keyJson: KEY_JSON })
+    expect(open).toHaveBeenLastCalledWith('https://accounts.google.com/consent', '_blank', 'noopener,noreferrer')
+    await act(async () => google.finish('work@example.com'))
+    await flush()
+    expect(dialog()).toBeNull()
+    expect(account('work@example.com')).not.toBeNull()
+  })
+
+  it('a sign-in cancelled before the service answered opens no page', async () => {
+    const { api, open, google } = await openAccounts([])
+    let answer!: (url: string) => void
+    google.authUrl = new Promise((resolve) => { answer = resolve })
+    await click(action('add-account')!)
+    await click(action('use-google-key')!)
+    await type(dialog()!.querySelector('textarea')!, KEY_JSON)
+    await click(action('sign-in-google')!)
+    await click(action('cancel-sign-in')!)
+    expect(api.cancelConnect).toHaveBeenCalledWith({ extensionId: 'acme.studio', attemptId: api.startGoogleSignIn.mock.calls[0]![0].attemptId })
+    await act(async () => answer('https://accounts.google.com/consent'))
+    await flush()
+    expect(open).not.toHaveBeenCalled()
+    expect(action('sign-in-google')).not.toBeNull()
+  })
+
+  it('an account that stopped working offers Reconnect: a new app password for it, or its Google sign-in again', async () => {
+    const { api, open } = await openAccounts([row('me@gmail.com', { isDefault: true, status: 'needs_sign_in' }), row('fine@gmail.com'), row('work@example.com', { method: 'google', status: 'needs_sign_in' })])
+    expect(action('reconnect', account('fine@gmail.com'))).toBeNull()
+    await click(action('reconnect', account('me@gmail.com'))!)
+    const [emailField] = [...dialog()!.querySelectorAll('input')]
+    expect(emailField!.value).toBe('me@gmail.com')
+    expect(emailField!.disabled).toBe(true)
+    await fill(null, GOOD)
+    await click(action('connect')!)
+    await flush()
+    expect(action('reconnect', account('me@gmail.com'))).toBeNull()
+
+    await click(action('reconnect', account('work@example.com'))!)
+    await flush()
+    expect(api.startGoogleSignIn).toHaveBeenCalledWith({ extensionId: 'acme.studio', key: 'accounts', attemptId: expect.any(String), email: 'work@example.com' })
+    expect(open).toHaveBeenCalledWith('https://accounts.google.com/consent', '_blank', 'noopener,noreferrer')
+  })
+
+  it('makes another account the default and disconnects one', async () => {
+    const { api } = await openAccounts([row('me@gmail.com', { isDefault: true }), row('work@example.com')])
+    await menu('work@example.com', 'make-default')
+    expect(api.setDefault).toHaveBeenCalledWith({ extensionId: 'acme.studio', key: 'accounts', email: 'work@example.com' })
+    expect(account('work@example.com')!.textContent).toContain('Default')
+    await menu('work@example.com', 'disconnect')
+    expect(account('work@example.com')).toBeNull()
+    expect(account('me@gmail.com')).not.toBeNull()
+  })
+
+  it('an answer that comes after the window went to another profile is not shown there', async () => {
+    const { mail } = await openAccounts([])
+    let answer!: () => void
+    mail.answer = () => new Promise((resolve) => { answer = resolve })
+    const connecting = useExtensionsStore.getState().connectAppPassword({ extensionId: 'acme.studio', key: 'accounts', attemptId: 'a', email: 'me@gmail.com', appPassword: GOOD })
+    disconnect?.()
+    disconnect = connectExtensionsStore()
+    answer()
+    await act(async () => connecting)
+    expect(useExtensionsStore.getState().accounts).toEqual({})
   })
 })

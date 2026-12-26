@@ -1,5 +1,5 @@
 import { canonicalJson, sha256Bytes } from '../revision'
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
+import { ResultSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import * as z from 'zod/v4'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { OwnedWorkEntry } from '../../execution/OwnedWorkBarrier'
@@ -60,6 +60,7 @@ import { logWarn } from '../../log/diag'
 const START_TIMEOUT_MS = 12_000
 const LIST_TOOLS_TIMEOUT_MS = 8_000
 const CALL_TOOL_TIMEOUT_MS = 20_000
+const EXTENSION_REQUEST_TIMEOUT_MS = 30_000
 /** `getEnabledToolsByServer`: one server's connect and listing, after which it is reported as failed. */
 const SERVER_TOOLS_TIMEOUT_MS = 20_000
 /** After a call to a stdio server timed out: how long a ping may take before the server counts as stuck and restarts. */
@@ -86,6 +87,8 @@ export interface InjectedMcpClient {
    * client cannot receive them.
    */
   onExtensionPanelEvent?(listener: (params: unknown) => void): void
+  /** A request outside MCP's own methods; only Mousse's own requests to an extension's server use it. */
+  request?(request: { method: string; params: Record<string, unknown> }, options?: { signal?: AbortSignal; timeout?: number }): Promise<unknown>
   /** MCP `ping`: whether the server still answers (after a call timed out). Absent: it is taken as stuck. */
   ping?(options?: { signal?: AbortSignal; timeout?: number }): Promise<unknown>
   onToolsChanged?(listener: () => Promise<void>): void
@@ -641,13 +644,12 @@ export class McpManager {
     return { success: true }
   }
 
-  async revokeServer(serverId: string, projectPath?: string): Promise<void> {
-    return this.owned.run('mcp-oauth-revoke', () => this.revokeServerOwned(serverId, projectPath), null)
+  /** By installation id only: once a server is deleted, its id may be the name of another one, whose sign-in stays. */
+  async revokeServer(installationId: string): Promise<void> {
+    return this.owned.run('mcp-oauth-revoke', () => this.revokeServerOwned(installationId), null)
   }
 
-  private async revokeServerOwned(serverId: string, projectPath?: string): Promise<void> {
-    const server = await this.resolveServer(serverId, projectPath)
-    const installationId = server ? mcpInstallationId(server) : serverId
+  private async revokeServerOwned(installationId: string): Promise<void> {
     const provider = this.oauthProviders.get(installationId)
     if (provider) {
       await provider.revoke()
@@ -704,6 +706,26 @@ export class McpManager {
         throw Object.assign(new Error(cause?.message ?? 'The call was refused before dispatch.'), { category: cause?.category, code: cause?.code, mcpNotDispatched: true })
       }
       throw error
+    }
+  }
+
+  /**
+   * One of Mousse's own requests (`mousse/...`) to a running extension's server, started when needed. No agent can make
+   * one: it is not a tool. The answer is what the server says, unchecked.
+   */
+  async requestExtension(installationId: string, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    this.owned.assertAccepting()
+    const server = await this.resolveServer(installationId)
+    if (server?.source !== 'extension') throw new Error(`No extension server ${installationId}.`)
+    const connection = await this.connect(server, undefined, signal)
+    const { client } = connection
+    if (!client.request) throw new Error(`${server.name} takes no such request.`)
+    connection.inFlight += 1
+    try {
+      return await this.runTimed('mcp-call', EXTENSION_REQUEST_TIMEOUT_MS, `Timed out asking ${server.name}`, signal, (callSignal) =>
+        client.request!({ method, params }, { signal: callSignal, timeout: EXTENSION_REQUEST_TIMEOUT_MS }))
+    } finally {
+      connection.inFlight -= 1
     }
   }
 
@@ -1327,6 +1349,7 @@ export class McpManager {
         }
       },
       callTool: async (args, options) => requestWithSignal(client, 'callTool', args, options),
+      request: async (request, options) => client.request(request as Parameters<typeof client.request>[0], ResultSchema, options),
       ping: async (options) => client.ping({ ...(options?.signal ? { signal: options.signal } : {}), ...(options?.timeout ? { timeout: options.timeout } : {}) }),
       close: async () => {
         await client.close()

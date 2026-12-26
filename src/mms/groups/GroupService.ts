@@ -474,12 +474,14 @@ class Session {
     }
     const request = this.queue[0]
     if (this.stopped || this.timer || !request || !frame) return
+    // Hello opens the profile and can rewrite it once after an upgrade. Allow the client's full startup deadline.
+    const timeoutMs = request.id === 1 ? 45_000 : 35_000
     this.timer = setTimeout(() => {
       console.warn('[groups] request timed out; stopping client', {
         op: request.id === 1 ? 'hello' : 'request'
       })
       this.stop()
-    }, request.id === 1 ? 5000 : 35000)
+    }, timeoutMs)
     try {
       this.child.stdin.write(frame)
     } catch {

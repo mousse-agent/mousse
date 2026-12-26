@@ -19,7 +19,7 @@ afterEach(() => {
   vi.resetModules()
 })
 
-const LISTED = { providerId: 'local-server', providerLabel: 'My server', label: 'A model', can: { listen: { live: false } } }
+const LISTED = { providerId: 'local-server', providerLabel: 'My server', label: 'A model', can: { listen: true } }
 
 /** The app's real speech host with one job from a phone: what it answers and when it said it was working. */
 async function serve(job: Record<string, unknown>, remote: (method: string, params: Record<string, unknown>) => unknown = () => undefined) {

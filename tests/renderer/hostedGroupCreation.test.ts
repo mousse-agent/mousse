@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import { GROUP_CHAT_METHODS, type HostedGroupsState } from '../../src/shared/groups'
 
+// These are the Groups of a build that has them (`GROUPS_PREVIEW`).
+vi.mock('../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ MarkdownPreview: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))

@@ -9,6 +9,8 @@ import { atlas, savedAgents } from '../fixtures/groups/atlas'
 import { enableJoin, exampleInvite } from '../fixtures/groups/join'
 import { act } from './testAct'
 
+// These are the Groups of a build that has them (`GROUPS_PREVIEW`).
+vi.mock('../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({
   MarkdownPreview: () => null
@@ -948,30 +950,158 @@ it('asks nothing for two hours while an open Group is live', async () => {
   }
 })
 
-it('does a failed read once more when the service says it may work, or when asked, never by time, keeping the messages on screen', async () => {
+it('reads messages again by itself after the server was busy, keeping those on screen, and at once when asked or told', async () => {
+  vi.useFakeTimers()
+  try {
+    const { open, relist, request } = profileClient()
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    const alert = () => host.querySelector('.group-history-actions [role="alert"]')
+    const fail = (times: number) => { for (let i = 0; i < times; i++) open.mockRejectedValueOnce({ code: 'busy' }) }
+    fail(3)
+    const start = open.mock.calls.length
+    await refreshMessages()
+    expect(alert()).toBeTruthy()
+    expect(host.textContent).toContain('Notes for design')
+    // 1, 2 and 4 seconds, each a little shorter.
+    await pass(6_900)
+    expect(open).toHaveBeenCalledTimes(start + 4)
+    expect(alert()).toBeNull()
+    expect(host.textContent).toContain('Notes for design')
+    const asked = request.mock.calls.length
+    await pass(24 * 3_600_000)
+    expect(request.mock.calls.slice(asked)).toEqual([])
+    // Neither the person nor a word has to wait for the pause, and what was waiting is not asked a second time.
+    for (const now of [() => click('Retry'), relist]) {
+      fail(1)
+      const before = open.mock.calls.length
+      await refreshMessages()
+      await now()
+      expect(open).toHaveBeenCalledTimes(before + 2)
+      expect(alert()).toBeNull()
+      await pass(24 * 3_600_000)
+      expect(open).toHaveBeenCalledTimes(before + 2)
+    }
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('reads messages again at once when a word came during a read that then failed', async () => {
   vi.useFakeTimers()
   try {
     const { open, relist } = profileClient()
     await mount('profile')
     await click('Expand Atlas')
     await click('Open #design')
-    open.mockRejectedValueOnce({ code: 'unavailable' }).mockRejectedValueOnce({ code: 'unavailable' }).mockRejectedValueOnce({ code: 'unavailable' })
+    const slow = Promise.withResolvers<never>()
+    const answers = open.getMockImplementation()!
+    // It failed once, and the next try is on its way for longer than the pause it did not wait for.
+    open.mockReset().mockImplementation(answers).mockRejectedValueOnce({ code: 'busy' }).mockReturnValueOnce(slow.promise)
     await refreshMessages()
-    const failed = open.mock.calls.length
-    expect(host.querySelector('.group-history-actions [role="alert"]')).toBeTruthy()
-    expect(host.textContent).toContain('Notes for design')
-    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
-    expect(open).toHaveBeenCalledTimes(failed)
+    await refreshMessages()
+    await pass(60_000)
+    expect(open).toHaveBeenCalledTimes(2)
     await relist()
-    expect(open).toHaveBeenCalledTimes(failed + 1)
-    // It failed again: owed again, and asked only at the next word.
-    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
-    expect(open).toHaveBeenCalledTimes(failed + 1)
-    await click('Retry')
-    expect(open).toHaveBeenCalledTimes(failed + 2)
-    await relist()
+    await act(async () => slow.reject({ code: 'busy' }))
+    expect(open).toHaveBeenCalledTimes(3)
     expect(host.querySelector('.group-history-actions')).toBeNull()
-    expect(host.textContent).toContain('Notes for design')
+    // Nothing was said, and the read that took longer than the pause worked: it is not done once more.
+    const works = Promise.withResolvers<Awaited<ReturnType<typeof answers>>>()
+    open.mockRejectedValueOnce({ code: 'busy' }).mockReturnValueOnce(works.promise)
+    await refreshMessages()
+    await refreshMessages()
+    await pass(60_000)
+    await act(async () => works.resolve(await answers({ groupId: 'atlas', channelId: 'design' })))
+    await pass(60_000)
+    expect(open).toHaveBeenCalledTimes(5)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('does not read again for a channel that was left before its read failed', async () => {
+  vi.useFakeTimers()
+  try {
+    const { open } = profileClient()
+    await mount('profile')
+    await click('Expand Atlas')
+    const slow = Promise.withResolvers<never>()
+    open.mockReturnValueOnce(slow.promise)
+    await click('Open #design')
+    await click('Open #general')
+    expect(host.textContent).toContain('Notes for general')
+    const asked = open.mock.calls.length
+    await act(async () => slow.reject({ code: 'busy' }))
+    await pass(24 * 3_600_000)
+    expect(open).toHaveBeenCalledTimes(asked)
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('asks for no messages before the wait the server asked for is over, unless the person does', async () => {
+  vi.useFakeTimers()
+  try {
+    const { open, push, relist } = profileClient(undefined, [], { watch: true })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await pass(100)
+    const start = open.mock.calls.length
+    const later = { code: 'busy', details: { retryAfterMs: 30_000 } }
+    open.mockRejectedValueOnce(later)
+    await push(message('2'))
+    for (let second = 0; second < 29; second++) {
+      await push(message(String(second + 3)))
+      if (second === 9) await relist()
+      await pass(1_000)
+    }
+    expect(open).toHaveBeenCalledTimes(start + 1)
+    await pass(9_000)
+    expect(open).toHaveBeenCalledTimes(start + 2)
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+    open.mockRejectedValueOnce(later)
+    await push(message('40'))
+    await click('Retry')
+    expect(open).toHaveBeenCalledTimes(start + 4)
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+    await pass(3_600_000)
+    expect(open).toHaveBeenCalledTimes(start + 4)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('asks nothing for the profile before once another one is open, however its reads failed', async () => {
+  vi.useFakeTimers()
+  try {
+    const client = profileClient(undefined, [], { watch: true })
+    const base = client.request.getMockImplementation()!
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await pass(100)
+    client.request.mockImplementation(async (method: string, input: unknown) => {
+      if (method === 'groups.info' || method === 'groups.open') throw Object.assign(new Error(), { code: 'busy' })
+      return base(method as never, input as never)
+    })
+    await client.push(message('2'))
+    await client.push({ groupId: 'second', channelId: 'general', reason: 'message', head: '2' })
+    await client.push({ groupId: 'atlas', channelId: 'general', reason: 'message', head: '2' })
+    await pass(100)
+    client.request.mockImplementation(base)
+    client.request.mockClear()
+    await mount('profile')
+    await pass(100)
+    // The new profile has no Group open: it only lists and follows them.
+    const methods = client.request.mock.calls.map(([m]) => m as string)
+    expect(methods).not.toContain('groups.open')
+    const asked = client.request.mock.calls.length
+    await pass(24 * 3_600_000)
+    expect(client.request.mock.calls.slice(asked)).toEqual([])
   } finally {
     vi.useRealTimers()
   }
@@ -1223,7 +1353,7 @@ function liveServer(client: ReturnType<typeof profileClient>, takes: (groupId: s
     if (method !== 'groups.watch') return reply
     const covered = new Set([...(live.get(groupId) ?? []), ...takes(groupId, channelIds)])
     live.set(groupId, covered)
-    return { groupId, revision: (await info({ groupId })).revision, channels: [...covered].map((channelId) => ({ channelId, head: '0' })) } as never
+    return { groupId, revision: (await info({ groupId })).revision, channels: [...covered].map((channelId) => ({ channelId, head: String(posted.get(at(groupId, channelId))?.length ?? 0) })) } as never
   })
   client.open.mockImplementation(async ({ groupId, channelId, after }) => {
     const texts = posted.get(at(groupId, channelId)) ?? []
@@ -1378,6 +1508,140 @@ describe('a channel added while the connection was lost', () => {
     const asked = client.request.mock.calls.length
     await pass(2 * 3_600_000)
     expect(client.request.mock.calls.slice(asked)).toEqual([])
+  })
+})
+
+describe('what the server could not answer, or came while the connection was lost', () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+  const openAtlas = async () => {
+    const client = profileClient(undefined, [], { watch: true })
+    const server = liveServer(client)
+    await mount('profile')
+    await pass(100)
+    await click('Expand Atlas')
+    await click('Open #design')
+    await pass(100)
+    const base = client.request.getMockImplementation()!
+    /** Refuses the next `times` of these requests as busy. */
+    const busy = (method: string, groupId: string, times: number) =>
+      client.request.mockImplementation(async (asked: string, input: unknown) => {
+        if (asked === method && (input as { groupId: string }).groupId === groupId && times-- > 0) throw Object.assign(new Error(), { code: 'busy' })
+        return base(asked as never, input as never)
+      })
+    const since = async (run: () => Promise<unknown>) => {
+      const from = client.request.mock.calls.length
+      await run()
+      return client.request.mock.calls.slice(from).map(([method, input]) => [method as string, (input as { groupId?: string }).groupId].join(' '))
+    }
+    return { client, server, busy, since }
+  }
+  const quietDay = async (since: Awaited<ReturnType<typeof openAtlas>>['since']) => expect(await since(() => pass(24 * 3_600_000))).toEqual([])
+
+  it.each([
+    ['another channel of the open Group', 'atlas'],
+    ['a Group not on screen', 'second']
+  ])('gets the unread count of %s right by itself after its reads failed', async (_what, groupId) => {
+    const { server, busy, since } = await openAtlas()
+    busy('groups.info', groupId, 3)
+    await server.say(groupId, 'general', 'after live')
+    await pass(20)
+    expect(server.unread(groupId, 'general')).toBe(0)
+    await pass(7_000)
+    expect(server.unread(groupId, 'general')).toBe(1)
+    await quietDay(since)
+  })
+
+  it('shows a change made on another device by itself after its details could not be read, over what is on screen', async () => {
+    const { client, busy, since } = await openAtlas()
+    await typeMessage('Not sent yet')
+    api.group.name = 'Atlas two'
+    api.group.revision = '9007199254740999'
+    busy('groups.channels.info', 'atlas', 2)
+    await client.push({ groupId: 'atlas', reason: 'revision', revision: api.group.revision })
+    await pass(20)
+    expect(host.textContent).toContain('The Group server is busy right now.')
+    expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+    await pass(3_100)
+    expect(host.textContent).not.toContain('The Group server is busy right now.')
+    expect(useGroupsStore.getState().view?.group.name).toBe('Atlas two')
+    expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+    await quietDay(since)
+  })
+
+  it('counts what came in another channel of the open Group while it was away, with one read and only when something did', async () => {
+    const { server, busy, since } = await openAtlas()
+    const back = () => pass(2_100)
+    // Nothing came, or only in the open channel: the messages are read, and no details.
+    await server.lose('atlas')
+    expect(await since(back)).toEqual(['groups.watch atlas', 'groups.open atlas'])
+    await server.lose('atlas')
+    await server.post('atlas', 'design', 'between one')
+    expect(await since(back)).toEqual(['groups.watch atlas', 'groups.open atlas'])
+    expect(messagesShown()).toEqual(['between one'])
+
+    const { view } = useGroupsStore.getState()
+    await server.lose('atlas')
+    await server.post('atlas', 'general', 'between two')
+    await server.post('atlas', 'general', 'between three')
+    expect((await since(back)).sort()).toEqual(['groups.info atlas', 'groups.open atlas', 'groups.watch atlas'])
+    expect(server.unread('atlas', 'general')).toBe(2)
+    expect(useGroupsStore.getState().view).toBe(view)
+    // One more is counted once, and the next reconnect has nothing to catch up.
+    await server.say('atlas', 'general', 'after live')
+    await pass(20)
+    expect(server.unread('atlas', 'general')).toBe(3)
+    await server.lose('atlas')
+    expect(await since(back)).toEqual(['groups.watch atlas', 'groups.open atlas'])
+
+    // The Group itself changed too: reading that brings the counts, and they are not read apart.
+    await server.lose('atlas')
+    await server.post('atlas', 'general', 'between more')
+    api.group.revision = '9007199254740999'
+    expect((await since(back)).filter((asked) => asked === 'groups.info atlas')).toHaveLength(1)
+    expect(server.unread('atlas', 'general')).toBe(4)
+
+    // Also when that one read fails.
+    await server.lose('atlas')
+    await server.post('atlas', 'general', 'between four')
+    busy('groups.info', 'atlas', 2)
+    await back()
+    expect(server.unread('atlas', 'general')).toBe(4)
+    await pass(3_100)
+    expect(server.unread('atlas', 'general')).toBe(5)
+    await quietDay(since)
+  })
+
+  it('counts what came in another channel before the open Group could be followed for the first time', async () => {
+    const client = profileClient(undefined, [], { watch: true })
+    const server = liveServer(client)
+    let refuse = true
+    server.hooks.watching = async (groupId) => {
+      if (groupId === 'atlas' && refuse) throw Object.assign(new Error(), { code: 'unavailable' })
+    }
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await pass(100)
+    await server.post('atlas', 'general', 'before live')
+    refuse = false
+    await pass(5_000)
+    expect(server.unread('atlas', 'general')).toBe(1)
+  })
+
+  it('counts what came before the Group was followed again after this window connected to the service again', async () => {
+    const { client, server, since } = await openAtlas()
+    server.drop()
+    // After the list was read, and before the server follows the Group.
+    server.hooks.watching = async (groupId) => {
+      if (groupId !== 'atlas') return
+      server.hooks.watching = undefined
+      await server.post('atlas', 'general', 'between both')
+    }
+    await client.windowReconnected()
+    await pass(100)
+    expect(server.unread('atlas', 'general')).toBe(1)
+    await quietDay(since)
   })
 })
 
@@ -2228,6 +2492,7 @@ async function onFakeTime(test: (pass: (ms: number) => Promise<void>) => Promise
 it('closes the form and opens the Group at once, and puts the real one in its place once', async () => {
   const port = await startCreation()
   const { create, release } = holdCreate(port)
+  const status = vi.spyOn(port, 'groups.status')
   await onFakeTime(async (pass) => {
     await click('Create Group')
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
@@ -2244,8 +2509,11 @@ it('closes the form and opens the Group at once, and puts the real one in its pl
     expect(document.body.querySelector('[role="alert"]')).toBeNull()
     expect(document.body.textContent).toContain('You can leave, it keeps going.')
     await release()
+    await pass(3_600_000)
   })
+  // It worked: nothing was asked a second time, neither while it took long nor after.
   expect(create).toHaveBeenCalledTimes(1)
+  expect(status).not.toHaveBeenCalled()
   expect(items()).toEqual([])
   expect(groupRows()).toHaveLength(1)
   expect(useGroupsStore.getState().view?.channel).toMatchObject({ groupId: 'created-2', isGeneral: true })
@@ -2267,39 +2535,277 @@ it('settles a create whose answer was lost from what this computer saved, before
   expect(useGroupsStore.getState().view?.channel).toMatchObject({ groupId: 'created-2', isGeneral: true })
 })
 
-it.each(['hosted', 'server'])('asks again by itself about a %s create that was not confirmed, with the same operation', async (mode) => {
+/** Presses Create, on the person's own server when asked for. */
+async function createOn(mode: 'hosted' | 'server') {
+  if (mode === 'hosted') return click('Create Group')
+  await click('selfhost your spaces')
+  await type('Setup link', crypto.randomUUID())
+  await type('Setup code', '123456')
+  await click('Review server')
+  await click('Connect')
+  await click('Create on spaces.atlas.example')
+}
+/** The dialog that asks before a Group that was not set up is removed. */
+const question = () => document.body.querySelector('[role="dialog"][aria-modal="true"]')
+const answer = (label: string) =>
+  act(async () => [...question()!.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === label)!.click())
+const reconnect = () => act(async () => useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api))
+const noAnswer = () => Object.assign(new Error('internal transport detail'), { code: 'unavailable' })
+
+it.each([
+  ['hosted', 'made it'],
+  ['server', 'made it'],
+  ['hosted', 'never got it'],
+  ['server', 'never got it']
+] as const)('opens a %s Group by itself when the answer is lost and the server %s', async (mode, how) => {
   const port = await startCreation()
-  const create = vi.spyOn(port, 'groups.create').mockRejectedValueOnce(new Error('internal transport detail'))
+  const { 'groups.create': submit, 'groups.status': look } = port
+  const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+    if (how === 'made it') await submit(request)
+    throw noAnswer()
+  })
+  // Not reachable for a while after that.
   const status = vi
     .spyOn(port, 'groups.status')
     .mockResolvedValueOnce({ state: 'pending' })
+    .mockRejectedValueOnce(noAnswer())
     .mockResolvedValueOnce({ state: 'pending' })
-    .mockResolvedValueOnce({ state: 'retry' })
-  if (mode === 'server') {
-    await click('selfhost your spaces')
-    await type('Setup link', crypto.randomUUID())
-    await type('Setup code', '123456')
-    await click('Review server')
-    await click('Connect')
-  }
+    .mockImplementation(async (input) => {
+      const known = await look(input)
+      return known.state === 'failed' ? { state: 'retry' } : known
+    })
   await onFakeTime(async (pass) => {
-    await click(mode === 'server' ? 'Create on spaces.atlas.example' : 'Create Group')
+    await createOn(mode)
     expect(document.body.textContent).not.toContain('internal transport detail')
-    // Nothing asks by time.
-    await pass(3_600_000)
     expect(status).toHaveBeenCalledTimes(1)
-    await say()
-    // Still not known: nothing is sent a second time.
-    expect(create).toHaveBeenCalledTimes(1)
-    // The person asks.
-    await click('Check now')
-    await pass(20)
+    await pass(10_000)
   })
-  expect(status).toHaveBeenCalledTimes(3)
-  expect(create).toHaveBeenCalledTimes(2)
-  expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0])
   expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
   expect(groupRows()).toHaveLength(1)
+  expect(items()).toEqual([])
+  expect(create).toHaveBeenCalledTimes(how === 'made it' ? 1 : 2)
+  expect(new Set(create.mock.calls.map(([request]) => JSON.stringify(request))).size).toBe(1)
+})
+
+it('asks less and less often while nobody answers, and at once when something is heard', async () => {
+  const port = await startCreation()
+  vi.spyOn(port, 'groups.create').mockRejectedValue(noAnswer())
+  const status = vi.spyOn(port, 'groups.status').mockResolvedValue({ state: 'pending' })
+  await onFakeTime(async (pass) => {
+    await click('Create Group')
+    await pass(60_000)
+    const first = status.mock.calls.length
+    expect(first).toBeGreaterThan(4)
+    expect(first).toBeLessThan(9)
+    await pass(3_600_000)
+    const hour = status.mock.calls.length - first
+    // Never more than a minute apart, and never much less.
+    expect(hour).toBeGreaterThanOrEqual(59)
+    expect(hour).toBeLessThan(85)
+    await say()
+    expect(status).toHaveBeenCalledTimes(first + hour + 1)
+    // Removed with its account: nothing waits any more.
+    act(() => useChatsStore.getState().activate('closed'))
+    await pass(3_600_000)
+    expect(status).toHaveBeenCalledTimes(first + hour + 1)
+  })
+})
+
+it('opens a Group that could not be read right after it was made, without a click, also after a restart', async () => {
+  await startCreation()
+  const { open } = unreadable('unavailable')
+  await onFakeTime(async (pass) => {
+    await click('Create Group')
+    await pass(60_000)
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('can’t be opened yet')
+    await reconnect()
+    open()
+    await pass(60_000)
+  })
+  expect(groupRows()).toHaveLength(1)
+  expect(items()).toEqual([])
+})
+
+it('takes a server that is busy for no refusal, and a refusal for one, always with the same operation', async () => {
+  const port = await startCreation()
+  const { 'groups.create': submit } = port
+  const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+    await submit(request)
+    throw noAnswer()
+  })
+  // The Group is there, but the server is too busy to say so, and then it no longer lets this computer ask.
+  const status = vi
+    .spyOn(port, 'groups.status')
+    .mockResolvedValueOnce({ state: 'failed', errorCode: 'busy' })
+    .mockRejectedValueOnce(Object.assign(new Error(), { code: 'access_denied' }))
+    .mockResolvedValueOnce({ state: 'failed', errorCode: 'access_denied' })
+  await onFakeTime(async (pass) => {
+    await createOn('server')
+    expect(find('Try again')).toBeUndefined()
+    await pass(1_000)
+    expect(find('Try again')).toBeDefined()
+    await pass(3_600_000)
+    expect(status).toHaveBeenCalledTimes(2)
+    await click('Try again')
+    expect(find('Try again')).toBeDefined()
+    await click('Try again')
+  })
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
+  expect(groupRows()).toHaveLength(1)
+})
+
+it.each(['hosted', 'server'] as const)('stops for good when a %s server is not the right one, and tries the same operation when asked', async (mode) => {
+  const port = await startCreation()
+  const { 'groups.create': submit, 'groups.status': look } = port
+  const unproven = { state: 'failed', errorCode: 'trust_failed' } as const
+  // The Group can have been made all the same.
+  const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+    await submit(request)
+    return unproven
+  })
+  // The profile holds a hosted create it can't tell the end of; your own server is asked itself.
+  const status = vi.spyOn(port, 'groups.status').mockResolvedValue(mode === 'hosted' ? { state: 'retry' } : unproven)
+  await onFakeTime(async (pass) => {
+    await createOn(mode)
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('couldn’t prove')
+    const asked = status.mock.calls.length
+    await pass(3_600_000)
+    await say()
+    await reconnect()
+    await pass(3_600_000)
+    expect(status).toHaveBeenCalledTimes(asked)
+    expect(create).toHaveBeenCalledTimes(1)
+    status.mockImplementation(look)
+    await click('Open Launch, not set up')
+    await click('Try again')
+  })
+  expect(new Set(create.mock.calls.map(([request]) => request.opId)).size).toBe(1)
+  expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
+  expect(groupRows()).toHaveLength(1)
+})
+
+it('goes on when a hosted create is refused for a moment, and stops once that lasts', async () => {
+  const port = await startCreation()
+  const { 'groups.create': submit } = port
+  let refused = true
+  const create = vi.spyOn(port, 'groups.create').mockImplementation(async (request) =>
+    refused ? { state: 'failed', errorCode: 'access_denied' } : submit(request)
+  )
+  vi.spyOn(port, 'groups.status').mockResolvedValue({ state: 'retry' })
+  await onFakeTime(async (pass) => {
+    await click('Create Group')
+    await pass(10_000)
+    expect(find('Try again')).toBeUndefined()
+    await pass(50_000)
+    expect(find('Try again')).toBeDefined()
+    const asked = create.mock.calls.length
+    await reconnect()
+    await pass(3_600_000)
+    expect(create).toHaveBeenCalledTimes(asked)
+    refused = false
+    await click('Open Launch, not set up')
+    await click('Try again')
+  })
+  expect(new Set(create.mock.calls.map(([request]) => request.opId)).size).toBe(1)
+  expect(groupRows()).toHaveLength(1)
+})
+
+/** A Group that was made, but can't be read here until `open`. */
+function unreadable(code: string) {
+  const read = api['groups.info']
+  const list = api['groups.list']
+  let away = true
+  const info = vi.fn(async (input: { groupId: string }) => {
+    if (away && input.groupId.startsWith('created')) throw Object.assign(new Error(), { code })
+    return read(input)
+  })
+  api['groups.info'] = info as typeof read
+  api['groups.list'] = async (input) => {
+    const { groups } = await list(input)
+    return { groups: away ? groups.filter((g) => g.name !== 'Launch') : groups }
+  }
+  return { info, open: () => void (away = false) }
+}
+
+it('asks about removing the setup only while it is one: a Group that opens meanwhile stays', async () => {
+  await startCreation()
+  const { open } = unreadable('unavailable')
+  await onFakeTime(async (pass) => {
+    await click('Create Group')
+    await pass(60_000)
+    await click('Remove')
+    expect(question()?.textContent).toContain('The Group itself stays')
+    const [asked] = items()
+    open()
+    await pass(60_000)
+    expect(question()).toBeNull()
+    // An answer that was already on its way.
+    const { removeGroup } = await import('../../src/renderer/stores/groupCreations')
+    act(() => removeGroup(asked))
+  })
+  expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
+  expect(groupRows()).toHaveLength(1)
+})
+
+it.each(['another account', 'the same setup, tried again'])('removes nothing when the answer is for a setup that is now of %s', async (now) => {
+  const port = await startCreation()
+  port['groups.create'] = async () => ({ state: 'failed', errorCode: 'no_capacity' })
+  await click('Create Group')
+  const [asked] = items()
+  const { removeGroup } = await import('../../src/renderer/stores/groupCreations')
+  await click('Remove')
+  if (now === 'another account') {
+    port.recoveryScope = crypto.randomUUID()
+    // The same operation there: only the account tells them apart.
+    localStorage.setItem(`mousse-group-creation:${port.recoveryScope}:${asked.request.opId}`, JSON.stringify({ ...asked, scope: port.recoveryScope }))
+    await reconnect()
+  } else {
+    act(() => useGroupCreations.setState({ items: [{ ...asked, error: undefined }] }))
+  }
+  expect(question()).toBeNull()
+  act(() => removeGroup(asked))
+  expect(items()).toHaveLength(1)
+  expect(localStorage.getItem(`mousse-group-creation:${asked.scope}:${asked.request.opId}`)).toBeTruthy()
+})
+
+it('leaves a newer run going when an older one of the same Group ends late', async () => {
+  const port = await startCreation()
+  const { 'groups.status': look, 'groups.create': submit } = port
+  const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+    await submit(request)
+    return { state: 'pending' }
+  })
+  const older = Promise.withResolvers<{ state: 'failed'; errorCode: string }>()
+  const status = vi.spyOn(port, 'groups.status').mockResolvedValue({ state: 'pending' }).mockReturnValueOnce(older.promise)
+  await onFakeTime(async (pass) => {
+    await createOn('server')
+    await pass(1_000)
+    expect(status).toHaveBeenCalledTimes(1)
+    // The connection is made again, and a new run waits after its first answer.
+    await reconnect()
+    expect(status.mock.calls.length).toBeGreaterThan(1)
+    await act(async () => older.resolve({ state: 'failed', errorCode: 'access_denied' }))
+    expect(find('Try again')).toBeUndefined()
+    status.mockImplementation(look)
+    // It still hears.
+    await say()
+  })
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(items()).toEqual([])
+  expect(groupRows()).toHaveLength(1)
+})
+
+it('says so when the server refuses the create before it is sent', async () => {
+  const port = await startCreation()
+  const create = vi.spyOn(port, 'groups.create').mockRejectedValue(Object.assign(new Error(), { code: 'access_denied' }))
+  vi.spyOn(port, 'groups.status').mockResolvedValue({ state: 'retry' })
+  await onFakeTime(async (pass) => {
+    await createOn('server')
+    expect(find('Try again')).toBeDefined()
+    await pass(3_600_000)
+  })
+  expect(create).toHaveBeenCalledTimes(1)
 })
 
 it('keeps private input out of the draft and reviews the verified server before creating there', async () => {
@@ -2475,11 +2981,47 @@ it('says why a Group was not created, and tries again or removes it on request',
   await click('Create or Join')
   await type('Group name', 'Extra')
   await click('Create Group')
+  const [extra] = items()
+  const key = `mousse-group-creation:${extra.scope}:${extra.request.opId}`
+  const saved = localStorage.getItem(key)
+  // Asked first. Every way out of the question but Remove keeps it, on disk too.
+  for (const leave of ['Keep', 'Close', 'Escape']) {
+    await click('Remove')
+    expect(question()?.textContent).toContain('Remove Extra?')
+    if (leave === 'Escape') await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    else await answer(leave)
+    expect(question()).toBeNull()
+    expect(items()).toEqual([extra])
+    expect(localStorage.getItem(key)).toBe(saved)
+  }
   await click('Remove')
+  await answer('Remove')
   expect(groupRows('Extra')).toHaveLength(0)
   expect(items()).toEqual([])
+  expect(localStorage.getItem(key)).toBeNull()
   await act(async () => useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api))
   expect(groupRows('Extra')).toHaveLength(0)
+})
+
+it('asks for each step of a setup to be written to disk at once: its operation before the server is asked, and its removal', async () => {
+  const port = await startCreation()
+  // What was there when a write was asked for. Without that, Chromium writes localStorage up to a minute later.
+  let disk: string[] = []
+  ;(window.mousse.app as { flushStorage: () => Promise<void> }).flushStorage = async () => {
+    disk = Object.keys(localStorage).filter((key) => key.startsWith(`mousse-group-creation:${port.recoveryScope}:`)).map((key) => localStorage.getItem(key)!)
+  }
+  let asked: string[] | undefined
+  port['groups.create'] = async () => {
+    asked = disk
+    return { state: 'failed', errorCode: 'no_capacity' }
+  }
+  await click('Create Group')
+  const [{ request }] = items()
+  expect(asked?.map((saved) => JSON.parse(saved).request)).toEqual([request])
+  expect(disk.map((saved) => JSON.parse(saved).error)).toEqual(['no_capacity'])
+  await click('Remove')
+  await answer('Remove')
+  expect(disk).toEqual([])
 })
 
 it('drops a failed Group another window tried again, so it is not made twice', async () => {
@@ -2548,17 +3090,15 @@ it('does not create while every hosted Group is used', async () => {
   expect(document.body.querySelector('[role="dialog"]')).toBeTruthy()
 })
 
-it.each(['a Group', 'a bot', 'another place'])('takes a Group away when the last place was used meanwhile, and goes back to %s', async (before) => {
+it.each(['hosted', 'server'] as const)('keeps a Group that is over the limit of a %s server, says why, and tries it again', async (mode) => {
   const port = await startCreation()
   let used = 2
   port.usage = async () => ({ used, limit: 3 })
+  const { 'groups.create': submit } = port
   const gate = Promise.withResolvers<{ state: 'failed'; errorCode: string }>()
-  port['groups.create'] = () => gate.promise
-  port['groups.status'] = async () => ({ state: 'failed', errorCode: 'limit' })
-  if (before === 'a bot') act(() => useChatsStore.setState({ activeBotId: 'review-bot' }))
-  else await act(async () => useChatsStore.getState().openGroup('atlas', 'design'))
-  await click('Create Group')
-  if (before === 'another place') await act(async () => useChatsStore.getState().openGroup('second', 'general'))
+  const create = vi.spyOn(port, 'groups.create').mockReturnValueOnce(gate.promise)
+  vi.spyOn(port, 'groups.status').mockResolvedValue(mode === 'hosted' ? { state: 'failed', errorCode: 'limit' } : { state: 'retry' })
+  await createOn(mode)
   // A new form is open, and someone types in it, as the refusal comes.
   await click('Create or Join')
   await type('Group name', 'Next')
@@ -2567,22 +3107,26 @@ it.each(['a Group', 'a bot', 'another place'])('takes a Group away when the last
   expect(button('Create Group').disabled).toBe(false)
   used = 3
   await act(async () => gate.resolve({ state: 'failed', errorCode: 'limit' }))
-  expect(groupRows()).toHaveLength(0)
-  expect(items()).toEqual([])
-  expect(document.body.textContent).not.toContain('Not created')
-  expect(document.body.textContent).not.toContain('Try again')
-  expect(toasts).toEqual(['Group limit reached. “Launch” was not created.'])
+  expect(toasts).toEqual([])
+  expect(document.body.querySelector('.group-workspace [role="alert"]')?.textContent).toContain('Group limit')
+  expect(groupRows()).toHaveLength(1)
   // The limit is read again, and nothing typed is lost.
   expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('3 of 3 hosted Groups used')
   expect(button('Create Group').disabled).toBe(true)
   expect(document.activeElement).toBe(field)
   expect(field.value).toBe('Next')
-  expect(useGroupsStore.getState().target?.groupId ?? useChatsStore.getState().activeBotId).toBe(
-    { 'a Group': 'atlas', 'a bot': 'review-bot', 'another place': 'second' }[before]
-  )
-  // Nor does it come back after a restart.
-  await act(async () => useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api))
-  expect(groupRows()).toHaveLength(0)
+  await click('Close')
+  // Still there after a restart, without asking anyone.
+  await reconnect()
+  expect(create).toHaveBeenCalledTimes(1)
+  await click('Open Launch, not set up')
+  create.mockImplementation(submit)
+  await click('Try again')
+  const [[before], [after]] = create.mock.calls
+  // Plus refused that operation for good. Your own server is asked for the same one.
+  expect(after).toEqual({ ...before, opId: mode === 'hosted' ? expect.not.stringMatching(before.opId) : before.opId })
+  expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
+  expect(groupRows()).toHaveLength(1)
 })
 
 it('asks about agents without taking the keyboard from someone typing', async () => {
@@ -2791,8 +3335,7 @@ it('does not call a create over while the profile still holds it, so no second G
   await onFakeTime(async (pass) => {
     await click('Create Group')
     expect(find('Try again')).toBeUndefined()
-    await say()
-    await pass(20)
+    await pass(1_000)
   })
   expect(create.mock.calls[1][0].opId).toBe(create.mock.calls[0][0].opId)
   expect(groupRows()).toHaveLength(1)
@@ -2804,27 +3347,54 @@ it('sends a create again that never reached the profile', async () => {
   await onFakeTime(async (pass) => {
     await click('Create Group')
     expect(find('Try again')).toBeUndefined()
-    await say()
-    await pass(20)
+    await pass(1_000)
   })
   expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0])
   expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
   expect(groupRows()).toHaveLength(1)
 })
 
-it('never opens a Group the server does not confirm as this person’s own', async () => {
+it.each([
+  ['hosted', 'access_denied', 'isn’t allowed to open it'],
+  ['server', 'access_denied', 'isn’t allowed to open it'],
+  ['server', 'trust_failed', 'Your Group was made, but the server couldn’t prove']
+] as const)('never opens a Group a %s server answers %s for, and stops asking, also after a restart', async (mode, code, says) => {
   await startCreation()
-  api['groups.info'] = async () => {
-    throw { code: 'access_denied' }
-  }
-  const list = api['groups.list']
-  api['groups.list'] = async (input) => ({ groups: (await list(input)).groups.filter((g) => g.name !== 'Launch') })
+  const { info } = unreadable(code)
   await onFakeTime(async (pass) => {
-    await click('Create Group')
+    await createOn(mode)
     await pass(60_000)
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(says)
+    const asked = info.mock.calls.length
+    await pass(3_600_000)
+    await reconnect()
+    await say()
+    await pass(3_600_000)
+    expect(info).toHaveBeenCalledTimes(asked)
   })
   expect(useGroupsStore.getState().target).toBeNull()
-  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('can’t be opened yet')
+})
+
+it.each(['trust_failed', 'access_denied'])('still says that a Group was made when the server then answers nothing but %s', async (code) => {
+  const port = await startCreation()
+  unreadable(code)
+  await onFakeTime(async (pass) => {
+    await createOn('server')
+    // The server is asked about the operation too, and refuses that as well.
+    port['groups.status'] = async () => ({ state: 'failed', errorCode: code })
+    for (const again of [false, true]) {
+      if (again) {
+        await reconnect()
+        await click(`Open Launch, ${code === 'trust_failed' ? 'not trusted' : 'no access'}`)
+        await click('Try again')
+      }
+      await pass(60_000)
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Your Group was made')
+      await click('Remove')
+      expect(question()?.textContent).toContain('The Group itself stays')
+      await answer('Keep')
+    }
+  })
 })
 
 it.each(['cancelled', 'cancelling', 'active', 'lost'] as const)('cancels a slow create the service answers %s for', async (answer) => {
@@ -2848,11 +3418,8 @@ it.each(['cancelled', 'cancelling', 'active', 'lost'] as const)('cancels a slow 
     }
     if (answer === 'lost') port['groups.status'] = async () => ({ state: 'failed', errorCode: 'not_found' })
     await click('Cancel')
-    await pass(3_600_000)
-    // Not answered yet: it is asked again at the next word only.
     expect(cancel).toHaveBeenCalledTimes(1)
-    await say()
-    await pass(20)
+    await pass(3_600_000)
   })
   expect(cancel).toHaveBeenCalledTimes(answer === 'cancelling' || answer === 'lost' ? 2 : 1)
   expect(create).toHaveBeenCalledTimes(1)

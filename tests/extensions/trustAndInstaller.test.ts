@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHttpsBoundedFetch, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
 import { createHttpsArtifactDownloader, ExtensionInstallerService, type ExtensionInstallerOptions } from '../../src/mms/extensions/ExtensionInstallerService'
@@ -195,6 +196,31 @@ describe('installer (real ZIP packages)', () => {
     expect(h.reconciles).toContainEqual({ reason: 'installed', extensionIds: [EXT_ID] })
   })
 
+  it('a source the user added is never official or Mousse, whatever its catalog says: listed, installed and installed before', async () => {
+    const v1 = release('1.0.0')
+    const { privateKey, publicPem } = keyPair()
+    const source = await h.catalog.addRegistry({ name: 'Team tools', catalogUrl: 'https://team.example/registry.json', publicKeys: { k1: publicPem } })
+    const catalog = JSON.parse(Buffer.from(catalogBytes({ releases: [v1], catalogVersion: 1, expiresAt: '2026-12-16T00:00:00.000Z' })).toString('utf8'))
+    Object.assign(catalog, { registryId: source.id, publishers: [{ id: 'acme', displayName: 'Mousse', trustTier: 'official' }] })
+    const bytes = Buffer.from(JSON.stringify(catalog))
+    const cached = await h.catalog.acceptCatalog(source, bytes, signEnvelope(bytes, privateKey))
+    const vouched = { trustTier: 'community', displayName: 'Team tools, a source you added' }
+    expect((await h.catalog.list({})).listings[0]!.publisher).toMatchObject(vouched)
+
+    const { record } = await installerFor(h, { download: async () => streamOf(v1.zip) }).install({ source: 'registry', registryId: source.id, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    expect(record!.trustTier).toBe('community')
+
+    // What an earlier build left on disk: the catalog as the source wrote it, and the record installed from it.
+    const reader = new ExtensionCatalogService({ store: h.store, mousseVersion: MOUSSE_VERSION, officialRegistry: h.registry, now: () => h.clock.now })
+    const file = (await readdir(h.store.catalogCacheDir)).find((name) => name.endsWith('.json'))!
+    await writeFile(join(h.store.catalogCacheDir, file), JSON.stringify({ ...cached, catalog }))
+    expect((await reader.getCached(source.id))!.catalog.publishers[0]).toMatchObject(vouched)
+    await h.store.publishRecord(EXT_ID, { ...record!, trustTier: 'official' })
+    const store = new ExtensionStateStore(h.store.root)
+    await store.init()
+    expect(store.getInstalled(EXT_ID)!.trustTier).toBe('community')
+  })
+
   it('refuses a package whose bytes do not match the catalog SHA-256', async () => {
     const v1 = release('1.0.0', { sha256: 'f'.repeat(64) })
     await h.publish([v1])
@@ -339,18 +365,18 @@ describe('installer (real ZIP packages)', () => {
     expect(h.store.getInstalled(EXT_ID)?.version).toBe('1.0.0')
   })
 
-  it('deletes persisted panel sessions only when an uninstall removes data', async () => {
+  it('deletes persisted panel sessions and bots’ access only when an uninstall removes data', async () => {
     const v1 = release('1.0.0')
     await h.publish([v1])
     const deleted: string[] = []
-    const installer = installerFor(h, { download: async () => streamOf(v1.zip), deleteSessions: async (extensionId) => { deleted.push(extensionId) } })
+    const installer = installerFor(h, { download: async () => streamOf(v1.zip), deleteSessions: async (extensionId) => { deleted.push(extensionId) }, forgetInBots: (extensionId) => { deleted.push(`bots:${extensionId}`) } })
     const install = () => installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
     let installed = await install()
     await installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: false })
     expect(deleted).toEqual([])
     installed = await install()
     await installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: true })
-    expect(deleted).toEqual([EXT_ID])
+    expect(deleted).toEqual([EXT_ID, `bots:${EXT_ID}`])
   })
 
   it('uninstalls keeping data, or deleting settings, data and secrets, and collects unreferenced blobs', async () => {
@@ -364,6 +390,7 @@ describe('installer (real ZIP packages)', () => {
     await mkdir(h.store.extensionDataDir(EXT_ID), { recursive: true })
     await writeFile(join(h.store.extensionDataDir(EXT_ID), 'cache.json'), '{}')
     await h.store.updateProjectOverrides(() => ({ p1: { [EXT_ID]: { enabled: true } } }))
+    await h.store.updateThreadMutes(() => ({ t1: [EXT_ID] }))
 
     await h.installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: false })
     expect(h.store.getInstalled(EXT_ID)).toBeUndefined()
@@ -375,12 +402,15 @@ describe('installer (real ZIP packages)', () => {
 
     installed = await install()
     expect(installed.record?.generation).toBe(1)
+    installed = await h.installer.setThreadPolicy(EXT_ID, 'off')
     await h.installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: true })
     expect(await h.store.readSettings(EXT_ID)).toEqual({})
     expect(existsSync(h.store.extensionDataDir(EXT_ID))).toBe(false)
     expect((await h.store.readProjectOverrides()).p1?.[EXT_ID]).toBeUndefined()
-    expect(h.deletedSecrets).toEqual([{ extensionId: EXT_ID, slots: ['apiKey'] }])
+    expect((await h.store.readThreadMutes()).t1).toBeUndefined()
+    expect(h.deletedSecrets).toEqual([EXT_ID])
     expect(await h.store.readGcJournal()).toEqual([])
+    expect((await install()).record?.threadPolicy).toBe('all')
   })
 
   it('sideloads a local ZIP, but not over an id a registry claims without the developer override', async () => {
@@ -393,6 +423,15 @@ describe('installer (real ZIP packages)', () => {
     await rejectsWithCode(h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority }), 'id_claimed_by_registry')
     const { record } = await h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority, developerOverride: true })
     expect(record).toMatchObject({ trustTier: 'local', status: 'ready', source: { kind: 'local', developerOverride: true } })
+  })
+
+  it('sideloads a ZIP whose files are not compressed, as the extensions repo packs them', async () => {
+    const v1 = release('1.0.0')
+    const file = join(h.root, 'stored.mousse-ext')
+    await writeFile(file, zipSync(unzipSync(v1.zip), { level: 0 }))
+    const { record } = await h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority })
+    expect(record).toMatchObject({ status: 'ready', version: '1.0.0' })
+    expect(await readFile(join(h.store.blobDir(record!.sha256), 'skills/hello/SKILL.md'), 'utf8')).toContain('Say hello.')
   })
 
   it('sideloads exactly the ZIP snapshot it inspected, even if the source file changes meanwhile', async () => {

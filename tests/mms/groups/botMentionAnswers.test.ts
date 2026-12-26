@@ -15,6 +15,9 @@ import { GroupBotBridge, memoryBridgeStore, type GroupBotBinding } from '../../.
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
 
+// Bots answer in a Group only in a build with Groups.
+vi.mock('../../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
+
 const id = (c: string) => c.repeat(32)
 const groupId = id('a')
 const botId = id('b')

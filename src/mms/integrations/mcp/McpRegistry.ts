@@ -12,7 +12,6 @@ import type {
   McpTransport
 } from '../../../shared/integrations'
 import { getMcpConfigPaths, type McpConfigPathDescriptor } from '../../data/paths'
-import { atomicWriteFile } from '../atomicWrite'
 import { getNativeMcpConfigPaths, getProjectIdentity } from '../nativePaths'
 import type { IntegrationRuntimeContext } from '../profileContext'
 import { extractSecretReferences } from '../secrets'
@@ -140,7 +139,7 @@ export class McpRegistry {
     }
   }
 
-  private parseSource(raw: string, source: McpConfigPathDescriptor): McpServerConfig[] {
+  private parseSource(raw: string, source: McpConfigSourceDescriptor): McpServerConfig[] {
     try {
       switch (source.format) {
         case 'cursor-json':
@@ -195,13 +194,6 @@ export class McpRegistry {
     await mkdir(dirname(descriptor.path), { recursive: true })
     await writeFile(descriptor.path, `${JSON.stringify(merged, null, 2)}\n`, 'utf-8')
   }
-
-  async writeManagedMcpConfig(
-    path: string,
-    document: UnknownRecord
-  ): Promise<void> {
-    await atomicWriteFile(path, `${JSON.stringify(document, null, 2)}\n`)
-  }
 }
 
 export function redactMcpServerConfig(server: McpServerConfig): McpServerConfig {
@@ -220,7 +212,7 @@ export function redactMcpServerConfig(server: McpServerConfig): McpServerConfig 
 
 export function parseMousseMcpConfig(
   parsed: unknown,
-  source: McpConfigPathDescriptor
+  source: McpConfigPathDescriptor & { managed?: boolean }
 ): McpServerConfig[] {
   const root = asRecord(parsed)
   if (!root) {
@@ -233,24 +225,61 @@ export function parseMousseMcpConfig(
       })
     ]
   }
-  const managed = asRecord(root.servers)
-  if (managed) {
-    return Object.entries(managed).map(([id, value]) => {
-      const server = normalizeMcpServer(stringValue(asRecord(value)?.name) ?? id, value, source)
-      server.installationId = stringValue(asRecord(value)?.id) ?? id
-      server.id = `${source.source}:${server.installationId}`
-      const enabledTools = stringArrayValue(asRecord(value)?.enabledTools)
-      const deniedTools = stringArrayValue(asRecord(value)?.deniedTools)
-      if (enabledTools) server.enabledTools = enabledTools
-      if (deniedTools) server.deniedTools = deniedTools
-      const authMode = stringValue(asRecord(value)?.authMode)
-      if (authMode === 'anonymous' || authMode === 'static' || authMode === 'oauth') {
-        server.authMode = authMode
+  const listed = mousseMcpServers(root, source)
+  // Neither layout: the same warning every other config file without servers gives.
+  if (!listed) return parseMcpServersObject(parsed, source)
+  return listed.entries.map(({ installationId, name, value }) => {
+    const server = normalizeMcpServer(name, value, source)
+    server.installationId = installationId
+    server.id = root.servers === listed.stored ? `${source.source}:${installationId}` : installationId
+    const record = asRecord(value)
+    const enabledTools = stringArrayValue(record?.enabledTools)
+    const deniedTools = stringArrayValue(record?.deniedTools)
+    if (enabledTools) server.enabledTools = enabledTools
+    if (deniedTools) server.deniedTools = deniedTools
+    const authMode = stringValue(record?.authMode)
+    if (authMode === 'anonymous' || authMode === 'static' || authMode === 'oauth') {
+      server.authMode = authMode
+    }
+    return server
+  })
+}
+
+export interface MousseMcpEntry {
+  /** What the entry is stored under in the file; not always its id. */
+  key: string
+  installationId: string
+  name: string
+  value: unknown
+}
+
+/**
+ * The servers in one of Mousse's own MCP files. The list and every change to it read the file through this, so a server
+ * that is listed can also be changed. Two layouts: `servers` (what Mousse writes; `version` is not needed) and the
+ * common `mcpServers`, which bots and people write by hand. `stored` is the object in `root` that holds the entries:
+ * change it in place, and the rest of the file stays as it was. Null: the file has neither.
+ */
+export function mousseMcpServers(
+  root: UnknownRecord,
+  source: Pick<McpConfigSourceDescriptor, 'source'> & { managed?: boolean }
+): { stored: UnknownRecord; entries: MousseMcpEntry[] } | null {
+  const servers = asRecord(root.servers)
+  const stored = servers ?? asRecord(root.mcpServers)
+  if (!stored) return null
+  return {
+    stored,
+    entries: Object.entries(stored).map(([key, value]) => {
+      const record = asRecord(value)
+      // The id carries the on/off choice, approvals and sign-in, so each layout keeps the one it has always had. A
+      // project's own file makes its ids from the name, so there an `mcpServers` name stays the key.
+      return {
+        key,
+        installationId: servers ? stringValue(record?.id) ?? key : `${source.source}:${key}`,
+        name: (servers || source.managed ? stringValue(record?.name) : undefined) ?? key,
+        value
       }
-      return server
     })
   }
-  return parseMcpServersObject(parsed, source)
 }
 
 export function parseMcpServersObject(
@@ -600,7 +629,7 @@ function unquoteTomlString(value: string): string {
   return trimmed
 }
 
-function asRecord(value: unknown): UnknownRecord | null {
+export function asRecord(value: unknown): UnknownRecord | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as UnknownRecord)
     : null

@@ -68,8 +68,7 @@ export function PeopleList({ people, ...list }: ListProps & { people: readonly P
                 const open = !!opened && 'person' in opened && opened.person === person.id
                 const name = isMe(person.id) ? place.mine : person.name
                 const words = levelWords(person, view?.tickable ?? [])
-                // On another computer's page a person's part is what can be changed there, or read: which projects.
-                const opens = !place.node || (!isMe(person.id) && (view?.mayChange || person.level === 'read'))
+                const did = isMe(person.id) ? `What ${place.node && place.mine !== 'Mine' ? 'its owner’s' : 'your'} devices did ${place.at}` : `${name}: level, projects and what they did ${place.at}`
                 const who = (
                   <span>
                     <b>{name}</b>
@@ -79,27 +78,23 @@ export function PeopleList({ people, ...list }: ListProps & { people: readonly P
                 return (
                   <li key={person.id} className={person.level === 'off' ? 'off' : undefined}>
                     <div className="pp-row">
-                      {opens ? (
-                        <button
-                          type="button"
-                          className="pp-who"
-                          aria-expanded={open}
-                          title={open ? undefined : place.node ? `${name}: level and projects` : isMe(person.id) ? 'What your devices did here' : `${name}: level, projects and what they did here`}
-                          onClick={() => onOpen(open ? undefined : { person: person.id })}
-                        >
-                          {who}
-                          <ChevronDown size={13} aria-hidden="true" />
-                        </button>
-                      ) : (
-                        <span className="pp-who">{who}</span>
-                      )}
+                      <button
+                        type="button"
+                        className="pp-who"
+                        aria-expanded={open}
+                        title={open ? undefined : did}
+                        onClick={() => onOpen(open ? undefined : { person: person.id })}
+                      >
+                        {who}
+                        <ChevronDown size={13} aria-hidden="true" />
+                      </button>
                       <div className="dp-pills">
                         {person.devices.map((device) => (
                           <DevicePill key={device.device} device={device} {...list} />
                         ))}
                       </div>
                     </div>
-                    {open && opens && <PersonPanel key={person.id} person={person} />}
+                    {open && <PersonPanel key={person.id} person={person} />}
                   </li>
                 )
               })}
@@ -141,7 +136,7 @@ export function PlaceBox({
   firstLine?: boolean
   onClose: () => void
 }) {
-  const { people, place: { node }, reload } = usePage()
+  const { people, place: { node }, reload, sure } = usePage()
   const [draft, setDraft] = useState(first)
   const answer = whoseAnswer(draft, people?.people ?? [])
   const whose = answer === current?.id ? undefined : answer
@@ -149,9 +144,11 @@ export function PlaceBox({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const save = async () => {
+    const asked = sure ? await sure({ device: device.device, whose: whose! }) : {}
+    if (!asked) return
     setBusy(true)
     setError('')
-    const failed = await placeDevice(device, whose!, { node, current, people, reload })
+    const failed = await placeDevice(device, whose!, { node, current, people, reload, ...asked })
     setBusy(false)
     if (failed) return setError(failed)
     reload()
@@ -185,19 +182,19 @@ const newAgain = ({ name, level, projects }: PersonRow): Whose => ({ name, level
 async function placeDevice(
   device: Pick<PersonDevice, 'device' | 'name'>,
   whose: Whose,
-  { node, current, people, reload }: { node?: string; current?: PersonRow; people?: PeopleView; reload: () => void }
+  { node, current, people, reload, confirmed }: { node?: string; current?: PersonRow; people?: PeopleView; reload: () => void; confirmed?: true }
 ): Promise<string | undefined> {
   const at = node ? { node } : {}
   const holder = (view: PeopleView) => personOf(view, [device.device])
   let placed: PersonRow | undefined
   try {
-    placed = holder(await askPeople('people.place', { ...at, device: device.device, whose }))
+    placed = holder(await askPeople('people.place', { ...at, device: device.device, whose, ...(confirmed ? { confirmed } : {}) }))
   } catch (cause) {
     return errorText(cause)
   }
   const name = typeof whose === 'string' ? people?.people.find((person) => person.id === whose)?.name : whose.name
-  // Somebody whose only device this was is forgotten with it, and has to be made again.
-  const back: Whose | undefined = current && (isMe(current.id) || current.devices.length > 1 ? current.id : newAgain(current))
+  // Somebody whose only device this was is forgotten with it, and has to be made again. What was confirmed can't be taken back.
+  const back: Whose | undefined = !current || confirmed ? undefined : isMe(current.id) || current.devices.length > 1 ? current.id : newAgain(current)
   showToast({
     key: 'devices-change',
     message: isMe(whose as string) ? `${device.name} is yours` : `${device.name} is ${name}’s`,

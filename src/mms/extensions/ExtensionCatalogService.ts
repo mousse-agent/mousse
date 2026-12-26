@@ -436,12 +436,20 @@ export class ExtensionCatalogService {
 
   async getCached(registryId: string): Promise<CachedCatalog | undefined> {
     if (this.cache.has(registryId)) return this.cache.get(registryId) ?? undefined
+    const registry = (await this.listRegistries()).find((row) => row.id === registryId)
     const cached = await readJsonFile<CachedCatalog | null>(this.cachePath(registryId), null).catch(() => null)
     // R20: a concurrent sync may have populated a newer in-memory catalog while this cold disk read was in flight.
     if (this.cache.has(registryId)) return this.cache.get(registryId) ?? undefined
-    const valid = cached && cached.registryId === registryId && cached.catalog ? cached : null
+    const valid = registry && cached && cached.registryId === registryId && cached.catalog ? this.asVouched(registry, cached) : null
     this.cache.set(registryId, valid)
     return valid ?? undefined
+  }
+
+  /** Only the built-in catalog's word counts for who made something: a source the user added is never official or verified, and is named as what it is. */
+  private asVouched(registry: ExtensionRegistryConfig, cached: CachedCatalog): CachedCatalog {
+    if (registry.id === this.official.id) return cached
+    const publishers = cached.catalog.publishers.map((publisher) => ({ ...publisher, trustTier: 'community' as const, displayName: `${registry.name}, a source you added` }))
+    return { ...cached, catalog: { ...cached.catalog, publishers } }
   }
 
   /** Every enabled registry's cached catalog. */
@@ -504,7 +512,7 @@ export class ExtensionCatalogService {
     }
     const previous = await this.getCached(registry.id)
     const freshness = verifyCatalogFreshnessAndRevocations(catalog, previous?.lastSeenCatalogVersion, this.now())
-    const next: CachedCatalog = {
+    const next = this.asVouched(registry, {
       schemaVersion: 1,
       registryId: registry.id,
       lastSeenCatalogVersion: freshness.catalogVersion,
@@ -512,7 +520,7 @@ export class ExtensionCatalogService {
       expiresAt: catalog.expiresAt,
       keyId,
       catalog
-    }
+    })
     await writeJsonAtomic(this.cachePath(registry.id), next)
     this.cache.set(registry.id, next)
     return next

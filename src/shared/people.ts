@@ -4,7 +4,8 @@
  *
  * Every method answers for the computer that is asked. A window names another one with `node`, as for any routed call;
  * without it, it is this computer. All of it needs Full there, and a change is the owner's alone: from this computer, or
- * from another computer that is theirs (`OWNER_ONLY`).
+ * from another computer that is theirs (`OWNER_ONLY`). Another computer that places or removes itself can't take that back,
+ * so it sends `confirmed: true` with it, once its person said so (`NEEDS_CONFIRM`).
  */
 import type { Person, PersonId, ProjectScope } from './accessByPerson'
 
@@ -36,9 +37,18 @@ export const PEOPLE_METHODS = [
   /** `{ change: PeopleChange }` → `PersonEnds`: what that change would end. It changes nothing. */
   'people.ends',
   /** `{ device }` → `PeopleView`. Ends every pairing with the device. */
-  'people.remove'
+  'people.remove',
+  /** `{ device }` → `PeopleView`. A device that is only used from there may use that computer too, as the person it belongs to. */
+  'people.let',
+  /** `{ person }` → `DeviceActivity`: what they did there lately, and the "Always" rules they made. */
+  'people.activity',
+  /** `{ person, threadId?, ruleId? }` → `DeviceRulesCleared`. One of those rules, by its thread and its id, or all of them. */
+  'people.clearRules'
 ] as const
 export type PeopleMethod = (typeof PEOPLE_METHODS)[number]
+
+/** The code a computer refuses such a change with while nobody confirmed it. */
+export const NEEDS_CONFIRM = 'needs_confirm'
 
 /** What `people.ends` is asked about: the params of the change itself. */
 export type PeopleChange =
@@ -93,10 +103,7 @@ export interface PeopleView {
   mayChange: boolean
 }
 
-/**
- * `bridge.activity` and `bridge.clearDeviceRules` take `{ person }` (or `{ node }` for one device nobody has placed) and
- * answer for all of the person's devices. Each entry names its device.
- */
+/** One thing a person did (`people.activity`), with the name of the device they did it on. */
 export interface PersonActivityEntry {
   device: string
 }

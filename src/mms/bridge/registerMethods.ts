@@ -2,8 +2,7 @@ import { AppError } from '../../shared/errors'
 import { NET_ERRORS, NetError, isId, isNetErrorCode, type NetErrorCode, type NodeId } from '../../shared/net'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
-import { BRIDGE_ACTIVITY_METHODS, BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge'
-import { validateActivityParams } from './deviceActivity'
+import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge'
 import { BRIDGE_LISTS_METHODS, type BridgeListsMethod } from '../../shared/bridge/computerProjects'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import type { BridgeProfileService } from './BridgeProfileService'
@@ -56,30 +55,6 @@ export function registerBridgeMethods(
           const service = await forProfile(binding!.profileId)
           if (!service.bridgeOn()) throw new NetError('disabled')
           return await executeBridgeHubLocal(service.hub, method, params)
-        } catch (error) {
-          throw publicError(error)
-        }
-      }
-    })
-  // What other computers did on this one: read from this computer's own records, never forwarded anywhere.
-  for (const method of BRIDGE_ACTIVITY_METHODS)
-    registry.register({
-      method, refs: KEYS,
-      scope: 'profile',
-      capability: NET_LOCAL_CAPABILITY,
-      requiredCapabilities: [NET_LOCAL_CAPABILITY],
-      validate: (value) => {
-        try {
-          return validateActivityParams(method, value ?? {})
-        } catch (error) {
-          throw publicError(error)
-        }
-      },
-      handle: async (_context, params, binding) => {
-        try {
-          const service = await forProfile(binding!.profileId)
-          if (!service.bridgeOn()) throw new NetError('disabled')
-          return service.activityAbout(method, params)
         } catch (error) {
           throw publicError(error)
         }

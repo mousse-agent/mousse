@@ -151,6 +151,7 @@ import { ExtensionCatalogService } from './extensions/ExtensionCatalogService'
 import { ExtensionInstallerService } from './extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from './extensions/ExtensionIntegrationBridge'
 import { ExtensionSecrets } from './extensions/extensionSecrets'
+import { ExtensionAccounts } from './extensions/extensionAccounts'
 import type { ExtensionDomainServices } from './extensions/registerMethods'
 import { ExtensionMediaLeaseStore } from './extensions/ExtensionMediaLeaseStore'
 import { ExtensionPanelError, ExtensionPanelSessionService, type ExtensionMcpSessionMeta, type ExtensionPanelDispatch, type ExtensionPanelOwner, type ExtensionPanelToolInfo } from './extensions/ExtensionPanelSessionService'
@@ -160,7 +161,7 @@ import type { ExtensionPanelDomainServices } from './extensions/registerPanelMet
 import { isRecordRunning } from './extensions/ExtensionInstallerService'
 import { bindExtensionToolHost, isPersonMessage, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
 import { ownBotOf, ownBotOfFamily } from '../shared/threadLineage'
-import type { ExtensionsChangedEventData, InstalledExtensionRecord } from '../shared/extensions/types'
+import { EXTENSION_ACCOUNT_CHECK_METHOD, type ExtensionsChangedEventData, type InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
 import type { SshRecordView } from '../shared/net/local'
 import type { ProfileHost } from './profiles/ProfileHost'
@@ -183,6 +184,7 @@ import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/bots/GroupBotBridge'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import type { GroupBotPresence } from '../shared/groups'
+import { GROUPS_PREVIEW } from '../shared/groupsPreview'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
 import { GroupNotes } from './bots/memory/GroupNotes'
@@ -2022,9 +2024,10 @@ export class MmsProfileServices {
     const managedHosted = this.managedHosted
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       groupMessages.setAccount(linked ? account : null)
-      void managedHosted.onLinkChanged(gen, linked, account)
+      // Without Groups, only a sign-out is followed, once: it still takes that account's Groups off this computer.
+      if (GROUPS_PREVIEW || (!linked && managedHosted.groupsOwner() !== 'local')) void managedHosted.onLinkChanged(gen, linked, account)
     })
-    const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
+    const offGroups = GROUPS_PREVIEW ? this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard)) : () => {}
     this.platform.onDispose(() => {
       offLinkChange()
       offGroups()
@@ -3791,6 +3794,15 @@ export class MmsProfileServices {
         emitChanged({ extensionIds: [], reason: 'catalog' })
       }
     })
+    const accounts = new ExtensionAccounts({
+      secrets,
+      getRecord: (extensionId) => store.getInstalled(extensionId),
+      isActive: (record) => installer?.isGenerationActive(record.extensionId, record.generation) === true,
+      askExtension: (extensionId, serverId, params, signal) => this.mcpManager.requestExtension(`ext:${extensionId}:${serverId}`, EXTENSION_ACCOUNT_CHECK_METHOD, params, signal),
+      // Running servers keep the old value until they restart: close them so the next call starts with the new one.
+      changed: (extensionId) => bridge.reconcile('settings', [extensionId]),
+      statusChanged: (extensionId) => emitChanged({ extensionIds: [extensionId], reason: 'settings' })
+    })
     installer = new ExtensionInstallerService({
       store,
       catalog,
@@ -3799,13 +3811,15 @@ export class MmsProfileServices {
       // Leases and media end first (synchronously, before anything waits), then the servers are awaited to exit: no read
       // admitted before the fence can hand bytes over while the MCP processes stop.
       teardown: async (extensionId, reason, generation) => {
+        accounts.cancelConnect(extensionId)
         await this.extensionPanels?.panels.teardownExtension(extensionId, generation, reason)
         await bridge.teardown(extensionId)
       },
       reconcile: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
-      deleteSecrets: (extensionId, slots) => secrets.deleteSlots(extensionId, slots),
+      deleteSecrets: (extensionId) => accounts.forget(extensionId),
       // Uninstall with its data: panel session files go too, so a reinstall never reopens an old session.
-      deleteSessions: (extensionId) => this.extensionPanels?.panels.deleteExtensionSessions(extensionId) ?? Promise.resolve()
+      deleteSessions: (extensionId) => this.extensionPanels?.panels.deleteExtensionSessions(extensionId) ?? Promise.resolve(),
+      forgetInBots: (extensionId) => this.personalBots?.forgetExtension(extensionId)
     })
     this.skillsRegistry.setExtensionSkillProvider(bridge)
     this.mcpRegistry.setExtensionServerProvider(bridge)
@@ -3821,6 +3835,7 @@ export class MmsProfileServices {
     )
     this.extensionPanels = this.createExtensionPanels(homeDir, store, bridge, installer)
     this.platform.onDispose(() => {
+      accounts.dispose()
       this.skillsRegistry.setExtensionSkillProvider(undefined)
       this.mcpRegistry.setExtensionServerProvider(undefined)
       this.mcpManager.setExtensionLaunchResolver(undefined)
@@ -3833,6 +3848,7 @@ export class MmsProfileServices {
       catalog,
       installer,
       secrets,
+      accounts,
       bridge,
       ready,
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
@@ -4274,7 +4290,7 @@ export class MmsProfileServices {
   /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
   groupsMovedOn(node: NodeId): boolean {
     if (!this.groupsMark.shared(node)) return false
-    this.managedHosted?.heard()
+    if (GROUPS_PREVIEW) this.managedHosted?.heard()
     return true
   }
 
@@ -4339,6 +4355,8 @@ export class MmsProfileServices {
     )
     this.groupBotBridge = bridge
     store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
+    // Without Groups no bot answers in one. The bindings and the replies that wait stay as they are.
+    if (!GROUPS_PREVIEW) return
     // A hint: a window that shows the bots asks for their presence again.
     const onPresence = () =>
       this.events.emit({

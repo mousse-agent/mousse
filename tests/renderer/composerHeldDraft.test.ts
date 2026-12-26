@@ -6,8 +6,9 @@ import { ChatComposer, COMPOSER_DRAFT_FLUSH_MS, type ChatComposerProps } from '.
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+const dictated = vi.hoisted(() => ({ onTranscript: (_text: string, _instead?: string): void => {} }))
 vi.mock('../../src/renderer/dictation/useDictation', () => ({
-  useDictation: () => ({ isRecording: false, recordingPending: false, transcribing: false, recordingDuration: 0, levels: null, error: undefined, dismissError: () => {}, notice: null, start: () => {}, stop: () => {} })
+  useDictation: ({ onTranscript }: typeof dictated) => (dictated.onTranscript = onTranscript, { isRecording: false, recordingPending: false, transcribing: false, recordingDuration: 0, levels: null, error: undefined, dismissError: () => {}, notice: null, start: () => {}, stop: () => {} })
 }))
 
 class NoResizeObserver {
@@ -117,6 +118,18 @@ describe('a composer holding its own draft', () => {
     expect(box().value).toBe('Hi th\n\nChart: weekly signups')
     rest()
     expect(heard).toEqual([{ draft: 'Hi th\n\nChart: weekly signups', key: 'thread-a' }])
+  })
+
+  it('puts the whole of a dictation in place of what was heard of it, or at the caret when that was changed', () => {
+    render({ 'thread-a': 'Notes:' })
+    type('Notes:')
+    act(() => dictated.onTranscript('One. Three.'))
+    type(`${box().value} Then more.`)
+    act(() => dictated.onTranscript('One. Two. Three.', 'One. Three.'))
+    expect(box().value).toBe('Notes: One. Two. Three. Then more.')
+    type('Mine')
+    act(() => dictated.onTranscript('All of it.', 'One. Two. Three.'))
+    expect(box().value).toBe('Mine All of it.')
   })
 
   it('gives the draft when it unmounts and when the window is closing', () => {

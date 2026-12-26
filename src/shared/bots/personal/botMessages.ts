@@ -38,6 +38,14 @@ export const GROUP_TURN_NODE_PREFIX = 'group-'
 export function isGroupTurnKey(key: string): boolean {
   return key.startsWith(BOT_MESSAGE_KEY_PREFIX + GROUP_TURN_NODE_PREFIX)
 }
+/**
+ * Whether a turn is the copy that Resume of an earlier build made of a Group's turn a usage limit had ended, as one of
+ * the bot's own chat (`resume:<id>`). Its key no longer says so; its sender does.
+ */
+export function isGroupTurnCopy(turn: { idempotencyKey: string; trigger: { fromBot?: { botId: string } } | object }): boolean {
+  const sender = 'fromBot' in turn.trigger ? turn.trigger.fromBot?.botId : undefined
+  return turn.idempotencyKey.startsWith('resume:') && sender !== undefined && /^group-[0-9a-f]{32}:/.test(sender)
+}
 /** Whether a chat row (`botMessageRowId`) is a person's mention from a chat Group. */
 export function isGroupMentionRow(rowId: string): boolean {
   return rowId.startsWith(BOT_MESSAGE_ROW_PREFIX + GROUP_TURN_NODE_PREFIX)

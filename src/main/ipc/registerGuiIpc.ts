@@ -28,7 +28,6 @@ import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
-import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
@@ -48,7 +47,7 @@ import { VOICE_LEARNING_METHODS } from '../../shared/voiceLearning'
 
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
 import { clearBrowserCache } from '../browser/clearBrowserCache'
-import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { FILE_TEXT_MAX_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
 import { saveHandedFileCopy, saveHandedFileInPages, saveName } from './handedFiles'
 import type { HandedFileNow } from '../../shared/handedFiles'
@@ -102,7 +101,6 @@ import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechR
 import { windowConnectionEventChannel } from './windowConnectionEvents'
 import {
   LOCAL_STT_MODELS,
-  PROVIDER_STT_MAX_BYTES,
   type ProviderTranscriptionRequest,
   type ProviderTranscriptionResult
 } from '../../shared/dictation'
@@ -341,7 +339,6 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...NET_ENGINE_LOCAL_METHODS,
   ...ROLLOUT_METHOD_LIST,
   ...BRIDGE_HUB_LOCAL_METHODS,
-  ...BRIDGE_ACTIVITY_METHODS,
   'threads.senders',
   ...BRIDGE_LISTS_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
@@ -362,6 +359,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'projects.open',
   ...PEOPLE_METHODS,
   'devices.read',
+  'devices.way',
   ...BUG_REPORT_METHODS,
   ...VOICE_LEARNING_METHODS,
   ...SPEECH_HOST_METHODS,
@@ -4068,6 +4066,7 @@ export function registerGuiIpc(
     }
   })
 
+  registerHandler('app:flushStorage', (event) => event.sender.session.flushStorageData())
   registerHandler('app:gitSetup', () => guiMms.gitPrerequisite)
   registerHandler('app:installGit', (event) => {
     if (event.senderFrame !== event.sender.mainFrame || !BrowserWindow.fromWebContents(event.sender)) {
@@ -4182,11 +4181,12 @@ export function registerGuiIpc(
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
 
-  // A read answers the folder and revision of the file; `folder` is the one an open file was read in.
+  // A read answers the folder and revision of the file. An open file is read again with both: `folder` must still be
+  // the one it was read in, and the text is left out while the file still holds `revision`.
   registerHandler(
     'fs:readFile',
-    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string) =>
-      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, ...(folder ? { folder } : {}) })
+    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string) =>
+      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, maxBytes: FILE_TEXT_MAX_BYTES, ...(folder ? { folder } : {}), ...(revision ? { revision } : {}) })
   )
   registerHandler(
     'fs:readAsset',
@@ -4938,7 +4938,6 @@ export function registerGuiIpc(
     async (_e, request: ProviderTranscriptionRequest): Promise<ProviderTranscriptionResult> => {
       const audio = request?.audio
       if (!(audio instanceof Uint8Array)) throw new Error('No recording to transcribe')
-      if (audio.byteLength > PROVIDER_STT_MAX_BYTES) throw new Error('The recording is too long to transcribe with this provider. Record a shorter message.')
       const res = await guiMms.request<{ text: string }>('providers.transcribeAudio', {
         providerId: request.providerId,
         modelId: request.modelId,
