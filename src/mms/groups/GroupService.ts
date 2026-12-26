@@ -590,6 +590,8 @@ class Session {
   }
 }
 
+type WatchChange = Exclude<ReturnType<typeof watchEvent>, null | 'ignore'>
+
 /** The client's watch of one Group, and the local windows (by connection) its changes go to. */
 type Watch = {
   session: Session
@@ -602,6 +604,8 @@ type Watch = {
   // The channel on screen of each window that has one, the latest last.
   shown: Map<string, string>
   ready: Promise<void>
+  // Frames can follow the reply in the same pipe read, before the new channel list is installed.
+  early?: WatchChange[]
   // The client goes on with it, and with more channels, without missing anything.
   resumes?: boolean
   // Set while it is replaced by one with more channels: the old one's tag, whose end is not this watch's.
@@ -895,12 +899,14 @@ export class GroupService {
         input: watchInput,
         cancel,
         waiting: 0,
+        early: [],
         channels: watchInput.channelIds.map((channelId) => ({ channelId, head: '0' })),
         windows: new Map(),
         shown: new Map(),
         ready: this.startWatch(session, watchInput, cancel.signal).then(
           (ack) => {
             this.acked(created, ack)
+            this.flushEarly(created)
             // The windows hear that it is live first.
             queueMicrotask(() => this.mayWorkNow(input.groupId))
           },
@@ -1035,22 +1041,37 @@ export class GroupService {
       }
       return true
     }
-    const { event: pushed, watchId } = parsed
-    const watch = this.watches.get(pushed.groupId)
+    const watch = this.watches.get(parsed.event.groupId)
     if (!watch || watch.session !== session) return true
+    if (watch.early) watch.early.push(parsed)
+    else this.applyChange(watch, parsed)
+    return true
+  }
+
+  private flushEarly(watch: Watch) {
+    const changes = watch.early
+    watch.early = undefined
+    for (const change of changes ?? []) {
+      if (this.watches.get(watch.input.groupId) !== watch) break
+      this.applyChange(watch, change)
+    }
+  }
+
+  private applyChange(watch: Watch, { event: pushed, watchId }: WatchChange) {
+    const { session } = watch
     // The replaced watch ended, as asked, or by itself just before: the one that follows it says how the Group stands.
-    if (pushed.reason === 'ended' && watch.replacing && watchId === watch.replacing.watchId) return true
+    if (pushed.reason === 'ended' && watch.replacing && watchId === watch.replacing.watchId) return
     // Messages expired unread: the window reads the channel, which says so.
     const event: GroupWatchEvent =
       pushed.reason === 'reset'
         ? { groupId: pushed.groupId, channelId: pushed.channelId, reason: 'message', head: pushed.floor }
         : pushed
-    if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
     // Another watch of this Group (an old one ending): not this one's.
-    if (watchId && watch.watchId && watchId !== watch.watchId) return true
+    if (watchId && watch.watchId && watchId !== watch.watchId) return
+    if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
     if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
-      return true
-    if (event.reason === 'read' && !watch.readSync) return true
+      return
+    if (event.reason === 'read' && !watch.readSync) return
     this.saw(watch, event)
     // Mentions reach a window only on a watch that opted in to them.
     if (event.reason === 'message' && !watch.mentions) {
@@ -1068,7 +1089,7 @@ export class GroupService {
         (watch.passRenewals ?? 0) < 1
       ) {
         this.renewWatch(session, watch, event)
-        return true
+        return
       }
       this.watches.delete(event.groupId)
       watch.left?.()
@@ -1077,7 +1098,6 @@ export class GroupService {
     if (event.reason === 'revision' && event.channelsAdded?.length && watch.resumes && !watch.leaving)
       this.widen(session, watch, event.channelsAdded, event)
     else this.deliver(watch, event)
-    return true
   }
 
   /** Notes how far the watch has come. */
@@ -1215,8 +1235,7 @@ export class GroupService {
           watch.leaving
         )
           return
-        // Its frames can follow the reply at once, before the reply is handled here: they are not another watch's.
-        watch.watchId = undefined
+        watch.early = []
         const was = { channels: watch.channels, revision: watch.revision }
         const wasNotLive = watch.notLive
         const ack = await this.startWatch(session, watch.input, watch.cancel.signal, was)
@@ -1241,6 +1260,7 @@ export class GroupService {
         if (then) this.deliver(watch, then)
         else if (ack.revision && ack.revision !== was.revision)
           this.deliver(watch, { groupId, reason: 'revision', revision: ack.revision })
+        this.flushEarly(watch)
       } catch (error) {
         if (this.watches.get(groupId) !== watch) return
         this.watches.delete(groupId)
