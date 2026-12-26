@@ -139,20 +139,6 @@
       "expiresAt": "2026-12-27T01:52:03.335Z"
     },
     {
-      "task": "remote-devices-own-access",
-      "session": "pc-0db3bc-6bcf22",
-      "machine": "pc-0db3bc",
-      "branch": "remote-devices-own-access",
-      "paths": [
-        "src/mms/access/people.ts",
-        "src/renderer/components/netEngine/RemoteDevicesSection.tsx",
-        "src/renderer/components/netEngine/page/People.tsx",
-        "src/mms/netEngine/access.ts"
-      ],
-      "claimedAt": "2026-12-26T19:13:00.699Z",
-      "expiresAt": "2026-12-27T01:13:00.699Z"
-    },
-    {
       "task": "remote-devices-ways",
       "session": "pc-0db3bc-6bcf22",
       "machine": "pc-0db3bc",
