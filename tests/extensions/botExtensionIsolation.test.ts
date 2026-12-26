@@ -377,6 +377,35 @@ describe('a bot\'s extension connection end to end', () => {
     expect(() => f.bots.service.setExtensionConnection(b, 'Not An Id', true)).toThrow()
   })
 
+  it('an uninstall with its data takes the extension from every bot, switched off ones too, and nothing else', async () => {
+    const on = await connectedBot('Ava', [EXT, OTHER])
+    const off = await connectedBot('Ben', [EXT])
+    const paused = await connectedBot('Cleo', [EXT])
+    const other = await connectedBot('Dan', [OTHER])
+    f.bots.service.setExtensionConnection(off, EXT, false)
+    f.bots.service.pause(paused)
+    const digest = f.store.activeGrant(other)!.digest
+    const exceptions = () => f.store.all("SELECT key FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'alone:*'", paused).map((row) => row.key)
+    for (const server of [EXT_SERVER, 'srv-notes']) f.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', paused, `alone:s1:${server}:make`, '{}')
+    expect(exceptions()).toHaveLength(2)
+    const turn = await work(on, 'a1')
+
+    f.bots.forgetExtension(EXT)
+    expect(turn.prepared.authority.check({ kind: 'skill', skill: EXT_SKILL }).ok).toBe(false)
+    await finish(f, turn.payload)
+    for (const [botId, left] of [[on, [OTHER]], [off, undefined], [paused, undefined]] as const) {
+      expect(f.store.activeGrant(botId)!.manifest.extensions).toEqual(left)
+      expect(f.bots.definitionOf(botId)!.permissions.extensions).toEqual(left)
+      // Neither the installed extension nor a switch brings it back; only the owner adding it does.
+      expect(f.store.disabledPermissions(botId).map((row) => row.id)).not.toContain(botExtensionSwitch(EXT))
+      expect(f.store.botExtensionConnected(botId, EXT)).toBe(false)
+    }
+    expect(f.store.activeGrant(other)!.digest).toBe(digest)
+    expect(exceptions()).not.toContain(`alone:s1:${EXT_SERVER}:make`)
+    f.bots.service.setExtensionConnection(off, EXT, true)
+    expect(f.store.botExtensionConnected(off, EXT)).toBe(true)
+  })
+
   it('R9: disconnecting through About → Can use (setPermission) tells the profile, so its panels and media end', async () => {
     const a = await connectedBot('Ava', [EXT])
     const told: Array<[string, string]> = []

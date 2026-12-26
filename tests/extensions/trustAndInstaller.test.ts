@@ -340,18 +340,18 @@ describe('installer (real ZIP packages)', () => {
     expect(h.store.getInstalled(EXT_ID)?.version).toBe('1.0.0')
   })
 
-  it('deletes persisted panel sessions only when an uninstall removes data', async () => {
+  it('deletes persisted panel sessions and bots’ access only when an uninstall removes data', async () => {
     const v1 = release('1.0.0')
     await h.publish([v1])
     const deleted: string[] = []
-    const installer = installerFor(h, { download: async () => streamOf(v1.zip), deleteSessions: async (extensionId) => { deleted.push(extensionId) } })
+    const installer = installerFor(h, { download: async () => streamOf(v1.zip), deleteSessions: async (extensionId) => { deleted.push(extensionId) }, forgetInBots: (extensionId) => { deleted.push(`bots:${extensionId}`) } })
     const install = () => installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
     let installed = await install()
     await installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: false })
     expect(deleted).toEqual([])
     installed = await install()
     await installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: true })
-    expect(deleted).toEqual([EXT_ID])
+    expect(deleted).toEqual([EXT_ID, `bots:${EXT_ID}`])
   })
 
   it('uninstalls keeping data, or deleting settings, data and secrets, and collects unreferenced blobs', async () => {
@@ -365,6 +365,7 @@ describe('installer (real ZIP packages)', () => {
     await mkdir(h.store.extensionDataDir(EXT_ID), { recursive: true })
     await writeFile(join(h.store.extensionDataDir(EXT_ID), 'cache.json'), '{}')
     await h.store.updateProjectOverrides(() => ({ p1: { [EXT_ID]: { enabled: true } } }))
+    await h.store.updateThreadMutes(() => ({ t1: [EXT_ID] }))
 
     await h.installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: false })
     expect(h.store.getInstalled(EXT_ID)).toBeUndefined()
@@ -376,12 +377,15 @@ describe('installer (real ZIP packages)', () => {
 
     installed = await install()
     expect(installed.record?.generation).toBe(1)
+    installed = await h.installer.setThreadPolicy(EXT_ID, 'off')
     await h.installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: true })
     expect(await h.store.readSettings(EXT_ID)).toEqual({})
     expect(existsSync(h.store.extensionDataDir(EXT_ID))).toBe(false)
     expect((await h.store.readProjectOverrides()).p1?.[EXT_ID]).toBeUndefined()
+    expect((await h.store.readThreadMutes()).t1).toBeUndefined()
     expect(h.deletedSecrets).toEqual([{ extensionId: EXT_ID, slots: ['apiKey'] }])
     expect(await h.store.readGcJournal()).toEqual([])
+    expect((await install()).record?.threadPolicy).toBe('all')
   })
 
   it('sideloads a local ZIP, but not over an id a registry claims without the developer override', async () => {

@@ -119,7 +119,7 @@ import {
   MAX_BOT_SYSTEM_TEXT_BYTES,
   botSystemTextSize
 } from '../../../shared/bots/personal/definition'
-import { addedPermissions, BOT_EXTENSION_SWITCH, BOT_FULL_TRUST_PERMISSION, botExtensionIdValid, botExtensionSwitch, intersectManifest, isBotExtensionSwitch, manifestSubset, mcpIdentity, narrowManifest, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
+import { addedPermissions, BOT_EXTENSION_SWITCH, BOT_FULL_TRUST_PERMISSION, botExtensionIdValid, botExtensionSwitch, intersectManifest, isBotExtensionSwitch, manifestSubset, mcpIdentity, narrowManifest, normalizeBotExtensions, withFullTrust, withoutExtensions } from '../../../shared/bots/personal/manifest'
 import { copyPick, customSlotsOf, imagePickOf, isPinned, limitFamilyOf, limitOnPick, pickProblemText, plainLabel, rowName, samePick, samePickTarget, sameStoredPick, slotsOf, slotsWith, stuckRowsOf, turnModelOf, UNPICKED_SLOTS, withCustomSlot, withImagePick, withSlots, type BotPickMiss, type BotStuckEntry, type BotTurnModel } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelOption, BotSystemInstructions } from '../../../shared/bots/personal/methods'
 import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
@@ -4942,12 +4942,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const permission = switchedOffPermission(off)
       if (permission) manifest = withoutPermission(manifest, permission)
     }
-    if (extensionsOff.size && manifest.extensions?.length) {
-      const { extensions, ...rest } = manifest
-      const kept = normalizeBotExtensions(extensions.filter((id) => !extensionsOff.has(id)))
-      manifest = kept ? { ...rest, extensions: kept } : rest
-    }
-    return manifest
+    return withoutExtensions(manifest, extensionsOff)
   }
 
   /**
@@ -7827,13 +7822,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }))
   }
 
-  /**
-   * Connects an installed extension to the bot, or disconnects it (Mousse Extensions Rule 7; the extension page's Bots
-   * switch, About → Can use, `extensions.setConnection` with `kind: 'bot'`). Off keeps an `extension:<id>` row beside the
-   * grant (`BotStore.setBotExtensionConnection`): the grant and its digest stay, and the very next skill load or MCP call
-   * of a running turn is refused. On: forgets that row when the grant already names it; otherwise the owner's own action
-   * adds it to the published revision and approves the wider grant at once, as an owner's Allow does.
-   */
   /** Every live bot's connection state for one extension, read straight from `BotStore` / `BotManifest.extensions`. */
   extensionConnections(extensionId: string): Array<{ botId: string; name: string; connected: boolean }> {
     const rows: Array<{ botId: string; name: string; connected: boolean }> = []
@@ -7875,6 +7863,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   onExtensionDisconnected?: (botId: string, extensionId: string) => void
 
+  /**
+   * Connects an installed extension to the bot, or disconnects it (Mousse Extensions Rule 7; the extension page's Bots
+   * switch, About → Can use, `extensions.setConnection` with `kind: 'bot'`). Off keeps an `extension:<id>` row beside the
+   * grant (`BotStore.setBotExtensionConnection`): the grant and its digest stay, and the very next skill load or MCP call
+   * of a running turn is refused. On: forgets that row when the grant already names it; otherwise the owner's own action
+   * adds it to the published revision and approves the wider grant at once, as an owner's Allow does.
+   */
   setExtensionConnection(botId: string, extensionId: string, connected: boolean): void {
     this.definitionOf(botId)
     if (!botExtensionIdValid(extensionId)) throw new BotEngineError('invalid_params', 'An extension id is invalid.')
@@ -7898,6 +7893,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.releaseChatProcess(botId)
     this.store.db.transaction(() => this.chat.post({ id: `bm_permission_${randomUUID()}`, botId, author: 'bot', kind: 'notice', text: connected ? `I can use the ${extensionId} extension now.` : `I can't use the ${extensionId} extension for now.` }))
     this.changed({ botId })
+  }
+
+  /**
+   * An extension was uninstalled with its data: no bot of this profile keeps it, connected or switched off, so a later
+   * install starts with no bot. A disconnect alone would leave it in the grant, to come back with the switch.
+   */
+  forgetExtension(extensionId: string): void {
+    for (const botId of this.botIds()) {
+      if (!this.store.activeGrant(botId)?.manifest.extensions?.includes(extensionId)) continue
+      this.setExtensionConnection(botId, extensionId, false)
+      this.store.db.transaction(() => {
+        this.store.forgetDisabledPermission(botId, botExtensionSwitch(extensionId))
+        this.alone.forgetExtension(botId, extensionId)
+        this.narrowGrant(botId, (manifest) => withoutExtensions(manifest, new Set([extensionId])), true)
+      })
+    }
   }
 
   /**

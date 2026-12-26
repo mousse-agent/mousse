@@ -109,6 +109,8 @@ export interface ExtensionInstallerOptions {
   deleteSecrets?: (extensionId: string, slots: string[]) => Promise<void> | void
   /** Deletes the extension's persisted panel sessions (`sessions/`) when an uninstall removes its data. */
   deleteSessions?: (extensionId: string) => Promise<void>
+  /** Takes the extension out of every bot's access when an uninstall removes its data. */
+  forgetInBots?: (extensionId: string) => void
 }
 
 /** A sideload request; `expectedSha256` binds the install to the archive digest the user reviewed. */
@@ -190,7 +192,7 @@ export class ExtensionInstallerService {
   private readonly arch: string
   private readonly now: () => Date
   private readonly download: ArtifactDownloader
-  private readonly hooks: Pick<ExtensionInstallerOptions, 'teardown' | 'reconcile' | 'deleteSecrets' | 'deleteSessions'>
+  private readonly hooks: Pick<ExtensionInstallerOptions, 'teardown' | 'reconcile' | 'deleteSecrets' | 'deleteSessions' | 'forgetInBots'>
   /** extensionId → the generation allowed to serve. Absent: fenced (nothing of it may start or answer). */
   private readonly activeGenerations = new Map<string, number>()
 
@@ -202,7 +204,7 @@ export class ExtensionInstallerService {
     this.arch = options.arch ?? process.arch
     this.now = options.now ?? (() => new Date())
     this.download = options.download ?? httpsArtifactDownloader
-    this.hooks = { teardown: options.teardown, reconcile: options.reconcile, deleteSecrets: options.deleteSecrets, deleteSessions: options.deleteSessions }
+    this.hooks = { teardown: options.teardown, reconcile: options.reconcile, deleteSecrets: options.deleteSecrets, deleteSessions: options.deleteSessions, forgetInBots: options.forgetInBots }
   }
 
   /** `<platform>-<arch>` of this computer when it is a known target. */
@@ -634,6 +636,7 @@ export class ExtensionInstallerService {
       // R16: delete sessions and user data BEFORE deleting the installed record so a crash or failure stays retryable.
       if (request.removeData) {
         await this.hooks.deleteSessions?.(current.extensionId)
+        this.hooks.forgetInBots?.(current.extensionId)
         await this.store.removeExtensionData(current.extensionId)
         const slots = (current.manifest.contributes?.settings ?? []).filter((setting) => isSecretSettingKind(setting.kind)).map((setting) => setting.key)
         if (slots.length) await this.hooks.deleteSecrets?.(current.extensionId, slots)

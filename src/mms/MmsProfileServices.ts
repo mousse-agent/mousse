@@ -3818,7 +3818,8 @@ export class MmsProfileServices {
       reconcile: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
       deleteSecrets: (extensionId, slots) => secrets.deleteSlots(extensionId, slots),
       // Uninstall with its data: panel session files go too, so a reinstall never reopens an old session.
-      deleteSessions: (extensionId) => this.extensionPanels?.panels.deleteExtensionSessions(extensionId) ?? Promise.resolve()
+      deleteSessions: (extensionId) => this.extensionPanels?.panels.deleteExtensionSessions(extensionId) ?? Promise.resolve(),
+      forgetInBots: (extensionId) => this.personalBots?.forgetExtension(extensionId)
     })
     this.skillsRegistry.setExtensionSkillProvider(bridge)
     this.mcpRegistry.setExtensionServerProvider(bridge)
