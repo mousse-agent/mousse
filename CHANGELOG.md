@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
 - When you give a device to somebody else who also has Full, what the person before had going from it now ends: replies, waiting messages, goals, schedules, terminals and editor connections. The page says what stops before you save.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
 - When you give a device to somebody else while it is recording, that recording now ends and says so. Before, it was sent again as the new person's message.
