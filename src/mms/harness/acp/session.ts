@@ -1949,8 +1949,9 @@ export class AcpSessions {
      * (it keeps the session after a failed or stopped prompt), when the agent holds what Mousse's history then says: a
      * prompt of this turn reached it (known while the turn runs only once the agent worked on it), the session already
      * held the conversation before it (resumed or reused) or the agent worked on it (a new session's first prompt
-     * carries the handed-over history, which the agent may not have kept if it never started), and no steer is in doubt (one a prompt carried that the agent never showed it read goes
-     * back and runs again, so Mousse's history lacks what the agent may hold).
+     * carries the handed-over history, which the agent may not have kept if it never started), and no steer is in doubt
+     * (one a prompt carried that the agent never showed it read goes back and runs again, so Mousse's history lacks
+     * what the agent may hold).
      */
     const saveTurn = (end?: 'finished' | 'unfinished'): void => {
       const kept = store.saved(input.threadId)
