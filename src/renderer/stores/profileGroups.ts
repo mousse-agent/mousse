@@ -30,7 +30,7 @@ import type {
 } from '../../shared/groups'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
-import { readRetry, type ReadRetry } from './groupReads'
+import { passes, readRetry, type ReadRetry } from './groupReads'
 import { showToast } from '../components/ui/Toast'
 import { createGroupOutbox, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -634,10 +634,11 @@ export function profileGroups(profile: string) {
     return result
   }
   let showing: Promise<unknown> | undefined
+  let showAgain = false
   let botLook = false
   let messageMeta = false
   let olderPages = false
-  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile), () => showing)
+  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile), beforeRead)
   parked.delete(profile)
   // Closing would lose a message on its way: say so once, then let the person close anyway.
   let warnedAt = 0
@@ -997,10 +998,22 @@ export function profileGroups(profile: string) {
   function sayVisible() {
     if (!current() || !ready || !requested) return
     const away = pageHidden()
-    const said: Promise<unknown> = request('groups.away', { away }).catch(() => undefined)
+    showAgain = false
+    const said: Promise<unknown> = request('groups.away', { away }).catch((error: unknown) => {
+      if (showing !== said) return
+      const code = (error as { code?: string })?.code
+      showAgain = passes(error) || code === 'service_timeout' || code === 'service_connection_lost' || code === 'service_reconnecting'
+    })
     showing = away ? undefined : said
     void said.then(() => {
       if (showing === said) showing = undefined
+    })
+  }
+  // Use the channel's read retry for a missed report. Older services that don't know groups.away still read normally.
+  function beforeRead() {
+    if (showAgain && !pageHidden()) sayVisible()
+    return showing?.then(() => {
+      if (showAgain) throw offline()
     })
   }
   function onVisibilityChange() {

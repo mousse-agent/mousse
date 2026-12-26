@@ -826,6 +826,29 @@ it('shows the messages of every Group after the page was loaded again, although 
     expect(client.request.mock.calls.slice(asked)).toEqual([])
   }))
 
+it('reports a visible reload again before reading if the service missed it, then stays quiet', () =>
+  withVisibility(async (_show, settle) => {
+    const client = profileClient(undefined, [], { watch: true })
+    const service = takenForHidden(client)
+    const base = client.request.getMockImplementation()!
+    let failures = 2
+    client.request.mockImplementation(async (method: string, input: unknown) => {
+      if (method === 'groups.away' && failures-- > 0) throw Object.assign(new Error(), { code: 'unavailable' })
+      return base(method as never, input as never)
+    })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await settle(5000)
+    expect(host.textContent).toContain('Notes for design')
+    expect(service.away).toBe(false)
+    expect(calledFor(client, 'groups.away')).toBe(3)
+    const calls = client.request.mock.calls.map(([method]) => String(method))
+    expect(calls.indexOf('groups.open')).toBeGreaterThan(calls.lastIndexOf('groups.away'))
+    await settle(24 * 3_600_000)
+    expect(calledFor(client, 'groups.away')).toBe(3)
+  }))
+
 it('reads nothing in a page that starts hidden, says so, and reads once when it shows', () =>
   withVisibility(async (show, settle) => {
     await show(false)
