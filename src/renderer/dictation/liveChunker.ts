@@ -34,6 +34,12 @@ export const DICTATION_CHUNKS = {
   longPauseSeconds: 0.3
 } as const
 
+/**
+ * Voice chat from a phone with Cohere Transcribe: a pause may end a piece after 5 s, so less is left to hear at the end of
+ * the turn. The other models are fast enough without.
+ */
+export const COHERE_VOICE_CHUNKS = { ...DICTATION_CHUNKS, minSeconds: 5 } as const
+
 /** Loudness is measured over windows this long. */
 export const FRAME_SECONDS = 0.02
 /** A window quieter than this (RMS) is silence however quiet the speech is. */

@@ -2,6 +2,7 @@ import { findLocalSttModel, type DictationSelection } from '../../shared/dictati
 import { PHONE_SPEECH_PCM, PHONE_SPEECH_PCM_RATE } from '../../shared/speechRelay'
 import { decodeRecording } from '../dictation/audio'
 import { prepareToListen } from '../dictation/listen'
+import { COHERE_VOICE_CHUNKS } from '../dictation/liveChunker'
 import { startLiveTranscription } from '../dictation/liveTranscription'
 import type { LiveWords } from '../dictation/liveWords'
 import { postProcessDictation, postProcessWords } from '../dictation/transcribe'
@@ -13,19 +14,23 @@ import type { ListeningDictation } from './phoneSpeechJobs'
  * Another device's recording transcribed while it arrives, the way this computer's own dictation transcribes while the
  * user speaks (`liveTranscription.ts`). A computer sends plain sound and a phone WebM/Opus; both are read as they come.
  * What cannot be read that way (another format, a damaged file) is decoded once all of it is here. `names`: whether it is
- * this computer's owner speaking, whose own vocabulary is used; nobody else's words use or show it.
+ * this computer's owner speaking, whose own vocabulary is used; nobody else's words use or show it. `voice`: the recording
+ * said it is a turn of voice chat; one that did not is heard as dictation.
  */
 export async function listenDictation(
   selection: DictationSelection,
   mimeType: string,
   onWords: (words: LiveWords | null) => void,
-  names: boolean
+  names: boolean,
+  voice = false
 ): Promise<ListeningDictation> {
+  const cohere = selection.source === 'local' && findLocalSttModel(selection.modelId)?.runtime === 'cohere-asr'
   const sampleRate = selection.source === 'local' ? (findLocalSttModel(selection.modelId)?.sampleRate ?? PHONE_SPEECH_PCM_RATE) : PHONE_SPEECH_PCM_RATE
   let feed: (samples: Float32Array) => void = () => undefined
   let fed = 0
   prepareToListen(selection)
   const live = await startLiveTranscription(selection, new MediaStream(), {
+    ...(voice && cohere ? { chunks: COHERE_VOICE_CHUNKS } : {}),
     // The decoded recording stands in for the microphone.
     capture: async (_stream, _sampleRate, onSamples) => {
       feed = (samples) => {
