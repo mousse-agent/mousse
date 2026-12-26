@@ -162,6 +162,7 @@ const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider'
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
 // Settings → Devices of this computer, changed from another of the user's computers with Full control here.
 const PEOPLE: Phrase = phrase('Changed who may do what here', 'changed who may do what here', 'changed who may do what here {n} times')
+const DEVICE_LET: Phrase = phrase('Let a device in here', 'let a device in here', 'let {n} devices in here')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
 const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
 const SECRET_REVOKE: Phrase = phrase('Revoked shared secrets', 'revoked shared secrets', 'revoked shared secrets {n} times')
@@ -339,6 +340,7 @@ const PHRASES: Record<string, Phrase> = {
   'people.place': PEOPLE,
   'people.change': PEOPLE,
   'people.remove': DEVICE_REMOVE,
+  'people.let': DEVICE_LET,
   'people.clearRules': RULES,
   'secrets.share': SECRET_SHARE,
   'secrets.shares.revoke': SECRET_REVOKE,

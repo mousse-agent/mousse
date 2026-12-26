@@ -692,6 +692,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Switching tabs in Files to a file that is only shown, such as one in an old text encoding, no longer writes its text over the file you came from.
 - A file that is one very long line, such as minified JSON, no longer stalls for seconds at every key in Files.
 - A browser of another computer that you watch or control now stays open when the connection to that computer changes, for example from a relay to your home network. Before, it said the other computer was not connected, and you had to take control again.
+- Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or give it to somebody else: only that computer can undo it.
+- There you can also let in a device that computer only used, with "Let it".
 - With Full on another of your computers, you can now see in Settings → Devices what each person did there lately and what they may run without asking, and clear that on your own computers.
 - Settings → Devices now says which device it was when somebody with more than one device did something.
 

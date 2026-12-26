@@ -7,6 +7,7 @@ import {
   isPersonName,
   isProjectScope,
   isWhose,
+  NEEDS_CONFIRM,
   REFUSAL_WORDS,
   type Level,
   type PeopleChange,
@@ -91,11 +92,23 @@ export class PeopleHost {
       this.requireMine(caller)
       return clearDeviceRules(this.records(caller), personIn(whose), ruleIn(threadId, ruleId))
     }
-    const change = parseChange(method === 'people.remove' ? { ...params, remove: true } : params)
-    if ((method === 'people.change') !== 'person' in change) throw bad(`${method} takes another change.`)
-    const run = this.chain.then(() => this.change(caller, change))
+    const run = this.chain.then(this.work(caller, method, params))
     this.chain = run.catch(() => undefined)
     return run
+  }
+
+  /** One change, read and ready to run in turn with the others. */
+  private work(caller: NodeId | undefined, method: PeopleMethod, params: Record<string, unknown>): () => Promise<PeopleView> {
+    if (method === 'people.let') {
+      const { device, ...rest } = params
+      if (typeof device !== 'string' || Object.keys(rest).length) throw bad('device is one of the listed devices.')
+      return () => this.letIn(caller, device)
+    }
+    const { confirmed, ...asked } = params
+    const change = parseChange(method === 'people.remove' ? { ...asked, remove: true } : asked)
+    if ((method === 'people.change') !== 'person' in change) throw bad(`${method} takes another change.`)
+    if (confirmed !== undefined && (confirmed !== true || 'person' in change)) throw bad('confirmed goes with a device, and is true.')
+    return () => this.change(caller, change, confirmed === true)
   }
 
   /** Refuses a caller that is not one of this computer's paired computers, before anything is looked up. */
@@ -172,18 +185,44 @@ export class PeopleHost {
     return endsOf(this.services, loses)
   }
 
-  private async change(caller: NodeId | undefined, change: PeopleChange): Promise<PeopleView> {
+  private async change(caller: NodeId | undefined, change: PeopleChange, confirmed: boolean): Promise<PeopleView> {
     this.requireMine(caller)
     if ('person' in change) {
       const { person, ...what } = change
       this.saved(() => this.requireMine(caller).change(person, what))
       return this.list(caller)
     }
-    const known = (await this.devices(caller)).find(({ nodes }) => nodes.includes(change.device as NodeId))
-    if (!known) throw new DomainRpcError('not_found', 'That device is no longer on this computer.')
+    const known = await this.known(caller, change.device)
+    // The caller itself, which can't take it back: only this computer can, or another one of the owner's.
+    if (known.device.caller && !confirmed && ('remove' in change || change.whose !== ME))
+      throw new DomainRpcError(NEEDS_CONFIRM, 'This ends what your own computer may do there. Confirm it first.')
     if ('remove' in change) await this.remove(caller, known.nodes[0]!, known.device.removing === true)
     else if (known.device.removing) throw new DomainRpcError('removing', 'That device is being removed. Remove it again to finish.')
     else this.saved(() => this.requireMine(caller).place(known.nodes, change.whose))
+    return this.list(caller)
+  }
+
+  private async known(caller: NodeId | undefined, device: string): Promise<{ device: PersonDevice; nodes: NodeId[] }> {
+    const known = (await this.devices(caller)).find(({ nodes }) => nodes.includes(device as NodeId))
+    if (!known) throw new DomainRpcError('not_found', 'That device is no longer on this computer.')
+    return known
+  }
+
+  private async letIn(caller: NodeId | undefined, device: string): Promise<PeopleView> {
+    this.requireMine(caller)
+    await this.known(caller, device)
+    const node = device as NodeId
+    const placed = (): void => {
+      if (isUnplaced(this.requireMine(caller).personOf(node), node)) throw bad('Say whose it is first.')
+    }
+    const { netEngine } = this.services
+    try {
+      placed()
+      netEngine.refuseCutOff(node)
+      await netEngine.access().let(node, undefined, placed)
+    } catch (error) {
+      throw asRefusal(error)
+    }
     return this.list(caller)
   }
 

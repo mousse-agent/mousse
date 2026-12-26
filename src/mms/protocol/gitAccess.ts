@@ -257,6 +257,7 @@ export const GIT_ACCESS = {
   'people.place': 'none',
   'people.change': 'none',
   'people.remove': 'none',
+  'people.let': 'none',
   'people.activity': 'none',
   'people.clearRules': 'none',
   'providers.instances.add': 'none',

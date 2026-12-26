@@ -1144,9 +1144,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Never an agent's (not in `ROUTED_AGENT_METHODS`).
   'people.list': read('computer', [], KEYS),
   'people.ends': read('computer', ['change'], KEYS, { required: ['change'] }),
-  'people.place': write('computer', ['device', 'whose', 'clientRequestId'], KEYS, { required: ['device', 'whose'] }),
+  // `confirmed` (2): the caller changes itself, which it can't take back, and its person said so.
+  'people.place': write('computer', ['device', 'whose', 'confirmed', 'clientRequestId'], KEYS, { required: ['device', 'whose'], version: 2, since: { confirmed: 2 } }),
   'people.change': write('computer', ['person', 'name', 'level', 'projects', 'clientRequestId'], KEYS, { required: ['person'] }),
-  'people.remove': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
+  'people.remove': write('computer', ['device', 'confirmed', 'clientRequestId'], KEYS, { required: ['device'], version: 2, since: { confirmed: 2 } }),
+  'people.let': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
   // What a person did there and the "Always" rules they made, less anything of a private thread (`PeopleHost`).
   'people.activity': read('computer', ['person'], KEYS, { required: ['person'] }),
   'people.clearRules': write('computer', ['person', 'threadId', 'ruleId', 'clientRequestId'], KEYS, { required: ['person'] }),
