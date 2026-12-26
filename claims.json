@@ -70,23 +70,6 @@
       "expiresAt": "2026-12-25T19:02:08.915Z"
     },
     {
-      "task": "simplify-bot-guidance",
-      "session": "pc-0db3bc-dea81a",
-      "machine": "pc-0db3bc",
-      "branch": "simplify-bot-guidance",
-      "paths": [
-        "src/mms/bots/instructions.ts",
-        "src/mms/bots/memory/contextPack.ts",
-        "src/shared/bots/personal/items.ts",
-        "src/mms/run/mcp/appTools/botCompactSchemas.ts",
-        "src/mms/run/mcp/appTools/bots.ts",
-        "src/mms/run/mcp/appTools/botMemory.ts",
-        "src/shared/bots/personal/questions.ts"
-      ],
-      "claimedAt": "2026-12-26T18:42:14.831Z",
-      "expiresAt": "2026-12-26T20:42:14.831Z"
-    },
-    {
       "task": "stopped-recording-not-resent",
       "session": "pc-edd4ed-2f8228",
       "machine": "pc-edd4ed",
