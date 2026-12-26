@@ -449,6 +449,11 @@ async function listen(
   const notify = latestOnly(io, (words) => ({ type: 'words', ...(names ? withLearned(names.learned(), (learned, used) => names.words(words as LiveWords, learned, used)) : (words as LiveWords)) }) satisfies PhoneSpeechWords)
   const listening = await start((words) => { if (words) notify(words) })
   const stop = (): void => listening.cancel()
+  // It ended while this started, before anything waited for that.
+  if (io.signal.aborted) {
+    stop()
+    return cancelled()
+  }
   io.signal.addEventListener('abort', stop, { once: true })
   try {
     for (let next = 0, end = false; !end; ) {
