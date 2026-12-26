@@ -1,4 +1,5 @@
 import { createErrorProvider, knownAppError } from '../../shared/errors'
+import { MissingSpeech } from '../dictation/missingSpeech'
 import { errorMessage } from '../lib/errorText'
 import { MicrophoneInUseError } from '../speech/microphoneClaim'
 const voiceErrors = createErrorProvider({
@@ -30,8 +31,9 @@ export function ipcErrorMessage(error: unknown): string {
 /** A recording that could not be turned into text: names the cause so the user knows what to change. */
 export function normalizeTranscriptionError(error: unknown) {
   const cause = ipcErrorMessage(error)
+  const what = error instanceof MissingSpeech && error.heard ? 'Some words are missing' : 'Dictation failed'
   return knownAppError(
-    { code: 'voice_transcription_failed', message: cause ? `Dictation failed: ${cause}` : 'Dictation failed. Check the dictation model under Settings, Speech, then try again.' },
+    { code: 'voice_transcription_failed', message: cause ? `${what}: ${cause}` : `${what}. Check the dictation model under Settings, Speech, then try again.` },
     { category: 'unavailable', retryable: true }
   )
 }

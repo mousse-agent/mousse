@@ -1,13 +1,10 @@
-import { PROVIDER_STT_MAX_BYTES, type DictationSelection } from '../../shared/dictation'
-import { LIVE_CHUNKS } from '../dictation/liveChunker'
+import { DICTATION_CHUNKS, LIVE_CHUNKS } from '../dictation/liveChunker'
 import { prepareToListen } from '../dictation/listen'
 import { listenThere } from '../dictation/listenThere'
 import { startLiveTranscription, type LiveTranscription } from '../dictation/liveTranscription'
 import type { LiveWords } from '../dictation/liveWords'
 import { capturePcm } from '../dictation/pcmCapture'
-import { transcribeRecording } from '../dictation/transcribe'
 import type { DictationRoute } from '../speech/speechRoute'
-import { encodeWav } from '../speechRelay/audioEncoding'
 import { startTurnDetector, type TurnDetectorEvent } from './turnDetector'
 import { VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE } from './vad'
 
@@ -22,8 +19,6 @@ const INTERRUPT_PROBABILITY = 0.5
 const INTERRUPT_BRIDGE_PROBABILITY = 0.35
 const INTERRUPT_BRIDGE_FRAMES = 2
 const MAX_WAITING_FRAMES = Math.ceil(10_000 / FRAME_MS)
-/** A provider model takes one recording per turn, up to a size. */
-const MAX_RECORDING_FRAMES = Math.floor((PROVIDER_STT_MAX_BYTES - 44) / (2 * VAD_FRAME_SAMPLES))
 /** Another computer hears a turn only once it has this much sound or ended: most noise is over before. */
 const HOLD_SECONDS = 1
 
@@ -37,7 +32,6 @@ const HOLD_SECONDS = 1
 export type SpeechEvent = 'began' | 'started' | 'sustained' | 'ended' | 'short' | 'dropped' | 'settled'
 
 interface VoiceInputOptions {
-  /** A local model or another computer transcribes while the user speaks; a provider gets each turn's recording. */
   selection: DictationRoute
   stream: MediaStream
   /** The quiet that ends a turn, as set now: it may change while listening. */
@@ -76,10 +70,8 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   const { selection, stream, endOfTurnMs, signal, onSpeech, onWords, onError } = options
   const pending: Float32Array[] = []
   const preRoll: Float32Array[] = []
-  const recording: Float32Array[] = []
   let liveSamples = 0
-  let appendLive: ((samples: Float32Array) => void) | undefined
-  let recordingOverflow = false
+  let appendLive: (samples: Float32Array) => void = () => undefined
   let enabled = false
   /** Capturing a turn from its first possible speech frame. */
   let hearing = false
@@ -96,14 +88,8 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   let filled = 0
 
   const append = (samples: Float32Array): void => {
-    if (appendLive) {
-      liveSamples += samples.length
-      appendLive(samples)
-    } else if (recording.length < MAX_RECORDING_FRAMES) {
-      recording.push(samples)
-    } else {
-      recordingOverflow = true
-    }
+    liveSamples += samples.length
+    appendLive(samples)
   }
 
   const detector = await startTurnDetector({
@@ -115,7 +101,6 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
       if (settleRemaining !== undefined && --settleRemaining <= 0) decideSettle()
     }
   })
-
 
   function handleFrame(probability: number, transition: TurnDetectorEvent | undefined): void {
     const frame = pending.shift()
@@ -206,20 +191,18 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   try {
     signal.throwIfAborted()
     prepareToListen(selection)
-    if (selection.source !== 'provider') {
-      const feed = {
-        onWords: (words: LiveWords | null, current: boolean) => { if (current) onWords(words) },
-        capture: async (_stream: MediaStream, _rate: number, onSamples: (samples: Float32Array) => void) => {
-          appendLive = onSamples
-          // Only voice input owns the worklet. Live transcription consumes its selected frames.
-          return { flush: async () => {}, close: () => { appendLive = undefined } }
-        }
+    const feed = {
+      onWords: (words: LiveWords | null, current: boolean) => { if (current) onWords(words) },
+      capture: async (_stream: MediaStream, _rate: number, onSamples: (samples: Float32Array) => void) => {
+        appendLive = onSamples
+        // Only voice input owns the worklet. Live transcription consumes its selected frames.
+        return { flush: async () => {}, close: () => { appendLive = () => undefined } }
       }
-      live = selection.source === 'remote'
-        ? await listenThere(selection.node, stream, { ...feed, holdSeconds: HOLD_SECONDS })
-        // Short pieces keep the wait at the end of a turn short.
-        : await startLiveTranscription(selection, stream, { ...feed, chunks: LIVE_CHUNKS })
     }
+    live = selection.source === 'remote'
+      ? await listenThere(selection.node, stream, { ...feed, holdSeconds: HOLD_SECONDS })
+      // Short pieces keep the wait at the end of a turn short; an online model is paid per piece, and hears only confirmed speech.
+      : await startLiveTranscription(selection, stream, { ...feed, chunks: selection.source === 'local' ? LIVE_CHUNKS : DICTATION_CHUNKS, knownSpeech: true })
     signal.throwIfAborted()
     pcm = await capturePcm(stream, VAD_SAMPLE_RATE, receive)
     signal.throwIfAborted()
@@ -233,8 +216,6 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   const discard = (): void => {
     reset()
     live?.discard()
-    recording.length = 0
-    recordingOverflow = false
   }
 
   /** The audio from before playback is scored: a possible word is the user talking, anything else is dropped. */
@@ -274,8 +255,6 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     consecutive = 0
     bridged = 0
     live?.discard()
-    recording.length = 0
-    recordingOverflow = false
   }
 
   return {
@@ -301,21 +280,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
         announced = false
         consecutive = 0
       }
-      if (live) return live.flush(liveSamples)
-      const frames = recording.splice(0)
-      const overflow = recordingOverflow
-      recordingOverflow = false
-      if (overflow) {
-        throw new Error('This recording is too long for a provider model. Use Send now for shorter turns or choose a local model.')
-      }
-      const samples = new Float32Array(frames.reduce((size, frame) => size + frame.length, 0))
-      let offset = 0
-      for (const frame of frames) {
-        samples.set(frame, offset)
-        offset += frame.length
-      }
-      const wav = new Blob([encodeWav(samples, VAD_SAMPLE_RATE)], { type: 'audio/wav' })
-      return transcribeRecording(wav, selection as DictationSelection, undefined, signal, { postProcess: false })
+      return live!.flush(liveSamples)
     },
     close: () => {
       detector.close()
@@ -323,7 +288,6 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
       live?.cancel()
       pending.length = 0
       preRoll.length = 0
-      recording.length = 0
     }
   }
 }
