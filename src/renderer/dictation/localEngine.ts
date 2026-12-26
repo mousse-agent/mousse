@@ -3,6 +3,7 @@ import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { serveModelFiles } from '../speechModels/pageSupport'
 import { MIN_SEGMENT_SECONDS, decodeRecording, isSilent, peakRms, splitIntoSegments } from './audio'
 import { frameAudioForModel } from './audioFraming'
+import { serveNativeListening } from './nativeListening'
 import { joinTranscriptParts } from './postProcess'
 import type { SpeechGateOutcome } from './speechGate'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
@@ -61,7 +62,7 @@ function createWorker(model: LocalSttModel): Worker {
 /** A speech session can own its worker independently of the page's dictation worker. */
 export function createLocalEngine() {
   /** One worker at a time, for the model that was used last. */
-  let worker: { modelId: LocalSttModelId; worker: Worker; warming: Promise<void> | null; ready: boolean } | null = null
+  let worker: { modelId: LocalSttModelId; worker: Worker; warming: Promise<void> | null; ready: boolean; endNative?: () => void } | null = null
   let lastRequestId = 0
   /** Warm-ups and transcriptions in flight; the worker is never disposed under them. */
   let busy = 0
@@ -76,9 +77,11 @@ export function createLocalEngine() {
     if (worker?.modelId === model.id) return worker
     disposeLocalEngine()
     const created = createWorker(model)
-    const init: LocalSttWorkerRequest = { type: 'init', modelId: model.id }
+    const native = model.runtime === 'cohere-asr' && window.mousse.dictation.nativeListening
+    const init: LocalSttWorkerRequest = { type: 'init', modelId: model.id, ...(native ? { native } : {}) }
     created.postMessage(init)
     serveModelFiles(created, (path) => window.mousse.dictation.readLocalModelFile(model.id, path))
+    const endNative = native ? serveNativeListening(created, model.id) : undefined
     created.addEventListener('message', (event: MessageEvent<LocalSttWorkerEvent>) => {
       const message = event.data
       if (message.type !== 'result' && message.type !== 'error') return
@@ -90,10 +93,11 @@ export function createLocalEngine() {
     })
     created.addEventListener('error', (event) => {
       if (worker?.worker === created) worker = null
+      endNative?.()
       created.terminate()
       failAll(new Error(event.message || 'The local speech engine stopped unexpectedly'))
     })
-    worker = { modelId: model.id, worker: created, warming: null, ready: false }
+    worker = { modelId: model.id, worker: created, warming: null, ready: false, endNative }
     return worker
   }
 
@@ -124,6 +128,7 @@ export function createLocalEngine() {
   function disposeLocalEngine(): void {
     cancelIdleDispose()
     worker?.worker.terminate()
+    worker?.endNative?.()
     worker = null
     failAll(new Error('The local speech engine was stopped'))
   }
