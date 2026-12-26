@@ -242,6 +242,26 @@ describe('kept Group messages', () => {
     expect(again.texts()).toBeNull()
   })
 
+  it('forgets a Group when its watch starts, loses access and disconnects in the same turn', async () => {
+    const s = server()
+    const app = await readAll(s)
+    expect(app.texts()).toEqual(['m1', 'm2', 'm3'])
+    s.reached = (op) => {
+      if (op !== 'groups.watch') return
+      // Just after the reply, before the promise for it resumes.
+      queueMicrotask(() => {
+        app.push({ ev: 'groups.changed', groupId: G, reason: 'ended', error: 'access_denied' })
+        app.push({ ev: 'groups.changed', groupId: G, reason: 'message' }) // malformed, stops the client
+      })
+    }
+    const changes = vi.fn()
+    await expect(app.groups.watch({ groupId: G, channelIds: [GENERAL] }, 'w', changes)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(app.texts()).toBeNull()
+    expect(filesOf(G)).toHaveLength(0)
+    expect(changes).toHaveBeenCalledWith({ groupId: G, reason: 'ended', error: 'access_denied' })
+    expect(app.texts(GENERAL, G2)).toEqual(['x1'])
+  })
+
   it.each(['groups.open', 'groups.channels.info', 'the list'])('forget only the channel taken away, told by %s', async (by) => {
     const s = server()
     const app = await readAll(s)

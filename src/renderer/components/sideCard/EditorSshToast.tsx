@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import type { EditorSshStatus } from '../../../shared/net/local'
 import { useEditorSsh } from '../../lib/editorSsh'
-import { ToastView } from '../ui/Toast'
+import { ToastNotice } from '../ui/Toast'
 
 /** How long the toast stays before it counts as seen. */
 export const EDITOR_SSH_TOAST_MS = 8_000
@@ -20,7 +20,7 @@ export function EditorSshToastView({
 }) {
   if (!status?.noticePending) return null
   return (
-    <ToastView
+    <ToastNotice
       message={`Added Mousse to ${status.userConfig || '~/.ssh/config'}`}
       actions={[
         { label: 'Undo', dataAction: 'undo', disabled: busy, onClick: onUndo },
