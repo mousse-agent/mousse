@@ -99,7 +99,7 @@ export interface ExtensionMcpStdioServerContribution extends ExtensionMcpServerB
   command: ExtensionCommandSpec
   args?: string[]
   /**
-   * Values are literal, or use `${secret:<slot>}` (a declared `kind: 'secret'` setting) and `${extensionRoot}`. Nothing
+   * Values are literal, or use `${secret:<slot>}` (a declared `secret` or `accounts` setting) and `${extensionRoot}`. Nothing
    * else is expanded: `$VAR`, `${VAR}` and `%VAR%` stay literal and the daemon's own environment is never read.
    */
   env?: Record<string, string>
@@ -147,7 +147,35 @@ export interface ExtensionSidePanelContribution {
   capabilities?: ExtensionSidePanelCapabilities
 }
 
-export type ExtensionSettingKind = 'string' | 'boolean' | 'number' | 'select' | 'secret'
+export type ExtensionSettingKind = 'string' | 'boolean' | 'number' | 'select' | 'secret' | 'accounts'
+
+/** How people add an account to an `accounts` setting. With both, the app password comes first. */
+export interface ExtensionAccountsSpec {
+  /**
+   * Sign in with Google, each account with its own Google OAuth client (a Personal-mode Desktop app key the person
+   * makes). `scopes` are `https://www.googleapis.com/auth/...` or `https://mail.google.com/`; Mousse adds `openid email`.
+   * `setupUrl` is where the key is made, `note` one line under the steps.
+   */
+  google?: { scopes: string[]; setupUrl?: string; note?: string }
+  /**
+   * An email and a 16-letter Google app password. `createUrl` is where one is made; `note` is one line under the field,
+   * linked to `noteUrl`. Mousse asks the extension whether the account works (`EXTENSION_ACCOUNT_CHECK_METHOD`).
+   */
+  appPassword?: { createUrl?: string; note?: string; noteUrl?: string }
+}
+
+/**
+ * The MCP request Mousse sends to the extension's server that reads `${secret:<key>}`, with `{ key, account }` (an
+ * `ExtensionStoredAccount`): before it saves an app-password account, and later for its status. It is not a tool, so
+ * agents never see it. The server answers with an `ExtensionAccountCheck`.
+ */
+export const EXTENSION_ACCOUNT_CHECK_METHOD = 'mousse/accounts/check'
+
+/** `refused`: the account itself doesn't work. `unreachable`: it couldn't be checked now. `message` is one plain line. */
+export interface ExtensionAccountCheck {
+  status: 'ok' | 'refused' | 'unreachable'
+  message?: string
+}
 
 export interface ExtensionSettingOption {
   value: string
@@ -155,8 +183,9 @@ export interface ExtensionSettingOption {
 }
 
 /**
- * A declarative setting shown on the extension's page. `secret` values live in the profile secret store under
- * `ext.<extensionId>.<key>` (needs `secrets`) and never have a default.
+ * A declarative setting shown on the extension's page. `secret` and `accounts` values live in the profile secret store
+ * under `ext.<extensionId>.<key>` (need `secrets`) and never have a default. An `accounts` value is the JSON
+ * `ExtensionAccountsSecret`, written only by Mousse's account methods; at most one per extension.
  */
 export interface ExtensionSettingContribution {
   key: string
@@ -170,6 +199,8 @@ export interface ExtensionSettingContribution {
   /** `number` only. */
   minimum?: number
   maximum?: number
+  /** `accounts` only. */
+  accounts?: ExtensionAccountsSpec
 }
 
 /** The contribution points v1 understands. Other keys are kept by name in `ignoredContributions`. */
@@ -200,6 +231,8 @@ export interface ExtensionManifest {
   version: string
   publisher: string
   description?: string
+  /** What people can do with it, at most 5 short plain lines: "What it can do" on its page before it is set up. */
+  highlights?: string[]
   /** `engines.mousse` is a range `satisfiesEngineRange` understands, e.g. `>=0.2.1`. */
   engines: { mousse: string }
   permissions: ExtensionPermission[]
@@ -586,6 +619,12 @@ export interface ExtensionSummary {
   availableUpdate?: { version: string; authorityDiff: EffectiveAuthorityDiff }
   /** Bots this extension is connected to (from `BotManifest.extensions`). */
   connectedBotIds: string[]
+  /** Its required settings without a value (`accounts`: none connected): it isn't set up yet. */
+  missingSettings: string[]
+  /** The accounts of its `accounts` setting, each with the last answer about it. */
+  accounts: ExtensionAccountRow[]
+  /** Its publisher's name in the catalog it came from. */
+  publisherName?: string
   /** Validated logo data URL from the installed package or its cached catalog listing. */
   iconDataUrl?: string
   /** Number of preview screenshots available to load for this extension. */
@@ -693,7 +732,7 @@ export interface ExtensionConnectionsView {
   threadPolicy: ExtensionThreadPolicy
   projectOverrides: Array<{ projectId: string; enabled: boolean }>
   mutedThreadIds: string[]
-  bots: Array<{ botId: string; name: string; connected: boolean; disabled: boolean }>
+  bots: Array<{ botId: string; name: string; connected: boolean }>
 }
 
 export type ExtensionSetConnectionRequest =
@@ -708,6 +747,59 @@ export interface ExtensionSettingsView {
   values: Record<string, string | number | boolean>
   /** Secret slot → whether a value is stored. Values never leave MMS. */
   secretsSet: Record<string, boolean>
+}
+
+/**
+ * The stored value of an `accounts` setting (`ext.<extensionId>.<key>`), as the extension reads it through
+ * `${secret:<key>}`. Emails are lower case and unique; `default` names one of `accounts` whenever there is one.
+ */
+export interface ExtensionAccountsSecret {
+  v: 1
+  default?: string
+  accounts: ExtensionStoredAccount[]
+}
+
+export type ExtensionStoredAccount =
+  | { email: string; method: 'google'; clientId: string; clientSecret: string; refreshToken: string; scopes: string[]; addedAt: string }
+  | { email: string; method: 'app-password'; appPassword: string; addedAt: string }
+
+/** One account as the renderer sees it: never a token, secret or password. */
+export interface ExtensionAccountRow {
+  email: string
+  method: 'google' | 'app-password'
+  isDefault: boolean
+  addedAt: string
+  /** After a check: `needs_sign_in` when the saved sign-in or app password is no longer accepted. */
+  status?: 'ok' | 'needs_sign_in' | 'unreachable'
+}
+
+export interface ExtensionAccountsView {
+  extensionId: string
+  key: string
+  accounts: ExtensionAccountRow[]
+}
+
+/**
+ * Starts Sign in with Google: a new key (`keyJson`, or `clientId` and `clientSecret`) or an account's saved key (`email`).
+ * The window names each attempt to connect an account (`attemptId`), so it can cancel one before the first answer.
+ */
+export interface ExtensionGoogleSignInStartRequest {
+  extensionId: string
+  key: string
+  attemptId: string
+  keyJson?: string
+  clientId?: string
+  clientSecret?: string
+  email?: string
+}
+
+/** Checks an email and app password and, only when they work, saves the account. */
+export interface ExtensionAppPasswordRequest {
+  extensionId: string
+  key: string
+  attemptId: string
+  email: string
+  appPassword: string
 }
 
 export interface ExtensionSettingsUpdateRequest {

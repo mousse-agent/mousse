@@ -140,7 +140,7 @@ export interface Harness {
   downloads: Map<string, Uint8Array>
   teardowns: Array<{ extensionId: string; reason: TeardownReason; generation: number }>
   reconciles: Array<{ reason: string; extensionIds: string[] }>
-  deletedSecrets: Array<{ extensionId: string; slots: string[] }>
+  deletedSecrets: string[]
   /** Signs and accepts a catalog listing these releases; their ZIPs become downloadable. */
   publish(releases: Release[], options?: { catalogVersion?: number; expiresAt?: string; revocations?: ExtensionRevocationEntry[] }): Promise<void>
   cleanup(): Promise<void>
@@ -187,9 +187,7 @@ export async function createHarness(): Promise<Harness> {
     reconcile: async (reason, extensionIds) => {
       reconciles.push({ reason, extensionIds })
     },
-    deleteSecrets: (extensionId, slots) => {
-      deletedSecrets.push({ extensionId, slots })
-    }
+    deleteSecrets: (extensionId) => { deletedSecrets.push(extensionId) }
   })
   await installer.startup()
   let catalogVersion = 0

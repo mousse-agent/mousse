@@ -105,9 +105,11 @@ export interface ExtensionInstallerOptions {
   /** Refreshes skills/MCP/relay and tells clients (`extensions.changed`). */
   reconcile?: (reason: ExtensionsChangedEventData['reason'], extensionIds: string[]) => Promise<void>
   /** Deletes the extension's secrets (`ext.<id>.<slot>`) when an uninstall removes its data. */
-  deleteSecrets?: (extensionId: string, slots: string[]) => Promise<void> | void
+  deleteSecrets?: (extensionId: string) => void
   /** Deletes the extension's persisted panel sessions (`sessions/`) when an uninstall removes its data. */
   deleteSessions?: (extensionId: string) => Promise<void>
+  /** Takes the extension out of every bot's access when an uninstall removes its data. */
+  forgetInBots?: (extensionId: string) => void
 }
 
 /** A sideload request; `expectedSha256` binds the install to the archive digest the user reviewed. */
@@ -189,7 +191,7 @@ export class ExtensionInstallerService {
   private readonly arch: string
   private readonly now: () => Date
   private readonly download: ArtifactDownloader
-  private readonly hooks: Pick<ExtensionInstallerOptions, 'teardown' | 'reconcile' | 'deleteSecrets' | 'deleteSessions'>
+  private readonly hooks: Pick<ExtensionInstallerOptions, 'teardown' | 'reconcile' | 'deleteSecrets' | 'deleteSessions' | 'forgetInBots'>
   /** extensionId → the generation allowed to serve. Absent: fenced (nothing of it may start or answer). */
   private readonly activeGenerations = new Map<string, number>()
 
@@ -201,7 +203,7 @@ export class ExtensionInstallerService {
     this.arch = options.arch ?? process.arch
     this.now = options.now ?? (() => new Date())
     this.download = options.download ?? httpsArtifactDownloader
-    this.hooks = { teardown: options.teardown, reconcile: options.reconcile, deleteSecrets: options.deleteSecrets, deleteSessions: options.deleteSessions }
+    this.hooks = { teardown: options.teardown, reconcile: options.reconcile, deleteSecrets: options.deleteSecrets, deleteSessions: options.deleteSessions, forgetInBots: options.forgetInBots }
   }
 
   /** `<platform>-<arch>` of this computer when it is a known target. */
@@ -633,9 +635,9 @@ export class ExtensionInstallerService {
       // R16: delete sessions and user data BEFORE deleting the installed record so a crash or failure stays retryable.
       if (request.removeData) {
         await this.hooks.deleteSessions?.(current.extensionId)
+        this.hooks.forgetInBots?.(current.extensionId)
         await this.store.removeExtensionData(current.extensionId)
-        const slots = (current.manifest.contributes?.settings ?? []).filter((setting) => setting.kind === 'secret').map((setting) => setting.key)
-        if (slots.length) await this.hooks.deleteSecrets?.(current.extensionId, slots)
+        this.hooks.deleteSecrets?.(current.extensionId)
       }
       await this.store.publishRecord(current.extensionId, undefined)
       await this.hooks.reconcile?.('uninstalled', [current.extensionId])
@@ -1003,16 +1005,20 @@ function openEntryStream(zip: yauzl.ZipFile, entry: yauzl.Entry): Promise<NodeJS
   })
 }
 
+/** Reads with events, not `for await`: yauzl marks an uncompressed entry's stream destroyed before it is read, and `for await` then never ends. */
 async function readEntry(zip: yauzl.ZipFile, entry: yauzl.Entry, maxBytes: number): Promise<Buffer> {
   const stream = await openEntryStream(zip, entry)
   const chunks: Buffer[] = []
   let total = 0
-  for await (const chunk of stream as AsyncIterable<Buffer>) {
-    total += chunk.length
-    if (total > maxBytes) throw new ExtensionInstallError('invalid_manifest', `${MANIFEST_FILE} is too large.`)
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks)
+  return new Promise((resolve, reject) => {
+    stream.on('error', reject)
+    stream.on('end', () => resolve(Buffer.concat(chunks)))
+    stream.on('data', (chunk: Buffer) => {
+      total += chunk.length
+      if (total > maxBytes) reject(new ExtensionInstallError('invalid_manifest', `${MANIFEST_FILE} is too large.`))
+      else chunks.push(chunk)
+    })
+  })
 }
 
 /** Every entry of a folder, validated like ZIP entries. Symbolic links and special files are refused. */

@@ -1,13 +1,13 @@
 /**
  * An extension's secrets: `ext.<extensionId>.<slot>` entries of the profile's secret store, for slots its manifest
- * declares as `kind: 'secret'` settings. Reads go to the store file only: unlike the general secret adapter there is no
+ * declares as `kind: 'secret'` or `kind: 'accounts'` settings. Reads go to the store file only: unlike the general secret adapter there is no
  * fallback to the daemon's environment, so an extension can never read `OPENAI_API_KEY` or any other variable.
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { extensionSecretName } from '../../shared/extensions/manifest'
+import { extensionSecretName, isSecretSettingKind } from '../../shared/extensions/manifest'
 import type { InstalledExtensionRecord } from '../../shared/extensions/types'
-import { deleteProfileSecret, writeProfileSecret } from '../profiles/secrets'
+import { deleteProfileSecret, takeProfileSecrets, writeProfileSecret } from '../profiles/secrets'
 
 export class ExtensionSecretError extends Error {
   readonly code = 'undeclared_secret_slot'
@@ -18,7 +18,7 @@ export class ExtensionSecretError extends Error {
 }
 
 export function declaredSecretSlots(record: Pick<InstalledExtensionRecord, 'manifest'>): string[] {
-  return (record.manifest.contributes?.settings ?? []).filter((setting) => setting.kind === 'secret').map((setting) => setting.key)
+  return (record.manifest.contributes?.settings ?? []).filter((setting) => isSecretSettingKind(setting.kind)).map((setting) => setting.key)
 }
 
 export class ExtensionSecrets {
@@ -54,9 +54,11 @@ export class ExtensionSecrets {
     deleteProfileSecret(this.profileRoot, this.nameFor(record, slot))
   }
 
-  /** Deletes stored values for these slots without a record (uninstall). */
-  deleteSlots(extensionId: string, slots: readonly string[]): void {
-    for (const slot of slots) deleteProfileSecret(this.profileRoot, extensionSecretName(extensionId, slot))
+  /** Deletes everything stored for the extension, whichever version stored it (uninstall), and returns those values. */
+  takeAll(extensionId: string): string[] {
+    const prefix = extensionSecretName(extensionId, '')
+    // A slot has no dot: `ext.acme.tools.pro.key` belongs to `acme.tools.pro`, not to `acme.tools`.
+    return takeProfileSecrets(this.profileRoot, (name) => name.startsWith(prefix) && !name.slice(prefix.length).includes('.'))
   }
 
   /** Slot → whether a value is stored. Values never leave MMS. */
