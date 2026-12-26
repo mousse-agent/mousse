@@ -164,11 +164,12 @@ export class SqlitePeople {
   reread(): void {
     const was = this.byNode
     this.byNode = this.read()
-    // One whose mark can't be read is held too.
     let marks: Set<NodeId> | undefined
     try {
       marks = new Set(marked(this.db.database))
-    } catch {}
+    } catch {
+      // One whose mark can't be read is held too.
+    }
     const changes = new Map<string, { before: Person; after: Person | null; nodes: NodeId[] }>()
     for (const node of new Set([...was.keys(), ...this.byNode.keys()]) as Set<NodeId>) {
       const before = was.get(node) ?? nobody(node)
