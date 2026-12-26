@@ -23,7 +23,7 @@ async function parentWithChild() {
   f.rpc.onEvent((event) => events.push(event))
   await f.rpc.subscribe()
   const engine = f.services.runEngine
-  const sent = await engine.dispatch({ kind: 'send', threadId: parent.id, clientRequestId: 'parent-run', source: 'gui' })
+  const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: parent.id, clientRequestId: 'parent-run', source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('send rejected')
   engine.markStarting(sent.runId)
   engine.markRunning(sent.runId)

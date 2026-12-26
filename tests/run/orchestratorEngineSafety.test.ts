@@ -94,7 +94,7 @@ describe('orchestrator and engine safety (review round 2)', () => {
     const adapter = new HostAdapter(() => 'should not run')
     const d = start(adapter)
     const threadId = thread(d, 'Cancelled')
-    const sent = await d.engine.dispatch({ kind: 'send', threadId, clientRequestId: 'gone', source: 'gui' })
+    const sent = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: 'gone', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     d.engine.markTerminal(sent.runId, 'cancelled', { interruptedBy: 'user' })
     const payload = { runId: sent.runId, threadId, input: { content: 'x', mode: 'agent' }, reuseLastUser: false, displayUserMessage: true }

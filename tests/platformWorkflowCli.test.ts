@@ -118,7 +118,7 @@ describe('structured workflow CLI', () => {
       expect(repeated.workflowRun?.runId).toBe(first.workflowRun!.runId)
       await vi.waitFor(async () => expect((await services.platform.workflowRuns.runtime.get(first.workflowRun!.runId, { profileId: f.alice.id })).manifest.state).toBe('succeeded'))
       const snapshot = await services.platform.workflowRuns.runtime.get(first.workflowRun!.runId, { profileId: f.alice.id })
-      expect(snapshot.manifest.source).toBe('gui'); expect(snapshot.result).toEqual({ count: 3 })
+      expect(snapshot.manifest.source).toBe('gui'); expect(snapshot.manifest.starter).toBe('local'); expect(snapshot.result).toEqual({ count: 3 })
       const messages = services.threads.loadThreadData(thread.id).messages
       expect(saves.length).toBeGreaterThan(0); expect(saves.every(Boolean)).toBe(true)
       expect(messages.filter((message) => message.workflowInvocationId === params.requestId)).toHaveLength(1)

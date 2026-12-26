@@ -58,7 +58,7 @@ describe('a run whose tree a webhook started', () => {
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
     /** A running run on `threadId`, sent as `send` says, with a turn registered for it. */
     const started = async (threadId: string, send: { clientRequestId: string; source: string; actor?: AgentActor }) => {
-      const sent = await fx!.engine.dispatch({ kind: 'send', threadId, ...send })
+      const sent = await fx!.engine.dispatch({ kind: 'send', starter: 'local', threadId, ...send })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       return running(threadId, sent.runId)
     }
@@ -87,7 +87,7 @@ describe('a run whose tree a webhook started', () => {
     const engine = fx!.engine
     const dir = mkdtempSync(join(tmpdir(), 'mousse-left-to-wake-'))
     cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
-    const post = (threadId: string, payload: ThreadWakePayload | MonitorEventPayload | AgentNotePayload, key: string): void => { postNote(engine, key, payload, threadId) }
+    const post = (threadId: string, payload: ThreadWakePayload | MonitorEventPayload | AgentNotePayload, key: string): void => { postNote(engine, key, payload, threadId, 'local') }
     let now = Date.now()
     let fire: (() => void) | undefined
     const wakes = new ThreadWakes({
@@ -193,7 +193,7 @@ describe('a run whose tree a webhook started', () => {
     const told = async (noticeRuns: string[]) => {
       const key = noticeRuns.join()
       const chain = `chain:${noticeRuns[0]}`
-      const sent = await fx!.engine.dispatch({ kind: 'send', threadId: 'hook', clientRequestId: key, source: 'queue', noticeHops: 1, noticeChain: chain, noticeRuns })
+      const sent = await fx!.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'hook', clientRequestId: key, source: 'queue', noticeHops: 1, noticeChain: chain, noticeRuns })
       if (sent.status !== 'accepted') throw new Error(sent.reason)
       const outcomes = [await setsTheme(w, w.running('hook', sent.runId))]
       // Its message is in the chain of the first notice.

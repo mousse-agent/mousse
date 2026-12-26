@@ -3,6 +3,7 @@
  * reach, what the caller must name (the queue revision, the run), what each tool asks of its host, how a refusal
  * reaches the agent, and what a listing shows. The queue itself is covered end to end in `queueEditDaemon.test.ts`.
  */
+import { LOOSER_THREAD } from '../../src/shared/permissionMode'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { QueuedMessage, Thread } from '../../src/shared/types'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
@@ -169,8 +170,8 @@ describe('the queue tools (SPEC §15.1)', () => {
       const args = { itemId: 'i1', content: 'x', expectedRevision: 'rev-1' }
       answer.result = () => { throw new QueueConflictError('revision_mismatch', 'The queue changed since you read it.', { expectedRevision: 'rev-1', revision: 'rev-9' }) }
       expect(await denied(call('queue_update', { op: 'edit', ...args }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'revision_mismatch', expectedRevision: 'rev-1', revision: 'rev-9' } })
-      answer.result = () => { throw new QueueConflictError('ceiling_exceeded', 'Too loose.', { callerMode: 'ask', targetMode: 'full' }) }
-      expect(await denied(call('queue_update', { op: 'send_now', itemId: 'i1', expectedRevision: 'rev-1', expectedRunId: 'r' }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
+      answer.result = () => { throw new DomainRpcError('ceiling_exceeded', LOOSER_THREAD) }
+      expect(await denied(call('queue_update', { op: 'send_now', itemId: 'i1', expectedRevision: 'rev-1', expectedRunId: 'r' }))).toMatchObject({ code: 'mousse_conflict', message: expect.stringContaining(LOOSER_THREAD), details: { conflict: 'ceiling_exceeded' } })
       answer.result = () => { throw new QueueAccessError('This message cannot be changed by another writer.') }
       expect(await denied(call('queue_update', { op: 'edit', ...args }))).toMatchObject({ code: 'mousse_scope_denied', message: expect.stringContaining('another writer') })
       answer.result = () => { throw new DomainRpcError('agent_hops_exceeded', 'hops') }

@@ -141,7 +141,7 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     stops.push(async () => service.stop(), d.stop)
     const thread = d.store.createThread(name)
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    d.orch.setThreadPermissionMode(thread.id, 'full')
+    d.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
     let sends = 0
     const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
     /** Sends "next" and returns the request that held it. */
@@ -164,7 +164,7 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
       /** The commands the agent was not told of yet. */
       records: () => Number(d.engine.store.db.statement('SELECT count(*) AS n FROM moved_commands WHERE told_turn IS NULL').get()!.n),
       replies: () => d.orch.getMessages(thread.id).filter((message) => message.role === 'assistant').map((message) => message.content),
-      steer: (text: string) => expect(d.orch.steerThreadOrEnqueue(thread.id, text, { source: 'gui-steer' })).toMatchObject({ steered: true }),
+      steer: (text: string) => expect(d.orch.steerThreadOrEnqueue(thread.id, text, { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: true }),
       /** Undo of the last turn, as `actions.undoLatest` does it. */
       undo: () => {
         const messages = d.orch.getMessagesForPersistence(thread.id).filter((message) => message.hiddenBeforeUndo === undefined)

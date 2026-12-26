@@ -1,3 +1,4 @@
+import type { Starter } from '../../shared/accessByPerson'
 import { v5 as uuidv5 } from 'uuid'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { ScheduledJobAgent, ScheduledJobWorkspace, ScheduledRunAgent } from '../../shared/types'
@@ -24,9 +25,10 @@ export interface ScheduledJobIngress {
   /** A saved agent does the work (`ScheduledJob.agent`): its latest published revision runs the prompt. */
   agent?: ScheduledJobAgent
   workspace?: ScheduledJobWorkspace
-  /** The job's permission mode and ceiling (`ScheduledJob`); the run is the stricter of the two and its thread's mode. */
+  /** The mode of the thread it opens for this run (`ScheduledJob.permissionMode`). */
   permissionMode?: PermissionMode
-  permissionCeiling?: PermissionMode
+  /** Who the job is from (`ScheduledJob.starter`). */
+  starter: Starter
   /** Names the occurrence; the deterministic send receipt is `schedule:<jobId>:<occurrenceKey>`. Defaults to `occurrenceAt`. */
   occurrenceKey?: string
   /** What the claim already recorded, so a retry reuses its thread. */

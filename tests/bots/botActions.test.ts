@@ -199,9 +199,9 @@ it("a held action's card shows the screenshot its work attached for it (files_at
   expect(report.attachments ?? []).toEqual([])
 })
 
-// Actors: a second device, changed schema/configuration/grant/device ceiling, restart.
+// Actors: a second device, changed schema/configuration/grant, restart.
 // Orders: answer before/after turn end, double Send, Send versus Not now, approved/running crash.
-it.each(['digest', 'schema', 'configuration', 'device'] as const)('refuses a stale %s without making a call', async (change) => {
+it.each(['digest', 'schema', 'configuration'] as const)('refuses a stale %s without making a call', async (change) => {
   const t = await setup(true)
   await t.call()
   await finish(f, t.work.payload)
@@ -210,11 +210,6 @@ it.each(['digest', 'schema', 'configuration', 'device'] as const)('refuses a sta
   if (change === 'digest') answer.digest = 'old-digest'
   if (change === 'schema') t.descriptor.inputSchema = { type: 'object', required: ['extra'] } as never
   if (change === 'configuration') t.server.configDigest = 'changed'
-  if (change === 'device') {
-    const chat = f.store.activation(t.chatId)!
-    if (chat.trigger.kind !== 'manual') throw new Error('expected a chat turn')
-    f.store.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify({ ...chat.trigger, owner: { ...chat.trigger.owner, limit: 'ask' } }), t.chatId)
-  }
   await expect(f.bots.actions.answer(answer)).rejects.toThrow('changed since')
   expect(t.calls).toEqual([])
   expect(f.bots.actions.forWork(t.workId)?.status).toBe('open')
@@ -434,7 +429,7 @@ it('an edited schedule withdraws its card before observers see it, tells its run
   const a = f.bots.actions.forWork(t.id)!
   const seen: string[] = []
   f.scheduler.on('updated', () => seen.push(f.bots.actions.forWork(t.id)!.status))
-  f.book.update(f.scheduler.getJob(t.schedule.jobId)!, { prompt: 'Changed instructions' })
+  f.book.update(f.scheduler.getJob(t.schedule.jobId)!, { prompt: 'Changed instructions' }, 'local')
   expect(f.bots.actions.forWork(t.id)).toMatchObject({ status: 'withdrawn', exec_args: null })
   expect(seen).not.toContain('open')
   await flush()
@@ -447,7 +442,7 @@ it.each(['name', 'tellMe'] as const)('changing only %s preserves the approval bi
   await t.call()
   await finish(f, t.run.payload)
   const a = f.bots.actions.forWork(t.id)!
-  f.book.update(f.scheduler.getJob(t.schedule.jobId)!, field === 'name' ? { name: 'New name' } : { tellMe: 'every' })
+  f.book.update(f.scheduler.getJob(t.schedule.jobId)!, field === 'name' ? { name: 'New name' } : { tellMe: 'every' }, 'local')
   await f.bots.actions.reconcile()
   expect(f.bots.actions.forWork(t.id)?.status).toBe('open')
   await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'send' })
@@ -707,11 +702,11 @@ it('S5 reconciliation never settles a call started in this process during refres
   await sending
   expect(f.bots.actions.forWork(t.workId)?.status).toBe('done')
 })
-it.each(['ask', 'accept_edits', 'auto', 'full'] as const)('S6 explicit Send is permitted from a device limited to %s', async limit => {
+it('S6 explicit Send is permitted from another device', async () => {
   const t = await setup(true)
   await t.call()
   const a = f.bots.actions.forWork(t.workId)!
-  const method = remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => limit }).find(m => m.method === 'bots.actions.answer')!
+  const method = remoteBotMethods({ bots: () => f.bots.service }).find(m => m.method === 'bots.actions.answer')!
   const context = { caller: { node: 'phone', user: 'owner' } } as never
   const call = (answer: string) => {
     const params = method.validate!({ botId: t.botId, actionId: a.id, digest: a.args_digest, answer })
@@ -942,7 +937,7 @@ it.each(['open', 'approved'] as const)('withdraws %s calls atomically when work 
   expect(f.bots.actions.get(a.id)).toMatchObject({ status, exec_args: JSON.stringify(t.args) })
   expect(f.store.activation(t.workId)?.status).toBe('blocked')
   f.store.db.statement('DROP TRIGGER fail_card').run()
-  await f.bots.stopWork(t.botId, t.workId)
+  await f.bots.stopWork(t.botId, t.workId, 'local')
   expect(f.bots.actions.get(a.id)).toMatchObject({ status: 'withdrawn', exec_args: null })
   expect(f.store.message(a.message_id)?.text).toBe('Not sent')
 })
@@ -969,7 +964,7 @@ it.each(['stop', 'failed', 'limits', 'week', 'clear', 'reset', 'delete', 'forget
   const a = f.bots.actions.forWork(t.workId)!
   // A second work's running call is independent and must retain its run-once record.
   f.store.run(`INSERT INTO bot_actions SELECT id || '_running', call_key || '_running', bot_id, activation_id, lane, kind, target_json, exec_args, args_json, args_digest, binding_json, place_json, card_json, bot_note, 'running', result_json, message_id, next_at, nudges, expires_at, answered_at, answered_device, created_at, ran_at, answered_from_json FROM bot_actions WHERE id = ?`, a.id)
-  if (path === 'stop') await f.bots.stopWork(t.botId, t.workId)
+  if (path === 'stop') await f.bots.stopWork(t.botId, t.workId, 'local')
   if (['failed', 'limits', 'week'].includes(path)) f.store.moveActivation(t.workId, ['blocked'], 'failed', { endReason: path })
   if (path === 'allowed') Object.assign(t.descriptor, { readOnlyHint: true })
   if (path === 'allowed') f.bots.narrowGrant(t.botId, m => ({ ...m, mcp: m.mcp.map(p => ({ ...p, level: 'allowed' as const })) }))
@@ -980,10 +975,10 @@ it.each(['stop', 'failed', 'limits', 'week', 'clear', 'reset', 'delete', 'forget
     const seq = memory.append({ botId: t.botId, sourceKey: `bm:${id}`, kind: 'notice', who: 'bot', text: 'request' })!
     memory.forget(t.botId, { refs: [`j${seq}`], by: 'owner_ui' })
   }
-  if (path === 'clear') await f.bots.clearChat(t.botId)
-  if (path === 'reset') await f.bots.resetBot(t.botId)
-  if (path === 'delete') await f.bots.remove(t.botId)
-  if (path === 'forget history') await f.bots.wipeMemory(t.botId, 'saved')
+  if (path === 'clear') await f.bots.clearChat(t.botId, 'local')
+  if (path === 'reset') await f.bots.resetBot(t.botId, 'local')
+  if (path === 'delete') await f.bots.remove(t.botId, 'local')
+  if (path === 'forget history') await f.bots.wipeMemory(t.botId, 'saved', 'local')
   if (path === 'permission') f.bots.setPermission(t.botId, 'default:mcp:mail', false)
   if (path === 'tool') { t.server.tools.splice(0); f.bots.fillMcpAsks() }
   expect(f.bots.actions.get(a.id)).toMatchObject({ status: 'withdrawn', exec_args: null })
@@ -1012,7 +1007,7 @@ it('forget history removes settled text and preserves the call key that prevents
   await t.call(); await finish(f, t.work.payload)
   const a = f.bots.actions.forWork(t.workId)!
   await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'not_now' })
-  await f.bots.wipeMemory(t.botId, 'saved')
+  await f.bots.wipeMemory(t.botId, 'saved', 'local')
   const saved = f.bots.actions.get(a.id)!
   expect(saved).toMatchObject({ call_key: a.call_key, status: 'declined', args_json: '"[forgotten]"', result_json: '{"text":"[forgotten]"}' })
   const result = f.bots.actions.hold(f.store.activation(t.workId)!, JSON.parse(a.call_key)[1], { server: 'mail', tool: 'send' } as never, t.args, 'runtime-call-1')
@@ -1042,18 +1037,18 @@ it.each(['stop', 'failed', 'limits', 'week', 'clear', 'reset', 'delete', 'forget
   const grant = f.store.activeGrant(t.botId)
   f.store.db.statement(`CREATE TRIGGER fail_card BEFORE UPDATE ON bot_messages WHEN OLD.id = '${a.message_id}' BEGIN SELECT RAISE(ABORT, 'card failure'); END`).run()
   let change: () => unknown
-  if (path === 'stop') change = () => f.bots.stopWork(t.botId, t.workId)
+  if (path === 'stop') change = () => f.bots.stopWork(t.botId, t.workId, 'local')
   else if (['failed', 'limits', 'week'].includes(path)) change = () => f.store.moveActivation(t.workId, ['blocked'], 'failed', { endReason: path })
-  else if (path === 'forget history') change = () => f.bots.wipeMemory(t.botId, 'saved')
+  else if (path === 'forget history') change = () => f.bots.wipeMemory(t.botId, 'saved', 'local')
   else if (path === 'allowed') { Object.assign(t.descriptor, { readOnlyHint: true }); change = () => f.bots.narrowGrant(t.botId, m => ({ ...m, mcp: m.mcp.map(p => ({ ...p, level: 'allowed' as const })) })) }
   else if (path === 'tool' || path === 'server') change = () => {
     if (path === 'tool') t.server.tools.splice(0)
     else vi.spyOn(t.mcp, 'where').mockReturnValue({ state: 'gone' })
     f.bots.fillMcpAsks()
   }
-  else if (path === 'clear') change = () => f.bots.clearChat(t.botId)
-  else if (path === 'reset') change = () => f.bots.resetBot(t.botId)
-  else if (path === 'delete') change = () => f.bots.remove(t.botId)
+  else if (path === 'clear') change = () => f.bots.clearChat(t.botId, 'local')
+  else if (path === 'reset') change = () => f.bots.resetBot(t.botId, 'local')
+  else if (path === 'delete') change = () => f.bots.remove(t.botId, 'local')
   else if (path === 'permission') change = () => f.bots.setPermission(t.botId, 'default:mcp:mail', false)
   else {
     const memory = new BotMemoryStore({ db: f.store.db })
@@ -1111,7 +1106,7 @@ it.each(['card', 'request', 'history'] as const)('B5 Forget %s erases the argume
   await t.call(); await finish(f, t.work.payload)
   const a = f.bots.actions.forWork(t.workId)!
   await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'not_now' })
-  if (which === 'history') await f.bots.wipeMemory(t.botId, 'saved')
+  if (which === 'history') await f.bots.wipeMemory(t.botId, 'saved', 'local')
   else {
     const id = which === 'card' ? a.message_id : String(f.store.all("SELECT id FROM bot_messages WHERE bot_id = ? AND author = 'owner' ORDER BY seq DESC", t.botId)[0].id)
     const memory = new BotMemoryStore({ db: f.store.db })
@@ -1261,7 +1256,7 @@ it.each(['stop', 'upkeep', 'forget'] as const)('R2-6 existing rows still settle 
   await t.call(); await finish(f, t.work.payload)
   const a = f.bots.actions.forWork(t.workId)!
   f.host.settings!.get().experimental.botAsksFirstOff = true
-  if (path === 'stop') await f.bots.stopWork(t.botId, t.workId)
+  if (path === 'stop') await f.bots.stopWork(t.botId, t.workId, 'local')
   if (path === 'upkeep') await f.bots.deliverDueReminders()
   if (path === 'forget') {
     const memory = new BotMemoryStore({ db: f.store.db })
@@ -1360,10 +1355,10 @@ it.each(['stop', 'forget', 'pause', 'grant', 'delete'] as const)('R3-1 accepted 
   const a = f.bots.actions.forWork(t.workId)!
   vi.spyOn(t.mcp, 'warm').mockImplementationOnce(async () => { t.server.tools.splice(0); t.server.failing = true })
   await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'send' })
-  if (path === 'stop') await f.bots.stopWork(t.botId, t.workId)
+  if (path === 'stop') await f.bots.stopWork(t.botId, t.workId, 'local')
   if (path === 'pause') f.bots.pauseBot(t.botId)
   if (path === 'grant') f.bots.setPermission(t.botId, 'default:mcp:mail', false)
-  if (path === 'delete') await f.bots.remove(t.botId)
+  if (path === 'delete') await f.bots.remove(t.botId, 'local')
   if (path === 'forget') {
     const memory = new BotMemoryStore({ db: f.store.db })
     const seq = memory.append({ botId: t.botId, sourceKey: `bm:${a.message_id}`, kind: 'notice', who: 'bot', text: 'card' })!
@@ -1760,7 +1755,7 @@ it.each(['work', 'schedule'] as const)('C11 parked %s survives startup and upkee
   await flush()
   expect(f.store.activation(other.workId)?.status).toBe('running')
   expect(f.bots.service.get(t.botId).summary.work?.some(w => w.id === workId)).toBe(true)
-  await f.bots.service.workStop(t.botId, workId)
+  await f.bots.service.workStop(t.botId, workId, 'local')
   expect(f.store.activation(workId)?.status).toBe('cancelled')
   expect(f.bots.actions.get(a.id)).toMatchObject({ status: 'withdrawn', exec_args: null })
   expect(t.calls).toEqual([])
@@ -1797,10 +1792,10 @@ it.each(['stop', 'not_now', 'send', 'withdraw', 'forget', 'clear'] as const)('C1
   await f.bots.maintain(new Date(f.clock.now))
   expect(JSON.parse(f.bots.actions.get(a.id)!.exec_args!)).toEqual(t.args)
   expect(a.args_json).not.toContain('private-input')
-  if (path === 'stop') await f.bots.service.workStop(t.botId, t.workId)
+  if (path === 'stop') await f.bots.service.workStop(t.botId, t.workId, 'local')
   if (path === 'not_now' || path === 'send') await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: path })
   if (path === 'withdraw') f.bots.setPermission(t.botId, 'default:mcp:mail', false)
-  if (path === 'clear') await f.bots.clearChat(t.botId)
+  if (path === 'clear') await f.bots.clearChat(t.botId, 'local')
   if (path === 'forget') {
     const memory = new BotMemoryStore({ db: f.store.db })
     const seq = memory.append({ botId: t.botId, sourceKey: `bm:${a.message_id}`, kind: 'notice', who: 'bot', text: 'Held call' })!
@@ -1842,10 +1837,10 @@ it.each([true, false])('C6 call-time hint true reads directly; hint false holds,
  * outlives that turn, runs once when Sent (after newer messages and a restart too) under a 60-second timer, and its
  * result reaches the chat once as a turn of its own (`action_result`) held to the rules of the turn that held it.
  */
-async function chatHold(t: Awaited<ReturnType<typeof setup>>, from: { key?: string; owner?: { limit: 'ask' | 'accept_edits' | 'auto' | 'full' }; pi?: boolean } = {}) {
+async function chatHold(t: Awaited<ReturnType<typeof setup>>, from: { key?: string; pi?: boolean } = {}) {
   await finish(f, t.work.payload)
   let row
-  if (from.key) row = f.store.activation((await f.bots.enqueueChat(t.botId, from.key, 'Send it now.', undefined, from.owner)).id)!
+  if (from.key) row = f.store.activation((await f.bots.enqueueChat(t.botId, from.key, 'Send it now.')).id)!
   else {
     await f.bots.service.chatSend({ botId: t.botId, text: 'Send it from here.', clientRequestId: 'chat-hold' })
     row = f.store.laneActivations(t.botId, 'chat', ['running'])[0]!
@@ -1888,13 +1883,23 @@ it('Send runs a chat card once, after newer messages and a restart, and its resu
   expect(t.calls).toHaveLength(1)
 })
 
-it("a call held by a turn held to one device and answered from another starts the result turn at the lower limit of the two", async () => {
-  const t = await setup(true)
-  const { talk, action } = await chatHold(t, { key: 'botmsg:b1:m1', owner: { limit: 'ask' } })
-  await finish(f, talk.payload)
-  await f.bots.service.answerAction({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer: 'send', from: { limit: 'full', node: 'n_laptop' } })
-  const [result] = resultTurns(t.botId)
-  expect(result!.trigger).toMatchObject({ owner: { limit: 'ask', node: 'n_laptop' } })
+it.each([['work', 'send'], ['work', 'not_now'], ['chat', 'send']] as const)('what goes on after a %s card is answered with %s is whoever answered it, not whoever\'s turn proposed it', async (lane, answer) => {
+  const LAPTOP = `nod_${'8'.repeat(26)}`
+  for (const [proposed, answered] of [['local', LAPTOP], [LAPTOP, 'local']] as const) {
+    const t = await setup(true)
+    if (lane === 'work') await t.call()
+    const held = lane === 'chat' ? await chatHold(t) : undefined
+    const action = held?.action ?? f.bots.actions.forWork(t.workId)!
+    f.store.setStarter(action.activation_id, proposed)
+    await finish(f, (held?.talk ?? t.work).payload)
+    await f.bots.service.answerAction({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer, ...(answered === 'local' ? {} : { from: { node: answered } }) })
+    await flush()
+    const next = lane === 'chat' ? resultTurns(t.botId)[0]!.id : t.workId
+    const dispatch = f.store.dispatches(next).filter((entry) => entry.kind === 'start' || entry.kind === 'continue').at(-1)!
+    if (lane === 'work') expect(dispatch.n).toBeGreaterThan(1)
+    expect(f.runs.getRun(dispatch.runId!)!.starter).toBe(answered)
+    f.close()
+  }
 })
 
 it('a chat card that runs past its 60-second timer settles uncertain, and its result still reaches the chat once', async () => {
@@ -2014,12 +2019,12 @@ it.each([false, true])("/clear while a chat card's approved call connects sends 
   if (sent) vi.spyOn(t.manager as McpManager, 'callTool').mockImplementationOnce(async function (this: McpManager, ...args: Parameters<McpManager['callTool']>) {
     // Cleared while the server works on it: past its last check, it finishes.
     const [name, callArgs, project, signal, actor, expected, options] = args
-    return McpManager.prototype.callTool.call(this, name, callArgs, project, signal, actor, expected ? { ...expected, assertDispatchActive: () => { expected.assertDispatchActive?.(); clearing = f.bots.clearChat(t.botId) } } : expected, options)
+    return McpManager.prototype.callTool.call(this, name, callArgs, project, signal, actor, expected ? { ...expected, assertDispatchActive: () => { expected.assertDispatchActive?.(); clearing = f.bots.clearChat(t.botId, 'local') } } : expected, options)
   })
   const sending = f.bots.actions.answer({ actionId: action.id, digest: action.args_digest, answer: 'send' })
   await gate.reached
   expect(f.bots.actions.get(action.id)!.status).toBe('running')
-  if (!sent) await f.bots.clearChat(t.botId)
+  if (!sent) await f.bots.clearChat(t.botId, 'local')
   gate.release()
   await sending
   await clearing
@@ -2330,7 +2335,7 @@ it.each(['time', 'prompt', 'schedule', 'bot'] as const)('E1 cleans up exceptions
     f.bots.editSchedule(t.botId, () => f.scheduler.updateJob(t.schedule.jobId, change === 'time' ? { schedule: { kind: 'interval', minutes: 2 } } : { prompt: 'A new job' }))
   }
   if (change === 'schedule') f.bots.removeSchedule(t.botId, t.schedule.scheduleId)
-  if (change === 'bot') await f.bots.remove(t.botId)
+  if (change === 'bot') await f.bots.remove(t.botId, 'local')
   expect(f.store.all("SELECT key FROM bot_memory_state WHERE key GLOB 'alone:*'")).toHaveLength(change === 'time' ? 1 : 0)
 })
 it('E1 replaying an automatic call returns its recorded result without sending twice', async () => {
@@ -2400,7 +2405,7 @@ it.each(['saved', 'all', 'source', 'revoke'] as const)('E1 forgetting or revokin
   const t = await aloneAsk()
   f.bots.alone.prepare(t.botId, 'abandoned', t.request as never)
   const grant = f.store.activeGrant(t.botId)!
-  if (kind === 'saved' || kind === 'all') await f.bots.wipeMemory(t.botId, kind === 'saved' ? 'saved' : undefined)
+  if (kind === 'saved' || kind === 'all') await f.bots.wipeMemory(t.botId, kind === 'saved' ? 'saved' : undefined, 'local')
   if (kind === 'source') f.bots.actions.forgetText(t.botId, f.bots.actions.forWork(t.id)!.id)
   if (kind === 'revoke') { f.bots.revoke(t.botId); f.bots.approve(t.botId, botManifestDigest(f.bots.definitionOf(t.botId).permissions)); f.store.approve(t.botId, grant.digest, grant.manifest) }
   expect(f.store.all("SELECT key FROM bot_memory_state WHERE key GLOB 'alone:*' OR key GLOB 'alone-ask:*'")).toEqual([])

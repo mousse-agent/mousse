@@ -1,6 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { isStricter, type PermissionMode } from '../../shared/permissionMode'
 import { MOUSSE_CONTROL_FILE_PATHS } from '../worktree/controlFiles'
 import { enclosingRepositories, gitControlCache, type GitControlCache } from './gitControl'
 import {
@@ -10,7 +9,7 @@ import {
   type PathGuard,
   type PathIntent
 } from './pathGuard'
-import { PathContainmentError, outside, protectedPath, realPathOrAncestor } from './realPath'
+import { outside, protectedPath, realPathOrAncestor } from './realPath'
 import { sensitiveFolderContaining } from './sensitiveFolders'
 
 export { PathContainmentError, realPathOrAncestor } from './realPath'
@@ -61,44 +60,7 @@ function checkSegments(path: string, windows: boolean): void {
   }
 }
 
-/**
- * Files that start programs without anyone running them on the owner: the settings an agent harness loads from a
- * project (Mousse loads them in `data/paths.ts` and the Claude Code and Cursor drivers: hooks, allowed tools, MCP
- * servers, environment) and the runners Git calls on a commit (`husky`, `lefthook`, `pre-commit`). Another computer
- * triggers them itself, with `chat` (the next turn) or `write` (a commit), so a device may change them only when its
- * limit already lets it run commands: Full access. Names are matched in any folder and in any case.
- * Not here, because they run only when a person on the owner runs them, or behind the tool's own trust prompt:
- * `package.json` scripts, `Makefile`, `.vscode/tasks.json`, `.envrc`, CI files and source code.
- */
-const PROGRAM_FILES = [
-  '.claude/settings.json',
-  '.claude/settings.local.json',
-  '.mcp.json',
-  '.cursor/mcp.json',
-  '.cursor/hooks.json',
-  '.cursor/cli.json',
-  '.cursor/environment.json',
-  '.codex/config.toml',
-  '.codex/hooks.json',
-  'opencode.json',
-  '.opencode/opencode.json',
-  '.pre-commit-config.yaml',
-  '.pre-commit-config.yml'
-] as const
-const PROGRAM_FOLDERS = ['.husky', '.lefthook', '.claude/hooks', '.mousse/workflows'] as const
-const LEFTHOOK_FILE = /^\.?lefthook(-local)?\.(ya?ml|json|toml)$/
-
-/** Whether a change to this name (relative to the folder, `/`-separated, any case) starts programs by itself. */
-export function startsPrograms(name: string): boolean {
-  const folded = `/${name.toLowerCase()}`
-  if (PROGRAM_FILES.some((file) => folded.endsWith(`/${file}`))) return true
-  if (LEFTHOOK_FILE.test(folded.slice(folded.lastIndexOf('/') + 1))) return true
-  return PROGRAM_FOLDERS.some((folder) => folded.includes(`/${folder}/`))
-}
-
 export interface RoutedGuardOptions {
-  /** The most the calling device may run, from this computer's policy for it. Anything but `full` is below Full access. */
-  ceiling?: PermissionMode
   /** What the repositories of the folder read from the working tree. */
   git?: GitControlCache
   /** Control files of Mousse, relative to a checkout. */
@@ -112,26 +74,23 @@ export interface RoutedGuardOptions {
  * The guard for a call from another of the user's computers. A path is allowed when what it names on
  * disk, once every link, junction, short name and difference of case is resolved, lies inside the root's
  * real folder, and not in a credentials or settings folder of this computer even when the project is.
- * A change is refused as well, at any limit, when it would reach
+ * A change is refused as well when it would reach
  * - Git's own folder (`.git`, at any depth, a worktree's `.git` file included), whose hooks and config run
  *   programs on the next commit;
  * - a folder `core.hooksPath` names, or a file Git includes as configuration (`include.path`, `includeIf`), in the
  *   folder's repository or a repository nested in it;
  * - a control file of Mousse;
- * - a file with other names (a hard link), which could be one of the above under another name;
- * and, below Full access, a file that starts programs by itself (`startsPrograms`).
+ * - a file with other names (a hard link), which could be one of the above under another name.
  * A file that is read or written is opened at its real path, not through the path it was asked by.
  */
 export class RoutedGuard implements PathGuard {
   readonly contained = true
   private readonly windows: boolean
-  private readonly ceiling: PermissionMode
   private readonly git: GitControlCache
   private readonly controlFiles: readonly string[]
   private readonly sensitive: (realPath: string) => string | undefined
   constructor(options: RoutedGuardOptions = {}) {
     this.windows = options.windows ?? process.platform === 'win32'
-    this.ceiling = options.ceiling ?? 'accept_edits'
     this.git = options.git ?? gitControlCache
     this.sensitive = options.sensitive ?? ((real) => sensitiveFolderContaining(real))
     this.controlFiles = (options.controlFiles ?? MOUSSE_CONTROL_FILE_PATHS).map((path) =>
@@ -211,19 +170,8 @@ export class RoutedGuard implements PathGuard {
       throw protectedPath('Another computer cannot change Git’s own files (.git).')
     if (this.controlFiles.includes(name.toLowerCase()))
       throw protectedPath('Another computer cannot change Mousse’s control files.')
-    if (startsPrograms(name) && isStricter(this.ceiling, 'full'))
-      throw new PathContainmentError(
-        'path_needs_full_access',
-        'This file starts programs on this computer by itself (an agent setting or a hook runner), so changing it needs Full access for this device.'
-      )
   }
 }
 
-const guards = new Map<PermissionMode, RoutedGuard>()
-
-/** The guard the protocol handlers use for a call from another computer whose device may run turns up to `ceiling`. */
-export function routedGuardFor(ceiling: PermissionMode): RoutedGuard {
-  let guard = guards.get(ceiling)
-  if (!guard) guards.set(ceiling, (guard = new RoutedGuard({ ceiling })))
-  return guard
-}
+/** The guard the protocol handlers use for a call from another computer. */
+export const routedGuard = new RoutedGuard()

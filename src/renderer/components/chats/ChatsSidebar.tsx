@@ -21,7 +21,7 @@ import { Collapse } from '../ui/Collapse'
 import { useReplyPreviews } from '../../lib/replyPreviewSetting'
 import { BotRowMenu, type BotRowAction, type BotRowMenuTarget } from '../ThreadsContextMenu'
 import { setBotChecklistHidden, useBotChecklistHidden } from '../bots/botChecklistSetting'
-import { botSetupBlock, botWallTitle } from '../bots/botSetup'
+import { botSetupBlock, privateEntry } from '../bots/botSetup'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { offlineLabel, useComputer } from '../../lib/computers'
 import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadSpeechIndicator'
@@ -119,20 +119,17 @@ function botRowAction(bot: BotSummary, action: BotRowAction, checklistHidden: bo
   else if (action === 'about') void useChatsStore.getState().openBot(bot.id).then(() => { if (useChatsStore.getState().activeBotId === bot.id) useBotsStore.setState({ aboutOpen: true }) })
   else if (action === 'rename' || action === 'look' || action === 'delete') useBotsStore.setState({ dialog: { kind: action, botId: bot.id }, error: null })
   else if (action === 'pause') void (summaryPresence(bot).state === 'paused' ? store.resume(bot.id) : store.pause(bot.id))
-  else if (action === 'private') void store.makePrivate(bot.id)
+  else if (action === 'private') void store.setPrivate(bot.id, privateEntry(bot).on)
 }
 
 /**
- * The setup items of a bot's menu. A bot of another computer has them where this computer has Full bot access there,
- * greyed with why where it has not or that computer is offline. Make private there keeps the bot to its own computer
- * and this one (its list of devices is not shown here, so it is always offered).
+ * The setup items of a bot's menu. A bot of another computer has them where this computer has Full there,
+ * greyed with why where it has not or that computer is offline.
  */
 function botSetupTarget(bot: BotSummary): NonNullable<BotRowMenuTarget['setup']> {
   const paused = summaryPresence(bot).state === 'paused'
-  const builtIn = bot.builtIn ? { builtIn: true } : {}
-  if (!bot.lives) return { paused, canWall: bot.reach !== undefined && bot.reach !== 'this_computer', ...builtIn }
   const off = botSetupBlock(bot)
-  return { paused, canWall: true, wallTitle: botWallTitle(bot.lives.name), ...(off ? { off } : {}), ...builtIn }
+  return { paused, wall: privateEntry(bot), ...(off ? { off } : {}), ...(bot.builtIn ? { builtIn: true } : {}) }
 }
 
 /** A bot row's menu, kept outside the row's hover card. Closing it returns the focus to the row unless it moved on. */

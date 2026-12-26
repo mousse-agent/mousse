@@ -131,7 +131,7 @@ async function readOnComputer(host: AppToolHost, threadId: string, args: Record<
   const remote = host.remoteThreads
   if (!remote?.terminals) return remoteRefusal('remote_unavailable', 'Threads on other computers need Mousse to be connected to your other computers (Settings → Devices).')
   const checked = terminalReadArgs(args)
-  const reach = remote.reach(ctx.caller.threadId, threadId)
+  const reach = remote.reach(ctx.caller, threadId)
   if (!reach.ok) return remoteRefusal(reach.code, reach.message, reach.computer ? { computer: reach.computer } : {})
   try {
     const { read, isError } = await remote.terminals(reach, checked)

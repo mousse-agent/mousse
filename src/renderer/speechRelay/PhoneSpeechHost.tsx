@@ -10,6 +10,8 @@ import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { remoteSpeechCall, sendRecording } from '../speech/remoteSpeechClient'
 import { keepSpeechComputers } from '../speech/speechComputers'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { learnedNames } from '../voice/learnedNames'
+import { writeVoiceNames, writeVoiceWords } from '../voice/voiceNames'
 import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
 import { useAppStore } from '../stores/appStore'
 import { listenDictation } from './listenDictation'
@@ -24,9 +26,10 @@ const windowDeps: PhoneSpeechDeps = {
     store.syncProfile(useAppStore.getState().profileId)
     return useDictationStore.getState().selection
   },
+  // A model chosen on this computer runs on it, as one picked in its Settings does: no other computer runs speech for it then.
   setDictationSelection: (selection) => {
     useDictationStore.getState().setSelection(selection)
-    useSpeechPreferences.getState().forgetGone('dictation')
+    useSpeechPreferences.getState().setDictationNode(null)
   },
   dictationWasChosen: () => dictationWasChosen(useAppStore.getState().profileId),
   readAloudSelection: () => {
@@ -36,7 +39,7 @@ const windowDeps: PhoneSpeechDeps = {
   },
   setReadAloudSelection: (selection) => {
     useReadAloudStore.getState().setSelection(selection)
-    useSpeechPreferences.getState().forgetGone('readAloud')
+    useSpeechPreferences.getState().setReadAloudNode(null)
   },
   preferences: currentSpeechPreferences,
   voiceFor,
@@ -65,6 +68,7 @@ const windowDeps: PhoneSpeechDeps = {
     currentSpeechPreferences()
     return listenDictation(...args)
   },
+  voiceNames: { learned: learnedNames, text: writeVoiceNames, words: writeVoiceWords },
   synthesizeLocal: synthesizeWithLocalModel,
   synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request),
   warmLocal: (kind, modelId, voice) =>
@@ -92,5 +96,7 @@ export function PhoneSpeechHost() {
   const profileId = useAppStore((state) => state.profileId)
   useEffect(() => startPhoneSpeechHost(request, windowDeps, working), [profileId])
   useEffect(() => keepSpeechComputers(), [profileId])
+  // Known before the first voice turn, here or from a phone.
+  useEffect(() => { learnedNames() }, [])
   return null
 }

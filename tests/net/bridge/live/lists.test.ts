@@ -51,7 +51,7 @@ function profile(threads: Thread[], projects: Project[] = []) {
       isActiveTurnRunning: () => false
     }),
     threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: vi.fn((id: string) => activity[id]), getActivitySnapshot: () => activity }),
-    questions: Object.assign(new EventEmitter(), { listPendingForThread: () => [], listPendingForDevice: () => [] }),
+    questions: Object.assign(new EventEmitter(), { listPendingForThread: () => [] }),
     events: new EventEmitter()
   }
   return {
@@ -110,6 +110,33 @@ describe('the mark of changed Groups', () => {
     linked = true
     delete rows[0]!.computerBinding
     expect((readers[0]!.full() as ListsState).groups).toBeUndefined()
+    for (const reader of readers) reader.stop()
+  })
+})
+
+describe('the messages that wait for a thread on another device', () => {
+  it('are named to that device alone, for a thread archived too long ago to be listed as well, and never for a private one', () => {
+    const [asked, other] = [newId('node'), newId('node')]
+    const old = row(1, { archivedAt: new Date(NOW - ARCHIVE_KEEP_MS - 1000).toISOString() })
+    const secret = row(2, { localOnly: true })
+    const kept = [{ threadId: old.id, messageId: 'm1' }, { threadId: secret.id, messageId: 'm2' }]
+    const told: Array<(node: string) => void> = []
+    const messages = {
+      waiting: (node: string) => (node === asked ? kept : []),
+      onChange: (listener: (node: string) => void) => {
+        told.push(listener)
+        return () => undefined
+      }
+    }
+    const p = profile([old, secret])
+    const readers = [asked, other].map((node) => watchSource(new ListsSource(p.services, { messages }), node))
+    const held = readers.map((reader) => reader.full() as ListsState)
+    expect(held[0]!.threads).toEqual([])
+    expect(held.map((state) => state.waiting)).toEqual([[kept[0]], undefined])
+    kept.shift()
+    for (const tell of told) tell(asked)
+    expect(applyLists(held[0]!, readers[0]!.changes).waiting).toEqual([])
+    expect(readers[1]!.changes.map((change) => change.data)).toEqual([undefined])
     for (const reader of readers) reader.stop()
   })
 })
@@ -193,6 +220,31 @@ describe('the threads another device lists', () => {
     vi.advanceTimersByTime(1_000)
     expect(applyLists(before, watched.changes).threads.map((thread) => thread.id).sort()).toEqual([old.id, belowOld.id, open.id])
     watched.stop()
+  })
+})
+
+describe('the end of a thread’s work', () => {
+  it('says the thread finished though a window here showed it and it was seen at once, until it works again', () => {
+    const thread = row(1)
+    const p = profile([thread])
+    const reader = watchSource(new ListsSource(p.services), newId('node'))
+    const held = reader.full() as ListsState
+    /** The states the thread goes through before the lists are read again, and what they say of it then. */
+    const goes = (...states: ThreadActivityState[]) => {
+      for (const state of states) {
+        p.activity[thread.id] = state
+        ;(p.services.threadRuntimes as unknown as EventEmitter).emit('activity', { threadId: thread.id, state })
+      }
+      vi.advanceTimersByTime(200)
+      const { status, marks } = applyLists(held, reader.changes).threads[0]!
+      return { state: status?.state, marks }
+    }
+    expect(goes('processing')).toEqual({ state: 'processing', marks: undefined })
+    expect(goes('completed', 'idle')).toEqual({ state: undefined, marks: { finished: true } })
+    // The next turn fails or is stopped: nothing finished.
+    expect(goes('processing')).toEqual({ state: 'processing', marks: undefined })
+    expect(goes('idle')).toEqual({ state: undefined, marks: undefined })
+    reader.stop()
   })
 })
 

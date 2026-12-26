@@ -122,7 +122,7 @@ export class MmsAgentExecutionService {
       const context: AgentRuntimeContextSnapshot = { profileId: this.services.profileId, threadId: thread.id, definitionId: resolved.definitionId,
         history: [], selectedFiles: [], memory: { scope: resolved.settings.memory.scope, entries: [] } }
       result = await this.services.orchestrator.runAgentDefinition({ profileId: this.services.profileId, resolved,
-        runId, threadId: thread.id, projectPath: workspace, input: input.prompt, source: 'editor', host, context, signal: this.lifecycle.signal })
+        runId, threadId: thread.id, projectPath: workspace, input: input.prompt, source: 'editor', starter: 'local', host, context, signal: this.lifecycle.signal })
       record.state = result.status
       record.result = result
       this.writeRecord(runRoot, record)

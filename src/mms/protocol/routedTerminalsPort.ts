@@ -7,6 +7,8 @@ export interface RoutedTerminalsPort {
   holderOf(ptyId: string): { node: string; name: string; openedAt: number } | undefined
   /** The terminal is being stopped by a person on this computer, not by the device that opened it. */
   stoppedByOwner(ptyId: string): void
+  /** How many terminals are open for these computers. */
+  openOf(nodes: readonly string[]): number
   /** The newest input number the owner applied from `node` for a terminal (0 when none). */
   lastSeq(node: string, ptyId: string): number
 }

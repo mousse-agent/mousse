@@ -1,3 +1,4 @@
+import type { DictationVocabularyTerm } from '../../../shared/dictationVocabulary'
 import type { NodeCapability } from '../../../shared/net'
 import { NetError } from '../../../shared/net'
 import {
@@ -8,6 +9,7 @@ import {
   PHONE_SPEECH_PCM,
   PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
   SPEECH_SPEEDS,
+  type LearnedWriting,
   type PhoneSpeechKind
 } from '../../../shared/speechRelay'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
@@ -16,8 +18,7 @@ import type { SpeechRelay, SpeechSubmitOptions } from '../../speech/SpeechRelay'
 /**
  * Speech for paired phones and other computers. Listing the choices only reads; choosing a model,
  * downloading/deleting one, updating speech settings and running a model need `chat`, like sending
- * a message with images. Deleting a model and changing speech settings are also `work` in
- * `METHOD_ACCESS`, so "Work on threads" off refuses them. Whether this computer serves speech at
+ * a message with images. Only somebody with Full may. Whether this computer serves speech at
  * all, and its vocabulary, change only on this computer. Nothing here reaches provider
  * credentials, files or settings beyond speech.
  */
@@ -33,8 +34,9 @@ export const PHONE_SPEECH_CAPABILITIES = {
   [PHONE_SPEECH_METHODS.listen]: { capability: 'chat', mutating: false },
   [PHONE_SPEECH_METHODS.upload]: { capability: 'chat', mutating: false },
   [PHONE_SPEECH_METHODS.speak]: { capability: 'chat', mutating: true },
-  [PHONE_SPEECH_METHODS.warm]: { capability: 'chat', mutating: true }
-} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean }>
+  // Phones up to 0.5.2-rc.19 send no key. Loading a model twice does no harm.
+  [PHONE_SPEECH_METHODS.warm]: { capability: 'chat', mutating: true, keyOptional: true }
+} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean; keyOptional?: boolean }>
 
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
@@ -163,8 +165,10 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
         bad()
       return p
     case PHONE_SPEECH_METHODS.listen:
-      exactKeys(p, ['upload', 'mimeType'], ['model'])
-      namedModel(p)
+      exactKeys(p, ['upload', 'mimeType'], ['model', 'voice'])
+      // `voice` is not a reading voice here, as `namedModel` takes it.
+      if (Object.hasOwn(p, 'model')) selectionChoice(p.model)
+      if (Object.hasOwn(p, 'voice') && p.voice !== true) bad()
       uploadId(p.upload)
       if (
         typeof p.mimeType !== 'string' ||
@@ -191,20 +195,35 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
   }
 }
 
+/**
+ * Voice chat's words or text as a device may have them now. The window wrote them with the learned names of that moment, and
+ * they can wait here for a device whose link broke: once a name was taken away or Voice Learning is off, it gets them without.
+ */
+function asStillLearned(data: unknown, learned: readonly DictationVocabularyTerm[]): unknown {
+  const written = (data as { learned?: LearnedWriting } | null | undefined)?.learned
+  if (!written) return data
+  const { learned: _taken, ...sent } = data as Record<string, unknown>
+  const now = new Set(learned.map((name) => JSON.stringify(name)))
+  return written.names.every((name) => now.has(JSON.stringify(name))) ? sent : { ...sent, ...written.without }
+}
+
 /** Runs a validated phone speech request through the relay. Expected refusals are answers. */
 async function handlePhoneSpeech(
   relay: SpeechRelay,
   method: string,
   params: Record<string, unknown>,
   context: RpcContext,
-  isComputer: (node: string) => boolean
+  isComputer: (node: string) => boolean,
+  isOwners: (node: string) => boolean,
+  learned: () => readonly DictationVocabularyTerm[],
+  personOf: (node: string) => string
 ): Promise<unknown> {
   if (context.signal.aborted) throw new NetError('cancelled')
   const { node } = context.caller
   const options: SpeechSubmitOptions = {
     signal: context.signal,
     progress: (data) => context.progress(data),
-    from: { node, computer: isComputer(node) }
+    from: { node, computer: isComputer(node), ...(isOwners(node) ? { owner: true as const } : {}) }
   }
   const submit = (
     op: Parameters<SpeechRelay['submit']>[0],
@@ -225,16 +244,22 @@ async function handlePhoneSpeech(
     case PHONE_SPEECH_METHODS.configure:
       return submit('configure', 'readAloud', params)
     case PHONE_SPEECH_METHODS.listen:
-      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...named(params) }, options)
+      // Voice chat's names include what was learned from the owner's own voice, so only the owner's recording says it is one.
+      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...(params.model !== undefined ? { model: params.model } : {}), ...(params.voice === true && options.from?.owner ? { voice: true } : {}) }, {
+        ...options, as: (data) => asStillLearned(data, learned())
+      }, () => personOf(node))
     case PHONE_SPEECH_METHODS.upload: {
       const upload = params.upload as string
       if (params.cancel) {
-        relay.cancelUpload(node, upload)
+        relay.cancelUpload(node, upload, () => personOf(node))
         return { ok: true, bytes: 0 }
       }
-      return relay.appendUpload(node, upload, params.at as number, Buffer.from(params.data as string, 'base64'), params.end === true)
+      return relay.appendUpload(node, upload, params.at as number, Buffer.from(params.data as string, 'base64'), params.end === true, () => personOf(node))
     }
     case PHONE_SPEECH_METHODS.speak:
+      // The sound goes out only while the device listens, and the voice model reads one text at a time: work for a
+      // device that left holds back the next reply.
+      if (context.left) options.signal = AbortSignal.any([context.signal, context.left])
       return submit('speak', 'readAloud', { text: params.text, ...(params.speed !== undefined ? { speed: params.speed } : {}), ...named(params) })
     case PHONE_SPEECH_METHODS.warm:
       return submit('warm', params.kind as PhoneSpeechKind, named(params))
@@ -247,10 +272,16 @@ async function handlePhoneSpeech(
  * The phone speech RPC methods, deny-default like the rest of the remote surface. `isComputer` is false
  * only for a device known to be a phone; without it every caller counts as a computer, so the window
  * never sends a request on (see `SpeechJobCaller`).
+ * `isOwners`: whether the device is one of this computer's owner's; without it none is.
+ * `learned`: the names Voice Learning has now.
+ * `personOf`: who has the device now. A recording ends when that changes, so one person's words never go out as another's.
  */
 export function phoneSpeechMethods(
   relay: SpeechRelay,
-  isComputer: (node: string) => boolean = () => true
+  isComputer: (node: string) => boolean = () => true,
+  isOwners: (node: string) => boolean = () => false,
+  learned: () => readonly DictationVocabularyTerm[] = () => [],
+  personOf: (node: string) => string = (node) => (isOwners(node) ? 'owner' : 'other')
 ): Array<RpcMethod & { validate(params: unknown): unknown }> {
   return (
     Object.keys(PHONE_SPEECH_CAPABILITIES) as Array<keyof typeof PHONE_SPEECH_CAPABILITIES>
@@ -259,6 +290,6 @@ export function phoneSpeechMethods(
     ...PHONE_SPEECH_CAPABILITIES[method],
     validate: (params) => validatePhoneSpeechParams(method, params),
     handle: (params, context) =>
-      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context, isComputer)
+      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context, isComputer, isOwners, learned, personOf)
   }))
 }

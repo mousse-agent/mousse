@@ -140,7 +140,7 @@ const ATTACHED = '/tmp/mousse-attachments/thread-1/1a2b3c4d-notes.txt'
 /** Arguments for APIs the types alone do not give enough to reach the service with. */
 const ARGS: Readonly<Record<string, (thread: string) => unknown[]>> = {
   'nativeBrowser.control': (thread) => [thread, 'tab-1', 'take', 1],
-  'threads.applySettings': (thread) => [thread, { permissionMode: 'default' }, 1],
+  'threads.applyModel': (thread) => [thread, { llmProvider: 'x', model: 'm' }, 1],
   // An automation of another computer is named the way its threads are.
   'scheduled.update': (thread) => [qualifyId(NODE, 'job-1'), { threadId: thread }],
   // A file in the thread's attachment folder there: main takes no other path for it.

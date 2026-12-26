@@ -1,95 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { create } from 'zustand'
 import { Activity, Bot, Check, Clock, Copy, MessageQuestion, Terminal, X } from '../../lib/icons'
 import { FloatingPortal } from '../../lib/floatingLayer'
 import { splitErrorReference } from '../../lib/errorText'
 import { reportError, useBugReportStore } from '../../stores/bugReportStore'
+import { useToastPlacement } from './toastPlacement'
 import '../../styles/toast.css'
 
 /** How long a toast stays on screen. Its timer stops while the stack is hovered or focused, or the window is in the background. */
 export const TOAST_MS = 8_000
 /** The most toasts kept; a newer one pushes the oldest out. */
 export const MAX_TOASTS = 5
-/** Gap between toasts when the stack is open. */
-const STACK_GAP = 8
-/** How far each toast behind the front one peeks out while the stack is closed. */
-const PEEK = 9
 /** Toasts drawn behind the front one while the stack is closed. */
 const PEEK_COUNT = 2
 /** A drag this far to the right dismisses a toast. */
 const SWIPE_DISMISS_PX = 72
+/** How long a closed toast takes to fade out (toast.css). */
 const EXIT_MS = 220
-/** Height of the "Clear all" row above the open stack, and its gap to the top toast. */
-const HEAD_HEIGHT = 20
-const HEAD_GAP = 6
-/** The stack's distance from the window's bottom and right edges, and its width at most (toast.css). */
-const EDGE = 12
-const TOASTER_WIDTH = 336
-/** Space between the stack and bottom UI it stays above. */
-const OBSTRUCTION_GAP = 8
-/** The height a toast of a line or two takes: UI that ends above it (a new chat's composer mid-page) is not in the way. */
-const TOAST_ROOM = 64
-
-/** Bottom UI the stack stays above while it is on screen, such as the composer or the Changes tab's footer. */
-const useToastObstructions = create<{ elements: HTMLElement[] }>(() => ({ elements: [] }))
-
-/**
- * Keeps toasts above `ref`'s element while it is mounted: a pane's footer with actions the stack would cover.
- * Only an element under the stack's column counts, so a footer elsewhere leaves the stack where it is.
- */
-export function useToastObstruction(ref: RefObject<HTMLElement | null>): void {
-  const registered = useRef<HTMLElement | null>(null)
-  // Every render, since the element can come and go without the component unmounting.
-  useLayoutEffect(() => {
-    const element = ref.current
-    if (element === registered.current) return
-    const previous = registered.current
-    registered.current = element
-    useToastObstructions.setState(({ elements }) => ({
-      elements: [...elements.filter((item) => item !== previous), ...(element ? [element] : [])]
-    }))
-  })
-  useLayoutEffect(() => () => {
-    const element = registered.current
-    registered.current = null
-    if (element) useToastObstructions.setState(({ elements }) => ({ elements: elements.filter((item) => item !== element) }))
-  }, [])
-}
-
-/**
- * How far up the stack sits so it clears every registered obstruction under its column; undefined at its usual place.
- * `front`: the newest toast, as an element that only moved since the last one is read again for it.
- */
-function useToastBottom(front?: number): number | undefined {
-  const elements = useToastObstructions((state) => state.elements)
-  const [bottom, setBottom] = useState<number | undefined>(undefined)
-  useLayoutEffect(() => {
-    const read = () => {
-      const width = Math.min(TOASTER_WIDTH, window.innerWidth - 2 * EDGE)
-      const right = window.innerWidth - EDGE
-      const left = right - width
-      let lift = 0
-      for (const element of elements) {
-        if (!element.isConnected) continue
-        const rect = element.getBoundingClientRect()
-        if (rect.width <= 0 || rect.height <= 0 || rect.right <= left || rect.left >= right || rect.bottom <= window.innerHeight - EDGE - TOAST_ROOM) continue
-        // Never so high that a toast leaves the window.
-        lift = Math.max(lift, Math.min(window.innerHeight - rect.top + OBSTRUCTION_GAP, window.innerHeight - EDGE - TOAST_ROOM))
-      }
-      setBottom(lift > EDGE ? Math.round(lift) : undefined)
-    }
-    read()
-    if (elements.length === 0) return
-    window.addEventListener('resize', read)
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
-    for (const element of elements) observer?.observe(element)
-    return () => {
-      window.removeEventListener('resize', read)
-      observer?.disconnect()
-    }
-  }, [elements, front])
-  return bottom
-}
 
 /**
  * What a toast is about, shown by a faint wash of the status colour over the toast: finished
@@ -375,49 +302,6 @@ function ToastTextCard({ title, message, actions = [], tone = 'neutral', onOpen,
   )
 }
 
-/**
- * A toast whose lifetime the caller owns, drawn where the stack sits ("Added Mousse to ~/.ssh/config · Undo").
- * Prefer `showToast`, which joins the stack.
- */
-export function ToastView({
-  onHoldChange,
-  ...card
-}: Omit<ToastCardProps, 'className' | 'ghost'> & {
-  /** The pointer or focus entered (true) or left (false) the toast, so a timer can wait. */
-  onHoldChange?: (held: boolean) => void
-}) {
-  // A clicked-open toast keeps holding after the pointer and focus leave.
-  const pinnedRef = useRef(false)
-  const setHeld = (held: boolean) => onHoldChange?.(held || pinnedRef.current)
-  const bottom = useToastBottom()
-  return (
-    <FloatingPortal>
-      <section
-        className="ui-toaster"
-        aria-label="Notifications"
-        style={bottom === undefined ? undefined : { bottom }}
-        onPointerEnter={() => setHeld(true)}
-        onPointerLeave={() => setHeld(false)}
-        onFocus={() => setHeld(true)}
-        onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(false) }}
-      >
-        <ol className="ui-toaster-list">
-          <li className="ui-toast-item ui-toast-item-front">
-            <ToastCard
-              {...card}
-              onPinnedChange={(next) => {
-                if (next === pinnedRef.current) return
-                pinnedRef.current = next
-                if (next) onHoldChange?.(true)
-              }}
-            />
-          </li>
-        </ol>
-      </section>
-    </FloatingPortal>
-  )
-}
-
 export interface ToastInput {
   /** The line of text; a toast with `items` may leave it out. */
   message?: string
@@ -443,8 +327,14 @@ const useNeverOff = () => null
 
 interface ToastEntry extends ToastInput { id: number; shownAt: number }
 
-/** Newest first. */
-const useToastStore = create<{ toasts: ToastEntry[] }>(() => ({ toasts: [] }))
+/** What an owner's notice shows. It has no close button: only its actions, which its owner handles, end it. */
+type ToastNoticeInput = Pick<ToastCardProps, 'message' | 'actions' | 'detail'>
+
+/**
+ * `toasts` are timed, newest first: their time, a close, "Clear all" and newer toasts all end them. `notices` stay
+ * exactly as long as their owner keeps them (`ToastNotice`), so nothing here removes one.
+ */
+const useToastStore = create<{ toasts: ToastEntry[]; notices: (ToastNoticeInput & { id: string })[] }>(() => ({ toasts: [], notices: [] }))
 let nextToastId = 0
 
 /** Shows a toast at the front of the stack and returns its id. A toast with the same `key` is replaced. */
@@ -456,7 +346,7 @@ export function showToast(input: ToastInput): number {
   return id
 }
 
-/** Closes the toast `id`, or every toast when no id is given. */
+/** Closes the toast `id`, or every timed toast when no id is given. */
 export function dismissToast(id?: number): void {
   useToastStore.setState(({ toasts }) => ({ toasts: id === undefined ? [] : toasts.filter((toast) => toast.id !== id) }))
 }
@@ -470,6 +360,22 @@ export function isToastShown(key: string): boolean {
 export function dismissToastByKey(key: string): void {
   const { toasts } = useToastStore.getState()
   if (toasts.some((toast) => toast.key === key)) useToastStore.setState({ toasts: toasts.filter((toast) => toast.key !== key) })
+}
+
+/**
+ * A notice whose lifetime the caller owns ("Updating from Agigo in 10 s · Cancel"): in the stack, always in full,
+ * while this is mounted. Prefer `showToast`.
+ */
+export function ToastNotice(notice: ToastNoticeInput) {
+  const id = useId()
+  useLayoutEffect(() => {
+    const entry = { ...notice, id }
+    useToastStore.setState(({ notices }) => ({
+      notices: notices.some((item) => item.id === id) ? notices.map((item) => (item.id === id ? entry : item)) : [...notices, entry]
+    }))
+  })
+  useLayoutEffect(() => () => useToastStore.setState(({ notices }) => ({ notices: notices.filter((item) => item.id !== id) })), [id])
+  return null
 }
 
 /** Whether Mousse's window has focus. A toast that arrives while the person is away waits for them. */
@@ -523,166 +429,116 @@ function useNow(active: boolean): number {
   return now
 }
 
-interface Ghost { entry: ToastEntry; style: CSSProperties }
+/** The live toasts, and those fading out where they were until `drop` removes them. */
+function useToastRows(live: ToastEntry[]) {
+  const [state, setState] = useState({ live, rows: live.map((toast) => ({ toast, leaving: false })) })
+  let { rows } = state
+  if (state.live !== live) {
+    const known = new Set(rows.map(({ toast }) => toast.id))
+    const ids = new Set(live.map((toast) => toast.id))
+    rows = [
+      ...live.filter((toast) => !known.has(toast.id)).map((toast) => ({ toast, leaving: false })),
+      ...rows.map(({ toast }) => ({ toast, leaving: !ids.has(toast.id) }))
+    ]
+    setState({ live, rows })
+  }
+  const drop = (id: number) => setState((current) => ({ ...current, rows: current.rows.filter(({ toast }) => toast.id !== id) }))
+  return { rows, drop }
+}
 
 /** The window's toast stack, bottom right. Mounted once, at the app root. */
 export function ToastHost() {
-  const toasts = useToastStore((state) => state.toasts)
+  const live = useToastStore((state) => state.toasts)
+  const notices = useToastStore((state) => state.notices)
+  const { rows, drop } = useToastRows(live)
+  // Here, not in the stack: the window can go to the background before the first toast arrives.
   const windowFocused = useWindowFocused()
+  if (rows.length === 0 && notices.length === 0) return null
+  return <ToastStack rows={rows} notices={notices} windowFocused={windowFocused} onGone={drop} />
+}
+
+/** Mounted only while there is something to show, so an idle window measures nothing and each stack starts closed. */
+function ToastStack({ rows, notices, windowFocused, onGone }: {
+  rows: { toast: ToastEntry; leaving: boolean }[]
+  notices: (ToastNoticeInput & { id: string })[]
+  windowFocused: boolean
+  onGone: (id: number) => void
+}) {
   const [hovered, setHovered] = useState(false)
   const [focusWithin, setFocusWithin] = useState(false)
-  const [heights, setHeights] = useState<Record<number, number>>({})
-  const [ghosts, setGhosts] = useState<Ghost[]>([])
-  // Ghost removals still pending when the stack unmounts are dropped with it.
-  const ghostTimers = useRef(new Set<ReturnType<typeof setTimeout>>())
-  useEffect(() => () => { for (const timer of ghostTimers.current) clearTimeout(timer) }, [])
-  const expanded = (hovered || focusWithin) && toasts.length > 0
-  // An empty stack unmounts without a pointer leave or a blur: the next toast starts closed and counting down.
-  useEffect(() => {
-    if (toasts.length > 0) return
-    setHovered(false)
-    setFocusWithin(false)
-  }, [toasts.length])
-  const now = useNow(toasts.length > 0)
-  const paused = expanded || !windowFocused
-  const bottom = useToastBottom(toasts[0]?.id)
-
-  // Each toast's measured height, so the open stack can lay them out as a list.
-  const observers = useRef(new Map<number, ResizeObserver>())
-  const measure = useCallback((id: number, element: HTMLElement | null) => {
-    observers.current.get(id)?.disconnect()
-    observers.current.delete(id)
-    if (!element) return
-    const read = () => {
-      const height = element.getBoundingClientRect().height
-      setHeights((current) => (current[id] === height ? current : { ...current, [id]: height }))
-    }
-    read()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(read)
-    observer.observe(element)
-    observers.current.set(id, observer)
-  }, [])
-  useEffect(() => () => { for (const observer of observers.current.values()) observer.disconnect() }, [])
-
-  const frontHeight = toasts[0] ? heights[toasts[0].id] ?? 0 : 0
-  const offsets: number[] = []
-  let total = 0
-  for (const [index, toast] of toasts.entries()) {
-    offsets.push(total)
-    total += (heights[toast.id] ?? 0) + (index < toasts.length - 1 ? STACK_GAP : 0)
-  }
-  const styleFor = (index: number): CSSProperties => {
-    if (expanded) {
-      return { transform: `translate3d(0, ${-offsets[index]}px, 0)`, zIndex: MAX_TOASTS - index, opacity: 1 }
-    }
-    const behind = Math.min(index, PEEK_COUNT + 1)
-    return {
-      transform: `translate3d(0, ${-behind * PEEK}px, 0) scale(${1 - behind * 0.04})`,
-      zIndex: MAX_TOASTS - index,
-      // Each card further back recedes: smaller and dimmer, so the stack reads as depth, not layers.
-      opacity: [1, 0.7, 0.45][index] ?? 0,
-      // Toasts behind the front one take its height, so only their edges show.
-      ...(index > 0 && frontHeight ? { height: frontHeight } : {})
-    }
-  }
-
-  // A toast that leaves fades out where it was; the live list has already dropped it.
-  const previous = useRef<{ toasts: ToastEntry[]; styles: Map<number, CSSProperties> }>({ toasts: [], styles: new Map() })
-  useLayoutEffect(() => {
-    const live = new Set(toasts.map((toast) => toast.id))
-    const left = previous.current.toasts.filter((toast) => !live.has(toast.id))
-    if (left.length > 0) {
-      setGhosts((current) => [...current, ...left.map((entry) => ({ entry, style: previous.current.styles.get(entry.id) ?? {} }))])
-      const ids = new Set(left.map((entry) => entry.id))
-      const timer = setTimeout(() => {
-        ghostTimers.current.delete(timer)
-        setGhosts((current) => current.filter((ghost) => !ids.has(ghost.entry.id)))
-      }, EXIT_MS + 40)
-      ghostTimers.current.add(timer)
-      setHeights((current) => {
-        const next = { ...current }
-        for (const id of ids) delete next[id]
-        return next
-      })
-    }
-  })
-  const styles = new Map<number, CSSProperties>()
-  for (const [index, toast] of toasts.entries()) styles.set(toast.id, styleFor(index))
-  useLayoutEffect(() => { previous.current = { toasts, styles } })
-
-  if (toasts.length === 0 && ghosts.length === 0) return null
-  const showHead = expanded && toasts.length > 1
-  // The section covers the open list and "Clear all", so moving the pointer between them keeps it open.
-  const stackHeight = expanded ? total + (showHead ? HEAD_GAP + HEAD_HEIGHT : 0) : frontHeight + Math.min(toasts.length - 1, PEEK_COUNT) * PEEK
+  const section = useRef<HTMLElement>(null)
+  // A focused toast that closes takes its focus along without a blur.
+  useEffect(() => { if (focusWithin && !section.current?.contains(document.activeElement)) setFocusWithin(false) })
+  const expanded = hovered || focusWithin
+  const now = useNow(rows.length > 0)
+  const { at, width, ...place } = useToastPlacement()
+  const count = rows.filter((row) => !row.leaving).length
+  let depth = 0
   return (
     <FloatingPortal>
       <section
-        className={`ui-toaster${expanded ? ' is-expanded' : ''}`}
+        ref={section}
+        className={`ui-toaster ui-toast-stack${expanded ? ' is-expanded' : ''}`}
+        data-placement={at}
         aria-label="Notifications"
-        style={{ height: Math.max(stackHeight, 0), ...(bottom === undefined ? {} : { bottom }) }}
+        style={{ ...place, '--toast-width': `${width}px` } as CSSProperties}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
         onFocus={() => setFocusWithin(true)}
         onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusWithin(false) }}
       >
-        {showHead && (
-          <div className="ui-toaster-head" style={{ transform: `translate3d(0, ${-(total + HEAD_GAP)}px, 0)` }}>
-            <button type="button" className="ui-toaster-clear" data-action="clear-all" onClick={() => dismissToast()}>Clear all</button>
-          </div>
+        {expanded && count > 1 && (
+          <button type="button" className="ui-toaster-clear" data-action="clear-all" onClick={() => dismissToast()}>Clear all</button>
         )}
-        <ol className="ui-toaster-list">
-          {ghosts.map(({ entry, style }) => (
-            <li key={`ghost-${entry.id}`} className="ui-toast-item ui-toast-ghost" style={style} aria-hidden="true" inert>
-              <ToastCard title={entry.title} message={entry.message ?? ''} items={entry.items} tone={entry.tone} ghost />
-            </li>
-          ))}
-          {toasts.map((toast, index) => (
-            <StackedToast
-              key={toast.id}
-              toast={toast}
-              front={index === 0}
-              muted={!expanded && index > 0}
-              style={styles.get(toast.id)!}
-              paused={paused}
-              measure={measure}
-              now={now}
-              depth={index}
-            />
-          ))}
-        </ol>
+        {notices.length > 0 && (
+          <ol className="ui-toaster-list">
+            {notices.map(({ id, ...notice }) => <li key={id} className="ui-toast-item"><ToastCard {...notice} /></li>)}
+          </ol>
+        )}
+        {rows.length > 0 && (
+          <ol className="ui-toaster-list ui-toaster-timed" style={{ '--peeks': Math.min(Math.max(count - 1, 0), PEEK_COUNT) } as CSSProperties}>
+            {rows.map(({ toast, leaving }) => (
+              <StackedToast
+                key={toast.id}
+                toast={toast}
+                depth={leaving ? depth : depth++}
+                leaving={leaving}
+                expanded={expanded}
+                paused={expanded || !windowFocused}
+                now={now}
+                onGone={onGone}
+              />
+            ))}
+          </ol>
+        )}
       </section>
     </FloatingPortal>
   )
 }
 
-function StackedToast({
-  toast,
-  front,
-  muted,
-  style,
-  paused,
-  measure,
-  now,
-  depth
-}: {
+function StackedToast({ toast, depth, leaving, expanded, paused, now, onGone }: {
   toast: ToastEntry
-  front: boolean
   /** 0 for the newest toast, counting back. */
   depth: number
-  /** Behind the front toast in the closed stack: only its edge shows. */
-  muted: boolean
-  style: CSSProperties
+  /** Closed: fading out, and no longer a toast to anyone. */
+  leaving: boolean
+  expanded: boolean
   paused: boolean
-  measure: (id: number, element: HTMLElement | null) => void
   now: number
+  onGone: (id: number) => void
 }) {
   // A toast clicked open to read its full text waits until it is closed again.
   const [pinned, setPinned] = useState(false)
-  useToastTimer(toast.id, toast.durationMs ?? TOAST_MS, paused || pinned)
+  useToastTimer(toast.id, toast.durationMs ?? TOAST_MS, paused || pinned || leaving)
+  const gone = useRef(onGone)
+  gone.current = onGone
+  useEffect(() => {
+    if (!leaving) return
+    const timer = setTimeout(() => gone.current(toast.id), EXIT_MS)
+    return () => clearTimeout(timer)
+  }, [leaving, toast.id])
   const [drag, setDrag] = useState(0)
   const dragStart = useRef<{ x: number; pointer: number } | null>(null)
-  const ref = useCallback((element: HTMLDivElement | null) => measure(toast.id, element), [measure, toast.id])
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest('.ui-toast-action, .ui-toast-close, .ui-toast-copy')) return
@@ -719,13 +575,13 @@ function StackedToast({
   ]
   return (
     <li
-      className={`ui-toast-item${front ? ' ui-toast-item-front' : ''}${muted ? ' is-muted' : ''}`}
-      style={style}
+      className={`ui-toast-item${leaving ? ' ui-toast-ghost' : ''}${!expanded && depth > 0 ? ' is-muted' : ''}`}
+      style={{ '--depth': Math.min(depth, PEEK_COUNT + 1) } as CSSProperties}
       data-toast-id={toast.id}
-      data-depth={Math.min(depth, 3)}
+      aria-hidden={leaving || undefined}
+      inert={leaving}
     >
       <div
-        ref={ref}
         className={`ui-toast-swipe${drag !== 0 ? ' is-dragging' : ''}`}
         style={drag !== 0 ? { transform: `translate3d(${drag}px, 0, 0)`, opacity: Math.max(0.2, 1 - Math.max(drag, 0) / 220) } : undefined}
         onPointerDown={onPointerDown}
@@ -738,12 +594,15 @@ function StackedToast({
           message={toast.message ?? ''}
           items={toast.items}
           tone={toast.tone}
-          openLabel={toast.openLabel}
-          detail={toast.detail}
-          onOpen={open ? () => { dismissToast(toast.id); open() } : undefined}
-          actions={actions}
-          onDismiss={() => dismissToast(toast.id)}
-          time={toast.title ? toastAge(toast.shownAt, now) : undefined}
+          ghost={leaving}
+          {...(leaving ? {} : {
+            openLabel: toast.openLabel,
+            detail: toast.detail,
+            onOpen: open ? () => { dismissToast(toast.id); open() } : undefined,
+            actions,
+            onDismiss: () => dismissToast(toast.id),
+            time: toast.title ? toastAge(toast.shownAt, now) : undefined
+          })}
           onPinnedChange={setPinned}
         />
       </div>

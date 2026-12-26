@@ -77,8 +77,8 @@ export interface ScheduledJobDefinition {
   bot?: ScheduledJob['bot']
   workspace?: ScheduledJob['workspace']
   permissionMode?: ScheduledJob['permissionMode']
-  permissionCeiling?: ScheduledJob['permissionCeiling']
-  heldTo?: ScheduledJob['heldTo']
+  /** Absent on a job saved before it was recorded. */
+  starter?: ScheduledJob['starter']
   createdBy?: ScheduledJob['createdBy']
   accessCap?: ScheduledJob['accessCap']
   expiresAt?: ScheduledJob['expiresAt']
@@ -108,6 +108,7 @@ export interface ScheduledJobRuntime {
   runClaim?: ScheduledJob['runClaim']
   pendingOccurrence?: ScheduledJob['pendingOccurrence']
   pendingTrigger?: ScheduledJob['pendingTrigger']
+  pressedBy?: ScheduledJob['pressedBy']
   pendingEvent?: ScheduledJob['pendingEvent']
   lastEventRunAt?: ScheduledJob['lastEventRunAt']
   eventLog?: ScheduledJob['eventLog']

@@ -37,7 +37,7 @@ describe('RunFsck', () => {
 
   it('reports no findings for a healthy lifecycle', () => {
     const store = seed()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     const attempt = store.createAttempt({ runId: run.runId, reason: 'initial' })
     const starting = store.casRunStatus({ runId: run.runId, expectedEpoch: 0, status: 'starting' })
     const running = store.casRunStatus({ runId: run.runId, expectedEpoch: starting.epoch, status: 'running' })
@@ -57,7 +57,7 @@ describe('RunFsck', () => {
 
   it('attempt_status_mismatch: terminal run with a live attempt', () => {
     const store = seed()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     store.createAttempt({ runId: run.runId, reason: 'initial' })
     store.casRunStatus({ runId: run.runId, expectedEpoch: 0, status: 'failed' })
     const findings = check()
@@ -67,7 +67,7 @@ describe('RunFsck', () => {
 
   it('dangling_active_attempt: active attempt id points nowhere', () => {
     const store = seed()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     store.casRunStatus({
       runId: run.runId,
       expectedEpoch: 0,
@@ -79,7 +79,7 @@ describe('RunFsck', () => {
 
   it('dangling_active_attempt: running run whose attempt never started', () => {
     const store = seed()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     store.createAttempt({ runId: run.runId, reason: 'initial' })
     store.casRunStatus({ runId: run.runId, expectedEpoch: 0, status: 'running' })
     const findings = check()
@@ -89,7 +89,7 @@ describe('RunFsck', () => {
 
   it('reports no findings for a paused run whose attempt was interrupted', () => {
     const store = seed()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     const attempt = store.createAttempt({ runId: run.runId, reason: 'initial' })
     const running = store.casRunStatus({ runId: run.runId, expectedEpoch: 0, status: 'running' })
     store.setAttemptStatus({ attemptId: attempt.attemptId, status: 'running' })
@@ -100,7 +100,7 @@ describe('RunFsck', () => {
 
   it('paused_run_with_live_attempt: a paused run whose attempt is still running', () => {
     const store = seed()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     const attempt = store.createAttempt({ runId: run.runId, reason: 'initial' })
     const running = store.casRunStatus({ runId: run.runId, expectedEpoch: 0, status: 'running' })
     store.setAttemptStatus({ attemptId: attempt.attemptId, status: 'running' })
@@ -115,7 +115,7 @@ describe('RunFsck', () => {
     /** A paused run with an interrupted attempt and `pause` in its outcome; returns the store and the run id. */
     const pausedWith = (pause: Record<string, unknown>) => {
       const store = seed()
-      const run = store.createRun({ threadId: 't', source: 'gui' })
+      const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
       const attempt = store.createAttempt({ runId: run.runId, reason: 'initial' })
       const running = store.casRunStatus({ runId: run.runId, expectedEpoch: 0, status: 'running' })
       store.setAttemptStatus({ attemptId: attempt.attemptId, status: 'interrupted' })
@@ -188,7 +188,7 @@ describe('RunFsck', () => {
 
   it('a repeat that joined a sent copy or a held one names that copy; one that names nothing is a finding (issue #2044)', () => {
     const store = seed()
-    const run = store.createRun({ threadId: 't', source: 'agent' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'agent' })
     const at = '2026-10-12T00:00:00.000Z'
     store.putReceipt({ clientRequestId: 'copy', threadId: 't', commandKind: 'send', status: 'accepted', result: { runId: run.runId, sequence: 1 }, createdAt: at })
     db!.statement(`INSERT INTO agent_chain_holds(hold_id, chain_id, request_key, kind, sender_thread_id, target_thread_id, payload, status, created_at)
@@ -212,8 +212,8 @@ describe('RunFsck', () => {
 
   it('multiple_active_runs: two active runs on one thread', () => {
     const store = seed()
-    const a = store.createRun({ threadId: 't', source: 'gui' })
-    const b = store.createRun({ threadId: 't', source: 'gui' })
+    const a = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
+    const b = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     store.casRunStatus({ runId: a.runId, expectedEpoch: 0, status: 'starting' })
     store.casRunStatus({ runId: b.runId, expectedEpoch: 0, status: 'finalizing' })
     const findings = check()
@@ -255,12 +255,12 @@ describe('RunFsck', () => {
   it('run_active_without_effect: effect-driven active run with no live effect (warning)', () => {
     const store = seed()
     const outbox = new EffectOutbox(store, { allowReservedKinds: true })
-    const driven = store.createRun({ threadId: 't', source: 'gui' })
+    const driven = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     store.casRunStatus({ runId: driven.runId, expectedEpoch: 0, status: 'running' })
     const turn = outbox.enqueue({ threadId: 't', runId: driven.runId, kind: 'turn.start' })
     outbox.cancel(turn.effectId, PAST, 'gone')
     // A legacy-driven active run (never had an effect) is not reported in Phase 2a.
-    const legacy = store.createRun({ threadId: 'u', source: 'gui' })
+    const legacy = store.createRun({ starter: 'local', threadId: 'u', source: 'gui' })
     store.casRunStatus({ runId: legacy.runId, expectedEpoch: 0, status: 'running' })
     const findings = check()
     expect(findings.map((finding) => [finding.code, finding.severity])).toEqual([
@@ -271,7 +271,7 @@ describe('RunFsck', () => {
 
   it('tool_started_on_terminal_run: started tool invocation outlived its run', () => {
     const store = seed()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     const attempt = store.createAttempt({ runId: run.runId, reason: 'initial' })
     const tools = new ToolInvocations(store)
     tools.start({ invocationId: 'call-1', runId: run.runId, attemptId: attempt.attemptId, tool: 'bash', argsDigest: 'd', now: PAST })
@@ -288,16 +288,16 @@ describe('RunFsck', () => {
     const store = seed()
     const outbox = new EffectOutbox(store)
     // Stranded: its turn.start died and it is not a queue item.
-    const stranded = store.createRun({ threadId: 't', source: 'gui' })
+    const stranded = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     const dead = outbox.enqueue({ threadId: 't', runId: stranded.runId, kind: 'turn.start', payload: { runId: stranded.runId, threadId: 't', input: { content: 'x' } } })
     outbox.cancel(dead.effectId, PAST, 'daemon_restart')
     // Waiting: a pending turn.start, a queue item's dead turn.start, and a run with no turn.start yet.
-    const pending = store.createRun({ threadId: 'u', source: 'gui' })
+    const pending = store.createRun({ starter: 'local', threadId: 'u', source: 'gui' })
     outbox.enqueue({ threadId: 'u', runId: pending.runId, kind: 'turn.start' })
-    const item = store.createRun({ threadId: 'v', source: 'queue' })
+    const item = store.createRun({ starter: 'local', threadId: 'v', source: 'queue' })
     const itemStart = outbox.enqueue({ threadId: 'v', runId: item.runId, kind: 'turn.start', payload: { runId: item.runId, threadId: 'v', input: { content: 'x' }, queueItemId: 'q1' } })
     outbox.cancel(itemStart.effectId, PAST, 'daemon_restart')
-    const queuedOnly = store.createRun({ threadId: 'w', source: 'gui' })
+    const queuedOnly = store.createRun({ starter: 'local', threadId: 'w', source: 'gui' })
     const findings = check()
     expect(findings.map((finding) => [finding.code, finding.severity])).toEqual([['queued_run_without_effect_or_queue_item', 'warning']])
     expect(findings[0].details).toMatchObject({ runId: stranded.runId, threadId: 't', hadTurnStart: true })
@@ -309,7 +309,7 @@ describe('RunFsck', () => {
 
   it('delegation_running_child_terminal: a running delegation whose child run ended', () => {
     const store = seed()
-    const child = store.createRun({ threadId: 'child', source: 'delegation' })
+    const child = store.createRun({ starter: 'local', threadId: 'child', source: 'delegation' })
     const delegations = new Delegations(store)
     const delegation = delegations.create({ parentRunId: 'run:p', parentThreadId: 'p', childThreadId: 'child', childRunId: child.runId, prompt: 'x', wake: 'always' })
     // Ended without the publication gate (no lineage row): the delegation stays running.

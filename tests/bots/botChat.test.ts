@@ -36,6 +36,26 @@ async function send(text: string, clientRequestId: string) {
   return message
 }
 
+describe('bots.chat.prepare', () => {
+  it("makes the chat's thread ready on the agent its last turn used, and starts no turn", async () => {
+    const prepareThread = vi.fn()
+    f.host.prepareThread = prepareThread
+    await send('hello', 'p1')
+    await runDispatch(f, chatActivation().id)
+    const messages = chatOf(f, botId).length
+    f.bots.service.chatPrepare(botId)
+    expect(prepareThread.mock.calls).toEqual([[f.store.registry(botId)!.homeThreadId, f.store.registry(botId)!.model!.selection.instanceId]])
+    await flush()
+    expect(f.store.laneActivations(botId, 'chat', ['running', 'queued'])).toEqual([])
+    expect(chatOf(f, botId)).toHaveLength(messages)
+    // A paused bot answers nothing, so nothing is started for it; one that is gone is refused.
+    f.bots.service.pause(botId)
+    f.bots.service.chatPrepare(botId)
+    expect(prepareThread).toHaveBeenCalledTimes(1)
+    expect(() => f.bots.service.chatPrepare('bot-ffffffffffff')).toThrow(/No bot/)
+  })
+})
+
 describe('bots.chat.send', () => {
   it('a message sent at a wall stays queued through restart and runs after the owner answers the ask', async () => {
     await send('Start a thread for my notes', 'm1')
@@ -213,7 +233,7 @@ describe('bots.chat.send', () => {
     engine.postReply = postReply
     f.store.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.kind', 'work', '$.title', 'Soup', '$.from', id, '$.managedAsk', 'ask_older') WHERE id = ?", run.id)
     const rewriteId = `act_${randomUUID()}`
-    if (rewrite !== 'none') f.store.db.transaction(() => f.bots.queueChatInTx(botId, `job:work-reply:${run.id}:1`, 'The work for your owner ended. Its findings follow.', rewriteId))
+    if (rewrite !== 'none') f.store.db.transaction(() => f.bots.queueChatInTx(botId, `job:work-reply:${run.id}:1`, 'The work for your owner ended. Its findings follow.', rewriteId, undefined, { starter: 'local' }))
     if (rewrite === 'posted') {
       f.store.moveActivation(rewriteId, ['queued'], 'done')
       f.bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Here is what I found: tomato soup.', activationId: rewriteId, lane: 'chat' })
@@ -256,13 +276,13 @@ describe('bots.chat.send', () => {
     const wall = await start(f, walled.id)
     wall.prepared.authority.check(threadCall)
     await finish(f, wall.payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
-    await f.bots.service.chatStop(botId)
+    await f.bots.service.chatStop(botId, undefined, 'local')
     await send('three', 'm3')
     await runDispatch(f, chatActivation().id, 1, { status: 'failed', outcome: { error: 'provider_error' } })
     await send('four', 'm4')
     const stopping = chatActivation()
     const stopped = await start(f, stopping.id)
-    await f.bots.service.chatStop(botId)
+    await f.bots.service.chatStop(botId, undefined, 'local')
     await finish(f, stopped.payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
     expect(f.afterDispatch.map((entry) => entry.endedBy)).toEqual(['settled', 'wall', 'failed', 'stopped'])
     expect(f.afterDispatch.every((entry) => entry.lane === 'chat' && entry.threadId === home())).toBe(true)

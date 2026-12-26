@@ -1,3 +1,4 @@
+import type { DictationVocabularyTerm } from './dictationVocabulary'
 import type { LocalModelState } from './localModels'
 
 /** Supported read aloud playback speeds (25% steps up to 300%), shared by desktop settings and remote configuration. */
@@ -168,6 +169,8 @@ export interface PhoneSpeechRefusal {
   ok: false
   code: PhoneSpeechErrorCode
   error: string
+  /** This recording may not be sent again: whose device this is has changed. */
+  stopped?: true
 }
 
 export interface PhoneSpeechProviderModel {
@@ -205,6 +208,11 @@ export interface PhoneSpeechOptions {
   ok: true
   kind: PhoneSpeechKind
   selection: PhoneSpeechSelection | null
+  /**
+   * Another computer runs this for it: it does not use `selection` itself then, until a model is chosen on it. Which one
+   * is not said: the name it has here can be a nickname, which never leaves this computer.
+   */
+  runsElsewhere?: true
   /** Read aloud only: the voice the computer reads with for the selected model. */
   voice?: string
   /** Read aloud only: saved playback speed on the computer. */
@@ -217,6 +225,16 @@ export interface PhoneSpeechOptions {
   serveRemoteSpeech?: boolean
   /** The computer runs the model a request names (`NamedSpeechModel`); absent from one that always uses its own choice. */
   takesModel?: true
+  /**
+   * Dictation only: `speech.listen` takes `voice: true` for a recording of voice chat, which is written with the names voice
+   * chat knows here (`voiceNames.ts`). Dictation never sends it, and nothing sends it to a computer without this.
+   */
+  takesVoice?: true
+  /**
+   * Dictation only: `speech.warm` never stops a transcription that is running here with another model. A phone sends no
+   * dictation warm-up to a computer without this.
+   */
+  warmKeepsListening?: true
   /** Read aloud only: the ids of the voices of the model the request named, else of `selection`; absent when it has none. */
   modelVoices?: string[]
   /** The online models. A phone uses the first by itself for a first dictation, when none is chosen yet. */
@@ -233,6 +251,15 @@ export interface PhoneSpeechOptions {
 export interface PhoneSpeechDownloadProgress {
   type: 'status'
   state: LocalModelState
+}
+
+/**
+ * Beside voice chat's words or text, from the window to its background service only: the learned names in them, and
+ * the same without any. The service takes it off, and sends the second when one of the names was taken away meanwhile.
+ */
+export interface LearnedWriting {
+  names: readonly DictationVocabularyTerm[]
+  without: Record<string, string>
 }
 
 /**
@@ -286,6 +313,8 @@ export interface SpeechJobCaller {
   node: string
   /** False only for a device this computer knows is a phone; true for another computer and for a device it cannot place. */
   computer: boolean
+  /** One of this computer's owner's devices. Absent for anybody else's, and when it is not known: they never get the owner's names. */
+  owner?: true
 }
 
 /** `speech.host.audio`: the next base64 pieces of a `listen` job's recording; `end` once the window has them all. */

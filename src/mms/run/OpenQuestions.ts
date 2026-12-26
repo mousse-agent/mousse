@@ -1,3 +1,4 @@
+import { readStarter } from '../../shared/accessByPerson'
 import type { AnsweredQuestion, PendingUserQuestions, UserQuestionAnswers } from '../../shared/types'
 import type { AnsweredBy } from './ThreadApprovals'
 import { json, str, type Row } from './db/rows'
@@ -147,7 +148,7 @@ export class OpenQuestions {
           .run(reason, at, requestId)
         if (Number(result.changes) !== 1) continue
         if (reason === 'tab_closed') {
-          this.db.statement('UPDATE open_questions SET inbox_id = ? WHERE request_id = ?').run(this.tell(this.get(requestId)!, null, { tabClosed: true }), requestId)
+          this.db.statement('UPDATE open_questions SET inbox_id = ? WHERE request_id = ?').run(this.tell(this.get(requestId)!, null, null, { tabClosed: true }), requestId)
         }
         const record = this.get(requestId)!
         this.event('question.closed', record, { reason })
@@ -167,7 +168,7 @@ export class OpenQuestions {
       const current = this.get(requestId)
       if (!current) return { ok: false, reason: 'unknown' }
       if (current.status !== 'open') return { ok: false, reason: current.status === 'answered' || current.status === 'dismissed' ? 'already_answered' : 'cancelled', record: current }
-      const inboxId = this.tell(current, answered, status === 'dismissed' ? { dismissed: true } : {})
+      const inboxId = this.tell(current, answeredBy, answered, status === 'dismissed' ? { dismissed: true } : {})
       const result = this.db
         .statement('UPDATE open_questions SET status = ?, answers = ?, answered_by = ?, inbox_id = ?, settled_at = ? WHERE request_id = ? AND status = \'open\'')
         .run(status, answers ? stableStringify(answers) : null, stableStringify(answeredBy), inboxId, this.now(), requestId)
@@ -178,8 +179,8 @@ export class OpenQuestions {
     })
   }
 
-  /** Writes the inbox row that tells the agent how its question ended, and returns its id. */
-  private tell({ requestId, threadId, runId, questions }: OpenQuestionRecord, answered: AnsweredQuestion[] | null, how: Pick<QuestionAnswerPayload, 'dismissed' | 'tabClosed'>): string {
+  /** Writes the inbox row that tells the agent how its question ended (`answeredBy` null: by itself), and returns its id. */
+  private tell({ requestId, threadId, runId, questions }: OpenQuestionRecord, answeredBy: AnsweredBy | null, answered: AnsweredQuestion[] | null, how: Pick<QuestionAnswerPayload, 'dismissed' | 'tabClosed'>): string {
     const tabId = questions[0]?.browser?.tabId
     const payload: QuestionAnswerPayload = {
       kind: 'question_answer',
@@ -189,7 +190,9 @@ export class OpenQuestions {
       ...how,
       ...(tabId ? { tabId } : {})
     }
-    return this.inbox.append({ threadId, runId, kind: 'reconcile_notice', payload }).inboxId
+    // The answer is whoever gave it: a person here or at another computer, or an agent for whoever started its run.
+    const starter = answeredBy?.kind === 'user' ? (answeredBy.node ? readStarter(answeredBy.node) : answeredBy.via === 'bridge' ? 'unknown' : 'local') : this.store.starterOf(answeredBy ? answeredBy.runId : runId)
+    return this.inbox.append({ threadId, runId, starter, kind: 'reconcile_notice', payload }).inboxId
   }
 
   private event(type: string, record: OpenQuestionRecord, payload: Record<string, unknown> = {}): void {

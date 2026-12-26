@@ -4,7 +4,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { give } from '../access/people'
 import { linkState } from '../../src/shared/netEngine/deviceState'
 import type { HeardAccess } from '../../src/mms/netEngine/accessHeard'
 import type { Channel } from '../../src/mms/netEngine/session/transport'
@@ -40,9 +40,9 @@ const exchange = (on: Computer, side: 'clients' | 'hosts', node: NodeId) =>
 const mayAsk = (on: Computer, node: NodeId) =>
   expect(device(on, node)?.access.there).toEqual({
     kind: 'level',
-    level: 'none',
-    lower: [],
-    raise: ['view', 'work', 'full'],
+    level: 'off',
+    isMe: false,
+    raise: ['read', 'full'],
     ask: { state: 'none' }
   })
 
@@ -72,17 +72,15 @@ describe('both sides know how a pairing ended', () => {
     expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
   }, 60_000)
 
-  it('brings the same row back once paired again, with its access and nickname, and one row on each side', async () => {
+  it('brings the same row back once paired again, and one row on each side', async () => {
     const owner = await computer(fabric, 'again-owner'),
       caller = await computer(fabric, 'again-caller')
     const first = await fabric.pair(owner, caller)
-    caller.mms.net.runtime().policy.set(first.ownerOnCaller, { terminal: true, maxPermissionMode: 'full' })
     await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
     await eventually(() => ended(caller, first.ownerOnCaller))
     const again = await fabric.pair(owner, caller)
     expect(again.ownerOnCaller).toBe(first.ownerOnCaller)
     expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
-    expect(caller.mms.net.runtime().policy.get(again.ownerOnCaller)).toMatchObject({ terminal: true, maxPermissionMode: 'full' })
     expect(device(caller, again.ownerOnCaller)).toMatchObject({ state: 'connected' })
     expect(device(caller, again.ownerOnCaller)?.notAccepted).toBeUndefined()
     expect(caller.mms.netEngine.status().devices).toHaveLength(1)
@@ -101,7 +99,7 @@ describe('both sides know how a pairing ended', () => {
       expect(linkState(device(caller, ownerOnCaller)!).kind).toBe('connected')
       expect(linkState(device(owner, callerOnOwner)!).kind).toBe('connected')
       mayAsk(caller, ownerOnCaller)
-      expect(device(owner, callerOnOwner)?.access.here).toEqual({ level: 'none', change: 'now' })
+      expect(device(owner, callerOnOwner)?.access.here).toEqual({ level: 'off', change: 'now', person: 'me' })
     })
     expect(device(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
     // Its helper no longer holds a peer it would dial.
@@ -117,11 +115,11 @@ describe('both sides know how a pairing ended', () => {
     leavesUnused(owner, callerOnOwner)
     await eventually(() => expect(stored(caller, ownerOnCaller)?.inUnused).toBe(true))
     // Said once it lasts: a computer just let in is about to use this one.
-    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'work', change: 'now' })
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'full', change: 'now', person: 'me' })
     // Its access here is kept, and the missing connection is nothing wrong, however long it lasts.
     expect(stored(caller, ownerOnCaller)?.grant).not.toBe('')
     await sleep(600)
-    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'work', change: 'now', unused: true })
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'full', change: 'now', person: 'me', unused: true })
     expect(device(caller, ownerOnCaller)?.unreachable).toBeUndefined()
     expect(linkState(device(caller, ownerOnCaller)!).kind).toBe('connected')
     await fabric.restartEngine(caller)
@@ -141,9 +139,9 @@ describe('both sides know how a pairing ended', () => {
     await fabric.connect(caller, ownerOnCaller)
     await eventually(() => {
       expect(device(owner, callerOnOwner)?.direction).toBeUndefined()
-      expect(device(owner, callerOnOwner)?.access.there).toMatchObject({ level: 'work', ask: { state: 'none' } })
+      expect(device(owner, callerOnOwner)?.access.there).toMatchObject({ level: 'full', ask: { state: 'none' } })
       expect(stored(caller, ownerOnCaller)?.inUnused).toBeUndefined()
-      expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'work', change: 'now' })
+      expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'full', change: 'now', person: 'me' })
     })
     expect(caller.mms.netEngine.status().accessAsks).toBeUndefined()
   }, 60_000)
@@ -169,7 +167,7 @@ describe('both sides know how a pairing ended', () => {
     await eventually(() => {
       for (const [on, node] of [[one, twoOnOne], [two, oneOnTwo]] as const) {
         expect(device(on, node)?.direction).toBeUndefined()
-        expect(device(on, node)?.access).toMatchObject({ there: { level: 'work' }, here: { level: 'work' } })
+        expect(device(on, node)?.access).toMatchObject({ there: { level: 'full' }, here: { level: 'full' } })
       }
     })
     expect([one, two].flatMap((on) => on.mms.netEngine.status().accessAsks ?? [])).toEqual([])
@@ -243,7 +241,7 @@ describe('both sides know how a pairing ended', () => {
       caller = await computer(fabric, 'standby-caller')
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
     const level = () => (device(caller, ownerOnCaller)?.access.there as { level?: string } | undefined)?.level
-    await eventually(() => expect(level()).toBe('work'))
+    await eventually(() => expect(level()).toBe('full'))
     const { started, accessHeard } = caller.mms.netEngine as unknown as {
       started: { sessions: EngineSessions }
       accessHeard: HeardAccess
@@ -259,10 +257,10 @@ describe('both sides know how a pairing ended', () => {
       expect(accessHeard.of(ownerOnCaller)?.fresh).toBe(true)
     })
     // Both in one turn: a move or a read in between would show the new level before the cut.
-    owner.mms.net.runtime().policy.set(callerOnOwner, accessPreset('view').fields)
-    expect(level()).toBe('work')
+    give(owner, callerOnOwner, 'read')
+    expect(level()).toBe('full')
     fabric.network.cutOne(caller.endpoint, inUse())
-    await eventually(() => expect(level()).toBe('view'))
+    await eventually(() => expect(level()).toBe('read'))
     expect(caller.mms.netEngine.online(ownerOnCaller)).toBe(true)
   }, 60_000)
 

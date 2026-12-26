@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import type { HostedGroupsState, GroupCachedPage, GroupForgotten, GroupSend, GroupCalls, GroupMethod, GroupWatchEvent } from '../../src/shared/groups'
 import { GROUP_CHAT_METHODS } from '../../src/shared/groups'
@@ -52,7 +52,7 @@ const type = async (name: string, value: string) => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
-const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
+const { useProfileGroups, useViewedGroup } = await import('../../src/renderer/stores/profileGroups')
 function ProfileLink({ id }: { id: string }) {
   useProfileGroups(id, true)
   return null
@@ -146,6 +146,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   const leave = vi.fn(async (input: { groupId: string; opId: string; expectedRevision: string }): Promise<unknown> => depart(input))
   const remove = vi.fn(async (input: { groupId: string; opId: string; expectedRevision: string }): Promise<unknown> => depart(input))
   const listeners = new Set<(state: string) => void>()
+  let reopened: (() => void) | undefined
   let pushed: ((event: GroupWatchEvent) => void) | undefined
   let changed: ((change: { profileId: string; reason: 'send' | 'list' | 'disconnect' }) => void) | undefined
   const accounts = new Set<(change: object) => void>()
@@ -269,6 +270,12 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       onServiceConnectionChanged: (fn: (state: string) => void) => {
         listeners.add(fn)
         return () => listeners.delete(fn)
+      },
+      onWindowReconnected: (fn: () => void) => {
+        reopened = fn
+        return () => {
+          reopened = undefined
+        }
       }
     }
   })
@@ -300,7 +307,9 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     connection: (state: string) =>
       act(async () => {
         for (const fn of listeners) fn(state)
-      })
+      }),
+    /** Only this window's own connection to the service was opened again. */
+    windowReconnected: () => act(async () => reopened?.())
   }
 }
 
@@ -1178,6 +1187,243 @@ it('counts new messages of Groups and channels not on screen as they come, and n
     expect(atlas.channels.find((c) => c.channelId === 'general')!.unread).toBe(5)
     expect(atlas.channels.find((c) => c.channelId === 'design')!.unread).toBe(0)
     expect(useGroupsStore.getState().view).toBe(view)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+/**
+ * A server that keeps messages and unread counts, and pushes a message only for the channels the window's watch covers.
+ * The counts are its own: a message pushed and read again still counts once.
+ */
+function liveServer(client: ReturnType<typeof profileClient>, takes: (groupId: string, channelIds: string[]) => string[] = (_, ids) => ids) {
+  const live = new Map<string, Set<string>>()
+  const posted = new Map<string, string[]>()
+  const read = new Map<string, number>()
+  const at = (groupId: string, channelId: string) => groupId + '/' + channelId
+  const count = <G extends { groupId: string; channels: { channelId: string; unread: number }[] }>(group: G): G => ({
+    ...group,
+    channels: group.channels.map((c) => {
+      const id = at(group.groupId, c.channelId)
+      return { ...c, unread: (posted.get(id)?.length ?? 0) - (read.get(id) ?? 0) }
+    })
+  })
+  const base = client.request.getMockImplementation()!
+  // What the server knows, however slow a test makes the window's own reads.
+  const info = api['groups.info']
+  /** Runs before a watch is answered. */
+  const hooks: { watching?: (groupId: string, channelIds: string[]) => unknown } = {}
+  client.request.mockImplementation(async (method: string, input: unknown) => {
+    const { groupId, channelIds } = input as { groupId: string; channelIds: string[] }
+    if (method === 'groups.watch') await hooks.watching?.(groupId, channelIds)
+    const reply = await base(method as never, input as never)
+    if (method === 'groups.unwatch') live.delete(groupId)
+    if (method === 'groups.info') return count(reply as never)
+    if (method === 'groups.list') return { ...(reply as object), groups: (reply as { groups: never[] }).groups.map(count) } as never
+    if (method !== 'groups.watch') return reply
+    const covered = new Set([...(live.get(groupId) ?? []), ...takes(groupId, channelIds)])
+    live.set(groupId, covered)
+    return { groupId, revision: (await info({ groupId })).revision, channels: [...covered].map((channelId) => ({ channelId, head: '0' })) } as never
+  })
+  client.open.mockImplementation(async ({ groupId, channelId, after }) => {
+    const texts = posted.get(at(groupId, channelId)) ?? []
+    read.set(at(groupId, channelId), texts.length)
+    const messages = texts.map((text, i) => ({ messageId: channelId + i, memberId: 'jo', sequence: String(i + 1), text }))
+    return { groupId, channelId, head: String(texts.length), messages: messages.slice(Number(after ?? 0)) }
+  })
+  const post = async (groupId: string, channelId: string, text: string) => {
+    const id = at(groupId, channelId)
+    posted.set(id, [...(posted.get(id) ?? []), text])
+    if (live.get(groupId)?.has(channelId)) client.tell({ groupId, channelId, reason: 'message', head: String(posted.get(id)!.length) })
+  }
+  return {
+    hooks,
+    post,
+    say: (groupId: string, channelId: string, text: string) => act(async () => post(groupId, channelId, text)),
+    lose: async (groupId: string) => {
+      live.delete(groupId)
+      await client.push({ groupId, reason: 'ended', error: 'unavailable' })
+    },
+    /** The service forgets every watch of a window whose connection closed, and can't tell it. */
+    drop: () => live.clear(),
+    /** Another device makes a channel this person is in. Nothing says so here. */
+    add: async (groupId: string, name: string) => {
+      const { revision } = await info({ groupId })
+      return (await api['groups.channels.create']({ groupId, opId: name, expectedRevision: revision, name, memberIds: ['mina'], botIds: [] } as never) as { channelId: string }).channelId
+    },
+    unread: (groupId: string, channelId: string) =>
+      useGroupsStore.getState().groups.find((g) => g.groupId === groupId)?.channels.find((c) => c.channelId === channelId)?.unread,
+    watches: (groupId: string) =>
+      client.request.mock.calls
+        .filter(([m, input]) => (m as string) === 'groups.watch' && (input as { groupId: string }).groupId === groupId)
+        .map(([, input]) => (input as unknown as { channelIds: string[] }).channelIds)
+  }
+}
+const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+/** The messages on screen, in order. */
+const messagesShown = () => [...host.querySelectorAll('article.chat-participant-message')].map((a) => /(before|between|after|open) \w+/.exec(a.textContent ?? '')?.[0])
+
+describe('a channel added while the connection was lost', () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+  const openAtlas = async (client: ReturnType<typeof profileClient>, takes?: Parameters<typeof liveServer>[1]) => {
+    const server = liveServer(client, takes)
+    await mount('profile')
+    await pass(100)
+    await click('Expand Atlas')
+    await click('Open #design')
+    await pass(100)
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    return server
+  }
+
+  it('is live in the Group on screen: every message counts once, and shows once when it is opened', async () => {
+    const client = profileClient(undefined, [], { watch: true })
+    const server = await openAtlas(client)
+    await server.lose('atlas')
+    const added = await server.add('atlas', 'later')
+    await server.post('atlas', added, 'before live')
+    // One more comes after the Group was read again and before the channel is live.
+    server.hooks.watching = async (groupId, ids) => {
+      if (groupId !== 'atlas' || !ids.includes(added)) return
+      server.hooks.watching = undefined
+      await server.post('atlas', added, 'between both')
+    }
+    await pass(2_100)
+    expect(server.watches('atlas').at(-1)).toContain(added)
+    expect(server.unread('atlas', added)).toBe(2)
+    await server.say('atlas', added, 'after live')
+    await pass(20)
+    expect(server.unread('atlas', added)).toBe(3)
+    // The open channel stayed as it was, and nothing is asked again.
+    expect(useGroupsStore.getState().view?.channel.channelId).toBe('design')
+    const asked = client.request.mock.calls.length
+    await pass(2 * 3_600_000)
+    expect(client.request.mock.calls.slice(asked)).toEqual([])
+    await click('Open #later')
+    await pass(100)
+    await server.say('atlas', added, 'open now')
+    await pass(20)
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    expect(messagesShown()).toEqual(['before live', 'between both', 'after live', 'open now'])
+    expect(server.unread('atlas', added)).toBe(0)
+  })
+
+  it.each([
+    ['its own live connection was lost', async (_client: ReturnType<typeof profileClient>, server: ReturnType<typeof liveServer>) => server.lose('second')],
+    ['this window connected to the service again', async (client: ReturnType<typeof profileClient>, server: ReturnType<typeof liveServer>) => {
+      server.drop()
+      await client.windowReconnected()
+    }]
+  ])('counts as unread in a Group not on screen after %s', async (_what, reconnect) => {
+    const client = profileClient(undefined, [], { watch: true })
+    const server = await openAtlas(client)
+    const added = await server.add('second', 'later')
+    await server.post('second', added, 'before live')
+    await reconnect(client, server)
+    await pass(5_000)
+    expect(server.unread('second', added)).toBe(1)
+    await server.say('second', added, 'after live')
+    await pass(20)
+    expect(server.unread('second', added)).toBe(2)
+    const asked = client.request.mock.calls.length
+    await pass(2 * 3_600_000)
+    expect(client.request.mock.calls.slice(asked)).toEqual([])
+  })
+
+  it('leaves the Groups not on screen that got no channel live too, after this window connected to the service again', async () => {
+    const client = profileClient(undefined, [], { watch: true })
+    const server = await openAtlas(client)
+    server.drop()
+    await client.windowReconnected()
+    await pass(100)
+    await server.say('second', 'general', 'after live')
+    await pass(20)
+    expect(server.unread('second', 'general')).toBe(1)
+  })
+
+  it('is live when its Group left the screen before its details were read again', async () => {
+    const client = profileClient(undefined, [], { watch: true })
+    const server = await openAtlas(client)
+    await server.lose('atlas')
+    const added = await server.add('atlas', 'later')
+    const info = api['groups.info']
+    const slow = Promise.withResolvers<void>()
+    const spy = vi.spyOn(api, 'groups.info').mockImplementation(async (input) => {
+      if (input.groupId === 'atlas') await slow.promise
+      return info(input)
+    })
+    // The list is behind too, as when it was read a moment before.
+    const list = await api['groups.list']({})
+    vi.spyOn(api, 'groups.list').mockResolvedValue({ groups: list.groups.map((g) => ({ ...g, revision: '9007199254740993', channels: g.channels.filter((c) => c.channelId !== added) })) })
+    await pass(2_100)
+    const second = useGroupsStore.getState().groups.find((g) => g.groupId === 'second')!
+    await act(async () => void useGroupsStore.getState().open('second', second.channels[0].channelId))
+    spy.mockImplementation(info)
+    slow.resolve()
+    await pass(100)
+    expect(useGroupsStore.getState().target?.groupId).toBe('second')
+    await server.say('atlas', added, 'after live')
+    await pass(20)
+    expect(server.unread('atlas', added)).toBe(1)
+  })
+
+  it.each(['atlas', 'second'])('is asked for once when the client of %s cannot watch it', async (groupId) => {
+    const client = profileClient(undefined, [], { watch: true })
+    const server = await openAtlas(client, (_, ids) => ids.filter((id) => !id.startsWith('channel-')))
+    await server.lose(groupId)
+    const added = await server.add(groupId, 'later')
+    await pass(5_000)
+    expect(server.watches(groupId).filter((ids) => ids.includes(added))).toHaveLength(1)
+    const asked = client.request.mock.calls.length
+    await pass(2 * 3_600_000)
+    expect(client.request.mock.calls.slice(asked)).toEqual([])
+  })
+})
+
+it('takes no answer to a watch the window gave up, of the same Group or of the profile before', async () => {
+  vi.useFakeTimers()
+  try {
+    const client = profileClient(undefined, [], { watch: true })
+    const base = client.request.getMockImplementation()!
+    const late: { groupId: string; answer: (reply: unknown) => void }[] = []
+    let hold = false
+    client.request.mockImplementation(async (method: string, input: unknown) => {
+      if (method !== 'groups.watch' || !hold) return base(method as never, input as never)
+      return new Promise((answer) => late.push({ groupId: (input as { groupId: string }).groupId, answer })) as never
+    })
+    await mount('profile')
+    await pass(100)
+    await click('Expand Atlas')
+    hold = true
+    await click('Open #design')
+    await pass(20)
+    const open = (groupId: string, channelId: string) => act(async () => void useGroupsStore.getState().open(groupId, channelId))
+    await open('second', 'general')
+    await pass(20)
+    await open('atlas', 'design')
+    await pass(20)
+    const [first, ...rest] = late.filter((w) => w.groupId === 'atlas')
+    expect(rest.length).toBeGreaterThan(0)
+    const live = () => useGroupsStore.getState().chat?.store.getState().live
+    const reply = { groupId: 'atlas', channels: [{ channelId: 'design', head: '1' }], notLive: { channelIds: ['general'], reason: 'server_update' } }
+    await act(async () => first.answer(reply))
+    // Also the one asked while the Group was not on screen for a moment.
+    for (const watch of rest.slice(0, -1)) await act(async () => watch.answer(reply))
+    expect([live(), useGroupsStore.getState().notLive.size]).toEqual(['off', 0])
+    await act(async () => rest.at(-1)!.answer({ groupId: 'atlas', channels: [{ channelId: 'design', head: '1' }, { channelId: 'general', head: '1' }] }))
+    expect(live()).toBe('on')
+
+    // The other Group's watch is still on its way when the window goes to another profile.
+    await pass(20)
+    const other = late.at(-1)!
+    expect(other.groupId).toBe('second')
+    hold = false
+    await mount('profile')
+    await pass(100)
+    await act(async () => other.answer({ groupId: 'second', channels: [], notLive: { channelIds: ['general'], reason: 'server_update' } }))
+    await pass(100)
+    expect(useGroupsStore.getState().notLive.size).toBe(0)
   } finally {
     vi.useRealTimers()
   }
@@ -6715,4 +6961,48 @@ it('finishes revoking a pending link while the Group changes', async () => {
   expect(document.body.textContent).not.toContain('Pending invites')
   expect(inviteLink()).toBeTruthy()
   untouched()
+})
+
+it('hears of messages before Chats is opened once this profile had Groups, and a clicked alert opens its channel', async () => {
+  const { request } = profileClient(undefined, [], { watch: true })
+  let clicked: ((at: { groupId: string; channelId: string }) => void) | undefined
+  const viewed = vi.fn(async (_at: unknown) => undefined)
+  Object.assign(window.mousse.app, {
+    onOpenGroup: (cb: typeof clicked) => {
+      clicked = cb
+      return () => undefined
+    },
+    setViewedGroup: viewed
+  })
+  const id = 'profile-' + ++profile
+  function App({ chats }: { chats: boolean }) {
+    useProfileGroups(id, chats)
+    useViewedGroup(chats)
+    return null
+  }
+  const show = async (chats: boolean) => {
+    await act(async () => root.render(createElement(App, { chats, key: String(chats) })))
+    await settle()
+  }
+  await act(async () => {
+    useAppStore.setState({ profileId: id, profileReady: true })
+    useChatsStore.getState().activate(id)
+  })
+  await show(false)
+  expect(request.mock.calls.filter(([method]) => method === 'groups.list')).toEqual([])
+  await show(true)
+  expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
+  request.mockClear()
+  // The next start, on a thread.
+  await show(false)
+  expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
+  expect(viewed).toHaveBeenLastCalledWith(null)
+  useAppStore.setState({ usageOpen: true })
+  await act(async () => clicked!({ groupId: 'atlas', channelId: 'design' }))
+  await settle()
+  expect(useAppStore.getState().sidebarMode).toBe('chats')
+  expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+  expect(useAppStore.getState().usageOpen).toBe(false)
+  // Selected behind another page is not on screen.
+  expect(viewed).toHaveBeenLastCalledWith(null)
 })

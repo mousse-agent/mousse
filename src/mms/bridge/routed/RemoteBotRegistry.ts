@@ -13,14 +13,13 @@ import type { BotMarksStore } from '../../bots/marks/BotMarksStore'
 import type { RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteBotApplets } from './remoteBotApplets'
 import type { RemoteBotTellings } from './RemoteBotTellings'
-import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /** How often the computers whose bots are listed are looked at again. */
 const RECONCILE_MS = 5_000
-/** How often a computer that said no is asked again: nothing says when it raises this one's bot level. */
+/** How often a computer that said no is asked again: nothing says when it gives this one Full. */
 const ASK_AGAIN_MS = 60_000
 /** A model-list revision is a short digest (16 characters); anything longer is not one. */
 const MODELS_REVISION_CHARS = 64
@@ -65,9 +64,9 @@ interface Computer {
   /** The feed as last received, to be written to disk; undefined once written. */
   unsaved?: string
   saveTimer?: ReturnType<typeof setTimeout>
-  /** What the gate there lets this computer do with its bots, as its feed last said; undefined until it did. */
-  level?: BotLevel
-  /** Its model-list revision, as its feed last carried it (only at Full). */
+  /** It let this computer have its bots, when last heard: this computer has Full there. */
+  reached?: true
+  /** Its model-list revision, as its feed last carried it. */
   models?: string
 }
 
@@ -113,8 +112,7 @@ export interface RemoteBotRegistryOptions {
  * (`<node>:<botId>`) with a copy on disk, so they stay listed while that computer is out of reach and after a restart,
  * marked offline.
  *
- * Offline is not a no. When the bot's computer refuses the feed (this one's bot level there is Off, it blocked this
- * one), when its feed drops a bot, when the computer leaves the user's computers or its pairing no longer accepts this
+ * Offline is not a no. When the bot's computer refuses the feed (this one has no Full there), when its feed drops a bot, when the computer leaves the user's computers or its pairing no longer accepts this
  * one, those bots go at once: their rows and their chat copies (`RemoteBotChats`). A drop that fails is tried again on
  * each pass, and what it holds is never listed meanwhile. A feed that only ended loses nothing: it is asked for again.
  *
@@ -229,35 +227,23 @@ export class RemoteBotRegistry {
   }
 
   /**
-   * The other computers this one reaches bots on, with this computer's bot level there when known (`full` lets it set
-   * bots up there and make new ones, New bot's "Lives on").
+   * The other computers of this one. `reached`: it has Full there, so it sets bots up there and makes new ones (New
+   * bot's "Lives on").
    */
-  computers(): Array<{ node: NodeId; name: string; level?: BotLevel; offline?: true; models?: string }> {
+  computers(): Array<{ node: NodeId; name: string; reached?: true; offline?: true; models?: string }> {
     this.load()
     const hidden = this.options.alternateRoutes?.(new Set(this.computersByNode.keys()))
     return [...this.computersByNode.values()].filter(c => !hidden?.has(c.node)).map((c) => ({
       node: c.node,
       name: c.name,
-      ...(c.level ? { level: c.level } : {}),
-      ...(c.level === 'full' && c.models ? { models: c.models } : {}),
+      ...(c.reached ? { reached: c.reached, ...(c.models ? { models: c.models } : {}) } : {}),
       ...(stateOf(c) === 'offline' ? { offline: true as const } : {})
     }))
   }
 
-  /** This computer's bot level on `node`, when known. */
-  levelOn(node: NodeId): BotLevel | undefined {
-    return this.computersByNode.get(node)?.level
-  }
-
-  /**
-   * A call this computer took for Full was refused there for its bot level (`bots_full_needed`): setup greys at once.
-   * Its feed says the level again as the gate there changes.
-   */
-  levelRefused(node: NodeId): void {
-    const c = this.computersByNode.get(node)
-    if (!c || c.level === 'use') return
-    c.level = 'use'
-    this.changed()
+  /** Whether `node` lets this computer have its bots, when last heard. */
+  reaches(node: NodeId): boolean {
+    return this.computersByNode.get(node)?.reached === true
   }
 
   /** The computers with a drop still to go through, for the tests. */
@@ -449,11 +435,10 @@ export class RemoteBotRegistry {
   }
 
   /**
-   * The computer said no to this one's feed: its bot level here is Off, or it blocked this one. Every bot of it goes,
-   * with its copies on disk.
+   * The computer said no to this one's feed: this one has no Full there. Every bot of it goes, with its copies on disk.
    */
   private refused(c: Computer): void {
-    c.level = undefined
+    c.reached = undefined
     c.models = undefined
     this.dropEverything(c)
   }
@@ -519,9 +504,8 @@ export class RemoteBotRegistry {
         return true
       })
       .slice(0, this.options.store.limits.feedRows)
-    const grant = isBotLevel(value.grant) ? value.grant : undefined
     const models = typeof value.models === 'string' && value.models && value.models.length <= MODELS_REVISION_CHARS ? value.models : undefined
-    return { bots, ...(grant ? { grant } : {}), ...(models ? { models } : {}) }
+    return { bots, ...(models ? { models } : {}) }
   }
 
   /** The computer's bots now, whole each time. A bot it no longer lists is lost here, row and copy. */
@@ -533,8 +517,7 @@ export class RemoteBotRegistry {
     const gone = new Set(c.bots.keys())
     for (const bot of feed.bots) gone.delete(bot.id)
     c.bots = new Map(feed.bots.map((bot) => [bot.id, bot]))
-    // Without it the gate there could not be asked just now: what it said last stands.
-    c.level = feed.grant ?? c.level
+    c.reached = true
     c.models = feed.models
     this.relisted(c)
     c.unsaved = JSON.stringify(feed)

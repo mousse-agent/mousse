@@ -129,8 +129,8 @@ export class ThreadSession {
   lastCompletedAssistantMessageId: string | null = null
   lastCompletedAssistantContent = ''
   failedConnectionRequest: import('../../shared/types').OrchestratorSendInput | null = null
-  /** The mode limit the failed request was sent under (a device's), so its Retry runs under it too. */
-  failedConnectionLimit: import('../../shared/permissionMode').PermissionMode | null = null
+  /** Who started the run whose connection failed. */
+  failedConnectionStarter: import('../../shared/accessByPerson').Starter = 'unknown'
   private queueRows: QueuedMessage[] = []
   get queue(): QueuedMessage[] {
     return this.queueRows
@@ -216,6 +216,5 @@ export class ThreadSession {
     this.lastCompletedAssistantMessageId = null
     this.lastCompletedAssistantContent = ''
     this.failedConnectionRequest = null
-    this.failedConnectionLimit = null
   }
 }

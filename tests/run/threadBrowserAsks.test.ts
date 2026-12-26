@@ -89,7 +89,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     const asks = threadBrowserAsks({ questions: d.questions, browser: () => browser, hostAttached: () => transport.attached, answer: (record) => d.orch.answerBrowserStep(record), close: (threadId, reason, only) => d.orch.closeOpenQuestions(threadId, reason, only) })
     browser = new AgentBrowser({
       host: transport, parkHumanAsk: asks.park, onParkedAskEnded: asks.ended,
-      onPersonClosed: ({ threadId, runId }) => { d.engine.inbox.append({ threadId, runId, kind: 'reconcile_notice', payload: { text: 'A person closed the browser tab you were using.' } }) }
+      onPersonClosed: ({ threadId, runId }) => { d.engine.inbox.append({ starter: 'local', threadId, runId, kind: 'reconcile_notice', payload: { text: 'A person closed the browser tab you were using.' } }) }
     })
     d.orch.on('run-event', (event: ThreadEvent) => {
       const run = event.payload as RunRecord

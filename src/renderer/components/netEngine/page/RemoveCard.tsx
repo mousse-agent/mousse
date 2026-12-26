@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { NetEngineRemovalHost } from '../../../../shared/netEngine/local'
+import { useEnds } from '../../../lib/people'
 import { ExternalLink } from '../../../lib/icons'
 import { openPlusDevices } from '../usePlusAccount'
 import type { DeviceView } from './deviceView'
@@ -22,7 +23,8 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
   const [hosts, setHosts] = useState<Array<NetEngineRemovalHost & { grant: number }>>([])
   const [also, setAlso] = useState(true)
   const { place } = page
-  const identity = !!page.status?.identity && page.can('netEngine.removeEverywhere.plan')
+  const identity = !!page.status?.identity
+  const ends = useEnds(view.fromAccount ? undefined : { device: node, remove: true }, place.node)
   useEffect(() => {
     if (!hand || !identity) return
     let live = true
@@ -63,16 +65,17 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
     const everywhere = also && hosts.length ? { hosts: hosts.map(({ host, grant }) => ({ host, grant })) } : {}
     void page.change(
       `${name} is removed`,
-      view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
+      place.node ? { method: 'people.remove', params: { node: place.node, device: node } } : view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
     )
   }
   return (
     <>
       <b>Remove {name}?</b>
       <p className="dp-muted">
-        {view.online ? `It disconnects now, ${place.at} and on it.` : `It’s gone from ${place.other ? place.name : 'here'} now. It drops ${place.name} when it’s next online.`} To use it again, pair it
+        {view.online ? `It disconnects now, ${place.at} and on it.` : `It’s gone from ${place.node ? place.name : 'here'} now. It drops ${place.name} when it’s next online.`} To use it again, pair it
         again.
       </p>
+      {ends && <p>{ends}</p>}
       {hosts.length > 0 && (
         <label className="dp-tick">
           <Checkbox checked={also} onChange={(event) => setAlso(event.target.checked)} />
@@ -83,7 +86,7 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
         <button type="button" className="settings-btn" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={deliberate(remove)}>
+        <button type="button" className="settings-btn danger-fill" disabled={page.busy || ends === undefined} onClick={deliberate(remove)}>
           Remove
         </button>
       </div>

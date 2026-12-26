@@ -3,10 +3,18 @@ import type { ComputerProjectList } from '../../../shared/bridge/computerProject
 import { isComputer, type Device } from '../../lib/netDevices'
 import { useComputerProjectsStore } from '../../lib/computerProjects'
 import { useComputersStore } from '../../lib/computers'
-import { devicesSupport } from '../../lib/devicesComputer'
 import { ComputerPicker, type PickerComputer } from '../settings/ComputerPicker'
 import { EngineDevicesSection } from './EngineDevicesSection'
+import { levelThere } from '../../lib/levelThere'
 import { RemoteDevicesSection } from './RemoteDevicesSection'
+
+/** Whether that computer has this page for others, from what its lists said already; `update`: its Mousse is too old for it. */
+export function devicesSupport(list: ComputerProjectList | undefined): 'yes' | 'update' | 'denied' | 'unknown' {
+  if (!list) return 'unknown'
+  if (list.kind === 'failed') return list.failure === 'denied' ? 'denied' : list.failure === 'update' ? 'update' : 'unknown'
+  if (list.devices) return 'yes'
+  return list.kind === 'ready' && list.live ? 'update' : 'unknown'
+}
 
 /**
  * The other computers this one uses, as the picker lists them, from what is already known of each: its status, and
@@ -21,6 +29,8 @@ export function devicesComputers(
     .filter((device) => !device.self && !device.revoked && isComputer(device))
     .filter((device) => device.computerStatus?.kind !== 'not_used' && device.computerStatus?.kind !== 'denied')
     .filter((device) => devicesSupport(lists[device.node]) !== 'denied')
+    // Its people are only for somebody with Full there.
+    .filter((device) => !device.there || ['full', undefined].includes(levelThere(device.there)))
     .map((device): PickerComputer => {
       const kind = device.computerStatus?.kind
       if (kind === 'update' || devicesSupport(lists[device.node]) === 'update')

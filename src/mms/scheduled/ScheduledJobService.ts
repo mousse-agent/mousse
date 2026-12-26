@@ -1,3 +1,4 @@
+import type { Starter } from '../../shared/accessByPerson'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'events'
 import { clockTime } from '../bots/chat/projection'
@@ -19,15 +20,14 @@ import {
   recordTickerHeartbeat,
   readTickerHeartbeat,
   type ScheduledRunDetails,
-  type SchedulerDowntime
+  type SchedulerDowntime,
+  starterOfOccurrence
 } from './ScheduledJobStore'
 import type { BackgroundWorkflowTurnResult, ScheduledJobIngress } from '../platform/MmsWorkflowChat'
-import { savedDevice } from '../../shared/bots/personal/definition'
-import { narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { hasPlaceholders, renderPrompt } from './promptPlaceholders'
 import { requestRefusal } from '../../shared/requestTrigger'
 import { eventNouns, threadEventsOfOccurrence } from '../../shared/threadEvents'
-import { isWorkflowPrompt, jobPermissionRequest } from './jobPermission'
+import { isWorkflowPrompt } from '../../shared/jobMode'
 
 /** Runs one tick starts at most; a catch-up after downtime follows over the next ticks instead of in one second. */
 const MAX_STARTS_PER_TICK = 30
@@ -48,17 +48,12 @@ export interface ScheduledBotRunner {
   editSchedule?(botId: string, save: () => ScheduledJob | null): ScheduledJob | null
   /** The run already inserted for this claim, before a crash interrupted the hand-over. */
   findOccurrence(input: { botId: string; scheduleId: string; occurrenceKey: string }): { activationId: string; occurrenceAt: string } | { messageId: string; occurrenceAt: string } | { kind: 'skipped'; reason: string } | undefined
-  runOccurrence(input: { jobId: string; botId: string; scheduleId: string; prompt: string; say?: string; ownerAsked?: boolean; ownerBegan?: true; occurrenceAt: string; occurrenceKey?: string; missed?: ScheduledMissedRuns; now: Date; model?: string; pick?: NonNullable<ScheduledJob['bot']>['pick']; device?: NonNullable<ScheduledJob['bot']>['device'] }):
+  runOccurrence(input: { jobId: string; starter: Starter; botId: string; scheduleId: string; prompt: string; say?: string; ownerAsked?: boolean; ownerBegan?: true; occurrenceAt: string; occurrenceKey?: string; missed?: ScheduledMissedRuns; now: Date; model?: string; pick?: NonNullable<ScheduledJob['bot']>['pick'] }):
     | { kind: 'checked'; failure?: string }
     | { kind: 'said'; messageId: string }
     | { kind: 'started'; activationId: string }
     | { kind: 'skipped'; reason: string }
     | { kind: 'not_ready' }
-  /**
-   * Another device's limit here now, for a bot (`BotEngineHost.deviceLimit`): null once it no longer reaches the bot,
-   * undefined while that can't be read (Bridge is off).
-   */
-  deviceLimit?(botId: string, node: string): PermissionMode | null | undefined
 }
 
 /**
@@ -140,6 +135,10 @@ const LASTING_BOT_SKIPS: Record<string, string | undefined> = {
   bot_deleted: 'Its bot was deleted.',
 }
 
+/** Whether a job will run with nobody asking: it is on, or its pause ends by itself. */
+export const runsByItself = (job: ScheduledJob): boolean =>
+  job.enabled || job.resumeAt !== undefined || (!!job.bot && job.pausedReason === LASTING_BOT_SKIPS.bots_unavailable)
+
 export class ScheduledJobService extends EventEmitter {
   private readonly lifecycle = new OwnedWorkBarrier()
   private shutdownPromise?: Promise<void>
@@ -202,36 +201,6 @@ export class ScheduledJobService extends EventEmitter {
   }
 
   /**
-   * The mode a run of `job` asks for now (`jobPermissionRequest`), with its ceiling held to the device it was made for
-   * (`heldCeiling`): what a queued run narrows to before it starts, and what Run now and Resume from another device
-   * are checked against.
-   */
-  permissionRequestNow(job: Pick<ScheduledJob, 'permissionMode' | 'permissionCeiling' | 'heldTo'>): PermissionMode | undefined {
-    const ceiling = this.heldCeiling(job)
-    return jobPermissionRequest({ ...(job.permissionMode ? { permissionMode: job.permissionMode } : {}), ...(ceiling ? { permissionCeiling: ceiling } : {}) })
-  }
-
-  /**
-   * The widest mode a run of `job` may have now: its ceiling, and for a job a bot made in a turn held to another device
-   * (`ScheduledJobHeldTo`) the narrower of that and the device's limit, saved and now. Ask once the device no longer
-   * reaches the bot, when it can't be read safely, or when what was saved can't be read; while Bridge is off (the
-   * limit now is unknown) the saved limit holds.
-   */
-  private heldCeiling(job: Pick<ScheduledJob, 'permissionCeiling' | 'heldTo'>): PermissionMode | undefined {
-    if (!job.heldTo) return job.permissionCeiling
-    const device = savedDevice(job.heldTo)
-    if (!device || device.readOnly || typeof job.heldTo.botId !== 'string' || !job.heldTo.botId) return 'ask'
-    let now: PermissionMode | null | undefined
-    try {
-      now = device.node ? this.botRunner?.deviceLimit?.(job.heldTo.botId, device.node) : undefined
-    } catch {
-      return 'ask'
-    }
-    if (now === null) return 'ask'
-    return narrowPermissionMode(job.permissionCeiling, device.limit, now)
-  }
-
-  /**
    * Where bots' occurrences run; without it a bot's occurrence is skipped as "bots unavailable", and its schedule is
    * paused for that reason. Once bots are back, the schedules paused only for that reason resume.
    */
@@ -242,7 +211,7 @@ export class ScheduledJobService extends EventEmitter {
     for (const job of this.store.listJobs()) {
       if (!job.bot || job.enabled || job.pausedReason !== LASTING_BOT_SKIPS.bots_unavailable) continue
       try {
-        if (this.store.resumeJob(job.id)) resumed = true
+        if (this.store.resumeJob(job.id, job.starter)) resumed = true
       } catch (error) {
         console.warn('a bot schedule paused while bots were unavailable could not resume', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
       }
@@ -380,11 +349,11 @@ export class ScheduledJobService extends EventEmitter {
   }
 
   /** Resend: runs the job again with the payload an earlier delivery stored; it starts within seconds. */
-  resendWebhook(id: string, occurrenceId: string): { occurrenceId: string } {
+  resendWebhook(id: string, occurrenceId: string, starter: Starter): { occurrenceId: string } {
     this.lifecycle.assertAccepting()
     let result: { occurrenceId: string }
     try {
-      result = this.store.resendWebhook(id, occurrenceId)
+      result = this.store.resendWebhook(id, occurrenceId, starter)
     } catch (error) {
       throw error instanceof Error ? new ScheduledWebhookError(error.message) : error
     }
@@ -545,11 +514,11 @@ export class ScheduledJobService extends EventEmitter {
     }
   }
 
-  updateJob(id: string, patch: Partial<ScheduledJob>, options?: Parameters<ScheduledJobStore['updateJob']>[2]): ScheduledJob | null {
+  updateJob(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null {
     this.lifecycle.assertAccepting()
     // The live status is derived when listed; a patch that carries it back never stores it.
     const { liveStatus: _status, liveThreadId: _thread, ...stored } = patch
-    const job = this.editBotSchedule(id, () => this.store.updateJob(id, stored, options))
+    const job = this.editBotSchedule(id, () => this.store.updateJob(id, stored))
     if (job) this.emitUpdated()
     return job
   }
@@ -568,31 +537,31 @@ export class ScheduledJobService extends EventEmitter {
     return job
   }
 
-  resumeJob(id: string): ScheduledJob | null {
+  resumeJob(id: string, starter: Starter): ScheduledJob | null {
     this.lifecycle.assertAccepting()
-    const job = this.editBotSchedule(id, () => this.store.resumeJob(id))
+    const job = this.editBotSchedule(id, () => this.store.resumeJob(id, starter))
     if (job) this.emitUpdated()
     return job
   }
 
-  /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`, which `options` passes to). */
-  keepJob(id: string, options?: Parameters<ScheduledJobStore['keepJob']>[1]): ScheduledJob | null {
-    this.store.keepJob(id, options)
+  /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`). */
+  keepJob(id: string, starter: Starter): ScheduledJob | null {
+    this.store.keepJob(id, starter)
     const job = this.store.getJob(id) ?? null
     this.emitUpdated()
     return job
   }
 
-  extendJob(id: string, days?: number): ScheduledJob | null {
+  extendJob(id: string, starter: Starter, days?: number): ScheduledJob | null {
     this.lifecycle.assertAccepting()
-    const job = this.store.extendJob(id, days)
+    const job = this.store.extendJob(id, starter, days)
     if (job) this.emitUpdated()
     return job
   }
 
-  triggerJob(id: string): ScheduledJob | null {
+  triggerJob(id: string, starter: Starter): ScheduledJob | null {
     this.lifecycle.assertAccepting()
-    const job = this.store.triggerJob(id)
+    const job = this.store.triggerJob(id, starter)
     if (job) this.emitUpdated()
     return job
   }
@@ -976,7 +945,7 @@ export class ScheduledJobService extends EventEmitter {
         const missedReason = `Missed ${new Date(occurrenceAt).toLocaleDateString('en-US', { weekday: 'short' })} ${clockTime(occurrenceAt)} (computer off)`
         const rendered = this.promptFor(job, claim)
         outcome = expired ? { kind: 'skipped', reason: missedReason } : rendered.error !== undefined ? { kind: 'skipped', reason: rendered.error } : this.botRunner
-          ? this.botRunner.runOccurrence({ jobId: job.id, botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}), ...(savedDevice(job.bot.device) ? { device: savedDevice(job.bot.device) } : {}) })
+          ? this.botRunner.runOccurrence({ jobId: job.id, starter: starterOfOccurrence(job, claim.occurrenceKey), botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}) })
           : { kind: 'skipped', reason: 'bots_unavailable' }
       }
     } catch (error) {
@@ -1068,7 +1037,7 @@ export class ScheduledJobService extends EventEmitter {
         ...(job.agent ? { agent: job.agent } : {}),
         workspace: job.workspace,
         permissionMode: job.permissionMode,
-        permissionCeiling: this.heldCeiling(job),
+        starter: starterOfOccurrence(job, occurrenceKey),
         claim: { threadId: claim?.threadId, runId: claim?.runId },
         resumeWaiting: job.runClaim?.resumedWaiting === true,
         onWorkflowPrepared: (invocationId) => {
@@ -1160,11 +1129,11 @@ export class ScheduledJobService extends EventEmitter {
           const name = `Scheduled: ${job.name}`.slice(0, 120)
           let thread: { id: string }
           try {
-            thread = this.threadStore.ensureExecutionThread(resultKey, name, job.projectId)
+            thread = this.threadStore.ensureExecutionThread(resultKey, name, job.projectId, undefined, { permissionMode: job.permissionMode })
           } catch (error) {
             // A job whose project was removed still keeps its result, on a thread outside any project.
             if (!job.projectId || !/project is unavailable/i.test(error instanceof Error ? error.message : String(error))) throw error
-            thread = this.threadStore.ensureExecutionThread(resultKey, name)
+            thread = this.threadStore.ensureExecutionThread(resultKey, name, undefined, undefined, { permissionMode: job.permissionMode })
           }
           deliver(thread.id, result.text)
         } else if (job.threadId) {

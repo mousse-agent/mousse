@@ -43,7 +43,7 @@ const COMMANDS: readonly CommandRow[] = [
 ]
 
 /**
- * Whether a command sets the bot up: a bot of another computer runs it only with Full bot access there, while that
+ * Whether a command sets the bot up: a bot of another computer runs it only with Full there, while that
  * computer is reached. `/stop` and `/status` only use the bot, and `/memory` only reads it (editing or forgetting an
  * entry there still needs Full); a wrong command is answered here.
  */

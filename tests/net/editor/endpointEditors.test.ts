@@ -48,8 +48,7 @@ afterAll(async () => {
 /** The pair of computers of this file, with the owner's switch on and no block. */
 async function bed(): Promise<DaemonBed> {
   const b = shared!
-  await b.block(false)
-  await b.allow(true)
+  await b.may('full')
   return b
 }
 async function freePort(): Promise<number> {
@@ -261,7 +260,7 @@ fi
     // The proxy channel is over; the daemon it started is not, and it dies with a block.
     const pid = Number((await readFile(daemonPid, 'utf8')).trim())
     expect(await alive(pid)).toBe(true)
-    await b.block(true)
+    await b.may('off')
     await until(async () => !(await alive(pid)), 15_000)
   }, 180_000)
 })

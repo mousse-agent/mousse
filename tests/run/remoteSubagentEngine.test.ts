@@ -106,14 +106,14 @@ describe('remote subagent tasks in the engine (issue #469)', () => {
     }
     /** A turn a stand-in got before it could not: run by an older version, it is in the store. */
     const strayTurn = (threadId: string) => {
-      const run = f.store.createRun({ threadId, source: 'wake', clientRequestId: 'wake:stray' })
+      const run = f.store.createRun({ starter: 'local', threadId, source: 'wake', clientRequestId: 'wake:stray' })
       f.engine.markStarting(run.runId)
       return f.engine.markRunning(run.runId)
     }
 
     it('a note left on its stand-in starts no turn there', async () => {
       const { task } = await working()
-      postNote(f.engine, 'note-1', { kind: 'agent_note', senderThreadId: 'parent', senderRunId: 'r', senderTitle: null, senderAccess: 'agent', from: 'parent', text: 'use v2', attention: 'needed' }, task.childThreadId)
+      postNote(f.engine, 'note-1', { kind: 'agent_note', senderThreadId: 'parent', senderRunId: 'r', senderTitle: null, senderAccess: 'agent', from: 'parent', text: 'use v2', attention: 'needed' }, task.childThreadId, 'local')
       f.reconciler.runOnce()
       expect(f.store.listRuns(task.childThreadId).map((run) => run.runId)).toEqual([task.childRunId])
       // Nor does it hold the task's result back.

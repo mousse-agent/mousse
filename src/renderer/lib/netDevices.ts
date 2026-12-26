@@ -1,13 +1,11 @@
 import type { NetStatus, NodeCapability, NodeId } from '../../shared/net'
-import type { AgentReach, BotLevel, BridgeAccessMine,BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, SshRecordView } from '../../shared/net/local'
+import type { BridgeNodeConnection, NetAddonRecords, SshRecordView } from '../../shared/net/local'
 import type { PlatformRequestMethod } from '../../shared/platform'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { AccessThere } from '../../shared/netEngine/deviceAccess'
 import type { TransportManifest } from '../../mms/net/contracts'
 import { formatAgo } from './formatAgo'
 import { serviceFailureLine } from './errorText'
-import { describePermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { accessPreset } from '../../shared/net/accessPresets'
 import { channelForVersion, type SelfUpdateReport } from '../../shared/updates'
 import { compareVersions, isDevBuild } from '../../shared/net/version'
 import { rolloutTargets, type RolloutRow } from '../../shared/updateRollout'
@@ -67,8 +65,6 @@ export interface Device {
   update?: SelfUpdateReport
   /** A route over SSH this device advertises and this computer has not approved yet. */
   sshOffer?: { endpoint: string }
-  /** What this computer lets the device do here. Absent from a daemon that predates it. */
-  policy?: BridgeNodePolicy
   /** Whether the device is connected here. Absent from a daemon that predates it, where every device is. */
   connection?: BridgeNodeConnection
   /** This computer holds the device's routes, so Connect can reach it. */
@@ -95,14 +91,6 @@ export function connectStep(device: Pick<Device, 'connection' | 'routeHeld' | 'n
 
 /** The capability that lets a computer work on this one's threads is stored as `settings`. */
 export const WORKS_ON_THREADS: NodeCapability = 'settings'
-
-/**
- * What turning on "Works on threads" for a computer, or marking a device as a computer, opens. This computer
- * holds the grant itself when it manages the devices, so the reach is in both directions.
- */
-export function workOnThreadsDisclosure(name: string, mode: PermissionMode = 'accept_edits'): string {
-  return `${name} will be able to run and change threads on this computer, up to ${describePermissionMode(mode)}: it can read their transcripts, files and Git state, start turns, answer approvals, and commit and push with this computer's sign-ins. This computer can do the same on ${name}. Terminals stay off. You can limit or block ${name} in Devices.`
-}
 
 /**
  * Why a join failed, with the one thing to do next. The daemon names the reason and the other
@@ -132,17 +120,11 @@ export function joinErrorWords(error: { code?: unknown; details?: unknown; messa
   return serviceFailureLine(error) ?? String(error.message ?? error.code ?? 'The connection failed.')
 }
 
-/** Words for a capability in the device line; `settings` is "work on threads". */
-export function capabilityLabel(cap: NodeCapability): string {
-  return cap === WORKS_ON_THREADS ? 'work on threads' : cap
-}
-
 /** Whether the device holds the signed grant to work on threads. */
 export function worksOnThreads(device: Pick<Device, 'caps'>): boolean {
   return device.caps.includes(WORKS_ON_THREADS)
 }
 
-/** The phone API is all a phone gets; computer limits do not apply to it. */
 export function isComputer(device: Pick<Device, 'kind'>): boolean {
   return device.kind !== 'phone'
 }
@@ -155,11 +137,6 @@ export function providerComputers(devices: readonly Device[]): Array<{ node: str
   return devices
     .filter((device) => !device.self && !device.revoked && isComputer(device) && worksOnThreads(device))
     .map((device) => ({ node: device.node, name: device.name, online: device.state === 'open' }))
-}
-
-/** Only a device recorded as a computer can be given "Works on threads". */
-export function canWorkOnThreads(device: Pick<Device, 'kind'>): boolean {
-  return device.kind === 'computer'
 }
 
 const ROUTE_LABELS: Record<string, string> = {
@@ -257,33 +234,6 @@ export function isBehind(device: Pick<Device, 'version' | 'olderThanThis'>, targ
   return !isDevBuild(device.version) && compareVersions(device.version, target) === -1
 }
 
-/** The version as shown; a device too old to report one says so. */
-export function versionLabel(device: Device): string | undefined {
-  return device.version ?? (device.olderThanThis ? 'older version' : undefined)
-}
-
-/** One line under a device's name, for example `Online · via SSH · 0.1.3 · can read, chat`. */
-export function deviceLine(device: Device, now: number): string {
-  const parts = [device.state === 'open' ? 'Online' : device.state === 'connecting' ? 'Connecting' : 'Offline']
-  if (isIncompatible(device)) parts.push('incompatible version')
-  if (device.state === 'open' && device.route?.transport) parts.push(`via ${routeLabel(device.route.transport)}`)
-  if (device.state !== 'open') {
-    const seen = lastSeenLabel(device.lastSeenAt, now)
-    if (seen) parts.push(seen)
-  }
-  const version = versionLabel(device)
-  if (version) parts.push(version)
-  if (device.caps.length) parts.push(`can ${device.caps.map(capabilityLabel).join(', ')}`)
-  // What this computer lets the device do here: shown for a computer that works on threads, so the defaults are not a secret.
-  if (device.policy && !device.policy.blocked && isComputer(device) && worksOnThreads(device))
-    parts.push(`highest mode here: ${describePermissionMode(device.policy.maxPermissionMode)}`, device.policy.terminal ? 'terminals on' : 'terminals off')
-  // Editor connections are shell access too, so when they are on the line says so (off is the default and stays unsaid).
-  if (device.policy && !device.policy.blocked && isComputer(device) && worksOnThreads(device) && device.policy.editor)
-    parts.push('editor connections on')
-  if (device.policy?.blocked) parts.push('blocked on this computer')
-  return parts.join(' · ')
-}
-
 /**
  * This computer's device pass lapsed (it was away too long): its own connections fail with
  * `bad_delegation`, or another computer refuses it for that. It comes back by itself once the
@@ -294,59 +244,16 @@ export function passLapsed(status?: Pick<NetStatus, 'error' | 'peers'>): boolean
   return status.error === 'bad_delegation' || (status.peers ?? []).some((peer) => peer.error === 'bad_delegation')
 }
 
-/**
- * A device's state on this computer, for its row: connected here, held (it came in by a connect link and waits for
- * Allow), or not connected. A daemon from before the record sends none.
- */
-export type DeviceConnectionState = 'connected' | 'held' | 'not_connected'
-export function connectionState(device: Pick<Device, 'connection'>): DeviceConnectionState | undefined {
-  if (device.connection === undefined) return undefined
-  return device.connection === 'connected' || device.connection === 'held' ? device.connection : 'not_connected'
+/** A device that waits for Allow, and which side this computer is on: it made the link (`maker`) or joined through it. */
+export interface HeldDevice {
+  device: Device
+  side: 'maker' | 'joiner'
 }
-
-/** The held devices, each with which side this computer is on: it made the link (`maker`) or joined through it. */
-export function heldDevices(devices: Device[]): Array<{ device: Device; side: 'maker' | 'joiner' }> {
+export function heldDevices(devices: Device[]): HeldDevice[] {
   return devices
     .filter((device) => !device.self && !device.revoked && device.connection === 'held')
     // Only a computer that joined holds the one that keeps the list.
     .map((device) => ({ device, side: device.keeper ? 'joiner' as const : 'maker' as const }))
-}
-
-/** What Allow does, for its tooltip. */
-export function allowDetail(name: string, _side: 'maker' | 'joiner'): string {
-  const work = accessPreset('work')
-  return `Allow connects ${name} here with ${work.label}: ${work.detail}`
-}
-
-/** What one device may do on one computer, in either direction. */
-export type DeviceAccess = Pick<BridgeAccessMine, 'threads' | 'work' | 'terminal' | 'editor' | 'bots'> & {
-  maxPermissionMode?: PermissionMode
-  /** Which threads its agents may change; a person's own calls are not limited by it. */
-  agentReach?: AgentReach
-}
-/** What a device may do with bots (`botLevelOf`), as the tooltip names it. */
-const BOT_LEVEL_WORDS: Record<BotLevel, string> = { off: 'off', use: 'use (chat, answers, reading)', full: 'full' }
-/** Which threads a device's agents may change, as Limits names it. */
-const AGENT_REACH_WORDS: Record<AgentReach, string> = { none: 'none', launched: 'only threads they started', all: 'all threads' }
-
-/**
- * One short line for what a device may do, and every item on or off for its tooltip. A phone keeps the phone API, so
- * its work on threads is not called Works on threads (the grant it never holds).
- */
-export function accessWords(access: DeviceAccess, { phone = false }: { phone?: boolean } = {}): { line: string; detail: string } {
-  const work = phone ? 'Uses threads' : 'Works on threads'
-  const parts = [access.work ? work : access.threads ? 'Reads threads' : '', access.terminal ? 'terminals' : '', access.editor ? 'editor' : '', access.bots !== 'off' ? 'bots' : ''].filter(Boolean)
-  const mode = access.work && access.maxPermissionMode ? `, up to ${describePermissionMode(access.maxPermissionMode)}` : ''
-  const detail = [
-    `Threads: ${access.work ? `${phone ? 'starts and sends to them' : 'works on them'}${mode}` : access.threads ? 'reads them' : 'none'}`,
-    ...(access.work && access.agentReach ? [`Agents change: ${AGENT_REACH_WORDS[access.agentReach]}`] : []),
-    `Terminals: ${access.terminal ? 'on' : 'off'}`,
-    `Editor connections: ${access.editor ? 'on' : 'off'}`,
-    `Bots: ${BOT_LEVEL_WORDS[access.bots]}`
-  ].join('\n')
-  // Agents that may change no thread is the one limit a person working there would not expect.
-  if (access.work && access.agentReach === 'none') parts.push('agents read only')
-  return { line: parts.length ? parts.join(' · ') : 'Nothing', detail }
 }
 
 /** Hover text: the connection in use and every known route with its last result. */

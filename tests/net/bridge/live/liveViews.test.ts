@@ -145,6 +145,7 @@ function setup(devices: number) {
     inbound.add(link.inbound)
     new EngineHost(link.inbound, {
       gate: () => undefined,
+      allowed: () => ({ level: 'full', isMe: true }),
       check: () => undefined,
       caller: () => ({ node, grant: 'grant' }) as never,
       revoked: () => new AbortController().signal,

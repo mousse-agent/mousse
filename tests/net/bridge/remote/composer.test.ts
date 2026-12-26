@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -107,6 +107,27 @@ describe('remote composer methods', () => {
       'queue.promoteToSteer'
     ] as const)
       expect(BRIDGE_REMOTE_METHODS[method]).toEqual({ capability: 'chat', mutating: true })
+  })
+
+  it('says the default mode a new chat starts in: its project\'s own, else the profile\'s', async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-composer-default-')))
+    const mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    resources.push(() => rmSync(home, { recursive: true, force: true }), () => mms.stop())
+    mms.settings.set({ permissions: { ...mms.settings.get().permissions, defaultMode: 'accept_edits' } })
+    const [own, plain] = ['own', 'plain'].map((name) => {
+      mkdirSync(join(home, name))
+      return mms.projects.openProject(join(home, name)).id
+    })
+    mms.projects.setSettings(own!, { permissionMode: 'full' })
+    const thread = mms.threads.createThread('In it', own)
+    const backend = new MmsRemoteBackend(mms)
+    const defaultMode = async (params: Record<string, unknown>) =>
+      ((await backend.execute('composer.options', params)) as { permission: { defaultMode: string } }).permission.defaultMode
+    expect(await defaultMode({ projectId: own })).toBe('full')
+    expect(await defaultMode({ projectId: plain })).toBe('accept_edits')
+    expect(await defaultMode({})).toBe('accept_edits')
+    // A thread that is there already has its mode, or the profile's.
+    expect(await defaultMode({ threadId: thread.id })).toBe('accept_edits')
   })
 
   it('validates modes, attachments, model selections and image chunks', () => {
@@ -495,7 +516,7 @@ describe('remote composer methods on a real profile', () => {
 
   it('a remote Stop with no run of its own ends a turn someone else is running, as the window\'s Stop does', async () => {
     const stopped: Array<[string, unknown]> = []
-    const backend: RemoteBackendPort = { ...idleBackend, stop: async (threadId, options) => { stopped.push([threadId, options]); return { ok: true } } }
+    const backend: RemoteBackendPort = { ...idleBackend, stop: async (threadId, _starter, options) => { stopped.push([threadId, options]); return { ok: true } } }
     const api = new RemoteApi(backend, clock)
     resources.push(() => api.close())
     // The desktop user's (or a CLI's, channel's, schedule's) turn is live: the device's Stop stops the thread all the same.
@@ -512,7 +533,7 @@ describe('remote composer methods on a real profile', () => {
     const backend = new MmsRemoteBackend(mms)
     const thread = mms.threads.createThread('Seen run')
     expect((backend.snapshot(thread.id) as { activeTurn: { runId?: string } }).activeTurn.runId).toBeUndefined()
-    const sent = await mms.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'seen-run', source: 'gui' })
+    const sent = await mms.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'seen-run', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     mms.runEngine.markStarting(sent.runId)
     mms.runEngine.markRunning(sent.runId)
@@ -520,10 +541,10 @@ describe('remote composer methods on a real profile', () => {
     expect((backend.snapshot(thread.id) as { activeTurn: { runId?: string } }).activeTurn.runId).toBe(sent.runId)
     // A Stop of a run the thread no longer runs (it ended, and this one started since) stops nothing, not even its goal.
     const goal = vi.spyOn(mms.orchestrator.goals, 'stopped')
-    await expect(backend.stop(thread.id, { runId: 'run-gone', key: 'stop-gone' })).resolves.toEqual({ ok: false })
+    await expect(backend.stop(thread.id, 'local', { runId: 'run-gone', key: 'stop-gone' })).resolves.toEqual({ ok: false })
     expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBeFalsy()
     expect(goal).not.toHaveBeenCalled()
-    await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-seen' })).resolves.toEqual({ ok: true })
+    await expect(backend.stop(thread.id, 'local', { runId: sent.runId, key: 'stop-seen' })).resolves.toEqual({ ok: true })
     expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBe(true)
     expect(goal).toHaveBeenCalledWith(thread.id)
   })
@@ -534,7 +555,7 @@ describe('remote composer methods on a real profile', () => {
     const thread = mms.threads.createThread('Held')
     const session = mms.orchestrator.getOrCreateSession(thread.id)
     session.turnAdmitted = true
-    const item = mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { source: 'remote' })
+    const item = mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { starter: 'local', source: 'remote' })
     const list = () => backend.execute('queue.list', { threadId: thread.id }, { caller: phone.node, signal: new AbortController().signal })
     expect(await list()).toEqual({ items: [expect.not.objectContaining({ heldAfterStop: true })] })
     ;(mms.orchestrator as unknown as { holdQueueAfterStop: (session: unknown) => void }).holdQueueAfterStop(session)
@@ -555,28 +576,29 @@ describe('remote composer methods on a real profile', () => {
 
     const session = mms.orchestrator.getOrCreateSession(thread.id)
     session.turnAdmitted = true
-    const run = await mms.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'live-notice', source: 'gui' })
+    const run = await mms.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'live-notice', source: 'gui' })
     if (run.status !== 'accepted') throw new Error('send rejected')
     mms.runEngine.markStarting(run.runId)
     mms.runEngine.markRunning(run.runId)
 
-    const inboxRow = mms.runEngine.inbox.append({ threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'monitor finished' } })
+    const inboxRow = mms.runEngine.inbox.append({ starter: 'local', threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'monitor finished' } })
     const effect = mms.runEngine.outbox.enqueue({ threadId: thread.id, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId: thread.id, text: '<mousse_notice>live</mousse_notice>', inboxIds: [inboxRow.inboxId] } })
     mms.runEngine.inbox.markDelivered([inboxRow.inboxId], effect.effectId)
 
     // 1. Live notice steer (carried + subagentNotice)
     session.activeTurn = { runId: run.runId, abort: new AbortController(), inputClosed: false } as unknown as typeof session.activeTurn
-    expect(mms.orchestrator.steerThread(thread.id, '<mousse_notice>live steer</mousse_notice>', undefined, { inboxIds: [inboxRow.inboxId], effectId: effect.effectId })).toBe(true)
+    expect(mms.orchestrator.steerThread(thread.id, '<mousse_notice>live steer</mousse_notice>', undefined, { inboxIds: [inboxRow.inboxId], effectId: effect.effectId }, undefined, { starter: 'local' })).toBe(true)
     session.activeTurn = null
 
     // 2. Late notice steer
-    const lateRow = mms.runEngine.inbox.append({ threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'late finished' } })
+    const lateRow = mms.runEngine.inbox.append({ starter: 'local', threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'late finished' } })
     const lateEffect = mms.runEngine.outbox.enqueue({ threadId: thread.id, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId: thread.id, text: '<mousse_notice>late</mousse_notice>', inboxIds: [lateRow.inboxId] } })
     mms.runEngine.inbox.markDelivered([lateRow.inboxId], lateEffect.effectId)
     ;(mms.orchestrator as unknown as { enqueueLateSteer: (...args: unknown[]) => void }).enqueueLateSteer(
       thread.id,
       '<mousse_notice>late notice</mousse_notice>',
-      { inboxIds: [lateRow.inboxId], effectId: lateEffect.effectId }
+      { inboxIds: [lateRow.inboxId], effectId: lateEffect.effectId },
+      undefined, undefined, undefined, { starter: 'local' }
     )
 
     // 3. Settle notice
@@ -597,8 +619,8 @@ describe('remote composer methods on a real profile', () => {
     expect(events.flatMap((event) => event.items)).toEqual([])
 
     // A person's queued messages DO appear, and reorderQueue returns only visible items (no internal notices)
-    const first = mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { source: 'remote' })
-    const second = mms.orchestrator.enqueueForThread(thread.id, { content: 'second from me' }, { source: 'remote' })
+    const first = mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { starter: 'local', source: 'remote' })
+    const second = mms.orchestrator.enqueueForThread(thread.id, { content: 'second from me' }, { starter: 'local', source: 'remote' })
     expect((backend.snapshot(thread.id) as { queue: Array<{ content: string }> }).queue.map((item) => item.content)).toEqual(['from me', 'second from me'])
     expect(await backend.execute('queue.list', { threadId: thread.id }, { caller: phone.node, signal: new AbortController().signal })).toMatchObject({
       items: [{ content: 'from me' }, { content: 'second from me' }]

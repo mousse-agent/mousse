@@ -41,6 +41,7 @@ describe('the repeat cap', () => {
   const resume = async (paused: string, source: 'resume' | 'resume_now') => {
     const sent = await f!.engine.dispatch({
       kind: 'send',
+      starter: 'local',
       threadId: 't1',
       clientRequestId: `queue:resume:${paused}:${source}`,
       source,

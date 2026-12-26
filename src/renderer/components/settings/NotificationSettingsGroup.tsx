@@ -121,6 +121,18 @@ export function NotificationSettingsGroup({
           />
         }
       />
+      <SettingsRow
+        title="Group messages"
+        anchor="general-group-notifications"
+        description="New messages in your Groups, except in muted channels."
+        control={
+          <Switch
+            label="Notify for Group messages"
+            checked={notifications.groupMessages !== false}
+            onChange={(groupMessages) => void onUpdate({ notifications: { ...notifications, groupMessages } })}
+          />
+        }
+      />
     </SettingsGroup>
   )
 }

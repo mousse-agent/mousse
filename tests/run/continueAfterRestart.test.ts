@@ -44,7 +44,7 @@ describe('continue after restart (SPEC §16.4)', () => {
     const thread = first.store.createThread('Restart')
     first.orch.setThreadModelOverride(thread.id, PI)
     // A turn is running when the daemon dies.
-    const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
+    const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     first.engine.markStarting(sent.runId)
     first.engine.markRunning(sent.runId)
@@ -106,7 +106,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       const first = phase6Daemon(dir, [pi], { pid: 1 })
       const thread = first.store.createThread('Cut off')
       first.orch.setThreadModelOverride(thread.id, PI)
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
+      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       first.engine.markStarting(sent.runId)
       first.engine.markRunning(sent.runId)
@@ -173,7 +173,7 @@ describe('continue after restart (SPEC §16.4)', () => {
 
     const claimStart = async (d: Phase6Daemon, threadId: string, content: string, reuseLastUser = false) => {
       await d.worker.stop()
-      const sent = await d.engine.dispatch({ kind: 'send', threadId, clientRequestId: 'before-crash', source: 'gui' })
+      const sent = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: 'before-crash', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       d.engine.outbox.enqueue({
         threadId,
@@ -291,7 +291,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       const first = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 1 })
       const thread = first.store.createThread('Uncertain')
       first.orch.setThreadModelOverride(thread.id, PI)
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'bash-1', source: 'gui' })
+      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'bash-1', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       first.engine.markStarting(sent.runId)
       const running = first.engine.markRunning(sent.runId)
