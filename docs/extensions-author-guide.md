@@ -74,6 +74,7 @@ Mousse refuses a package that would be unsafe to unpack on Windows, macOS or Lin
   "version": "1.4.0",
   "publisher": "acme-video",
   "description": "Agentic timeline video editor with live preview",
+  "highlights": ["Cut and arrange clips", "Preview while an agent edits"],
   "engines": { "mousse": ">=0.2.1" },
   "icon": "icon.png",
   "license": "Proprietary",
@@ -141,7 +142,9 @@ Mousse refuses a package that would be unsafe to unpack on Windows, macOS or Lin
 | `engines.mousse` | Space-separated comparators (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`) or `*`. `\|\|` and `1.x` are not supported. |
 | `permissions`    | Everything the package needs (see below). |
 | `contributes`    | The contribution points below. |
-| `icon`, `homepage`, `license`, `description` | Optional. |
+| `description`    | Optional, one plain line for people. It is the extension's line in the list once nothing else needs saying. |
+| `highlights`     | Optional, at most 5 lines of 80 characters: what people can do with it, shown as **What it can do** until it is set up. |
+| `icon`, `homepage`, `license` | Optional. |
 
 ### Contributions
 
@@ -157,7 +160,8 @@ Mousse refuses a package that would be unsafe to unpack on Windows, macOS or Lin
 - **`settings[]`**: `{ key, label, kind, description?, required?, default?, options?, minimum?, maximum?, accounts? }`
   with `kind` one of `string`, `boolean`, `number`, `select`, `secret`, `accounts`. Secret and accounts values are
   stored in Mousse's secret store under `ext.<extensionId>.<key>` and never have a default. See
-  [Accounts](#accounts) for `accounts`.
+  [Accounts](#accounts) for `accounts`. While a `required` setting has no value (an `accounts` setting: no account), the
+  extension's page shows one step to set it up and its row offers **Set up**.
 
 **Environment and headers.** In `env` and `headers`, Mousse expands only `${extensionRoot}` and
 `${secret:<key>}` (a declared secret or accounts setting). `$HOME`, `${PATH}` and `%USERPROFILE%` stay literal text: your server
@@ -252,6 +256,9 @@ Mousse refuses a manifest that contributes something without the permission for 
 | a panel with `summonable: true`                 | `agent:summon-panel` and a `summonDescription` |
 | a panel `connectHosts` entry `cdn.acme.video`   | `network:cdn.acme.video` |
 | a `secret` or `accounts` setting                | `secrets` |
+
+A bundled program can reach any site, so name the ones it uses with `network:<host>` as well: people read them under
+**Details** and before they install.
 
 `workspace:read` and `workspace:write` tell the user your tools read or change files in the thread's project or the
 bot's files folder.
@@ -465,8 +472,8 @@ bot. Turning one off takes effect on the bot's next tool call. Design tools so a
    cd my-extension && chmod 755 bin/* && zip -r ../my-extension.mousse-ext . -x '.*'
    ```
 2. In Mousse, open **Extensions**, then **More extension actions → Install local package…**, and pick the
-   `.mousse-ext` file, or an unpacked folder while you iterate. Mousse validates it exactly as it would a registry download, shows the effective authority, and
-   installs it as **Local** (not vouched for by any registry).
+   `.mousse-ext` file, or an unpacked folder while you iterate. Mousse validates it exactly as it would a registry download, shows in plain words what it does (the exact
+   command under **Show the command**), and installs it as **From a file** (not vouched for by any registry).
 3. Reinstall the same way after each change. A change that widens the effective authority asks for approval again.
 4. If a registry already lists your extension id, Mousse asks you to confirm a developer override before the local
    copy replaces it.

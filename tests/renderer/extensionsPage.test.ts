@@ -11,6 +11,7 @@ import type {
   EffectiveAuthority,
   ExtensionCatalogListing,
   ExtensionConnectionsView,
+  ExtensionSettingContribution,
   ExtensionSummary
 } from '../../src/shared/extensions/types'
 
@@ -24,6 +25,7 @@ const { NavigationRail } = await import('../../src/renderer/components/Navigatio
 const { activeRailPage, escapeLeavesRailPage, openRailPage, sidebarProfileShown, toggleRailPage } = await import('../../src/renderer/lib/railPages')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useCommandRegistry } = await import('../../src/renderer/commands/commandRegistry')
+const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { connectExtensionsStore, useExtensionsStore } = await import('../../src/renderer/stores/extensionsStore')
 
 const NO_AUTHORITY: EffectiveAuthority = { permissions: [], localCommands: [], remoteOrigins: [], secretSlots: [], panelCapabilities: [], summonablePanels: [] }
@@ -57,7 +59,9 @@ const studio = (over: Partial<ExtensionSummary['record']> = {}): ExtensionSummar
     updatedAt: '2026-12-01T00:00:00.000Z',
     ...over
   },
-  connectedBotIds: []
+  connectedBotIds: [],
+  missingSettings: [],
+  accounts: []
 })
 
 const cutterListing: ExtensionCatalogListing = {
@@ -71,17 +75,18 @@ const notesListing: ExtensionCatalogListing = {
   registryId: 'official',
   entry: { id: 'acme.notes', publisher: 'acme', name: 'Notes', summary: 'Keeps meeting notes.', categories: ['Writing'], versions: [] },
   publisher: { id: 'acme', displayName: 'Acme', trustTier: 'official' },
-  resolved: { version: '1.0.0', target: 'universal', effectiveAuthority: NO_AUTHORITY },
+  resolved: { version: '1.0.0', target: 'linux-x64', effectiveAuthority: cutterAuthority },
   revoked: false
 }
 
 function fakeExtensions(installed: ExtensionSummary[]) {
+  useBotsStore.setState({ bots: [], loaded: true })
   let connections: ExtensionConnectionsView = {
     extensionId: 'acme.studio',
     threadPolicy: 'all',
     projectOverrides: [],
     mutedThreadIds: [],
-    bots: [{ botId: 'b-garden', name: 'Garden', connected: false, disabled: false }]
+    bots: [{ botId: 'b-garden', name: 'Garden', connected: true }, { botId: 'b-kai', name: 'Kai', connected: false }]
   }
   const api = {
     list: vi.fn(async () => ({ extensions: installed, registries: [] })),
@@ -92,7 +97,7 @@ function fakeExtensions(installed: ExtensionSummary[]) {
     update: vi.fn(async () => ({ generation: 8 })),
     setEnabled: vi.fn(async () => ({ generation: 8 })),
     rollback: vi.fn(),
-    uninstall: vi.fn(),
+    uninstall: vi.fn(async () => ({ generation: 8 })),
     addRegistry: vi.fn(),
     removeRegistry: vi.fn(),
     connections: vi.fn(async () => connections),
@@ -121,7 +126,7 @@ let root: Root
 let disconnect: () => void = () => undefined
 
 beforeEach(() => {
-  useAppStore.setState({ ...closed, extensionsInitialId: null, threadsSidebarOpen: true })
+  useAppStore.setState({ ...closed, threadsSidebarOpen: true })
   useCommandRegistry.setState({ overlays: [] })
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -213,16 +218,25 @@ describe('Extensions page', () => {
     expect(host.querySelector('[data-extension-id="acme.studio"]')).toBeNull()
   })
 
-  it('reviews an install, warns about the local program, and approves exactly the authority shown', async () => {
+  /** The review of one marketplace install, as text without the folded commands. */
+  const review = async (id: string) => {
+    await click(host.querySelector(`[data-listing-id="${id}"] [data-action="install"]`)!)
+    const shown = dialog()!.cloneNode(true) as HTMLElement
+    for (const folded of shown.querySelectorAll('[hidden]')) folded.remove()
+    return shown
+  }
+
+  it('reviews an install from a publisher Mousse doesn’t know: one warning, the exact command on request, and it approves exactly that', async () => {
     const api = await mount([])
-    await click(host.querySelector('[data-listing-id="acme.cutter"] [data-action="install"]')!)
-    const review = dialog()!
-    expect(review.textContent).toContain('Runs a local program on your computer')
-    expect(review.textContent).toContain('${extensionRoot}/bin/render --stdio')
-    expect(review.textContent).toContain('api.cutter.dev')
+    const shown = await review('acme.cutter')
+    expect(shown.querySelector('[role="note"]')!.textContent).toBe('This can run programs on your computer. Only install it if you trust who made it.')
+    expect(shown.textContent).toContain('Connects to api.cutter.dev')
+    expect(shown.textContent).not.toContain('${extensionRoot}')
+    await click(dialog()!.querySelector('.settings-more-btn')!)
+    expect(dialog()!.querySelector('.settings-more-body:not([hidden])')!.textContent).toBe('${extensionRoot}/bin/render --stdio')
     expect(api.install).not.toHaveBeenCalled()
 
-    await click(review.querySelector('[data-action="confirm-install"]')!)
+    await click(dialog()!.querySelector('[data-action="confirm-install"]')!)
     await flush()
     expect(api.install).toHaveBeenCalledWith({
       source: 'registry',
@@ -234,25 +248,175 @@ describe('Extensions page', () => {
     expect(dialog()).toBeNull()
   })
 
-  it('turning an installed extension off sends the generation the page read', async () => {
+  it('an official install that runs a program says so calmly, with the same command to read', async () => {
+    await mount([])
+    const shown = await review('acme.notes')
+    expect(shown.querySelector('[role="note"]')).toBeNull()
+    expect(shown.textContent).toContain('Runs as a program on this computer')
+    expect(dialog()!.textContent).toContain('${extensionRoot}/bin/render --stdio')
+  })
+
+  it('an update that asks for more waits, and its review says only what is new', async () => {
+    const before = { ...cutterAuthority, permissions: ['mcp:local-process' as const], remoteOrigins: [] }
+    const none = { permissions: [], localCommands: [], remoteOrigins: [], secretSlots: [], panelCapabilities: [], summonablePanels: [] }
+    const pending = { version: '1.3.0', target: 'linux-x64' as const, sha256: 'b'.repeat(64), approvedAuthority: cutterAuthority,
+      authorityDiff: { widened: true, added: { ...none, remoteOrigins: ['https://api.cutter.dev'] }, changed: { localCommands: cutterAuthority.localCommands, panelCapabilities: [] }, removed: none } }
+    const api = await mount([studio({ status: 'update-pending-approval', approvedAuthority: before, pendingUpdate: pending })])
+    expect(line()).toBe('An update is waiting for your OK')
+    await rowMenu('update')
+    expect([...dialog()!.querySelectorAll('[data-authority]')].map((row) => row.firstChild!.textContent)).toEqual(['Changes the program it runs on this computer', 'Connects to api.cutter.dev'])
+    await click(dialog()!.querySelector('[data-action="confirm-install"]')!)
+    await flush()
+    expect(api.update).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, approvedAuthority: cutterAuthority, expectedSha256: 'b'.repeat(64) })
+  })
+
+  const installedRow = () => host.querySelector<HTMLElement>('[data-extension-id="acme.studio"]')!
+  const line = () => host.querySelector('[data-extension-status]')?.textContent
+  const page = () => host.querySelector('[data-extension-detail="acme.studio"]')
+  const rowMenu = async (name: string, row: HTMLElement = installedRow()) => {
+    await click(row.querySelector('[aria-haspopup="menu"]')!)
+    await click(document.querySelector(`[role="menu"] [data-action="${name}"]`)!)
+    await flush()
+  }
+  const settings = (...list: ExtensionSettingContribution[]) => ({ manifest: { ...studio().record.manifest, highlights: ['Cut clips'], contributes: { settings: list } } })
+  const key: ExtensionSettingContribution = { key: 'apiKey', label: 'API key', kind: 'secret', required: true }
+  const accountsSetting: ExtensionSettingContribution = { key: 'accounts', label: 'Accounts', kind: 'accounts', required: true, accounts: { appPassword: {} } }
+  const account = (email: string, status?: 'ok' | 'needs_sign_in') => ({ email, method: 'app-password' as const, isDefault: false, addedAt: 'a', ...(status ? { status } : {}) })
+
+  it.each<[string, ExtensionSummary, string, boolean]>([
+    ['nothing to set up', studio(), 'Edits video with agents.', false],
+    ['nothing to set up and no description', { ...studio({ manifest: { ...studio().record.manifest, description: undefined } }), publisherName: 'Acme' }, 'Made by Acme', false],
+    ['a missing key', { ...studio(settings(key)), missingSettings: ['apiKey'] }, 'Not connected yet', true],
+    ['a saved key, which nothing checked', studio(settings(key)), 'Edits video with agents.', false],
+    ['a missing choice', { ...studio(settings({ key: 'region', label: 'Region', kind: 'string', required: true })), missingSettings: ['region'] }, 'Not set up yet', true],
+    ['no account', { ...studio(settings(accountsSetting)), missingSettings: ['accounts'] }, 'Not connected yet', true],
+    ['turned off with no account', { ...studio({ ...settings(accountsSetting), status: 'disabled' }), missingSettings: ['accounts'] }, 'Not connected yet', false],
+    ['one account', { ...studio(settings(accountsSetting)), accounts: [account('me@gmail.com')] }, 'me@gmail.com', false],
+    ['three accounts', { ...studio(settings(accountsSetting)), accounts: [account('a@x.io'), account('b@x.io', 'ok'), account('c@x.io')] }, '3 accounts', false],
+    ['its account stopped', { ...studio(settings(accountsSetting)), accounts: [account('me@gmail.com', 'needs_sign_in')] }, 'Stopped working', false],
+    ['one of its accounts stopped', { ...studio(settings(accountsSetting)), accounts: [account('a@x.io'), account('b@x.io', 'needs_sign_in')] }, 'b@x.io stopped working', false],
+    ['it failed', studio({ status: 'failed', failure: { code: 'start', message: 'The program didn’t start.' } }), 'The program didn’t start.', false],
+    ['withdrawn', studio({ status: 'revoked', revocation: { reason: 'Malware', revokedAt: 'a' } }), 'Withdrawn: Malware', false]
+  ])('the status line with %s', async (_kind, summary, text, setUp) => {
+    await mount([summary])
+    expect(line()).toBe(text)
+    expect(installedRow().querySelector('[data-action="set-up"]') !== null).toBe(setUp)
+  })
+
+  it('the gear, the row and Set up open its page; its switch and ⋯ do not', async () => {
+    const api = await mount([{ ...studio(settings(key)), missingSettings: ['apiKey'] }])
+    const back = () => click(host.querySelector('.extension-back')!)
+    for (const selector of ['[data-action="open-extension"]', '[data-extension-status]', '[data-action="set-up"]']) {
+      await click(installedRow().querySelector(selector)!)
+      expect(page()).not.toBeNull()
+      await back()
+    }
+    await click(installedRow().querySelector('[role="switch"]')!)
+    await flush()
+    expect(api.setEnabled).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, enabled: false })
+    await rowMenu('uninstall')
+    expect(page()).toBeNull()
+    await click(dialog()!.querySelector('[data-action="confirm-uninstall"]')!)
+    await flush()
+    expect(api.uninstall).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, removeData: false })
+  })
+
+  it('Update is in ⋯ only when there is one', async () => {
     const api = await mount([studio()])
-    await click(host.querySelector('[data-extension-id="acme.studio"] [role="switch"]')!)
+    await click(installedRow().querySelector('[aria-haspopup="menu"]')!)
+    expect(document.querySelector('[role="menu"]')!.textContent).toBe('Uninstall')
+    await click(installedRow().querySelector('[aria-haspopup="menu"]')!)
+    await act(async () => useExtensionsStore.setState({ installed: [{ ...studio(), availableUpdate: { version: '1.3.0', authorityDiff: {} as never } }] }))
+    await rowMenu('update')
+    expect(api.update).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7 })
+  })
+
+  it('in the Marketplace an installed one has the gear and ⋯, and the rest Install', async () => {
+    const api = await mount([studio()])
+    api.catalog.mockResolvedValue({ listings: [cutterListing, { ...notesListing, entry: { ...notesListing.entry, id: 'acme.studio', name: 'Studio' } }], staleRegistryIds: [] })
+    await click(radio('Marketplace'))
+    await flush()
+    const row = host.querySelector<HTMLElement>('[data-listing-id="acme.studio"]')!
+    expect(row.querySelector('[data-action="install"]')).toBeNull()
+    expect(host.querySelector('[data-listing-id="acme.cutter"] [data-action="install"]')).not.toBeNull()
+    await rowMenu('uninstall', row)
+    expect(dialog()!.textContent).toContain('Uninstall Studio?')
+    await click(dialog()!.querySelector('.modal-close')!)
+    await click(row.querySelector('[data-action="open-extension"]')!)
+    expect(page()).not.toBeNull()
+  })
+
+  it('after an install that needs setting up, its page opens; one that needs nothing stays in the list', async () => {
+    const installed: ExtensionSummary[] = []
+    await mount(installed)
+    const install = async (id: string, summary: ExtensionSummary) => {
+      await click(radio('Marketplace'))
+      await flush()
+      await click(host.querySelector(`[data-listing-id="${id}"] [data-action="install"]`)!)
+      installed.push({ ...summary, record: { ...summary.record, extensionId: id } })
+      await click(dialog()!.querySelector('[data-action="confirm-install"]')!)
+      await flush()
+    }
+    await install('acme.notes', studio())
+    expect(host.querySelector('[data-extension-detail]')).toBeNull()
+    await install('acme.cutter', { ...studio(settings(key)), missingSettings: ['apiKey'] })
+    expect(host.querySelector('[data-extension-detail="acme.cutter"]')).not.toBeNull()
+  })
+
+  it('a page that needs a key leads to its field, says what it can do, and hides who can use it until then', async () => {
+    const api = await mount([{ ...studio(settings(key)), missingSettings: ['apiKey'] }])
+    await click(installedRow())
+    await flush()
+    expect(page()!.textContent).toContain('Add your key to start')
+    expect(page()!.textContent).toContain('Cut clips')
+    expect(page()!.textContent).not.toContain('Who can use it')
+    expect(page()!.querySelector('input')).toBeNull()
+    await click(page()!.querySelector('[data-action="set-up"]')!)
+    expect(document.activeElement).toBe(page()!.querySelector('input'))
+
+    api.list.mockResolvedValue({ extensions: [studio(settings(key))], registries: [] })
+    await act(async () => useExtensionsStore.getState().refresh())
+    await flush()
+    expect(page()!.textContent).toContain('Who can use it')
+    expect(page()!.textContent).not.toContain('Cut clips')
+  })
+
+  it('its page has the switch and only the bots that have it; + gives it to another, and one switched off stays in place', async () => {
+    const api = await mount([studio()])
+    await click(installedRow())
+    await flush()
+    const bot = (id: string) => page()!.querySelector<HTMLButtonElement>(`[data-bot-id="${id}"] [role="switch"]`)
+    expect(bot('b-garden')!.getAttribute('aria-checked')).toBe('true')
+    expect(bot('b-kai')).toBeNull()
+
+    await click(page()!.querySelector('[aria-label="Add a bot"]')!)
+    expect(document.querySelector('[role="menu"]')!.textContent).toBe('Kai')
+    await click(document.querySelector('[data-action="add-bot-b-kai"]')!)
+    await flush()
+    expect(api.setConnection).toHaveBeenCalledWith({ extensionId: 'acme.studio', kind: 'bot', botId: 'b-kai', connected: true })
+    expect(bot('b-kai')!.getAttribute('aria-checked')).toBe('true')
+    expect(page()!.querySelector('[aria-label="Add a bot"]')).toBeNull()
+
+    await click(bot('b-garden')!)
+    await flush()
+    expect(api.setConnection).toHaveBeenCalledWith({ extensionId: 'acme.studio', kind: 'bot', botId: 'b-garden', connected: false })
+    expect(bot('b-garden')!.getAttribute('aria-checked')).toBe('false')
+    await click(host.querySelector('.extension-back')!)
+    await click(installedRow())
+    await flush()
+    expect(bot('b-garden')).toBeNull()
+
+    await click(page()!.querySelector('.extension-detail-actions [role="switch"]')!)
     await flush()
     expect(api.setEnabled).toHaveBeenCalledWith({ extensionId: 'acme.studio', expectedGeneration: 7, enabled: false })
   })
 
-  it('an extension page lists bots, and a bot switch connects that bot', async () => {
-    const api = await mount([studio()])
-    await click(host.querySelector('[data-extension-id="acme.studio"] .extension-row-open')!)
+  it('Details are plain words: no paths, slots or inner names', async () => {
+    await mount([studio({ approvedAuthority: { ...cutterAuthority, permissions: [...cutterAuthority.permissions, 'skills', 'secrets'], secretSlots: ['apiKey'] } })])
+    await click(installedRow())
     await flush()
-    expect(api.connections).toHaveBeenCalledWith({ extensionId: 'acme.studio' })
-    const botSwitch = () => host.querySelector<HTMLButtonElement>('[data-bot-id="b-garden"] [role="switch"]')!
-    expect(botSwitch().getAttribute('aria-checked')).toBe('false')
-
-    await click(botSwitch())
-    await flush()
-    expect(api.setConnection).toHaveBeenCalledWith({ extensionId: 'acme.studio', kind: 'bot', botId: 'b-garden', connected: true })
-    expect(botSwitch().getAttribute('aria-checked')).toBe('true')
+    const rows = [...page()!.querySelectorAll('.settings-advanced .settings-item')].map((row) => row.textContent)
+    expect(rows).toEqual(['Runs as a program on this computer', 'Connects to api.cutter.dev', 'Keeps what you enter on this computer', 'Adds a side panel', 'Adds instructions for your agents', 'Version1.2.0'])
   })
 })
 

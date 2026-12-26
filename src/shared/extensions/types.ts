@@ -231,6 +231,8 @@ export interface ExtensionManifest {
   version: string
   publisher: string
   description?: string
+  /** What people can do with it, at most 5 short plain lines: "What it can do" on its page before it is set up. */
+  highlights?: string[]
   /** `engines.mousse` is a range `satisfiesEngineRange` understands, e.g. `>=0.2.1`. */
   engines: { mousse: string }
   permissions: ExtensionPermission[]
@@ -617,6 +619,12 @@ export interface ExtensionSummary {
   availableUpdate?: { version: string; authorityDiff: EffectiveAuthorityDiff }
   /** Bots this extension is connected to (from `BotManifest.extensions`). */
   connectedBotIds: string[]
+  /** Its required settings without a value (`accounts`: none connected): it isn't set up yet. */
+  missingSettings: string[]
+  /** The accounts of its `accounts` setting, each with the last answer about it. */
+  accounts: ExtensionAccountRow[]
+  /** Its publisher's name in the catalog it came from. */
+  publisherName?: string
   /** Validated logo data URL from the installed package or its cached catalog listing. */
   iconDataUrl?: string
   /** Number of preview screenshots available to load for this extension. */
@@ -724,7 +732,7 @@ export interface ExtensionConnectionsView {
   threadPolicy: ExtensionThreadPolicy
   projectOverrides: Array<{ projectId: string; enabled: boolean }>
   mutedThreadIds: string[]
-  bots: Array<{ botId: string; name: string; connected: boolean; disabled: boolean }>
+  bots: Array<{ botId: string; name: string; connected: boolean }>
 }
 
 export type ExtensionSetConnectionRequest =

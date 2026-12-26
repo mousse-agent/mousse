@@ -1,17 +1,18 @@
 import { useEffect, useId, useState } from 'react'
 import type { ExtensionAccountsSpec, ExtensionSettingContribution, ExtensionSummary, ExtensionThreadPolicy } from '../../../shared/extensions/types'
-import { AlertTriangle, ArrowLeft, Bot, MessageSquare, RotateCcw, Settings, Shield } from '../../lib/icons'
+import { ArrowLeft, Check, Plus } from '../../lib/icons'
 import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
+import { BotFace } from '../bots/face/BotFace'
+import { RowMenu } from '../integrations/RowMenu'
 import { ConfirmRemoveButton } from '../settings/IconButtons'
 import { SecretRow } from '../settings/SecretRow'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { Checkbox } from '../ui/Tick'
-import { ExtensionAccountsGroup } from './ExtensionAccountsGroup'
-import { ExtensionInstallModal } from './ExtensionInstallModal'
+import { ConnectDialog, ExtensionAccountsGroup } from './ExtensionAccountsGroup'
 import { ExtensionScreenshotStrip } from './ExtensionScreenshots'
-import { describeAuthority, describeContributions, ExtensionLogo, statusLabel, TrustBadge } from './extensionUi'
+import { ExtensionDetails, ExtensionLogo, ExtensionMenu, extensionProblem, ExtensionSwitch, MadeBy, missingSettingsOf, useExtensionBots, type ExtensionActions } from './extensionUi'
 
 const THREAD_POLICY_OPTIONS: Array<{ value: ExtensionThreadPolicy; label: string }> = [
   { value: 'all', label: 'All threads' },
@@ -19,81 +20,91 @@ const THREAD_POLICY_OPTIONS: Array<{ value: ExtensionThreadPolicy; label: string
   { value: 'off', label: 'Off' }
 ]
 
-/** One installed extension: what it is, where it is on, its settings and what it may do. */
-export function ExtensionDetailView({ summary, onBack }: { summary: ExtensionSummary; onBack: () => void }) {
+type AccountsSetting = ExtensionSettingContribution & { accounts: ExtensionAccountsSpec }
+const isAccountsSetting = (setting: ExtensionSettingContribution | undefined): setting is AccountsSetting => setting?.kind === 'accounts' && Boolean(setting.accounts)
+const settingInputId = (extensionId: string, key: string) => `extension-setting-${extensionId}-${key}`
+
+/**
+ * One installed extension. Until its required settings have a value: one card with the next step, what it can do, and
+ * Details. After that: its accounts, who can use it, its settings and Details.
+ */
+export function ExtensionDetailView({ summary, actions, error, onBack }: { summary: ExtensionSummary; actions: ExtensionActions; error: string | null; onBack: () => void }) {
   const { record } = summary
-  const extensionId = record.extensionId
-  const update = useExtensionsStore((s) => s.update)
-  const rollback = useExtensionsStore((s) => s.rollback)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [reviewing, setReviewing] = useState(false)
-  const [uninstalling, setUninstalling] = useState(false)
-  const status = statusLabel(record.status)
+  const { extensionId, manifest } = record
+  const [filling, setFilling] = useState(false)
 
-  const run = async (task: () => Promise<unknown>) => {
-    setBusy(true)
-    setError(null)
-    try { await task() } catch (cause) { setError(extensionErrorText(cause)) } finally { setBusy(false) }
-  }
-
-  const allSettings = record.manifest.contributes?.settings ?? []
-  const accountSettings = allSettings.filter((setting): setting is ExtensionSettingContribution & { accounts: ExtensionAccountsSpec } => setting.kind === 'accounts' && Boolean(setting.accounts))
-  const settingsSpec = allSettings.filter((setting) => setting.kind !== 'accounts')
-  const permissions = [...describeAuthority(record.approvedAuthority), ...describeContributions(record.manifest)]
-  const canUpdate = record.source.kind === 'registry' && Boolean(summary.availableUpdate) && record.status !== 'revoked' && record.status !== 'update-pending-approval'
+  const settings = manifest.contributes?.settings ?? []
+  const accounts = settings.find(isAccountsSetting)
+  const others = settings.filter((setting) => setting.kind !== 'accounts')
+  const missing = missingSettingsOf(summary)
+  const problem = extensionProblem(summary)
+  const highlights = manifest.highlights ?? []
+  // The step leads to the fields; they stay until every one that is needed is filled in.
+  const showFields = missing.length === 0 || (filling && missing[0]!.kind !== 'accounts')
+  useEffect(() => { if (filling && missing[0]) document.getElementById(settingInputId(extensionId, missing[0].key))?.focus() }, [filling]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return <div className="extension-detail" data-extension-detail={extensionId}>
     <button type="button" className="settings-btn extension-back" onClick={onBack}><ArrowLeft size={14} />Extensions</button>
     <header className="extension-detail-head">
-      <ExtensionLogo src={summary.iconDataUrl} size="lg" name={record.manifest.name} />
+      <ExtensionLogo src={summary.iconDataUrl} size="lg" name={manifest.name} />
       <div className="extension-detail-title">
-        <h2 className="settings-page-title">{record.manifest.name}</h2>
-        <span className="extension-detail-meta">
-          <span className="extension-publisher">{record.manifest.publisher} <TrustBadge tier={record.trustTier} /></span> · {record.version}
-          {status && <span className={`settings-status-${status.tone} extension-status`} title={record.failure?.message ?? record.revocation?.reason}> · {status.text}</span>}
-        </span>
+        <h2 className="settings-page-title">{manifest.name}</h2>
+        <MadeBy publisher={summary.publisherName ?? manifest.publisher} tier={record.trustTier} />
       </div>
       <div className="extension-detail-actions">
-        {record.status === 'update-pending-approval' && record.pendingUpdate && <button type="button" className="settings-btn" data-action="review-update" disabled={busy} onClick={() => setReviewing(true)}>Review update</button>}
-        {canUpdate && <button type="button" className="settings-btn" data-action="update" disabled={busy}
-          onClick={() => void run(() => update({ extensionId, expectedGeneration: record.generation }))}>Update to {summary.availableUpdate!.version}</button>}
-        {record.rollback && <button type="button" className="settings-icon-btn" data-action="rollback" disabled={busy} title={`Go back to ${record.rollback.version}`} aria-label={`Go back to ${record.rollback.version}`}
-          onClick={() => void run(() => rollback({ extensionId, expectedGeneration: record.generation }))}><RotateCcw size={14} /></button>}
-        <button type="button" className="settings-btn danger" data-action="uninstall" disabled={busy} onClick={() => setUninstalling(true)}>Uninstall</button>
+        <ExtensionMenu summary={summary} actions={actions} page />
+        <ExtensionSwitch summary={summary} actions={actions} />
       </div>
     </header>
-    {record.manifest.description && <p className="extension-detail-desc">{record.manifest.description}</p>}
-    <ExtensionScreenshotStrip
-      extensionId={extensionId}
-      name={record.manifest.name}
-      expectedCount={summary.screenshotCount ?? record.manifest.screenshots?.length ?? 0}
-      flush
-    />
+    {manifest.description && <p className="extension-detail-desc">{manifest.description}</p>}
+    {problem && <p className={`extension-detail-problem settings-status-${problem.tone}`} role="status">
+      {problem.text}
+      {record.status === 'update-pending-approval' && <button type="button" className="settings-btn" data-action="review-update" onClick={() => actions.update(summary)}>See what’s new</button>}
+    </p>}
     {error && <p className="settings-status-bad" role="alert">{error}</p>}
 
-    {accountSettings.map((setting) => <ExtensionAccountsGroup key={setting.key} extensionId={extensionId} extensionName={record.manifest.name} setting={setting} />)}
-    <ConnectionsGroup extensionId={extensionId} />
-    {settingsSpec.length > 0 && <SettingsSection extensionId={extensionId} spec={settingsSpec} />}
-    {permissions.length > 0 && <SettingsGroup title="Permissions" icon={Shield}>
-      {permissions.map((line) => <SettingsRow key={line.key} data-authority={line.key}
-        title={<span className={line.tone === 'danger' ? 'settings-status-bad extension-danger-line' : undefined}>
-          {line.tone === 'danger' && <AlertTriangle size={14} aria-hidden="true" />}{line.text}
-        </span>}
-        description={line.detail ? <span className="extension-line" title={line.detail}>{line.detail}</span> : undefined} />)}
+    {missing.length > 0 && !showFields && <SetupCard summary={summary} missing={missing} onFill={() => setFilling(true)} />}
+    {accounts && (missing.length === 0 || summary.accounts.length > 0) && <ExtensionAccountsGroup extensionId={extensionId} extensionName={manifest.name} setting={accounts} />}
+    {missing.length === 0 && <WhoCanUseIt extensionId={extensionId} />}
+    {others.length > 0 && showFields && <SettingsSection extensionId={extensionId} spec={others} />}
+    {missing.length > 0 && highlights.length > 0 && <SettingsGroup title="What it can do" className="extension-highlights">
+      <ul>{highlights.map((line) => <li key={line}><Check size={14} strokeWidth={2} aria-hidden="true" />{line}</li>)}</ul>
     </SettingsGroup>}
-
-    {reviewing && <ExtensionInstallModal target={{ kind: 'update', summary }} onClose={() => setReviewing(false)} />}
-    {uninstalling && <UninstallModal summary={summary} onClose={() => setUninstalling(false)} onDone={onBack} />}
+    <ExtensionDetails authority={record.approvedAuthority} version={record.version}>
+      <ExtensionScreenshotStrip extensionId={extensionId} name={manifest.name} expectedCount={summary.screenshotCount ?? 0} flush />
+    </ExtensionDetails>
   </div>
 }
 
-function ConnectionsGroup({ extensionId }: { extensionId: string }) {
+/** The one thing to do before it can be used: connect an account, or fill in its keys. */
+function SetupCard({ summary, missing, onFill }: { summary: ExtensionSummary; missing: ExtensionSettingContribution[]; onFill: () => void }) {
+  const [connecting, setConnecting] = useState(false)
+  const { extensionId, manifest: { name }, status } = summary.record
+  const next = missing[0]!
+  const off = status === 'disabled' && next.kind === 'accounts'
+  const [title, button] = next.kind === 'accounts' ? [`Connect your ${name} to start`, `Connect ${name}`]
+    : missing.some((setting) => setting.kind !== 'secret') ? ['Set it up to start', 'Set up']
+      : missing.length === 1 ? ['Add your key to start', 'Add key'] : ['Add your keys to start', 'Add keys']
+  return <section className="extension-setup" aria-label={title}>
+    <div className="extension-setup-text">
+      <h3>{title}</h3>
+      <p>{off ? 'Turn it on first.' : 'Then choose which bots can use it.'}</p>
+    </div>
+    <button type="button" className="btn btn-primary" data-action="set-up" disabled={off} onClick={() => (next.kind === 'accounts' ? setConnecting(true) : onFill())}>{button}</button>
+    {connecting && isAccountsSetting(next) && <ConnectDialog extensionId={extensionId} extensionName={name} settingKey={next.key} spec={next.accounts} onClose={() => setConnecting(false)} />}
+  </section>
+}
+
+/** The bots that have it, each with a switch, and the threads it is on in. + gives it to another bot. */
+function WhoCanUseIt({ extensionId }: { extensionId: string }) {
   const view = useExtensionsStore((s) => s.connections[extensionId])
   const loadConnections = useExtensionsStore((s) => s.loadConnections)
   const setConnection = useExtensionsStore((s) => s.setConnection)
+  const known = useExtensionBots()
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<string | null>(null)
+  /** Bots switched off here stay in place until the page is left, so a slip is one click to undo. */
+  const [switchedOff, setSwitchedOff] = useState<readonly string[]>([])
   const threadsId = useId()
   useEffect(() => { loadConnections(extensionId).catch((cause) => setError(extensionErrorText(cause))) }, [extensionId, loadConnections])
 
@@ -102,25 +113,31 @@ function ConnectionsGroup({ extensionId }: { extensionId: string }) {
     setError(null)
     try { await task() } catch (cause) { setError(extensionErrorText(cause)) } finally { setPending(null) }
   }
+  const connect = (botId: string, connected: boolean) => {
+    if (!connected) setSwitchedOff((ids) => [...ids, botId])
+    void change(botId, () => setConnection({ extensionId, kind: 'bot', botId, connected }))
+  }
 
-  return <>
-    <SettingsGroup title="Connections" icon={MessageSquare}>
-      <SettingsRow title="Threads" titleId={threadsId} control={<Select
-        ariaLabelledBy={threadsId}
-        value={view?.threadPolicy}
-        disabled={!view || pending === 'threads'}
-        options={THREAD_POLICY_OPTIONS}
-        onChange={(threadPolicy) => void change('threads', () => setConnection({ extensionId, kind: 'threadPolicy', threadPolicy }))}
-      />} />
-      {error && <p className="settings-status-bad extension-group-line" role="alert">{error}</p>}
-    </SettingsGroup>
-    <SettingsGroup title="Bots" icon={Bot}>
-      {view && view.bots.length === 0 && <p className="settings-muted extension-group-line">No bots yet.</p>}
-      {view?.bots.map((bot) => <SettingsRow key={bot.botId} data-bot-id={bot.botId} title={bot.name} disabled={bot.disabled}
-        control={<Switch checked={bot.connected} label={bot.name} disabled={bot.disabled || pending === bot.botId}
-          onChange={(connected) => void change(bot.botId, () => setConnection({ extensionId, kind: 'bot', botId: bot.botId, connected }))} />} />)}
-    </SettingsGroup>
-  </>
+  const bots = view?.bots ?? []
+  const has = bots.filter((bot) => bot.connected || switchedOff.includes(bot.botId))
+  const more = bots.filter((bot) => !has.includes(bot))
+  return <SettingsGroup title="Who can use it"
+    action={more.length > 0 ? <RowMenu label="Add a bot" icon={Plus} disabled={pending !== null} items={more.map((bot) => ({ label: bot.name, action: `add-bot-${bot.botId}`, onSelect: () => connect(bot.botId, true) }))} /> : undefined}>
+    {has.map((bot) => {
+      const look = known.find((row) => row.id === bot.botId)?.look
+      return <SettingsRow key={bot.botId} data-bot-id={bot.botId} title={bot.name}
+        leading={look ? <BotFace look={look} state="idle" size={28} view="head" still /> : undefined}
+        control={<Switch checked={bot.connected} label={bot.name} disabled={pending === bot.botId} onChange={(connected) => connect(bot.botId, connected)} />} />
+    })}
+    <SettingsRow title="Threads" titleId={threadsId} control={<Select
+      ariaLabelledBy={threadsId}
+      value={view?.threadPolicy}
+      disabled={!view || pending === 'threads'}
+      options={THREAD_POLICY_OPTIONS}
+      onChange={(threadPolicy) => void change('threads', () => setConnection({ extensionId, kind: 'threadPolicy', threadPolicy }))}
+    />} />
+    {error && <p className="settings-status-bad extension-group-line" role="alert">{error}</p>}
+  </SettingsGroup>
 }
 
 function SettingsSection({ extensionId, spec }: { extensionId: string; spec: ExtensionSettingContribution[] }) {
@@ -138,9 +155,9 @@ function SettingsSection({ extensionId, spec }: { extensionId: string; spec: Ext
   }
   const valueOf = (setting: ExtensionSettingContribution) => view?.values[setting.key] ?? setting.default
 
-  return <SettingsGroup title="Settings" icon={Settings}>
+  return <SettingsGroup title="Settings">
     {spec.map((setting) => {
-      const inputId = `extension-setting-${extensionId}-${setting.key}`
+      const inputId = settingInputId(extensionId, setting.key)
       if (setting.kind === 'secret') {
         const configured = Boolean(view?.secretsSet[setting.key])
         return <SecretRow key={setting.key} title={setting.label} inputId={inputId} fieldLabel={setting.label}
@@ -182,7 +199,7 @@ function TextSetting({ id, number, value, disabled, min, max, onCommit }: {
     onKeyDown={(event) => { if (event.key === 'Enter') commit() }} />
 }
 
-function UninstallModal({ summary, onClose, onDone }: { summary: ExtensionSummary; onClose: () => void; onDone: () => void }) {
+export function ExtensionUninstallModal({ summary, onClose }: { summary: ExtensionSummary; onClose: () => void }) {
   const uninstall = useExtensionsStore((s) => s.uninstall)
   const [removeData, setRemoveData] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -194,7 +211,6 @@ function UninstallModal({ summary, onClose, onDone }: { summary: ExtensionSummar
     try {
       await uninstall({ extensionId: record.extensionId, expectedGeneration: record.generation, removeData })
       onClose()
-      onDone()
     } catch (cause) {
       setError(extensionErrorText(cause))
       setBusy(false)

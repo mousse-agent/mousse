@@ -184,10 +184,24 @@ async function connectionsView(services: ExtensionDomainServices, record: Instal
   }
 }
 
+/** Required settings nobody gave a value yet. A switch always has one: off. */
+function missingSettings(record: InstalledExtensionRecord, view: ExtensionSettingsView): string[] {
+  return settingsOf(record)
+    .filter((setting) => setting.required && setting.kind !== 'boolean')
+    .filter((setting) => (isSecretSettingKind(setting.kind) ? !view.secretsSet[setting.key] : (view.values[setting.key] ?? '') === ''))
+    .map((setting) => setting.key)
+}
+
 async function listView(services: ExtensionDomainServices): Promise<ExtensionListResponse> {
   const extensions: ExtensionSummary[] = []
   for (const record of services.store.listInstalled()) {
-    const summary: ExtensionSummary = { record, connectedBotIds: ((await services.botConnections?.(record.extensionId)) ?? []).filter((bot) => bot.connected).map((bot) => bot.botId) }
+    const accountsKey = settingsOf(record).find((setting) => setting.kind === 'accounts')?.key
+    const summary: ExtensionSummary = {
+      record,
+      connectedBotIds: ((await services.botConnections?.(record.extensionId)) ?? []).filter((bot) => bot.connected).map((bot) => bot.botId),
+      missingSettings: missingSettings(record, await settingsView(services, record)),
+      accounts: (accountsKey && services.accounts?.view(record, accountsKey).accounts) || []
+    }
     let entryScreenshots = 0
     let catalogIcon: string | undefined
     if (record.source.kind === 'registry') {
@@ -197,6 +211,8 @@ async function listView(services: ExtensionDomainServices): Promise<ExtensionLis
       if (resolved && compareSemver(resolved.release.version, record.version) > 0) {
         summary.availableUpdate = { version: resolved.release.version, authorityDiff: diffEffectiveAuthority(record.approvedAuthority, resolved.artifact.effectiveAuthority) }
       }
+      const publisherName = cached?.catalog.publishers.find((publisher) => publisher.id === record.manifest.publisher)?.displayName
+      if (publisherName) summary.publisherName = publisherName
       entryScreenshots = entry?.screenshots?.length ?? 0
       catalogIcon = await services.catalog.iconDataUrl(record.source.registryId, record.extensionId).catch(() => undefined)
     }

@@ -1,22 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type {
   EffectiveAuthority,
   EffectiveAuthorityDiff,
   ExtensionLifecycleStatus,
-  ExtensionManifest,
   ExtensionPermission,
+  ExtensionSettingContribution,
+  ExtensionSummary,
   ExtensionTrustTier
 } from '../../../shared/extensions/types'
-import { CircleCheck } from '../../lib/icons'
+import { CircleCheck, Settings } from '../../lib/icons'
+import { useBotsStore } from '../../stores/botsStore'
+import { BotFace } from '../bots/face/BotFace'
+import { RowMenu } from '../integrations/RowMenu'
+import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Puzzle } from './extensionIcons'
-
-/** One line of a permission review. `danger`: runs a program on this computer; `warn`: reaches the network or holds secrets. */
-export interface AuthorityLine {
-  key: string
-  text: string
-  detail?: string
-  tone?: 'danger' | 'warn'
-}
 
 export const TRUST_LABELS: Record<ExtensionTrustTier, string> = {
   official: 'Official',
@@ -46,7 +43,17 @@ export function ExtensionLogo({ src, size = 'sm', name }: { src?: string; size?:
   </span>
 }
 
-/** Status word for the Installed list; nothing when the extension simply works. */
+/** "Made by Mousse ✓": who made it, and who vouches for that. */
+export function MadeBy({ publisher, tier }: { publisher: string; tier: ExtensionTrustTier }) {
+  return <span className="extension-detail-meta" data-trust={tier}>
+    Made by {publisher}{' '}
+    {tier === 'official'
+      ? <CircleCheck className="extension-trust-check" size={13} strokeWidth={2} aria-label="Official" />
+      : `· ${tier === 'local' ? 'From a file' : TRUST_LABELS[tier]}`}
+  </span>
+}
+
+/** Status word for a bot's About page; nothing when the extension simply works. */
 export function statusLabel(status: ExtensionLifecycleStatus): { text: string; tone: 'warn' | 'bad' } | null {
   if (status === 'update-pending-approval') return { text: 'Update pending', tone: 'warn' }
   if (status === 'revoked') return { text: 'Revoked', tone: 'bad' }
@@ -54,68 +61,165 @@ export function statusLabel(status: ExtensionLifecycleStatus): { text: string; t
   return null
 }
 
-/** Whether an authority lets the extension start programs on this computer. */
-export const runsLocalProgram = (permissions: readonly ExtensionPermission[]): boolean =>
-  permissions.includes('mcp:local-process') || permissions.includes('system:native-binary')
+type StatusLine = { text: string; tone?: 'warn' | 'bad' }
+
+/** What is wrong with an installed extension, or waits for the person, in one line. Its accounts say so themselves. */
+export function extensionProblem({ record }: ExtensionSummary): StatusLine | null {
+  if (record.status === 'revoked') return { text: record.revocation?.reason ? `Withdrawn: ${record.revocation.reason}` : 'Withdrawn by its source', tone: 'bad' }
+  if (record.status === 'failed') return { text: record.failure?.message ?? 'Couldn’t start', tone: 'bad' }
+  if (record.status === 'update-pending-approval') return { text: 'An update is waiting for your OK', tone: 'warn' }
+  return null
+}
+
+function stoppedAccounts(accounts: ExtensionSummary['accounts']): StatusLine | null {
+  const stopped = accounts.filter((account) => account.status === 'needs_sign_in')
+  if (stopped.length === 0) return null
+  const text = stopped.length === accounts.length ? 'Stopped working' : stopped.length === 1 ? `${stopped[0]!.email} stopped working` : `${stopped.length} of ${accounts.length} accounts stopped working`
+  return { text, tone: 'warn' }
+}
+
+/** The required settings nobody gave a value yet, accounts first. */
+export function missingSettingsOf({ record, missingSettings }: ExtensionSummary): ExtensionSettingContribution[] {
+  const missing = (record.manifest.contributes?.settings ?? []).filter((setting) => missingSettings.includes(setting.key))
+  return [...missing.filter((setting) => setting.kind === 'accounts'), ...missing.filter((setting) => setting.kind !== 'accounts')]
+}
+
+/** A row's one line. It never says "Connected": Mousse doesn't check a key, and an account says whose it is. */
+export function extensionStatusLine(summary: ExtensionSummary): StatusLine {
+  const problem = extensionProblem(summary)
+  const wrong = problem?.tone === 'bad' ? problem : stoppedAccounts(summary.accounts) ?? problem
+  if (wrong) return wrong
+  const missing = missingSettingsOf(summary)
+  if (missing.length > 0) return { text: missing.some((setting) => setting.kind === 'accounts' || setting.kind === 'secret') ? 'Not connected yet' : 'Not set up yet' }
+  const { accounts, record } = summary
+  if (accounts.length > 0) return { text: accounts.length === 1 ? accounts[0]!.email : `${accounts.length} accounts` }
+  return { text: record.manifest.description ?? `Made by ${summary.publisherName ?? record.manifest.publisher}` }
+}
+
+/** One thing an extension does on this computer, in plain words. */
+export interface AuthorityLine {
+  key: string
+  text: string
+  /** The exact commands behind it. */
+  commands?: string[]
+}
 
 const PERMISSION_TEXT: Partial<Record<ExtensionPermission, string>> = {
-  skills: 'Adds skills agents can load',
-  'mcp:remote': 'Connects agents to an online tool server',
-  sidePanel: 'Shows a side panel',
+  skills: 'Adds instructions for your agents',
+  sidePanel: 'Adds a side panel',
   'sidePanel:media': 'Plays files you pick in its panel',
   'sidePanel:keepAlive': 'Keeps its panel running while hidden',
-  'agent:summon-panel': 'Agents can open its panel',
-  secrets: 'Stores keys you enter',
+  'agent:summon-panel': 'Your agents can open its panel',
   'workspace:read': 'Reads files in your projects',
   'workspace:write': 'Changes files in your projects'
 }
 
+const commandLines = (commands: EffectiveAuthority['localCommands']): string[] =>
+  [...new Set(commands.map((command) => [command.command, ...command.args].join(' ')))]
+
 /**
- * An authority in plain words, most serious first: local programs (with the exact command), network hosts, secret
- * slots, then the rest. The list is what the person approves; the install request carries the same object.
+ * An authority in plain words, programs first. The list is what the person approves; the install request carries the same
+ * object. A program can reach any site, so the sites are the ones it names, never "only" those.
  */
 export function describeAuthority(authority: EffectiveAuthority): AuthorityLine[] {
+  const { permissions, localCommands, remoteOrigins, secretSlots } = authority
   const lines: AuthorityLine[] = []
-  if (runsLocalProgram(authority.permissions) || authority.localCommands.length > 0) {
-    const commands = authority.localCommands.map((command) => [command.command, ...command.args].join(' '))
-    lines.push({ key: 'local', text: 'Runs a local program on your computer', detail: commands.length ? commands.join('\n') : undefined, tone: 'danger' })
+  if (localCommands.length > 0 || permissions.includes('mcp:local-process') || permissions.includes('system:native-binary')) {
+    lines.push({ key: 'local', text: 'Runs as a program on this computer', commands: commandLines(localCommands) })
   }
-  const hosts = new Set<string>()
-  for (const origin of authority.remoteOrigins) hosts.add(origin.replace(/^https:\/\//, ''))
-  for (const permission of authority.permissions) if (permission.startsWith('network:')) hosts.add(permission.slice('network:'.length))
-  if (hosts.size > 0) lines.push({ key: 'network', text: `Connects to ${[...hosts].sort().join(', ')}`, tone: 'warn' })
-  if (authority.secretSlots.length > 0) lines.push({ key: 'secrets', text: `Keeps ${authority.secretSlots.length === 1 ? 'a secret' : `${authority.secretSlots.length} secrets`} you enter`, detail: authority.secretSlots.join(', '), tone: 'warn' })
-  for (const permission of authority.permissions) {
-    if (permission === 'secrets') continue
+  const hosts = new Set(remoteOrigins.map((origin) => origin.replace(/^https:\/\//, '')))
+  for (const permission of permissions) if (permission.startsWith('network:')) hosts.add(permission.slice('network:'.length))
+  if (hosts.size > 0) lines.push({ key: 'network', text: `Connects to ${[...hosts].sort().join(', ')}` })
+  if (secretSlots.length > 0) lines.push({ key: 'secrets', text: 'Keeps what you enter on this computer' })
+  for (const permission of permissions) {
     const text = PERMISSION_TEXT[permission]
     if (text) lines.push({ key: permission, text })
   }
   return lines
 }
 
-/** What an update adds or changes, in the same words as an install review. */
-export function describeAuthorityDiff(diff: EffectiveAuthorityDiff): AuthorityLine[] {
-  const added = diff.added
-  const changedCommands = diff.changed.localCommands
-  return describeAuthority({
-    permissions: added.permissions,
-    localCommands: [...added.localCommands, ...changedCommands],
-    remoteOrigins: added.remoteOrigins,
-    secretSlots: added.secretSlots,
-    panelCapabilities: [...added.panelCapabilities, ...diff.changed.panelCapabilities],
-    summonablePanels: added.summonablePanels
+/** What an update adds or changes to what the person approved `before`. */
+export function describeAuthorityDiff({ added, changed }: EffectiveAuthorityDiff, before: EffectiveAuthority): AuthorityLine[] {
+  const lines = describeAuthority({ ...added, localCommands: [...added.localCommands, ...changed.localCommands] }).map((line) => {
+    if (line.key === 'local' && before.localCommands.length > 0) return { ...line, text: added.localCommands.length > 0 ? 'Runs another program on this computer' : 'Changes the program it runs on this computer' }
+    if (line.key === 'secrets' && before.secretSlots.length > 0) return { ...line, text: 'Asks you for another key or sign-in' }
+    return line
   })
+  if ([...added.panelCapabilities, ...changed.panelCapabilities].length > 0 && !added.permissions.includes('sidePanel')) lines.push({ key: 'panel', text: 'Its side panel can do more than before' })
+  return lines
 }
 
-/** What an installed extension brings into Mousse, one line per kind. */
-export function describeContributions(manifest: ExtensionManifest): AuthorityLine[] {
-  const contributes = manifest.contributes ?? {}
-  const lines: AuthorityLine[] = []
-  const names = (list: Array<{ id: string; name?: string; title?: string }>) => list.map((item) => item.title ?? item.name ?? item.id).join(', ')
-  if (contributes.skills?.length) lines.push({ key: 'c-skills', text: contributes.skills.length === 1 ? 'Skill' : `${contributes.skills.length} skills`, detail: names(contributes.skills) })
-  if (contributes.mcpServers?.length) lines.push({ key: 'c-mcp', text: contributes.mcpServers.length === 1 ? 'MCP server' : `${contributes.mcpServers.length} MCP servers`, detail: names(contributes.mcpServers) })
-  if (contributes.sidePanels?.length) lines.push({ key: 'c-panels', text: contributes.sidePanels.length === 1 ? 'Side panel' : `${contributes.sidePanels.length} side panels`, detail: names(contributes.sidePanels) })
-  return lines
+/** Details: what it does on this computer and its version, folded and in plain words. */
+export function ExtensionDetails({ authority, version, children }: { authority: EffectiveAuthority; version?: string; children?: ReactNode }) {
+  return <SettingsAdvanced label="Details">
+    <SettingsGroup>
+      {describeAuthority(authority).map((line) => <SettingsRow key={line.key} data-authority={line.key} title={line.text} />)}
+      {version && <SettingsRow title="Version" control={version} />}
+    </SettingsGroup>
+    {children}
+  </SettingsAdvanced>
+}
+
+/** At most this many faces, then one "+N". */
+const FACES_SHOWN = 3
+
+/** The faces of the bots that can use an extension. */
+export function ExtensionBotFaces({ botIds }: { botIds: readonly string[] }) {
+  const bots = useExtensionBots()
+  const shown = botIds.flatMap((id) => bots.find((bot) => bot.id === id) ?? [])
+  if (shown.length === 0) return null
+  const label = shown.map((bot) => bot.name).join(', ')
+  return <span className="extension-bots" role="img" aria-label={`Bots that can use it: ${label}`} title={label}>
+    {shown.slice(0, FACES_SHOWN).map((bot) => <BotFace key={bot.id} look={bot.look} state="idle" size={20} view="head" still />)}
+    {shown.length > FACES_SHOWN && <span>+{shown.length - FACES_SHOWN}</span>}
+  </span>
+}
+
+/** This window's bots, read once if nothing read them yet. */
+export function useExtensionBots() {
+  const bots = useBotsStore((state) => state.bots)
+  const loaded = useBotsStore((state) => state.loaded)
+  useEffect(() => { if (!loaded) void useBotsStore.getState().refresh() }, [loaded])
+  return bots
+}
+
+/** What the page can do with an installed extension, wherever it is listed. */
+export interface ExtensionActions {
+  /** The extension a change is running on. */
+  pending: string | null
+  open: (extensionId: string) => void
+  toggle: (summary: ExtensionSummary, enabled: boolean) => void
+  /** Updates it, or shows what an update asks for first. */
+  update: (summary: ExtensionSummary) => void
+  rollback: (summary: ExtensionSummary) => void
+  uninstall: (summary: ExtensionSummary) => void
+}
+
+/** ⋯ of an installed extension. Going back a version is offered on its own page (`page`). */
+export function ExtensionMenu({ summary, actions, page = false }: { summary: ExtensionSummary; actions: ExtensionActions; page?: boolean }) {
+  const { record, availableUpdate } = summary
+  const next = record.status === 'revoked' ? undefined : record.status === 'update-pending-approval' ? record.pendingUpdate?.version : availableUpdate?.version
+  return <RowMenu label={`More actions for ${record.manifest.name}`} disabled={actions.pending === record.extensionId} items={[
+    ...(next ? [{ label: `Update to ${next}`, action: 'update', onSelect: () => actions.update(summary) }] : []),
+    ...(page && record.rollback ? [{ label: `Go back to ${record.rollback.version}`, action: 'rollback', onSelect: () => actions.rollback(summary) }] : []),
+    { label: 'Uninstall', action: 'uninstall', danger: true, onSelect: () => actions.uninstall(summary) }
+  ]} />
+}
+
+/** The gear and ⋯ of an installed extension, in both lists. */
+export function ExtensionRowControls({ summary, actions }: { summary: ExtensionSummary; actions: ExtensionActions }) {
+  const { record } = summary
+  return <>
+    <button type="button" className="settings-icon-btn" data-action="open-extension" title="Settings" aria-label={`${record.manifest.name} settings`}
+      onClick={() => actions.open(record.extensionId)}><Settings size={14} aria-hidden="true" /></button>
+    <ExtensionMenu summary={summary} actions={actions} />
+  </>
+}
+
+export function ExtensionSwitch({ summary, actions }: { summary: ExtensionSummary; actions: ExtensionActions }) {
+  const { record } = summary
+  return <Switch checked={record.status !== 'disabled' && record.status !== 'revoked'} label={record.manifest.name} disabled={actions.pending === record.extensionId || record.status === 'revoked'}
+    onChange={(next) => actions.toggle(summary, next)} />
 }
 
 /** Case-insensitive match on any of the given texts. */

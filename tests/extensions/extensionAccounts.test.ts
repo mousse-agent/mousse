@@ -198,7 +198,9 @@ describe('accounts through the extensions.accounts methods', () => {
   let accounts: ExtensionAccounts
   let record: InstalledExtensionRecord
   let changed: ReturnType<typeof vi.fn>
+  const statusChanged = vi.fn()
   let running: boolean
+  let settings: Record<string, unknown>
   /** The extension's own check: what it answers for an email and password. Every question is recorded. */
   let mail: (email: string, appPassword: string, signal: AbortSignal) => unknown
   let asked: Array<{ extensionId: string; serverId: string; key: string; email: string }>
@@ -239,6 +241,8 @@ describe('accounts through the extensions.accounts methods', () => {
     secrets = new ExtensionSecrets(root)
     changed = vi.fn(async () => undefined)
     running = true
+    settings = {}
+    statusChanged.mockClear()
     asked = []
     mail = (_email, appPassword) => (appPassword === GOOD ? { status: 'ok' } : { status: 'refused', message: 'Gmail didn\'t accept this.' })
     now = Date.parse('2026-12-27T10:00:00Z')
@@ -253,10 +257,12 @@ describe('accounts through the extensions.accounts methods', () => {
       },
       now: () => now,
       changed: (id) => changed('settings', [id]),
+      statusChanged,
       endpoints: { auth: 'https://accounts.google.com/o/oauth2/v2/auth', token: `${google.base}/token`, revoke: `${google.base}/revoke` }
     })
     const services = {
-      store: { getInstalled: (id: string) => (id === EXT ? record : undefined) },
+      store: { getInstalled: (id: string) => (id === EXT ? record : undefined), listInstalled: () => [record], readSettings: async () => settings },
+      catalog: { listRegistries: async () => [], getCached: async () => ({ catalog: { extensions: [], publishers: [{ id: 'mousse', displayName: 'Mousse' }] } }), iconDataUrl: async () => undefined },
       secrets,
       accounts,
       changed
@@ -537,6 +543,39 @@ describe('accounts through the extensions.accounts methods', () => {
     const view = await connectApp('me@gmail.com', 'qrstqrstqrstqrst')
     expect(view.accounts[0]).toMatchObject({ email: 'me@gmail.com', status: 'ok', isDefault: true })
     expect(stored().accounts.map((row: any) => [row.email, row.appPassword])).toEqual([['me@gmail.com', 'qrstqrstqrstqrst'], ['work@example.com', GOOD]])
+  })
+
+  it('the installed list says what is still missing, which accounts it has and who made it, and windows hear when an account stops or works again', async () => {
+    const validated = validateExtensionManifest(gmailManifest({ settings: [
+      { ...(gmailManifest().contributes.settings[0]), required: true },
+      { key: 'apiKey', label: 'Key', kind: 'secret', required: true },
+      { key: 'region', label: 'Region', kind: 'string', required: true },
+      { key: 'size', label: 'Size', kind: 'number', required: true, default: 1 },
+      { key: 'loud', label: 'Loud', kind: 'boolean', required: true },
+      { key: 'note', label: 'Note', kind: 'string' }
+    ] }))
+    if (!validated.ok) throw new Error(validated.errors.join('\n'))
+    record = { ...record, manifest: validated.manifest, source: { kind: 'registry', registryId: 'official' } } as InstalledExtensionRecord
+    const listed = async () => (await call('extensions.list', {})).extensions[0]
+    expect(await listed()).toMatchObject({ missingSettings: ['accounts', 'apiKey', 'region'], accounts: [], publisherName: 'Mousse' })
+
+    settings = { region: 'eu' }
+    await secrets.set(record, 'apiKey', 'k')
+    await connectApp('me@gmail.com')
+    expect(await listed()).toMatchObject({ missingSettings: [], accounts: [{ email: 'me@gmail.com', status: 'ok' }] })
+
+    now += 61_000
+    await statuses()
+    expect(statusChanged).not.toHaveBeenCalled()
+    mail = () => ({ status: 'refused' })
+    now += 61_000
+    await statuses()
+    expect(statusChanged.mock.calls).toEqual([[EXT]])
+    expect((await listed()).accounts[0].status).toBe('needs_sign_in')
+    mail = () => ({ status: 'ok' })
+    now += 61_000
+    await statuses()
+    expect(statusChanged).toHaveBeenCalledTimes(2)
   })
 
   it('a check that began before a reconnect does not mark the account as stopped', async () => {

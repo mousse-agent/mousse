@@ -7824,13 +7824,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * adds it to the published revision and approves the wider grant at once, as an owner's Allow does.
    */
   /** Every live bot's connection state for one extension, read straight from `BotStore` / `BotManifest.extensions`. */
-  extensionConnections(extensionId: string): Array<{ botId: string; name: string; connected: boolean; disabled: boolean }> {
-    const rows: Array<{ botId: string; name: string; connected: boolean; disabled: boolean }> = []
+  extensionConnections(extensionId: string): Array<{ botId: string; name: string; connected: boolean }> {
+    const rows: Array<{ botId: string; name: string; connected: boolean }> = []
     for (const bot of this.service.list().bots) {
       const grant = this.store.activeGrant(bot.id)
       const inGrant = grant?.manifest.extensions?.includes(extensionId) === true
       const connected = inGrant && this.store.botExtensionConnected(bot.id, extensionId)
-      rows.push({ botId: bot.id, name: bot.name, connected, disabled: inGrant && !connected })
+      rows.push({ botId: bot.id, name: bot.name, connected })
     }
     return rows
   }

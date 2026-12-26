@@ -177,6 +177,8 @@ export interface ExtensionAccountsOptions {
   askExtension: (extensionId: string, serverId: string, params: { key: string; account: ExtensionStoredAccount }, signal: AbortSignal) => Promise<unknown>
   /** Restarts the extension's servers and tells windows (`changed('settings', [extensionId])`). */
   changed: (extensionId: string) => Promise<void>
+  /** Tells windows that an account stopped working, or works again. */
+  statusChanged?: (extensionId: string) => void
   endpoints?: GoogleEndpoints
   fetch?: typeof fetch
   /** How long a sign-in waits for the browser to come back. */
@@ -278,6 +280,8 @@ export class ExtensionAccounts {
   async checkStatus(record: Installed, key: string): Promise<ExtensionAccountsView> {
     accountsSetting(record, key)
     const at = this.now()
+    const stopped = () => this.view(record, key).accounts.filter((account) => account.status === 'needs_sign_in').map((account) => account.email).join()
+    const before = stopped()
     await Promise.all(this.read(record, key).accounts.map(async (account) => {
       const id = this.statusKey(record.extensionId, key, account.email)
       const known = this.statuses.get(id)
@@ -285,6 +289,7 @@ export class ExtensionAccounts {
       const status = account.method === 'google' ? await this.refreshStatus(account) : (await this.checkAccount(record, key, account)).status
       this.setStatus(id, status === 'refused' ? 'needs_sign_in' : status, at)
     }))
+    if (stopped() !== before) this.options.statusChanged?.(record.extensionId)
     return this.view(record, key)
   }
 

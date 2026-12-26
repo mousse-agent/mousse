@@ -251,6 +251,7 @@ const manifestSchema: AnySchema = {
     version: text(256),
     publisher: idString(EXTENSION_PUBLISHER_ID_PATTERN),
     description: text(2000, 0),
+    highlights: { type: 'array', maxItems: 5, items: text(80) },
     engines: {
       type: 'object',
       additionalProperties: false,

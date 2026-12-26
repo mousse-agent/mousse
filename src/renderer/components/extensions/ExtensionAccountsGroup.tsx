@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { checkGoogleKey } from '../../../shared/extensions/accountKeys'
 import type { ExtensionAccountRow, ExtensionAccountsSpec, ExtensionSettingContribution } from '../../../shared/extensions/types'
-import { ArrowUpRight, ChevronLeft, ExternalLink, Loader2, Plus, User } from '../../lib/icons'
+import { ArrowUpRight, ChevronLeft, ExternalLink, Loader2, Plus } from '../../lib/icons'
 import { accountsKey, extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { RowMenu } from '../integrations/RowMenu'
 import { openExternalUrl } from '../PullRequestMarkdown'
@@ -88,7 +88,7 @@ export function ExtensionAccountsGroup({ extensionId, extensionName, setting }: 
   const accounts = view?.accounts ?? []
   const add = { type: 'button' as const, 'data-action': 'add-account', disabled: !view || googleAgain.running, onClick: () => setDialog({}) }
 
-  return <SettingsGroup title={setting.label} icon={User} description={setting.description}
+  return <SettingsGroup title={setting.label} description={setting.description}
     action={accounts.length === 0
       ? <button {...add} className="settings-btn">Connect {extensionName}</button>
       : <button {...add} className="settings-icon-btn" title="Add account" aria-label="Add account"><Plus size={14} aria-hidden="true" /></button>}>
@@ -140,7 +140,7 @@ interface ConnectProps {
 }
 
 /** Connect an account: an email and app password first, and the Google key steps behind "Work or school account?". */
-function ConnectDialog({ extensionId, extensionName, settingKey, spec, email, onClose }: {
+export function ConnectDialog({ extensionId, extensionName, settingKey, spec, email, onClose }: {
   extensionId: string
   extensionName: string
   settingKey: string
@@ -244,11 +244,11 @@ function GoogleKeySteps({ extensionId, settingKey, spec, attempt, onConnected }:
   return <div className="provider-login-body extension-accounts-add">
     <section className="extension-accounts-step" aria-labelledby={`${ids}-step1`}>
       <h3 id={`${ids}-step1`} className="extension-accounts-step-title">1. Create your Google key</h3>
-      <ol className="extension-accounts-guide">
-        <li>Sign in with the Google account you want to connect.</li>
-        <li>Click Continue.</li>
-        <li>Download the JSON, or copy the client ID and secret.</li>
-      </ol>
+      <div className="extension-accounts-guide">
+        <p>Sign in with the Google account you want to connect.</p>
+        <p>Click Continue.</p>
+        <p>Download the JSON, or copy the client ID and secret.</p>
+      </div>
       {spec.google?.setupUrl && <button type="button" className="settings-btn" data-action="open-setup" autoFocus onClick={() => openExternalUrl(spec.google!.setupUrl!)}>
         <ExternalLink size={14} aria-hidden="true" />Create your Google key
       </button>}

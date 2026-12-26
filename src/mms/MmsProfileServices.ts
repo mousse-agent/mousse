@@ -3800,7 +3800,8 @@ export class MmsProfileServices {
       isActive: (record) => installer?.isGenerationActive(record.extensionId, record.generation) === true,
       askExtension: (extensionId, serverId, params, signal) => this.mcpManager.requestExtension(`ext:${extensionId}:${serverId}`, EXTENSION_ACCOUNT_CHECK_METHOD, params, signal),
       // Running servers keep the old value until they restart: close them so the next call starts with the new one.
-      changed: (extensionId) => bridge.reconcile('settings', [extensionId])
+      changed: (extensionId) => bridge.reconcile('settings', [extensionId]),
+      statusChanged: (extensionId) => emitChanged({ extensionIds: [extensionId], reason: 'settings' })
     })
     installer = new ExtensionInstallerService({
       store,
