@@ -42,6 +42,32 @@ beforeEach(() => {
 })
 
 describe('local dictation transcribed while the user speaks', () => {
+  it('stops the model when a turn is dropped or the recording cancelled, and the next turn still shows words', async () => {
+    engine.state = 'ready'
+    const signals: AbortSignal[] = []
+    transcribeLocalSamples.mockImplementation((_model, _samples, _names, signal: AbortSignal) => {
+      signals.push(signal)
+      if (signals.length === 2) return Promise.resolve('next turn')
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('Stopped'))))
+    })
+    const { capture, state } = fakeCapture()
+    const onWords = vi.fn()
+    const live = await startLiveTranscription(PARAKEET, stream, { capture, onWords })
+    state.send(speech(1.2))
+    live.discard()
+    expect(signals[0].aborted).toBe(true)
+    await new Promise((resolve) => setImmediate(resolve))
+    state.send(speech(3))
+    await vi.waitFor(() => expect(onWords).toHaveBeenCalledWith({ settled: '', open: 'next turn' }, true))
+    expect(signals[1].aborted).toBe(false)
+
+    const { text } = live.finish()
+    await vi.waitFor(() => expect(signals).toHaveLength(3))
+    live.cancel()
+    expect(signals[2].aborted).toBe(true)
+    expect(await text).toBe('')
+  })
+
   it('keeps the next turn when the end falls inside an already received PCM batch', async () => {
     transcribeLocalSamples.mockResolvedValue('')
     const { capture, state } = fakeCapture()
