@@ -140,6 +140,7 @@ export class BridgeProfileService {
     services.botReach = botReach
     // Bridge may be off by now: what a person has going is this computer's own, so it ends as long as this storage is open.
     const over = (): boolean => net.openedRuntime() !== rt
+    rt.people.endsWork = true
     rt.access.revokePerson = async (change) => {
       if (over()) return
       // Only a handover ends all of it: a new name or level meanwhile leaves the mark.

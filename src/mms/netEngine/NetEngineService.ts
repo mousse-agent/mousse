@@ -3121,7 +3121,8 @@ export class NetEngineService implements EngineDirectoryPort {
           if (changesHands(before, node, after?.id)) editor.handOver(node)
           if (!peers.serving(node)) continue
           if (!after || after.level === 'off') this.stopServing(node)
-          this.tellAccess(node)
+          // Full is said once it is so, as what is asked for before that is refused; anything less at once.
+          if (after?.level === 'full' ? !rt.access.waits(node) : !again) this.tellAccess(node)
         }
         this.changed()
       })

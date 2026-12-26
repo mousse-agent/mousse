@@ -68,6 +68,8 @@ export class SqlitePeople {
   private readonly handed = new Map<NodeId, number>()
   /** The devices of which a handover isn't over: whether what the person before left is being ended now, or waits for `resumeHandovers`. */
   private readonly held: Map<NodeId, boolean>
+  /** Set by what ends the work of a person here (`BridgeProfileService`): where nothing does, nothing would let a device go. */
+  endsWork = false
   constructor(private readonly db: NetDatabase) {
     db.database.exec(MARKS_TABLE)
     this.held = new Map(marked(db.database).map((node) => [node, false]))
@@ -222,11 +224,11 @@ export class SqlitePeople {
 
   /** Whether what `node` has going may still be the person before's: until that has ended, nothing of it starts, and it may only read. */
   cutShort(node: NodeId): boolean {
-    return this.unread || this.held.has(node)
+    return this.endsWork && (this.unread || this.held.has(node))
   }
   /** Every device of which that is so. */
   allCutShort(): NodeId[] {
-    return [...this.held.keys()]
+    return this.endsWork ? [...this.held.keys()] : []
   }
   /** The end of what `nodes` left going failed: they wait for `resumeHandovers`. */
   hold(nodes: readonly NodeId[]): void {
