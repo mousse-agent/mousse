@@ -7,8 +7,7 @@ import type { ComputerId } from '../../shared/ref'
  * with Bridge; without it no agent can start a subagent on another computer.
  *
  * The calls are those a window of this computer may make (`shared/bridge/routed.ts`), and the other
- * computer applies the same limits to them: its switch for working on its threads, and the permission
- * limit it set for this computer. Results name that computer's threads by its own ids, unqualified.
+ * computer decides whether this one may make them. Results name that computer's threads by its own ids, unqualified.
  */
 export interface RemoteComputer {
   /** Its Net node id. */
@@ -27,7 +26,8 @@ export interface RemoteComputer {
   platform?: string
 }
 
-export interface RemoteComputersPort {
+/** What this computer knows of the other ones by itself: their names and where they stand. Nothing is asked of any. */
+export interface ComputerNames {
   /**
    * The user's other computers that run threads, with the ones paired one way (`not_used`), so an agent that names
    * one is told why it can't be used; undefined while the device list cannot be read.
@@ -37,13 +37,17 @@ export interface RemoteComputersPort {
   self?(): string | undefined
   /** How text sent to `node` names the threads of both computers (`ThreadRouter.outgoing`); read with `outgoingTo`. */
   outgoing?(node: string): QualifyContext
+  /** What this computer calls the computer with the public id `computer` (`QualifyContext.placeOf`). */
+  placeOf?(computer: string): string | null | undefined
+}
+
+/** The agents' way to the other computers. Work gets one from `WorkExit.forStarter` alone. */
+export interface RemoteComputersPort {
   /**
    * The qualified ids of the other computers' threads whose id there is `id`, from the lists they share with this one
    * (`RemoteListsPort.locate`): where a plain link written on one of them points. Nothing is asked of any computer.
    */
   locate?(id: string): string[]
-  /** What this computer calls the computer with the public id `computer` (`QualifyContext.placeOf`). */
-  placeOf?(computer: string): string | null | undefined
   /**
    * The versions of the routed rows `node` takes, read once per link through the routed client: gated on the computer's
    * status as a call is, so a computer connecting is waited for (within the client's own limit). `signal` ends this
@@ -74,7 +78,7 @@ export interface RemoteComputersPort {
 }
 
 /** How text sent to `node` names threads: as `port` says, else this computer's by its own node. */
-export function outgoingTo(port: Pick<RemoteComputersPort, 'self' | 'outgoing'> | undefined, node: string): QualifyContext {
+export function outgoingTo(port: Pick<ComputerNames, 'self' | 'outgoing'> | undefined, node: string): QualifyContext {
   if (port?.outgoing) return port.outgoing(node)
   const self = port?.self?.()
   return { node, ...(self ? { self } : {}) }

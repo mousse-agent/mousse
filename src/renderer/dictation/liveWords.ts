@@ -1,11 +1,10 @@
+import type { SentWords } from '../../shared/recordingSender'
+
 /**
  * The words of a recording while the person still speaks. `settled + open` is the whole text so far, spaces included:
  * `settled` is drawn as text, `open` may still become other words and is drawn dimmed.
  */
-export interface LiveWords {
-  settled: string
-  open: string
-}
+export type LiveWords = SentWords
 
 const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 

@@ -55,6 +55,9 @@ function computer(options: { work?: (method: string) => unknown; full?: () => bo
     link.inbound.onStream((stream) =>
       stream.label !== 'mousse.hello' && options.full?.() ? outside(() => refuse(stream)) : listener(stream))
   new EngineHost(inbound, {
+    gate: () => undefined,
+    allowed: () => ({ level: 'full', isMe: true }),
+    check: () => undefined,
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => Date.now(),

@@ -6,11 +6,11 @@ import { computerFailureKind, computerFailureKindOfCode, computerFailureLine, ty
  *
  * - `idle`: not asked for yet.
  * - `loading`: being read; `attempt` counts the reads after the first.
- * - `waiting`: the last read failed for a passing reason (the computer connecting, busy, or slow to answer); read
- *   again when the wait is over (`due`).
+ * - `waiting`: the last read failed for a passing reason (the computer connecting, busy, or slow to answer, or a call
+ *   lost on the way to a computer that is online); read again when the wait is over (`due`).
  * - `ready`: shown.
- * - `failed`: it can't be shown, and why; read again only when asked to (`again`: its chat read again, its computer
- *   back).
+ * - `failed`: it can't be shown, and why; read again only when asked to (`again`: its chat read again or looked
+ *   at again, its computer back).
  */
 export type PictureFailure = ComputerFailureKind | UpdateSide | 'missing' | 'outside' | 'not_picture' | 'too_large' | 'unreadable' | WebPictureFailure
 
@@ -46,7 +46,7 @@ export type PictureLoad =
 export type PictureEvent =
   | { type: 'start' }
   | { type: 'loaded'; url: string }
-  | { type: 'failed'; reason: PictureFailure }
+  | { type: 'failed'; reason: PictureFailure; passing?: boolean }
   | { type: 'due' }
   | { type: 'again' }
 
@@ -66,7 +66,7 @@ export function nextPicture(state: PictureLoad, event: PictureEvent): PictureLoa
     case 'loading':
       if (event.type === 'loaded') return { step: 'ready', url: event.url }
       if (event.type === 'failed') {
-        return PASSING.has(event.reason) && state.attempt < PICTURE_RETRIES
+        return (event.passing || PASSING.has(event.reason)) && state.attempt < PICTURE_RETRIES
           ? { step: 'waiting', reason: event.reason, attempt: state.attempt }
           : { step: 'failed', reason: event.reason }
       }

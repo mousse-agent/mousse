@@ -1,3 +1,4 @@
+import type { Starter } from '../../shared/accessByPerson'
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -47,6 +48,8 @@ export interface DeleteOptions {
   expiry?: boolean
   operationId?: string
   expectedGeneration?: number
+  /** Who deletes it: what it started on other computers is stopped there only as theirs. */
+  by?: Starter
 }
 
 /** Who a deleted thread's worktrees belong to now: the thread the person deleted, by its id and name. */
@@ -73,7 +76,7 @@ export interface ThreadDeleteDeps {
    * Moves the folder of a thread whose record says `deleting` into the trash (`ResourceLifecycleCoordinator.trash`), or
    * finishes a move a stop cut short; it stays `deleting`.
    */
-  moveAside(threadId: string, operationId?: string): Promise<TaskLifecycleRecord>
+  moveAside(threadId: string, operationId?: string, by?: Starter): Promise<TaskLifecycleRecord>
   /** Puts a thread an older version left in its trash back where it was (`ResourceLifecycleCoordinator.restore`). */
   restore(threadId: string): Promise<unknown>
   /**
@@ -245,7 +248,7 @@ export class ThreadDeleter {
     await this.hand(members, owner)
     for (const id of [...members.slice(1), threadId]) {
       // A move that fails (a file held open) leaves the thread `deleting`: the background delete finishes it.
-      try { await deleteStep('trash', () => this.deps.moveAside(id, id === threadId ? options.operationId : undefined)) }
+      try { await deleteStep('trash', () => this.deps.moveAside(id, id === threadId ? options.operationId : undefined, options.by)) }
       catch (error) { this.deps.log?.('a deleted thread\'s folder could not be moved aside yet; its delete goes on', { threadId: id, error: messageOf(error) }) }
     }
     this.finishLater(members)

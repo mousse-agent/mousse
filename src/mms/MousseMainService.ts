@@ -22,13 +22,11 @@ import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
 import { registerBridgeMethods } from './bridge/registerMethods'
-import { removeDevice, setDevicePolicy } from './bridge/routed/deviceRuns'
+import { removeDevice } from './bridge/routed/deviceRuns'
 import { registerExtensionMethods } from './extensions/registerMethods'
 import { registerPanelMethods } from './extensions/registerPanelMethods'
 import { registerAgentDefinitionMethods } from './agentDefinitions/registerMethods'
 import { registerPersonalBotMethods } from './bots/registerMethods'
-import { registerBotDeviceMethods } from './bots/deviceMethods'
-import { BotDefinitionError } from './bots/definitions/BotDefinitionStore'
 import { registerAutomationMethods } from './automations/registerMethods'
 import { registerComputerUseMethods } from './computerUse/registerMethods'
 import { registerSourceControlMethods } from './sourceControl/registerMethods'
@@ -40,12 +38,12 @@ import { registerQuickActionMethods } from './quickActions/registerMethods'
 import { registerWorkflowDefinitionMethods } from './workflows/registerDefinitionMethods'
 import { registerWorkflowRunMethods } from './workflows/registerRunMethods'
 import { registerIntegrationMethods, type IntegrationDomainRegistration } from './integrations/registerMethods'
+import { registerVoiceLearningMethods } from './voiceLearning/methods'
 import { registerSpeechHostMethods } from './speech/registerSpeechHostMethods'
 import { registerSpeechRemoteMethods } from './speech/registerSpeechRemoteMethods'
 import { registerBrowserHostMethods } from './browser/registerBrowserHostMethods'
 import { registerNetEngineMethods, registerNetEngineSshServe } from './netEngine/registerMethods'
 import { SshRemote } from './netEngine/ssh/remote'
-import { refuseAboveDeviceLimit } from './scheduled/deviceLimit'
 
 export type { MmsOptions } from './MmsOptions'
 
@@ -284,11 +282,11 @@ export class MousseMainService extends MmsProfileServices {
       async profileId => (await profile(profileId)).net,
       async profileId => {
         const services = await profile(profileId)
-        return { peers: services.peers, nicknames: services.deviceNicknames, setPolicy: (node, change, running) => setDevicePolicy(services, { node, change, running }), revoke: (node, running) => removeDevice(services, { node, running, remove: async () => services.net.request('bridge.revoke', { node }) }).then(() => ({ ok: true })), engine: { isEngine: (node) => services.netEngine.isEngine(node), updateThere: (params) => services.netEngine.updateThere(params), accessThere: (node) => services.netEngine.accessThere(node) } }
+        return { peers: services.peers, nicknames: services.deviceNicknames, revoke: (node, running) => removeDevice(services, { node, running, remove: async () => services.net.request('bridge.revoke', { node }) }).then(() => ({ ok: true })), engine: { isEngine: (node) => services.netEngine.isEngine(node), updateThere: (params) => services.netEngine.updateThere(params), accessThere: (node) => services.netEngine.accessThere(node) } }
       }
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)
-    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine, async (profileId, removal) => removeDevice(await profile(profileId), removal), async (profileId, change) => setDevicePolicy(await profile(profileId), change))
+    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine, async (profileId, removal) => removeDevice(await profile(profileId), removal))
     registerUpdateRolloutMethods(this.domains, async profileId => (await profile(profileId)).updateRollouts())
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)
@@ -309,6 +307,7 @@ export class MousseMainService extends MmsProfileServices {
       registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers),
       registerBrowserHostMethods(this.domains, async profileId => (await profile(profileId)).browserHost)
     )
+    registerVoiceLearningMethods(this.domains, async profileId => (await profile(profileId)).voiceLearning)
     const largeGroupReplies = new LargeReplies()
     registerGroupMethods(
       this.domains,
@@ -334,27 +333,6 @@ export class MousseMainService extends MmsProfileServices {
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.
     registerPersonalBotMethods(this.domains, async (profileId) => (await profile(profileId)).personalBots?.service)
-    // About → Devices: which of the owner's devices reach each bot, kept and set on this computer only.
-    registerBotDeviceMethods(this.domains, async (profileId) => {
-      const services = await profile(profileId)
-      const engine = services.personalBots
-      if (!engine) return null
-      const shared = {
-        devices: async (prefer?: string) => services.botReach?.devices(prefer),
-        changed: (botId: string) => engine.reachChanged(botId)
-      }
-      return {
-        bot: {
-          ...shared,
-          assertBot: (botId) => {
-            if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
-          },
-          store: services.botDeviceAccess,
-          offers: services.botOfferAccess
-        },
-        device: { ...shared, bots: () => engine.service.list().bots, access: services.botDeviceAccess, reach: () => services.botReach }
-      }
-    })
     // Settings → Computer use: whether Cua Driver is here, and its installer.
     registerComputerUseMethods(this.domains, async (profileId) => {
       const { orchestrator } = await profile(profileId)
@@ -367,16 +345,13 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       return {
         index: (viewer, signal) => viewer === 'window' ? services.automationIndexForWindow(signal) : viewer === 'computer' ? services.automationIndexForComputer() : services.automationIndex(),
-        keep: (jobId, limit) => services.scheduled.keepJob(jobId, { beforeRestart: (job) => refuseAboveDeviceLimit(services, limit, job) }),
-        resend: (jobId, occurrenceId, limit) => {
-          refuseAboveDeviceLimit(services, limit, services.scheduled.getJob(jobId))
-          return services.scheduled.resendWebhook(jobId, occurrenceId)
-        },
+        keep: (jobId, starter) => services.scheduled.keepJob(jobId, starter),
+        resend: (jobId, occurrenceId, starter) => services.scheduled.resendWebhook(jobId, occurrenceId, starter),
         keys: services.automationKeys,
         drafts: {
-          turnOn: (draftId) => services.automationDrafts.turnOn(draftId),
+          turnOn: (draftId, starter) => services.automationDrafts.turnOn(draftId, starter),
           discard: (draftId) => services.automationDrafts.discard(draftId),
-          blank: (projectId) => services.automationDrafts.blank(projectId),
+          blank: (projectId, starter) => services.automationDrafts.blank(projectId, starter),
           answered: (draftId) => services.automationDrafts.answered(draftId),
           setWho: (draftId, who) => services.automationDrafts.setWho(draftId, who),
           nextWho: (botId, who) => services.automationDrafts.nextWho(botId ? { botId } : {}, who)
@@ -410,7 +385,7 @@ export class MousseMainService extends MmsProfileServices {
           return services.personalBots.service.secretHome(botId)
         }, threadExists: threadId => Boolean(services.threads.getThread(threadId)) },
         shares: services.secretShares ? {
-          share: (input) => {
+          share: (input, starter) => {
             const { usableIn, ...share } = services.secretShares!.share(input)
             const text = secretShareNote(share)
             const bot = share.botId ? services.personalBots?.service : undefined
@@ -422,7 +397,7 @@ export class MousseMainService extends MmsProfileServices {
             }
             // An agent thread shows the chip, and its agent (when it may use them) gets the names with its next turn.
             if (share.threadId !== usableIn || !share.botId) {
-              services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text })
+              services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text }, starter)
             }
             return share
           },

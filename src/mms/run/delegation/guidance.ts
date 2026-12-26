@@ -51,6 +51,7 @@ export function subagentGuidanceLines(parentTitle?: string, parentRef?: string):
 /**
  * The first prompt of a review a person started from the app (issue #3456): the person reads its result, which
  * also goes to the thread's agent with the person's next message. Its questions and messages do not reach that agent.
+ * The chat tells the person's question by this text (`isPersonsReviewQuestion`): keep its opening, and no double quote after it.
  */
 export function forkedReviewPreamble(parentTitle?: string, parentRef?: string): string {
   return [

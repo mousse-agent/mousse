@@ -7,6 +7,7 @@ import electron from 'electron'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { AppletPreviewService } from '../src/mms/applets/preview/AppletPreviewService'
 import { appletPreviewFlags, formatAppletPreview, type AppletPreviewFrameName, type AppletPreviewHostResult } from '../src/shared/appletPreview'
+import { OFF_THE_DESKTOP } from './support/offTheDesktop'
 
 /**
  * `preview_applet` end to end below the tool: the daemon's preview service starts the production preview host (the
@@ -23,8 +24,8 @@ beforeAll(async () => {
   const env: NodeJS.ProcessEnv = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   // The service starts the binary with this entry for each preview, as the daemon starts `Mousse --applet-preview-host`.
-  const launch = (command: string, script: string) => () => ({ command, args: [script], env })
-  service = new AppletPreviewService(launch(electron as unknown as string, entry), { queueMs: 60_000, deadlineMs: 40_000 })
+  const launch = (command: string, args: string[]) => () => ({ command, args, env })
+  service = new AppletPreviewService(launch(electron as unknown as string, [entry, ...OFF_THE_DESKTOP]), { queueMs: 60_000, deadlineMs: 40_000 })
 }, 60_000)
 
 afterAll(() => {

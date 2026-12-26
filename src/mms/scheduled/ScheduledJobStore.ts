@@ -12,6 +12,7 @@ import {
 } from 'fs'
 import { basename, dirname, join } from 'path'
 import { v4 as uuidv4 } from 'uuid'
+import { readStarter, type Starter } from '../../shared/accessByPerson'
 import type {
   CreateScheduledJobInput,
   JobSchedule,
@@ -28,7 +29,7 @@ import type {
 } from '../../shared/types'
 import { THREAD_EVENT_KINDS } from '../../shared/types'
 import { THREAD_EVENT_MIN_GAP_MS, threadEventOccurrenceKey, threadEventsOfOccurrence } from '../../shared/threadEvents'
-import { DEFAULT_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
+import { DEFAULT_USAGE_LIMIT_PAUSE_CAP, normalizePermissionSettings } from '../../shared/settings'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { TERMINAL_RUN_STATUSES, type RunStatus } from '../run/types'
 import { jobToDefinition, type MousseConfigStore } from '../config/MousseConfigStore'
@@ -39,11 +40,11 @@ import {
   isOwnerLive,
   PROCESS_INSTANCE_ID
 } from '../queue/processLiveness'
-import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { describePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isExpired } from './agentJobLimits'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from './computeNextRun'
 import { withFileLock } from './fileLock'
-import { isWorkflowPrompt, JobPermissionRefused, permissionAboveCeiling, type JobPermissionEdit } from './jobPermission'
+import { isWorkflowPrompt, opensThreads } from '../../shared/jobMode'
 import {
   ReceiptsUnreadableError,
   appendDelivery,
@@ -258,6 +259,9 @@ function spentBotOnce(job: ScheduledJob): boolean {
   return Boolean(job.bot) && job.schedule.kind === 'once' && job.state === 'completed'
 }
 
+/** Why `dropLimits` paused a job. */
+const DEVICE_LIMIT_GONE = 'It was made from another device, with a limit that no longer exists. Resume it to run it in its own mode.'
+
 function pauseFields(job: ScheduledJob, reason?: string, resumeAt?: string): Partial<ScheduledJob> {
   return {
     enabled: false,
@@ -284,6 +288,18 @@ function resumeFields(job: ScheduledJob): Partial<ScheduledJob> {
   }
 }
 
+/** `pressedBy` with who pressed Run now or Resend for the occurrence `occurrenceKey`; what no longer waits is dropped. */
+function pressed(job: ScheduledJob, occurrenceKey: string, starter: Starter): ScheduledJob['pressedBy'] {
+  const waiting = [job.nextRunAt, job.pendingTrigger && webhookOccurrenceKey(job.pendingTrigger.occurrenceId)]
+  return [...(job.pressedBy ?? []).filter((entry) => entry.occurrenceKey !== occurrenceKey && waiting.includes(entry.occurrenceKey)), { occurrenceKey, starter }]
+}
+
+/** Who started this occurrence: the one who pressed Run now or Resend for it, else whose job it is (its clock, a request). */
+export function starterOfOccurrence(job: ScheduledJob, occurrenceKey: string): Starter {
+  const by = job.pressedBy?.find((entry) => entry.occurrenceKey === occurrenceKey)
+  return by ? readStarter(by.starter) : job.starter
+}
+
 function labelAgentRuns(job: ScheduledJob): ScheduledJob['runHistory'] {
   if (!job.createdBy) return job.runHistory
   return job.runHistory?.map((record) => (record.agentCreated ? record : { ...record, agentCreated: true as const }))
@@ -305,6 +321,7 @@ function extractRuntime(job: ScheduledJob): ScheduledJobRuntime {
     runClaim: job.runClaim,
     pendingOccurrence: job.pendingOccurrence,
     pendingTrigger: job.pendingTrigger,
+    pressedBy: job.pressedBy,
     pendingEvent: job.pendingEvent,
     lastEventRunAt: job.lastEventRunAt,
     eventLog: job.eventLog,
@@ -323,6 +340,7 @@ function mergeJob(definition: ScheduledJobDefinition, runtime?: ScheduledJobRunt
 
   return {
     ...definition,
+    starter: readStarter(definition.starter),
     state: runtime?.state ?? (definition.enabled ? 'scheduled' : 'paused'),
     // Preserve explicit null (e.g. interrupted one-shot) — do not recompute.
     nextRunAt:
@@ -341,6 +359,7 @@ function mergeJob(definition: ScheduledJobDefinition, runtime?: ScheduledJobRunt
     runClaim: runtime?.runClaim,
     pendingOccurrence: runtime?.pendingOccurrence,
     pendingTrigger: runtime?.pendingTrigger,
+    pressedBy: runtime?.pressedBy,
     pendingEvent: runtime?.pendingEvent,
     lastEventRunAt: runtime?.lastEventRunAt,
     eventLog: runtime?.eventLog,
@@ -500,15 +519,10 @@ export class ScheduledJobStore {
   /**
    * Adds a job or returns the existing job with the supplied id. A supplied `nextRunAt` sets its first run.
    */
-  createJob(input: CreateScheduledJobInput, options: { id?: string; nextRunAt?: string | null; createdAt?: string } = {}): ScheduledJob {
+  createJob(input: CreateScheduledJobInput & { starter: Starter }, options: { id?: string; nextRunAt?: string | null; createdAt?: string } = {}): ScheduledJob {
     const now = new Date().toISOString()
     // A draft is stored, never enabled and never due: Turn on gives it its first next run.
     const nextRunAt = input.draft ? null : options.nextRunAt !== undefined ? options.nextRunAt : computeNextRun(input.schedule)
-    // A mode with no ceiling to bound it gets the strictest ceiling, and the mode is brought down to it.
-    const permissionCeiling = input.permissionCeiling ?? (input.permissionMode ? 'ask' : undefined)
-    const permissionMode = input.permissionMode && !input.permissionCeiling ? narrowPermissionMode(input.permissionMode, 'ask') : input.permissionMode
-    const tooWide = permissionAboveCeiling(permissionMode, permissionCeiling)
-    if (tooWide) throw new JobPermissionRefused(tooWide)
     const job: ScheduledJob = {
       id: options.id ?? uuidv4(),
       name: input.name.trim() || 'Scheduled job',
@@ -522,11 +536,10 @@ export class ScheduledJobStore {
       createThread: input.createThread,
       selection: input.selection,
       ...(input.agent && !isWorkflowPrompt(input.prompt) ? { agent: { definitionId: input.agent.definitionId } } : {}),
-      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}), ...(input.bot.device ? { device: { ...input.bot.device } } : {}) } } : {}),
+      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}) } } : {}),
       workspace: input.workspace,
-      permissionMode,
-      permissionCeiling,
-      ...(input.heldTo ? { heldTo: { ...input.heldTo } } : {}),
+      permissionMode: input.permissionMode,
+      starter: readStarter(input.starter),
       ...(input.tellMe ? { tellMe: input.tellMe } : {}),
       createdBy: input.createdBy,
       accessCap: input.accessCap,
@@ -540,6 +553,7 @@ export class ScheduledJobStore {
       createdAt: options.createdAt ?? now,
       updatedAt: now
     }
+    this.settleMode(job)
 
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
@@ -551,11 +565,18 @@ export class ScheduledJobStore {
     })
   }
 
-  /**
-   * Edits a job. `options.permissions` works out the job's mode and ceiling from the job as it is stored now, under
-   * the lock, so two edits at once cannot write back a ceiling the other had just lowered.
-   */
-  updateJob(id: string, patch: Partial<ScheduledJob>, options?: { permissions?: (current: ScheduledJob) => JobPermissionEdit }): ScheduledJob | null {
+  /** A job that opens a thread for each run always holds their mode, the profile's default when none was picked; no other job holds one (`opensThreads`). */
+  private settleMode(job: ScheduledJob): void {
+    if (!opensThreads(job)) delete job.permissionMode
+    else job.permissionMode = job.permissionMode === undefined ? this.defaultMode() : normalizePermissionMode(job.permissionMode)
+  }
+
+  private defaultMode(): PermissionMode {
+    return normalizePermissionSettings(this.config.getSettingsSection().permissions).defaultMode
+  }
+
+  /** Edits a job. An edit somebody makes carries their `starter`: the job is theirs from then on. */
+  updateJob(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
       const index = jobs.findIndex((job) => job.id === id)
@@ -563,28 +584,13 @@ export class ScheduledJobStore {
 
       // A draft never runs: nothing turns it on but Turn on, which clears `draft` in the same change.
       if (jobs[index].draft && patch.enabled === true && !('draft' in patch && patch.draft === undefined)) throw new Error(DRAFT_REFUSAL)
-      let applied = patch
-      if (options?.permissions) {
-        const edit = options.permissions(jobs[index])
-        if (!edit.ok) throw new JobPermissionRefused(edit.error)
-        if (edit.changed) applied = { ...patch, permissionMode: edit.permissionMode, permissionCeiling: edit.permissionCeiling }
-      }
       const updated: ScheduledJob = {
         ...jobs[index],
-        ...applied,
+        ...patch,
         id: jobs[index].id,
         updatedAt: new Date().toISOString()
       }
-      // However an edit arrives, a job's mode never exceeds its ceiling, and a mode with no ceiling gets the strictest. (A job the file already holds out of range is not made un-editable for other
-      // changes; the run narrows it anyway.)
-      if ('permissionMode' in applied || 'permissionCeiling' in applied || 'prompt' in applied) {
-        if (updated.permissionMode && !updated.permissionCeiling) {
-          updated.permissionCeiling = 'ask'
-          updated.permissionMode = narrowPermissionMode(updated.permissionMode, 'ask')
-        }
-        const tooWide = permissionAboveCeiling(updated.permissionMode, updated.permissionCeiling)
-        if (tooWide) throw new JobPermissionRefused(tooWide)
-      }
+      this.settleMode(updated)
       // A recurring schedule whose end is moved into the future (or cleared) can run again.
       if ('expiresAt' in patch && jobs[index].state === 'completed' && jobs[index].schedule.kind !== 'once' && isExpired(jobs[index]) && !isExpired(updated)) {
         if (updated.enabled) Object.assign(updated, resumeFields(updated))
@@ -612,28 +618,42 @@ export class ScheduledJobStore {
   }
 
   /**
-   * Gives every job that has no permission ceiling one (jobs saved before ceilings existed). `ceilingFor` says
-   * what a job's creator is taken to have held: the mode threads start in, or the target thread's mode. A job
-   * it cannot answer for gets `ask`. Jobs that already have a ceiling are not touched, so this is safe to run
-   * on every start. Returns how many jobs it stamped.
+   * What an earlier version held a job to and this one doesn't, once. It runs before anything else writes the jobs: a
+   * write keeps none of these fields. A job without them is not touched, so this is safe to run on every start.
+   *
+   * - A device's limit: the job is paused with a note and no end, one that was paused already too.
+   * - A mode of its own beside its thread's (`permissionMode`, `permissionCeiling`): one that opens a thread for each run
+   *   keeps the strictest of them as the mode of those threads. One in a thread that they held to a stricter mode than
+   *   the thread's is paused with why.
+   *
+   * So nothing does what it could not do before until somebody resumes it. Returns how many jobs it changed.
    */
-  stampMissingPermissionCeilings(ceilingFor: (job: ScheduledJob) => PermissionMode): number {
+  dropLimits(threadMode: (threadId: string) => PermissionMode): number {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
-      let stamped = 0
-      for (const job of jobs) {
-        if (isPermissionMode(job.permissionCeiling)) continue
-        let ceiling: PermissionMode
-        try {
-          ceiling = normalizePermissionMode(ceilingFor(job))
-        } catch {
-          ceiling = 'ask'
+      let changed = 0
+      for (const job of jobs as Array<ScheduledJob & { permissionCeiling?: unknown; heldTo?: unknown; bot?: { device?: unknown } }>) {
+        const opens = opensThreads(job)
+        const device = job.heldTo !== undefined || job.bot?.device !== undefined
+        if (!device && job.permissionCeiling === undefined && opens === (job.permissionMode !== undefined)) continue
+        const held = [job.permissionMode, job.permissionCeiling].filter((mode) => mode !== undefined).map(normalizePermissionMode)
+        delete job.permissionCeiling
+        delete job.heldTo
+        if (job.bot) delete job.bot.device
+        if (opens) job.permissionMode = narrowPermissionMode(...held, this.defaultMode())
+        else delete job.permissionMode
+        if (device) {
+          if (job.enabled || job.state !== 'completed') Object.assign(job, pauseFields(job, DEVICE_LIMIT_GONE))
+        } else if (held.length && !opens && !job.bot && !job.draft && job.state !== 'completed') {
+          const ranIn = narrowPermissionMode(...held)
+          // A job in a thread's worktree finds its thread as it runs.
+          if (isStricter(ranIn, job.threadId ? threadMode(job.threadId) : 'full'))
+            Object.assign(job, pauseFields(job, `It was held to ${describePermissionMode(ranIn)}. Resume it to run it in its thread's mode.`))
         }
-        job.permissionCeiling = ceiling
-        stamped += 1
+        changed += 1
       }
-      if (stamped > 0) this.saveJobs(jobs)
-      return stamped
+      if (changed > 0) this.saveJobs(jobs)
+      return changed
     })
   }
 
@@ -760,7 +780,7 @@ export class ScheduledJobStore {
    * its log. No signature is checked (the person asked, over the owner's protocol), and the request rules that protect
    * the URL do not apply; the job's own state does: one delivery at a time, never while paused or running.
    */
-  resendWebhook(jobId: string, occurrenceId: string, now = Date.now()): { occurrenceId: string } {
+  resendWebhook(jobId: string, occurrenceId: string, starter: Starter, now = Date.now()): { occurrenceId: string } {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
       const job = jobs.find((entry) => entry.id === jobId)
@@ -777,6 +797,7 @@ export class ScheduledJobStore {
       const next = uuidv4()
       writeTriggerPayload(this.homeDir, { occurrenceId: next, jobId: job.id, receivedAt: nowIso, bodyBytes: stored.bodyBytes, body: stored.body })
       job.pendingTrigger = { occurrenceId: next, receivedAt: nowIso }
+      job.pressedBy = pressed(job, webhookOccurrenceKey(next), starter)
       try {
         this.saveRuntimeDurably(jobs)
       } catch (error) {
@@ -960,12 +981,13 @@ export class ScheduledJobStore {
     })
   }
 
-  resumeJob(id: string): ScheduledJob | null {
+  /** `starter`: whoever resumes it, whose job it is then; the job's own when it resumes by itself. */
+  resumeJob(id: string, starter: Starter): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (job.draft) throw new Error(DRAFT_REFUSAL)
-      return this.updateJob(id, resumeFields(job))
+      return this.updateJob(id, { ...resumeFields(job), starter })
     })
   }
 
@@ -973,12 +995,12 @@ export class ScheduledJobStore {
    * Gives a job `days` more from now. A job that ended because its
    * time ran out starts running again on its schedule; a finished one-time job stays finished.
    */
-  extendJob(id: string, days = 7): ScheduledJob | null {
+  extendJob(id: string, starter: Starter, days = 7): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
-      return this.updateJob(id, { expiresAt })
+      return this.updateJob(id, { expiresAt, starter })
     })
   }
 
@@ -986,33 +1008,34 @@ export class ScheduledJobStore {
    * Keep clears the end of an automation an agent added. One that ended because its time ran out starts again on
    * its schedule; a finished one-time job stays finished. A job a person made has no end and is refused.
    */
-  keepJob(id: string, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
+  keepJob(id: string, starter: Starter): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (!job.createdBy) throw new Error('Only an automation an agent added has an end to remove.')
-      // An enabled job whose end has passed runs again once it has none: `beforeRestart` may refuse that, decided on the
-      // job as stored now, under the same lock as the change. Moving an end that has not come is only a date.
-      if (job.enabled && isExpired(job) && !(job.state === 'completed' && job.schedule.kind === 'once')) options.beforeRestart?.(job)
-      return this.updateJob(id, { expiresAt: undefined })
+      return this.updateJob(id, { expiresAt: undefined, starter })
     })
   }
 
   /**
    * Makes a job due now. A job that is running, or whose occurrence is admitted and not finished, is
-   * returned as it is: the occurrence in flight is neither restarted nor queued behind itself.
+   * returned as it is: the occurrence in flight is neither restarted nor queued behind itself. The occurrence is
+   * `starter`'s, who pressed Run now; a paused job is resumed by it, so that job is theirs too.
    */
-  triggerJob(id: string): ScheduledJob | null {
+  triggerJob(id: string, starter: Starter): ScheduledJob | null {
     const current = this.getJob(id)
     if (current?.state === 'running' || current?.runClaim || current?.pendingOccurrence) return current
     if (current?.draft) throw new Error(DRAFT_REFUSAL)
+    const nextRunAt = new Date().toISOString()
     return this.updateJob(id, {
+      ...(current ? { pressedBy: pressed(current, nextRunAt, starter) } : {}),
+      ...(current && (!current.enabled || current.state === 'paused') ? { starter } : {}),
       enabled: true,
       state: 'scheduled',
       pausedAt: undefined,
       pausedReason: undefined,
       resumeAt: undefined,
-      nextRunAt: new Date().toISOString()
+      nextRunAt
     })
   }
 
@@ -1225,9 +1248,10 @@ export class ScheduledJobStore {
     if (waiting) {
       if (!webhook) {
         // A manual job has no timer: it runs when it is triggered again.
-        job.nextRunAt = job.schedule.kind === 'manual'
-          ? null
-          : result.retryAt && Date.parse(result.retryAt) > Date.parse(nowIso) ? result.retryAt : computeNextRun(job.schedule, nowIso)
+        const again = job.schedule.kind !== 'manual' && result.retryAt && Date.parse(result.retryAt) > Date.parse(nowIso) ? result.retryAt : undefined
+        // The same work, later: still the one's who pressed Run now.
+        if (again) job.pressedBy = job.pressedBy?.map((entry) => entry.occurrenceKey === occurrenceKey ? { ...entry, occurrenceKey: again } : entry)
+        job.nextRunAt = job.schedule.kind === 'manual' ? null : again ?? computeNextRun(job.schedule, nowIso)
       }
       if (job.state !== 'paused') job.state = 'scheduled'
       return

@@ -386,7 +386,7 @@ describe('phase1b.ssh-add-app', () => {
     // A sends B a link; B opens it and types the code A shows.
     const link = await a.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
     const joined = b
-      .dispatch('netEngine.join', { ticket: link.uri, arrival: 'link' }, true)
+      .dispatch('netEngine.join', { ticket: link.uri, arrival: 'link', whose: 'me' }, true)
       .then(
         () => undefined,
         (error: unknown) => error

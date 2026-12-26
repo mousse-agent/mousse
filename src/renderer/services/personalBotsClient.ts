@@ -17,7 +17,6 @@ import type { BotCardAnswer } from '../../shared/bots/personal/questions'
 import type { BotAskAnswer, BotChatAttachment, BotComputerChoice, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result, BotWebPicturePiece } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { PlatformRequestApi } from '../../shared/platform'
-import type { BotDeviceAccess, BotDevicesView, NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import type { BotMark, BotMarksApi, BotMarksByRef } from '../../shared/bots/personal/marks'
 import type { NewBotSandbox } from '../../shared/bots/personal/sandbox'
 import type { SecformExpiry, SecformValue, SecretShareView } from '../../shared/secform'
@@ -75,11 +74,10 @@ export interface PersonalBotsClient {
   setMark(botId: string, mark: BotMark, on: boolean): Promise<BotMarksByRef>
   /**
    * `slots`: the four Talk and Work model rows picked on New bot (#673).
-   * `image`: the Images row (#1088), sent only to a service whose choices carry `imageProviders`. `access`: the Devices
-   * step (this computer alone when it is not shown), sent only to a service whose choices carry `reachOnCreate`.
+   * `image`: the Images row (#1088), sent only to a service whose choices carry `imageProviders`.
    * `node`: made on that other computer (New bot's "Lives on"); its answer names the bot by a qualified id.
    */
-  create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string; extensions?: string[] }): Promise<BotSummary>
+  create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; sandbox?: NewBotSandbox; node?: string; extensions?: string[] }): Promise<BotSummary>
   get(botId: string): Promise<BotDetail>
   /** `description`: the bot's prompt, as the owner edits it in About; null resets it. An older service refuses it. */
   update(botId: string, change: { name?: string; look?: BotLook; description?: string | null }): Promise<BotSummary>
@@ -161,16 +159,10 @@ export interface PersonalBotsClient {
   forgetMemory(botId: string, id: string): Promise<void>
   /** New words for an entry (`ref`, the version shown): its next version. An older service lacks it and rejects. */
   editMemory(botId: string, ref: string, text: string): Promise<BotMemoryEntry>
-  /** Which of the owner's devices reach the bot, and the devices to pick from. An older service lacks it and rejects. */
-  devices(botId: string): Promise<BotDevicesView>
-  /**
-   * Saves which devices reach the bot; only this computer's window and command line may. `closeOffers`: Make private of a
-   * bot of another computer, which takes no offered messages there either (when that computer takes the word).
-   * `listed`: the devices the choice was made from; nothing of any other device changes.
-   */
-  setDevices(botId: string, access: BotDeviceAccess, options?: { closeOffers?: boolean; listed?: readonly string[] }): Promise<BotDevicesView>
-  /** Opens or closes a bot of this computer to offered messages (About; Make private closes it). An older service rejects. */
-  setOffers(botId: string, open: boolean): Promise<BotDevicesView>
+  /** A private bot is seen on its own computer alone, and takes no offered messages. */
+  setPrivate(botId: string, on: boolean): Promise<BotSummary>
+  /** Opens or closes a bot of this computer to offered messages (`BotDetail.offers`). */
+  setOffers(botId: string, open: boolean): Promise<BotDetail>
   /** Send on a message a bot of another computer offered for a bot here (issue #2490): a person at this window only. */
   offerSend(input: BotOfferApi['bots.remote.offerSend']['params']): Promise<BotOfferApi['bots.remote.offerSend']['result']>
   /** The bots here an offered message may go to, and which offers of that bot's chat are kept here. */
@@ -231,8 +223,8 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,
     setMark: async (botId, mark, on) => (await transport.request<BotMarksApi['bots.marks.set']['result']>('bots.marks.set', { botId, mark, on })).marks,
-    create: async ({ look, name, description, clientRequestId, slots, image, access, sandbox, node, extensions }) =>
-      (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(node ? { node } : {}), ...(extensions?.length ? { extensions } : {}) })).bot,
+    create: async ({ look, name, description, clientRequestId, slots, image, sandbox, node, extensions }) =>
+      (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : {}), ...(image ? { image } : {}), ...(sandbox ? { sandbox } : {}), ...(node ? { node } : {}), ...(extensions?.length ? { extensions } : {}) })).bot,
     get: (botId) => call('bots.get', { botId }),
     systemInstructions: (botId) => call('bots.systemInstructions.get', { botId }),
     setSystemInstructions: (botId, text, expectedRevision) => call('bots.systemInstructions.set', { botId, text, ...(expectedRevision ? { expectedRevision } : {}) }),
@@ -296,9 +288,8 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     memory: (botId) => call('bots.memory.list', { botId }),
     forgetMemory: async (botId, id) => { await call('bots.memory.forget', { botId, id }) },
     editMemory: async (botId, ref, text) => (await call('bots.memory.edit', { botId, id: ref, text })).entry,
-    devices: (botId) => transport.request<BotDevicesView>('bots.devices.get', { botId }),
-    setDevices: (botId, access, { closeOffers, listed } = {}) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}), ...(listed ? { listed } : {}) }),
-    setOffers: (botId, open) => transport.request<BotDevicesView>('bots.devices.offers', { botId, open }),
+    setPrivate: async (botId, on) => (await call('bots.private.set', { botId, private: on })).bot,
+    setOffers: (botId, open) => call('bots.offers.set', { botId, open }),
     offerSend: (input) => transport.request<BotOfferApi['bots.remote.offerSend']['result']>('bots.remote.offerSend', input),
     offerState: (botId, offerIds) => transport.request<BotOfferApi['bots.remote.offerState']['result']>('bots.remote.offerState', { botId, offerIds }),
     grantOpen: async (botId, recipients) => (await transport.request<BotGrantApi['bots.remote.grantOpen']['result']>('bots.remote.grantOpen', { botId, recipients })).grant,

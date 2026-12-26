@@ -5,6 +5,7 @@ import {
   safeSecretLink,
   SECRET_KEEPS,
   SECRET_REQUEST_DETACHED_MS,
+  SECRET_REQUEST_PERSON_WROTE_TEXT,
   SECRET_REQUEST_WAIT_MS,
   SECRET_REQUEST_WAITING_TEXT,
   secretGivenSentence,
@@ -32,8 +33,11 @@ export type SecretRequestOutcome =
   | { kind: 'stored'; name: string; keep: SecretKeep; file?: string; binding?: SecretBindingView }
   | { kind: 'saved_reused'; name: string; file?: string; binding?: SecretBindingView }
   | { kind: 'declined' }
-  /** The agent's wait ran out: the request stays open, and the thread gets a notice when the person answers it. */
-  | { kind: 'waiting' }
+  /**
+   * The agent's wait ran out, or the person wrote instead (`personWrote`): the request stays open, and the thread gets a
+   * notice when the person answers it.
+   */
+  | { kind: 'waiting'; personWrote?: true }
   | { kind: 'ended'; why: 'stopped' | 'expired' | 'shutdown' }
 
 /** What the service needs from the profile: how long an agent waits, and where a late answer is posted. */
@@ -42,6 +46,19 @@ export interface SecretRequestsOptions {
   waitMs?: () => number
   /** Posts a notice to the thread's inbox, as a wake-up does: it wakes an idle thread or joins its running turn. */
   post?: (threadId: string, payload: ThreadWakePayload, key: string) => void
+}
+
+/** One request's own rules. */
+export interface SecretRequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+  /** False: nothing can take a late answer, so the request ends when the agent's wait does. */
+  detach?: boolean
+  setByRun?: string
+  /** Aborted once the person wrote to the agent: it stops waiting at once and the request stays open. */
+  personWrote?: AbortSignal
+  /** Takes a late outcome instead of the thread's inbox (a bot's chat). */
+  late?: (requestId: string, text: string) => void
 }
 
 /** A refusal a window is shown; its message never repeats what was typed. */
@@ -62,10 +79,11 @@ interface Pending {
 
 /**
  * The secret requests waiting in threads. A request lives in memory only. The agent's turn waits for it a while
- * (`waitMs`, ten minutes by default); a Stop or the turn ending meanwhile ends it. Then the agent is told it is still
- * open and carries on: the request stays answerable from any device until the person answers or declines it, the
- * daemon stops, or 24 hours pass, and its outcome is posted to the thread's inbox. Only an answer stores anything. The
- * service sees a value only inside `answer`, which hands it straight to the vault.
+ * (`waitMs`, ten minutes by default, or until a bot's owner writes to it); a Stop or the turn ending meanwhile ends it.
+ * Then the agent is told it is still open and carries on: the request stays answerable from any device until the person
+ * answers or declines it, the daemon stops, or 24 hours pass, and its outcome is posted to the thread's inbox (a bot's:
+ * `late`). Only an answer stores anything. The service sees a value only inside `answer`, which hands it straight to the
+ * vault.
  */
 export class SecretRequests extends EventEmitter {
   private readonly pending = new Map<string, Pending>()
@@ -77,7 +95,7 @@ export class SecretRequests extends EventEmitter {
   }
 
   /** Puts a card in the thread and waits for the person. */
-  request(threadId: string, input: SecretRequestInput, options: { signal?: AbortSignal; timeoutMs?: number; detach?: boolean; setByRun?: string } = {}): Promise<SecretRequestOutcome> {
+  request(threadId: string, input: SecretRequestInput, options: SecretRequestOptions = {}): Promise<SecretRequestOutcome> {
     const label = input.label.trim().slice(0, 120)
     const reason = input.reason.trim().slice(0, 600)
     const link = safeSecretLink(input.link)
@@ -104,19 +122,27 @@ export class SecretRequests extends EventEmitter {
         if (!this.pending.delete(requestId)) return
         if (timer) clearTimeout(timer)
         options.signal?.removeEventListener('abort', onAbort)
+        options.personWrote?.removeEventListener('abort', onPersonWrote)
         this.emit('changed', { threadId })
-        if (entry.detached) this.postLate(threadId, requestId, label, outcome, options.setByRun)
+        if (entry.detached) this.postLate(threadId, requestId, label, outcome, options)
         else resolve(outcome)
       }
-      const detach = (): void => {
-        if (!this.pending.has(requestId)) return
+      const detach = (personWrote?: true): void => {
+        if (!this.pending.has(requestId) || entry.detached) return
+        if (timer) clearTimeout(timer)
+        options.personWrote?.removeEventListener('abort', onPersonWrote)
         entry.detached = true
         entry.view = { ...entry.view, detached: true }
         options.signal?.removeEventListener('abort', onAbort)
         timer = setTimeout(() => finish({ kind: 'ended', why: 'expired' }), SECRET_REQUEST_DETACHED_MS)
         timer.unref?.()
         this.emit('changed', { threadId })
-        resolve({ kind: 'waiting' })
+        resolve({ kind: 'waiting', ...(personWrote ? { personWrote } : {}) })
+      }
+      const onPersonWrote = (): void => detach(true)
+      // Asked again while the card it stopped waiting on is open: the new card takes its place.
+      for (const open of [...this.pending.values()]) {
+        if (open.detached && open.view.threadId === threadId && open.view.name === name) open.settle({ kind: 'ended', why: 'expired' })
       }
       this.pending.set(requestId, entry)
       if (options.signal?.aborted) {
@@ -124,15 +150,16 @@ export class SecretRequests extends EventEmitter {
         return
       }
       options.signal?.addEventListener('abort', onAbort, { once: true })
-      // A bot's late answer has no inbox to reach: its request ends when the wait does.
-      timer = setTimeout(options.detach === false ? () => finish({ kind: 'ended', why: 'expired' }) : detach, options.timeoutMs ?? this.options.waitMs?.() ?? SECRET_REQUEST_WAIT_MS)
+      timer = setTimeout(options.detach === false ? () => finish({ kind: 'ended', why: 'expired' }) : () => detach(), options.timeoutMs ?? this.options.waitMs?.() ?? SECRET_REQUEST_WAIT_MS)
       timer.unref?.()
       this.emit('changed', { threadId, opened: { requestId, label } })
+      if (options.personWrote?.aborted) detach(true)
+      else options.personWrote?.addEventListener('abort', onPersonWrote, { once: true })
     })
   }
 
-  /** A detached request was answered, reused or declined: the thread's inbox hears it once, by name, never the value. */
-  private postLate(threadId: string, requestId: string, label: string, outcome: SecretRequestOutcome, setByRun?: string): void {
+  /** A detached request was answered, reused or declined: the agent hears it once, by name, never the value. */
+  private postLate(threadId: string, requestId: string, label: string, outcome: SecretRequestOutcome, { late, setByRun }: SecretRequestOptions): void {
     if (outcome.kind !== 'stored' && outcome.kind !== 'saved_reused' && outcome.kind !== 'declined') return
     const text = outcome.kind === 'declined'
       ? `The user declined your secret request for ${label}. Nothing was stored. Carry on without it, and do not ask for it again unless the user asks you to.`
@@ -147,7 +174,8 @@ export class SecretRequests extends EventEmitter {
       ...(setByRun ? { setByRun } : {})
     }
     try {
-      this.options.post?.(threadId, payload, `secret-request:${requestId}`)
+      if (late) late(requestId, text)
+      else this.options.post?.(threadId, payload, `secret-request:${requestId}`)
     } catch {
       // The thread is gone: nothing to tell.
     }
@@ -248,7 +276,7 @@ export function secretOutcomeText(outcome: SecretRequestOutcome): { text: string
     case 'declined':
       return { text: 'The user declined to give the secret. Nothing was stored. Carry on without it, and do not ask for it again unless the user asks you to.', isError: true }
     case 'waiting':
-      return { text: SECRET_REQUEST_WAITING_TEXT }
+      return { text: outcome.personWrote ? SECRET_REQUEST_PERSON_WROTE_TEXT : SECRET_REQUEST_WAITING_TEXT }
     case 'ended':
       return {
         text: outcome.why === 'expired'

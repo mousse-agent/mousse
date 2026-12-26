@@ -99,8 +99,8 @@ it.each(['stop', 'delete', 'finish', 'fail'] as const)('%s leaves no open work t
     }
   } else {
     await finish(f, turn.payload, 'completed', { text: '' })
-    if (action === 'stop') await f.bots.service.workStop(botId, workId)
-    if (action === 'delete') await f.bots.service.delete(botId)
+    if (action === 'stop') await f.bots.service.workStop(botId, workId, 'local')
+    if (action === 'delete') await f.bots.service.delete(botId, 'local')
   }
   expect(f.store.reminder(set.wakeId)?.status).toBe('cancelled')
 })

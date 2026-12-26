@@ -206,7 +206,7 @@ async function cursorRows() {
   mkdirSync(stateDir, { recursive: true })
   writeFileSync(join(stateDir, 'secrets.json'), JSON.stringify({ apiKey: 'replay-key', apiKeySubject: 'cursor-user:1' }))
   let stored: unknown = { [instance]: { driver: 'cursor', enabled: true, config: { displayName: 'Work' } } }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const harness: Harness = testHarness({ drivers: [cursorDriver({ connect: host.connect, cancelDeadlineMs: 200 })], instances, profileHome: home })
   cleanups.push(() => { harness.stop(); rmSync(home, { recursive: true, force: true }) })
   const transcript = watchedTranscript()

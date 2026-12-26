@@ -16,7 +16,7 @@ import {
   type EngineLabel,
   type EngineStream
 } from '../session/transport'
-import type { AppChannel, HandleSink, StreamClass } from './appChannel'
+import { helperCode, type AppChannel, type HandleSink, type StreamClass } from './appChannel'
 import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice, type NetEngineRelayKind } from '../../../shared/netEngine/local'
 
 /**
@@ -407,7 +407,8 @@ export class HelperConnection implements EngineConnection {
           stream.bound(handle)
           if (!this.open_) stream.reset('peer_offline')
         })
-        .catch((error) => stream.failed(error instanceof NetError ? error.code : 'peer_offline'))
+        // The helper has no place for it while the connection is fine: as with no place here, it is tried again, then busy.
+        .catch((error) => stream.failed(helperCode(error) === 'stream_limit' ? REFUSED_HERE : error instanceof NetError ? error.code : 'peer_offline'))
     }
     if (this.slots.hasRoom(stream)) start()
     else {

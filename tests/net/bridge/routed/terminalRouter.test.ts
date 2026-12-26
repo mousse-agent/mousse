@@ -1,15 +1,14 @@
 /**
  * A window of one computer opens, reads and types into a terminal on the computer that runs the thread,
- * over two real daemons linked by a real session. The terminal switch is the owner's, per device, and off
- * by default; output arrives on the terminal's own stream; input is numbered.
+ * over two real daemons linked by a real session. Terminals need Full there;
+ * output arrives on the terminal's own stream; input is numbered.
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
-import { parseTerminalOffMessage } from '../../../../src/shared/bridge/routed'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { cleanups, cleanupAll, linked } from './routerFixture'
 import { fakeShells, type Spawned } from './terminalFixture'
@@ -62,15 +61,16 @@ async function open(thread = folderThread()) {
   return { thread, shell, ptyId: created.ptyId as string, created }
 }
 
-describe('a device whose terminals are off', () => {
-  it('is refused, with words that say how to turn them on', async () => {
+describe('with Read-only there', () => {
+  it('is refused, in words', async () => {
+    t.may('read')
+    onTestFinished(() => t.may('full'))
     const thread = folderThread()
     const refused = await t.refused(
       t.dispatch('pty.create', { threadId: t.qualified(thread.id), agentId })
     )
-    expect(refused).toMatchObject({ code: 'computer_forbidden', details: { reason: 'terminal_off' } })
-    expect(parseTerminalOffMessage(refused.message)).toEqual({ computer: expect.any(String) })
-    // Reading the list of terminals is behind the switch too.
+    expect(refused).toMatchObject({ code: 'computer_forbidden', details: { reason: 'read_only' } })
+    // Reading the list of terminals needs Full too.
     expect(
       await t.refused(t.dispatch('pty.list', { threadId: t.qualified(thread.id) }))
     ).toMatchObject({ code: 'computer_forbidden' })
@@ -78,11 +78,7 @@ describe('a device whose terminals are off', () => {
   }, 60_000)
 })
 
-describe('with the terminal switch on', () => {
-  beforeAll(async () => {
-    await t.policy({ terminal: true })
-  }, 60_000)
-
+describe('with Full there', () => {
   it('shows a fresh window a shell the owner’s window opened, attached once, with what it printed before and after', async () => {
     const thread = folderThread('Owner shell')
     const before = shells.length
@@ -240,10 +236,10 @@ describe('with the terminal switch on', () => {
     await t.dispatch('pty.kill', { threadId: q, ptyId })
   }, 120_000)
 
-  it('is told when the owner switches terminals off: the shells end and the window sees them exit', async () => {
+  it('is told when its person is put down to Read-only: the shells end and the window sees them exit', async () => {
     const one = await open()
     const two = await open()
-    await t.policy({ terminal: false })
+    t.may('read')
     expect(one.shell.pty.killed && two.shell.pty.killed).toBe(true)
     await eventually(
       () => {
@@ -253,17 +249,17 @@ describe('with the terminal switch on', () => {
       { timeout: 20_000 }
     )
     expect(t.router.terminals.state()).toEqual([])
-    // And it cannot open another until it is switched on again.
+    // And it cannot open another until they have Full again.
     const refused = await t.refused(
       t.dispatch('pty.create', { threadId: t.qualified(one.thread.id), agentId })
     )
-    expect(refused).toMatchObject({ code: 'computer_forbidden', details: { reason: 'terminal_off' } })
-    await t.policy({ terminal: true })
+    expect(refused).toMatchObject({ code: 'computer_forbidden', details: { reason: 'read_only' } })
+    t.may('full')
   }, 180_000)
 
-  it('is ended, with the owner’s record of it, when the device is blocked', async () => {
+  it('is ended, with the owner’s record of it, when its person is turned Off', async () => {
     const one = await open()
-    await t.policy({ blocked: true })
+    t.may('off')
     expect(one.shell.pty.killed).toBe(true)
     await eventually(
       () =>
@@ -272,6 +268,6 @@ describe('with the terminal switch on', () => {
     )
     const audit = (t.owner.net.runtime().audit as { recent(n: number, node: string): Array<{ method: string; outcome: string }> }).recent(100, t.callerNode)
     expect(audit.some((row) => row.method === 'pty.close' && row.outcome.startsWith('blocked'))).toBe(true)
-    await t.policy({ blocked: false })
+    t.may('full')
   }, 180_000)
 })

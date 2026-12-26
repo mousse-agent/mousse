@@ -9,6 +9,7 @@ import { expect, it } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { defaultAgentSettings } from '../src/shared/agents/defaults'
+import { OFF_THE_DESKTOP } from './support/offTheDesktop'
 
 it('keeps Node, the owner token and other profiles away from a window\'s page', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'preload-isolation-'))), home = join(root, 'home')
@@ -29,7 +30,7 @@ it('keeps Node, the owner token and other profiles away from a window\'s page', 
     writeFileSync(config, JSON.stringify({ home, endpoint, ownerToken, preload, evidence, userData: join(root, 'electron'), first, second }), { mode: 0o600 })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_PRELOAD_CONFIG: config, MOUSSE_HOME: home }
     delete env.ELECTRON_RUN_AS_NODE
-    const child = spawn(electron as unknown as string, [bundle], { env, stdio: ['ignore', 'ignore', 'pipe'], timeout: 45_000, killSignal: 'SIGKILL' })
+    const child = spawn(electron as unknown as string, [bundle, ...OFF_THE_DESKTOP], { env, stdio: ['ignore', 'ignore', 'pipe'], timeout: 45_000, killSignal: 'SIGKILL' })
     let stderr = ''
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-8000) })
     const code = await new Promise<number | null>((done, reject) => { child.once('error', reject); child.once('exit', done) })

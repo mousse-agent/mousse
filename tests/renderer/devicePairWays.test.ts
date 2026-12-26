@@ -5,16 +5,14 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { DeviceWay, NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
-import { accessPreset } from '../../src/shared/net/accessPresets'
-import type { BridgeAccessMine, BridgeNodePolicy } from '../../src/shared/net/local'
-import { accessChoice, accessOptions, accessThereWords } from '../../src/renderer/components/netEngine/page/accessWords'
 import { connectionReport } from '../../src/renderer/components/netEngine/page/diagnostics'
 import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
 import { engineView, type DeviceView } from '../../src/renderer/components/netEngine/page/deviceView'
 import { pairLine } from '../../src/renderer/components/netEngine/page/pairState'
-import { pairWays, waysToAdd } from '../../src/renderer/components/netEngine/page/pairWays'
+import { HERE } from '../../src/renderer/components/netEngine/page/place'
+import { pairWays, waysToAdd } from '../../src/shared/netEngine/pairWays'
 import { readTyped } from '../../src/renderer/components/netEngine/page/typedAddress'
-import type { Device } from '../../src/renderer/lib/netDevices'
+import { accessOf } from './devicesHarness'
 
 const LAN = 'tcp://192.168.1.20:47100'
 const TAILNET = 'tcp://100.101.7.2:47100'
@@ -27,7 +25,7 @@ const device = (fields: Partial<NetEngineDevice> = {}): NetEngineDevice => ({
   shortId: 'a1b2c3d4',
   state: 'connected',
   online: true,
-  access: { there: { kind: 'level', level: 'work', lower: ['none', 'view'], raise: ['full'], ask: { state: 'none' } }, here: { level: 'work', change: 'now' } },
+  access: accessOf(),
   ...fields
 })
 const status = (fields: Partial<NetEngineStatus> = {}): NetEngineStatus =>
@@ -44,25 +42,6 @@ const signedIn = status({ plus: { configured: true, state: 'connected' } })
 const relay = (destination: string, kind: 'mousse' | 'own' | 'other', extra = {}) => ({ allowed: [destination], offered: [], kinds: { [destination]: kind }, ...extra }) as NetEngineDevice['relay']
 const ownRelay = (state: 'registered' | 'retrying') => status({ relays: { available: true, list: [{ id: 'r', endpoint: 'r1.example:443', state, callers: 1 }] } })
 const states = (item: NetEngineDevice, on = signedIn) => Object.fromEntries(pairWays(item, on).map((way) => [way.way, way.state]))
-
-describe('what this computer may do on the other one', () => {
-  const says = (fields: Partial<BridgeAccessMine>) =>
-    accessThereWords({ state: 'known', access: { v: 1, blocked: false, threads: true, bots: 'use', ...accessPreset('full').fields, ...fields } as BridgeAccessMine })
-
-  it.each<[string, Partial<BridgeAccessMine>]>([
-    ['Full control', {}],
-    ['Custom', { maxPermissionMode: 'default' }],
-    ['Custom', { agentReach: 'launched' }],
-    ['Custom', { terminal: false }],
-    ['Work on threads', accessPreset('work').fields],
-    ['View and chat', accessPreset('view').fields],
-    // Its owner lets no other computer work there, whatever this one's own limits are.
-    ['View and chat', { work: false, terminal: false, editor: false }],
-    ['Nothing', { threads: false }]
-  ])('says %s only when the device’s own limits do', (words, fields) => {
-    expect(says(fields)).toBe(words)
-  })
-})
 
 describe('the ways between this computer and a device', () => {
   it('says when macOS keeps this computer off its own network, and only on a way that doesn’t work', () => {
@@ -90,7 +69,7 @@ describe('the ways between this computer and a device', () => {
     ['gave a Tailscale address that can’t be reached from here', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET], reach: { addresses: [TAILNET], off: [] }, routeChoice: { checks: [{ key: TAILNET, failed: true }] } }]
   ])('a device that %s: %s', (_what, text, fields, here = status()) => {
     const item = device(fields)
-    expect(pairLine(item, { kind: 'connected' }, pairWays(item, here), { now: 0 }).text).toBe(text)
+    expect(pairLine(item, { kind: 'connected' }, pairWays(item, here), { now: 0, place: HERE }).text).toBe(text)
   })
 
   it.each<[string, Partial<NetEngineDevice>, Record<string, string>]>([
@@ -210,8 +189,9 @@ describe('the report to hand to an agent', () => {
       ssh: 'me@box.example',
       directMisses: [{ kind: 'quic', why: 'timeout', at: 1_000, routeAddress: '198.51.100.4:9', reason: 'dial 198.51.100.4: no answer' }]
     } as never)
-    const view = engineView({ device: item, others: [] }, undefined, { status: status(), now: 61_000 })
-    const report = (addresses: boolean) => connectionReport(view, { platform: 'Linux', current: '1.2.3' }, { addresses, now: 61_000 })
+    const on = status({ devices: [item] })
+    const view = engineView({ device: item, others: [], ways: pairWays(item, on) }, undefined, { now: 61_000, place: HERE })
+    const report = (addresses: boolean) => connectionReport(view, { place: HERE, platform: 'Linux', current: '1.2.3', status: on }, { addresses, now: 61_000 })
     const named = /192\.168|100\.101|203\.0|198\.51|\.example|me@box/
     expect(report(false)).toMatch(/Connection: relay, over tcp, 220 ms.*\n[^]*QUIC: failed \(timeout\), 60 s ago/)
     expect(report(false)).not.toMatch(named)
@@ -224,11 +204,8 @@ describe('the same device twice', () => {
   const DAY = 86_400_000
   const view = (node: string, name: string, seen: number | 'now', phone = false): DeviceView => {
     const online = seen === 'now'
-    return engineView(
-      { device: device({ node, name, online, state: online ? 'connected' : 'offline', ...(phone ? { deviceKind: 'phone', direction: 'in' } : {}) }), others: [] },
-      { node, name, lastSeenAt: online ? NOW : NOW - seen } as unknown as Device,
-      { status: signedIn, now: NOW }
-    )
+    const item = device({ node, name, online, state: online ? 'connected' : 'offline', ...(phone ? { deviceKind: 'phone', direction: 'in' } : {}) })
+    return engineView({ device: item, others: [], ways: pairWays(item, signedIn) }, { lastSeenAt: online ? NOW : NOW - seen }, { now: NOW, place: HERE })
   }
 
   it.each<[string, DeviceView[], string[]]>([
@@ -262,20 +239,5 @@ describe('what someone types to add a computer', () => {
     ['', undefined]
   ])('%j', (typed, read) => {
     expect(readTyped(typed)).toEqual(read)
-  })
-})
-
-describe('what a device may do, as its card shows it', () => {
-  const at = (fields: Partial<BridgeNodePolicy>): BridgeNodePolicy => ({ blocked: false, ...accessPreset('work').fields, bots: 'use', ...fields })
-  it.each([
-    ['a phone let in with Work on threads', at({}), true, 'work'],
-    ['a phone with Full access, whatever its other switches', at({ maxPermissionMode: 'full' }), true, 'full'],
-    ['a phone that only reads', at({ work: false, maxPermissionMode: 'full' }), true, 'view'],
-    ['a computer with switches that match none', at({ maxPermissionMode: 'full' }), false, 'custom'],
-    ['a computer with Full control', at(accessPreset('full').fields), false, 'full']
-  ] as const)('%s', (_name, policy, phone, choice) => {
-    expect(accessChoice(policy, phone)).toBe(choice)
-    // What is shown can always be picked.
-    expect(accessOptions(phone, choice).map((option) => option.value)).toContain(choice)
   })
 })

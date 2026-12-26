@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import electron from 'electron'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, expect, it } from 'vitest'
+import { OFF_THE_DESKTOP } from '../../support/offTheDesktop'
 
 // The real OS vault, in Electron processes of their own, as the service has it: DPAPI on Windows, and on Linux the
 // keyring or, on a runner without one, Chromium's fixed password. A Mac test build is unsigned and uses no keychain.
@@ -16,7 +17,7 @@ function run(action: string, userData = 'user-data'): Answer {
   const env: NodeJS.ProcessEnv = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   const flags = process.platform === 'linux' ? ['--no-sandbox'] : []
-  const done = spawnSync(electron as unknown as string, [...flags, join(directory, 'main.mjs'), join(directory, userData), join(directory, 'cache'), answer, action], { env, encoding: 'utf8', timeout: 40_000 })
+  const done = spawnSync(electron as unknown as string, [...flags, ...OFF_THE_DESKTOP, join(directory, 'main.mjs'), join(directory, userData), join(directory, 'cache'), answer, action], { env, encoding: 'utf8', timeout: 40_000 })
   expect(done.status, done.stderr).toBe(0)
   return JSON.parse(readFileSync(answer, 'utf8')) as Answer
 }

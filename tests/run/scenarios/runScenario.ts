@@ -31,7 +31,7 @@ import { cursorDriver } from '../../../src/mms/harness/drivers/cursor'
 import { instanceStateDir } from '../../../src/mms/harness/instances'
 import { replayCursorHost } from '../../../src/mms/run/testkit/cursorHostReplay'
 import { piDriver } from '../../../src/mms/harness/drivers/pi'
-import { ProviderInstanceService } from '../../../src/mms/harness/instanceMap'
+import { withBuiltInAgents } from '../../../src/mms/run/testkit/harness'
 import { replayPiRpc, type PiRpcReplay } from '../../../src/mms/run/testkit/piRpcReplay'
 import { readTranscript, ReplayTransport } from '../../../src/mms/run/testkit/ReplayTransport'
 import { replaySdkQuery } from '../../../src/mms/run/testkit/sdkQueryReplay'
@@ -157,7 +157,7 @@ export async function runScenario(name: string, adapterId: string): Promise<Scen
       const run = activeRun()
       cues += 1
       if (action.action === 'steer') {
-        const result = await orch.steerRun(run.runId, action.text ?? '', `scenario-steer-${cues}`, threadId)
+        const result = await orch.steerRun(run.runId, action.text ?? '', `scenario-steer-${cues}`, threadId, undefined, { starter: 'local' })
         if (result.status !== 'accepted') throw new Error(`steer was ${result.status}`)
         await waitFor(() => effectSucceeded('turn.steer', run.runId), 'turn.steer')
       } else if (action.action === 'stop') {
@@ -216,7 +216,7 @@ export async function runScenario(name: string, adapterId: string): Promise<Scen
   const harness = createHarnessGateway({
     profileHome: home,
     installationHome: home,
-    instanceMap: new ProviderInstanceService(),
+    instanceMap: withBuiltInAgents(),
     questions,
     shellPath: async () => ({ entries: [], source: 'failed' }),
     drivers: [

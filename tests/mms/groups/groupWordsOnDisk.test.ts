@@ -651,7 +651,7 @@ describe('a stop or a vault at a bad moment', () => {
     await open({ protects: false })
     const { row, payload } = await begin()
     ask(row.id)
-    const stopping = f.bots.stop(row.id)
+    const stopping = f.bots.stop(row.id, 'local')
     await flush()
     await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
     await stopping
@@ -680,7 +680,7 @@ describe('a stop or a vault at a bad moment', () => {
     // Its next dispatch waits to start.
     await finish(f, payload, 'failed', { outcome: { error: '[provider_turn_cap] Reached maximum number of turns (30)' } })
     expect(f.runs.getRun(f.store.lastMainDispatch(row.id)!.runId!)?.status).toBe('queued')
-    if (stopped) await f.bots.stop(row.id)
+    if (stopped) await f.bots.stop(row.id, 'local')
     await f.restart()
     const ended = f.store.activation(row.id)!
     expect(ended).toMatchObject(stopped ? { status: 'cancelled', endReason: 'stopped' } : { status: 'failed', endReason: GROUP_WORDS_LOST })

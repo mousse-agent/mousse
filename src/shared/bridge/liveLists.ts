@@ -26,11 +26,13 @@ export interface ListsStatus {
  * (`protocol/server.ts`), so another device announces the thread's status as this one does:
  * - `scheduled`: the thread's last turn was a scheduled occurrence's. Its end is the automation's to announce.
  * - `stoppedByPerson`: a person stopped the thread (stopped, idle). It is not announced as stopped.
+ * - `finished`: the thread finished and was seen there at once (idle). It is announced as finished, not as stopped.
  * - `supervised`: the thread waits on the bot that started it (awaiting input). No one is pinged.
  */
 export interface ListsMarks {
   scheduled?: true
   stoppedByPerson?: true
+  finished?: true
   supervised?: true
 }
 
@@ -102,6 +104,12 @@ export type ListsBot = BotSummary & {
   status?: string
 }
 
+/** A message a thread there keeps for the reader's thread that started it (`message_parent`): the reader fetches it. */
+export interface WaitingMessage {
+  threadId: string
+  messageId: string
+}
+
 /** The whole state. Threads archived more than 30 days ago are not in it: the Archive page asks for them. */
 export interface ListsState {
   projects: ListsProject[]
@@ -117,6 +125,10 @@ export interface ListsState {
    * it says nothing of a Group. Only for a reader on the same Mousse ID.
    */
   groups?: string
+  /** What waits for the reader, oldest first; beside the thread rows, which leave some threads out. */
+  waiting?: WaitingMessage[]
+  /** Moves when Voice Learning's switch or model changes, so the reader asks for them again (`speech.learning`). */
+  voiceLearning?: string
 }
 
 /** One change of the lists: a thread's row (none: it left the lists), or one of the other parts, whole. */
@@ -127,6 +139,8 @@ export type ListsChange =
   | { type: 'lists.models'; data: string | null }
   | { type: 'lists.devices'; data: string | null }
   | { type: 'lists.groups'; data: string | null }
+  | { type: 'lists.waiting'; data: WaitingMessage[] }
+  | { type: 'lists.voiceLearning'; data: string | null }
 
 /** The lists after `changes`. `held` is left as it is, and what did not change keeps its object. */
 export function applyLists(held: ListsState, changes: readonly LiveChange[]): ListsState {
@@ -153,6 +167,12 @@ export function applyLists(held: ListsState, changes: readonly LiveChange[]): Li
         break
       case 'lists.groups':
         next.groups = change.data ?? undefined
+        break
+      case 'lists.waiting':
+        next.waiting = change.data
+        break
+      case 'lists.voiceLearning':
+        next.voiceLearning = change.data ?? undefined
         break
     }
   }

@@ -16,7 +16,7 @@ import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import type { HarnessGatewayEvent } from '../src/mms/harness/gateway'
 import { instanceStateDir } from '../src/mms/harness/instances'
 import { ProviderInstanceService } from '../src/mms/harness/instanceMap'
-import { adapterDriver, testHarness } from '../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { LoginSession } from '../src/mms/providers/LoginSession'
 import { PiStubAdapter } from './support/piStub'
@@ -96,8 +96,7 @@ describe('Antigravity entries in the gateway', () => {
   function profile(first: Agent = { signedIn: false, requests: [] }) {
     const home = newHome()
     let stored: unknown
-    let seedVersion: number | undefined
-    const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
+    const source = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
     const agents = new Map<string, Agent>()
     const entryRuntimes = new Map<string, AntigravityProviderService>()
     const builtIn = entryService(home, undefined, first)

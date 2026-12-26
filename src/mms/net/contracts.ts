@@ -391,6 +391,11 @@ export interface ExecutionLedger {
   get(id: ExecutionId): ExecutionRecord | undefined
   find(key: ExecutionKey): ExecutionRecord | undefined
   /**
+   * Every request of `scope` is kept as `completed` with `instead` as its answer: a refused one, and one that still runs,
+   * so neither what it comes to nor a restart, in an older build either, brings its answer back.
+   */
+  withhold(scope: string, instead: unknown): void
+  /**
    * After a process restart: `accepted` becomes `failed`, `running` and
    * `waitingApproval` become `uncertain`. Per-record callback atomically commits
    * terminal receipt/accounting with each state change; restart safely resumes
@@ -770,6 +775,11 @@ export interface RpcContext {
   /** The inbound carrier the calling session arrived on (`relay`, `lan`…), when known. */
   carrier?: string
   signal: AbortSignal
+  /**
+   * Ends once nothing sent on this call can reach the caller any more: it cancelled, or its link broke. `signal` stays,
+   * so a handler whose result is asked for again goes on. Only for one whose progress is all it has to give.
+   */
+  left?: AbortSignal
   deadlineAt: number
   /**
    * Sends interim data to the caller. A handler that streams should await the result, so it
@@ -783,11 +793,6 @@ export interface RpcContext {
 
 export interface RpcMethod {
   method: string
-  /**
-   * Method family for access policy. `routed` is the thread API for the user's other computers.
-   * Both `routed` and `bridge` calls are refused to devices the owner blocked.
-   */
-  family?: 'bridge' | 'routed' | 'spaces'
   capability: NodeCapability
   /** A scoped gateway can require the registered method's capability instead. */
   capabilityFor?(params: unknown): NodeCapability
@@ -796,20 +801,21 @@ export interface RpcMethod {
    * requires `settings` ("Works on threads"), so a phone and an older device never reach it.
    */
   requires?: readonly NodeCapability[]
-  /** The owner's per-device terminal switch (`net_node_policy.terminal`) must be on for the caller. */
-  needsTerminal?: boolean
+  /**
+   * It changes something, so it runs once under the caller's key and its result is kept for a retry. A read runs
+   * outside the durable ledger: no request alias, no execution record and no stored result, so a retry reads anew.
+   */
   mutating: boolean
   /**
-   * Runs outside the durable ledger: no request alias, no execution record and no stored
-   * result, so a retry runs the handler again. Only for non-mutating methods whose result must
-   * never be written to disk.
+   * A call without a key is taken too, and recorded under its own id: a resent call runs again. Only for a change that
+   * does no harm twice, whose callers in use send no key.
    */
-  ephemeral?: boolean
+  keyOptional?: boolean
   /**
    * A numbered change that runs outside the ledger (terminal input). It is `mutating` but keeps no request,
    * alias or result on disk and needs no idempotency key: the call carries a number, and the handler applies
    * each number once, so a caller that never saw the reply simply sends the same number again. For
-   * high-rate calls whose retry the caller owns; it never takes uploads, and only a `routed` method may be one.
+   * high-rate calls whose retry the caller owns; it never takes uploads.
    */
   sequenced?: boolean
   /**

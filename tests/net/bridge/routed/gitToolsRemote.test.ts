@@ -18,15 +18,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { qualifyId } from '../../../../src/shared/threadRef'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf } from '../../../run/appToolsFixture'
 import { cleanups, cleanupAll, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
-let policy: SqliteNodePolicy
 /** The caller's own repository, and the owner's (a separate checkout with a changed file). */
 let here: string
 let there: { path: string; projectId: string }
@@ -56,12 +54,11 @@ const repo = (file: string, before: string): string => {
   return path
 }
 
-const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { remoteComputers: RemoteComputersPort }).remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => (t.caller.orchestrator as unknown as { computerNames: RemoteComputersPort & ComputerNames }).computerNames
 const nameOf = (): string => portOf().computers()!.find((entry) => entry.node === t.node)!.name
 
 beforeAll(async () => {
   t = await linked()
-  policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   here = repo('here.txt', 'here\n')
   writeFileSync(join(here, 'here.txt'), 'here, changed\n')
   const path = repo('notes.txt', 'one\n')
@@ -82,14 +79,13 @@ beforeAll(async () => {
 afterAll(cleanupAll)
 afterEach(() => {
   vi.restoreAllMocks()
-  policy.set(t.callerNode, { work: true })
 })
 
 /** A thread on the caller with a live run in Build mode, and its agent's tools. */
 async function caller(options: { localOnly?: boolean } = {}) {
   const project = t.caller.projects.openProject(here)
   const thread = t.caller.threads.createThread(`Caller ${++seq}`, project.id, project.path, { permissionMode: 'auto', ...(options.localOnly ? { localOnly: true } : {}) } as never)
-  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
+  const sent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('caller run not accepted')
   t.caller.runEngine.markStarting(sent.runId)
   t.caller.runEngine.markRunning(sent.runId)
@@ -162,11 +158,11 @@ describe('git_status and git_diff on a thread of another computer (#2202)', () =
   it('follows that computer\'s access for this device, as its Git panel does, and names it offline', async () => {
     const { tool } = await caller()
     const id = t.qualified(personThread().id)
-    policy.set(t.callerNode, { work: false })
+    t.may('off')
     const denied = await tool('git_status', { threadId: id })
     expect(denied).toMatchObject({ isError: true, body: { code: 'computer_not_shared', computer: nameOf() } })
     expect(denied.text).not.toContain('notes.txt')
-    policy.set(t.callerNode, { work: true })
+    t.may('full')
 
     const status = t.statusIs('offline')
     try {

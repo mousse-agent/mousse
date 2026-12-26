@@ -41,7 +41,7 @@ describe('the schedule purpose and origin on the gateway', () => {
     homes.push(home)
     const runtime = adapter()
     let stored: unknown = { codex: { driver: 'codex', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = testHarness({ drivers: [adapterDriver(runtime, extra)], instances, profileHome: home })
     const spec = (binding: TurnSpec['binding']): TurnSpec => ({
       binding,

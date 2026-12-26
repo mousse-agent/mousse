@@ -47,7 +47,7 @@ describe('delete', () => {
     expect(f.bots.liveBotOfThread(home)).toBe(botId)
     expect(f.bots.liveBotOfThread(runThread)).toBe(botId)
     expect(f.bots.liveBotOfThread('independent')).toBeUndefined()
-    const { purgeAt } = await f.bots.service.delete(botId)
+    const { purgeAt } = await f.bots.service.delete(botId, 'local')
     expect(f.bots.liveBotOfThread(home)).toBeUndefined()
     expect(f.bots.liveBotOfThread(runThread)).toBeUndefined()
     expect(Date.parse(purgeAt)).toBe(f.clock.now + 30 * DAY)
@@ -72,7 +72,7 @@ describe('the 30-day purge', () => {
   it('purges nothing before 30 days, then everything of the bot and nothing of another, once', async () => {
     const { botId } = await workedBot()
     const other = await workedBot('Watch flight prices to Lisbon.')
-    await f.bots.service.delete(botId)
+    await f.bots.service.delete(botId, 'local')
     expect(await f.bots.sweepDeleted(f.clock.now + 29 * DAY)).toEqual([])
     expect(f.purged).toEqual([])
     expect(await f.bots.sweepDeleted(f.clock.now + 30 * DAY + 1)).toEqual([botId])
@@ -100,7 +100,7 @@ describe('the 30-day purge', () => {
 
   it('a purge that fails at its threads is retried by the next sweep and leaves the memory meanwhile: capture never copies a half-purged bot back in', async () => {
     const { botId } = await workedBot()
-    await f.bots.service.delete(botId)
+    await f.bots.service.delete(botId, 'local')
     const trash = f.host.trashThread!
     f.host.trashThread = async () => { throw new Error('busy') }
     expect(await f.bots.sweepDeleted(f.clock.now + 31 * DAY)).toEqual([])
@@ -137,7 +137,7 @@ describe("the bot's browser", () => {
     f = botFixture({ browser: { closeBot: async (botId) => { calls.push(`close ${botId}`) }, forgetBot: async (botId) => { calls.push(`erase ${botId}`) } } })
     const { botId } = await workedBot()
     const other = await workedBot('Watch flight prices to Lisbon.')
-    await f.bots.service.delete(botId)
+    await f.bots.service.delete(botId, 'local')
     expect(calls).toEqual([`close ${botId}`])
     expect(await f.bots.sweepDeleted(f.clock.now + 30 * DAY + 1)).toEqual([botId])
     expect(calls).toEqual([`close ${botId}`, `erase ${botId}`])

@@ -88,7 +88,7 @@ describe('a keyless local server keeps its Pi session between turns', () => {
     } as unknown as PiProfileAuth
     const options = piRpcProfileOptions({ auth: () => auth, runtime: piRuntimePaths(home), env: {} })!
     let stored: unknown = { 'pi:local-ollama': { driver: 'pi', enabled: true }, 'pi:groq': { driver: 'pi', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const pi = adapterDriver(new PiTurns(), {
       runtime: {
         auth: async () => ({ state: 'signed_in' }),

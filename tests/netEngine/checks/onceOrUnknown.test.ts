@@ -18,7 +18,6 @@ describe('phase1a.once-or-unknown', () => {
   let threadId: string
   beforeAll(async () => {
     pair = await pairProfiles()
-    await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, terminal: true })
     const node = pair.ownerOnCaller
     const project = await pair.dispatch('projects.open', { node, path: pair.folder() })
     const created = await pair.dispatch('threads.create', { node, name: 'Once', projectId: (project.project ?? project).id })
@@ -85,7 +84,7 @@ describe('phase1a.once-or-unknown', () => {
     const send = vi.spyOn(pair.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
     try {
       const dropped = dropNextAnswer('routed.orchestrator.send')
-      const call = pair.dispatch('orchestrator.send', { threadId, content: 'once please', requestId: 'once-1' })
+      const call = pair.dispatch('orchestrator.send', { threadId, content: 'once please', requestId: 'once-1', expect: { permissionMode: 'ask' } })
       await dropped
       const from = pair.fabric.crossed.length
       await helperBack()
@@ -115,7 +114,7 @@ describe('phase1a.once-or-unknown', () => {
     })
     const send = vi.mocked(pair.owner.orchestrator.send)
     try {
-      const call = pair.dispatch('orchestrator.send', { threadId, content: 'slow one', requestId: 'once-2' })
+      const call = pair.dispatch('orchestrator.send', { threadId, content: 'slow one', requestId: 'once-2', expect: { permissionMode: 'ask' } })
       await started
       pair.callerComputer.kill()
       await helperBack()

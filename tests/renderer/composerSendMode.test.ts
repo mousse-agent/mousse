@@ -55,7 +55,7 @@ interface Options {
   loading?: boolean
   thread?: string
   sendLabel?: string
-  onSteerQueued?: () => boolean
+  onSendNewestNow?: () => boolean
   stoppable?: boolean
 }
 
@@ -73,7 +73,7 @@ function render(options: Options = {}) {
       enabledSkills: [],
       loading: options.loading ?? true,
       onSend,
-      ...(options.onSteerQueued ? { onSteerQueued: options.onSteerQueued } : {}),
+      ...(options.onSendNewestNow ? { onSendNewestNow: options.onSendNewestNow } : {}),
       ...(options.stoppable !== undefined ? { stoppable: options.stoppable } : {}),
       ...(options.sendLabel ? { sendLabel: options.sendLabel } : {}),
       ...('thread' in options ? (options.thread ? { sendModeThreadId: options.thread } : {}) : { sendModeThreadId: 'thread-a' })
@@ -112,30 +112,47 @@ describe('send mode keys', () => {
     expect(steerKeyRecently()).toBe(true)
   })
 
-  it('the chord in an empty composer sends the next queued message now, in either mode', () => {
-    const onSteerQueued = vi.fn(() => true)
-    const { onSend } = render({ input: '', onSteerQueued })
+  it('the chord in an empty composer sends the newest waiting message now, in either mode', () => {
+    const onSendNewestNow = vi.fn(() => true)
+    const { onSend } = render({ input: '', onSendNewestNow })
     press({ ctrlKey: true })
-    expect(onSteerQueued).toHaveBeenCalledTimes(1)
+    expect(onSendNewestNow).toHaveBeenCalledTimes(1)
     expect(steerKeyRecently()).toBe(true)
     setProfileSendMode(PROFILE, 'steer')
-    rerender({ input: '', onSteerQueued })
+    rerender({ input: '', onSendNewestNow })
     press({ ctrlKey: true })
-    expect(onSteerQueued).toHaveBeenCalledTimes(2)
+    expect(onSendNewestNow).toHaveBeenCalledTimes(2)
     // Plain Enter with nothing typed sends nothing, as before.
     press()
-    expect(onSteerQueued).toHaveBeenCalledTimes(2)
+    expect(onSendNewestNow).toHaveBeenCalledTimes(2)
     expect(onSend).not.toHaveBeenCalled()
   })
 
   it('the chord with text typed steers that text, not a queued message, and with no run it does nothing to the queue', () => {
-    const onSteerQueued = vi.fn(() => true)
-    let { onSend } = render({ onSteerQueued })
+    const onSendNewestNow = vi.fn(() => true)
+    let { onSend } = render({ onSendNewestNow })
     press({ ctrlKey: true })
     expect(onSend.mock.lastCall).toEqual(steer)
-    expect(onSteerQueued).not.toHaveBeenCalled()
-    ;({ onSend } = rerender({ input: '', loading: false, onSteerQueued }))
+    expect(onSendNewestNow).not.toHaveBeenCalled()
+    ;({ onSend } = rerender({ input: '', loading: false, onSendNewestNow }))
     press({ ctrlKey: true })
-    expect(onSteerQueued).not.toHaveBeenCalled()
+    expect(onSendNewestNow).not.toHaveBeenCalled()
+  })
+
+  it('a held chord acts once: its repeats do not go on to the messages that wait', () => {
+    const onSendNewestNow = vi.fn(() => true)
+    const { onSend } = render({ onSendNewestNow })
+    press({ ctrlKey: true })
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box(), '')
+      box().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    press({ ctrlKey: true, repeat: true })
+    press({ ctrlKey: true, repeat: true })
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSendNewestNow).not.toHaveBeenCalled()
+    // Let go and pressed again.
+    press({ ctrlKey: true })
+    expect(onSendNewestNow).toHaveBeenCalledTimes(1)
   })
 })

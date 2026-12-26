@@ -4,13 +4,14 @@ import type { LocalTtsModelId } from '../../shared/readAloud'
 import { useDictationStore } from '../dictation/dictationStore'
 import { warmLocalEngine as warmLocalDictation } from '../dictation/localEngine'
 import { dictationWasChosen } from '../dictation/selection'
-import { transcribeRecording } from '../dictation/transcribe'
 import { useComputersStore } from '../lib/computers'
 import { synthesizeWithLocalModel, warmLocalEngine as warmLocalReadAloud } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { remoteSpeechCall, transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
+import { remoteSpeechCall, sendRecording } from '../speech/remoteSpeechClient'
 import { keepSpeechComputers } from '../speech/speechComputers'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { learnedNames } from '../voice/learnedNames'
+import { writeVoiceNames, writeVoiceWords } from '../voice/voiceNames'
 import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
 import { useAppStore } from '../stores/appStore'
 import { listenDictation } from './listenDictation'
@@ -25,9 +26,10 @@ const windowDeps: PhoneSpeechDeps = {
     store.syncProfile(useAppStore.getState().profileId)
     return useDictationStore.getState().selection
   },
+  // A model chosen on this computer runs on it, as one picked in its Settings does: no other computer runs speech for it then.
   setDictationSelection: (selection) => {
     useDictationStore.getState().setSelection(selection)
-    useSpeechPreferences.getState().forgetGone('dictation')
+    useSpeechPreferences.getState().setDictationNode(null)
   },
   dictationWasChosen: () => dictationWasChosen(useAppStore.getState().profileId),
   readAloudSelection: () => {
@@ -37,7 +39,7 @@ const windowDeps: PhoneSpeechDeps = {
   },
   setReadAloudSelection: (selection) => {
     useReadAloudStore.getState().setSelection(selection)
-    useSpeechPreferences.getState().forgetGone('readAloud')
+    useSpeechPreferences.getState().setReadAloudNode(null)
   },
   preferences: currentSpeechPreferences,
   voiceFor,
@@ -61,15 +63,12 @@ const windowDeps: PhoneSpeechDeps = {
   setRemoteModel: (node, kind, model) => useSpeechPreferences.getState().setRemoteModel(node, kind, model),
   onLocalStatus: (kind, listener) =>
     kind === 'dictation' ? window.mousse.dictation.onLocalModelStatus(listener) : window.mousse.readAloud.onLocalModelStatus(listener),
-  transcribe: (...args) => {
-    // Loads this profile's preferences, so a phone's dictation uses the vocabulary too.
-    currentSpeechPreferences()
-    return transcribeRecording(...args)
-  },
   listen: (...args) => {
+    // Loads this profile's preferences, so a phone's dictation uses the vocabulary too.
     currentSpeechPreferences()
     return listenDictation(...args)
   },
+  voiceNames: { learned: learnedNames, text: writeVoiceNames, words: writeVoiceWords },
   synthesizeLocal: synthesizeWithLocalModel,
   synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request),
   warmLocal: (kind, modelId, voice) =>
@@ -77,7 +76,7 @@ const windowDeps: PhoneSpeechDeps = {
   // A phone uses the computer this window runs speech on ("Run on"), as this window does.
   route: {
     call: (node, method, params, options) => remoteSpeechCall(node, method, params, options),
-    transcribe: (node, recording, options) => transcribeOnRemoteComputer(node, recording, options),
+    listen: (node, about, onWords) => sendRecording(node, about, onWords),
     name: (node) => useComputersStore.getState().byNode[node]?.name ?? 'the computer chosen to run speech'
   }
 }
@@ -97,5 +96,7 @@ export function PhoneSpeechHost() {
   const profileId = useAppStore((state) => state.profileId)
   useEffect(() => startPhoneSpeechHost(request, windowDeps, working), [profileId])
   useEffect(() => keepSpeechComputers(), [profileId])
+  // Known before the first voice turn, here or from a phone.
+  useEffect(() => { learnedNames() }, [])
   return null
 }

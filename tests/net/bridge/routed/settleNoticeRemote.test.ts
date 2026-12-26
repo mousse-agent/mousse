@@ -22,8 +22,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { PlannedSettleNotice, SettleNotices } from '../../../../src/mms/orchestrator/settleNotices'
 import type { RunEngine } from '../../../../src/mms/run/RunEngine'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
@@ -32,7 +31,6 @@ import { cleanups, cleanupAll, holdTurn, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
-let policy: SqliteNodePolicy
 let repo: { path: string }
 let seq = 0
 /** Every notice Mousse handed to a sender on the caller, in order. */
@@ -47,7 +45,7 @@ const folder = (): string => {
 }
 
 const callerOrch = (): Loose => t.caller.orchestrator as unknown as Loose
-const portOf = (): RemoteComputersPort => callerOrch().remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => callerOrch().computerNames
 const service = (): SettleNotices => callerOrch().settleNotices
 const watchRow = (watchId: string): Loose => t.caller.runEngine.store.db.statement('SELECT * FROM thread_watches WHERE watch_id = ?').get(watchId) as Loose
 const noticesFor = (threadId: string) => delivered.filter((entry) => entry.threadId === threadId)
@@ -61,7 +59,6 @@ function restartWatches(): SettleNotices {
 
 beforeAll(async () => {
   t = await linked({ startDaemons: true })
-  policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   const path = folder()
   git(path, 'init', '-q')
   git(path, 'commit', '-q', '--allow-empty', '-m', 'root')
@@ -80,7 +77,6 @@ afterAll(cleanupAll)
 afterEach(() => {
   vi.restoreAllMocks()
   delivered = []
-  policy.set(t.callerNode, { blocked: false, maxPermissionMode: 'accept_edits', agentReach: 'launched' })
 })
 
 /** Each notice handed to a sender here is recorded, then queued as usual. */
@@ -97,7 +93,7 @@ function observeNotices(): void {
 async function launcher() {
   const project = t.caller.projects.openProject(repo.path)
   const thread = t.caller.threads.createThread(`Launcher ${++seq}`, project.id, project.path, { permissionMode: 'auto' } as never)
-  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `launcher-send-${seq}`, source: 'gui' })
+  const sent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `launcher-send-${seq}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('launcher run not accepted')
   t.caller.runEngine.markStarting(sent.runId)
   t.caller.runEngine.markRunning(sent.runId)

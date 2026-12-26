@@ -16,7 +16,7 @@ import { PiStubAdapter } from '../support/piStub'
 import type { AdapterHost, ProviderAdapter, TurnResult } from '../../src/mms/harness/adapter'
 import type { BearerTurn, TurnSettlement } from '../../src/mms/run/mcp/McpCredentials'
 import type { McpAttachmentProvider } from '../../src/mms/run/mcp/MousseMcpServer'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
@@ -70,7 +70,7 @@ function setup() {
   const claude = runtime('claude', CLAUDE_SUBSCRIPTION_CAPABILITIES)
   const codex = runtime('codex', CODEX_CAPABILITIES)
   let stored: unknown
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
+  const instances = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
   const harness = testHarness({ adapters: [pi, claude.adapter, codex.adapter], instances, profileHome: home })
   const mcp = attachment()
   harness.setMcpAttachment(mcp.provider)

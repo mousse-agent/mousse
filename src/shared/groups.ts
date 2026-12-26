@@ -412,7 +412,8 @@ export type GroupWatchReply = Group & {
 }
 /** A change the window reads again: a new message (`groups.open` with `after`), read position update, or the Group's details. */
 export type GroupWatchEvent =
-  | (Channel & { reason: 'message'; head: string; mentions?: string[]; messageId?: string })
+  // `begins`: where the watch of a channel starts. Its messages up to there are not new.
+  | (Channel & { reason: 'message'; head: string; mentions?: string[]; messageId?: string; begins?: true })
   | (Channel & { reason: 'read'; maxRead: string })
   // `channelsAdded` are covered from here on, `channelsRemoved` no longer.
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })

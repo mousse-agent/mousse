@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AttachedThreads, FRESHNESS_EVENT } from '../../../../src/mms/bridge/routed/attachedThreads'
-import { computerOffline } from '../../../../src/mms/bridge/routed/computerErrors'
+import { computerOffline, translateNetError } from '../../../../src/mms/bridge/routed/computerErrors'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { scriptedViews } from '../live/scriptedViews'
 
@@ -349,6 +349,21 @@ describe('a thread of another computer that cannot be read', () => {
     await vi.advanceTimersByTimeAsync(3_000)
     t.last().full(thread([message('m1')]))
     expect(ids((await reading).messages)).toEqual(['m1'])
+  })
+
+  it('is shown while its computer is too busy for the read beside it, when its view has it here', async () => {
+    const t = setup()
+    await t.open([message('m1')])
+    t.call.mockRejectedValue(translateNetError(new NetError('rate_limited'), { node: NODE, name: 'Studio' }))
+    const read = await t.read()
+    expect(ids(read.messages)).toEqual(['m1'])
+    expect(read.offline).toBeUndefined()
+  })
+
+  it('says busy at once when its computer is too busy and the thread is not here yet', async () => {
+    const t = setup()
+    t.call.mockRejectedValue(translateNetError(new NetError('rate_limited'), { node: NODE, name: 'Studio' }))
+    await expect(t.read()).rejects.toMatchObject({ code: 'rate_limited' })
   })
 
   it('a read made while it is being opened again hears how that goes, not why the time before failed', async () => {

@@ -1223,7 +1223,7 @@ describe('Claude Subscription native provider', () => {
           },
           continuationDue: () => undefined
         })
-        const sent = await engine.dispatch({ kind: 'send', threadId: 'thread', clientRequestId: 'claude-run', source: 'gui' })
+        const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'thread', clientRequestId: 'claude-run', source: 'gui' })
         if (sent.status !== 'accepted') throw new Error('send rejected')
         engine.markStarting(sent.runId)
         engine.markRunning(sent.runId)

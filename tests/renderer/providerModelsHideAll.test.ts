@@ -18,9 +18,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import type { Harness } from '../../src/mms/harness/gateway'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { ProviderModelsSection } from '../../src/renderer/components/providers/ProviderModelsSection'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import { MODEL_PREFS_MAX_IDS } from '../../src/shared/harness/types'
@@ -55,7 +54,7 @@ function daemon(home: string, listed: readonly LlmModelOption[]): { harness: Har
   const config = MousseConfigStore.loadProfile(home)
   const harness = testHarness({
     drivers: [adapterDriver(claude, { runtime: { models: () => [...listed] } })],
-    instances: new ProviderInstanceService(),
+    instances: withBuiltInAgents(),
     profileHome: home,
     prefs: { read: () => config.getProvidersSection().modelPrefs, write: (modelPrefs) => config.updateProvidersSection({ modelPrefs }) }
   })

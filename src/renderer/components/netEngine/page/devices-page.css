@@ -63,12 +63,12 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 
 /* Every card is this one surface. */
 .dp-surface,
-.dp-group,
+.dp .pp,
+.dp-ask,
 .dp-id,
 .dp-panel,
 .dp-remove,
 .dp-links,
-.dp-remote-work,
 .dp-issues-list,
 .dp .dp-banner {
   position: relative;
@@ -76,7 +76,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   background: var(--dp-sheen), var(--dp-face);
 }
 
-:is(.dp-surface, .dp-group, .dp-id, .dp-panel, .dp-remove, .dp-links, .dp-remote-work, .dp-issues-list, .dp-banner, .dp-pop)::after {
+:is(.dp-surface, .pp, .dp-ask, .dp-id, .dp-panel, .dp-remove, .dp-links, .dp-issues-list, .dp-banner, .dp-pop)::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -203,7 +203,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   text-underline-offset: 2px;
 }
 
-:is(.dp-text, .dp-link, .dp-pill, .dp-option, .dp-open, .dp-goto, .dp-chip, .dp-issue-title, .plus-whole, .plus-figure, .plus-tab):focus-visible {
+:is(.dp-text, .dp-link, .dp-pill, .dp-option, .dp-chip, .dp-issue-title, .plus-whole, .plus-figure, .plus-tab):focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
 }
@@ -442,35 +442,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 }
 
 /* ---------- The devices ---------- */
-.dp-groups {
-  display: grid;
-  gap: 5px;
-  margin-bottom: 14px;
-}
-
-.dp-groups.few {
-  display: flex;
-  flex-wrap: wrap;
-}
-
-.dp-group {
-  display: flex;
-  align-items: flex-start;
-  min-width: 0;
-  padding: 4px;
-}
-
-.dp-groups.few .dp-group {
-  flex: 1 1 auto;
-}
-
-.dp-group-mark {
-  display: inline-grid;
-  flex: none;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-}
 
 .dp-pills {
   display: flex;
@@ -538,12 +509,20 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   padding-bottom: 30px;
 }
 
+/* Beside a phone the card is as tall as the ways between the two, not as the phone. */
+@container devices (min-width: 681px) {
+  .dp-duo:has(.dp-side.device) > .dp-side.here {
+    align-self: center;
+    min-height: var(--dp-mid);
+  }
+}
+
 .dp-duo:has(.dp-pop) {
   z-index: 2;
 }
 
 /* On its way down with the cards it covers a phone's buttons, not they its words. */
-.dp-duo ~ :is(.dp-links, .dp-remote-work) {
+.dp-duo ~ .dp-links {
   z-index: 1;
 }
 
@@ -558,7 +537,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   align-self: stretch;
   width: 248px;
   min-width: 0;
-  min-height: max(150px, var(--dp-mid));
   box-sizing: border-box;
   transition: opacity var(--dp-move);
 }
@@ -635,7 +613,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 
 /* A phone or a tablet has its own outline, in the proportions of a real one, as tall as the ways beside it. */
 .dp-side.device {
-  --tall: max(268px, var(--dp-mid));
+  --tall: max(200px, var(--dp-mid));
   align-self: start;
   width: calc(var(--tall) * 0.474);
   height: var(--tall);
@@ -647,7 +625,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 }
 
 .dp-side.device.tablet {
-  --tall: max(236px, var(--dp-mid));
+  --tall: max(184px, var(--dp-mid));
   width: calc(var(--tall) * 0.72);
 }
 
@@ -687,8 +665,11 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   gap: 0 5px;
   min-height: 36px;
   padding: 0 54px 7px 0;
-  border-bottom: 1px solid var(--ui-line);
   box-sizing: border-box;
+}
+
+.dp-who + :is(.dp-uses, .dp-page):not(:empty) {
+  border-top: 1px solid var(--ui-line);
 }
 
 .dp-who > b {
@@ -764,9 +745,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 
 .device > .dp-manage {
   top: calc(100% + 5px);
-  right: auto;
-  left: 50%;
-  transform: translateX(-50%);
+  right: -7px;
 }
 
 .device > .dp-manage .dp-icon {
@@ -780,8 +759,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   white-space: nowrap;
 }
 
-.dp-uses,
-.dp-said {
+.dp-uses {
   display: grid;
   gap: 2px;
 }
@@ -802,16 +780,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   margin: -4px -6px 0;
 }
 
-.device .dp-said {
-  position: absolute;
-  right: 11px;
-  bottom: 24px;
-  left: 11px;
-  gap: 4px;
-  font-size: var(--dp-tiny);
-  text-align: center;
-}
-
 /* ---------- What this computer's card shows ---------- */
 .dp-page {
   display: flex;
@@ -824,14 +792,17 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   margin-top: auto;
 }
 
+.dp-page > :is(.engine-check, .engine-paste, .engine-ssh) {
+  padding-top: 10px;
+}
+
 .dp-ask {
   padding-top: 9px;
   font-size: 13.5px;
   font-weight: 500;
 }
 
-.dp-head,
-.dp-page-head {
+.dp-head {
   display: flex;
   flex: none;
   align-items: center;
@@ -840,18 +811,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   padding-bottom: 7px;
   border-bottom: 1px solid var(--ui-line);
   box-sizing: border-box;
-}
-
-.dp-page-head {
-  gap: 6px;
-}
-
-.dp-page-head > .dp-icon:last-child {
-  margin-right: -5px;
-}
-
-.dp-page-head > .dp-icon:first-child {
-  margin-left: -6px;
 }
 
 .dp-head-icon {
@@ -930,62 +889,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   color: var(--text-primary);
 }
 
-/* A row that opens a page of the card. The last one stands at the card's foot. */
-.dp-goto {
-  width: 100%;
-  padding: 0;
-  border-radius: 7px;
-  font-size: var(--dp-small);
-  color: var(--text-secondary);
-  text-align: left;
-}
-
-.dp-page > .dp-goto {
-  margin-top: auto;
-}
-
-.dp-goto:hover,
-.dp-goto:hover > span:first-child {
-  color: var(--text-primary);
-}
-
-.dp-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-}
-
-.ui-select.small.dp-select {
-  width: 136px;
-  height: 26px;
-  border-color: transparent;
-  background-color: var(--ui-hover);
-}
-
-.ui-select.small.dp-select.tight {
-  width: 104px;
-}
-
-.dp-open {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  width: 136px;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: 8px;
-  font-size: var(--dp-small);
-  color: var(--text-primary);
-  background: var(--ui-hover);
-  box-sizing: border-box;
-}
-
-.dp-open > svg {
-  color: var(--text-secondary);
-}
-
 /* ---------- Bots ---------- */
 .dp-face {
   display: block;
@@ -1005,47 +908,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 .dp-faces small {
   margin-left: 4px;
   font-size: var(--dp-tiny);
-  color: var(--text-secondary);
-}
-
-.dp-bots {
-  max-height: 300px;
-  margin: 0 -8px;
-  padding: 0 8px;
-  overflow-y: auto;
-}
-
-.dp-side .dp-bot {
-  gap: 9px;
-  min-height: 36px;
-}
-
-.dp-bot-name {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-  line-height: 15px;
-}
-
-.dp-bot-name b {
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color var(--dp-move);
-}
-
-.dp-bot-name small {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.dp-bot.off .dp-face {
-  filter: grayscale(1);
-  opacity: 0.45;
-}
-
-.dp-bot.off b {
   color: var(--text-secondary);
 }
 
@@ -1628,6 +1490,10 @@ button.dp-lane:hover .dp-lane-label {
   gap: 8px;
 }
 
+.dp-report-foot > .dp-actions {
+  margin-left: auto;
+}
+
 .dp-tog {
   display: inline-flex;
   align-items: center;
@@ -1795,7 +1661,7 @@ button.dp-lane:hover .dp-lane-label {
   border-top: 1px solid var(--ui-line);
 }
 
-.dp-typed label {
+.dp-typed > label {
   display: grid;
   gap: 4px;
 }
@@ -1808,17 +1674,6 @@ button.dp-lane:hover .dp-lane-label {
 .dp .dp-add-foot {
   margin: 0 8px;
   text-align: center;
-}
-
-.dp-saving {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.dp-remote-work {
-  margin-top: 12px;
-  padding: 6px 13px;
 }
 
 .dp-links {
@@ -1871,7 +1726,7 @@ button.dp-lane:hover .dp-lane-label {
 }
 
 /* ---------- A narrower page: the ways go under the two, then everything is one column ---------- */
-@container devices (max-width: 600px) {
+@container devices (max-width: 680px) {
   .dp-duo {
     grid-template-columns: minmax(0, 1fr);
     justify-items: center;
@@ -1881,7 +1736,6 @@ button.dp-lane:hover .dp-lane-label {
   .dp-side:not(.device) {
     width: 100%;
     max-width: 320px;
-    min-height: 0;
   }
 
   .dp-mid {
@@ -1889,14 +1743,10 @@ button.dp-lane:hover .dp-lane-label {
   }
 }
 
-@container devices (min-width: 401px) and (max-width: 600px) {
+@container devices (min-width: 401px) and (max-width: 680px) {
   .dp-duo:has(.dp-side.device) {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 38px 12px;
-  }
-
-  .dp-duo:has(.dp-side.device) > .dp-side.here {
-    align-self: stretch;
   }
 
   .dp-duo:has(.dp-side.device) > .dp-mid {
@@ -1906,6 +1756,7 @@ button.dp-lane:hover .dp-lane-label {
 }
 
 @container devices (max-width: 400px) {
+  .device > .dp-manage,
   .device > .dp-manage > .dp-pop.end {
     right: auto;
     left: 50%;

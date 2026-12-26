@@ -294,7 +294,7 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
   it('a thread it handed work to is not its work: the thread is archived, and the handed-off run goes on', async () => {
     const w = world()
     const launched = w.d.store.createThread('Launched', w.thread.projectId, undefined, { started: true, createdByThreadId: w.thread.id })
-    const run = w.d.engine.store.createRun({ threadId: launched.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
+    const run = w.d.engine.store.createRun({ starter: 'local', threadId: launched.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
     w.d.engine.markStarting(run.runId)
     w.d.engine.markRunning(run.runId)
     await w.send('archive yourself when done')

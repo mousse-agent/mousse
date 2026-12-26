@@ -8,7 +8,6 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 runWithoutGpu({ app, BrowserWindow })
 // Drawn without any display on Linux: a hidden window is never drawn on Wayland, and nothing reaches the desktop.
-if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 app.whenReady().then(async () => {
   const opened: string[] = []
@@ -33,7 +32,7 @@ app.whenReady().then(async () => {
   assert.notEqual(independent.session, tabs.contents(tabs.open({ ...thread, threadId: 'other' })).session)
 
   const preference = { url: 'https://fixture.invalid/', name: 'theme' }
-  if (process.argv.at(-1) === 'restart') {
+  if (process.argv[2] === 'restart') {
     const saved = await first.session.cookies.get(preference)
     assert.equal(saved[0]?.value, 'dark')
     assert.deepEqual(await independent.session.cookies.get(preference), [])
@@ -44,7 +43,7 @@ app.whenReady().then(async () => {
     app.exit(0)
     return
   }
-  assert.equal(process.argv.at(-1), 'open')
+  assert.equal(process.argv[2], 'open')
   for (const [page, value] of [[first, 'dark'], [otherProfile, 'light']] as const) {
     await page.session.cookies.set({ ...preference, value, expirationDate: Date.now() / 1000 + 3600 })
     await page.session.cookies.flushStore()

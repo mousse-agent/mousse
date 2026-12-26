@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { NetEngineCloudflare, NetEngineReach, NetEngineWayReadiness } from '../../../shared/netEngine/local'
+import { tunnelUrl } from '../../../shared/netEngine/pairWays'
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { CopyButton } from '../settings/IconButtons'
 import { SettingsRow } from '../settings/SettingsRow'
 import { ChoiceRow } from './pairingParts'
-import { tunnelUrl, wayReason } from './ways'
+import { wayReason } from './ways'
 
 const STATE_TEXT: Record<NetEngineCloudflare['state'], string> = {
   off: 'Disconnected',

@@ -12,6 +12,9 @@ export interface VersionAction {
   run: () => void
 }
 
+/** Whether its details say anything its card doesn't. */
+export const hasDetails = (view: DeviceView, rename: boolean): boolean => rename || !!view.shortId || !!view.behind || !view.version
+
 /** The device's name here, its version, and its id. */
 export function DetailsBox({
   view,
@@ -24,7 +27,8 @@ export function DetailsBox({
   version?: VersionAction
   /** Where it is updated, when it can't be done from here. */
   versionNote?: string
-  onRename: (name: string | undefined) => Promise<void>
+  /** Its name on this computer, which never leaves it. */
+  onRename?: (name: string | undefined) => Promise<void>
   /** Mousse set the device up over SSH, and can take that back. */
   onUndoSetup?: () => void
 }) {
@@ -37,7 +41,7 @@ export function DetailsBox({
     setSaving(true)
     setError('')
     try {
-      await onRename(next)
+      await onRename?.(next)
     } catch {
       setError('The name couldn’t be saved. Try again.')
     } finally {
@@ -50,35 +54,37 @@ export function DetailsBox({
   }
   return (
     <>
-      <form className="dp-field" onSubmit={submit}>
-        <span className="dp-muted">Name on this computer</span>
-        <span className="dp-field-row">
-          <input className="settings-input" aria-label="Name" autoComplete="off" maxLength={64} value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />
-          <button type="submit" className="settings-btn" disabled={saving || name.trim() === view.name}>
-            Save
-          </button>
-        </span>
-        {error ? (
-          <small role="alert" className="dp-warn">
-            {error}
-          </small>
-        ) : (
-          view.realName && (
-            <small className="dp-muted">
-              Its own name is {view.realName}.{' '}
-              <button type="button" className="dp-link" disabled={saving} onClick={() => void save(undefined)}>
-                Use it
-              </button>
+      {onRename && (
+        <form className="dp-field" onSubmit={submit}>
+          <span className="dp-muted">Name on this computer</span>
+          <span className="dp-field-row">
+            <input className="settings-input" aria-label="Name" autoComplete="off" maxLength={64} value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />
+            <button type="submit" className="settings-btn" disabled={saving || name.trim() === view.name}>
+              Save
+            </button>
+          </span>
+          {error ? (
+            <small role="alert" className="dp-warn">
+              {error}
             </small>
-          )
-        )}
-      </form>
+          ) : (
+            view.realName && (
+              <small className="dp-muted">
+                Its own name is {view.realName}.{' '}
+                <button type="button" className="dp-link" disabled={saving} onClick={() => void save(undefined)}>
+                  Use it
+                </button>
+              </small>
+            )
+          )}
+        </form>
+      )}
       {(version || versionNote || view.behind || !view.version) && (
         <div className="dp-field">
           <span className="dp-muted">{view.phone ? 'Phone app' : 'Version'}</span>
           <span className="dp-field-row">
             <span title={view.versionDetail}>
-              {view.behind ? `Behind this computer: ${view.behind}.` : view.version ? `Mousse ${view.version}` : 'It hasn’t said'}
+              {view.behind ? `Behind ${page.place.name}: ${view.behind}.` : view.version ? `Mousse ${view.version}` : 'It hasn’t said'}
               {versionNote && ` ${versionNote}`}
             </span>
             {version && (

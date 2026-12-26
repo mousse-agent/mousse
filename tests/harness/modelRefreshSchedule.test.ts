@@ -114,7 +114,7 @@ describe('model refresh schedule', () => {
     const binary = join(home, 'agent.exe')
     writeFileSync(binary, 'agent v1', { mode: 0o755 })
     let stored: unknown = Object.fromEntries(ids.map((id) => [id, { driver: 'claude', enabled: options.enabled?.[id] ?? true, config: { binaryPath: binary } }]))
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = testHarness({ drivers: [agentDriver(world)], instances, profileHome: home })
     harnesses.push(harness)
     const spec = (binding: TurnSpec['binding']): TurnSpec => ({

@@ -20,7 +20,7 @@ const BEHIND_TIP = 'Mousse’s text changed since your edit. Reset to default br
  * Under the owner's words in About → Instructions: Mousse's own text of the bot's chat turns as one quiet line, with
  * Edited while the owner's edit stands in for it. It opens a dialog on the modal surface that reads the text from the
  * bot's computer (`bots.systemInstructions.get`) and saves an edit or a reset there (`.set`). A bot whose computer is
- * offline, or where this one lacks Full bot access, shows the line greyed with why (`botSetupBlock`).
+ * offline, or where this one lacks Full, shows the line greyed with why (`botSetupBlock`).
  */
 export function BotSystemInstructions({ bot }: { bot: Pick<BotSummary, 'id' | 'name' | 'systemEdited' | 'lives'> }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)

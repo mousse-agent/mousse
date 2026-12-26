@@ -10,6 +10,7 @@ import { RunEngine, type DelegationRequest } from '../../src/mms/run/RunEngine'
 import { normalizeSubagentTitle } from '../../src/mms/run/delegation/subagentAddress'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
+import type { Starter } from '../../src/shared/accessByPerson'
 
 const T0 = Date.parse('2026-10-12T00:00:00.000Z')
 
@@ -74,8 +75,8 @@ export function delegationFixture(
   })
 
   /** A parent run in `running` on `threadId`. */
-  const runningRun = async (threadId = 'parent', clientRequestId = `send:${threadId}:${Date.now()}:${Math.random()}`, source = 'gui') => {
-    const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId, source })
+  const runningRun = async (threadId = 'parent', clientRequestId = `send:${threadId}:${Date.now()}:${Math.random()}`, source = 'gui', starter: Starter = 'local') => {
+    const sent = await engine.dispatch({ kind: 'send', starter, threadId, clientRequestId, source })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     engine.markStarting(sent.runId)
     return engine.markRunning(sent.runId)

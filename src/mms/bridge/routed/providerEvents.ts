@@ -27,39 +27,6 @@ const NAMES_OPERATION = new Set(['providers.instances.cancelInstall', 'providers
 const FINISHED = new Set(['completed', 'failed', 'cancelled'])
 
 /**
- * The settings of an entry that decide which program runs there and how: its program, arguments and variables, an
- * ACP registry agent to download, and the older launch settings to take back. The rest (name, telemetry, sign-in
- * method, prompt cache, a model API's provider) never picks a program.
- */
-const PROGRAM_SETTINGS = ['binaryPath', 'args', 'env', 'source'] as const
-/**
- * Settings whose one value hands the entry to the program the user has on the PATH there instead of the copy Mousse
- * installs itself: the user's own home, and Codex's "use my Codex CLI". Their other value (a home of Mousse's, Codex
- * downloaded by Mousse) is what adding a further entry asks for, and runs nothing of the caller's choosing.
- */
-const USERS_PROGRAM: Readonly<Record<string, unknown>> = { home: 'default', setup: 'existing' }
-
-/** The routed calls that download and start the program an entry names. */
-const INSTALLS = new Set(['providers.instances.install', 'providers.instances.update'])
-
-/**
- * Whether a routed call decides which program runs on the owner: an `add` or `configure` that sets one of the
- * program settings, an install or update of an entry whose program is an ACP registry agent or a path of its own, or
- * removing an install (the entry then runs whatever program of that name is on the PATH there).
- * Each runs a program of the caller's choosing there, so it needs the same permission as a terminal there.
- * `entry` is the stored settings of the entry the call names.
- */
-export function choosesProgram(method: string, params: Record<string, unknown>, entry: (instanceId: string) => Record<string, unknown> | undefined): boolean {
-  if (method === 'providers.instances.removeInstall') return true
-  const settings = method === 'providers.instances.add' ? params.config : method === 'providers.instances.configure' ? params.patch : undefined
-  if (isRecord(settings) && PROGRAM_SETTINGS.some((key) => settings[key] !== undefined)) return true
-  if (isRecord(settings) && Object.entries(USERS_PROGRAM).some(([key, value]) => settings[key] === value)) return true
-  if (!INSTALLS.has(method) || typeof params.instanceId !== 'string') return false
-  const stored = entry(params.instanceId)
-  return isRecord(stored?.source) || typeof stored?.binaryPath === 'string'
-}
-
-/**
  * A routed providers reply for a computer without terminal access here: an entry's launch arguments and the values
  * of its variables are left out (they often hold keys and tokens), the variables' names stay, and `launchHidden`
  * says so. Every snapshot in the reply is covered, wherever it sits (`snapshot`, `snapshots`, `results[].snapshot`).

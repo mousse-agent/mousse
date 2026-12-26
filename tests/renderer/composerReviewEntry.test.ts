@@ -75,7 +75,7 @@ function render(options: {
   input: string
   target?: ComposerReviewTarget
   loading?: boolean
-  onSteerQueued?: () => boolean
+  onSendNewestNow?: () => boolean
   searchMentions?: ChatComposerProps['searchMentions']
 }) {
   const onSend = vi.fn()
@@ -93,7 +93,7 @@ function render(options: {
       input,
       onInputChange: (value) => setInput(value),
       draftKey,
-      ...(options.onSteerQueued ? { onSteerQueued: options.onSteerQueued } : {}),
+      ...(options.onSendNewestNow ? { onSendNewestNow: options.onSendNewestNow } : {}),
       ...(options.searchMentions ? { searchMentions: options.searchMentions, mentionScope: { scopeKey: 'thread-a' } } : {}),
       attachedFiles: [],
       onAttachedFilesChange: () => {},
@@ -288,12 +288,12 @@ describe('a review target in the composer', () => {
   })
 
   it('with nothing typed while a reply runs, Enter and the steer chord start the review, never send a queued message', () => {
-    const onSteerQueued = vi.fn(() => true)
-    const { onSend, onSubmit } = render({ input: '', target, loading: true, onSteerQueued })
+    const onSendNewestNow = vi.fn(() => true)
+    const { onSend, onSubmit } = render({ input: '', target, loading: true, onSendNewestNow })
     key({ key: 'Enter', ctrlKey: true })
     key({ key: 'Enter' })
     key({ key: 'Enter', altKey: true })
-    expect(onSteerQueued).not.toHaveBeenCalled()
+    expect(onSendNewestNow).not.toHaveBeenCalled()
     expect(onSubmit).toHaveBeenCalledTimes(3)
     expect(onSend).not.toHaveBeenCalled()
   })

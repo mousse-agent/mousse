@@ -9,6 +9,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
+import { isPersonsReviewQuestion } from '../../src/shared/agentMessageWords'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
 import { waitFor } from './phase6Fixture'
@@ -69,13 +70,13 @@ describe('forked subagents (issue #3456)', () => {
     const defaulted = await w.d.orch.startForkedSubagent({
       threadId: w.parent.id, prompt: 'Review the plan', instanceId: w.own.instanceId, model: w.own.model,
       headEntryId: head.id, excerpt: { text: 'Use an LRU keyed by path', messageId: head.id }
-    }) as Json
+    }, 'local') as Json
     // Read-only is the default: this thread has no folder to hold a read-only review in, so it is refused as such.
     expect(defaulted).toMatchObject({ started: false, code: 'read_only_needs_folder' })
     const review = await w.d.orch.startForkedSubagent({
       threadId: w.parent.id, prompt: 'Review the plan', instanceId: w.own.instanceId, model: w.own.model,
       headEntryId: head.id, excerpt: { text: 'Use an LRU keyed by path', messageId: head.id }, readOnly: false
-    }) as Json
+    }, 'local') as Json
     expect(review).toMatchObject({ started: true, forkedFrom: { origin: 'direct', sourceThreadId: w.parent.id, headEntryId: head.id, readOnly: false, instanceId: w.own.instanceId, model: w.own.model } })
     const started = review
     await w.settled(started.childRunId)
@@ -87,6 +88,9 @@ describe('forked subagents (issue #3456)', () => {
     expect(first!.prompt).toContain('Review the plan')
     expect(first!.prompt).not.toContain('Now the eviction')
     expect(first!.priorHistory).toBe('')
+    // The chat shows the question as the person's, though it is stored with the parent as its origin.
+    const question = w.d.orch.getMessages(started.childThreadId).find((message) => message.role === 'user')!
+    expect(isPersonsReviewQuestion(question.content, question.origin)).toBe(true)
     // It is told its questions go to the person, never that they reach the parent.
     expect(first!.prompt).toContain('question_ask questions go to the user')
     expect(first!.prompt).not.toContain('reach your parent')
@@ -111,8 +115,8 @@ describe('forked subagents (issue #3456)', () => {
     expect(delivered[0]!.prompt).toContain('What next?')
     expect(delivered[0]!.prompt).toContain('The plan looks sound.')
     // A retry with the same request id returns the same review.
-    const again = await w.d.orch.startForkedSubagent({ threadId: w.parent.id, prompt: 'Review the plan', instanceId: w.own.instanceId, model: w.own.model, readOnly: false, clientRequestId: 'r1' })
-    const replay = await w.d.orch.startForkedSubagent({ threadId: w.parent.id, prompt: 'Review the plan', instanceId: w.own.instanceId, model: w.own.model, readOnly: false, clientRequestId: 'r1' })
+    const again = await w.d.orch.startForkedSubagent({ threadId: w.parent.id, prompt: 'Review the plan', instanceId: w.own.instanceId, model: w.own.model, readOnly: false, clientRequestId: 'r1' }, 'local')
+    const replay = await w.d.orch.startForkedSubagent({ threadId: w.parent.id, prompt: 'Review the plan', instanceId: w.own.instanceId, model: w.own.model, readOnly: false, clientRequestId: 'r1' }, 'local')
     expect(replay).toMatchObject({ started: true, replayed: true, childThreadId: (again as Json).childThreadId })
   })
 
@@ -120,11 +124,11 @@ describe('forked subagents (issue #3456)', () => {
     const w = forkWorld()
     await w.ask('Plan the cache')
     const request = { threadId: w.parent.id, prompt: 'Review', instanceId: w.own.instanceId, model: w.own.model, readOnly: false }
-    expect(await w.d.orch.startForkedSubagent({ ...request, instanceId: 'agy9' })).toMatchObject({ started: false, code: 'unknown_instance' })
+    expect(await w.d.orch.startForkedSubagent({ ...request, instanceId: 'agy9' }, 'local')).toMatchObject({ started: false, code: 'unknown_instance' })
     ;(w.d.orch as any).usageLimits().markModelLimited(w.own.instanceId, w.own.model, new Date(Date.now() + 3_600_000).toISOString())
-    expect(await w.d.orch.startForkedSubagent(request)).toMatchObject({ started: false, code: 'usage_limited' })
+    expect(await w.d.orch.startForkedSubagent(request, 'local')).toMatchObject({ started: false, code: 'usage_limited' })
     const incognito = w.d.store.createThread('Incognito', undefined, undefined, { incognito: true })
-    expect(await w.d.orch.startForkedSubagent({ ...request, threadId: incognito.id })).toMatchObject({ started: false, code: 'incognito' })
+    expect(await w.d.orch.startForkedSubagent({ ...request, threadId: incognito.id }, 'local')).toMatchObject({ started: false, code: 'incognito' })
     expect(w.d.engine.delegations.listForParentThread(w.parent.id)).toEqual([])
     expect(w.childTurns).toEqual([])
     // An agent's fork that names another agent but no model is refused: the thread's model is never grafted onto it.

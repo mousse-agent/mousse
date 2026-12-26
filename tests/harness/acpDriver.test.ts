@@ -86,7 +86,7 @@ function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean;
       })
   })
   let stored: unknown = {}
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const notices: string[] = []
   let clock = Date.now()
   const connect = (request: Parameters<typeof agent.connect>[0]) => options.lateUpdates ? lateUpdates(agent.connect(request)) : agent.connect(request)

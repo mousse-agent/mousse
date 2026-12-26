@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import type { NodeId } from '../../../shared/net'
-import type { PermissionMode } from '../../../shared/permissionMode'
 import type { FilesChangedEvent, Thread } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../../run/delegation/subagentEvents'
@@ -28,9 +27,7 @@ export class ThreadSource implements LiveSource {
     private readonly services: MmsProfileServices,
     /** Shared by every thread's view: the page `prepare` reads is kept there for the `full` that follows. */
     private readonly backend: MmsRemoteBackend,
-    private readonly threadId: string,
-    /** A device's permission limit, read each time: "Always for this thread" is offered only where it may rule. */
-    private readonly limits: { of(reader: NodeId): PermissionMode; onChange(listener: () => void): () => void }
+    private readonly threadId: string
   ) {}
 
   prepare(): Promise<void> {
@@ -38,7 +35,7 @@ export class ThreadSource implements LiveSource {
   }
 
   full(reader: NodeId): unknown {
-    return this.backend.snapshot(this.threadId, { newestOnly: true, deviceLimit: this.limits.of(reader), reader })
+    return this.backend.snapshot(this.threadId, { newestOnly: true, reader })
   }
 
   /**
@@ -105,12 +102,10 @@ export class ThreadSource implements LiveSource {
       sink.change(
         'questions',
         'questions.updated',
-        new ForReader((reader) => ({ threadId, pending: s.questions.listPendingForDevice(threadId, this.limits.of(reader)) }))
+        { threadId, pending: s.questions.listShownForThread(threadId) }
       )
     on(s.questions, 'pending', questions)
     on(s.questions, 'cleared', questions)
-    // What a card open now offers a device depends on its limit.
-    disposers.push(this.limits.onChange(() => s.questions.listPendingForThread(threadId).length && questions()))
 
     const reach = s.botReach
     const metadata = (thread: Thread): void =>

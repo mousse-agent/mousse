@@ -21,12 +21,13 @@ import { DeviceIcon, MousseMark, WayIcon } from './marks'
 import { usePage } from './pageApi'
 import type { DeviceView } from './deviceView'
 import { Duo } from './PairView'
-import { inWayName, WAY_NAME } from './pairWays'
+import { inWayName, WAY_NAME } from '../../../../shared/netEngine/pairWays'
 import { CardHead, Dot, IconButton, Side, TextButton } from './parts'
 import { readTyped } from './typedAddress'
 import { useDirectJoin } from './useDirectJoin'
 import { copiedInvite, useAddPageOpen, useShownInvite } from './useShownInvite'
 import { useWaysIn } from './useWaysIn'
+import { useWhose } from './Whose'
 
 type Kind = 'phone' | 'computer'
 
@@ -270,7 +271,7 @@ export function AddDevice({
                         onClick={() =>
                           fix === 'turn-on'
                             ? void ways.turnOn(item.way).then(() => setPicked(item.way))
-                            : page.thisComputer('devices-engine-reach')
+                            : page.thisComputer?.('devices-engine-reach')
                         }
                       >
                         <WayIcon way={item.way} ownRelay />
@@ -441,12 +442,13 @@ function TypedForm({
 }) {
   const [code, setCode] = useState('')
   const [wrong, setWrong] = useState('')
+  const { question, whose } = useWhose(usePage().people, join.busy)
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!typed) return setWrong('That’s not a link, address or SSH login.')
     if (typed.kind === 'link') return onLink(typed.ticket, typed.host)
     if (typed.kind === 'ssh') return canSsh ? onSsh(text.trim()) : setWrong('SSH isn’t ready on this computer yet.')
-    void join.connect(text.trim(), code)
+    if (whose !== undefined) void join.connect(text.trim(), code, whose)
   }
   if (join.running)
     return (
@@ -495,6 +497,7 @@ function TypedForm({
           }}
         />
       )}
+      {typed?.kind === 'address' && question}
       {error && (
         <p role="alert" className="dp-warn">
           {error}
@@ -507,7 +510,7 @@ function TypedForm({
               Use SSH
             </TextButton>
           )}
-          <button type="submit" className="settings-btn ui-btn-primary" disabled={join.busy}>
+          <button type="submit" className="settings-btn ui-btn-primary" disabled={join.busy || (typed?.kind === 'address' && whose === undefined)}>
             {typed?.kind === 'link' || typed?.kind === 'ssh' ? 'Continue' : 'Connect'}
           </button>
         </div>

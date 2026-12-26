@@ -260,7 +260,7 @@ export function botNewsInput(input: { fromName: string; computer?: string; compu
  * Where the owner's bots on one of their other computers stand for the bots of this one (`bot_list`'s `computers`), one
  * state each, from that computer's bots feed here (`RemoteBotRegistry`):
  * - `reached`: its feed is live and lists bots this computer may message.
- * - `none_shared`: its feed is live and lists none: no bot there lets this computer reach it (each bot's Devices there).
+ * - `none_shared`: its feed is live and lists none: every bot there is private.
  * - `connecting`: it is reached, and its feed is opening.
  * - `offline`: it can't be reached now; its bots are listed from the last copy, and a message to one is refused.
  * - `no_access`: it said no: its bot access for this computer is Off, or it blocked this one.
@@ -273,7 +273,7 @@ export function otherComputerNote(status: Exclude<OtherComputerBotsStatus, 'reac
   const name = plainName(computer)
   switch (status) {
     case 'none_shared':
-      return `None of your owner's bots on ${name} is shared with this computer (each bot's Devices, set on ${name}).`
+      return `None of your owner's bots on ${name} is shared with this computer: they are private, set on ${name}.`
     case 'connecting':
       return `${name} is connecting; its bots show here in a moment.`
     case 'offline':
@@ -288,9 +288,9 @@ export function otherComputerNote(status: Exclude<OtherComputerBotsStatus, 'reac
 /**
  * Why a message to a bot on another computer was not delivered, each said to the sending bot in its own words
  * (`bot_send`): the computer is offline or too old to take bot messages, its bot access for this computer is Off, the
- * bot is gone or no longer shared with this computer, or the computer did not say whether it took the message.
+ * bot is gone or no longer shared with this computer, whoever started the turn has no work beyond this computer, or the computer did not say whether it took the message.
  */
-export const BOT_MESSAGE_ELSEWHERE_REFUSALS = ['computer_offline', 'computer_outdated', 'bots_off_there', 'bot_not_shared', 'not_delivered'] as const
+export const BOT_MESSAGE_ELSEWHERE_REFUSALS = ['computer_offline', 'computer_outdated', 'bots_off_there', 'bot_not_shared', 'stays_here', 'not_delivered'] as const
 export type BotMessageElsewhereRefusal = (typeof BOT_MESSAGE_ELSEWHERE_REFUSALS)[number]
 
 /** A name as bots write it: one line, single spaces, any case. */

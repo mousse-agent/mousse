@@ -5,7 +5,6 @@ import { NativeTabs, type NativeTabMount } from '../../../src/main/browser/Nativ
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 /** The middle of what is drawn red, in 0..1 of the picture. */
@@ -43,28 +42,30 @@ app.whenReady().then(async () => {
     'a small phone': { width: 320, height: 240, scale: 2 }
   }
   const wrong: string[] = []
-  for (const [where, mount] of Object.entries(mounts)) for (const [size, wanted] of Object.entries(sizes)) for (const zoom of [1, 1.5]) {
+  // Each step changes the size, and the first picture after it has to be right: whoever is elsewhere taps on that one.
+  for (const [where, mount] of Object.entries(mounts)) for (const zoom of [1, 1.5]) for (const [size, wanted] of Object.entries(sizes)) {
+    // A page that has been still for a moment has nothing on its way, and its old drawing is the quickest answer.
+    await delay(200)
     tabs.mount(id, mount)
-    tabs.setPageSize(id, wanted)
     page.setZoomFactor(zoom)
+    tabs.setPageSize(id, wanted)
     const view = tabs.viewport(id)!
-    // The page is told of its size, and drawn at it, a moment after the call.
-    let found = ''
-    for (const until = Date.now() + 3000; Date.now() < until; await delay(50)) {
-      const shot = await tabs.capture(id)
-      const { width, height } = shot.getSize()
-      const mark = redAt(shot)
-      if (!mark) { found = 'the mark is not in the picture'; continue }
+    const shot = await tabs.capture(id)
+    const { width, height } = shot.getSize()
+    const mark = redAt(shot)
+    let hit: { on: string; x: number; y: number } | undefined
+    if (mark) {
       await page.executeJavaScript('window.hit = undefined')
       await tabs.input(id, tabs.documentVersion(id), { kind: 'click', ...mark })
-      const hit = await page.executeJavaScript('new Promise((done) => setTimeout(() => done(window.hit), 30))')
-      found = [
-        Math.abs(width / height / (view.width / view.height) - 1) > 0.03 && `a picture of ${width}x${height} for a page of ${view.width}x${view.height}`,
-        Math.hypot(mark.x - 0.85, mark.y - 0.9) > 0.02 && `the mark at ${mark.x.toFixed(2)}, ${mark.y.toFixed(2)}`,
-        hit?.on !== 'mark' && `the tap on it at ${hit ? `${hit.x.toFixed(2)}, ${hit.y.toFixed(2)}` : 'nothing'}`
-      ].filter(Boolean).join(', ')
-      if (!found) break
+      // Waited for here: a page that is not shown holds its own timers back for a second.
+      for (const until = Date.now() + 1000; !hit && Date.now() < until; await delay(10)) hit = await page.executeJavaScript('window.hit')
     }
+    const found = [
+      Math.abs(width / height / (view.width / view.height) - 1) > 0.03 && `a picture of ${width}x${height} for a page of ${view.width}x${view.height}`,
+      !mark && 'the mark is not in the picture',
+      mark && Math.hypot(mark.x - 0.85, mark.y - 0.9) > 0.02 && `the mark at ${mark.x.toFixed(2)}, ${mark.y.toFixed(2)}`,
+      mark && hit?.on !== 'mark' && `the tap on it at ${hit ? `${hit.x.toFixed(2)}, ${hit.y.toFixed(2)}` : 'nothing'}`
+    ].filter(Boolean).join(', ')
     if (found) wrong.push(`${where}, ${size}, zoom ${zoom}: ${found}`)
   }
   assert.deepEqual(wrong, [])

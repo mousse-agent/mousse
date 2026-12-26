@@ -264,7 +264,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
   })
 
   // What a bot's thread_send does by the thread's state and what it asks for: it joins a running turn unless it asks to
-  // queue; a running turn that can't take it (ended, not started, looser mode) gets a turn instead;
+  // queue; a running turn that can't take it (ended, not started) gets a turn instead;
   // a question waiting on the owner makes it wait in the queue behind it; what a webhook request's turn says never joins.
   const joins: Array<[string, { running: boolean; webhook?: true; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send', string?]> = [
     ['a working thread: it joins the running turn', { running: true }, 'steer'],
@@ -272,7 +272,6 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     ['an idle thread: it starts a turn', { running: false }, 'send'],
     ['the run ended meanwhile: it starts a turn', { running: true, steer: { status: 'ignored', reason: 'not_active', activeRunId: null, runStatus: 'completed' } }, 'send', 'run_not_active'],
     ['the run has not started its turn: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'steer_target_not_ready' } }, 'send', 'steer_target_not_ready'],
-    ['the run is looser than the bot\'s turn: it waits behind it', { running: true, steer: { status: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } }, 'send', 'ceiling_exceeded'],
     ['a question waits on the owner: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'send', 'questions_pending'],
     ['a working thread, from a webhook request\'s turn: it gets a turn of its own', { running: true, webhook: true }, 'send', 'started_by_webhook'],
     ['an idle thread, from a webhook request\'s turn: it starts a turn', { running: false, webhook: true }, 'send']
@@ -307,14 +306,6 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(host.sendToThread).not.toHaveBeenCalled()
   })
 
-  it('a bot\'s note to a thread it started is held to what its message may reach: refused when the device it was written from may not run that thread', async () => {
-    const { text, host, threads } = await world({ threads: 'all' })
-    threads.set('started', thread('started', { createdByThreadId: 'home' }))
-    host.assertBotMayDirect = vi.fn(() => { throw Object.assign(new Error('The thread runs in Full access, more than the device may run.'), { code: 'device_limit' }) })
-    expect(await text('thread_send', { threadId: 'started', content: 'Push to main.', intent: 'note' })).toMatchObject({ error: true, text: expect.stringContaining('Your owner wrote to you from a device') })
-    expect(fx!.engine.inbox.listPending('started')).toHaveLength(0)
-  })
-
   it('a bot\'s note joins a running turn without naming it, reaches an idle thread it started as from the bot, and is refused by an idle thread it did not start', async () => {
     const { text, host, threads } = await world({ threads: 'all' })
     host.steerRun = vi.fn(async (_threadId, runId) => ({ status: 'accepted' as const, runId, sequence: 2, replayed: false }))
@@ -327,15 +318,15 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(await text('thread_send', { threadId: 'elsewhere', content: 'FYI: staging is down.', intent: 'note' })).toMatchObject({ error: true, text: expect.stringContaining('idle') })
   })
 
-  // Paired both ways, but that computer lets this one's agents change only the threads they started: its refusal
-  // (outside_agent_reach) sent nothing, and the bot answers the thread that messaged it over that thread's link.
-  it('thread_send refused there with outside_agent_reach answers a thread that messaged the bot over that link', async () => {
+  // Paired one way: this computer never calls that one, so nothing was sent, and the bot answers the thread that messaged
+  // it over that thread's link.
+  it('thread_send to a computer this one does not use answers a thread that messaged the bot over that link', async () => {
     const far = 'nod_11111111111111111111111111'
     const id = `${far}:plus-1`
     const replyElsewhere = vi.fn(() => ({ queued: true as const, replayed: false, left: 2, until: '2026-11-14T10:00:00.000Z' }))
     const { call, host } = await world({ threads: 'all', jobs: { open: () => ({ jobId: 'j' }), replyElsewhere } as never })
     const reach = vi.fn(() => ({ ok: true as const, node: far, remoteThreadId: 'plus-1', computer: 'animatrix-k', threadId: id }))
-    const send = vi.fn(async () => { throw new RemoteThreadRefusal('outside_agent_reach', 'The message was refused: the person on animatrix-k lets this computer\'s agents change only the threads they started there.', 'animatrix-k') })
+    const send = vi.fn(async () => { throw new RemoteThreadRefusal('computer_not_used', 'This computer does not use animatrix-k.', 'animatrix-k') })
     ;(host as { remoteThreads?: unknown }).remoteThreads = { self: () => 'nod_00000000000000000000000000', paired: () => true, homeId: (threadId: string) => threadId, homes: () => [], reach, send }
     const out = await call('thread_send', { threadId: id, content: 'Here are my notes.' })
     expect(send).toHaveBeenCalledTimes(1)
@@ -593,7 +584,7 @@ describe('a bot\'s chat reaching its work\'s row in the thread tree (thread_stop
 
     const stopped = await call('thread_stop', { threadId: 'work', runId: workRun.runId })
     expect(stopped.isError, stopped.text).toBeFalsy()
-    expect(port.stopBotWork).toHaveBeenCalledWith('act-9')
+    expect(port.stopBotWork).toHaveBeenCalledWith('act-9', expect.anything())
     expect(fake.host.stopRun).not.toHaveBeenCalled()
     expect(engine.getRun(workRun.runId)!.status).toBe('running')
     for (const intent of [undefined, 'note']) {

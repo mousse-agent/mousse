@@ -20,7 +20,7 @@ import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatG
 import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
 import { providerComputers } from '../../lib/netDevices'
 import { useComputersStore } from '../../lib/computers'
-import { showToast, useToastObstruction } from '../ui/Toast'
+import { showToast } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import type { SpeechAttachments } from '../../readAloud/speechText'
@@ -145,7 +145,7 @@ export function openProvidersThere(home: { node: string; name: string }): void {
 /**
  * Whether an error's action is offered here. A bot of another computer's acts there: none while that computer is away,
  * and Resume or Try again (which resumes it, clearing what holds it, as here) only where this computer may set it up,
- * as that computer refuses a resume from anything less than Full bot access.
+ * as that computer refuses a resume from anything less than Full.
  */
 export function errorActionShown(bot: Pick<BotSummary, 'lives'>, action: BotError['action']): boolean {
   if (!action || !bot.lives) return Boolean(action)
@@ -1336,7 +1336,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const remote = Boolean(bot.lives)
   const unreachable = Boolean(bot.lives?.offline)
   // About, Resume and the rest of its setup: always for this computer's bots; for a bot of another computer only with
-  // Full bot access there while that computer is reached (`botSetupBlock`).
+  // Full there while that computer is reached (`botSetupBlock`).
   const canSetup = !botSetupBlock(bot)
   // `/secform` in this chat: the open form's fields, and the chips of what was shared with the bot.
   const [secform, setSecform] = useState<SecformField[] | null>(null)
@@ -1530,9 +1530,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       fileFailed(typeof message === 'string' && message ? message : 'The bot’s browser could not open this link')
     })
   } : undefined, [homeThreadId, bot.id, showSide, fileFailed])
-  const composerArea = useRef<HTMLDivElement>(null)
-  // Toasts sit above the composer instead of over what you type.
-  useToastObstruction(composerArea)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
   const setGrant = chatGrant.set
@@ -1791,7 +1788,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       {/* The theme's wallpaper, the same layer a thread's chat draws (wallpaper.css). */}
       <ChatWallpaper />
       <header data-mousse="chat-header" className="chat-conversation-header">
-        {/* About opens from the face: a bot of another computer's is read only without Full bot access there. */}
+        {/* About opens from the face: a bot of another computer's is read only without Full there. */}
         <button type="button" className="bot-header-about" aria-label={`About ${bot.name}`} onClick={toggleAbout}>
           <BotFace look={bot.look} state={faceState} away={unreachable} size={32} view="head" />
           {!unreachable && <BotActivitySticker presence={presence} />}
@@ -1890,11 +1887,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         // The one live bubble: the chat turn's, else the lead job's, where its report will land.
         }), aboveMessage && <Fragment key={aboveMessage.id}>{null}<BotMessage bot={bot} message={aboveMessage} onAction={act} quote={false} starts={wordsStart} time={false} onReply={reply} onApplet={openApplet} live={live} /></Fragment>, wordsAt - start).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={endLive} follow={followEnd} /></Fragment>]
           : workShown ? [<Fragment key={workShown.key}>{null}<BotMessage bot={bot} message={workShown.message} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={workShown.live} follow={followEnd} /></Fragment>] : [])}
-        {/* A bot of another computer is resumed from here only with Full bot access there. */}
+        {/* A bot of another computer is resumed from here only with Full there. */}
         {paused && <p className="bot-paused-line" role="status">{(pauseLine ?? (presence.line || 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
       </div>
       </div>
-      <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
+      <div className="chat-input-area bot-input-area" data-applet-composer>
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}
         {!unreachable && !!pinnedOff.length && <div className="bot-pins" role="status" aria-label="Waiting on you">{pinnedOff.map((item) => <PinnedLine key={item.kind} botId={bot.id} item={item} />)}</div>}
         {/* Its computer is offline: the chat is the copy kept here, and nothing can be sent until it is back. */}

@@ -1,6 +1,6 @@
 import type { NodeCapability } from './capabilities'
-import type { PermissionMode } from '../permissionMode'
 import type { NodeId, UserId } from './ids'
+import type { Level } from '../people'
 import type { ComputerId } from '../ref'
 import type { Route } from './identity'
 import type { KeystoreState, RosterState } from './identity'
@@ -60,14 +60,12 @@ export const NET_LOCAL_METHODS = [
   'bridge.nicknames',
   'bridge.setCaps',
   'bridge.setKind',
-  'bridge.policy',
   'bridge.connect',
   'bridge.disconnect',
   'bridge.allow',
   'bridge.access.there',
   // One step of updating another computer (#476): `update.*` asked of it, or its version asked again.
   'net.update.there',
-  'bridge.workOnThreads',
   'bridge.editorServer',
   'net.authority.transfer',
   'net.authority.status',
@@ -163,69 +161,18 @@ export interface NetLinkPasted {
   connected?: boolean
 }
 /**
- * What this computer lets another device do here (`bridge.policy`, and `policy` on each
- * `bridge.nodes` row). It is kept on this computer only, so every computer sets its own.
- */
-export interface BridgeNodePolicy {
-  /** Every Bridge call, stream and routed call from the device is refused. */
-  blocked: boolean
-  /** The most permissive permission mode a person on the device can run a turn or rule in. */
-  maxPermissionMode: PermissionMode
-  /** The device may open terminals on this computer. */
-  terminal: boolean
-  /**
-   * The device may open its editor on a folder of this computer: an SSH login on this computer's own SSH
-   * server, carried over Mousse Net. Shell access as the user, like a terminal. Off until the owner turns it on.
-   */
-  editor: boolean
-  /**
-   * What the device may do with the bots it reaches here (`botLevelOf`): it follows the other fields and is never set.
-   * Absent from a service that does not say.
-   */
-  bots?: BotLevel
-  /**
-   * Which threads here the device's agents may change with calls marked as an agent's: none, the threads its agents
-   * started here (the default), or all. Absent from a service from before the setting.
-   */
-  agentReach?: AgentReach
-  /**
-   * The device may work on threads here ("Work on threads from this device"): start, send, steer, stop, change
-   * settings, files and Git. Off, it reads threads and chats with bots only. On until the owner turns it off.
-   * Absent from a service from before the switch.
-   */
-  work?: boolean
-}
-
-/**
  * `bridge.access.mine`, a call one computer makes on another of its user's: what the computer that answers lets the
- * caller do there now. Each field is the result of the same checks a real call from the caller meets there (connected
- * there, the block, the grant, "Let my other computers work here", the per-device switches). A caller that
- * is not connected there is refused (`forbidden`, reason `not_connected`).
+ * caller do there now, by whose it is there. A caller that is not connected there is refused (`forbidden`, reason
+ * `not_connected`).
  */
 export interface BridgeAccessMine {
   v: 1
-  /** "Let my other devices work here" is off there: no device may do anything, whatever its own settings are. */
-  off: boolean
-  /** Every Bridge call from the caller is refused there. */
-  blocked: boolean
-  /** Reads threads there. */
-  threads: boolean
-  /** Starts and works on threads there, up to `maxPermissionMode`. */
-  work: boolean
-  terminal: boolean
-  editor: boolean
-  /** What it may do with that computer's bots (each bot's own Devices choice still applies); `off` when it reaches none. */
-  bots: BotLevel
-  maxPermissionMode: PermissionMode
-  agentReach: AgentReach
+  level: Level
+  /** The caller is one of its owner's own there. */
+  isMe: boolean
   /** For a device paired by the network engine. */
   reach?: BridgeReach
 }
-/**
- * `bridge.access.lower {level, running?}`: the caller takes away some of what it may do on the computer that answers.
- * Applied only when it leaves less in every setting; only that computer's owner gives more again.
- */
-export const ACCESS_LOWER_METHOD = 'bridge.access.lower'
 /** How the caller may dial the computer that answers, now. */
 export interface BridgeReach {
   /** Its own addresses: Tailscale, a public address, a tunnel, and on the same network. */
@@ -244,32 +191,8 @@ export type BridgeAccessThere =
   | { state: 'refused' }
   | { state: 'unknown'; reason: 'offline' | 'older' }
 
-/** What a device's agents may change on this computer (`net_node_policy.agent_reach`). */
-export type AgentReach = 'none' | 'launched' | 'all'
-export const AGENT_REACHES: readonly AgentReach[] = ['none', 'launched', 'all']
-export const isAgentReach = (value: unknown): value is AgentReach =>
-  (AGENT_REACHES as readonly unknown[]).includes(value)
-
-/**
- * What another device may do with the bots it reaches on this computer (each bot's Devices choice says which): `off`,
- * nothing; `use`, chat with them and answer them, read their chat, memory and browser, but change nothing about how they
- * are set up; `full`, set them up too (rename, look, pause, permissions, memory edits, delete, make new ones here).
- */
-export type BotLevel = 'off' | 'use' | 'full'
-export const isBotLevel = (value: unknown): value is BotLevel => value === 'off' || value === 'use' || value === 'full'
-/**
- * The level a device's access gives it: a bot runs work here at the permissions it is set up with, so setting one up
- * needs the right to run threads in Full access. Any other device that isn't blocked chats with them.
- */
-export const botLevelOf = (policy: { blocked: boolean; work?: boolean; maxPermissionMode: PermissionMode }): BotLevel =>
-  policy.blocked ? 'off' : policy.work && policy.maxPermissionMode === 'full' ? 'full' : 'use'
-/** Whether a device at `level` may call a bot method that needs `needed`. */
-export const botLevelReaches = (level: BotLevel, needed: 'use' | 'full'): boolean =>
-  level === 'full' || (level === 'use' && needed === 'use')
 export interface NetStatus {
   enabled: boolean
-  /** Whether other computers of the user may work on this computer's threads (`bridge.workOnThreads`). On by default. */
-  workOnThreads?: boolean
   /**
    * Which SSH server answers editor connections from other computers (`bridge.editorServer`): `system` is the
    * owner's choice "Use this computer's SSH server", and `available` says whether Mousse's own endpoint can
@@ -505,7 +428,7 @@ export interface EditorSshStatus {
 /**
  * `net.editor.probe { node }`: whether an editor connection to that computer can be opened now. It opens one
  * and closes it at once, so what a refusal says is what the editor's own connection would meet, in the fixed
- * words of the tunnel (`editor_off`, `no_ssh_server`...). Nothing else is sent through it.
+ * words of the tunnel (`blocked`, `no_ssh_server`...). Nothing else is sent through it.
  */
 export type EditorProbeResult =
   | { ok: true; path: TunnelPath; transport?: string }

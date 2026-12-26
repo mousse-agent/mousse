@@ -6,7 +6,9 @@ import { QueuedMessages, queuedContentWithText, splitQueuedContent } from '../..
 import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../../src/renderer/components/ComposerNotice'
 import { QUEUE_DRAFT_MOVED_NOTICE, STARTING_ITEM_HOLD_MS, useThreadQueue, type QueueHold } from '../../src/renderer/hooks/useThreadQueue'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import type { TurnSenders } from '../../src/renderer/chat/adapters/mousseToUI'
 import { withPendingSteers } from '../../src/renderer/lib/pendingSteers'
+import { forkedReviewPreamble } from '../../src/mms/run/delegation/guidance'
 import type { QueuedMessage, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -24,7 +26,7 @@ let api: { list: ReturnType<typeof vi.fn>; edit: ReturnType<typeof vi.fn>; reord
 let toComposer: ReturnType<typeof vi.fn>
 
 /** The queue as the chat renders it: in the conversation, with its errors and notes in the composer's notice slot. */
-function Chat({ hold = null, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false }: { hold?: QueueHold | null; lastPromptId?: string | null; lastPromptQueueItemId?: string | null; turnSettingUp?: boolean }) {
+function Chat({ hold = null, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false, senders }: { senders?: TurnSenders; hold?: QueueHold | null; lastPromptId?: string | null; lastPromptQueueItemId?: string | null; turnSettingUp?: boolean }) {
   const thread = useThreadQueue({ threadId: 't1', hold, onDraftToComposer: toComposer, lastPromptId, lastPromptQueueItemId, turnSettingUp })
   // The reply's steered messages, as the conversation shows them: the transcript with the turn's waiting steers.
   const transcript = useAppStore((state) => state.messages)
@@ -37,7 +39,7 @@ function Chat({ hold = null, lastPromptId = null, lastPromptQueueItemId = null, 
     createElement(ComposerNoticeSlot),
     // The transcript's prompt of the turn now starting, before it is saved.
     thread.opening && createElement('p', { className: 'opening-prompt', 'data-opening-id': thread.opening.id }, thread.opening.content),
-    createElement(QueuedMessages, { queue: thread }))
+    createElement(QueuedMessages, { queue: thread, senders }))
 }
 
 beforeEach(async () => {
@@ -118,6 +120,20 @@ describe('queued messages in the conversation', () => {
     await type(row('b').querySelector('textarea')!, 'What is this?')
     await key(row('b').querySelector('textarea')!, { key: 'Enter' })
     expect(api.edit).toHaveBeenCalledWith('t1', 'b', 'What is this?\n\n[Attached files: notes.txt]', '[Image attachment]\n\n[Attached files: notes.txt]')
+  })
+
+  it('shows a waiting review question as the person\'s words, and an edit keeps the guidance its agent reads before them', async () => {
+    const guidance = `${forkedReviewPreamble('Cache user lookups', 'thread-1')}\n\n`
+    const origin = { kind: 'agent' as const, threadId: 'thread-1', title: 'Cache user lookups', body: { head: guidance.length, tail: 0 } }
+    await show([queued('a', `${guidance}Is the key right?`, { origin })])
+    // In the person's queue, not a row of an agent's.
+    expect(rows()).toHaveLength(1)
+    expect(row('a').querySelector('.chat-user-bubble p')?.textContent).toBe('Is the key right?')
+    await click(button('a', 'Edit'))
+    expect(row('a').querySelector('textarea')!.value).toBe('Is the key right?')
+    await type(row('a').querySelector('textarea')!, 'Is the size right?')
+    await key(row('a').querySelector('textarea')!, { key: 'Enter' })
+    expect(api.edit).toHaveBeenCalledWith('t1', 'a', `${guidance}Is the size right?`, `${guidance}Is the key right?`)
   })
 
   it('edits in place: Enter saves the new text and the message keeps its place', async () => {
@@ -382,6 +398,10 @@ describe('queued messages in the conversation', () => {
     await key(next, { key: 'Enter', ctrlKey: true })
     expect(api.promoteToSteer).toHaveBeenCalledTimes(1)
     expect(api.promoteToSteer).toHaveBeenCalledWith('t1', 'a')
+    // Held down past that moment, the same press still sends nothing more.
+    ;(await import('../../src/renderer/lib/steerKey')).forgetSteerKey()
+    await key(next, { key: 'Enter', ctrlKey: true, repeat: true })
+    expect(api.promoteToSteer).toHaveBeenCalledTimes(1)
   })
 
   it('puts a message back in the queue when Send now is refused', async () => {
@@ -597,6 +617,12 @@ describe('a change that answers after the thread changed', () => {
     await act(async () => { answer.reject(new Error('nope')) })
     expect(ids()).toEqual(['x'])
     expect(host.querySelector('.composer-notice')).toBeNull()
+  })
+
+  it('says who sent a message that waits, as a sent one does', async () => {
+    await show([queued('theirs', 'From Sam'), queued('mine', 'Mine')])
+    act(() => root.render(createElement(ComposerNoticeProvider, null, createElement(Chat, { senders: { theirs: { device: "Sam's laptop", person: 'Sam' } } }))))
+    expect(rows().map((item) => item.querySelector('.chat-user-sent-from')?.textContent)).toEqual(['from Sam', undefined])
   })
 
   it('keeps an unsaved edit open with its draft across a switch to another thread and back', async () => {

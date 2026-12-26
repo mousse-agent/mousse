@@ -18,7 +18,6 @@ async function owner() {
   const views = new LegacyThreadBrowsers({
     source: () => host.source,
     admit: (caller, threadId) => routes!.admitThreadView(caller as RpcCaller, threadId),
-    mayUse: (caller) => routes!.mayUseThreadBrowser(caller as RpcCaller),
     shared: (threadId) => routes!.sharesThread(threadId),
     computer: () => 'Desk'
   })

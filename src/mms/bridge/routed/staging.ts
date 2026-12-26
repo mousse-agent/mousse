@@ -436,10 +436,10 @@ export class RoutedStaging {
     return missing.length ? this.admit(missing.reduce((sum, item) => sum + item.size, 0), caller, Math.max(...missing.map((item) => item.size)), request.item) : undefined
   }
 
-  /** The method a value's send was opened for; undefined for a value of no send. */
-  sendMethodOf(stage: string): string | undefined {
+  /** The method a value's send was opened for; undefined for a value of no send of `caller`'s. */
+  sendMethodOf(stage: string, caller: NodeId): string | undefined {
     const of = isStageId(stage) ? this.sendOf(stage) : undefined
-    return of ? this.getSend(of.caller, of.send)?.method : undefined
+    return of?.caller === caller ? this.getSend(of.caller, of.send)?.method : undefined
   }
 
   /**

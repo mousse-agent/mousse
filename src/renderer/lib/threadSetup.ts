@@ -1,22 +1,6 @@
-import type { PermissionMode } from '../../shared/permissionMode'
 import { isThreadActivityActive, isTurnActivePhase, type Thread, type ThreadActivityState, type TurnPhase } from '../../shared/types'
 import type { ModelOverride } from '../../shared/providerInstances'
 import { ROUTED_FILES_KEY } from '../../shared/bridge/threadFiles'
-
-/**
- * What a new chat's thread still has to be given after it was made, in the same send: the model and permission mode
- * the composer showed. A thread made on this computer is made with them; one made on another computer gets them in
- * conditional calls after (`threads.applySettings`). Nothing of it is kept: a refusal sends nothing, and the composer
- * shows what the thread really has.
- */
-export interface ThreadSetup {
-  model?: ModelOverride
-  permissionMode?: PermissionMode
-}
-
-export function needsSetup(setup: ThreadSetup): boolean {
-  return Boolean(setup.model || setup.permissionMode)
-}
 
 /** The thread's model is exactly the wanted one: the same account, model and reasoning level. */
 export function sameModel(has: ModelOverride | undefined, wanted: ModelOverride): boolean {

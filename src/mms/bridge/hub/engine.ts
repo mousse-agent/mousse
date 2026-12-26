@@ -3,6 +3,7 @@ import type { BridgeMethod, BridgeRemoteParams } from '../../../shared/bridge'
 import {
   ROUTED_METHODS,
   ROUTED_REPLY_BLOB_VERSION,
+  isPagedAnswer,
   isRoutedPagedReply,
   isRoutedReply,
   routedKeysAt,
@@ -13,7 +14,7 @@ import {
 } from '../../../shared/bridge/routed'
 import { engineLimits } from '../../netEngine/limits'
 import type { BridgeClient } from '../peers'
-import { readPagedReply } from '../routed/pages'
+import { readPagedReply, reassemblePages } from '../routed/pages'
 
 /**
  * The Hub's engine branch (Phase 1b §9.1). An engine pairing serves the routed rows, not v1's phone API, so each
@@ -220,6 +221,25 @@ function supportsReplyBlob(
   return awaitProbeWithBudget(probe, signal, remainingMs)
 }
 
+/** Fetches one page of a long answer with `method`, within the caller's single deadline. */
+const pageFetcher =
+  (client: BridgeClient, method: string, { signal, remainingMs }: RoutedResultOptions) =>
+  (id: string, index: number, pageSignal = signal): Promise<unknown> =>
+    client.rpc(method, { id, index }, { id: newId('rpc'), deadlineMs: budgetOf(remainingMs), ...(pageSignal ? { signal: pageSignal } : {}) })
+function budgetOf(remainingMs: RoutedResultOptions['remainingMs']): number {
+  if (!remainingMs) return engineLimits().hubRoutedDeadlineMs
+  const left = remainingMs()
+  if (left <= 0) throw new NetError('deadline_exceeded')
+  return left
+}
+
+/** What the phone API of the older networking answered: a long one is put together from its pages (`reply.page`). */
+export async function phoneResult(value: unknown, client: BridgeClient, options: RoutedResultOptions): Promise<unknown> {
+  if (!isPagedAnswer(value)) return value
+  const page = pageFetcher(client, 'reply.page', options)
+  return reassemblePages(value.paged, async (...args) => (await page(...args)) as RoutedPage, options)
+}
+
 /**
  * The result a routed row answered: a paged reply is read whole on the bulk lane when `net.info` advertises
  * `replyBlob`, else page by page (`routed.page`) with bounded concurrency, and checked; a refusal is thrown.
@@ -232,12 +252,6 @@ export async function routedResult(
   const opts: RoutedResultOptions =
     options instanceof AbortSignal ? { signal: options } : (options ?? {})
   const signal = opts.signal
-  const budget = (): number => {
-    if (!opts.remainingMs) return engineLimits().hubRoutedDeadlineMs
-    const left = opts.remainingMs()
-    if (left <= 0) throw new NetError('deadline_exceeded')
-    return left
-  }
   let reply: RoutedReply
   if (isRoutedPagedReply(value)) {
     const hasReplyBlob = await supportsReplyBlob(client, signal, opts.remainingMs)
@@ -246,19 +260,15 @@ export async function routedResult(
         ? (paged: RoutedPaged) =>
             client.getHeldReply!(paged.id, paged.bytes, {
               ...(signal ? { signal } : {}),
-              deadlineMs: budget(),
+              deadlineMs: budgetOf(opts.remainingMs),
               idle: false
             })
         : undefined
+    const fetchPage = pageFetcher(client, routedNetMethod('page'), opts)
     reply = await readPagedReply(
       value.paged,
-      async (id, index, pageSignal): Promise<RoutedPage> => {
-        const effectiveSignal = pageSignal ?? signal
-        const page = await client.rpc(
-          routedNetMethod('page'),
-          { id, index },
-          { id: newId('rpc'), deadlineMs: budget(), ...(effectiveSignal ? { signal: effectiveSignal } : {}) }
-        )
+      async (...args): Promise<RoutedPage> => {
+        const page = await fetchPage(...args)
         if (!isRoutedReply(page)) throw new NetError('bad_request')
         if (!page.ok) throw refusal(page)
         return page.result as RoutedPage

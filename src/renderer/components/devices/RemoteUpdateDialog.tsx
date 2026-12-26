@@ -33,7 +33,7 @@ function remoteUpdateErrorBase(error: RemoteUpdateError | undefined, name: strin
     case 'expired':
       return 'The update timed out. Try again.'
     case 'forbidden':
-      return `Needs Full control on ${name}.`
+      return `Needs Full on ${name}.`
     case 'cancelled':
       return `Cancelled on ${name}.`
     default:

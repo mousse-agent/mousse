@@ -8,7 +8,7 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useDictationStore } from '../../src/renderer/dictation/dictationStore'
 import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { DEFAULT_SPEECH_PREFERENCES, useSpeechPreferences } from '../../src/renderer/speech/speechPreferences'
-import { ClipAssembler, normalizeRemoteAudioMime, splitRemoteSpeechText } from '../../src/renderer/speech/remoteSpeechClient'
+import { ClipAssembler, sendRecording, splitRemoteSpeechText } from '../../src/renderer/speech/remoteSpeechClient'
 import { bytesToBase64 } from '../../src/renderer/speechRelay/audioEncoding'
 import { loadDictationSelection, saveDictationSelection } from '../../src/renderer/dictation/selection'
 
@@ -107,6 +107,40 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     expect(loadDictationSelection('other')).toEqual(moonshine)
   })
 
+  it.each([
+    ['is not let in any more', () => { throw Object.assign(new Error('Not let in'), { code: 'computer_forbidden' }) }, false],
+    ['is no longer paired', () => { throw Object.assign(new Error('Not paired'), { code: 'unknown_computer' }) }, false],
+    ['changed hands', () => ({ ok: false, code: 'failed', error: 'Has changed', stopped: true }), false],
+    ['found it busy', () => ({ ok: false, code: 'busy', error: 'Busy' }), true]
+  ])('a recording this computer sends, which %s while it was made, goes out again only when that can help', async (_why, refuse, again) => {
+    platformRequest.mockImplementation(async () => refuse())
+    const recording = sendRecording('nod_studio', { mimeType: 'audio/webm' }, () => undefined)
+    recording.add(new Uint8Array([1]))
+    await vi.waitFor(() => expect(platformRequest).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Let in again, by then as somebody else.
+    platformRequest.mockReset().mockImplementation(async (_method: string, { method }: { method: string }) => (method === 'speech.listen' ? { ok: true, text: 'heard' } : { ok: true, bytes: 1 }))
+    if (again) expect(await recording.finish()).toBe('heard')
+    else {
+      await expect(recording.finish()).rejects.toThrow()
+      expect(platformRequest.mock.calls.filter(([method]) => method === 'speech.remote.call')).toEqual([])
+    }
+  })
+
+  it.each([[true, true], [false, undefined]])('no access any more, once that computer took sound (%s), is told apart from one that never took any', async (took, stopped) => {
+    const forbidden = () => { throw Object.assign(new Error('Not let in'), { code: 'computer_forbidden' }) }
+    let open = took
+    platformRequest.mockImplementation(async (_method: string, { method }: { method: string }) => (!open ? forbidden() : method === 'speech.upload' ? { ok: true, bytes: 1 } : new Promise(() => undefined)))
+    const recording = sendRecording('nod_studio', { mimeType: 'audio/webm' }, () => undefined)
+    recording.add(new Uint8Array([1]))
+    await vi.waitFor(() => expect(platformRequest.mock.calls.length).toBeGreaterThan(1))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    open = false
+    recording.add(new Uint8Array([2]))
+    const error = await recording.finish().then(() => undefined, (reason: unknown) => reason)
+    expect((error as { stopped?: true }).stopped).toBe(stopped)
+  })
+
   it('reassembles out-of-order audio parts and splits oversized text cleanly', () => {
     const assembler = new ClipAssembler()
     const p1 = assembler.push({
@@ -131,10 +165,6 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     expect(p0).toHaveLength(1)
     expect([...p0[0].audio]).toEqual([1, 2, 3, 4])
     expect(p0[0].rate).toBe(1.25)
-
-    expect(normalizeRemoteAudioMime('audio/webm;codecs=opus')).toBe('audio/webm;codecs=opus')
-    expect(normalizeRemoteAudioMime('audio/ogg; codecs=opus; weird=1')).toBe('audio/ogg')
-    expect(normalizeRemoteAudioMime('')).toBe('audio/webm')
 
     const chunks = splitRemoteSpeechText('para one\n\npara two\n\npara three', 16)
     expect(chunks).toEqual(['para one', 'para two', 'para three'])

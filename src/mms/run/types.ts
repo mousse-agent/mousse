@@ -4,15 +4,16 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { ComputerId } from '../../shared/ref'
 import type { AgentOrigin, ThreadSentFrom } from '../../shared/types'
+import type { Starter } from '../../shared/accessByPerson'
 
 export interface SteerTurnPayload {
+  /** Who the text is from. */
+  starter: Starter
   runId: string
   threadId: string
   text: string
   inboxIds?: string[]
   origin?: AgentOrigin
-  permissionMode?: PermissionMode
-  deviceLimit?: PermissionMode
   sentFrom?: ThreadSentFrom
   localSender?: true
   spoken?: true
@@ -75,6 +76,8 @@ export interface RunPause {
 
 export interface RunOutcome {
   error?: string
+  /** Who asked for the Stop that ended this task on another computer: it is passed on there only as theirs. */
+  stoppedBy?: Starter
   /**
    * A scheduled run that failed on a provider usage limit (it is never paused): when the limit resets. The
    * scheduler records the occurrence as waiting and runs the job again then.
@@ -150,6 +153,8 @@ export interface RunOutcome {
 }
 
 export interface RunRecord {
+  /** Who started it. */
+  starter: Starter
   runId: string
   threadId: string
   ordinal: number
@@ -509,8 +514,6 @@ export interface DelegationRecord {
 export interface BotDelegation {
   botId: string
   rootActivationId: string
-  /** The limit of the device the owner wrote from (`BotOwnerTurn.limit`), or null: none. */
-  access: PermissionMode | null
   /** The subagent only reads the owner's threads (`threadsReadOnly` of the turn that started it). */
   readOnly: boolean
 }
@@ -534,8 +537,7 @@ export interface AgentActor {
    * Set when the agent is on another of the user's computers (a routed call marked as an agent's): `threadId` and `runId`
    * are then its ids on that computer, and nothing about the sender is looked up here. `node` is the calling computer
    * as the authenticated link names it, `computer` its name from this computer's pairing record, `title` the sender's
-   * cleaned title, and `mode` the most the sender may do here: the narrowest of the mode it carried and the limit this
-   * computer set for that device. `hops` is already the owner's own count (the larger of the carried count and its own).
+   * cleaned title, and `mode` the mode it works in there. `hops` is already the owner's own count (the larger of the carried count and its own).
    */
   remote?: {
     node: string
@@ -563,6 +565,8 @@ export type InboxKind = (typeof INBOX_KINDS)[number]
 export type InboxStatus = 'pending' | 'delivered' | 'acknowledged'
 
 export interface InboxRecord {
+  /** Who started the work the row is about; the turn it starts takes it from here. */
+  starter: Starter
   inboxId: string
   threadId: string
   runId: string | null
@@ -631,10 +635,10 @@ export interface AgentNotePayload {
   /** What the sender may do, for the label: a read-only subagent, or an agent that may change files. */
   senderAccess: 'read_only' | 'agent'
   /**
-   * Who the sender is to the receiver; `bot` is the owner's personal bot that started the receiving thread. `relay`:
+   * Who the sender is to the receiver; `launched`: a thread on another computer it started with thread_create; `bot` is the owner's personal bot that started the receiving thread. `relay`:
    * Mousse's own quiet note to the sender, such as what became of a message held at its chain's budget.
    */
-  from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'bot' | 'relay'
+  from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'launched' | 'bot' | 'relay'
   text: string
   /**
    * For a `relay` note: words that came from elsewhere (another computer's reason a held message did not go), shown after

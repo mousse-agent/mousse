@@ -24,11 +24,13 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { keepAttachedFile } from '../src/mms/threadFiles/keepCopy'
 import { EffectOutbox } from '../src/mms/run/EffectOutbox'
 import { Delegations } from '../src/mms/run/Delegations'
 import { Inbox } from '../src/mms/run/Inbox'
 import { ContextTransfers } from '../src/mms/run/handoff/Transfers'
+import { PARENT_MESSAGE_EVENT } from '../src/mms/run/ParentMessages'
 import { forgetThreadText } from '../src/mms/run/forgetThreadText'
 import { RunStore } from '../src/mms/run/RunStore'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
@@ -136,6 +138,7 @@ describe('a deleted thread leaves no copies behind', () => {
   it('a person\'s Delete removes, for the thread and its subagent, the folder of every agent it ran on, its attached files and its text in the run database; no other thread loses anything', async () => {
     const f = await lifecycleHarness()
     try {
+      withBuiltInAgents(f.services.providerInstances)
       // Beside the built-in Claude, Codex and Antigravity: an added Claude entry (its own state folder), Cursor, OpenCode
       // and an ACP agent. Pi's own folder: the Pi row below.
       for (const [id, entry] of [['claude:work', { driver: 'claude', config: { home: 'private' } }], ['cursor', { driver: 'cursor' }], ['opencode', { driver: 'opencode' }], ['acp:grok', { driver: 'acp', config: { displayName: 'grok' } }]] as const)
@@ -226,17 +229,19 @@ describe('the text a deleted thread\'s tasks, notices and forks kept', () => {
       // The deleted thread as a parent (its subagent's result), and as the child of a thread that stays.
       const asParent = task('gone', 'its-subagent', 'secret result')
       const asChild = task('keeper', 'gone', 'secret answer')
-      inbox.append({ threadId: 'gone', kind: 'reconcile_notice', payload: { type: 'note', text: 'secret notice' } })
+      inbox.append({ starter: 'local', threadId: 'gone', kind: 'reconcile_notice', payload: { type: 'note', text: 'secret notice' } })
       transfers.create({ type: 'fork', sourceThreadId: 'gone', targetThreadId: 'its-fork', sourceRunOrdinal: 1, payload: { sourceRunId: 'r1', seed: { kind: 'failed', error: 'secret seed' } } })
       transfers.create({ type: 'merge_back', sourceThreadId: 'a-fork', targetThreadId: 'gone', sourceRunOrdinal: 2, payload: { forkThreadId: 'a-fork', fromOrdinal: 1, toOrdinal: 2, note: 'secret merge' } })
       // What its parent was told it lacks, and a notice on the parent's run that cannot be read (it would stop a
       // `json_extract` over that run's notices at every try).
-      inbox.append({ threadId: 'keeper', kind: 'reconcile_notice', payload: { kind: 'child_lacks', childThreadId: 'gone', childRunId: asChild.childRunId, tool: 'secret tool', lacks: 'secret lacks' } })
+      inbox.append({ starter: 'local', threadId: 'keeper', kind: 'reconcile_notice', payload: { kind: 'child_lacks', childThreadId: 'gone', childRunId: asChild.childRunId, tool: 'secret tool', lacks: 'secret lacks' } })
       db.statement(`INSERT INTO inbox(inbox_id, thread_id, run_id, kind, payload, status, created_at) VALUES('inbox:broken', 'keeper', ?, 'child_result', 'secret {broken', 'pending', ?)`).run(asChild.parentRunId, new Date().toISOString())
+      // What it asked the thread on another computer that started it.
+      store.appendEvent({ threadId: 'gone', type: PARENT_MESSAGE_EVENT, payload: { messageId: 'm1', threadId: 'gone', text: 'secret question', state: 'waiting' } })
       // Another thread's, of every kind.
       task('keeper', 'other', 'kept result')
-      inbox.append({ threadId: 'other', kind: 'reconcile_notice', payload: { type: 'note', text: 'kept notice' } })
-      inbox.append({ threadId: 'keeper', kind: 'reconcile_notice', payload: { kind: 'child_lacks', childThreadId: 'other', tool: 'kept tool', lacks: 'kept lacks' } })
+      inbox.append({ starter: 'local', threadId: 'other', kind: 'reconcile_notice', payload: { type: 'note', text: 'kept notice' } })
+      inbox.append({ starter: 'local', threadId: 'keeper', kind: 'reconcile_notice', payload: { kind: 'child_lacks', childThreadId: 'other', tool: 'kept tool', lacks: 'kept lacks' } })
       transfers.create({ type: 'fork', sourceThreadId: 'other', targetThreadId: 'other-fork', sourceRunOrdinal: 1, payload: { seed: { kind: 'failed', error: 'kept seed' } } })
       const holding = (text: string) => Object.fromEntries([['delegations', 'result'], ['inbox', 'payload'], ['context_transfers', 'payload'], ['thread_events', 'payload']]
         .map(([table, column]) => [table, Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(${column}, ?) > 0`).get(text)!.n)]))

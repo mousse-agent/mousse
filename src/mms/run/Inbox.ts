@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readStarter, type Starter } from '../../shared/accessByPerson'
 import { str, type Row } from './db/rows'
 import { fail } from './db/RunStoreError'
 import { stableStringify } from './json'
@@ -26,6 +27,7 @@ export class Inbox {
 
   append(input: {
     threadId: string
+    starter: Starter
     runId?: string | null
     kind: InboxKind
     payload: unknown
@@ -35,6 +37,7 @@ export class Inbox {
     return this.db.transaction(() => {
       const record: InboxRecord = {
         inboxId: input.inboxId ?? `inbox:${randomUUID()}`,
+        starter: input.starter,
         threadId: input.threadId,
         runId: input.runId ?? null,
         kind: input.kind,
@@ -45,8 +48,8 @@ export class Inbox {
       }
       this.db
         .statement(
-          `INSERT INTO inbox(inbox_id, thread_id, run_id, kind, payload, status, created_at)
-           VALUES(?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO inbox(inbox_id, thread_id, run_id, kind, payload, status, created_at, starter)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           record.inboxId,
@@ -55,7 +58,8 @@ export class Inbox {
           record.kind,
           stableStringify(record.payload),
           record.status,
-          record.createdAt
+          record.createdAt,
+          record.starter
         )
       this.recorded(record, 'status')
       return record
@@ -410,6 +414,7 @@ export class Inbox {
 function toInbox(row: Row): InboxRecord {
   return {
     inboxId: String(row.inbox_id),
+    starter: readStarter(row.starter),
     threadId: String(row.thread_id),
     runId: str(row.run_id),
     kind: row.kind as InboxKind,

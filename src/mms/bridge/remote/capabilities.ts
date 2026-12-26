@@ -9,8 +9,8 @@ export const BRIDGE_REMOTE_METHODS = {
   'thread.snapshot': { capability: 'read', mutating: false },
   // A page of older messages, and a page of a reply too large for one RPC reply. Neither is kept in the ledger:
   // a transcript never goes to net.db, and a retry reads again.
-  'thread.messages': { capability: 'read', mutating: false, ephemeral: true },
-  'reply.page': { capability: 'read', mutating: false, ephemeral: true },
+  'thread.messages': { capability: 'read', mutating: false },
+  'reply.page': { capability: 'read', mutating: false },
   'threads.create': { capability: 'write', mutating: true },
   // Which of this machine's projects is the same Git repository; answers an id, never a path.
   'projects.match': { capability: 'read', mutating: false },
@@ -31,6 +31,9 @@ export const BRIDGE_REMOTE_METHODS = {
   'orchestrator.send': { capability: 'chat', mutating: true },
   'orchestrator.steer': { capability: 'chat', mutating: true },
   'orchestrator.abort': { capability: 'chat', mutating: true },
+  // Voice chat opened on the thread, or its last reply was just played: this computer makes the thread's agent ready and
+  // keeps it for five minutes. It sends no message and calls no model, and each call counts, so none is kept in the ledger.
+  'thread.prepare': { capability: 'chat', mutating: false },
   'orchestrator.isTurnActive': { capability: 'read', mutating: false },
   'orchestrator.contextUsage': { capability: 'read', mutating: false },
   'orchestrator.pendingQuestions': { capability: 'read', mutating: false },
@@ -51,20 +54,20 @@ export const BRIDGE_REMOTE_METHODS = {
   // Disk usage totals by project, thread and kind: ids, names and byte counts only, never a path. Cached; a remote caller cannot force a rescan.
   'storage.usage': { capability: 'read', mutating: false },
   // Token and cost totals from the coding agents' logs on that computer: agents, models and numbers, never a path or log line.
-  'usage.history': { capability: 'read', mutating: false, ephemeral: true },
+  'usage.history': { capability: 'read', mutating: false },
   // The limits of each provider this computer's Usage page lists, with the account each belongs to as the provider
   // reports it (`deviceUsageLimits.ts`): shares left and resets, never a key, proxy, amount or path.
-  'usage.limits': { capability: 'read', mutating: false, ephemeral: true },
+  'usage.limits': { capability: 'read', mutating: false },
   // A thread's secret requests (`secret_request`), answered by the device's person as at a window here. The ledger
   // matches a retry of `answer` without its value (`remoteLedgerMatch`), so net.db keeps no trace of it.
-  'secrets.requests.list': { capability: 'read', mutating: false, ephemeral: true },
+  'secrets.requests.list': { capability: 'read', mutating: false },
   'secrets.requests.answer': { capability: 'chat', mutating: true },
   'secrets.requests.decline': { capability: 'chat', mutating: true },
   'secrets.requests.useSaved': { capability: 'chat', mutating: true },
   // A key pasted into a thread's or a bot's composer on the device, kept here as at a window (`secrets.keepPasted`).
   // The ledger matches a retry without its value.
   'secrets.keepPasted': { capability: 'chat', mutating: true }
-} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean; ephemeral?: boolean }>
+} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean }>
 export type BridgeRemoteMethod = keyof typeof BRIDGE_REMOTE_METHODS
 /**
  * The methods a phone may call here, as `net.info` reports them, so a phone shows an action only to a computer

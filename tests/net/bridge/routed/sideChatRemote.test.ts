@@ -18,7 +18,7 @@ beforeAll(async () => {
 /** A thread of `owner` with one finished run, so it can be forked. */
 async function threadWithRun(owner: MousseMainService, name: string) {
   const thread = owner.threads.createThread(name)
-  const sent = await owner.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `seed:${name}`, source: 'gui' })
+  const sent = await owner.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `seed:${name}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('send rejected')
   owner.runEngine.markStarting(sent.runId)
   owner.runEngine.markRunning(sent.runId)

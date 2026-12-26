@@ -97,8 +97,8 @@ interface StoredRecord {
 export interface ThreadWakesDeps {
   /** Where the wakes are kept. */
   file: string
-  /** Puts a wake's notice in the thread's inbox; `key` names it, so the same wake is never posted twice. */
-  post(threadId: string, payload: ThreadWakePayload, key: string): void
+  /** Puts a wake's notice in the thread's inbox; `key` names it, so the same wake is never posted twice. `setBy`: the runs that set it. */
+  post(threadId: string, payload: ThreadWakePayload, key: string, setBy: Array<string | undefined>): void
   /** The thread's wakes changed: the app is told (`thread.backgroundWork`). */
   changed?(threadId: string): void
   /** Whether the thread's wakes keep it Waiting (`wakeKeepsThreadWaiting`); told on each change and tick, once started. */
@@ -212,6 +212,11 @@ export class ThreadWakes {
       .map((wake) => ({ wakeId: wake.id, brief: wake.brief, setAt: wake.setAt, dueAt: wake.dueAt, ...(wake.event ? { waitsFor: wakeEventLabel(wake.event) } : {}) }))
   }
 
+  /** Cancels every wake set by a run `by` names, in every thread. No agent is told. */
+  cancelSetBy(by: (runId: string | undefined) => boolean): void {
+    for (const wake of this.record.wakes.filter((wake) => by(wake.setByRun))) this.cancel(wake.threadId, wake.id)
+  }
+
   /**
    * Whether the thread has a wake-up still to come; with `doneOf`, besides one waiting for that thread to be done (so two
    * threads waiting for each other to be done don't hold each other for ever).
@@ -251,7 +256,7 @@ export class ThreadWakes {
       ])
       const payload: ThreadWakePayload = { kind: 'thread_wake', wakeId: cancelled[0]!.id, label: `Cancelled: ${why}`, brief: cancelled.map((wake) => wake.brief).join('\n'), text, attention: 'none' }
       try {
-        this.deps.post(threadId, payload, `thread-wake:${cancelled.map((wake) => wake.id).join(',')}:cancelled`)
+        this.deps.post(threadId, payload, `thread-wake:${cancelled.map((wake) => wake.id).join(',')}:cancelled`, cancelled.map((wake) => wake.setByRun))
       } catch (error) {
         console.warn('a stopped thread could not be told its wake-ups were cancelled', { threadId, error: error instanceof Error ? error.message : String(error) })
       }
@@ -348,7 +353,7 @@ export class ThreadWakes {
     const label = !fired && late ? `${wakeFiredLabel(fired)} · was for ${late}` : wakeFiredLabel(fired)
     const payload: ThreadWakePayload = { kind: 'thread_wake', wakeId: wake.id, label, brief: wake.brief, text, attention: 'needed', ...(wake.setByRun ? { setByRun: wake.setByRun } : {}) }
     try {
-      this.deps.post(wake.threadId, payload, `thread-wake:${wake.id}`)
+      this.deps.post(wake.threadId, payload, `thread-wake:${wake.id}`, [wake.setByRun])
     } catch (error) {
       console.warn('a thread wake-up could not be delivered; the next tick tries again', { wakeId: wake.id, error: error instanceof Error ? error.message : String(error) })
       return false

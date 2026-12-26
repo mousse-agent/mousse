@@ -199,7 +199,7 @@ describe('a steer while a finished turn saves its answer', () => {
     await w.answer()
     expect((await w.d.orch.send('write later', false, { threadId: w.thread.id, clientRequestId: 'later', awaitMode: 'ack' })).queued).toBe(true)
 
-    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, 'write steered', { source: 'gui-steer' })).toMatchObject({ steered: false, queued: true })
+    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, 'write steered', { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: false, queued: true })
     expect(w.queued()).toEqual(['write steered', 'write later'])
     expect(w.shown()).toEqual(['write first'])
 

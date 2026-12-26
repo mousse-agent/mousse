@@ -139,6 +139,7 @@ export function validateRemoteParams(
       break
     case 'threads.get':
     case 'thread.snapshot':
+    case 'thread.prepare':
     case 'orchestrator.isTurnActive':
     case 'orchestrator.contextUsage':
       keys(['threadId'])
