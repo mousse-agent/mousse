@@ -62,8 +62,8 @@ interface Listener {
 export class NativeListeners {
   private readonly engines = new Map<string, Engine>()
   private readonly listeners = new Map<number, Listener>()
-  /** Engines that may still read a model's files: from the start until all is loaded or the process has exited. */
-  private readonly reading = new Set<{ modelId: string; done: Promise<void> }>()
+  /** What still needs a model's files on the disk: an engine that loads it, and a window that is about to join one. A deletion waits for these. */
+  private readonly reading = new Set<{ modelId: string; done: Promise<unknown> }>()
   /** Per model, the last deletion asked for; nothing opens the model until it is over. */
   private readonly deleting = new Map<string, Promise<unknown>>()
   private readonly watched = new Set<number>()
@@ -84,7 +84,7 @@ export class NativeListeners {
     this.listeners.set(listener.id, listener)
     try {
       // An engine may outlive its model's files, for the windows that already have it.
-      if (running) await this.options.filePath(model.id, model.encoder)
+      if (running) await this.whileReading(model.id, this.options.filePath(model.id, model.encoder))
       await listener.engine.loaded
     } catch (error) {
       this.closeListener(listener, asError(error))
@@ -143,9 +143,8 @@ export class NativeListeners {
     const files = Promise.all([model.frontend, model.tokenizer].map((path) => this.options.readFile(model.id, path))).then(([frontend, tokenizer]) => ({ frontend, tokenizer }))
     const engine: Engine = { modelId: model.id, process: null, loaded, files, settleLoad, queue: [], running: null, deadline: undefined, doneReading: () => undefined }
     this.engines.set(model.id, engine)
-    const read = { modelId: model.id, done: new Promise<void>((resolve) => { engine.doneReading = resolve }) }
-    this.reading.add(read)
-    void read.done.then(() => this.reading.delete(read))
+    const read = new Promise<void>((resolve) => { engine.doneReading = resolve })
+    void this.whileReading(model.id, Promise.all([read, files.catch(() => undefined)]))
     files.catch((error: unknown) => this.endEngine(engine, asError(error)))
     this.load(engine, model).catch((error: unknown) => {
       // No process was started.
@@ -153,6 +152,14 @@ export class NativeListeners {
       this.endEngine(engine, asError(error))
     })
     return engine
+  }
+
+  /** Counts `work` as needing the model's files until it settles. */
+  private whileReading<T>(modelId: string, work: Promise<T>): Promise<T> {
+    const read = { modelId, done: work.catch(() => undefined) }
+    this.reading.add(read)
+    void read.done.then(() => this.reading.delete(read))
+    return work
   }
 
   private async load(engine: Engine, model: CohereAsrSttModel): Promise<void> {
@@ -186,11 +193,8 @@ export class NativeListeners {
     if (event.type === 'load-error') return this.endEngine(engine, new Error(event.message || 'The speech model could not be loaded'))
     if (event.type === 'ready') {
       clearTimeout(engine.deadline)
-      // The process is done; the window's files are small and were asked for before it started.
-      void engine.files.then(() => {
-        engine.doneReading()
-        engine.settleLoad.resolve()
-      }, () => undefined)
+      engine.doneReading()
+      void engine.files.then(() => engine.settleLoad.resolve(), () => undefined)
       return
     }
     const piece = engine.running
