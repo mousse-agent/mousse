@@ -37,7 +37,11 @@ describe('placement in a 1200 x 800 window', () => {
 describe('what ends a toast', () => {
   let root: Root
   const cancelRemote = vi.fn(async () => undefined)
-  const request = vi.fn(async (method: string) => ({ noticePending: method === 'net.editor.ssh.status', userConfig: '~/.ssh/config' }))
+  let noticePending = true
+  const request = vi.fn(async (method: string) => {
+    if (method !== 'net.editor.ssh.status') noticePending = false
+    return { noticePending, userConfig: '~/.ssh/config' }
+  })
   const shown = () => [...document.querySelectorAll('.ui-toast')].map((toast) => toast.textContent)
   const press = (name: string) => act(async () => {
     const button = [...document.querySelectorAll<HTMLButtonElement>('.ui-toaster button')].find((item) => item.textContent === name || item.ariaLabel === name)
@@ -51,6 +55,7 @@ describe('what ends a toast', () => {
   beforeEach(async () => {
     vi.useFakeTimers()
     vi.clearAllMocks()
+    noticePending = true
     ;(window as unknown as { mousse: unknown }).mousse = {
       platformRequest: { request },
       updates: {
