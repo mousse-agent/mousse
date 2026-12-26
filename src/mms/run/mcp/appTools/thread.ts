@@ -118,13 +118,13 @@ const NOTIFY_SCHEMA = {
  * What a personal bot's result says next when it set `notify`: it wakes in its chat when the thread finishes (a wake on
  * the thread, as `wake` with `thread` sets), so it ends its turn instead of waiting.
  */
-export const BOT_NOTIFY_NEXT = 'You wake here in your chat when that thread finishes its turn, with this note to yourself; reminder_list shows it. Do not call thread_wait to check: tell your owner in one line what you started, and end your turn.'
+export const BOT_NOTIFY_NEXT = 'When the thread finishes its turn, you wake in chat with this note. Do not call thread_wait to check.'
 
 /**
  * What a personal bot's result says next when the message it sent opened a job in its ledger (docs/plans/bot-context.md
  * §16): it is told in its chat when the thread finishes or waits for a person, so `notify` is not needed.
  */
-export const BOT_JOB_NEXT = 'This job is in your ledger: you are told here in your chat when that thread finishes or waits for a person, with its report and link. Do not call thread_wait to check: tell your owner in one line what you started, with the link, and end your turn.'
+export const BOT_JOB_NEXT = 'This job is in your ledger. Its report and link come back to chat when the thread finishes or needs someone. Do not call thread_wait to check.'
 
 const AGENT_HIDDEN_NOTE = 'It is out of the person\'s sidebar: the side panel of your thread lists it, and so does All in the sidebar; it notifies them like any thread when it needs them, and shows in the sidebar once they write in it. thread_update with hidden: false shows it there.'
 
