@@ -103,7 +103,7 @@ export interface OwnerRoutesOptions {
    */
   rpc: RpcDispatcher & { authorizedMethod(name: string, caller: RpcContext['caller']): unknown }
   /** Whose each device is, and what they may do here. */
-  people: Pick<SqlitePeople, 'personOf' | 'belowFull' | 'onChange'>
+  people: Pick<SqlitePeople, 'personOf' | 'belowFull' | 'onChange' | 'handovers'>
   audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has'>
   /** Keeps a call owned by the profile, so it drains when the profile closes. */
   track<T>(work: Promise<T>): Promise<T>
@@ -595,6 +595,7 @@ export class OwnerRoutes {
       row.durable && !row.sequenced && !row.terminal && !method.startsWith('people.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
     let slot: TerminalClaim | undefined
     const request = `${node}\n${String(params.clientRequestId)}`
+    const handovers = this.options.people.handovers(node)
     // Read before the question is answered: a send that ends meanwhile is asked about once more, never called missing.
     const taking = method === 'orchestrator.sendAccepted' && this.sending.has(request)
     if (method === 'orchestrator.send') this.sending.set(request, (this.sending.get(request) ?? 0) + 1)
@@ -683,6 +684,8 @@ export class OwnerRoutes {
         )
         params = { ...rest, content: withAttachedFiles(rest.content, keptFiles.entries) }
       }
+      // Its files were copied meanwhile: what the person before asked for does not begin as the next one's.
+      if (this.options.people.handovers(node) !== handovers) throw new DomainRpcError('cancelled', 'This device went to somebody else before this started.')
       let result: unknown
       if (row.sequenced) {
         const verdict = await this.terminals.admitInput(node, params.ptyId as string, params.seq as number)

@@ -142,6 +142,70 @@ describe('a device given to somebody else with Full', () => {
     work.finish()
   }, 90_000)
 
+  it('a message whose files are still being copied never starts, to a thread or a bot, also when the device came back', async () => {
+    const { desk, laptop, node, host } = await paired()
+    await place(desk, node, KIM)
+    const kim = personHere(desk, node).id
+    const work = await withWork(desk.mms, node)
+    const ask = (method: string, params: Record<string, unknown>) => {
+      const key = newId('rpc')
+      return laptop.mms.netEngine.client(host).rpc(method, { ...params, clientRequestId: key }, { id: newId('rpc') as RpcId, idem: key, deadlineMs: 10_000 })
+    }
+    const people = peopleOf(desk.mms)
+    /** Kim's other device, so Kim stays known while this one is Sam's. */
+    people.place([newId('node')], kim)
+    const thereAndBack = () => { people.place([node], SAM); people.place([node], kim) }
+
+    const { threads, runEngine } = desk.mms
+    const thread = threads.createThread('Files').id
+    const dir = threads.getThreadDir(thread)
+    // The copy begins by asking where it goes.
+    vi.spyOn(threads, 'getThreadDir').mockImplementation((id) => { if (id === thread) thereAndBack(); return dir })
+    const file = { name: 'a.txt', data: Buffer.from('hi').toString('base64') }
+    const write = () => ask(routedNetMethod('orchestrator.send'), { threadId: thread, content: 'Read this.', mode: 'agent', files: [file] })
+    await expect(write()).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    vi.restoreAllMocks()
+    expect([runEngine.listRuns(thread), desk.mms.orchestrator.listQueue(thread)]).toEqual([[], []])
+    // One sent since does start.
+    await expect(write()).resolves.toMatchObject({ ok: true })
+    expect(runEngine.listRuns(thread)).toHaveLength(1)
+    work.finish()
+
+    const { service } = desk.mms.personalBots!
+    const { bot } = await service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Alpha', description: 'Helps.', clientRequestId: 'make-alpha' })
+    const stage = async () => ((await ask('bots.stage', { botId: bot.id, offset: 0, dataB64: file.data, name: file.name, size: 2 })) as { stage: string }).stage
+    const send = (staged: string) => ask('bots.chat.send', { botId: bot.id, text: 'Read this.', staged: [staged] })
+    const accept = vi.spyOn(service as unknown as { startAfterSend(): Promise<void> }, 'startAfterSend').mockResolvedValue()
+    const { engine } = service as unknown as { engine: { filesFolder(botId: string): string } }
+    const folder = engine.filesFolder(bot.id)
+    const staged = await stage()
+    let taken = false
+    const accepted = service.chatAccept.bind(service)
+    vi.spyOn(service, 'chatAccept').mockImplementation((input) => { taken = true; return accepted(input) })
+    const copying = vi.spyOn(engine, 'filesFolder').mockImplementation(() => { if (taken) thereAndBack(); taken = false; return folder })
+    await expect(send(staged)).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    copying.mockRestore()
+    expect(accept).not.toHaveBeenCalled()
+
+    // A file sent ahead goes with the person who sent it.
+    const left = await stage()
+    await place(desk, node, SAM)
+    await expect(send(left)).rejects.toMatchObject({ details: { reason: 'stage_not_found' } })
+    await expect(send(await stage())).resolves.toMatchObject({ message: { text: 'Read this.' } })
+    vi.restoreAllMocks()
+  }, 90_000)
+
+  it('takes back the browser tabs they had taken over', async () => {
+    const { desk, node } = await paired()
+    await place(desk, node, KIM)
+    const released = [desk.mms.bridge.botViews, desk.mms.bridge.threadViews].map((views) => vi.spyOn(views, 'releaseNode'))
+    await desk.dispatch('people.change', { person: personHere(desk, node).id, name: 'Kim L' }, true)
+    expect(released.map((each) => each.mock.calls)).toEqual([[], []])
+    await place(desk, node, SAM)
+    expect(released.map((each) => each.mock.calls)).toEqual([[[node]], [[node]]])
+    vi.restoreAllMocks()
+  }, 90_000)
+
   it.each<[string, Whose, Whose]>([
     ['owner to guest', ME, KIM],
     ['guest to guest', KIM, SAM]

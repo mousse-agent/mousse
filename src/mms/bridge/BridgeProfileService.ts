@@ -81,6 +81,8 @@ export class BridgeProfileService {
   readonly botRouter: BotRouter
   /** This computer's bots' browsers as the user's phones and other computers watch and use them (`mousse.botview`). */
   readonly botViews: LegacyBotBrowsers
+  /** Drops the files `node` sent ahead of a message to a bot. */
+  private readonly dropBotFiles: (node: NodeId) => void
   /** This computer's threads' browsers as the user's other computers and phones watch and use them (`browser.view.*`). */
   readonly threadViews: LegacyThreadBrowsers
   private readonly routerStop = new AbortController()
@@ -297,6 +299,7 @@ export class BridgeProfileService {
     // the device gone from the account), as a queued message of that device is (`offWithdraw`).
     const botStaging = new BotStaging({ folder: join(services.getProfileHomeDir(), 'bots', 'staging'), clock: this.clock })
     const stopStagingSweep = botStaging.start()
+    this.dropBotFiles = (node) => void botStaging.dropWhere((_botId, caller) => caller === node)
     const dropLostStaging = (): void => {
       botStaging.dropWhere(stagedFileLost({
         bots: services.personalBots?.botIds(),
@@ -341,6 +344,7 @@ export class BridgeProfileService {
       bots: () => services.personalBots?.service ?? undefined,
       // Which bots the calling device sees.
       reach: botReach,
+      handovers: (node) => rt.people.handovers(node),
     }))
       rt.rpc.register({
         ...method,
@@ -798,6 +802,11 @@ export class BridgeProfileService {
       // A shell that was already open must not outlive the Full that opened it.
       this.routes.terminals.end('blocked', node)
       this.staging.dropCaller(node)
+    }
+    if (handedOver) {
+      this.dropBotFiles(node)
+      this.botViews.releaseNode(node)
+      this.threadViews.releaseNode(node)
     }
     // A result held for it may say what it may no longer read (a terminal's output): it asks again, checked anew.
     this.routes.pages.dropCaller(node)

@@ -49,12 +49,20 @@ function toPerson(row: Record<string, unknown>): Person {
 export class SqlitePeople {
   private byNode = new Map<string, Person>()
   private readonly listeners = new Set<(change: AccessChange) => void>()
+  private readonly handed = new Map<NodeId, number>()
   constructor(private readonly db: NetDatabase) {
     this.byNode = this.read()
   }
 
   personOf(node: NodeId): Person {
     return this.byNode.get(node) ?? nobody(node)
+  }
+  /**
+   * How often `node` went to somebody else since the start. Work that waits before it begins compares it, so what one
+   * person asked for never begins once the device is another's, nor when it came back meanwhile.
+   */
+  handovers(node: NodeId): number {
+    return this.handed.get(node) ?? 0
   }
   /** Whether anything is known of whose `node` is: false for one that was paired and not placed. */
   known(node: NodeId): boolean {
@@ -146,6 +154,7 @@ export class SqlitePeople {
       const before = was.get(node) ?? nobody(node)
       const after = this.byNode.get(node) ?? null
       if (after && same(before, after)) continue
+      if (changesHands(before, node, after?.id)) this.handed.set(node, this.handovers(node) + 1)
       const key = `${before.id}\n${after?.id ?? ''}`
       const change = changes.get(key) ?? { before, after, nodes: [] }
       change.nodes.push(node)

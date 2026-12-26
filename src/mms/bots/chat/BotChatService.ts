@@ -346,6 +346,8 @@ interface BotChatSendInput {
   questionId?: string
   spoken?: true
   from?: BotOwnerTurn
+  /** Whether the device it came from went to somebody else since: it is then not sent. Asked once its files are copied. */
+  given?(): boolean
 }
 
 export class BotChatService {
@@ -1398,8 +1400,12 @@ export class BotChatService {
     const workQuestion = onWork?.botId === input.botId && onWork.author === 'bot' ? this.repliedQuestion(onWork, input.questionId) : undefined
     const workMode = workQuestion ? this.workAnswerMode(workQuestion) : undefined
     // The files are copied into the bot's files folder first: the bot reads its copies, so its grant needs nothing more.
-    const copyFiles = async (): Promise<SavedBotAttachment[]> =>
-      input.attachments?.length ? copyBotAttachments(this.engine.filesFolder(input.botId), input.attachments, this.options.now()) : []
+    const copyFiles = async (): Promise<SavedBotAttachment[]> => {
+      const copied = input.attachments?.length ? await copyBotAttachments(this.engine.filesFolder(input.botId), input.attachments, this.options.now()) : []
+      if (!input.given?.()) return copied
+      removeBotAttachments(copied)
+      throw new BotEngineError('device_given', 'This device went to somebody else before this was sent.')
+    }
     let workSaved: SavedBotAttachment[] | undefined
     if (workQuestion && (workMode === 'answer' || workMode === 'late')) {
       workSaved = await copyFiles()
