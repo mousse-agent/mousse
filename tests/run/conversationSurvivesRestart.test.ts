@@ -233,5 +233,7 @@ describe('a thread on Claude that a restart cut off', () => {
     expect(next.last.text(0).includes('the long job')).toBe(!resumes)
     // It may not have the words it was still writing: they come with the restart note.
     expect(next.last.text(0).includes('Working on')).toBe(answered)
+    // The cut-off run names its session, so deleting the thread removes that session's files as well as the copy's.
+    if (answered) expect(second.d.engine.store.threadsForSessions([SESSION]).get(SESSION)).toBe(thread.id)
   })
 })

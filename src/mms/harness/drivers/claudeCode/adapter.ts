@@ -137,7 +137,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     const service = this.service()
     if (!service) throw new Error(`${input.llmProvider} requires a project workspace`)
     const startedAt = Date.now()
-    // Once the turn succeeded the ref names Claude's session and the turn's prompt: a fork cuts there.
+    // The ref names Claude's session once the model works in it, and the turn's prompt once the turn succeeded: a fork
+    // cuts there.
     let providerRef: ProviderRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
     const locked = await this.botTurn(input, host, service)

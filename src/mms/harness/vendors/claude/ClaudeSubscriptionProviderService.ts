@@ -4424,6 +4424,8 @@ export class ClaudeSubscriptionProviderService {
         // The model works on the request, so the session holds it: a turn a restart cuts off from here on is resumed.
         if (modelBegan && !held && frames.sessionId && !input.unwritten) {
           held = true
+          // Its run names it even if the turn never ends here, so deleting the thread finds its files (`forgetThread`).
+          input.onSession?.({ sessionId: frames.sessionId })
           try {
             saveSession(frames.sessionId, true, withTurn(frames.sessionId))
           } catch (error) {
