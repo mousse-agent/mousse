@@ -6,7 +6,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- The bot intro in the first setup now shows how a bot is made today, in two steps.
 - Messages that arrive as a new Group channel opens now show up right away.
 - Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
@@ -41,6 +40,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Closing Mousse to install an update no longer hangs on an error box when a browser page is open in the side panel.
 - Type a colon and a word in the message box, like :like or :fire, and a small row of matching emoji opens above it. Arrow keys choose, Enter puts it in.
 - The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
+- The bot intro in the first setup now shows how a bot is made today, in two steps.
 - A pairing link opened during the first setup now asks which profile joins on top of the page. Before, the question was hidden behind it.
 - Making a bot now takes two steps instead of five. The model is always shown and already picked, and never one on a paid API key unless you pick it. The rest is under More options.
 - With no AI connected, New bot now has a "Connect an AI" button that brings you back to what you typed.
