@@ -14,20 +14,16 @@
     },
     {
       "task": "groups-automatic-recovery",
-      "session": "pc-0db3bc-e3ab7c",
+      "session": "pc-0db3bc-67cf7c",
       "machine": "pc-0db3bc",
-      "branch": "mousse/improve-groups-with-subagents",
+      "branch": "groups-automatic-recovery",
       "paths": [
         "src/renderer/stores/groupCreations.ts",
-        "src/renderer/stores/groupsStore.ts",
-        "src/renderer/stores/profileGroups.ts",
-        "src/renderer/stores/otherGroups.ts",
         "src/renderer/components/groups/PendingGroupWorkspace.tsx",
-        "src/mms/groups/hosted/ManagedHosted.ts",
-        "src/mms/groups/GroupService.ts"
+        "src/shared/groupRetry.ts"
       ],
-      "claimedAt": "2026-12-26T18:45:52.946Z",
-      "expiresAt": "2026-12-26T20:45:52.946Z"
+      "claimedAt": "2026-12-26T20:47:22.468Z",
+      "expiresAt": "2026-12-26T22:47:22.468Z"
     },
     {
       "task": "groups-profile-startup",
