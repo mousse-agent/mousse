@@ -26,6 +26,27 @@
       "expiresAt": "2026-12-26T22:56:28.127Z"
     },
     {
+      "task": "groups-desktop-routing",
+      "session": "pc-0db3bc-121abf",
+      "machine": "pc-0db3bc",
+      "branch": null,
+      "paths": [
+        "native/spaces-client/SPACES_COMMIT",
+        "src/shared/groups.ts",
+        "src/mms/groups/validation.ts",
+        "src/mms/groups/pipe.ts",
+        "src/mms/groups/GroupService.ts",
+        "tests/mms/groups/serverOps.test.ts",
+        "tests/mms/groups/inviteReach.test.ts",
+        "tests/mms/groups/realClient.test.ts",
+        "tests/mms/groups/transport.test.ts",
+        "docs/group-chats.md",
+        "CHANGELOG.md"
+      ],
+      "claimedAt": "2026-12-26T23:10:20.125Z",
+      "expiresAt": "2026-12-27T01:10:20.125Z"
+    },
+    {
       "task": "handover-ends-editor-connections",
       "session": "pc-edd4ed-7f7fe4",
       "machine": "pc-edd4ed",
