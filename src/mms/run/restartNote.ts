@@ -3,7 +3,9 @@ import type { ProviderBackgroundTask } from '../../shared/backgroundWork'
 import { restartCauseWords } from './restartContinuation'
 import type { RestartCause } from './types'
 import { redactSecrets } from '../../shared/errors'
-import type { ChatMessage } from '../../shared/types'
+import { modelFacingReplyText } from '../../shared/applets'
+import { RESTART_INTERRUPTED_TEXT, type ChatMessage } from '../../shared/types'
+import { isModelDeliveredMessage } from '../orchestrator/sliceRecentExchanges'
 import { providerRetryText } from '../../shared/providerRetry'
 
 /** One piece of saved work a restart cut off, as the note names it. Never carries output, a working directory or a result; a Codex helper's label is the capped start of its prompt, redacted like every label. */
@@ -38,6 +40,8 @@ export interface RestartNote {
 export const RESTART_NOTE_LABEL_CHARS = 160
 export const RESTART_NOTE_MAX_ENTRIES = 10
 const RESTART_NOTE_ID_CHARS = 64
+/** Most characters of a cut-off reply an agent gets back (`cutOffReplyOf`). */
+const RESTART_NOTE_REPLY_CHARS = 8_000
 /** Text read from an item before it is cleaned, so a huge command cannot slow the note down. */
 const RAW_LABEL_CHARS = 4000
 
@@ -92,8 +96,20 @@ export function cutOffActivityOf(messages: readonly ChatMessage[], runIds: reado
   return entries.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind])
 }
 
+/**
+ * The reply a restart cut off on `runIds`, as far as the thread has it (its end, when it is long). Undefined when the turn
+ * had written nothing since the last message.
+ */
+export function cutOffReplyOf(messages: readonly ChatMessage[], runIds: readonly string[]): string | undefined {
+  const end = messages.findIndex((message) => message.content === RESTART_INTERRUPTED_TEXT && message.turnId !== undefined && runIds.includes(message.turnId))
+  const last = messages.slice(0, Math.max(end, 0)).reverse().find(isModelDeliveredMessage)
+  if (last?.role !== 'assistant' || !last.incomplete) return undefined
+  const text = modelFacingReplyText(last).trim()
+  return text.length > RESTART_NOTE_REPLY_CHARS ? `…${text.slice(-RESTART_NOTE_REPLY_CHARS)}` : text
+}
+
 /** The transcript line of a turn a restart cut off (shared: the transcript reads older lines by their text). */
-export { RESTART_INTERRUPTED_TEXT } from '../../shared/types'
+export { RESTART_INTERRUPTED_TEXT }
 /** After a message whose turn a restart cut off before it started, when the thread has moved on since: it never ran. */
 export const RESTART_UNSENT_TEXT = 'Not sent: Mousse restarted before this message started.'
 

@@ -165,7 +165,7 @@ import { QuickActionTools, type CreatedQuickAction, type QuickActionPlace } from
 import { WebTools } from './WebTools'
 import { stableStringify } from '../run/json'
 import { toolArgsDigest } from '../run/tools/argsDigest'
-import { closeStaleActivity, cutOffActivityOf, formatRestartNote, isOpenActivityRow, RESTART_INTERRUPTED_TEXT, RESTART_UNSENT_TEXT } from '../run/restartNote'
+import { closeStaleActivity, cutOffActivityOf, cutOffReplyOf, formatRestartNote, isOpenActivityRow, RESTART_INTERRUPTED_TEXT, RESTART_UNSENT_TEXT } from '../run/restartNote'
 import { continuingLine, RESTART_SOURCE } from '../run/restartContinuation'
 import { PREPARED_HOLD_MS, ThreadResidency } from './ThreadResidency'
 import { isDeepStrictEqual } from 'node:util'
@@ -5217,7 +5217,8 @@ export class OrchestratorService extends EventEmitter {
             messages.push({ id: uuidv4(), role: 'system', content: RESTART_INTERRUPTED_TEXT, timestamp, turnId: lastRun.runId, turnEnd })
           return { messages }
         })
-        for (const run of runs) {
+        // The newest first: it is the one its provider's session holds.
+        for (const run of runs.sort((a, b) => b.ordinal - a.ordinal)) {
           // The turn the restart cut off ends here, as a stopped one does. A message added above never reached its provider.
           this.commitRunEnd(threadId, run.runId, run !== lastRun || movedOn || unsent.length ? null : latestModelHeadEntryId(saved.messages))
           engine.markRestartTranscriptWritten(run)
@@ -12859,7 +12860,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * SPEC §12.5 step 5: the first turn after a daemon restart shows what was cut off, once, and returns it for the turn's
-   * prompt: a transcript row alone never reaches a runtime, so the agent is told in the message it gets.
+   * prompt: a transcript row alone never reaches a runtime, so the agent is told in the message it gets. The reply it was
+   * writing goes with it: a runtime keeps only what it finished, so the session it resumes may not have those words.
    */
   private deliverRestartNote(threadId: string, runId: string | undefined): string | undefined {
     const engine = this.runEngine
@@ -12877,7 +12879,8 @@ export class OrchestratorService extends EventEmitter {
       } catch (error) {
         console.warn('restart note not saved yet', { runId, error: error instanceof Error ? error.message : String(error) })
       }
-      return text
+      const reply = cutOffReplyOf(this.messages, note.runIds)
+      return reply ? `${text}\nWhat you had written of your reply, as the thread shows it:\n${reply}` : text
     } catch (error) {
       console.warn('run engine restart note failed', { runId, error: error instanceof Error ? error.message : String(error) })
       return undefined
@@ -19378,7 +19381,7 @@ export class OrchestratorService extends EventEmitter {
     if (!providerError || usagePause) endRetries(aborted || turn.abort.signal.aborted ? 'stopped' : 'recovered')
 
     let endCommitted = false
-    /** The turn's rows are final. */
+    /** The turn's rows are final. Before its run ends: until then a restart leaves this to the next boot. */
     const commitEnd = (): string | null => {
       endCommitted = true
       const headEntryId = latestModelHeadEntryId(session.messages)
@@ -19407,13 +19410,22 @@ export class OrchestratorService extends EventEmitter {
           : 'no_result'
     )
 
+    // A bot's turn that reached its runtime's cap on model turns hands back what it said last: its work goes on in the
+    // next dispatch and keeps it (`BotEngine.continueAfterTurnCap`). Any other failure's words are not a reply.
+    const capped = opts?.bot && providerError?.code === PROVIDER_TURN_CAP
+      ? stoppedReplyText(stripActionBlocks(this.transcript.openAssistantContent() ?? '').trim(), this.transcript.closedReplies().map((reply) => stripActionBlocks(reply.content)), true)
+      : undefined
+    if (providerError) {
+      this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
+      this.keepHandedFiles(rowsAtStart, stagedFiles)
+      commitEnd()
+    }
+
     // A usage limit: the run pauses, in the same write that ends its turn. A Stop that came in first
     // (the engine refuses to pause a stopping run) leaves the ordinary failure below.
     if (providerError && usagePause && !turn.abort.signal.aborted && this.pauseForUsageLimit(engineRunId, usagePause)) {
       runTerminalMarked = true
       this.harness.runSettled?.(engineRunId)
-      this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
-      this.keepHandedFiles(rowsAtStart, stagedFiles)
       const message = pausedLine(usagePause)
       this.addSystemMessage(message)
       this.setTurnPhase(session.threadId, 'paused', {
@@ -19438,13 +19450,6 @@ export class OrchestratorService extends EventEmitter {
 
     if (providerError) {
       console.error('Orchestrator turn failed', failureDiagnostic ?? errorDiagnostic(providerError, 'orchestrator.chat'))
-      // A bot's turn that reached its runtime's cap on model turns hands back what it said last: its work goes on in the
-      // next dispatch and keeps it (`BotEngine.continueAfterTurnCap`). Any other failure's words are not a reply.
-      const capped = opts?.bot && providerError.code === PROVIDER_TURN_CAP
-        ? stoppedReplyText(stripActionBlocks(this.transcript.openAssistantContent() ?? '').trim(), this.transcript.closedReplies().map((reply) => stripActionBlocks(reply.content)), true)
-        : undefined
-      this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
-      this.keepHandedFiles(rowsAtStart, stagedFiles)
       const message = providerFailureText(providerError)
       const failure = retryRow ?? (this.addSystemMessage(message), this.messages.at(-1)!)
       if (failure === retryRow) {
@@ -19724,6 +19729,7 @@ export class OrchestratorService extends EventEmitter {
       ...(opts?.bot && steerUnanswered ? { steerUnanswered: true } : {}),
       ...(opts?.bot && finalMessageId ? { messageId: finalMessageId } : {})
     }
+    const endHeadEntryId = commitEnd()
     if (executionFailed) {
       this.setTurnPhase(session.threadId, 'failed', { error: 'LLM error' })
       markRunTerminal('failed', { error: 'LLM error' }, resultText)
@@ -19731,7 +19737,7 @@ export class OrchestratorService extends EventEmitter {
       // The answer is complete: windows show the turn finished now. Its checkpoint may wait minutes for the repository's
       // lease behind another thread's. The run stays `finalizing` until the checkpoint is recorded: the thread's next
       // turn waits for it (its end snapshot is this turn's alone), and a parent's delegation publishes only with it.
-      commitPromptTurn(commitEnd())
+      commitPromptTurn(endHeadEntryId)
       this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
       this.setTurnPhase(session.threadId, 'completed')
       this.markRun(engineRunId, (engine, id) => engine.markFinalizing(id))

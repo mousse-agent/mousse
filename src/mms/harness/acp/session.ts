@@ -1947,14 +1947,15 @@ export class AcpSessions {
      * Saves with the session whether it holds this turn up to here (`SessionHead.midTurn`): any `finished` one, and one
      * that ends any other way, a restart included, only with an agent that reopens a saved session by `session/resume`
      * (it keeps the session after a failed or stopped prompt), when the agent holds what Mousse's history then says: a
-     * prompt of this turn reached it, the session already held the conversation before it (resumed or reused) or the
-     * agent worked on it (a new session's first prompt carries the handed-over history, which the agent may not have
-     * kept if it never started), and no steer is in doubt (one a prompt carried that the agent never showed it read goes
+     * prompt of this turn reached it (known while the turn runs only once the agent worked on it), the session already
+     * held the conversation before it (resumed or reused) or the agent worked on it (a new session's first prompt
+     * carries the handed-over history, which the agent may not have kept if it never started), and no steer is in doubt (one a prompt carried that the agent never showed it read goes
      * back and runs again, so Mousse's history lacks what the agent may hold).
      */
-    const saveTurn = (finished = false): void => {
+    const saveTurn = (end?: 'finished' | 'unfinished'): void => {
       const kept = store.saved(input.threadId)
-      const holds = finished || (quirks.preferResume === true && promptSent && (resumed || worked) && steerFailure === undefined && carried.length === 0)
+      const reached = promptSent && (worked || (resumed && end === 'unfinished'))
+      const holds = end === 'finished' || (quirks.preferResume === true && reached && steerFailure === undefined && carried.length === 0)
       if (!input.unwritten && kept && kept.sessionId === current.sessionId && (kept.headEntryId !== undefined || Boolean(kept.midTurn) !== holds))
         store.setSaved(input.threadId, withTurn(kept, holds))
     }
@@ -2716,12 +2717,12 @@ export class AcpSessions {
       // The turn ended as an answer (a reactive continuation's words too): nothing of it is held back.
       showText(true)
       handBack()
-      saveTurn(true)
+      saveTurn('finished')
       return text
     } catch (error) {
       // A prompt that ended any other way than with agy's notice keeps what it wrote: held words are its own.
       if (error !== verificationFailure) showText(true)
-      saveTurn()
+      saveTurn('unfinished')
       // Drained steers no prompt delivered go back; they run as the follow-up.
       handBack()
       this.clearBackgroundState(current)

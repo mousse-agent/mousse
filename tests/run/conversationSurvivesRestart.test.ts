@@ -3,11 +3,12 @@
  * turn resumes the session that holds it.
  *
  * Inputs (test-the-claim §4):
- * - how the run ended: finished (with and without text), stopped, failed, cut off by a stop of the service, cut off by a crash;
+ * - how the run ended: finished (with and without text), stopped, failed, paused at a usage limit, cut off by a stop of
+ *   the service, cut off by a crash;
  * - how far the provider was: its model had answered something, or nothing yet;
- * - what the thread's history gained since: nothing, a message whose turn never started.
- * Rule: after every ending the provider was last told exactly the head the thread's next turn starts from, or `null`
- * when its session does not hold that history.
+ * - what the boot had left to write: this run, an older one too, a message whose turn never started.
+ * Rule: after every ending the provider was told exactly the head the thread's next turn starts from, or `null` when its
+ * session does not hold that history; and before the run ends, so a crash between the two leaves it to the next boot.
  */
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,12 +17,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import type { HarnessDriver } from '../../src/mms/harness/driver'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { usageLimitError } from '../../src/mms/orchestrator/providerErrors'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { adapterDriver } from '../../src/mms/run/testkit/harness'
 import { FakeClaudeCli, SESSION, textDelta } from './fakeClaudeCli'
 import { CLAUDE, claudeDriverOver, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
-type Ending = 'finished' | 'finished without text' | 'stopped' | 'failed' | 'service stopped' | 'crashed'
+type Ending = 'finished' | 'finished without text' | 'stopped' | 'failed' | 'paused' | 'service stopped' | 'crashed'
 
 let home: string
 let previousHome: string | undefined
@@ -44,7 +46,7 @@ afterEach(async () => {
 })
 
 const boot = (drivers: HarnessDriver[]): Phase6Daemon => {
-  const daemon = phase6Daemon(home, [], { drivers, pid: daemons.length + 1, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
+  const daemon = phase6Daemon(home, [], { drivers, pid: daemons.length + 1, orchestratorBoot: true, runs: { resumeAfterRestart: false, resumeAfterUsageLimit: true } })
   daemons.push(daemon)
   // Saved as the profile saves it, until the next daemon has the thread.
   daemon.orch.setPersistCallback((threadId) => {
@@ -57,23 +59,35 @@ describe('the provider is told where every run ended', () => {
   const start = () => {
     const told: Array<string | null> = []
     const heads: Array<string | null | undefined> = []
+    /** The run's status when its end was told. */
+    const statuses: Array<string | undefined> = []
+    /** As a provider's saved session: it takes one end for each turn it holds (`sessionHead.ts`). */
+    let holdsTurn = false
+    /** The daemon that runs: what a dead one's own turn still says goes nowhere. */
+    let running: number | undefined
     let ending: Ending = 'finished'
     const daemon = () => {
-      // What a dead daemon's own turn still says goes nowhere, as with a real crash.
-      const pid = daemons.length
+      const pid = running = daemons.length
       const adapter = piAdapter((input) => {
         heads.push(input.headEntryId)
+        holdsTurn = true
         if (ending === 'finished') return 'the answer'
         if (ending === 'finished without text') return ''
         if (ending === 'failed') throw new Error('the model refused')
+        if (ending === 'paused') throw usageLimitError({ provider: 'openai', resetsAt: new Date(Date.now() + 500).toISOString(), estimated: false, limitKind: 'five_hour' })
         return new Promise<string>((_resolve, reject) => input.signal.addEventListener('abort', () => reject(input.signal.reason), { once: true }))
       })
-      return boot([adapterDriver(adapter, { runtime: { commitConversation: (_threadId, head) => { if (pid >= daemons.length - 1) told.push(head) } } })])
+      return boot([adapterDriver(adapter, { runtime: { commitConversation: (threadId, head) => {
+        if (pid !== running || !holdsTurn) return
+        holdsTurn = false
+        told.push(head)
+        statuses.push(daemons[pid]?.engine.listRuns(threadId)[0]?.status)
+      } } })])
     }
-    return { told, heads, daemon, end: (next: Ending) => { ending = next } }
+    return { told, heads, statuses, daemon, end: (next: Ending) => { ending = next }, crash: (d: Phase6Daemon) => { running = undefined; return d.crash() } }
   }
 
-  it.each<Ending>(['finished', 'finished without text', 'stopped', 'failed', 'service stopped', 'crashed'])('%s: the head the next turn starts from', async (ending) => {
+  it.each<Ending>(['finished', 'finished without text', 'stopped', 'failed', 'paused', 'service stopped', 'crashed'])('%s: the head the next turn starts from', async (ending) => {
     const f = start()
     let d = f.daemon()
     const thread = d.store.createThread('Endings')
@@ -83,7 +97,7 @@ describe('the provider is told where every run ended', () => {
     const second = d.orch.send('two', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-2' }).catch(() => undefined)
     await waitFor(() => f.heads.length === 2, 'the second turn to start')
     if (ending === 'stopped') await d.orch.abortRun(d.engine.listRuns(thread.id)[0].runId, 'stop-2', thread.id)
-    if (ending === 'crashed') await d.crash()
+    if (ending === 'crashed') await f.crash(d)
     else if (ending === 'service stopped') await d.shutdown()
     else await second
     f.end('finished')
@@ -91,10 +105,38 @@ describe('the provider is told where every run ended', () => {
 
     const before = f.told.at(-1)
     expect(before).toEqual(expect.any(String))
-    await d.orch.send('three', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-3' })
+    if (ending !== 'crashed' && ending !== 'service stopped') expect(['running', 'stopping']).toContain(f.statuses.at(-1))
+    // A paused run carries on by itself.
+    if (ending === 'paused') await waitFor(() => f.heads.length === 3, 'the limit to reset')
+    else await d.orch.send('three', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-3' })
     expect(f.heads[2]).toBe(before)
     // The turn moved the history on: the head told is this ending's, not the first turn's.
     expect(f.heads[2]).not.toBe(f.heads[1])
+  })
+
+  it('two cut-off runs at one boot: the newest one\'s end is told', async () => {
+    const f = start()
+    const first = f.daemon()
+    const thread = first.store.createThread('Two crashes')
+    first.orch.setThreadModelOverride(thread.id, PI)
+    f.end('crashed')
+    void first.orch.send('one', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' }).catch(() => undefined)
+    await waitFor(() => f.heads.length === 1, 'the first turn to start')
+    await f.crash(first)
+    // The boot could not write the first run's end to the thread: it stays pending.
+    const write = vi.spyOn(ThreadDataStore.prototype, 'mutateThreadData').mockImplementationOnce(() => { throw new Error('disk full') })
+    const second = f.daemon()
+    write.mockRestore()
+    void second.orch.send('two', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-2' }).catch(() => undefined)
+    await waitFor(() => f.heads.length === 2, 'the second turn to start')
+    await f.crash(second)
+
+    const third = f.daemon()
+    f.end('finished')
+    const before = f.told.at(-1)
+    expect(before).toEqual(expect.any(String))
+    await third.orch.send('three', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-3' })
+    expect(f.heads[2]).toBe(before)
   })
 
   it('a message recovered at boot, whose turn never started, is not in the session: nothing resumes it', async () => {
@@ -108,14 +150,14 @@ describe('the provider is told where every run ended', () => {
     if (sent.status !== 'accepted') throw new Error('send rejected')
     first.engine.outbox.enqueue({ threadId: thread.id, runId: sent.runId, kind: 'turn.start', payload: { runId: sent.runId, threadId: thread.id, input: { content: 'one', mode: 'agent' }, displayUserMessage: true, source: 'gui' } })
     first.engine.outbox.claimNext(first.engine.leaseOwner, new Date().toISOString())
-    await first.crash()
+    await f.crash(first)
     const write = vi.spyOn(ThreadDataStore.prototype, 'mutateThreadData').mockImplementationOnce(() => { throw new Error('disk full') })
     const second = f.daemon()
     write.mockRestore()
     f.end('crashed')
     void second.orch.send('two', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-2' }).catch(() => undefined)
     await waitFor(() => f.heads.length === 1, 'the second turn to start')
-    await second.crash()
+    await f.crash(second)
 
     const third = f.daemon()
     expect(third.store.loadThreadData(thread.id).messages.filter((message) => message.role === 'user').map((message) => message.content)).toEqual(['two', 'one'])
@@ -123,7 +165,7 @@ describe('the provider is told where every run ended', () => {
   })
 })
 
-describe('a bot or chat on Claude that a restart cut off', () => {
+describe('a thread on Claude that a restart cut off', () => {
   const binaryAt = () => {
     const binary = join(home, 'claude')
     writeFileSync(binary, 'fixture')
@@ -154,7 +196,7 @@ describe('a bot or chat on Claude that a restart cut off', () => {
       if (answered) claude.emit(textDelta('Working on', String(message.uuid)))
     }
     const first = claudeDaemon(binary, cli)
-    const thread = first.d.store.createThread('Bot')
+    const thread = first.d.store.createThread('The long job')
     first.d.orch.setThreadModelOverride(thread.id, CLAUDE)
     void first.d.orch.send('the long job', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' }).catch(() => undefined)
     await waitFor(() => cli.processes.length === 1 && cli.last.inputs.length === 1, 'the turn to reach Claude')
@@ -180,5 +222,7 @@ describe('a bot or chat on Claude that a restart cut off', () => {
     expect(next.last.options.resume).toBe(resumes ? SESSION : undefined)
     // Resumed, Claude Code has the history itself; a new session gets it in the prompt.
     expect(next.last.text(0).includes('the long job')).toBe(!resumes)
+    // It may not have the words it was still writing: they come with the restart note.
+    expect(next.last.text(0).includes('Working on')).toBe(answered)
   })
 })

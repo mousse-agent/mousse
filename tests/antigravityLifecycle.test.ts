@@ -194,7 +194,8 @@ describe('Antigravity after a turn that did not finish', () => {
     expect(promptsOf(processes[1])).toEqual(['third'])
   })
 
-  it('resumes the session after a prompt a restart cut off', async () => {
+  // Until the agent works on the prompt, a crash may have come before it was even sent.
+  it.each([{ worked: true }, { worked: false }])('resumes the session after a prompt a restart cut off only when the agent had worked on it ($worked)', async ({ worked }) => {
     const { service, restart, input, processes } = fixture()
     await service.chat({ ...input, prompt: 'first' })
     service.commitConversation(input.threadId, 'after first')
@@ -203,12 +204,13 @@ describe('Antigravity after a turn that did not finish', () => {
       method === methods.agent.session.prompt ? new Promise<never>(() => {}) : answer(method, params))
     void service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first' }).catch(() => undefined)
     await vi.waitFor(() => expect(promptsOf(processes[0])).toHaveLength(2))
+    if (worked) processes[0].onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working on' } })
 
     const next = restart()
     next.commitConversation(input.threadId, 'after first + second')
     await next.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
-    expect(processes[1].connection.agent.request).toHaveBeenCalledWith(methods.agent.session.resume, expect.objectContaining({ sessionId: 'session-1' }))
-    expect(promptsOf(processes[1])).toEqual(['third'])
+    expect(processes[1].connection.agent.request.mock.calls.some(([method]) => method === methods.agent.session.resume)).toBe(worked)
+    expect(promptsOf(processes[1])[0]!.includes('after first + second')).toBe(!worked)
   })
 
   it('hands the history over again when a new session failed its first prompt before the agent worked on it', async () => {

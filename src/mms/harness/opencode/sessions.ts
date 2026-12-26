@@ -953,9 +953,10 @@ export class OpencodeSessions {
           cutRefused = false
           interruptAsked = false
           this.saveTurn(input.threadId, false)
-          await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body, ...(input.signal ? { signal: input.signal } : {}) })
-            .catch((error: unknown) => {
-              if (input.signal?.aborted) return
+          const taken = await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body, ...(input.signal ? { signal: input.signal } : {}) })
+            .then(() => true, (error: unknown) => {
+              // Stopped before OpenCode answered: whether it has the prompt is not known.
+              if (input.signal?.aborted) return false
               // Nothing runs: a message handed back here is not offered into the session again.
               running = false
               // Refused outright: OpenCode never had the messages it carried, so they are queued again.
@@ -963,7 +964,7 @@ export class OpencodeSessions {
               throw error
             })
           // OpenCode took the prompt: however the run ends, the session holds it and the next turn resumes it.
-          this.saveTurn(input.threadId, true)
+          if (taken) this.saveTurn(input.threadId, true)
           input.onProviderTurn?.()
           if (carried.length) {
             input.onSteerRead?.()

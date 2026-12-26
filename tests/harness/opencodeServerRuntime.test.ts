@@ -272,6 +272,21 @@ describe('OpenCode on its server API', () => {
     expect(String(prompts()[2]!.body?.text)).not.toMatch(/Previous conversation/)
   })
 
+  it('a turn stopped before OpenCode took its prompt hands the history to a new session', async () => {
+    const { fake, runtime, project } = await setup()
+    const first = await turn(runtime, project)
+    const stop = new AbortController()
+    fake.promptAnswer = () => {
+      stop.abort()
+      return new Promise(() => {})
+    }
+    const stopped = await turn(runtime, project, { history: first.committed, signal: stop.signal })
+    fake.promptAnswer = () => ({ status: 200, value: { data: { id: 'msg_3', type: 'user' } } })
+    await turn(runtime, project, { history: stopped.committed })
+    expect(fake.sessions.size).toBe(2)
+    expect(String(fake.calls.filter((call) => call.path.endsWith('/prompt')).at(-1)!.body?.text)).toMatch(/Previous conversation/)
+  })
+
   it('Stop interrupts the run on the server and ends the turn', async () => {
     const { fake, runtime, project } = await setup()
     const stop = new AbortController()

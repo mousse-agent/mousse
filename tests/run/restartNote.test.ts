@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentActivityItem } from '../../src/shared/agentActivity'
 import type { ChatMessage } from '../../src/shared/types'
-import { closeStaleActivity, cutOffActivityOf, formatRestartNote, RESTART_NOTE_LABEL_CHARS, type RestartNote } from '../../src/mms/run/restartNote'
+import { closeStaleActivity, cutOffActivityOf, cutOffReplyOf, formatRestartNote, RESTART_INTERRUPTED_TEXT, RESTART_NOTE_LABEL_CHARS, type RestartNote } from '../../src/mms/run/restartNote'
 
 const note = (patch: Partial<RestartNote> = {}): RestartNote => ({
   runIds: ['r1'],
@@ -50,6 +50,23 @@ function row(id: string, activity: AgentActivityItem, patch: Partial<ChatMessage
 
 const command = (id: string, status: AgentActivityItem['status'], runId: string | undefined, text: string, extra: Record<string, unknown> = {}): ChatMessage =>
   row(id, { id, callId: `call-${id}`, toolName: 'Bash', kind: 'command', command: text, status, startedAt: at, ...(runId ? { runId } : {}), ...extra } as AgentActivityItem)
+
+describe('cutOffReplyOf', () => {
+  const said = (role: ChatMessage['role'], content: string, patch: Partial<ChatMessage> = {}): ChatMessage => ({ id: content, role, content, timestamp: at, ...patch })
+  const cut = said('system', RESTART_INTERRUPTED_TEXT, { turnId: 'r1' })
+  const half = said('assistant', 'half a story', { incomplete: true })
+
+  it.each<[string, ChatMessage[], string | undefined]>([
+    ['the reply it was writing', [said('user', 'a story'), half, cut, said('user', 'go on')], 'half a story'],
+    ['before what ran after it', [said('user', 'a story'), half, command('c1', 'interrupted', 'r1', 'npm test'), cut], 'half a story'],
+    ['the end of a long one', [said('assistant', `start ${'x'.repeat(8_000)}`, { incomplete: true }), cut], `…${'x'.repeat(8_000)}`],
+    ['nothing written yet', [said('assistant', 'an older reply'), said('user', 'a story'), cut], undefined],
+    ['a finished note before a tool call, which the runtime has', [said('user', 'a story'), said('assistant', 'Looking first'), cut], undefined],
+    ['another run', [half, said('system', RESTART_INTERRUPTED_TEXT, { turnId: 'r0' })], undefined]
+  ])('%s', (_case, messages, reply) => {
+    expect(cutOffReplyOf(messages, ['r1'])).toBe(reply)
+  })
+})
 
 describe('cutOffActivityOf', () => {
   it('never reads output, cwd, a result, or the arguments and text of a generic row', () => {
