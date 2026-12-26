@@ -102,6 +102,8 @@ import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechR
 import { windowConnectionEventChannel } from './windowConnectionEvents'
 import {
   LOCAL_STT_MODELS,
+  findLocalSttModel,
+  type NativeListenRequest,
   PROVIDER_STT_MAX_BYTES,
   type ProviderTranscriptionRequest,
   type ProviderTranscriptionResult
@@ -111,6 +113,7 @@ import { NativeTtsSlots } from '../readAloud/NativeTtsSlots'
 import { registerMicrophoneIpc } from './microphoneIpc'
 import { registerSpeechWorkIpc } from './speechWorkIpc'
 import { registerMeetingIpc } from './meetingIpc'
+import { NativeListeners } from '../dictation/NativeListeners'
 import { kokoroOnnxFile, spawnVoiceEngine, voiceEnginePath } from '../readAloud/voiceEngineProcess'
 import type { KokoroFrontEnd } from '../readAloud/kokoroText'
 import type { PlatformRequestMethod, PlatformResponse } from '../../shared/platform'
@@ -131,6 +134,7 @@ import { pickExecutable } from './pickExecutable'
 import { systemClipboard } from '../clipboard/systemClipboard'
 import { dropPastedFile, stagePastedFile } from './pastedFiles'
 import { readFile } from 'node:fs/promises'
+import { cpus } from 'node:os'
 import { join } from 'node:path'
 import { expandFolderPath, makeProjectFolder } from './projectFolders'
 import { openExternalSafely } from '../safeExternalUrl'
@@ -4921,10 +4925,27 @@ export function registerGuiIpc(
       }
     }
   })
+  const nativeListeners = new NativeListeners({
+    enabled: process.env.MOUSSE_NATIVE_DICTATION === '1',
+    spawn: () => spawnVoiceEngine(voiceEnginePath(app)),
+    model: (modelId) => {
+      const model = typeof modelId === 'string' ? findLocalSttModel(modelId) : undefined
+      if (model?.runtime !== 'cohere-asr') throw new Error('This speech model has no native engine')
+      return model
+    },
+    filePath: (modelId, path) => localSttModels.filePath(modelId, path),
+    // As many as on WebAssembly (`speechModelThreads`).
+    threads: Math.min(4, Math.ceil(cpus().length / 2))
+  })
+  app.on('will-quit', () => nativeListeners.dispose())
+  registerHandler('dictation:nativeOpen', (event, modelId: unknown) => nativeListeners.open(event.sender, modelId))
+  registerHandler('dictation:nativeListen', (event, id: unknown, request: NativeListenRequest) => nativeListeners.listen(event.sender, id, request))
+  registerHandler('dictation:nativeClose', (event, id: unknown) => nativeListeners.close(event.sender, id))
   registerHandler('dictation:localModels', () => localSttModels.list())
   registerHandler('dictation:downloadLocalModel', (_e, modelId: string) => localSttModels.download(modelId))
   registerHandler('dictation:cancelLocalModelDownload', (_e, modelId: string) => localSttModels.cancel(modelId))
-  registerHandler('dictation:deleteLocalModel', (_e, modelId: string) => localSttModels.delete(modelId))
+  // Windows deletes no file an engine still has open.
+  registerHandler('dictation:deleteLocalModel', (_e, modelId: string) => nativeListeners.whileClosed(modelId, () => localSttModels.delete(modelId)))
   registerHandler('dictation:readLocalModelFile', (_e, modelId: string, path: string) =>
     localSttModels.readFile(modelId, path)
   )
