@@ -101,7 +101,119 @@ describe('the digest of a fold', () => {
   })
 })
 
-describe('a digest answer is kept however the model dressed its headings', () => {
+describe('the standing constraints in force', () => {
+  const RULE = 'Never write before 9:00 (j1).'
+  const OTHER = 'Sign every mail as Ada (j2).'
+
+  /** Folds more chat into digests whose constraints section is `section`, and says what each later reader gets. */
+  function chat() {
+    const base = setup()
+    const { fx, calls, size, turn, settle } = base
+    let n = 0
+    let turns = 0
+    const fold = async (section: string, facts = '- none'): Promise<{ prompt: string; first: number }> => {
+      const before = calls.length
+      let first = 0
+      for (let i = 0; i < 40; i++) {
+        const seq = exchange(fx, ++n)
+        if (!i) first = seq
+      }
+      size.now = 'high'
+      // The first turn starts the conversation; the next one is near the fold point.
+      for (let i = turns ? 1 : 0; i < 2; i++) {
+        await turn(`t${++turns}`)
+        await settle(`t${turns}`)
+      }
+      expect(calls).toHaveLength(before + 1)
+      await calls[before]!.answer(answer(`Part ${before + 1}`).replace('Standing constraints:\n- none', `Standing constraints:${section && `\n${section}`}`).replace(/- none$/, facts.replace('FIRST', `j${first}`)))
+      expect((await turn(`t${++turns}`)).fresh).toBe(true)
+      await settle(`t${turns}`)
+      return { prompt: calls[before]!.prompt, first }
+    }
+    /** Which of the rules the chat and the work read, in this process and in one that just opened the store. */
+    const read = async () => {
+      const store = fx.reopen()
+      const fresh = createBotContextProvider({ store, journal: createBotJournal({ store, readThread: () => ({ messages: [] }), listThreads: () => [] }) })
+      const seen = []
+      for (const packs of [base.packs, fresh]) {
+        const id = `r${++turns}`
+        for (const text of [packs.chatPackNow({ botId: 'ada', activationId: id }), await packs.runPreamble({ botId: 'ada', activationId: `w${id}`, input: '' })]) {
+          expect(text).toContain('Chat summary')
+          seen.push([RULE, OTHER].filter((rule) => text.includes(rule)))
+        }
+      }
+      return seen
+    }
+    const everywhere = (...rules: string[]) => [rules, rules, rules, rules]
+    return { ...base, fold, read, everywhere }
+  }
+
+  it('are those of the newest digest: a rule it no longer lists, down to none, is gone from the chat, the work and the next digest', async () => {
+    const { fold, read, everywhere } = chat()
+    await fold(`- ${RULE}\n- ${OTHER}`)
+    expect(await read()).toEqual(everywhere(RULE, OTHER))
+    expect((await fold(`- ${RULE}`)).prompt).toContain(OTHER)
+    expect(await read()).toEqual(everywhere(RULE))
+    expect((await fold('- none')).prompt).toContain(`(from the last digest):\n- ${RULE}\n`)
+    expect(await read()).toEqual(everywhere())
+    expect((await fold(`- ${OTHER}`)).prompt).toContain('Earlier standing constraints: none.')
+    expect(await read()).toEqual(everywhere(OTHER))
+  })
+
+  it.each([
+    ['nothing under the heading', ''],
+    ['something that is no list', 'Could not tell.']
+  ])('stay when a digest does not say which hold (%s), however many follow', async (_name, section) => {
+    const { fold, read, everywhere, summary } = chat()
+    await fold(`- ${RULE}`)
+    for (let i = 0; i < 4; i++) expect((await fold(section)).prompt).toContain(`- ${RULE}`)
+    expect(summary()!.digests![0]!.text).toBeUndefined()
+    expect(await read()).toEqual(everywhere(RULE))
+    // Saying none holds is an answer, and an unclear digest after it does not grow or bring the rule back.
+    for (const said of ['- None.', section, section]) {
+      await fold(said)
+      expect(await read()).toEqual(everywhere())
+    }
+    expect(summary()!.digests!.at(-1)!.text!.match(/- None\./g)).toHaveLength(1)
+  })
+
+  it.each([
+    ['none: a cancelled rule stays away', '- none', []],
+    ['its own list: the earlier rule stands until it is written again', `- ${OTHER}`, [RULE]]
+  ])('after a forget reaches the newest digest, which said %s', async (_name, section, rules) => {
+    const { fx, fold, read, everywhere, summary } = chat()
+    await fold(`- ${RULE}`)
+    const { first } = await fold(section, '- The locker is blue (FIRST).')
+    fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
+    expect(summary()!.digests!.map((digest) => digest.stale)).toEqual([undefined, true])
+    expect(await read()).toEqual(everywhere(...rules))
+  })
+
+  it('are read right from a summary an older build saved with a cancelled rule, and its conversation starts again once', async () => {
+    const { fx, fold, read, everywhere, summary } = chat()
+    await fold(`- ${RULE}`)
+    await fold('- none')
+    const now = summary()!
+    const old = { ...now, text: now.text.replace('Digest of', `Digest of\nStanding constraints:\n- ${RULE}\nDigest of`) }
+    const epoch = () => fx.store.getState('ada', 'chat_epoch')
+    fx.store.write(() => {
+      fx.store.setState('ada', 'chat_summary', old)
+      fx.store.setState('bo', 'chat_summary', { text: 'Owner: talked about turnips', throughSeq: 1 })
+      fx.store.deleteState('', 'chat_summary_constraints_v1')
+    })
+    const kept = epoch()
+    expect(kept).toBeDefined()
+    fx.reopen()
+    expect(epoch()).toBeUndefined()
+    expect(await read()).toEqual(everywhere())
+    expect(fx.store.getState('bo', 'chat_summary')).toEqual({ text: 'Owner: talked about turnips', throughSeq: 1 })
+    fx.store.write(() => fx.store.setState('ada', 'chat_epoch', kept))
+    fx.reopen()
+    expect(epoch()).toEqual(kept)
+  })
+})
+
+describe('a digest answer is kept however the model dressed it', () => {
   const sections = (heading: (name: string) => string) => ['Standing constraints', 'Decisions', 'Open threads', 'Finished work', 'Key facts']
     .map((name) => `${heading(name)}\n- ${name === 'Open threads' ? 'Redesign the usage page (j5, i1)' : 'none'}`).join('\n')
 
@@ -109,6 +221,7 @@ describe('a digest answer is kept however the model dressed its headings', () =>
     ['as asked', `Headline: Planning the usage page\n${sections((name) => `${name}:`)}`],
     ['markdown headings, the headline on its own line', `# Headline\nPlanning the usage page\n\n${sections((name) => `## ${name}`)}`],
     ['bold headings', `**Headline:** Planning the usage page\n${sections((name) => `**${name}:**`)}`],
+    ['starred items', `Headline: Planning the usage page\n${sections((name) => `${name}:`).replace(/^- /gm, '* ')}`],
     ['a preface before it', `Here is the digest.\n\n### Headline: Planning the usage page\n${sections((name) => `### ${name}:`)}`]
   ])('%s', (_name, answer) => {
     expect(parseDigest(answer)).toEqual({

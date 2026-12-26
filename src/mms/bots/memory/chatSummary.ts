@@ -188,8 +188,8 @@ function timelineLine(digest: ChatDigest, zone: string | undefined): string {
  * The summary's text from its parts. Without digests it is the deterministic fold alone, as before them. With them,
  * oldest first: the timeline of older digests, the newest digests in full, then the lines of chat folded since the last
  * digest, within about `BOT_CHAT_DIGEST.summary` tokens. Each digest carries over the standing constraints still in force,
- * so only the newest digest that lists any shows them: older copies would repeat them on every request, along with any
- * the owner has cancelled since.
+ * so only the newest digest that says which hold shows them, also when it says none: older copies would repeat them on
+ * every request, along with any the owner has cancelled since.
  */
 export function renderChatSummary(state: Pick<ChatSummaryState, 'lines' | 'digests'>, zone: string | undefined): string {
   const digests = state.digests ?? []
@@ -202,9 +202,9 @@ export function renderChatSummary(state: Pick<ChatSummaryState, 'lines' | 'diges
     const lines = withinBudget(older.map((digest) => timelineLine(digest, zone)).reverse(), BOT_CHAT_DIGEST.timeline).reverse()
     if (lines.length) blocks.push(`Timeline of older digests:\n${lines.join('\n')}`)
   }
-  const constraintsAt = full.map((digest) => digestConstraints(digest.text).length > 0).lastIndexOf(true)
+  const constraintsAt = full.map((digest) => statedConstraints(digest.text) !== undefined).lastIndexOf(true)
   full.forEach((digest, index) => {
-    const text = digest.text === undefined ? timelineLine(digest, zone) : index === constraintsAt ? digest.text : withoutConstraints(digest.text)
+    const text = digest.text === undefined ? timelineLine(digest, zone) : index >= constraintsAt ? digest.text : withoutConstraints(digest.text)
     blocks.push(`Digest of ${dayRange(digest.firstAt, digest.lastAt, zone)} (j${digest.fromSeq}–j${digest.throughSeq})${digest.headline ? `: ${digest.headline}` : ''}\n${text}`)
   })
   const used = blocks.reduce((sum, block) => sum + estimateTokens(block) + 1, 0)
@@ -214,15 +214,27 @@ export function renderChatSummary(state: Pick<ChatSummaryState, 'lines' | 'diges
   return blocks.join('\n\n')
 }
 
-function withText(state: ChatSummaryState, zone: string | undefined): ChatSummaryState {
-  return { ...state, text: renderChatSummary(state, zone) }
+/**
+ * The state as it is saved: a full digest that does not say which constraints hold (its section is missing, empty or no
+ * list) keeps those of the digest before it, so the chat, the work and the next digest all read the same ones.
+ */
+export function withText(state: ChatSummaryState, zone: string | undefined): ChatSummaryState {
+  if (!state.digests?.length) return { ...state, text: renderChatSummary(state, zone) }
+  let held: string[] | undefined
+  const digests = state.digests.map((digest) => {
+    if (digest.text === undefined) return digest
+    const text = held && !statedConstraints(digest.text) ? keepingConstraints(digest.text, held) : digest.text
+    held = statedConstraints(text) && constraintLines(text)
+    return text === digest.text ? digest : { ...digest, text }
+  })
+  return { ...state, digests, text: renderChatSummary({ ...state, digests }, zone) }
 }
 
 /** A run brief's part of the summary: the newest digest first (its constraints lead), then the lines. */
 export function summaryHead(state: ChatSummaryState, budget: number): string {
   const newest = state.digests?.length ? state.digests[state.digests.length - 1]! : undefined
   if (!newest?.text) return withinBudget(state.text.split('\n'), budget).join('\n')
-  return withinBudget(['Chat summary (my latest digest of the chat; memory_search finds more):', ...newest.text.split('\n'), ...state.lines], budget).join('\n')
+  return withinBudget(['Chat summary (my latest digest of the chat; memory_search finds more):', ...constraintsFirst(newest.text), ...state.lines], budget).join('\n')
 }
 
 /** The chat rows a digest summarises, as one hash: a redacted or removed row changes it. */
@@ -294,28 +306,62 @@ export function digestOpenThreads(text: string): DigestOpenThread[] {
   return threads
 }
 
+/** Where a digest's standing constraints stand: its heading's line and the line after its last one. */
+function constraintsRange(lines: readonly string[]): { start: number; end: number } | undefined {
+  const start = lines.findIndex((line) => isHeading(line, DIGEST_SECTIONS[0]))
+  if (start < 0) return undefined
+  const end = lines.findIndex((line, index) => index > start && DIGEST_SECTIONS.some((section) => isHeading(line, section)))
+  return { start, end: end < 0 ? lines.length : end }
+}
+
+/** The lines under a digest's standing constraints, as they are: an item may run over several. */
+function constraintLines(text: string | undefined): string[] {
+  const lines = (text ?? '').split('\n')
+  const range = constraintsRange(lines)
+  return range ? lines.slice(range.start + 1, range.end) : []
+}
+
+const saysNone = (line: string) => /^(?:-\s*)?none\.?$/i.test(line.trim())
+
 /**
  * A digest's standing constraints, one item a line: the next digest carries them over. `hide` takes the passwords memory
  * keeps out of them before they are split, as one may run over several lines.
  */
 export function digestConstraints(text: string | undefined, hide = (words: string) => words): string[] {
-  const lines = (text ?? '').split('\n')
-  const start = lines.findIndex((line) => isHeading(line, DIGEST_SECTIONS[0]))
-  if (start < 0) return []
-  const after = lines.slice(start + 1)
-  const end = after.findIndex((line) => DIGEST_SECTIONS.some((section) => isHeading(line, section)))
-  return hide(after.slice(0, end < 0 ? undefined : end).join('\n')).split('\n').map((line) => line.trim())
-    .filter((line) => line.startsWith('-') && !/^-\s*none\.?$/i.test(line))
+  return hide(constraintLines(text).join('\n')).split('\n').map((line) => line.trim())
+    .filter((line) => line.startsWith('-') && !saysNone(line))
+}
+
+/** The constraints a digest says hold, `[]` when it says none does; undefined when it does not say. */
+function statedConstraints(text: string | undefined): string[] | undefined {
+  const items = digestConstraints(text)
+  if (items.length) return items
+  return constraintLines(text).some(saysNone) ? [] : undefined
 }
 
 /** A digest's text without its standing constraints (the heading and its items): a newer digest carries them. */
 function withoutConstraints(text: string): string {
   const lines = text.split('\n')
-  const start = lines.findIndex((line) => isHeading(line, DIGEST_SECTIONS[0]))
-  if (start < 0) return text
-  let end = start + 1
-  while (end < lines.length && !DIGEST_SECTIONS.some((section) => isHeading(lines[end]!, section))) end++
-  return [...lines.slice(0, start), ...lines.slice(end)].join('\n')
+  const range = constraintsRange(lines)
+  return range ? [...lines.slice(0, range.start), ...lines.slice(range.end)].join('\n') : text
+}
+
+const constraintsSection = (lines: readonly string[]) => [`${DIGEST_SECTIONS[0]}:`, ...lines]
+
+/** A digest's lines with its standing constraints ahead of the rest, wherever they stand. */
+function constraintsFirst(text: string): string[] {
+  const lines = constraintLines(text)
+  return lines.length ? [...constraintsSection(lines), ...withoutConstraints(text).split('\n')] : text.split('\n')
+}
+
+/**
+ * A digest's text with the constraints of the one before it, ahead of what it had in their place. They stand last, as a
+ * stale digest's plain lines have no heading to end them, and the rest gives way to them at the digest's budget.
+ */
+function keepingConstraints(text: string, held: readonly string[]): string {
+  const section = constraintsSection([...held, ...constraintLines(text).filter((line) => line.trim())])
+  const kept = withinBudget([...section, ...withoutConstraints(text).split('\n')], BOT_CHAT_DIGEST.digest)
+  return [...kept.slice(section.length), ...kept.slice(0, section.length)].join('\n')
 }
 
 /**
@@ -324,11 +370,11 @@ function withoutConstraints(text: string): string {
  * fold then stays deterministic.
  */
 export function parseDigest(answer: string): { text: string; headline: string } | undefined {
-  // A model that writes its headings as markdown ("## Open threads", "**Headline:** …") still wrote a digest.
+  // A model that writes its headings or items as markdown ("## Open threads", "**Headline:** …", "* …") still wrote a digest.
   const plain = answer.replace(/\r\n?/g, '\n').split('\n').map((line) => {
     const bare = line.replace(/^[ \t]*#{1,6}[ \t]*/, '').replace(/\*\*|__/g, '').trimEnd()
     const section = DIGEST_SECTIONS.find((name) => isHeading(bare, name))
-    return section ? `${section}:` : bare
+    return section ? `${section}:` : bare.replace(/^([ \t]*)[*•][ \t]+/, '$1- ')
   })
   const at = plain.findIndex((line) => /^[ \t]*Headline\b[ \t]*:?/i.test(line))
   if (at < 0) return undefined
@@ -379,7 +425,7 @@ export function replaceDigest(state: ChatSummaryState, digest: ChatDigest, zone:
 /**
  * After a forget: a digest whose rows changed (`fingerprintOf` its range differs now) or that holds forgotten words is
  * stale. Its text becomes the deterministic lines of what is left of its range and its headline goes, until it is
- * written again.
+ * written again. That it said no constraint holds repeats nothing forgotten, so it stays.
  */
 export function staleDigests(
   state: ChatSummaryState,
@@ -392,7 +438,8 @@ export function staleDigests(
     if (input.fingerprintOf(digest) === digest.fingerprint && !input.holdsForgotten(`${digest.headline}\n${digest.text ?? ''}`)) return digest
     const lines = [...input.rowsOf(digest)].reverse().map((row) => summaryLine(row, zone)).filter((line): line is string => Boolean(line))
     const { text, ...rest } = digest
-    const next: ChatDigest = { ...rest, headline: '', stale: true, ...(text !== undefined ? { text: withinBudget(lines, BOT_CHAT_DIGEST.digest).join('\n') || '- (nothing left: removed at the owner\'s request)' } : {}) }
+    const left = withinBudget(lines, BOT_CHAT_DIGEST.digest).join('\n') || '- (nothing left: removed at the owner\'s request)'
+    const next: ChatDigest = { ...rest, headline: '', stale: true, ...(text !== undefined ? { text: statedConstraints(text)?.length === 0 ? keepingConstraints(left, ['- none']) : left } : {}) }
     stale.push(next)
     return next
   })

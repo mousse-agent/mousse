@@ -39,7 +39,7 @@ import { BOT_ITEM_KEY } from '../../../shared/bots/personal/items'
 import { BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { bringsOutside } from '../../../shared/bots/personal/manifest'
 import type { BotJournalInput, BotStoreTx } from '../seams'
-import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, foldChatSummary, isBotMessageHistory, staleDigests } from './chatSummary'
+import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, digestConstraints, foldChatSummary, isBotMessageHistory, staleDigests, withText } from './chatSummary'
 import { shortChipText } from '../../../shared/bots/personal/chips'
 import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, MEMORY_SECRET_DOTS, relativeDateRefusal, secretHider, secretPiece, takeCredential } from './guard'
 import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, memorySecretMark, runNotesGauge, usedTokens, zonedDayBound } from './render'
@@ -392,7 +392,28 @@ export class BotMemoryStore {
       this.pairLegacyReplies()
       this.setState('', key, true)
     })
+    this.write(() => {
+      const key = 'chat_summary_constraints_v1'
+      if (this.getState('', key)) return
+      this.renderSavedSummaries()
+      this.setState('', key, true)
+    })
     if (options.checkIndexes !== false) this.checkIndexes()
+  }
+
+  /**
+   * Chat summaries saved while a cancelled constraint came back are written again from their digests. A chat that read
+   * others than those in force starts from a cleared context, as its conversation holds them.
+   */
+  private renderSavedSummaries(): void {
+    for (const row of this.all("SELECT bot_id FROM bot_memory_state WHERE key = 'chat_summary'")) {
+      const botId = String(row.bot_id)
+      const saved = this.getState<ChatSummaryState>(botId, 'chat_summary')
+      if (!Array.isArray(saved?.digests) || !Array.isArray(saved.lines)) continue
+      const summary = withText(saved, this.zone())
+      this.setState(botId, 'chat_summary', summary)
+      if (digestConstraints(saved.text).join('\n') !== digestConstraints(summary.text).join('\n')) this.restartChats(botId)
+    }
   }
 
   /** Runs `listener` after an item row (`item:*`) is saved, forgotten, wiped, or purged for a bot. */
@@ -1355,10 +1376,15 @@ export class BotMemoryStore {
     }
     // A digest being written may have read what was forgotten: it is dropped, and asked for again from what is left.
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key = 'chat_digest_pending'", botId)
-    this.dropPacks(botId)
     // Privacy beats the cache: the chat's runtime conversations may hold what was forgotten, so both epochs (the owner's
     // and the notices', `ChatSide`) end now and each side's next chat turn starts from a cleared context
     // (docs/plans/bot-context.md §14).
+    this.restartChats(botId)
+  }
+
+  /** Drops the bot's frozen packs and both chat epochs: each side's next chat turn starts from a cleared context. */
+  private restartChats(botId: string): void {
+    this.dropPacks(botId)
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key IN ('chat_epoch', 'chat_epoch:notices')", botId)
   }
 
