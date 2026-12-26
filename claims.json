@@ -139,6 +139,20 @@
       "expiresAt": "2026-12-25T21:42:59.260Z"
     },
     {
+      "task": "remote-devices-activity-2",
+      "session": "pc-0db3bc-6bcf22",
+      "machine": "pc-0db3bc",
+      "branch": "remote-devices-activity-2",
+      "paths": [
+        "src/mms/bridge/deviceActivity.ts",
+        "src/shared/bridge/deviceActivity.ts",
+        "src/renderer/components/netEngine/page/PersonPanel.tsx",
+        "src/renderer/components/netEngine/page/PairPanels.tsx"
+      ],
+      "claimedAt": "2026-12-26T19:52:03.335Z",
+      "expiresAt": "2026-12-27T01:52:03.335Z"
+    },
+    {
       "task": "remote-devices-own-access",
       "session": "pc-0db3bc-6bcf22",
       "machine": "pc-0db3bc",
