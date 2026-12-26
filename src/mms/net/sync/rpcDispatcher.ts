@@ -263,7 +263,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       return outcome
     })
     const recovering = outcome.kind === 'duplicate' && outcome.record.state === 'uncertain' &&
-      method.recover !== undefined && !this.running.has(outcome.record.id) && !isOmittedResult(outcome.record.result)
+      method.recover !== undefined && !this.running.has(outcome.record.id)
     if (outcome.kind === 'duplicate' && !recovering) {
       if (method.recover && outcome.record.state === 'completed')
         method.authorizeResult?.(outcome.record.id, context.caller, outcome.record.result)
@@ -276,7 +276,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     context.signal.addEventListener('abort', abort, { once: true })
     let settle!: () => void
     const done = new Promise<void>((resolve) => (settle = resolve))
-    this.running.set(id, { controller, caller: context.caller.node, done })
+    const live: { controller: AbortController; caller: NodeId; done: Promise<void>; handedOver?: true } = { controller, caller: context.caller.node, done }
+    this.running.set(id, live)
     try {
       this.authorize(name, context.caller, capability)
       method.authorize?.(params, context)
@@ -300,9 +301,10 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       const bytes = canonicalJson(result, MAX_DISPLAY_JSON_NODES)
       const finishesOnCancel = method.finishesOnCancel
       if (controller.signal.aborted && !(typeof finishesOnCancel === 'function' ? finishesOnCancel(result) : finishesOnCancel)) {
-        this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
-          error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
-        })
+        if (!live.handedOver)
+          this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
+            error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
+          })
         throw new NetError('outcome_uncertain')
       }
       // A change that ended the caller's own access answers the call that made it (`answersOwnCut`).
@@ -319,7 +321,17 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         if (canonicalJson(result).byteLength > 63 * 1024) throw new NetError('too_large')
       }
       const settled = canonicalJson(result)
-      this.options.executions.transition(
+      const commit = (): void => {
+        for (const work of terminalEffects) {
+          const returned: unknown = work()
+          if (returned && typeof (returned as { then?: unknown }).then === 'function')
+            throw new NetError('bad_request', 'Terminal effects must be synchronous.')
+        }
+        publication?.commit()
+      }
+      // Its row is settled and withheld already (`handOver`): the call that made it is still answered, once.
+      if (live.handedOver) this.options.db.transaction(commit)
+      else this.options.executions.transition(
         id,
         'completed',
         this.options.clock.now(),
@@ -334,14 +346,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
                 } satisfies OmittedResult)
               : result
         },
-        () => {
-          for (const work of terminalEffects) {
-            const returned: unknown = work()
-            if (returned && typeof (returned as { then?: unknown }).then === 'function')
-              throw new NetError('bad_request', 'Terminal effects must be synchronous.')
-          }
-          publication?.commit()
-        }
+        commit
       )
       return result
     } catch (error) {
@@ -369,14 +374,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         : new NetError('outcome_uncertain', undefined, { cause: error })
     } finally {
       context.signal.removeEventListener('abort', abort)
-      const handedOver = this.running.get(id)?.handedOver
       this.running.delete(id)
-      try {
-        // What it still came to is the previous person's as well.
-        if (handedOver) this.options.executions.withhold(context.caller.node, WITHHELD, id)
-      } finally {
-        settle()
-      }
+      settle()
     }
   }
   /**
