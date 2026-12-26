@@ -263,7 +263,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       return outcome
     })
     const recovering = outcome.kind === 'duplicate' && outcome.record.state === 'uncertain' &&
-      method.recover !== undefined && !this.running.has(outcome.record.id)
+      method.recover !== undefined && !this.running.has(outcome.record.id) && !isOmittedResult(outcome.record.result)
     if (outcome.kind === 'duplicate' && !recovering) {
       if (method.recover && outcome.record.state === 'completed')
         method.authorizeResult?.(outcome.record.id, context.caller, outcome.record.result)

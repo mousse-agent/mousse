@@ -122,7 +122,7 @@ export class SqliteExecutionLedger implements ExecutionLedger {
   }
   withhold(scope: string, instead: unknown, id?: ExecutionId): void {
     this.db.database
-      .prepare(`UPDATE net_executions SET state='completed',result=?,error=NULL WHERE scope=? AND state IN ('completed','uncertain')${id ? ' AND id=?' : ''}`)
+      .prepare(`UPDATE net_executions SET state=CASE WHEN state IN ('accepted','running','waitingApproval') THEN 'uncertain' ELSE 'completed' END,result=?,error=NULL WHERE scope=?${id ? ' AND id=?' : ''}`)
       .run(json(instead), scope, ...(id ? [id] : []))
   }
   recoverAfterRestart(
