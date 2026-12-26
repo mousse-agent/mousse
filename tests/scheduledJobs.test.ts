@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import type { Starter } from '../src/shared/accessByPerson'
+import type { Starter } from '../src/shared/access'
 import { ScheduledJobStore, starterOfOccurrence, type ScheduledRunProbe, type ScheduledRunView } from '../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService, type ScheduledJobRunner } from '../src/mms/scheduled/ScheduledJobService'
 import type { ScheduledJob } from '../src/shared/types'

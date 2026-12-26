@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSubagents'
-import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import { cleanupAll, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -18,7 +17,6 @@ beforeAll(async () => {
 }, 120_000)
 afterAll(cleanupAll)
 
-const portOf = (services: typeof t.caller) => (services.orchestrator as unknown as { computerNames?: RemoteComputersPort & ComputerNames }).computerNames
 const serviceOf = (services: typeof t.caller) => (services.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
 
 describe('remote subagents over Bridge (issue #469)', () => {
@@ -156,12 +154,12 @@ describe('remote subagents over Bridge (issue #469)', () => {
       })
 
       // A computer from before read-only subagents (threads.create version 6) would run it as an ordinary subagent.
-      const port = portOf(t.caller)!
-      const real = port.versions!.bind(port)
-      const versions = vi.spyOn(port, 'versions').mockImplementation(async (node, signal) => ({ ...(await real(node, signal)), 'threads.create': 6 }))
+      const client = t.client()
+      const real = client.versionsOrRefusal.bind(client)
+      const versions = vi.spyOn(client, 'versionsOrRefusal').mockImplementation(async (node, signal) => ({ ...(await real(node, signal)), 'threads.create': 6 }))
       const count = t.owner.threads.listAllThreads().length
       const older = await request('read-only-old', 'Old reader')
-      expect(await service.launch(older.delegationId)).toMatchObject({ ok: false, code: 'update_needed' })
+      expect(await service.launch(older.delegationId)).toMatchObject({ ok: false, code: 'computer_outdated' })
       expect(t.owner.threads.listAllThreads()).toHaveLength(count)
       versions.mockRestore()
 

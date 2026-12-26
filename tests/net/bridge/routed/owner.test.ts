@@ -18,7 +18,7 @@ import { ThreadActionService } from '../../../../src/mms/actions/ThreadActionSer
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import { withBuiltInAgents } from '../../../../src/mms/run/testkit/harness'
 import { cleanup, fixture, resources } from '../hub/fixture'
-import { letThem } from '../../../access/people'
+import { allow } from '../../../access/modes'
 import { routedOwner } from './routedFixture'
 import { holdTurn, scriptTurns } from './routerFixture'
 
@@ -45,7 +45,7 @@ async function owner() {
   new OwnerRoutes({
     services: f.mms,
     rpc: f.targetRpc,
-    people: f.people,
+    access: f.access,
     audit,
     track: (work) => work
   }).register()
@@ -138,9 +138,9 @@ describe('getting a chat ready before somebody speaks, as a phone paired over th
     }
     expect(await refused({ threadId: 'elsewhere' })).toBe('thread_not_found')
     expect(await refused({ threadId: id, content: 'hi' })).toBe('bad_request')
-    letThem(o.f.people, o.f.callerNode, 'read')
+    allow(o.f.devices, o.f.callerNode, 'read')
     expect(await refused({ threadId: id })).toBe('forbidden')
-    letThem(o.f.people, o.f.callerNode, 'off')
+    allow(o.f.devices, o.f.callerNode, 'off')
     expect(await refused({ threadId: id })).toBe('forbidden')
     expect(prepared).toHaveBeenCalledTimes(2)
   })
@@ -151,7 +151,7 @@ describe('getting a chat ready before somebody speaks, as a phone paired over th
     const ask = () => o.f.caller().rpc('bots.chat.prepare', { botId: o.bots!.botId }, { id: newId('rpc'), deadlineMs: 20_000 })
     expect(await ask()).toEqual({ ok: true })
     expect(prepared.mock.calls).toEqual([[o.bots!.botId]])
-    letThem(o.f.people, o.f.callerNode, 'read')
+    allow(o.f.devices, o.f.callerNode, 'read')
     await expect(ask()).rejects.toMatchObject({ code: 'forbidden' })
     expect(prepared).toHaveBeenCalledTimes(1)
   })
@@ -177,9 +177,9 @@ describe('reads and refusals', () => {
     })
 
     // The refusal is a completed request: a retry with the same key gets the same refusal and runs nothing again.
-    const rows = audit.recent(100, f.callerNode).length
+    const rows = audit.recent(100, [f.callerNode]).length
     expect(await call('queue.reorder', asked, key)).toEqual(stale)
-    expect(audit.recent(100, f.callerNode).length).toBe(rows)
+    expect(audit.recent(100, [f.callerNode]).length).toBe(rows)
     const stored = f.targetDb.database
       .prepare("SELECT state, result FROM net_executions WHERE target='routed.queue.reorder' AND trigger=?")
       .get(key) as { state: string; result: string }
@@ -363,7 +363,7 @@ describe('the profile barrier and the audit', () => {
       { threadId: t.id, turnId: 'turn', conversationBranchId: 'main', workspacePath, presentationMessageStart: 0, presentationMessageEnd: 1 },
       () => writeFileSync(join(workspacePath, 'a.txt'), 'agent\n')
     )
-    const undone = () => audit.recent(100, f.callerNode).filter((row) => row.method === 'actions.undoLatest').length
+    const undone = () => audit.recent(100, [f.callerNode]).filter((row) => row.method === 'actions.undoLatest').length
     const review = await ok('actions.undoLatest', { threadId: t.id })
     expect([review.files, undone()]).toEqual([[{ path: 'a.txt', change: 'changed' }], 0])
     await ok('actions.undoLatest', { threadId: t.id, reviewedDiffSha: review.diffSha })

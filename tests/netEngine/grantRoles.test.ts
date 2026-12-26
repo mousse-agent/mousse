@@ -5,8 +5,8 @@
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
-import type { Level } from '../../src/shared/people'
-import { give, personHere } from '../access/people'
+import type { Level } from '../../src/shared/access'
+import { give, modeHere } from '../access/modes'
 import { Fabric, REAL_HELPER, connectedBothWays, eventually, inviteWay, rowFor, type Computer } from './checks/harness'
 
 /** The role of the grant `caller` holds on `host`, as `host`'s helper lists it. */
@@ -35,11 +35,11 @@ async function pairAt(host: Computer, caller: Computer, level: 'read' | 'full'):
     for (const approval of host.mms.netEngine.status().approvals)
       if (!answered.has(approval.request)) {
         answered.add(approval.request)
-        void host.dispatch('netEngine.approve', { request: approval.request, yes: true, whose: { name: 'Kim', level } }, true).catch(() => undefined)
+        void host.dispatch('netEngine.approve', { request: approval.request, yes: true, access: { level } }, true).catch(() => undefined)
       }
   }, 25)
   try {
-    await caller.dispatch('netEngine.join', { ticket: invite.uri, whose: 'me' }, true)
+    await caller.dispatch('netEngine.join', { ticket: invite.uri, access: { level: 'full' } }, true)
   } finally {
     clearInterval(timer)
   }
@@ -108,7 +108,7 @@ describe('what a device may do here', () => {
     expect(await roleOf(host, laptop)).toBe('owner')
     await fabric.restartEngine(host)
     await eventually(async () => expect(await roleOf(host, laptop)).toBe('work'))
-    expect(personHere(host, node)).toMatchObject({ name: 'Kim', level: 'full' })
+    expect(modeHere(host, node)).toMatchObject({ level: 'full' })
   }, 120_000)
 
   it.runIf(REAL_HELPER)('gives no device the list of the other devices here, or a way to remove them', async () => {

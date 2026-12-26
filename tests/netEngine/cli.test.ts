@@ -19,7 +19,7 @@ import { runNetEngineSsh } from '../../src/cli/commands/netEngineSsh'
 import { parseArgs } from '../../src/cli/parseArgs'
 import { ENGINE_LIMIT_DEFAULTS, readEngineLimits } from '../../src/mms/netEngine/limits'
 import type { NetEngineStatus } from '../../src/shared/netEngine/local'
-import { personHere } from '../access/people'
+import { modeHere } from '../access/modes'
 import { eventually, Fabric, rowFor, type Computer } from './checks/harness'
 
 /** A ticket as the helper writes one: a CBOR map {1: 1, 2: kind, 3: host, 4: invitation, 7: routes}. */
@@ -125,17 +125,17 @@ describe('net-engine through a profile\'s local methods', () => {
   afterAll(() => fabric.close(), 120_000)
 
   it('invite shows a code, asks at the terminal when a computer asks to join, and ends once it joined', async () => {
-    const term = terminal(['y', 'me'])
+    const term = terminal(['y', 'full'])
     const inviting = executeNetEngineCommand({ kind: 'invite', way: 'lan' }, cli(owner), term.io)
     await eventually(() => expect(term.emitted).toHaveLength(1))
     const { uri } = term.emitted[0]!.value
     // The other computer scans it with Use another computer.
-    const joined = await caller.dispatch('netEngine.join', { ticket: uri, whose: 'me' }, true)
+    const joined = await caller.dispatch('netEngine.join', { ticket: uri, access: { level: 'full' } }, true)
     expect(await inviting).toBe(0)
-    expect(term.asked).toEqual([expect.stringMatching(/^Is caller computer .* next to you\?/), expect.stringMatching(/^Whose is caller computer/)])
+    expect(term.asked).toEqual([expect.stringMatching(/^Is caller computer .* next to you\?/), expect.stringMatching(/^What may caller computer do here\?/)])
     expect(joined.node).toBeTruthy()
     await eventually(() => expect(rowFor(owner, caller)?.state).toBeTruthy())
-    expect(personHere(owner, rowFor(owner, caller)!.localId).id).toBe('me')
+    expect(modeHere(owner, rowFor(owner, caller)!.localId).level).toBe('full')
   }, 60_000)
 
   it('a No at the terminal lets nobody in', async () => {
@@ -143,7 +143,7 @@ describe('net-engine through a profile\'s local methods', () => {
     const term = terminal(['n'])
     const inviting = executeNetEngineCommand({ kind: 'invite', way: 'lan' }, cli(owner), term.io)
     await eventually(() => expect(term.emitted).toHaveLength(1))
-    const joining = third.dispatch('netEngine.join', { ticket: term.emitted[0]!.value.uri, whose: 'me' }, true)
+    const joining = third.dispatch('netEngine.join', { ticket: term.emitted[0]!.value.uri, access: { level: 'full' } }, true)
     await expect(joining).rejects.toBeTruthy()
     // The No used the invitation up: the command ends by itself.
     expect(await inviting).toBe(1)
@@ -281,7 +281,7 @@ describe('net-engine join of the code-free link invite makes, through two profil
     const host = await on('cl-cli-host')
     const joiner = await on('cl-cli-joiner')
     const cli = (on: Computer): NetEngineCliClient => ({ request: (method, params) => on.dispatch(method, params ?? {}, true) })
-    const inviting = terminal(['y', 'Kim'])
+    const inviting = terminal(['y', 'read'])
     const invited = executeNetEngineCommand(prepare('invite', '--way', 'lan'), cli(host), inviting.io)
     await eventually(() => expect(inviting.emitted).toHaveLength(1))
     const { uri } = inviting.emitted[0]!.value as { uri: string }
@@ -290,7 +290,7 @@ describe('net-engine join of the code-free link invite makes, through two profil
     const joining = terminal(['y', '', 'y'])
     expect(await executeNetEngineCommand(prepare('join', uri), cli(joiner), joining.io)).toBe(0)
     expect(await invited).toBe(0)
-    expect(personHere(host, rowFor(host, joiner)!.localId)).toMatchObject({ name: 'Kim', level: 'read' })
+    expect(modeHere(host, rowFor(host, joiner)!.localId)).toMatchObject({ level: 'read' })
     expect(joining.said[0]).toMatch(new RegExp(`\\(from the link\\) · ${grouped}$`))
     expect(joining.asked[0]).toMatch(/Is this the id on the other computer's screen\?/)
     expect(joining.emitted[0]!.text).toMatch(/^Paired with/)
@@ -407,7 +407,7 @@ describe('net-engine join of a Send link', () => {
     expect(await executeNetEngineCommand({ kind: 'join', ticket: LINK, yes: false }, client, term.io)).toBe(0)
     // The destinations are the service's, by class, as the join dialog lists them.
     expect(term.said[1]).toMatch(/192\.168\.1\.5:7000 \(lan\).*100\.101\.1\.2:7000 \(tailnet\)/s)
-    // Nobody said whose it is: one way, and the question says so.
+    // Nothing was picked for it: one way, and the question says so.
     expect(term.said[1]).toMatch(/One way: it won't be able to use this computer\./)
     const join = calls.find(([method]) => method === 'netEngine.join')![1]
     expect(join).toEqual({ ticket: LINK, arrival: 'link' })
@@ -417,18 +417,18 @@ describe('net-engine join of a Send link', () => {
     expect(term.emitted[0]!.text).toMatch(/Paired with Studio, one way/)
   })
 
-  it('pairs both ways when whoever it belongs to may do something here, and says so before and after', async () => {
+  it('pairs both ways when it may do something here, and says so before and after', async () => {
     const { client, calls } = service('123456')
-    const term = terminal(['me', 'y', '123456'])
+    const term = terminal(['full', 'y', '123456'])
     expect(await executeNetEngineCommand({ kind: 'join', ticket: LINK, yes: false, both: true }, client, term.io)).toBe(0)
     expect(term.said[0]).toMatch(/It will also be able to use this computer\./)
-    expect(calls.find(([method]) => method === 'netEngine.join')![1]).toEqual({ ticket: LINK, arrival: 'link', whose: 'me' })
+    expect(calls.find(([method]) => method === 'netEngine.join')![1]).toEqual({ ticket: LINK, arrival: 'link', access: { level: 'full' } })
     expect(term.emitted[0]!.text).toMatch(/Paired with Studio\. The other direction finishes on its own\./)
   })
 
   it('a join that fails while the code question waits ends the question and the command', async () => {
     const { client, fail } = service('123456')
-    const term = terminal(['', 'y', 'me'])
+    const term = terminal(['', 'y'])
     // The code question waits as a terminal does, until a line is typed or the question is stopped.
     const asked = term.io.ask
     term.io.ask = (question, signal) => {

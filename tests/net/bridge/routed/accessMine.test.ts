@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { NetError, newId } from '../../../../src/shared/net'
 import type { BridgeAccessThere } from '../../../../src/shared/net/local'
-import { mine, peopleOf } from '../../../access/people'
+import { allow, modesOf } from '../../../access/modes'
 import { cleanupAll, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -38,7 +38,7 @@ describe('what this computer may do there', () => {
   ] as const)('says %s as its real calls find it', async (level, list, rename) => {
     t.may(level)
     onTestFinished(() => t.may('full'))
-    expect(await access()).toMatchObject({ v: 1, level, isMe: false })
+    expect(await access()).toMatchObject({ v: 1, level })
     const thread = t.thread('Plan')
     for (const [method, params, refusal] of [['routed.threads.list', {}, list], ['routed.threads.rename', { threadId: thread.id, name: 'Changed' }, rename]] as const)
       if (refusal) await expect(call(method, params), method).rejects.toMatchObject(refusedWith(refusal))
@@ -46,9 +46,9 @@ describe('what this computer may do there', () => {
   }, 60_000)
 
   it("says it is one of its owner's own", async () => {
-    mine(peopleOf(t.owner), t.callerNode)
+    allow(modesOf(t.owner), t.callerNode, 'full')
     onTestFinished(() => t.may('full'))
-    expect(await access()).toMatchObject({ level: 'full', isMe: true })
+    expect(await access()).toMatchObject({ level: 'full' })
   }, 60_000)
 
   it('a refusal with no reason from a computer that has the call is a refusal, not an older build', async () => {

@@ -22,7 +22,7 @@ import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { botGate } from '../../../access/botGate'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
-import type { Level } from '../../../../src/shared/people'
+import type { Level } from '../../../../src/shared/access'
 
 const at = '2026-11-07T09:00:00.000Z'
 const BOT = 'bot-0123456789ab'

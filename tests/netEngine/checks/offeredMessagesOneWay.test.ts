@@ -19,7 +19,7 @@ import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
 import type { BotChatMessage } from '../../../src/shared/bots/personal/chat'
 import { OFFERED_ROW_PREFIX, type BotOfferCard } from '../../../src/shared/bots/personal/offers'
 import { qualifyId } from '../../../src/shared/threadRef'
-import { give, own } from '../../access/people'
+import { allow, give } from '../../access/modes'
 import { Fabric, approveAll, codeOf, eventually, rowFor, type Computer } from './harness'
 
 const ALL_FEATURES = ['invite-way', 'route-readiness', 'join-probe', 'grant-revoke-local', 'grant-roles', 'grant-add-connected']
@@ -256,7 +256,7 @@ describe('an offered message over a one-way pairing', () => {
 
     it.each([
       ['private', 'Make private of Alpha', async () => { await pc.dispatch('bots.offers.set', { botId: alpha, open: false }) }, async () => { await pc.dispatch('bots.offers.set', { botId: alpha, open: true }) }],
-      ['blocked', 'the Mac turned Off', async () => { give(pc, macOnPc, 'off') }, async () => { own(pc, macOnPc); await fabric.connect(pc, macOnPc) }],
+      ['blocked', 'the Mac turned Off', async () => { give(pc, macOnPc, 'off') }, async () => { give(pc, macOnPc, 'full'); await fabric.connect(pc, macOnPc) }],
       ['removed', 'Loki made private on the Mac', async () => { mac.mms.botPrivacy.set(loki, true); mac.mms.personalBots!.privacyChanged(loki) }, async () => { mac.mms.botPrivacy.set(loki, false); mac.mms.personalBots!.privacyChanged(loki) }],
       ['offline', 'the PC\'s networking restarting', async () => { await fabric.restartEngine(pc) }, async () => { await fabric.connect(pc, macOnPc) }],
       ['offline', 'the Mac going away', async () => { await fabric.away(mac) }, async () => { await fabric.back(mac); await fabric.connect(pc, macOnPc) }]

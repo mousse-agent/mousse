@@ -1,5 +1,5 @@
 /**
- * What is sent to somebody who may only read one of two projects (`docs/plans/access-by-person.md`, rule 5): everything is
+ * What is sent to somebody who may only read one of two projects (`docs/plans/access-by-device.md`, rule 5): everything is
  * recorded, from the first state to a move and a reconnect. Every field of the full records holds a secret word, also
  * the ones they don't have yet, so whatever is sent beyond the fields listed here is seen.
  *
@@ -14,12 +14,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ReaderView } from '../../../../src/mms/access/readerView'
 import { LiveViews } from '../../../../src/mms/bridge/live/LiveViews'
 import { readerSources, type ReaderLiveServices } from '../../../../src/mms/bridge/live/reader'
-import { personSees } from '../../../../src/mms/data/localOnlyThreads'
+import { deviceSees } from '../../../../src/mms/data/localOnlyThreads'
 import type { Channel } from '../../../../src/mms/netEngine/session/transport'
 import { forkedReviewPreamble } from '../../../../src/mms/run/delegation/guidance'
 import { agentMessage } from '../../../../src/mms/run/mcp/appTools/agentMessage'
 import { secretMasker } from '../../../../src/mms/secrets/secretMasking'
-import type { Person, ProjectScope, ReaderLists } from '../../../../src/shared/accessByPerson'
+import type { Access, ProjectScope, ReaderLists } from '../../../../src/shared/access'
 import { formatAttachedFilesMarker } from '../../../../src/shared/attachedFilesMarker'
 import type { LivePosition, LiveSubject } from '../../../../src/shared/bridge/live'
 import { applyLists } from '../../../../src/shared/bridge/liveLists'
@@ -120,7 +120,7 @@ function computer() {
     listedThreadVersioned: (id: string) => ({ thread: listed(id) }),
     readMessage: async (id: string, messageId: string) => messages[id]?.find((row) => row.id === messageId),
     warmThread: async () => undefined,
-    // The real one, but for how it finds them: it matches the whole records, other people's too.
+    // The real one, but for how it finds them: it matches the whole records, other threads' too.
     searchThreadsAsync: async (query: string, _limit: number, options: { allow(row: Thread): boolean }) =>
       threads.filter((row) => options.allow(row)).flatMap((row) => {
         const hit = (fields: object) => full<never>({ threadId: row.id, threadName: row.name, projectId: row.projectId, messageId: undefined, ...fields }, ['projectName', 'snippet', 'botId', 'node'])
@@ -212,12 +212,12 @@ interface Sent {
 
 function setup(projects: ProjectScope = ['shared']) {
   const there = computer()
-  let person: Person = { id: 'sam', name: `${SECRET} Sam`, level: 'read', projects }
+  let access: Access = { level: 'read', projects }
   const views = new LiveViews({
     source: () => {
       throw new Error('A reader was given the owner’s view.')
     },
-    readers: readerSources(there.services, () => person)
+    readers: readerSources(there.services, () => access)
   })
   const sent: Sent[] = []
   const runs = new Map<unknown, string>()
@@ -228,8 +228,8 @@ function setup(projects: ProjectScope = ['shared']) {
   }
   return {
     ...there,
-    view: new ReaderView(there.services, () => person),
-    person: () => person,
+    view: new ReaderView(there.services, () => access),
+    access: () => access,
     sent,
     settle,
     async step(name: string, act: () => unknown): Promise<Sent[]> {
@@ -239,9 +239,9 @@ function setup(projects: ProjectScope = ['shared']) {
       await settle()
       return sent.slice(before)
     },
-    /** The owner changes what the person may read, as a change of the pairing is told. */
-    give(change: Partial<Person>): void {
-      person = { ...person, ...change }
+    /** What the device may read changes. */
+    give(change: Partial<Access>): void {
+      access = { ...access, ...change }
       views.recheck(true)
     },
     record: (view: string, data: unknown) => void sent.push({ step, view, header: { t: 'answer' }, data }),
@@ -428,19 +428,19 @@ it('sends somebody with one of two projects nothing of the other, and only the f
   await expect(`${JSON.stringify(s.sent, null, 2)}\n`).toMatchFileSnapshot('../../../fixtures/reader-view/recording.json')
 })
 
-it('ends every view with the next thing that is sent, when nobody said that the person may read less', async () => {
+it('ends every view with the next thing that is sent, when nobody said that the device may read less', async () => {
   const s = setup()
   const view = await s.open(LISTS)
   await s.settle()
   const before = s.sent.length
-  Object.assign(s.person(), { projects: ['later'] })
+  Object.assign(s.access(), { projects: ['later'] })
   s.change('notes', { name: 'other name' })
   await s.settle()
   expect(s.sent.slice(before).map((each) => each.header)).toEqual([{ t: 'end', error: expect.objectContaining({ code: 'cancelled' }) }])
   expect(view.isOpen()).toBe(false)
 })
 
-it('gives a view opened again the whole state, also while another device of the same person keeps it open', async () => {
+it('gives a view opened again the whole state, also while another view of the same device keeps it open', async () => {
   const s = setup()
   await s.open(LISTS)
   const second = await s.open(LISTS)
@@ -560,14 +560,14 @@ it('opens nothing but the lists and a thread', async () => {
     await expect(s.open(subject)).rejects.toMatchObject({ code: 'forbidden' })
 })
 
-it.each<[string, Partial<Person>, string[]]>([
+it.each<[string, Partial<Access>, string[]]>([
   ['Full', { level: 'full' }, ['fix', 'helper', 'loose', 'orphan', 'elsewhere', 'manager', 'below-manager', 'remote']],
   ['Off', { level: 'off' }, []],
   ['Read-only, all projects', { projects: null }, ['fix', 'helper', 'loose', 'elsewhere']],
   ['Read-only, one project', { projects: ['shared'] }, ['fix', 'helper']],
   ['Read-only, no project', { projects: [null] }, ['loose']],
   ['Read-only, nothing ticked', { projects: [] }, []]
-])('shows somebody with %s the threads they may see', (_name, given, expected) => {
+])('shows a device with %s the threads it may see', (_name, given, expected) => {
   const rows = [
     { id: 'fix', projectId: 'shared' },
     { id: 'helper', projectId: 'elsewhere', ...below('fix') },
@@ -582,7 +582,7 @@ it.each<[string, Partial<Person>, string[]]>([
     { id: 'below-manager', projectId: 'shared', ...below('manager') },
     { id: 'remote', projectId: 'shared', startedFrom: { node: 'laptop', agent: { thread: 'far', title: 'Far', mode: 'default', subagent: true } } }
   ] as Thread[]
-  const { sees } = personSees({ getThread: (id) => rows.find((row) => row.id === id) })
-  const person: Person = { id: 'p', name: 'Sam', level: 'read', projects: null, ...given }
-  expect(rows.filter((row) => sees(person, row.id)).map((row) => row.id)).toEqual(expected)
+  const { sees } = deviceSees({ getThread: (id) => rows.find((row) => row.id === id) })
+  const access: Access = { level: 'read', projects: null, ...given }
+  expect(rows.filter((row) => sees(access, row.id)).map((row) => row.id)).toEqual(expected)
 })

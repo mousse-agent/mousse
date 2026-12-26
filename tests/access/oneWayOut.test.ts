@@ -1,5 +1,5 @@
 /**
- * Work reaches another computer only as its starter's (`src/mms/access/workExit.ts`): this reads the source and lists
+ * Work reaches another computer only under the names of the devices it came from (`src/mms/access/workExit.ts`): this reads the source and lists
  * everything that holds or makes a connection to another computer. One that is not in the list fails here, so whoever
  * adds it says what it is for: `exit` when work can use it, and then it goes behind the way out.
  */
@@ -37,7 +37,7 @@ const HOLDERS: Record<string, 'exit' | 'window' | 'copies'> = {
   MergedLists: 'copies',
   RemoteBotRegistry: 'copies',
   RemoteBotTellings: 'copies',
-  // `accessThereChanged`: what it was refused is asked for again.
+  // `accessThereChanged`: what it was refused is asked for again. And the way out itself, whose client names the devices.
   '-': 'copies'
 }
 
@@ -46,9 +46,9 @@ function holdersIn(text: string): Map<string, string | undefined> {
   const found = new Map<string, string | undefined>()
   let inside: { name: string; variable?: string } | undefined
   for (const line of text.split('\n')) {
-    const opens = /^    (?:const (\w+) = |this\.\w+ = )(?:new )?(\w+)\(\{$/.exec(line)
+    const opens = /^    (?:const (\w+) = |this\.\w+ = )(?:\(client: RoutedClient\) => )?(?:new )?(\w+)\(\{$/.exec(line)
     if (opens) inside = { name: opens[2]!, variable: opens[1] }
-    if (CLIENT.test(line) && !/^\s*(?:\/\/|\*)/.test(line)) found.set(inside?.name ?? '-', inside?.variable)
+    if ((CLIENT.test(line) || line.includes('(client: RoutedClient) =>')) && !/^\s*(?:\/\/|\*)/.test(line)) found.set(inside?.name ?? '-', inside?.variable)
     if (/^    \}\)$/.test(line)) inside = undefined
   }
   return found
@@ -73,11 +73,13 @@ describe('the one way out', () => {
     expect(variables).toEqual(['computersPort', 'otherBots', 'carrier'])
     const uses = (variable: string): string[] =>
       bridge.split('\n').map((line) => line.trim()).filter((line) => new RegExp(`\\b${variable}\\b`).test(line) && !line.startsWith(`const ${variable} = `) && !line.startsWith('//') && !line.startsWith('*'))
-    const handed = '{ computers: computersPort, bots: otherBots, carry: (input) => carrier.carry(input) },'
+    const handed = 'return { computers: computersPort(client), bots: otherBots(client), carry: (input) => carrier.carry(input, (node, method, params, options) => client.callBot(node, method, params, options)) }'
     // The names of the computers are read from the port too (`ComputerNames`), which calls none of them.
-    expect(uses('computersPort')).toEqual([handed, 'services.orchestrator.setRemoteComputers(computersPort, exit)'])
+    expect(uses('computersPort')).toEqual([handed, 'services.orchestrator.setRemoteComputers(computersPort(this.router.client), exit)'])
     expect(uses('otherBots')).toEqual([handed])
     expect(uses('carrier').filter((line) => /carrier\.carry\b/.test(line))).toEqual([handed])
+    // Its client names the devices the work came from on each call.
+    expect(bridge.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('const client = '))).toEqual(['const client = this.router.client.forWork(startedFrom)'])
   })
 
   it('finds one that is new', () => {

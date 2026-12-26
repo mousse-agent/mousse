@@ -29,8 +29,7 @@
             ],
             "role": "owner",
             "access": {
-              "level": "full",
-              "isMe": true
+              "level": "full"
             }
           }
         }

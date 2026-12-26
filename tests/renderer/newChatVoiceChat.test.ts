@@ -302,7 +302,7 @@ describe('voice chat started in a new chat', () => {
     const { useComputersStore } = await import('../../src/renderer/lib/computers')
     const allow = (level: 'full' | 'read') => act(async () => useComputersStore.setState({
       loaded: true, routed: true, byNode: { [node]: { node, name: 'Mac mini', online: true } },
-      devices: [{ node, name: 'Mac mini', kind: 'computer', state: 'open', caps: ['read', 'chat', 'write'], there: { kind: 'level', level, isMe: false, raise: [], ask: { state: 'none' } } }]
+      devices: [{ node, name: 'Mac mini', kind: 'computer', state: 'open', caps: ['read', 'chat', 'write'], there: { kind: 'level', level, raise: [], ask: { state: 'none' } } }]
     } as never))
     // Send, and so voice chat, waits for what that computer offers.
     const offers = { providers: [{ id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus' }] }], defaultModel: null, permission: { defaultMode: 'ask' } }

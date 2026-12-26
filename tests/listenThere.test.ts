@@ -4,7 +4,6 @@ import type { SentWords } from '../src/shared/recordingSender'
 interface Sent { bytes: number; onWords: (words: SentWords) => void; add: (bytes: Uint8Array) => void; finish: () => Promise<string>; cancel: ReturnType<typeof vi.fn> }
 const senders = vi.hoisted(() => [] as unknown[]) as Sent[]
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({
-  isFinalRefusal: (error: Error) => error.message === 'The device changed hands',
   sendRecording: (_node: string, _about: unknown, onWords: Sent['onWords']) => {
     const sender: Sent = { bytes: 0, onWords, add: (bytes) => { sender.bytes += bytes.length }, finish: async () => `${sender.bytes} bytes`, cancel: vi.fn() }
     senders.push(sender)
@@ -12,7 +11,6 @@ vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({
   }
 }))
 type MissingSpeech = import('../src/renderer/dictation/missingSpeech').MissingSpeech
-const { hearAgain } = await import('../src/renderer/dictation/missingSpeech')
 const { listenThere } = await import('../src/renderer/dictation/listenThere')
 
 const RATE = 16_000
@@ -78,22 +76,6 @@ describe('dictation heard by another computer', () => {
     senders[0]!.finish = finish
     expect(await (failure as MissingSpeech).retry()).toBe(`${RATE * 2} bytes`)
     expect(senders).toHaveLength(1)
-  })
-
-  it('offers no Retry and keeps no words after a final refusal, also one that comes with a Retry', async () => {
-    const live = await start()
-    mic.send(sound(1))
-    senders[0]!.onWords({ settled: 'Ask', open: ' not' })
-    senders[0]!.finish = async () => { throw new Error('No connection') }
-    const failure = await live.finish().text.catch((error: unknown) => error as MissingSpeech) as MissingSpeech
-    const final = new Error('The device changed hands')
-    senders[0]!.finish = async () => { throw final }
-    expect((await hearAgain(failure)).still).toMatchObject({ message: 'The device changed hands' })
-    const later = await start()
-    mic.send(sound(1))
-    senders[1]!.onWords({ settled: 'Ask', open: ' not' })
-    senders[1]!.finish = async () => { throw final }
-    await expect(later.finish().text).rejects.toBe(final)
   })
 
   it('keeps each voice turn apart, and sends none that is dropped before it holds enough', async () => {

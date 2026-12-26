@@ -6,7 +6,7 @@
  *
  * What it covers, as rows (design §8, "S0 covers"):
  * - a profile with no `net.db` turns the engine on: `net.status` stays off and no transport starts;
- * - the pairing is listed by `bridge.nodes`, and nobody opens a terminal there before the owner says whose it is;
+ * - the pairing is listed by `bridge.nodes`, and nothing opens a terminal there before a mode is picked for it;
  * - one routed call;
  * - a thread and a terminal, each as a live view; only what was missed after the link comes back;
  * - a paged reply read whole on the bulk lane, a durable artifact reply and a staged write, each by its own path;
@@ -41,7 +41,7 @@ import { cleanupAll as cleanupV1 } from '../net/bridge/routed/routerFixture'
 import { fakeLink, type CrossedMessage, sayHello } from './fakeLink'
 import { mousseVersion } from '../../src/mms/appVersion'
 import { remoteUpdatesFor } from '../../src/mms/updates/remoteUpdates'
-import { letThem, mine, peopleOf } from '../access/people'
+import { allow, modesOf } from '../access/modes'
 import { selfUpdateReportPath } from '../../src/mms/updates/selfUpdateReport'
 import { channelForVersion, NO_DESKTOP_APP_REASON } from '../../src/shared/updates'
 import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
@@ -181,7 +181,7 @@ describe('Bridge over an engine session, v1 off', () => {
       name: 'Caller computer',
       state: 'connected'
     }).localId
-    mine(peopleOf(owner), callerOnOwner)
+    allow(modesOf(owner), callerOnOwner, 'full')
     ownerOnCaller = caller.netEngine.pair({
       endpoint: 'owner.test:7000',
       fingerprint: 'sha256:owner',
@@ -244,14 +244,14 @@ describe('Bridge over an engine session, v1 off', () => {
     expect(second.version).toBeUndefined()
   })
 
-  it('lets the caller open nothing until the owner says it is theirs', async () => {
-    letThem(peopleOf(owner), callerOnOwner, 'off')
+  it('lets the caller open nothing until it has Full', async () => {
+    allow(modesOf(owner), callerOnOwner, 'off')
     const thread = folderThread()
     expect(
       await refused(dispatch('pty.create', { threadId: q(thread.id), agentId: `${PROJECT_SHELL_AGENT_ID}:tab-1` }))
     ).toMatchObject({ code: 'computer_forbidden' })
     expect(shells).toHaveLength(0)
-    mine(peopleOf(owner), callerOnOwner)
+    allow(modesOf(owner), callerOnOwner, 'full')
   })
 
   it('runs a routed call on the owner', async () => {
@@ -267,7 +267,7 @@ describe('Bridge over an engine session, v1 off', () => {
         .rpc(method, params, { id: newId('rpc') as RpcId, deadlineMs: 10_000 })
     for (const [method, params, code] of [
       ['netEngine.status', {}, 'forbidden'],
-      ['people.change', { person: 'me', level: 'full' }, 'forbidden']
+      ['netEngine.access.answer', { node: 'nod_a', request: 'r', yes: true, access: { level: 'full' } }, 'forbidden']
     ] as const)
       expect(await refused(call(method, params)), method).toMatchObject({ code })
   })
@@ -616,11 +616,11 @@ describe('Bridge over an engine session, v1 off', () => {
     cleanups.push(() => hub.detach('owner-app'))
     const ask = (params: Record<string, unknown>) =>
       dispatch('net.update.there', { node: ownerOnCaller, ...params }, window('settings', true))
-    letThem(peopleOf(owner), callerOnOwner, 'read')
+    allow(modesOf(owner), callerOnOwner, 'read')
     expect(await ask({ step: 'prepare', version: '9.9.9' })).toMatchObject({ phase: 'failed', error: 'forbidden' })
     expect(hub.current()).toBeNull()
 
-    letThem(peopleOf(owner), callerOnOwner, 'full')
+    allow(modesOf(owner), callerOnOwner, 'full')
     // Asked again, the owner says it takes requests now (what shows Update in Devices).
     await ask({ step: 'refresh' })
     const row = (await dispatch('bridge.nodes', {}, window('settings', true))).nodes.find(
@@ -635,7 +635,7 @@ describe('Bridge over an engine session, v1 off', () => {
     expect(await ask({ step: 'install', job: prepared.job, runningTurns: 0 })).toMatchObject({ phase: 'countdown' })
 
     // Lowered to Read-only during the countdown: the status is refused, and the install never starts.
-    letThem(peopleOf(owner), callerOnOwner, 'read')
+    allow(modesOf(owner), callerOnOwner, 'read')
     expect(await ask({ step: 'status', job: prepared.job })).toMatchObject({ phase: 'failed', error: 'forbidden' })
     expect(hub.begin('owner-app', prepared.job)).toMatchObject({ go: false, wait: false, job: { error: 'forbidden' } })
   })
@@ -699,7 +699,7 @@ describe('Bridge over an engine session, v1 off', () => {
       if (poll === undefined) delete process.env.MOUSSE_NET_UPDATE_POLL_MS
       else process.env.MOUSSE_NET_UPDATE_POLL_MS = poll
     })
-    mine(peopleOf(owner), callerOnOwner)
+    allow(modesOf(owner), callerOnOwner, 'full')
     const settings = window('settings', true)
     // What the owner runs now, asked again (as the list does when it opens).
     await dispatch('net.update.there', { node: ownerOnCaller, step: 'refresh' }, settings)

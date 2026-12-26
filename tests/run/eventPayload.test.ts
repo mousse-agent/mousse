@@ -12,7 +12,7 @@ import { eventsPass } from '../../src/mms/run/forgetInBatches'
 import { forgetThreadText } from '../../src/mms/run/forgetThreadText'
 import { Inbox } from '../../src/mms/run/Inbox'
 import { RunStore } from '../../src/mms/run/RunStore'
-import type { Starter } from '../../src/shared/accessByPerson'
+import type { Starter } from '../../src/shared/access'
 
 /**
  * Inputs that change what happens to an event: its type (listed, or not), its size (each side of the threshold), its text

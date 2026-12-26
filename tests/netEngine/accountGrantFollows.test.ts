@@ -4,12 +4,11 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { NetDatabase } from '../../src/mms/net/store/database'
-import { SqlitePeople } from '../../src/mms/net/store/people'
-import { ME } from '../../src/shared/accessByPerson'
+import { SqliteDeviceAccess } from '../../src/mms/net/store/deviceAccess'
 import { EnginePairing } from '../../src/mms/netEngine/pairing'
 import { EnginePeerStore, accountReservation } from '../../src/mms/netEngine/store'
 import type { AccountPort } from '../../src/mms/netEngine/account'
-import { give, mine, own, personHere } from '../access/people'
+import { allow, give, modeHere } from '../access/modes'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
 import { readView } from './watchedView'
@@ -59,25 +58,24 @@ describe('access under a Plus account grant', () => {
     return { owner, laptop, link, reaches }
   }
 
-  it('a computer is still the same person\'s when its account binding changes, one that is Off too, and never finds a private bot', async ({ onTestFinished }) => {
+  it('a computer keeps its mode when its account binding changes, Off too, and never finds a private bot', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     const { owner, link, reaches } = await linked(fabric, 'rebound')
     const first = await link(9320, 'a')
-    // The Mousse ID says nothing of whose it is: it does nothing here until its owner does.
-    expect(personHere(owner, first)).toMatchObject({ name: '', level: 'off' })
+    // The Mousse ID gives it nothing: it is Off until its mode is picked.
+    expect(modeHere(owner, first)).toMatchObject({ level: 'off' })
     expect(reaches(first)).toEqual([false, false])
     give(owner, first, 'full')
     expect(reaches(first)).toEqual([false, true])
-    const kim = personHere(owner, first)
     const second = await link(9321, 'b')
     expect(second).not.toBe(first)
-    expect(personHere(owner, second)).toEqual(kim)
+    expect(modeHere(owner, second).level).toBe('full')
     expect(reaches(second)).toEqual([false, true])
 
     give(owner, second, 'off')
     const fourth = await link(9323, 'd')
-    expect(personHere(owner, fourth)).toEqual({ ...kim, level: 'off' })
+    expect(modeHere(owner, fourth)).toMatchObject({ level: 'off' })
     expect(reaches(fourth)).toEqual([false, false])
     give(owner, fourth, 'full')
     expect(reaches(fourth)).toEqual([false, true])
@@ -122,7 +120,7 @@ describe('access under a Plus account grant', () => {
     fabric.network.computerBindings.set('9331', '2'.repeat(64))
     fabric.network.grant(owner.endpoint, studio.endpoint, 9331, 'work')
     const node = await link(9330, '1')
-    own(owner, node)
+    give(owner, node, 'full')
     await eventually(() => expect(rowFor(owner, studio)?.grant).toBe('9331'))
     owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
     for (const grant of [9330, 9331]) fabric.network.revoke(owner.endpoint, grant)
@@ -153,9 +151,9 @@ describe('access under a Plus account grant', () => {
     await eventually(() => expect(rowFor(caller, owner)?.grant).toBe('9306'))
     const node = rowFor(owner, caller)!.localId
     const host = rowFor(caller, owner)!.localId
-    const person = (id = node) => personHere(owner, id)
-    expect(person()).toMatchObject({ name: '', level: 'off' })
-    own(owner, node)
+    const person = (id = node) => modeHere(owner, id)
+    expect(person()).toMatchObject({ level: 'off' })
+    give(owner, node, 'full')
     expect(rowFor(owner, caller)?.ways).toBeUndefined()
     expect(rowFor(caller, owner)?.ways).toBeUndefined()
     // The helper's keeper reports both paths without a desktop pairing or dial.
@@ -183,7 +181,7 @@ describe('access under a Plus account grant', () => {
     expect(next).not.toBe(node)
     expect(rowFor(owner, caller)?.computerBinding).toBe('c'.repeat(64))
     // Another sign-in of the same computer: it is still its owner's.
-    expect(person(next).id).toBe(ME)
+    expect(person(next).level).toBe('full')
     const engine = owner.mms.netEngine
     expect(engine.status().devices.find((d) => d.node === next)).toMatchObject({ automaticComputer: true })
     expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('1')
@@ -200,7 +198,7 @@ describe('access under a Plus account grant', () => {
     const returning = rowFor(owner, caller)!.localId
     expect(returning).not.toBe(next)
     expect(engine.isEngine(returning)).toBe(true)
-    expect(person(returning)).toMatchObject({ name: 'Kim', level: 'off' })
+    expect(person(returning)).toMatchObject({ level: 'off' })
   }, 120_000)
 
   /**
@@ -218,7 +216,7 @@ describe('access under a Plus account grant', () => {
     return { owner, phone, ownerOnCaller }
   }
 
-  it('a phone removed here and allowed again on another computer belongs to nobody; Allow here says whose it is', async ({ onTestFinished }) => {
+  it('a phone removed here and allowed again on another computer is Off; Allow here says what it may do', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     const owner = await computer('phone-back-owner', fabric)
@@ -226,25 +224,25 @@ describe('access under a Plus account grant', () => {
     const endpoint = '6'.repeat(64)
     const comes = (grant: string) =>
       peers.add({ endpoint, fingerprint: 'fp', grant, name: 'Phone', state: 'connected', source: 'account', deviceKind: 'phone', pairedAt: 1 }, accountReservation(endpoint)).localId
-    port.place(endpoint, 'me')
+    port.give(endpoint, { level: 'full' })
     const first = comes('9401')
-    expect(personHere(owner, first)).toMatchObject({ id: ME, level: 'full' })
+    expect(modeHere(owner, first)).toMatchObject({ level: 'full' })
     peers.prune(first)
     const second = comes('9402')
-    expect(personHere(owner, second)).toMatchObject({ id: second, level: 'off' })
+    expect(modeHere(owner, second)).toMatchObject({ level: 'off' })
     peers.prune(second)
-    port.place(endpoint, { name: 'Kim', level: 'read' })
-    expect(personHere(owner, comes('9403'))).toMatchObject({ name: 'Kim', level: 'read' })
+    port.give(endpoint, { level: 'read' })
+    expect(modeHere(owner, comes('9403'))).toMatchObject({ level: 'read' })
   }, 120_000)
 
-  it('an Allow here for a device already paired says whose it is from then on', async () => {
+  it('an Allow here for a device already paired says what it may do from then on', async () => {
     const { owner, phone } = await letInAgain('merge', 9311)
     const node = rowFor(owner, phone)!.localId
-    inside(owner).port.place(phone.endpoint, { name: 'Kim', level: 'read' })
+    inside(owner).port.give(phone.endpoint, { level: 'read' })
     owner.fake!.emit({ ev: 'account' })
     await eventually(() => expect(rowFor(owner, phone)!.grant).toBe('9311'))
     expect(rowFor(owner, phone)!.localId).toBe(node)
-    expect(personHere(owner, node)).toMatchObject({ name: 'Kim', level: 'read' })
+    expect(modeHere(owner, node)).toMatchObject({ level: 'read' })
   }, 120_000)
 
   it('serves a connection after the account projects its explicit grant', async () => {
@@ -322,9 +320,9 @@ describe('account-computer row stability across reconcileGrants', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-acct-stable-'))
     const db = new NetDatabase({ profileDir: dir })
     const peers = new EnginePeerStore(db)
-    const people = new SqlitePeople(db)
-    peers.peopleWritten = () => people.reread()
-    const isMine = (node: NodeId) => people.personOf(node).id === ME
+    const devices = new SqliteDeviceAccess(db)
+    peers.accessWritten = () => devices.reread()
+    const isFull = (node: NodeId) => devices.of(node).level === 'full'
     const tornDown: NodeId[] = []
     const row = peers.add({
       endpoint: ENDPOINT,
@@ -336,7 +334,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       computerBinding: BINDING_A,
       pairedAt: 1
     })
-    mine(people, row.localId)
+    allow(devices, row.localId, 'full')
     let currentHelper: EngineHelper | undefined
     const pairing = new EnginePairing({
       peers,
@@ -372,10 +370,10 @@ describe('account-computer row stability across reconcileGrants', () => {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
-    return { row, peers, isMine, tornDown, pairing, makeHelper, use, close }
+    return { row, peers, isFull, tornDown, pairing, makeHelper, use, close }
   }
 
-  it('keeps the row and whose it is when grants are empty before Plus answers', async ({ onTestFinished }) => {
+  it('keeps the row and its mode when grants are empty before Plus answers', async ({ onTestFinished }) => {
     const s = setup()
     onTestFinished(s.close)
     const helper = s.use(s.makeHelper({ grants: [] }))
@@ -386,14 +384,14 @@ describe('account-computer row stability across reconcileGrants', () => {
       computerBinding: BINDING_A,
       grant: '10'
     })
-    expect(s.isMine(s.row.localId)).toBe(true)
+    expect(s.isFull(s.row.localId)).toBe(true)
     expect(s.tornDown).toEqual([])
     // Transient off / error states on account event also keep the row.
     for (const state of ['off', 'error']) {
       const h = s.use(s.makeHelper({ grants: [], status: { state } }))
       await s.pairing.reconcileGrants(h, true, false)
       expect(s.peers.get(s.row.localId)).toMatchObject({ localId: s.row.localId, state: 'connected' })
-      expect(s.isMine(s.row.localId)).toBe(true)
+      expect(s.isFull(s.row.localId)).toBe(true)
     }
   })
 
@@ -425,7 +423,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       grant: '99',
       computerBinding: BINDING_A
     })
-    expect(s.isMine(s.row.localId)).toBe(true)
+    expect(s.isFull(s.row.localId)).toBe(true)
   })
 
   it.each([
@@ -438,14 +436,14 @@ describe('account-computer row stability across reconcileGrants', () => {
       const helper = s.use(s.makeHelper({ grants: [], status, members }))
       await s.pairing.reconcileGrants(helper, accountsOnly, signedOut)
       expect(s.peers.byEndpoint(ENDPOINT)).toBeUndefined()
-      expect(s.isMine(s.row.localId)).toBe(false)
+      expect(s.isFull(s.row.localId)).toBe(false)
       expect(s.tornDown).toEqual([s.row.localId])
     } finally {
       s.close()
     }
   })
 
-  it('ends the row of a computer the account lists no more, and keeps whose it is for its return', async ({ onTestFinished }) => {
+  it('ends the row of a computer the account lists no more, and keeps its mode for its return', async ({ onTestFinished }) => {
     const s = setup()
     onTestFinished(s.close)
     const members = [{ identity: 'other', kind: 'computer' }]
@@ -453,12 +451,12 @@ describe('account-computer row stability across reconcileGrants', () => {
     await eventually(() => expect(s.peers.get(s.row.localId)?.state).toBe('ended'))
     expect(s.peers.get(s.row.localId)?.ended?.why).toBe('signed_out_there')
     expect(s.peers.byEndpoint(ENDPOINT)).toBeUndefined()
-    // Nobody's while it is gone.
-    expect([s.isMine(s.row.localId), s.isMine(s.peers.placedBefore(ENDPOINT)!)]).toEqual([false, true])
+    // Off while it is gone.
+    expect([s.isFull(s.row.localId), s.isFull(s.peers.knownBefore(ENDPOINT)!)]).toEqual([false, true])
     expect(s.tornDown).toEqual([s.row.localId])
   })
 
-  it('replaces the row with a fresh node id that is still the same person\'s when the binding changes', async ({
+  it('replaces the row with a fresh node id and the same mode when the binding changes', async ({
     onTestFinished
   }) => {
     const s = setup()
@@ -486,8 +484,8 @@ describe('account-computer row stability across reconcileGrants', () => {
       computerBinding: BINDING_B
     })
     expect(next.localId).not.toBe(s.row.localId)
-    expect(s.isMine(s.row.localId)).toBe(false)
-    expect(s.isMine(next.localId)).toBe(true)
+    expect(s.isFull(s.row.localId)).toBe(false)
+    expect(s.isFull(next.localId)).toBe(true)
     expect(s.tornDown).toEqual([s.row.localId])
   })
 
@@ -513,7 +511,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       state: 'connected',
       computerBinding: BINDING_A
     })
-    expect(s.isMine(s.row.localId)).toBe(true)
+    expect(s.isFull(s.row.localId)).toBe(true)
     expect(s.tornDown).toEqual([])
     expect(statusCalls).toBe(2)
   })
@@ -540,7 +538,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       state: 'connected',
       computerBinding: BINDING_A
     })
-    expect(s.isMine(s.row.localId)).toBe(true)
+    expect(s.isFull(s.row.localId)).toBe(true)
     expect(s.tornDown).toEqual([])
     expect(statusCalls).toBe(2)
   })
@@ -570,7 +568,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     state = 'signed_out'
     await vi.advanceTimersByTimeAsync(1_000)
     expect(s.peers.byEndpoint(ENDPOINT)).toBeUndefined()
-    expect(s.isMine(s.row.localId)).toBe(false)
+    expect(s.isFull(s.row.localId)).toBe(false)
     expect(s.tornDown).toEqual([s.row.localId])
   })
 

@@ -3,7 +3,7 @@
  * clean-up is finished at start for a device blocked while Bridge was off or before a restart.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { peopleOf } from '../../../access/people'
+import { modesOf } from '../../../access/modes'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -25,12 +25,12 @@ describe('the turns a device causes', () => {
     })
     expect(t.owner.orchestrator.listQueue(thread.id).map((row) => row.content)).toEqual(['left'])
     // Off is written straight to the table and nothing hears of it, as when Bridge was off or the daemon restarted.
-    const closed = vi.spyOn(t.owner.net.runtime().access, 'revokePerson').mockResolvedValue()
+    const closed = vi.spyOn(t.owner.net.runtime().access, 'revokeDevice').mockResolvedValue()
     t.owner.net
       .runtime()
-      .db.database.prepare("UPDATE net_person SET level='off' WHERE id=?")
-      .run(peopleOf(t.owner).personOf(t.callerNode).id)
-    peopleOf(t.owner).reread()
+      .db.database.prepare("UPDATE net_device_access SET level='off' WHERE node=?")
+      .run(t.callerNode)
+    modesOf(t.owner).reread()
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(1)
     closed.mockRestore()
     await t.owner.bridge.endBelowFull()

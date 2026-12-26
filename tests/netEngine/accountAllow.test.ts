@@ -70,7 +70,7 @@ const settle = async () => {
 async function setup(replies: Record<string, Reply> = {}, waiting: Json[] = []) {
   const calls: string[] = []
   const port: AccountPort = {
-    place: (identity, whose) => void calls.push(`place ${identity.slice(0, 4)} ${JSON.stringify(whose)}`)
+    give: (identity, access) => void calls.push(`give ${identity.slice(0, 4)} ${JSON.stringify(access)}`)
   }
   const h = helper({
     'account.status': ACTIVE,
@@ -114,12 +114,12 @@ describe('the card', () => {
 })
 
 describe('the answers', () => {
-  it('Allow says whose the phone is, lets the phone in as no owner, and clears the answered card', async () => {
+  it('Allow says what the phone may do here, lets the phone in as no owner, and clears the answered card', async () => {
     const { account, h, calls } = await setup()
     h.emit({ ev: 'approval', ...CARD })
-    await account.answer(REQUEST, 'allow', 'me')
+    await account.answer(REQUEST, 'allow', { level: 'full' })
     expect(calls).toEqual([
-      'place aaaa "me"',
+      'give aaaa {"level":"full"}',
       `answer ${JSON.stringify({ request: REQUEST, yes: true, role: GRANT_ROLE })}`,
     ])
     expect(account.approvals()).toEqual([])
@@ -128,7 +128,7 @@ describe('the answers', () => {
   it.each([
     ['not_now', { request: REQUEST, yes: false }],
     ['block', { request: REQUEST, yes: false, deny: true }]
-  ] as const)('%s sends %j and places nobody', async (choice, fields) => {
+  ] as const)('%s sends %j and gives nothing', async (choice, fields) => {
     const { account, h, calls } = await setup()
     h.emit({ ev: 'approval', ...CARD })
     await account.answer(REQUEST, choice)
@@ -143,7 +143,7 @@ describe('the answers', () => {
   ])('%s reads "%s"', async (code, words, cardStays) => {
     const { account, h } = await setup({ 'approval.answer': helperError(code) })
     h.emit({ ev: 'approval', ...CARD })
-    await expect(account.answer(REQUEST, 'allow', 'me')).rejects.toMatchObject({
+    await expect(account.answer(REQUEST, 'allow', { level: 'full' })).rejects.toMatchObject({
       message: words,
       details: { reason: code }
     })
@@ -281,8 +281,8 @@ describe('the registered handlers', () => {
     registerNetEngineMethods(registry as unknown as DomainHandlerRegistry, () => engine as never)
     const answer = methods.get('netEngine.account.answer')!
     expect(() => answer.validate({ request: REQUEST, choice: 'maybe' })).toThrow()
-    expect(() => answer.validate({ request: REQUEST, choice: 'allow', whose: { name: 'Kim', level: 'owner' } })).toThrow()
-    await answer.handle({}, answer.validate({ request: REQUEST, choice: 'allow', whose: { name: 'Kim', level: 'read' } }), {
+    expect(() => answer.validate({ request: REQUEST, choice: 'allow', access: { level: 'owner' } })).toThrow()
+    await answer.handle({}, answer.validate({ request: REQUEST, choice: 'allow', access: { level: 'read' } }), {
       profileId: 'p1'
     })
     expect(calls.at(-1)).toBe(`answer ${JSON.stringify({ request: REQUEST, yes: true, role: GRANT_ROLE })}`)
@@ -294,7 +294,7 @@ describe('the row an allowed phone gets (pairing)', () => {
   async function reconcile(grants: Json[], reserved: Record<string, string> = {}, members?: Json[]) {
     const { EnginePairing } = await import('../../src/mms/netEngine/pairing')
     const rows: Array<{ localId: string; endpoint: string; grant: string; name?: string }> = []
-    const placed: string[] = []
+    const given: string[] = []
     const peers = {
       holdsGrant: (grant: string) => rows.some((row) => row.grant === grant),
       byEndpoint: (endpoint: string) => rows.find((row) => row.endpoint === endpoint),
@@ -319,14 +319,14 @@ describe('the row an allowed phone gets (pairing)', () => {
     const pairing = new EnginePairing({
       peers,
       helper: () => helper,
-      place: (node: string) => void placed.push(node),
+      give: (node: string) => void given.push(node),
       followRole: async () => undefined,
       changed: () => undefined
     } as never)
     await pairing.reconcileGrants()
     // The account phone's card is the account module's: the pairing keeps none.
     pairing.event({ ev: 'approval', ...CARD })
-    return { rows, placed, approvals: pairing.pendingApprovals() }
+    return { rows, given, approvals: pairing.pendingApprovals() }
   }
 
   it('is named by the label the account lists, else by what the device is, never by its system text', async () => {
@@ -343,12 +343,12 @@ describe('the row an allowed phone gets (pairing)', () => {
     expect(rows.map((row) => row.name)).toEqual(['LAPTOP-7', 'Windows PC', 'Android phone'])
   })
 
-  it.each(['view', 'work', 'owner'])('takes the id its Allow was answered under, and its role (%s) says nothing of whose it is', async (role) => {
+  it.each(['view', 'work', 'owner'])('takes the id its Allow was answered under, and its role (%s) says nothing of what it may do', async (role) => {
     const grants = [{ grant: 7, identity: ID, source: 'account', role, name: 'Android' }]
     const allowed = await reconcile(grants, { [`account:${ID}`]: 'node-picked' })
     expect(allowed.rows.map((row) => row.localId)).toEqual(['node-picked'])
     expect(allowed.approvals).toEqual([])
-    expect([allowed.placed, (await reconcile(grants)).placed]).toEqual([[], []])
+    expect([allowed.given, (await reconcile(grants)).given]).toEqual([[], []])
   })
 })
 

@@ -177,11 +177,10 @@ describe('thread_create on another computer (issue #1160)', () => {
     const { thread, create } = await caller()
     // The thread is made, and the launch is held before its first message is sent.
     const port = portOf()
-    const real = port.call.bind(port)
-    vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
+    const held = t.watchCalls(async (method, _params, go) => {
       if (method === 'providers.snapshots') return { snapshots: [snapshot({ models: { entries: [model('opus')], source: 'live' } })] }
       if (method === 'orchestrator.send') throw new DomainRpcError('owner_work_paused', 'Held by the test.')
-      return real(node, method, params, options)
+      return go()
     })
     const selection = { instanceId: 'claude', model: 'opus', effort: 'high' }
     const request = { computer: t.node, message: 'Build it.', clientRequestId: 'cut-1', ...selection }
@@ -191,7 +190,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(0)
     const key = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.creationKey
     expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending', ...selection })
-    vi.mocked(port.call).mockRestore()
+    held.mockRestore()
 
     // A restart: the old service is gone, a new one reads the launch from the run database alone.
     launchesOf().close()
@@ -233,12 +232,10 @@ describe('thread_create on another computer (issue #1160)', () => {
     const records = t.caller.runEngine.remoteLaunches
     const write = records.create.bind(records)
     vi.spyOn(records, 'create').mockImplementation((input) => write({ ...input, hidden: true }))
-    const port = portOf()
-    const real = port.call.bind(port)
     const sent: Array<Record<string, unknown>> = []
-    vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'threads.create') sent.push(params as Record<string, unknown>)
-      return real(node, method, params, options)
+    t.watchCalls((method, params) => {
+      if (method === 'threads.create') sent.push(params)
+      return undefined
     })
     const out = await create({ computer: t.node, clientRequestId: 'older-hidden' })
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
@@ -263,13 +260,11 @@ describe('thread_create on another computer (issue #1160)', () => {
 
   it('a new launch sends hidden: false with every attempt of its create, the same each time', async () => {
     const { thread, create } = await caller()
-    const port = portOf()
-    const real = port.call.bind(port)
     const sent: Array<Record<string, unknown>> = []
     let lose = true
-    vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'threads.create') sent.push(params as Record<string, unknown>)
-      const result = await real(node, method, params, options)
+    t.watchCalls(async (method, params, go) => {
+      if (method === 'threads.create') sent.push(params)
+      const result = await go()
       if (method === 'threads.create' && lose) {
         lose = false
         throw new DomainRpcError('computer_offline', 'The other computer is offline.')
@@ -331,7 +326,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     it('not allowed there: that computer lets this one only read', async () => {
       const body = await refusal({}, {}, () => t.may('read'))
       expect(body).toMatchObject({ code: 'computer_not_shared', refused: { code: 'scope_denied', retry: 'after_change' } })
-      expect(body.message).toMatch(/only read/)
+      expect(body.message).toMatch(/Read-only/)
     }, 120_000)
 
     it('outdated: a computer that does not know the agent mark gets no unmarked call', async () => {

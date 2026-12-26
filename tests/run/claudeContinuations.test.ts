@@ -4,6 +4,7 @@
  * effect worker, Claude adapter and provider service; only the Claude Code process is replaced
  * (`FakeClaudeCli`). The parent is a scripted adapter.
  */
+import { startersOf } from '../../src/shared/access'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -330,7 +331,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(await reported('build-4')).toMatchObject({ carriesOn: [again], webhookRooted: true })
   }, 30_000)
 
-  it('a turn Claude starts for a task nobody listed is only somebody\'s where every run of the thread is', async () => {
+  it('a turn Claude starts for a task nobody listed came from every device the thread\'s runs did', async () => {
     const s = await scene()
     const LAPTOP = `nod_${'8'.repeat(26)}`
     const runs = () => s.d.engine.listRuns(s.childThread)
@@ -346,10 +347,11 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     list()
     expect(await whose('never-listed'), 'one starter in the thread').toBe(first)
     await s.d.orch.send('Typed there', false, { threadId: s.childThread, clientRequestId: 'typed-there', source: 'gui', starter: LAPTOP as never })
-    expect(await whose('never-listed-2'), 'the latest run is the laptop\'s, an earlier one is not').toBe('unknown')
+    const both = [LAPTOP, first].sort()
+    expect(startersOf(await whose('never-listed-2')).sort(), 'the latest run is from the laptop, an earlier one is not').toEqual(both)
     // Listed with no turn running and none at work: which run started it is a guess too, also once it reports.
     list('late')
-    expect(await whose('late')).toBe('unknown')
+    expect(startersOf(await whose('late')).sort()).toEqual(both)
     list()
     expect(await whose('build-1'), 'one whose run is known').toBe(first)
   }, 30_000)

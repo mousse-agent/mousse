@@ -67,6 +67,7 @@ function world(caps: Caps, options: { bot?: BotTurnSteer; isPerson?: (item: Queu
     ...(options.isPerson ? { isPerson: options.isPerson } : {}),
     ...(options.bot ? { bot: options.bot } : {}),
     ...(options.extras ? { extras: options.extras } : {}),
+    taking: () => undefined,
     consume: (items, token) => {
       consumed.push({ ids: items.map((item) => item.id), token })
       for (const item of items) {

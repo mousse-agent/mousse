@@ -120,12 +120,13 @@ describe('work that asks without waiting', () => {
   })
 })
 
-describe('somebody else and work that runs', () => {
+describe('another device and work that runs', () => {
   const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
   const from = { node: LAPTOP }
-  const whose = (workId: string) => mainDispatches(workId).map((dispatch) => f.runs.getRun(dispatch.runId!)!.starter)
+  const cameFrom = (workId: string) => mainDispatches(workId).map((dispatch) => f.runs.getRun(dispatch.runId!)!.starter)
 
-  it.each(['in time', 'late'])('an answer from another computer, %s, waits for the next turn, which is theirs', async (when) => {
+  // From then on no call the turn makes may reach further than that device.
+  it.each(['in time', 'late'])('an answer from another computer, %s, goes into the running turn, which came from there too', async (when) => {
     if (when === 'late') Object.assign(FLATS, { ifNoAnswer: 'default', default: 'Flat A', after: 30 })
     const { workId, work, bubble, questionId } = await workThatAsks(true).finally(() => { for (const key of ['ifNoAnswer', 'default', 'after']) delete (FLATS as Record<string, unknown>)[key] })
     const steer = work.prepared.steer!
@@ -135,29 +136,23 @@ describe('somebody else and work that runs', () => {
       steer.accepted(steer.take()!.token)
       await f.bots.service.chatSend({ botId, text: 'Flat B after all', clientRequestId: 'late', replyTo: bubble.id, from })
     } else await f.bots.service.answerQuestion({ botId, questionId, choice: 'Flat B', clientRequestId: 'tap', from })
-    expect(steer.peek()).toBeUndefined()
-    expect(f.store.activation(workId)!.trigger.starter).toBe('local')
-
-    await finish(f, work.payload, 'completed', { text: 'I looked at both.' })
-    await flush()
-    expect(whose(workId)).toEqual(['local', LAPTOP])
-    expect(mainDispatches(workId)[1]!.prompt.text).toContain('Flat B')
+    expect(cameFrom(workId)).toEqual([`mixed:local+${LAPTOP}`])
+    expect(f.store.activation(workId)!.trigger.starter).toBe(`mixed:local+${LAPTOP}`)
+    expect(steer.peek()).toContain('Flat B')
   })
 
-  it('a note of theirs is refused, and one of its starter goes in', async () => {
+  it('a note from there goes in the same way, and none goes into work nobody can tell the origin of', async () => {
     const { workId, work } = await workThatAsks(true)
-    const turnOf = async (id: string, sender?: typeof from) => {
-      const { message } = await f.bots.service.chatSend({ botId, text: 'Cheaper ones too', clientRequestId: id, ...(sender ? { from: sender } : {}) })
-      const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-      expect(f.bots.tools.work.fromOwner!(botId, turn.id), message.id).toBe(true)
-      const { payload } = await start(f, turn.id)
-      return { id: turn.id, end: () => finish(f, payload, 'completed', { text: 'Ok.' }) }
-    }
-    const theirs = await turnOf('theirs', from)
-    expect(f.bots.noteWork(botId, workId, 'Cheaper ones too', theirs.id)).toBe('other_starter')
+    await f.bots.service.chatSend({ botId, text: 'Cheaper ones too', clientRequestId: 'note', from })
+    const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    expect(f.bots.tools.work.fromOwner!(botId, turn.id)).toBe(true)
+    await start(f, turn.id)
+    f.store.setStarter(workId, 'unknown')
+    expect(f.bots.noteWork(botId, workId, 'Cheaper ones too', turn.id)).toBe('other_starter')
     expect(work.prepared.steer!.peek()).toBeUndefined()
-    await theirs.end()
-    expect(f.bots.noteWork(botId, workId, 'Cheaper ones too', (await turnOf('mine')).id)).toBe('noted')
+    f.store.setStarter(workId, 'local')
+    expect(f.bots.noteWork(botId, workId, 'Cheaper ones too', turn.id)).toBe('noted')
     expect(work.prepared.steer!.peek()).toContain('Cheaper ones too')
+    expect(cameFrom(workId)).toEqual([`mixed:local+${LAPTOP}`])
   })
 })

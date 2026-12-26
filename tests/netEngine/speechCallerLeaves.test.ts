@@ -32,7 +32,7 @@ function pair() {
   new EngineHost(link.inbound, {
     gate: () => undefined,
     check: () => undefined,
-    allowed: () => ({ level: 'full', isMe: true }),
+    level: () => 'full',
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => Date.now(),

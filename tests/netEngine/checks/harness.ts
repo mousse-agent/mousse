@@ -42,7 +42,7 @@ import type { EngineHelper } from '../../../src/mms/netEngine/helper/connections
 import { fingerprintOf } from '../../../src/mms/netEngine/pairing'
 import type { EnginePeerRow, EnginePeerStore } from '../../../src/mms/netEngine/store'
 import type { NodeId } from '../../../src/shared/net'
-import type { Whose } from '../../../src/shared/people'
+import type { GivenAccess } from '../../../src/shared/access'
 import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
@@ -941,22 +941,22 @@ export class Fabric {
 
   /**
    * Pairs two computers through their windows and waits for both rows to read Connected. By default the caller
-   * says the owner's computer is mine, so it pairs back; without `back` it is somebody's with Off, and only used. The
-   * owner says the caller's is `whose` (its own when nobody is named). Answers each computer's local id for the other.
+   * gives the owner's computer Full, so it pairs back; without `back` that one is Off, and only used. The owner gives the
+   * caller's `access` (Full when nothing is said). Answers each computer's local id for the other.
    */
   async pair(
     owner: Computer,
     caller: Computer,
-    { back = true, whose }: { back?: boolean; whose?: Whose } = {}
+    { back = true, access }: { back?: boolean; access?: GivenAccess } = {}
   ): Promise<{ callerOnOwner: NodeId; ownerOnCaller: NodeId; grant: string }> {
     if (ONE_WAY) return this.sshPair(owner, caller)
     const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
-    const stopApproving = approveAll(owner, whose)
+    const stopApproving = approveAll(owner, access)
     let joined: { node: NodeId }
     try {
       joined = await caller.dispatch(
         'netEngine.join',
-        { ticket: invite.uri, ...(back ? { whose: 'me' } : { whose: { name: 'Lee', level: 'off' } }) },
+        { ticket: invite.uri, access: { level: back ? 'full' : 'off' } },
         true
       )
     } finally {
@@ -1090,7 +1090,7 @@ function fakeNetwork(): FakeNetwork {
 }
 
 /** Says Yes to every computer asking to join `owner`, as its window would, until stopped; `access` is what it allows. */
-export function approveAll(owner: Computer, whose: Whose = 'me'): () => void {
+export function approveAll(owner: Computer, access: GivenAccess = { level: 'full' }): () => void {
   const answered = new Set<string>()
   const timer = setInterval(() => {
     let approvals: Array<{ request: string }> = []
@@ -1103,7 +1103,7 @@ export function approveAll(owner: Computer, whose: Whose = 'me'): () => void {
       if (!answered.has(approval.request)) {
         answered.add(approval.request)
         void owner
-          .dispatch('netEngine.approve', { request: approval.request, yes: true, whose }, true)
+          .dispatch('netEngine.approve', { request: approval.request, yes: true, access }, true)
           .catch(() => undefined)
       }
   }, 25)

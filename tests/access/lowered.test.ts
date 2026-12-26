@@ -1,26 +1,22 @@
 /**
- * A device given to somebody else who has Full too (docs/plans/access-by-person.md, rule 8): what the previous person had
- * going from it ends, as the page said beforehand, and no answer they got is given again. Between real profile services
- * paired over the fake network.
+ * A device whose mode is lowered (docs/plans/access-by-device.md, rule 7): what it had going ends, as the page said
+ * beforehand, and nothing of it comes back when the mode does. Between real profile services paired over the fake network.
  *
- * Inputs: who had it and who gets it (owner, guest), there and back, whether it is connected then, an answer saved by a
- * build before this one; and what is no handover: a new name, a first answer to "Whose is it?", a new connection.
+ * Inputs: Full to Read-only, to Off and to removed, there and back, whether it is connected then; and what lowers
+ * nothing: the same mode again, other projects of a reader, a new connection.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { endsOf } from '../../src/mms/access/revokePerson'
-import { ME } from '../../src/shared/accessByPerson'
+import { endsOf } from '../../src/mms/access/revokeDevice'
 import { routedNetMethod } from '../../src/shared/bridge/routed'
 import { newId, type NodeId, type RpcId } from '../../src/shared/net'
-import type { PersonEnds, Whose } from '../../src/shared/people'
+import type { AccessChange, AccessEnds, Level } from '../../src/shared/access'
 import { qualifyId } from '../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
-import { own, peopleOf, personHere } from './people'
+import { give, modeHere } from './modes'
 import { NOTHING, WORK, withWork } from './theirWork'
 
-const KIM: Whose = { name: 'Kim', level: 'full' }, SAM: Whose = { name: 'Sam', level: 'full' }
-
-describe('a device given to somebody else with Full', () => {
+describe('a device that has Full no more', () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 60_000)
   let made = 0
@@ -32,11 +28,10 @@ describe('a device given to somebody else with Full', () => {
     await fabric.connect(laptop!, host)
     return { desk: desk!, laptop: laptop!, node, host }
   }
-  const place = (desk: Computer, node: NodeId, whose: Whose) => desk.dispatch('people.place', { device: node, whose }, true)
-  const wouldEnd = (desk: Computer, node: NodeId, whose: Whose): Promise<PersonEnds> =>
-    desk.dispatch('people.ends', { change: { device: node, whose } }, true) as Promise<PersonEnds>
+  const set = (desk: Computer, node: NodeId, level: Level, projects?: null[]) => desk.dispatch('deviceAccess.set', { device: node, level, projects }, true)
+  const wouldEnd = (desk: Computer, change: AccessChange): Promise<AccessEnds> => desk.dispatch('deviceAccess.ends', change, true) as Promise<AccessEnds>
   const jobs = (desk: Computer) => desk.mms.scheduled.listJobs().map((job) => [job.enabled, job.pausedReason])
-  /** An "Always for this thread" rule a person made on `node`, as the run engine keeps it. */
+  /** An "Always for this thread" rule made on `node`, as the run engine keeps it. */
   function rule(desk: Computer, node: NodeId): string {
     const { id } = desk.mms.threads.createThread('Rules')
     const { db } = desk.mms.runEngine.store
@@ -57,31 +52,32 @@ describe('a device given to somebody else with Full', () => {
       .rpc(routedNetMethod('threads.rename'), { threadId, name }, { id: newId('rpc') as RpcId, idem: key, deadlineMs: 10_000 })
       .then((reply) => ((reply as { ok: boolean }).ok ? 'answered' : 'refused'), (error: { code: string }) => error.code)
 
-  it.each<[string, Whose, Whose]>([
-    ['the owner to a guest', ME, KIM],
-    ['one guest to another', KIM, SAM],
-    ['a guest to the owner', KIM, ME]
-  ])('from %s ends what was going, which is said first, and the owner’s own work goes on', async (_who, from, to) => {
+  it.each<[string, Level | 'removed']>([
+    ['Read-only', 'read'],
+    ['Off', 'off'],
+    ['removed', 'removed']
+  ])('%s: what was going ends, which is said first, and this computer’s own work goes on', async (_name, to) => {
     const { desk, node } = await paired()
-    await place(desk, node, from)
+    await set(desk, node, 'full')
     const work = await withWork(desk.mms, node)
-    const [theirs, mine] = [rule(desk, node), rule(desk, 'nod_somebody-else' as NodeId)]
-    const own = desk.mms.threads.createThread('My own').id
-    const kept = desk.mms.scheduled.createJob({ name: 'Mine', prompt: 'Go.', schedule: { kind: 'interval', minutes: 60 }, threadId: own, starter: 'local' } as never)
+    const [its, another] = [rule(desk, node), rule(desk, 'nod_another' as NodeId)]
+    const own = desk.mms.threads.createThread('Own').id
+    const kept = desk.mms.scheduled.createJob({ name: 'Own', prompt: 'Go.', schedule: { kind: 'interval', minutes: 60 }, threadId: own, starter: 'local' } as never)
 
-    expect(await wouldEnd(desk, node, to)).toEqual(WORK)
+    expect(await wouldEnd(desk, { device: node, ...(to === 'removed' ? { remove: true } : { level: to }) } as AccessChange)).toEqual(WORK)
     expect(endsOf(desk.mms, [node])).toEqual(WORK)
-    await place(desk, node, to)
+    if (to === 'removed') await desk.dispatch('deviceAccess.remove', { device: node }, true)
+    else await set(desk, node, to)
     work.finish()
     await work.ended()
-    expect(jobs(desk).sort()).toEqual([[false, 'The device it was made on is somebody else’s now'], [true, undefined]])
+    expect(jobs(desk).sort()).toEqual([[false, 'The device it was made on no longer has Full here'], [true, undefined]])
     expect(desk.mms.scheduled.getJob(kept.id)?.enabled).toBe(true)
-    expect([rulesOf(desk, theirs), rulesOf(desk, mine)]).toEqual([0, 1])
+    expect([rulesOf(desk, its), rulesOf(desk, another)]).toEqual([0, 1])
   }, 90_000)
 
-  it('ends their shells too, and what they wrote to a bot that has not been read', async () => {
+  it('ends its shells too, and what was written on it to a bot that has not been read', async () => {
     const { desk, laptop, node, host } = await paired()
-    await place(desk, node, KIM)
+    await set(desk, node, 'full')
     const work = await withWork(desk.mms, node)
     const shells = fabric.shells(desk)
     const project = desk.mms.projects.openProject(fabric.folder())
@@ -94,25 +90,25 @@ describe('a device given to somebody else with Full', () => {
     await service.chatSend({ botId: bot.id, text: 'Look at this.', clientRequestId: 'one', from: { node } })
     expect(service.waitingFrom([node])).toBe(1)
 
-    expect(await wouldEnd(desk, node, SAM)).toEqual({ ...WORK, messages: 2, terminals: 1 })
-    await place(desk, node, SAM)
+    expect(await wouldEnd(desk, { device: node, level: 'read' })).toEqual({ ...WORK, messages: 2, terminals: 1 })
+    await set(desk, node, 'read')
     expect(shells.map((shell) => shell.pty.killed)).toEqual([true])
     await vi.waitFor(() => expect(service.waitingFrom([node])).toBe(0), { timeout: 15_000 })
     work.finish()
     await work.ended()
   }, 90_000)
 
-  it('takes its own way to this computer’s SSH server from it, for good, and nobody else’s', async () => {
+  it('loses its own way to this computer’s SSH server for good, and no other device does', async () => {
     const { desk, node } = await paired()
-    await place(desk, node, KIM)
+    await set(desk, node, 'full')
     const net = desk.mms.net as unknown as { config: { editorSystemSshNodes?: NodeId[] }; saveConfig(): void }
     const other = newId('node')
     net.config = { ...net.config, editorSystemSshNodes: [node, other] }
     const save = vi.spyOn(net, 'saveConfig')
-    await desk.dispatch('people.change', { person: personHere(desk, node).id, name: 'Kim L' }, true)
+    await set(desk, node, 'full')
     expect(net.config.editorSystemSshNodes).toEqual([node, other])
-    await place(desk, node, SAM)
-    await place(desk, node, ME)
+    await set(desk, node, 'read')
+    await set(desk, node, 'full')
     expect(net.config.editorSystemSshNodes).toEqual([other])
     expect(save).toHaveBeenCalledTimes(1)
     vi.restoreAllMocks()
@@ -120,121 +116,118 @@ describe('a device given to somebody else with Full', () => {
 
   it('there and back again brings nothing back, also while the device is away', async () => {
     const { desk, laptop, node } = await paired()
-    own(desk, node)
+    await set(desk, node, 'full')
     const work = await withWork(desk.mms, node)
     await fabric.away(laptop)
-    await place(desk, node, KIM)
-    await place(desk, node, ME)
+    await set(desk, node, 'off')
+    await set(desk, node, 'full')
     work.finish()
     await work.ended()
-    expect(personHere(desk, node).id).toBe(ME)
+    expect(modeHere(desk, node).level).toBe('full')
     expect(endsOf(desk.mms, [node])).toEqual(NOTHING)
     expect(jobs(desk).map(([enabled]) => enabled)).toEqual([false])
   }, 90_000)
 
-  it('keeps what is going when nobody else gets it: a new name, a first answer, a new connection', async () => {
+  it('keeps what is going while it has Full: the same mode again, a new connection', async () => {
     const { desk, laptop, node, host } = await paired()
-    // As a device paired before there were people: it may do all it could, and nobody was asked whose it is.
-    const { db } = peopleOf(desk.mms) as unknown as { db: { database: { exec(sql: string): void } } }
-    peopleOf(desk.mms).forget([node])
-    db.database.exec(`INSERT INTO net_person(id,name,level) VALUES('${node}','','full'); INSERT INTO net_node_person(node,person) VALUES('${node}','${node}')`)
-    peopleOf(desk.mms).reread()
+    await set(desk, node, 'full')
     const work = await withWork(desk.mms, node)
     const thread = desk.mms.threads.createThread('Plan').id
     expect(await rename(laptop, host, thread, 'First', 'key-1')).toBe('answered')
 
-    expect(await wouldEnd(desk, node, KIM)).toEqual(NOTHING)
-    await place(desk, node, KIM)
-    const { id } = personHere(desk, node)
-    await desk.dispatch('people.change', { person: id, name: 'Kim L' }, true)
-    await place(desk, node, id)
+    expect(await wouldEnd(desk, { device: node, level: 'full' })).toEqual(NOTHING)
+    await set(desk, node, 'full')
     await fabric.away(laptop)
     await fabric.back(laptop)
     await fabric.connect(laptop, host)
 
     expect(endsOf(desk.mms, [node])).toEqual(WORK)
-    // The same person asks again after a lost answer, and has it.
+    // It asks again after a lost answer, and has it.
     expect(await rename(laptop, host, thread, 'First', 'key-1')).toBe('answered')
     work.finish()
+    // A reader has nothing going that another choice of projects would end.
+    await set(desk, node, 'read')
+    await work.ended()
+    expect(await wouldEnd(desk, { device: node, level: 'read', projects: [null] })).toEqual(NOTHING)
   }, 90_000)
 
-  it('a message whose files are still being copied never starts, to a thread or a bot, also when the device came back', async () => {
+  it('a message whose files are still being copied never starts, to a thread or a bot', async () => {
     const { desk, laptop, node, host } = await paired()
-    await place(desk, node, KIM)
-    const kim = personHere(desk, node).id
+    await set(desk, node, 'full')
     const work = await withWork(desk.mms, node)
     const ask = (method: string, params: Record<string, unknown>) => {
       const key = newId('rpc')
       return laptop.mms.netEngine.client(host).rpc(method, { ...params, clientRequestId: key }, { id: newId('rpc') as RpcId, idem: key, deadlineMs: 10_000 })
     }
-    const people = peopleOf(desk.mms)
-    /** Kim's other device, so Kim stays known while this one is Sam's. */
-    people.place([newId('node')], kim)
-    const thereAndBack = () => { people.place([node], SAM); people.place([node], kim) }
+    const lower = () => give(desk, node, 'read')
 
     const { threads, runEngine } = desk.mms
     const thread = threads.createThread('Files').id
     const dir = threads.getThreadDir(thread)
     // The copy begins by asking where it goes.
-    vi.spyOn(threads, 'getThreadDir').mockImplementation((id) => { if (id === thread) thereAndBack(); return dir })
+    vi.spyOn(threads, 'getThreadDir').mockImplementation((id) => { if (id === thread) lower(); return dir })
     const file = { name: 'a.txt', data: Buffer.from('hi').toString('base64') }
     const write = () => ask(routedNetMethod('orchestrator.send'), { threadId: thread, content: 'Read this.', mode: 'agent', files: [file] })
     await expect(write()).rejects.toMatchObject({ code: 'outcome_uncertain' })
     vi.restoreAllMocks()
-    expect([runEngine.listRuns(thread), desk.mms.orchestrator.listQueue(thread)]).toEqual([[], []])
-    // One sent since does start.
+    expect([runEngine.listRuns(thread).filter(({ startedAt }) => startedAt), desk.mms.orchestrator.listQueue(thread)]).toEqual([[], []])
+    // One sent once it has Full again does start.
+    give(desk, node, 'full')
     await expect(write()).resolves.toMatchObject({ ok: true })
-    expect(runEngine.listRuns(thread)).toHaveLength(1)
+    expect(runEngine.listRuns(thread).filter(({ status }) => status !== 'cancelled')).toHaveLength(1)
     work.finish()
 
     const { service } = desk.mms.personalBots!
     const { bot } = await service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Alpha', description: 'Helps.', clientRequestId: 'make-alpha' })
     const stage = async () => ((await ask('bots.stage', { botId: bot.id, offset: 0, dataB64: file.data, name: file.name, size: 2 })) as { stage: string }).stage
     const send = (staged: string) => ask('bots.chat.send', { botId: bot.id, text: 'Read this.', staged: [staged] })
-    const accept = vi.spyOn(service as unknown as { startAfterSend(): Promise<void> }, 'startAfterSend').mockResolvedValue()
     const { engine } = service as unknown as { engine: { filesFolder(botId: string): string } }
     const folder = engine.filesFolder(bot.id)
     const staged = await stage()
     let taken = false
     const accepted = service.chatAccept.bind(service)
     vi.spyOn(service, 'chatAccept').mockImplementation((input) => { taken = true; return accepted(input) })
-    const copying = vi.spyOn(engine, 'filesFolder').mockImplementation(() => { if (taken) thereAndBack(); taken = false; return folder })
+    const copying = vi.spyOn(engine, 'filesFolder').mockImplementation(() => { if (taken) lower(); taken = false; return folder })
     await expect(send(staged)).rejects.toMatchObject({ code: 'outcome_uncertain' })
     copying.mockRestore()
-    expect(accept).not.toHaveBeenCalled()
+    // It is in the chat, and no turn takes it.
+    await vi.waitFor(() => expect(service.waitingFrom([node])).toBe(0), { timeout: 15_000 })
+    expect(desk.mms.runEngine.store.listNonTerminalRuns().filter((run) => run.starter === node && run.threadId !== thread)).toEqual([])
+    const began = vi.spyOn(service as unknown as { startAfterSend(): Promise<void> }, 'startAfterSend').mockResolvedValue()
 
-    // A file sent ahead goes with the person who sent it.
+    // A file sent ahead goes with the access it was sent with.
+    give(desk, node, 'full')
     const left = await stage()
-    await place(desk, node, SAM)
+    lower()
+    give(desk, node, 'full')
     await expect(send(left)).rejects.toMatchObject({ details: { reason: 'stage_not_found' } })
     await expect(send(await stage())).resolves.toMatchObject({ message: { text: 'Read this.' } })
+    expect(began).toHaveBeenCalledTimes(1)
     vi.restoreAllMocks()
   }, 90_000)
 
-  it('takes back the browser tabs they had taken over', async () => {
+  it('gives back the browser tabs it had taken over', async () => {
     const { desk, node } = await paired()
-    await place(desk, node, KIM)
+    await set(desk, node, 'full')
     const released = [desk.mms.bridge.botViews, desk.mms.bridge.threadViews].map((views) => vi.spyOn(views, 'releaseNode'))
-    await desk.dispatch('people.change', { person: personHere(desk, node).id, name: 'Kim L' }, true)
+    await set(desk, node, 'full')
     expect(released.map((each) => each.mock.calls)).toEqual([[], []])
-    await place(desk, node, SAM)
+    await set(desk, node, 'read')
     expect(released.map((each) => each.mock.calls)).toEqual([[[node]], [[node]]])
     vi.restoreAllMocks()
   }, 90_000)
 
-  it.each<[string, Whose, Whose]>([
-    ['owner to guest', ME, KIM],
-    ['guest to guest', KIM, SAM]
-  ])('%s: a request sent again is neither answered nor run, and a new one is', async (_who, from, to) => {
+  it('there and back again, a request sent once more is run no second time', async () => {
     const { desk, laptop, node, host } = await paired()
-    await place(desk, node, from)
+    await set(desk, node, 'full')
     const thread = desk.mms.threads.createThread('Plan').id
     const name = () => desk.mms.threads.getThread(thread)!.name
-    expect(await rename(laptop, host, thread, 'Theirs', 'key-1')).toBe('answered')
+    expect(await rename(laptop, host, thread, 'Its own', 'key-1')).toBe('answered')
     await desk.dispatch('threads.rename', { threadId: thread, name: 'Since then' })
 
-    await place(desk, node, to)
-    expect(await rename(laptop, host, thread, 'Theirs', 'key-1')).toBe('outcome_uncertain')
+    await set(desk, node, 'off')
+    await set(desk, node, 'full')
+    expect(await rename(laptop, host, thread, 'Its own', 'key-1')).toBe('answered')
     expect(name()).toBe('Since then')
     expect(await rename(laptop, host, thread, 'Next', 'key-2')).toBe('answered')
     expect(name()).toBe('Next')

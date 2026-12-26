@@ -320,71 +320,9 @@ describe('phone speech methods', () => {
     }
     expect(await asked(phone)).toEqual({ node: phone.node, computer: false })
     expect(await asked(computer)).toEqual({ node: computer.node, computer: true })
-    // The owner's own are named so; without a way to tell, nobody is the owner.
-    const mine = phoneSpeechMethods(relay, (node) => node === computer.node, (node) => node === phone.node).find((row) => row.method === 'speech.options')!
-    expect(await asked(phone, mine)).toEqual({ node: phone.node, computer: false, owner: true })
-    expect(await asked(computer, mine)).toEqual({ node: computer.node, computer: true })
     // Without a way to tell, every caller counts as a computer, so the window never sends a request on.
     const unsure = phoneSpeechMethods(relay).find((row) => row.method === 'speech.options')!
     expect(await asked(phone, unsure)).toEqual({ node: phone.node, computer: true })
-  })
-
-  it("says a recording is voice chat only for the owner's own devices, so nobody else's words get the owner's learned names", async () => {
-    const relay = new SpeechRelay(new ManualClock())
-    const guest = { node: newId('node') as NodeId, user: phone.user }
-    const taken = async (caller: typeof phone, isOwners?: (node: string) => boolean) => {
-      const listen = phoneSpeechMethods(relay, undefined, isOwners).find((row) => row.method === 'speech.listen')!
-      const waiting = nextJobs(relay)
-      const answer = listen.handle({ upload: `rec_${caller.node.slice(-12)}${isOwners ? 1 : 2}`, mimeType: 'audio/webm', voice: true }, context({ caller }))
-      const { jobs } = await waiting
-      const job = relay.take('window-a', jobs[0].id)
-      relay.finish('window-a', jobs[0].id, { ok: true, text: '' })
-      await answer
-      return job?.params
-    }
-    const owners = (node: string) => node === phone.node
-    expect(await taken(phone, owners)).toEqual({ mimeType: 'audio/webm', voice: true })
-    expect(await taken(guest, owners)).toEqual({ mimeType: 'audio/webm' })
-    expect(await taken(phone)).toEqual({ mimeType: 'audio/webm' })
-  })
-
-  it("sends nothing more of the owner's recording once its device is somebody else's: not words, not the text, not on asking again", async () => {
-    for (const moment of ['words', 'text', 'again', 'again, still theirs'] as const) {
-      const relay = new SpeechRelay(new ManualClock())
-      let mine = true
-      const listen = phoneSpeechMethods(relay, undefined, () => mine).find((row) => row.method === 'speech.listen')!
-      const sent: unknown[] = []
-      const ask = () => listen.handle({ upload: 'rec_moves1234', mimeType: 'audio/webm' }, context({ progress: (data) => void sent.push(data) }))
-      const waiting = nextJobs(relay)
-      const answer = ask()
-      const { jobs } = await waiting
-      expect(relay.take('window-a', jobs[0].id)?.from).toMatchObject({ owner: true })
-      const words = { type: 'words', settled: 'Xorblatt', open: '' }
-      await relay.progress('window-a', jobs[0].id, words)
-      if (moment.startsWith('again')) {
-        relay.finish('window-a', jobs[0].id, { ok: true, text: 'Xorblatt' })
-        expect(await answer).toEqual({ ok: true, text: 'Xorblatt' })
-      }
-      if (moment === 'again, still theirs') {
-        expect(await ask()).toEqual({ ok: true, text: 'Xorblatt' })
-        relay.shutdown()
-        continue
-      }
-      mine = false
-      if (moment === 'words') await relay.progress('window-a', jobs[0].id, { ...words, settled: 'Xorblatt again' })
-      if (moment === 'text') relay.finish('window-a', jobs[0].id, { ok: true, text: 'Xorblatt' })
-      const last = moment === 'again' ? ask() : answer
-      let told = false
-      void last.then(() => { told = true })
-      await new Promise((resolve) => setImmediate(resolve))
-      // Not before the device sent all of it: an older one would send it again.
-      expect(told, moment).toBe(false)
-      await call(relay, 'speech.upload', { upload: 'rec_moves1234', at: 0, data: '', end: true }, context())
-      expect(await last, moment).toMatchObject({ ok: false, code: 'failed', stopped: true })
-      expect(JSON.stringify(await last), moment).not.toContain('Xorblatt')
-      expect(sent, moment).toEqual([words])
-      relay.shutdown()
-    }
   })
 
   it('gives a phone that comes back words and a text without a learned name that was taken away meanwhile', async () => {
@@ -394,7 +332,7 @@ describe('phone speech methods', () => {
     for (const kept of [true, false]) {
       const relay = new SpeechRelay(new ManualClock())
       let learned: typeof names = names
-      const listen = phoneSpeechMethods(relay, undefined, () => true, () => learned).find((row) => row.method === 'speech.listen')!
+      const listen = phoneSpeechMethods(relay, undefined, () => learned).find((row) => row.method === 'speech.listen')!
       const sent: unknown[] = []
       // The first link breaks before anything arrives.
       const ask = (progress: (data: unknown) => void) => listen.handle({ upload: 'rec_learned12', mimeType: 'audio/webm', voice: true }, context({ progress }))
@@ -606,7 +544,7 @@ describe('recordings transcribed while they are made', () => {
 
   it('takes no more sound than a window may leave unread, and more once it reads', async () => {
     const { relay, id } = await listening()
-    relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false, () => 'other')
+    relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false)
     let taken = false
     const next = send(relay, PHONE_SPEECH_MAX_UNREAD_BYTES, [1]).then(() => { taken = true })
     await flush()
@@ -619,7 +557,7 @@ describe('recordings transcribed while they are made', () => {
 
   it.each([['in the middle', undefined], ['at the end', true]] as const)('answers a piece %s after a while though the window reads nothing, so the link does not seem broken', async (_name, end) => {
     const { relay, clock, id } = await listening()
-    void relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false, () => 'other')
+    void relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false)
     const last = send(relay, PHONE_SPEECH_MAX_UNREAD_BYTES, [1], end)
     // The window reads no more after the end, so it never makes room then.
     if (end) expect(await relay.audio('window-a', id, 0)).toMatchObject({ end: true })

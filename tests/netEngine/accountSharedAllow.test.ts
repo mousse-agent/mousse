@@ -2,7 +2,7 @@
  * One Allow for chosen computers, on the daemon side (account trust §16): with a helper that lists
  * `account-shared-allow`, the card offers the account's other computers ("Also allow on") and Allow names the ticked
  * ones in `approval.answer {computers}`; a phone another computer allowed (`approval.ended {reason: "allowed", by}`)
- * belongs to nobody here until its owner says whose it is, and a notice names that computer; `account.shared {state: "failed"}`
+ * is Off here until its mode is picked, and a notice names that computer; `account.shared {state: "failed"}`
  * says the other computers still ask; this computer's name goes out with `account.label`; and "Accept phone approvals
  * from your other computers" is `account.accept_shared` / `account.status.acceptShared`. The helper is stubbed at its
  * app channel with the shapes of mousse-net#131 (`feat/account-shared-allow` at 7edaf45); `account.status.sharedAllow` is
@@ -36,7 +36,7 @@ const STUDIO = { identity: 'c1'.repeat(65), kind: 'computer', platform: 'macOS a
 const LAPTOP = { identity: 'd2'.repeat(65), kind: 'computer', platform: 'windows x64', endpoint: 'd2'.repeat(16) }
 const PHONE = { identity: ID, kind: 'client', platform: 'android', endpoint: 'bb'.repeat(16) }
 const ACTIVE = { state: 'active', acceptShared: true }
-const WHOSE = 'me'
+const FULL = { level: 'full' } as const
 const SHARED = ['account-access', 'account-shared-allow']
 const helperError = (code: string) => new NetError('bad_request', code, { details: { helper: code } })
 
@@ -71,7 +71,7 @@ async function setup(options: { replies?: Record<string, Reply>; features?: stri
   }
   const calls: string[] = []
   const port: AccountPort = {
-    place: (identity, whose) => void calls.push(`place ${identity.slice(0, 4)} ${JSON.stringify(whose)}`),
+    give: (identity, access) => void calls.push(`give ${identity.slice(0, 4)} ${JSON.stringify(access)}`),
     label: options.name ?? (() => 'Desk (Work)')
   }
   const account = new EngineAccount(() => undefined)
@@ -106,7 +106,7 @@ describe('Also allow on', () => {
   it('Allow names the ticked computers in approval.answer', async () => {
     const { account, emit, sent } = await setup()
     await emit({ ev: 'approval', ...CARD })
-    await account.answer(REQUEST, 'allow', WHOSE, [STUDIO.endpoint])
+    await account.answer(REQUEST, 'allow', FULL, [STUDIO.endpoint])
     expect(sent('approval.answer')).toEqual([{ request: REQUEST, yes: true, role: GRANT_ROLE, computers: [STUDIO.endpoint] }])
   })
 
@@ -116,7 +116,7 @@ describe('Also allow on', () => {
   ])('Allow names no computers with %s', async (_case, features, computers) => {
     const { account, emit, sent } = await setup({ features })
     await emit({ ev: 'approval', ...CARD })
-    await account.answer(REQUEST, 'allow', WHOSE, computers)
+    await account.answer(REQUEST, 'allow', FULL, computers)
     expect(sent('approval.answer')).toEqual([{ request: REQUEST, yes: true, role: GRANT_ROLE }])
   })
 })
@@ -131,26 +131,26 @@ describe('a Plus that cannot take approvals (helper answers unsupported)', () =>
   it('Allow is sent again without computers, so the phone is still let in here', async () => {
     const { account, emit, sent, calls } = await setup({ replies: unsupported })
     await emit({ ev: 'approval', ...CARD })
-    await account.answer(REQUEST, 'allow', WHOSE, [STUDIO.endpoint, LAPTOP.endpoint])
+    await account.answer(REQUEST, 'allow', FULL, [STUDIO.endpoint, LAPTOP.endpoint])
     expect(sent('approval.answer')).toEqual([
       { request: REQUEST, yes: true, role: GRANT_ROLE, computers: [STUDIO.endpoint, LAPTOP.endpoint] },
       { request: REQUEST, yes: true, role: GRANT_ROLE }
     ])
-    expect(calls).toEqual(['place aaaa "me"'])
+    expect(calls).toEqual(['give aaaa {"level":"full"}'])
     expect(account.approvals()).toEqual([])
   })
 
   it('says calmly that the other computers still ask, and offers them no more in this helper’s run', async () => {
     const { account, emit, sent } = await setup({ replies: unsupported })
     await emit({ ev: 'approval', ...CARD })
-    await account.answer(REQUEST, 'allow', WHOSE, [STUDIO.endpoint])
+    await account.answer(REQUEST, 'allow', FULL, [STUDIO.endpoint])
     expect(account.view().account?.notices).toEqual([
       { id: `shared-${REQUEST}`, kind: 'shared_failed', name: 'Android phone', at: expect.any(Number) }
     ])
     expect(account.view().account?.computers).toBeUndefined()
     // A window still holding the old list: the next Allow names no computers and goes through at once.
     await emit({ ev: 'approval', ...OTHER })
-    await account.answer(OTHER.request, 'allow', WHOSE, [STUDIO.endpoint])
+    await account.answer(OTHER.request, 'allow', FULL, [STUDIO.endpoint])
     expect(sent('approval.answer').at(-1)).toEqual({ request: OTHER.request, yes: true, role: GRANT_ROLE })
     expect(sent('approval.answer')).toHaveLength(3)
   })
@@ -158,7 +158,7 @@ describe('a Plus that cannot take approvals (helper answers unsupported)', () =>
   it('another failure of the Allow naming computers is not retried', async () => {
     const { account, emit, sent } = await setup({ replies: { 'approval.answer': helperError('no_request') } })
     await emit({ ev: 'approval', ...CARD })
-    await expect(account.answer(REQUEST, 'allow', WHOSE, [STUDIO.endpoint])).rejects.toThrow(
+    await expect(account.answer(REQUEST, 'allow', FULL, [STUDIO.endpoint])).rejects.toThrow(
       "This phone isn't waiting anymore."
     )
     expect(sent('approval.answer')).toHaveLength(1)
@@ -182,7 +182,7 @@ describe('a Plus that cannot take approvals (helper answers unsupported)', () =>
       replies: { ...unsupported, 'account.status': () => ({ ...ACTIVE, ...(sharedAllow ? { sharedAllow } : {}) }) }
     })
     await emit({ ev: 'approval', ...CARD })
-    await account.answer(REQUEST, 'allow', WHOSE, [STUDIO.endpoint])
+    await account.answer(REQUEST, 'allow', FULL, [STUDIO.endpoint])
     await emit({ ev: 'account' })
     expect(account.view().account?.computers).toBeUndefined()
     sharedAllow = undefined
@@ -200,7 +200,7 @@ describe('a Plus that cannot take approvals (helper answers unsupported)', () =>
 })
 
 describe('a phone another computer allowed', () => {
-  it('belongs to nobody here until its owner says whose it is, and the notice names the computer', async () => {
+  it('is Off here until its mode is picked, and the notice names the computer', async () => {
     const { account, emit, calls } = await setup()
     await emit({ ev: 'approval', ...CARD })
     await emit({ ev: 'approval.ended', kind: 'account', request: REQUEST, reason: 'allowed', role: 'view', by: STUDIO.endpoint })
@@ -238,7 +238,7 @@ describe('an approval that did not reach the other computers', () => {
   it('account.shared failed leaves a notice naming the phone', async () => {
     const { account, emit } = await setup()
     await emit({ ev: 'approval', ...CARD })
-    await account.answer(REQUEST, 'allow', WHOSE, [STUDIO.endpoint])
+    await account.answer(REQUEST, 'allow', FULL, [STUDIO.endpoint])
     await emit({ ev: 'account.shared', request: REQUEST, state: 'failed', error: 'forbidden' })
     expect(account.view().account?.notices).toEqual([
       { id: `shared-${REQUEST}`, kind: 'shared_failed', name: 'Android phone', at: expect.any(Number) }
@@ -248,7 +248,7 @@ describe('an approval that did not reach the other computers', () => {
   it('account.shared sent reports that Plus received the approval', async () => {
     const { account, emit } = await setup()
     await emit({ ev: 'approval', ...CARD })
-    await account.answer(REQUEST, 'allow', WHOSE, [STUDIO.endpoint])
+    await account.answer(REQUEST, 'allow', FULL, [STUDIO.endpoint])
     await emit({ ev: 'account.shared', request: REQUEST, state: 'sent' })
     expect(account.view().account?.notices).toEqual([
       { id: `shared-${REQUEST}`, kind: 'shared_sent', name: 'Android phone', at: expect.any(Number) }
@@ -330,8 +330,8 @@ describe('the registered handlers', () => {
     const { methods, sent } = await handlers()
     const answer = methods.get('netEngine.account.answer')!
     expect(() => answer.validate({ request: REQUEST, choice: 'not_now', computers: [STUDIO.endpoint] })).toThrow()
-    expect(() => answer.validate({ request: REQUEST, choice: 'allow', whose: WHOSE, computers: ['nothex'] })).toThrow()
-    await answer.handle({}, answer.validate({ request: REQUEST, choice: 'allow', whose: WHOSE, computers: [LAPTOP.endpoint] }), {
+    expect(() => answer.validate({ request: REQUEST, choice: 'allow', access: FULL, computers: ['nothex'] })).toThrow()
+    await answer.handle({}, answer.validate({ request: REQUEST, choice: 'allow', access: FULL, computers: [LAPTOP.endpoint] }), {
       profileId: 'p1'
     })
     expect(sent('approval.answer')).toEqual([{ request: REQUEST, yes: true, role: GRANT_ROLE, computers: [LAPTOP.endpoint] }])

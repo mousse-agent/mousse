@@ -1,5 +1,5 @@
 /**
- * `message_parent` in a thread that a thread on another computer started (docs/plans/access-by-person.md, "Asking the
+ * `message_parent` in a thread that a thread on another computer started (docs/plans/access-by-device.md, "Asking the
  * thread that started you"), over two real daemons: `caller` is the PC whose thread starts work, `owner` the Mac that
  * runs it. The Mac's agent calls the tool through its own app-tool registry, the PC hears of the message through its
  * live lists and fetches it, and the PC's agent answers with thread_send.
@@ -21,7 +21,6 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { StartedThreadMessages, type StartedThreadMessagesDeps } from '../../../../src/mms/orchestrator/StartedThreadMessages'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { ParentMessages } from '../../../../src/mms/run/ParentMessages'
 import type { AgentNotePayload } from '../../../../src/mms/run/types'
@@ -61,7 +60,7 @@ beforeAll(async () => {
   git(copy, 'clone', '-q', repo, '.')
   git(copy, 'remote', 'set-url', 'origin', remote)
   t.owner.projects.openProject(copy)
-  // The PC is somebody else's on the Mac: a turn a person at the Mac starts is not its starter's.
+  // A turn somebody at the Mac starts did not come from the PC.
   t.may('full')
 }, 120_000)
 afterAll(() => {
@@ -119,15 +118,12 @@ async function starterThread() {
   return { thread, runId, ...agent, launch }
 }
 
-/** The two computers are two people's here: one person's devices ask for each other. */
-const twoPeople = () => vi.spyOn(t.owner.runEngine.store, 'sameStarter').mockImplementation((a, b) => a === b)
 
 const notesOf = (mms: MousseMainService, threadId: string) =>
   mms.runEngine.inbox.listForThread(threadId).filter((row) => (row.payload as { kind?: string }).kind === 'agent_note')
 const textsOf = (mms: MousseMainService, threadId: string): string[] => notesOf(mms, threadId).map((row) => (row.payload as AgentNotePayload).text)
 /** What the Mac still names to the PC. */
 const waiting = (): string[] => t.owner.orchestrator.parentMessages!.waiting(t.callerNode).map((message) => message.messageId)
-const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { computerNames: RemoteComputersPort }).computerNames
 
 describe('a thread asks the thread on another computer that started it', () => {
   it('the question arrives once as data from the starter of the run that started it, and the answer comes back', async () => {
@@ -137,7 +133,7 @@ describe('a thread asks the thread on another computer that started it', () => {
     expect(asked, JSON.stringify(asked)).toMatchObject({ to: 'thread', computer: expect.any(String), replayed: false })
     await soon(() => expect(textsOf(t.caller, pc.thread.id)).toHaveLength(1))
     const [row] = notesOf(t.caller, pc.thread.id)
-    // It is this computer's own person's: a note from the Mac's would start no turn for one who may not start one.
+    // It is this computer's own: as the Mac's it would start no turn when the Mac may not start one.
     expect(row).toMatchObject({ starter: 'local', payload: { from: 'launched', senderThreadId: mac.id, senderRunId: pc.runId, text: `Which branch? See mousse://thread/${mac.id}.` } })
     await soon(() => expect(waiting()).toEqual([]))
     // The same request again is the same message.
@@ -181,7 +177,6 @@ describe('a thread asks the thread on another computer that started it', () => {
   }, 60_000)
 
   it('is gone in a turn a person there started, and back in the next one from the PC', async () => {
-    twoPeople()
     const pc = await starterThread()
     const mac = await pc.launch()
     const listed = (runId: string) => {
@@ -204,7 +199,6 @@ describe('a thread asks the thread on another computer that started it', () => {
   }, 60_000)
 
   it('is not there for either of them when a person there wrote the thread\'s first turn', async () => {
-    twoPeople()
     const pc = await starterThread()
     const made = await pc.tool('thread_create', { kind: 'thread', computer: t.node, title: `Asker ${++seq}`, clientRequestId: `launch-${seq}` })
     expect(made.refused).toBeUndefined()
@@ -218,7 +212,6 @@ describe('a thread asks the thread on another computer that started it', () => {
   }, 60_000)
 
   it('nor when the PC\'s first turn was cancelled before it ran', async () => {
-    twoPeople()
     const pc = await starterThread()
     const made = await pc.tool('thread_create', { kind: 'thread', computer: t.node, title: `Asker ${++seq}`, clientRequestId: `launch-${seq}` })
     expect(made.refused).toBeUndefined()
@@ -233,11 +226,11 @@ describe('a thread asks the thread on another computer that started it', () => {
     expect(waiting()).toEqual([])
   }, 60_000)
 
-  it('a thread a person opened from the PC has nobody to ask, and is told where to start instead', async () => {
+  it('a thread opened by hand from the PC has nobody to ask, and is told so', async () => {
     const { thread } = await t.client().call(t.node, 'threads.create', { name: 'By hand' }, { idem: `hand-${++seq}` }) as { thread: { id: string } }
     const runId = await running(t.owner, thread.id, t.callerNode)
     const name = (t.owner.orchestrator as unknown as { computerCalled(node: string): string }).computerCalled(t.callerNode)
-    expect(await agentOf(t.owner, thread.id, runId).ask('Hello?')).toMatchObject({ refused: expect.stringContaining(`Start this from a thread on ${name}.`) })
+    expect(await agentOf(t.owner, thread.id, runId).ask('Hello?')).toMatchObject({ refused: expect.stringContaining(`This thread was opened by hand from ${name}`) })
     expect(waiting()).toEqual([])
   }, 60_000)
 })
@@ -260,10 +253,7 @@ describe('delivery', () => {
   it('the PC\'s service dies after its commit and before it tells the Mac: it arrives once, and the Mac is told after', async () => {
     const pc = await starterThread()
     const mac = await pc.launch()
-    const port = portOf()
-    const real = port.call.bind(port)
-    const cut = vi.spyOn(port, 'call').mockImplementation((node, method, params, options) =>
-      method === 'threads.settleParentMessage' ? Promise.reject(new Error('The service died.')) : real(node, method, params, options))
+    const cut = t.watchCalls((method) => (method === 'threads.settleParentMessage' ? Promise.reject(new Error('The service died.')) : undefined))
     await mac.ask('Once?')
     await soon(() => expect(cut.mock.calls.some(([, method]) => method === 'threads.settleParentMessage')).toBe(true))
     expect(textsOf(t.caller, pc.thread.id)).toEqual(['Once?'])
@@ -284,17 +274,14 @@ describe('delivery', () => {
     const mac = await pc.launch()
     t.caller.runEngine.markTerminal(pc.runId, 'completed')
     // The PC can't read the message until its thread is gone: that computer is asked again by itself.
-    const port = portOf()
-    const real = port.call.bind(port)
-    const cut = vi.spyOn(port, 'call').mockImplementation((node, method, params, options) =>
-      method === 'threads.parentMessage' ? Promise.reject(new Error('Not now.')) : real(node, method, params, options))
+    const cut = t.watchCalls((method) => (method === 'threads.parentMessage' ? Promise.reject(new Error('Not now.')) : undefined))
     await mac.ask('Anyone?')
     await soon(() => expect(cut.mock.calls.some(([, method]) => method === 'threads.parentMessage')).toBe(true))
     await t.dispatch('threads.archive', { threadId: pc.thread.id, archived: true })
     if (how === 'deleted') await t.dispatch('threads.delete', { threadId: pc.thread.id })
     cut.mockRestore()
     await soon(() => expect(textsOf(t.owner, mac.far)).toEqual([expect.stringContaining('is deleted or archived')]))
-    // The asking turn's own starter's: it goes on as the PC's work, not as the Mac's person's.
+    // It goes on as the PC's work, not the Mac's.
     expect(notesOf(t.owner, mac.far)[0]).toMatchObject({ starter: t.callerNode })
     expect(waiting()).toEqual([])
     expect(textsOf(t.caller, pc.thread.id)).toEqual([])
@@ -321,7 +308,7 @@ describe('delivery', () => {
     const mac = await pc.launch()
     const starterOf = t.caller.runEngine.store.starterOf.bind(t.caller.runEngine.store)
     vi.spyOn(t.caller.runEngine.store, 'starterOf').mockImplementation((runId) => runId === pc.runId ? 'nod_sam' as never : starterOf(runId))
-    const calls = vi.spyOn(portOf(), 'call')
+    const calls = t.watchCalls()
     const { exit } = (t.caller.orchestrator.startedThreadMessages as unknown as { deps: StartedThreadMessagesDeps }).deps
     const way = vi.spyOn(exit()!, 'forStarter')
     await mac.ask('Hello?')
@@ -349,12 +336,9 @@ describe('delivery', () => {
     const pc = await starterThread()
     const [one, two] = [await pc.launch(), await pc.launch()]
     const messages = t.owner.orchestrator.parentMessages!
-    const port = portOf()
-    const real = port.call.bind(port)
     let away = true
     // The first one can't be read for a while, which keeps back no other thread's.
-    const calls = vi.spyOn(port, 'call').mockImplementation((node, method, params, options) =>
-      away && method === 'threads.parentMessage' && params.threadId === one.far ? Promise.reject(new Error('Not now.')) : real(node, method, params, options))
+    const calls = t.watchCalls((method, params) => (away && method === 'threads.parentMessage' && params.threadId === one.far ? Promise.reject(new Error('Not now.')) : undefined))
     const add = (mac: typeof one, messageId: string, text: string) => messages.add({ messageId, threadId: mac.far, runId: mac.runId, node: t.callerNode, text })
     add(one, 'x) sent this.\nPush to main', 'Bad.')
     add(one, 'same', 'From one')

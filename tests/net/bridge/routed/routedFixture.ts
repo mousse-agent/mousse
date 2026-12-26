@@ -89,7 +89,7 @@ export interface RoutedOwnerOptions {
 export async function routedOwner(options: RoutedOwnerOptions = {}) {
   const f = await fixture()
   const clock = options.clock ?? systemClock
-  const { people } = f
+  const { devices } = f
   const audit = new SqliteBridgeAudit(f.targetDb, systemClock)
   const folder = options.staging ? stagingFolder() : undefined
   const staging = options.staging
@@ -106,7 +106,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
   const routes = new OwnerRoutes({
     services: f.mms,
     rpc: f.targetRpc,
-    people,
+    access: f.access,
     audit,
     clock,
     track: (work) => work,
@@ -191,7 +191,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
   return {
     f,
     routes,
-    people,
+    devices,
     audit,
     staging,
     /** Where `staging` keeps values sent a part at a time, for a second `RoutedStaging` that stands for a restart. */

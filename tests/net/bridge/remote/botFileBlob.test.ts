@@ -83,7 +83,7 @@ async function owner(options: { reply?: string } = {}) {
   const reads: BotFileRead[] = []
   new EngineHost(link.inbound, {
     gate: () => undefined,
-    allowed: () => ({ level: 'full', isMe: true }),
+    level: () => 'full',
     check: () => undefined,
     caller: () => ({ node: device, grant: '1' }),
     revoked: () => new AbortController().signal,
@@ -190,7 +190,7 @@ function hostServing(read: Omit<BotFileRead, 'release'> & { release: () => void 
     } as never,
     {
       gate: () => undefined,
-      allowed: () => ({ level: 'full', isMe: true }),
+      level: () => 'full',
       caller: () => ({}) as never,
       name: () => 'Owner',
       botFile: async () => read

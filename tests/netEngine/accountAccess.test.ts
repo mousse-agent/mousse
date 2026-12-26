@@ -3,8 +3,8 @@
  * the other one's owner gives it. Two engines.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import type { AskedLevel, Level } from '../../src/shared/people'
-import { give, personHere } from '../access/people'
+import type { AskedLevel, Level } from '../../src/shared/access'
+import { give, modeHere } from '../access/modes'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
 import { Account, computer, device, fabricOf, leavesUnused, peersOf, sleep, stored } from './linkStateKit'
 
@@ -37,7 +37,7 @@ const has = (on: Computer, other: Computer, level: Level) => eventually(() => ex
 async function answers(on: Computer, other: Computer, yes: boolean) {
   await eventually(() => expect(asks(on)).toHaveLength(1))
   const { request, level } = asks(on)[0]!
-  await on.dispatch('netEngine.access.answer', { node: nodeOf(on, other), request, yes, ...(yes ? { whose: { name: 'Kim', level } } : {}) }, true)
+  await on.dispatch('netEngine.access.answer', { node: nodeOf(on, other), request, yes, ...(yes ? { access: { level } } : {}) }, true)
 }
 
 async function signedIn(name: string): Promise<{ desk: Computer; attic: Computer; account: Account }> {
@@ -109,10 +109,10 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
       await has(desk, attic, level)
       expect(here(attic, desk)).toMatchObject({ level })
     }
-    // A request for what its owner gives without being asked is over.
+    // A request for what is given without being asked is over.
     await ask(desk, attic, 'full')
     await eventually(() => expect(asks(attic)).toHaveLength(1))
-    await attic.dispatch('netEngine.access.let', { node: nodeOf(attic, desk), whose: personHere(attic, nodeOf(attic, desk)).id }, true)
+    await attic.dispatch('deviceAccess.set', { device: nodeOf(attic, desk), level: 'read' }, true)
     await has(desk, attic, 'read')
     give(attic, nodeOf(attic, desk), 'full')
     await has(desk, attic, 'full')
@@ -156,7 +156,7 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
     })
   })
 
-  it('paired by hand before and ended by the other one, comes back as nobody\'s until its owner says whose it is', async () => {
+  it('paired by hand before and ended by the other one, comes back Off until its mode is picked', async () => {
     const desk = await computer(fabric, 'hand-desk'), attic = await computer(fabric, 'hand-attic')
     await fabric.pair(attic, desk)
     expect(await opens(attic, desk)).toBeTruthy()
@@ -165,7 +165,7 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
     accounts.push(new Account(fabric.network, [desk, attic]))
     await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account', state: 'connected' }))
     await has(attic, desk, 'off')
-    expect(personHere(desk, nodeOf(desk, attic))).toMatchObject({ name: '', level: 'off' })
+    expect(modeHere(desk, nodeOf(desk, attic))).toMatchObject({ level: 'off' })
     await expect(opens(attic, desk)).rejects.toBeDefined()
     give(desk, nodeOf(desk, attic), 'full')
     await has(attic, desk, 'full')

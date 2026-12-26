@@ -13,7 +13,7 @@
  */
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import { peopleOf } from '../access/people'
+import { modesOf } from '../access/modes'
 import type { NetEngineDirectInvite } from '../../src/shared/netEngine/local'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { Fabric, deviceState, eventually, rowFor, type Computer } from './checks/harness'
@@ -59,17 +59,17 @@ async function requestOf(owner: Computer, caller: Computer): Promise<string> {
   return request
 }
 
-/** Whose `node` is on `on`, if anybody said. */
-const whoIs = (on: Computer, node: NodeId | undefined) =>
-  node && peopleOf(on.mms).known(node) ? peopleOf(on.mms).personOf(node) : undefined
+/** GivenAccess `node` is on `on`, if anybody said. */
+const modeOf = (on: Computer, node: NodeId | undefined) =>
+  node && modesOf(on.mms).has(node) ? modesOf(on.mms).of(node) : undefined
 
 function peersOf(on: Computer) {
   return (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
 }
 
 /** The pairing's port of on, to make one of its writes fail. */
-function portOf(on: Computer): { place?: (node: NodeId, whose: unknown) => void } {
-  return (on.mms.netEngine as unknown as { started: { pairing: { port: { place?: (node: NodeId, whose: unknown) => void } } } })
+function portOf(on: Computer): { give?: (node: NodeId, access: unknown) => void } {
+  return (on.mms.netEngine as unknown as { started: { pairing: { port: { give?: (node: NodeId, access: unknown) => void } } } })
     .started.pairing.port
 }
 
@@ -85,8 +85,8 @@ const loosely = (code: string): string => code.replace(/-/g, ' ').toLowerCase().
 const typo = (code: string, at: number): string =>
   code.slice(0, at) + (code[at] === 'Z' ? 'Y' : 'Z') + code.slice(at + 1)
 
-const KIM = { name: 'Kim', level: 'read' } as const
-const SAM = { name: 'Sam', level: 'full' } as const
+const READ = { level: 'read' } as const
+const FULL = { level: 'full' } as const
 
 describe('Pair with IP', { timeout: 120_000 }, () => {
   const fabric = new Fabric()
@@ -107,7 +107,7 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     expect(await owner.dispatch('netEngine.invite.code', { invitation: shown.invitation }, true)).toEqual({ code: shown.code })
   })
 
-  it('shows a first-time device as paired only once its grant commits, as whose its Allow says', async () => {
+  it('shows a first-time device as paired only once its grant commits, with the mode its Allow picked', async () => {
     fabric.network.holdCommits = true
     const owner = await computer(fabric, 'ip-owner'),
       caller = await computer(fabric, 'ip-caller')
@@ -121,7 +121,7 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     await eventually(() => expect(joinOf(caller, join)).toMatchObject({ step: 'awaiting_approval' }))
     expect(joinOf(caller, join)!.shortId).toBe(approval.device)
 
-    await owner.dispatch('netEngine.approve', { request, yes: true, whose: KIM }, true)
+    await owner.dispatch('netEngine.approve', { request, yes: true, access: READ }, true)
     // The helper is told one role, whatever the level.
     expect(sent(owner, 'approval.answer')).toEqual([expect.objectContaining({ request, yes: true, role: 'work' })])
     await eventually(() => expect(status(owner).directs?.[0]?.enrolled).toMatchObject({ name: expect.any(String) }))
@@ -133,7 +133,7 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     await eventually(() => expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' }))
     const node = rowFor(owner, caller)!.localId
     expect(status(owner).directs?.[0]?.enrolled?.node).toBe(node)
-    expect(whoIs(owner, node)).toMatchObject(KIM)
+    expect(modeOf(owner, node)).toMatchObject(READ)
     await eventually(() => {
       expect(joinOf(caller, join)?.done).toBeDefined()
       expect(rowFor(caller, owner)).toMatchObject({ state: 'connected', ways: 'out', receipt: shown.invitation })
@@ -155,10 +155,10 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
       caller.fake!.hold('dial')
       const shown = await invite(owner)
       await typeIn(caller, shown, shown.code)
-      await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, whose: KIM }, true)
+      await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: READ }, true)
       await eventually(() => expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' }))
       const node = rowFor(owner, caller)!.localId
-      expect(whoIs(owner, node)).toMatchObject(KIM)
+      expect(modeOf(owner, node)).toMatchObject(READ)
       // Served on that connection: Connected, never Offline until something restarts.
       await eventually(() => expect(deviceState(owner, node)).toBe('connected'))
       // And the device's own calls go through on it.
@@ -174,13 +174,13 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
       caller = await computer(fabric, 'ip-twice-caller')
     // As at the helper, a dial while that connection is up opens no other.
     caller.fake!.hold('dial')
-    for (const whose of [SAM, KIM]) {
+    for (const access of [FULL, READ]) {
       const shown = await invite(owner)
       await typeIn(caller, shown, shown.code)
-      await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, whose }, true)
+      await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access }, true)
       await eventually(() => {
         expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' })
-        expect(whoIs(owner, rowFor(owner, caller)!.localId)).toMatchObject(whose)
+        expect(modeOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(access)
         expect(rowFor(caller, owner)).toMatchObject({ state: 'connected', ways: 'out', receipt: shown.invitation })
         expect(deviceState(owner, rowFor(owner, caller)!.localId)).toBe('connected')
         expect(caller.mms.netEngine.online(rowFor(caller, owner)!.localId)).toBe(true)
@@ -188,42 +188,42 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     }
   })
 
-  it('keeps whose a known device is through a re-pair it cancels, and changes it only when the new grant commits', async () => {
+  it('keeps a known device\'s mode through a re-pair it cancels, and changes it only when the new grant commits', async () => {
     const owner = await computer(fabric, 'ip-again-owner'),
       caller = await computer(fabric, 'ip-again-caller')
     const first = await invite(owner)
     await typeIn(caller, first, first.code)
-    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, whose: SAM }, true)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: FULL }, true)
     await eventually(() => expect(rowFor(owner, caller)).toBeDefined())
     const node = rowFor(owner, caller)!.localId
-    await eventually(() => expect(whoIs(owner, node)).toMatchObject(SAM))
+    await eventually(() => expect(modeOf(owner, node)).toMatchObject(FULL))
 
     fabric.network.holdCommits = true
     const second = await invite(owner)
     await typeIn(caller, second, second.code)
-    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, whose: KIM }, true)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: READ }, true)
     await eventually(() => expect(status(owner).directs?.find((item) => item.invitation === second.invitation)?.enrolled).toBeDefined())
-    // Allowed and enrolled, not committed: it is still whose it was.
-    expect(whoIs(owner, node)).toMatchObject(SAM)
+    // Allowed and enrolled, not committed: it still has the mode it had.
+    expect(modeOf(owner, node)).toMatchObject(FULL)
     owner.fake!.directUndo(caller.fake!)
     await eventually(() =>
       expect(status(owner).directs?.find((item) => item.invitation === second.invitation)).toMatchObject({ ended: 'cancelled' })
     )
-    expect(whoIs(owner, node)).toMatchObject(SAM)
+    expect(modeOf(owner, node)).toMatchObject(FULL)
     expect(rowFor(owner, caller)?.localId).toBe(node)
 
-    // A re-pair that commits is a new pairing (`replace`): a new row, whose its Allow says, and what the old row
+    // A re-pair that commits is a new pairing (`replace`): a new row, with the mode its Allow picked, and what the old row
     // said goes with it.
     const third = await invite(owner)
     await typeIn(caller, third, third.code)
-    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, whose: KIM }, true)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: READ }, true)
     await eventually(() => expect(status(owner).directs?.find((item) => item.invitation === third.invitation)?.enrolled).toBeDefined())
-    expect(whoIs(owner, node)).toMatchObject(SAM)
+    expect(modeOf(owner, node)).toMatchObject(FULL)
     owner.fake!.directCommit(caller.fake!)
     await eventually(() => expect(rowFor(owner, caller)?.localId).not.toBe(node))
     const fresh = rowFor(owner, caller)!.localId
-    await eventually(() => expect(whoIs(owner, fresh)).toMatchObject(KIM))
-    await eventually(() => expect(whoIs(owner, node)).toBeUndefined())
+    await eventually(() => expect(modeOf(owner, fresh)).toMatchObject(READ))
+    await eventually(() => expect(modeOf(owner, node)).toBeUndefined())
   })
 
   it('spends a try for a typo in the secret part, and none for one in the lookup part', async () => {
@@ -246,17 +246,17 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     expect(sent(caller, 'join.direct')).toHaveLength(2)
   })
 
-  it('removes the grant, and writes no row, when whose it is cannot be saved at commit', async () => {
+  it('removes the grant, and writes no row, when its mode cannot be saved at commit', async () => {
     fabric.network.holdCommits = true
     const owner = await computer(fabric, 'ip-closed-owner'),
       caller = await computer(fabric, 'ip-closed-caller')
     const shown = await invite(owner)
     await typeIn(caller, shown, shown.code)
-    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, whose: KIM }, true)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: READ }, true)
     await eventually(() => expect(status(owner).directs?.[0]?.enrolled).toBeDefined())
     const port = portOf(owner)
-    const place = port.place
-    port.place = () => {
+    const { give } = port
+    port.give = () => {
       throw new Error('disk full')
     }
     const release = owner.fake!.hold('grant.remove')
@@ -267,7 +267,7 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
       await pairingOf(owner).reconcileGrants()
       expect(rowFor(owner, caller)).toBeUndefined()
     } finally {
-      port.place = place
+      port.give = give
       release()
     }
     // Settled: the helper removed the grant, and the kept Allow went with it.
@@ -285,7 +285,7 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
       caller = await computer(fabric, 'ip-reused-caller')
     const shown = await invite(owner)
     await typeIn(caller, shown, shown.code)
-    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, whose: KIM }, true)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: READ }, true)
     await eventually(() => expect(status(owner).directs?.[0]?.enrolled).toBeDefined())
     const peers = peersOf(owner)
     const live = peers.directChoicesOf(shown.invitation)[0]!
@@ -293,13 +293,13 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     // another device, and found first.
     const previous = 'ab'.repeat(32)
     peers.dropDirectChoice(live.request)
-    peers.addDirectChoice({ request: 'r-previous', invitation: 'i-previous', identity: previous, name: 'Previous device', whose: SAM })
+    peers.addDirectChoice({ request: 'r-previous', invitation: 'i-previous', identity: previous, name: 'Previous device', access: FULL })
     peers.setDirectChoiceGrant('r-previous', live.grant!)
-    peers.addDirectChoice({ request: live.request, invitation: live.invitation, identity: live.identity, name: live.name, whose: KIM })
+    peers.addDirectChoice({ request: live.request, invitation: live.invitation, identity: live.identity, name: live.name, access: READ })
     peers.setDirectChoiceGrant(live.request, live.grant!)
     owner.fake!.directCommit(caller.fake!)
     await eventually(() => expect(rowFor(owner, caller)).toBeDefined())
-    expect(whoIs(owner, rowFor(owner, caller)?.localId)).toMatchObject(KIM)
+    expect(modeOf(owner, rowFor(owner, caller)?.localId)).toMatchObject(READ)
     expect(peers.all().some((row) => row.endpoint === previous)).toBe(false)
   })
 
@@ -313,17 +313,17 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     await eventually(() => expect(status(owner).approvals[0]).toMatchObject({ state: 'away' }))
     // Two windows answer at once.
     const answers = await Promise.allSettled([
-      owner.dispatch('netEngine.approve', { request, yes: true, whose: KIM }, true),
-      owner.dispatch('netEngine.approve', { request, yes: true, whose: SAM }, true)
+      owner.dispatch('netEngine.approve', { request, yes: true, access: READ }, true),
+      owner.dispatch('netEngine.approve', { request, yes: true, access: FULL }, true)
     ])
     expect(answers.map((answer) => answer.status)).toEqual(['fulfilled', 'rejected'])
     // And once more, later.
-    await expect(owner.dispatch('netEngine.approve', { request, yes: true, whose: SAM }, true)).rejects.toThrow(/Allowed already/)
+    await expect(owner.dispatch('netEngine.approve', { request, yes: true, access: FULL }, true)).rejects.toThrow(/Allowed already/)
     expect(sent(owner, 'approval.answer')).toHaveLength(1)
     expect(status(owner).approvals).toEqual([expect.objectContaining({ request, decision: 'allowed' })])
 
     owner.fake!.directBack(caller.fake!)
     await eventually(() => expect(rowFor(owner, caller)).toBeDefined())
-    await eventually(() => expect(whoIs(owner, rowFor(owner, caller)!.localId)).toMatchObject(KIM))
+    await eventually(() => expect(modeOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(READ))
   })
 })

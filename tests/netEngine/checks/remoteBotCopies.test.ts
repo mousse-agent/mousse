@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
 import { SqliteRemoteBots } from '../../../src/mms/bridge/routed/remoteBotStore'
 import type { RemoteBotRegistry } from '../../../src/mms/bridge/routed/RemoteBotRegistry'
-import { give, own } from '../../access/people'
+import { give } from '../../access/modes'
 import { Fabric, type Computer } from './harness'
 
 describe('bots of another computer on the viewing computer', () => {
@@ -136,7 +136,7 @@ describe('bots of another computer on the viewing computer', () => {
     expect(disk()).toEqual({ feeds: [], chats: [] })
 
     // Let in again: the owner says so, and the bots are listed again without waiting for the next time they are asked for.
-    own(owner, viewerOnOwner)
+    give(owner, viewerOnOwner, 'full')
     await vi.waitFor(() => expect(registry().rows().map((row) => row.botId)).toEqual([keeper]), { timeout: 5_000 })
   }, 120_000)
 })

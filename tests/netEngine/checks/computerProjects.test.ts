@@ -8,7 +8,7 @@ import { bridgeProtocolEvent } from '../../../src/main/mms/protocolEventBridge'
 import { PresentationState } from '../../../src/main/mms/PresentationState'
 import { projectEventFor } from '../../../src/mms/protocol/threadVisibility'
 import type { RemoteListsPort } from '../../../src/mms/protocol/remoteListsPort'
-import { give, own } from '../../access/people'
+import { give } from '../../access/modes'
 import { eventually, pairProfiles, type Pair } from './harness'
 
 describe('a computer\'s project list state reaches the windows of another', () => {
@@ -40,7 +40,7 @@ describe('a computer\'s project list state reaches the windows of another', () =
     }, 30_000)
   }, 90_000)
 
-  it('somebody turned Off on the owner has its lists fail at once as refused, with no Devices revision', async () => {
+  it('a device turned Off on the owner has its lists fail at once as refused, with no Devices revision', async () => {
     await eventually(async () => {
       expect(await states()).toContainEqual(expect.objectContaining({ node: pair.ownerOnCaller, kind: 'ready', live: true }))
     }, 30_000)
@@ -53,7 +53,7 @@ describe('a computer\'s project list state reaches the windows of another', () =
         expect(state?.devices).toBeUndefined()
       }, 5_000)
     } finally {
-      own({ mms: pair.owner }, pair.callerOnOwner)
+      give({ mms: pair.owner }, pair.callerOnOwner, 'full')
     }
   }, 60_000)
 

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest'
-import { personHere } from '../access/people'
+import { modeHere } from '../access/modes'
 import { Fabric, type Computer } from './checks/harness'
 
 let made = 0
@@ -22,12 +22,10 @@ describe('two pairings with one computer', () => {
     const owner = await computer('both-owner', fabric)
     const pair = (grant: string) => owner.mms.netEngine.pair({ endpoint, fingerprint: endpoint.slice(0, 8), grant, name: 'agibook', state: 'connected' }).localId
     const [shown, other] = [pair('9001'), pair('9002')]
-    const levels = () => [shown, other].map((node) => personHere(owner, node).level)
+    const levels = () => [shown, other].map((node) => modeHere(owner, node).level)
     expect(levels()).toEqual(['off', 'off'])
     for (const level of ['full', 'off', 'read'] as const) {
-      const { id, name } = personHere(owner, shown)
-      if (name) await owner.dispatch('people.change', { person: id, level }, true)
-      else await owner.dispatch('people.place', { device: shown, whose: { name: 'Kim', level } }, true)
+      await owner.dispatch('deviceAccess.set', { device: shown, level }, true)
       expect(levels()).toEqual([level, level])
     }
   }, 120_000)

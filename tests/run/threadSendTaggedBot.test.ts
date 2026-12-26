@@ -9,7 +9,7 @@
  * tests/bots/botJobs.test.ts and tests/bots/botMessagesElsewhere.test.ts.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Starter } from '../../src/shared/accessByPerson'
+import { commonStarter, type Starter } from '../../src/shared/access'
 import type { ChatMessage, Thread } from '../../src/shared/types'
 import type { BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, denied, fakeAppToolHost } from './appToolsFixture'
@@ -166,8 +166,8 @@ describe('thread_send to one of the owner\'s bots', () => {
   it.each([
     { tag: 'local', now: 'local', expected: 'local' },
     { tag: LAPTOP, now: LAPTOP, expected: LAPTOP },
-    { tag: LAPTOP, now: 'local', expected: 'unknown' },
-    { tag: 'local', now: LAPTOP, expected: 'unknown' }
+    { tag: LAPTOP, now: 'local', expected: commonStarter([LAPTOP, 'local']) },
+    { tag: 'local', now: LAPTOP, expected: commonStarter(['local', LAPTOP]) }
   ] as Array<{ tag: Starter; now: Starter; expected: Starter }>)('a tag written by $tag, used in a turn of $now, asks the bot as $expected', async ({ tag, now, expected }) => {
     const { call, message } = await world('gui', { old: tag, desk: now, oldTag: '[@Other](mousse://bot/b-other)' })
     await call('thread_send', 'desk', { thread: 'bot:b-other', content: 'Please look.' })
@@ -181,7 +181,7 @@ describe('thread_send to one of the owner\'s bots', () => {
     it('names that computer to the bot here, which refuses it when it may not reach the bot, before anything is kept', async () => {
       const { call, message } = await world('gui', { desk: STUDIO })
       await call('thread_send', 'desk', { thread: 'bot:b-alpha', content: 'Please review PR 12.', clientRequestId: 'k1' })
-      expect(message).toHaveBeenCalledWith('b-alpha', 'desk', { message: 'Please review PR 12.', title: 'Desk', requestKey: 'thread_send:desk:k1', tagged: true, starter: STUDIO, from: [STUDIO] })
+      expect(message).toHaveBeenCalledWith('b-alpha', 'desk', { message: 'Please review PR 12.', title: 'Desk', requestKey: 'thread_send:desk:k1', tagged: true, starter: STUDIO })
       for (const code of ['bot_not_shared', 'bots_off_there'] as const) {
         message.mockRejectedValueOnce(Object.assign(new Error("Alpha isn't shared with the computer this turn's message came from."), { code }))
         expect(await denied(call('thread_send', 'desk', { thread: 'bot:b-alpha', content: `Again (${code}).` }))).toMatchObject({ details: { reason: code, bot: 'b-alpha' }, refused: expect.objectContaining({ code: 'scope_denied' }) })

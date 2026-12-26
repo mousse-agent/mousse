@@ -1,6 +1,6 @@
 import { expect, onTestFinished, vi } from 'vitest'
 import type { MousseMainService } from '../../src/mms/MousseMainService'
-import { endsOf } from '../../src/mms/access/revokePerson'
+import { endsOf } from '../../src/mms/access/revokeDevice'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import type { NodeId } from '../../src/shared/net'
 import { PI } from '../run/phase6Fixture'

@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, NetError, type NodeId } from '../../../../src/shared/net'
-import type { Level } from '../../../../src/shared/people'
+import type { Level } from '../../../../src/shared/access'
 import { BrowserHostTransportError, type BrowserHostFocus, type BrowserHostInput, type BrowserHostLiveTab } from '../../../../src/shared/browserHostTransport'
 import { TabControls } from '../../../../src/mms/browser/TabControl'
 import { botGate } from '../../../access/botGate'
@@ -63,7 +63,7 @@ function devicePair(views: LegacyBotBrowsers, node = newId('node') as NodeId) {
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })
   new EngineHost(link.inbound, {
     gate: () => undefined,
-    allowed: () => ({ level: 'full', isMe: true }),
+    level: () => 'full',
     caller: () => ({ node, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => Date.now(),

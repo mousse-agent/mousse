@@ -6,9 +6,8 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { SqliteRemoteLists } from '../../src/mms/net/store/remoteLists'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
-import { give, own, personHere } from '../access/people'
+import { give, modeHere } from '../access/modes'
 import { eventually as waitFor, type Computer } from './checks/harness'
-import { give, own, personHere } from '../access/people'
 import { computer, device, fabricOf, sshAdd as addOverSsh, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -127,7 +126,7 @@ describe('one row per device', () => {
       to = await computer(fabric, 'off-to')
     const { callerOnOwner: node } = await fabric.pair(from, to, { back: false })
     const off = () => give(from, node, 'off')
-    const isOff = () => personHere(from, node).level === 'off'
+    const isOff = () => modeHere(from, node).level === 'off'
     off()
     const release = from.fake!.hold('peer.addresses.set')
     const added = sshAdd(from, to, 'off-to.test')
@@ -145,7 +144,7 @@ describe('one row per device', () => {
     give(from, other, 'off')
     hold()
     expect((await adding).node).toBe(other)
-    expect(personHere(from, other).level).toBe('off')
+    expect(modeHere(from, other).level).toBe('off')
   }, 60_000)
 
   it('leaves no row after an add the other computer turned down', async () => {
@@ -171,11 +170,11 @@ describe('one row per device', () => {
     await eventually(() => expect(devices(from)).toEqual([]))
   }, 60_000)
 
-  it('merges two rows of one device at a start: both directions, the grant that serves, and nobody\'s when each was somebody else\'s', async () => {
+  it('merges two rows of one device at a start: both directions, the grant that serves, and Off when each had a mode of its own', async () => {
     const owner = await computer(fabric, 'merge-owner'),
       caller = await computer(fabric, 'merge-caller')
     const { callerOnOwner, grant } = await fabric.pair(owner, caller, { back: false })
-    own(owner, callerOnOwner)
+    give(owner, callerOnOwner, 'full')
     const other = owner.mms.netEngine.pair({
       endpoint: caller.endpoint,
       fingerprint: 'other',
@@ -193,7 +192,7 @@ describe('one row per device', () => {
       state: 'connected',
       ways: 'in'
     })
-    give(owner, third.localId, 'full')
+    give(owner, third.localId, 'read')
     const lists = (): SqliteRemoteLists => new SqliteRemoteLists(owner.mms.net.runtime().db, { now: () => 5 } as never)
     lists().setPositions(callerOnOwner, [['t1', 1]])
     lists().setPositions(other.localId, [['t1', 9], ['t2', 2]])
@@ -202,7 +201,7 @@ describe('one row per device', () => {
     await eventually(() => expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner]))
     expect(stored(owner, callerOnOwner)).toMatchObject({ grant, addresses: ['tcp://192.168.64.200:47100'] })
     expect(device(owner, callerOnOwner)?.direction).toBeUndefined()
-    expect(personHere(owner, callerOnOwner)).toMatchObject({ name: '', level: 'off' })
+    expect(modeHere(owner, callerOnOwner)).toMatchObject({ level: 'off' })
     expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(true)
     // Its threads stay where they were in the list here.
     expect([...lists().positions(callerOnOwner)]).toEqual([['t1', 1], ['t2', 2]])
@@ -233,7 +232,7 @@ describe('one row per device', () => {
     expect(copies()).toEqual(kept)
   }, 60_000)
 
-  it('is still that person\'s when both rows of a device were, and Off as they are', async () => {
+  it('keeps the mode both rows of a device had', async () => {
     const owner = await computer(fabric, 'block-owner'),
       caller = await computer(fabric, 'block-caller')
     const { callerOnOwner } = await fabric.pair(owner, caller)
@@ -244,11 +243,9 @@ describe('one row per device', () => {
       grant: '4243',
       state: 'connected'
     })
-    give(owner, callerOnOwner, 'off')
-    const kim = personHere(owner, callerOnOwner)
-    owner.mms.net.runtime().people.place([other.localId], kim.id)
+    for (const node of [callerOnOwner, other.localId]) give(owner, node, 'read')
     await fabric.restartEngine(owner)
     await eventually(() => expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner]))
-    expect(personHere(owner, callerOnOwner)).toEqual(kim)
+    expect(modeHere(owner, callerOnOwner).level).toBe('read')
   }, 60_000)
 })

@@ -5,7 +5,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
-import { give, personHere } from '../access/people'
+import { give, modeHere } from '../access/modes'
 import { qualifyId } from '../../src/shared/threadRef'
 import type { LiveSubject } from '../../src/shared/bridge/live'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
@@ -61,7 +61,7 @@ describe('a device turned off and on again', () => {
     const reads = (subject: LiveSubject) =>
       connected(() => readView(laptop.mms.netEngine.client(host), subject)).then(() => 'answered', (error: { code?: string }) => String(error.code))
     const bothSides = async () => ({
-      person: personHere(owner, node).level,
+      person: modeHere(owner, node).level,
       there: await call('bridge.access.mine'),
       opens: await Promise.all(bots.map((botId) => reads({ kind: 'bot', botId }))),
       threads: await answer('routed.threads.list')
@@ -75,7 +75,7 @@ describe('a device turned off and on again', () => {
 
     give(owner, node, 'off')
     const refusesAll = async () => {
-      expect(await call('bridge.access.mine')).toMatchObject({ level: 'off', isMe: false })
+      expect(await call('bridge.access.mine')).toMatchObject({ level: 'off' })
       for (const [method, params] of [
         ['bots.get', { botId: bots[1] }],
         ['bots.chat.send', { botId: bots[1], text: 'Hello', clientRequestId: 'while-off' }],

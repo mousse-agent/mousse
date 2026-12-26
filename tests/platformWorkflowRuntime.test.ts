@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, s
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Starter } from '../src/shared/accessByPerson'
+import type { Starter } from '../src/shared/access'
 import type { ExecutionPolicyLayer } from '../src/shared/execution/types'
 import type { AgentExecutorAdapter, SandboxAdapter, WorkspaceFileAdapter } from '../src/shared/workflows'
 import { ExecutionPolicyService } from '../src/mms/execution/ExecutionPolicyService'

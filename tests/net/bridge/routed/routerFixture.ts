@@ -11,9 +11,9 @@ import type { RoutedClient, RoutedClientDeps } from '../../../../src/mms/bridge/
 import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
 import type { EngineCaller } from '../../../../src/mms/net/contracts'
-import type { ProjectScope } from '../../../../src/shared/accessByPerson'
-import type { Level } from '../../../../src/shared/people'
-import { letThem, peopleOf } from '../../../access/people'
+import type { ProjectScope } from '../../../../src/shared/access'
+import type { Level } from '../../../../src/shared/access'
+import { allow, modesOf } from '../../../access/modes'
 import type { DomainConnectionContext } from '../../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import type { NodeId } from '../../../../src/shared/net'
@@ -153,6 +153,17 @@ export function linkOf({
   const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes }
   const router = (caller.bridge as unknown as { router: ThreadRouter }).router
   const client = (): RoutedClient => router.client
+  /**
+   * Watches the calls the caller's work makes to other computers, whichever client of the work makes them. `instead`
+   * answers one itself, with `go` for the real answer; undefined lets it go there.
+   */
+  const watchCalls = (instead: (method: string, params: any, go: () => Promise<unknown>) => Promise<unknown> | undefined = () => undefined) => {
+    const real = router.client.call
+    return vi.spyOn(router.client, 'call').mockImplementation(function (this: RoutedClient, node, method, params, options) {
+      const go = () => real.call(this, node, method, params, options)
+      return instead(method, params, go) ?? go()
+    })
+  }
   /** What the caller's routed client is made with, for a client of a test that changes one part of it. */
   const clientDeps = (): RoutedClientDeps => (router.client as unknown as { deps: RoutedClientDeps }).deps
   /**
@@ -230,14 +241,15 @@ export function linkOf({
     router,
     client,
     clientDeps,
+    watchCalls,
     statusIs,
     connection,
     dispatch,
     thread,
     qualified,
     insideOwner,
-    /** The caller is somebody else's from the first time on, and they may do this much. It was the owner's own before. */
-    may: (level: Level, projects?: ProjectScope) => letThem(peopleOf(owner), callerNode, level, projects),
+    /** What the caller may do on the owner from now on. It has Full before. */
+    may: (level: Level, projects?: ProjectScope) => allow(modesOf(owner), callerNode, level, projects),
     /** Resolves with the error a call is refused with. */
     refused: async (run: Promise<unknown>): Promise<{ code: string; message: string; details?: unknown }> => {
       try {
@@ -248,4 +260,17 @@ export function linkOf({
       throw new Error('The call was not refused.')
     }
   }
+}
+
+/** An answered approval and the "Always" rule it made, as the run engine keeps them. */
+export function alwaysRule(mms: MousseMainService, threadId: string, requestId: string, answeredBy: unknown): void {
+  const { db } = mms.runEngine.store
+  db.statement(
+    `INSERT INTO approval_requests(request_id, thread_id, instance_id, provider, action, permission_key, fingerprint, questions, answer_path, status, answered_by, created_at)
+     VALUES(?, ?, 'i', 'p', 'command', 'bash', ?, '[]', 'live', 'answered', ?, '2026-01-01T00:00:00Z')`
+  ).run(requestId, threadId, `fp-${requestId}`, JSON.stringify(answeredBy))
+  db.statement(
+    `INSERT INTO approval_rules(thread_id, fingerprint, permission_key, action, summary, granted_under, source_request_id, created_at)
+     VALUES(?, ?, 'bash', 'command', ?, 'accept_edits', ?, '2026-01-01T00:00:00Z')`
+  ).run(threadId, `fp-${requestId}`, `run ${requestId}`, requestId)
 }
