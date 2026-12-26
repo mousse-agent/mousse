@@ -99,10 +99,15 @@ export function writeProfileSecret(profileRoot: string, name: string, value: str
 
 /** Removes a secret written by `writeProfileSecret`; a missing name or file is not an error. */
 export function deleteProfileSecret(profileRoot: string, name: string): void {
+  takeProfileSecrets(profileRoot, (stored) => stored === name)
+}
+
+/** Removes every secret whose name matches, in one write, and returns the values that were stored. */
+export function takeProfileSecrets(profileRoot: string, matches: (name: string) => boolean): string[] {
   const filePath = join(profileRoot, 'secrets', 'refs.json')
-  if (!existsSync(filePath)) return
-  const current = readSecretStoreForWrite(filePath)
-  if (!Object.prototype.hasOwnProperty.call(current, name)) return
-  delete current[name]
-  atomicWriteJsonSync(filePath, current, { mode: 0o600 })
+  if (!existsSync(filePath)) return []
+  const current = Object.entries(readSecretStoreForWrite(filePath))
+  const kept = current.filter(([name]) => !matches(name))
+  if (kept.length < current.length) atomicWriteJsonSync(filePath, Object.fromEntries(kept), { mode: 0o600 })
+  return current.filter(([name]) => matches(name)).map(([, value]) => value)
 }

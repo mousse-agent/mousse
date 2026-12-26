@@ -6,8 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Settings, Devices: your devices on your Mousse ID have their own row again, and Mousse no longer asks whose they are. A new one needs one Allow. Going from one device to another moves smoothly again.
-- A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
+- Extensions can now connect your accounts with an email and an app password, several of them. Each one is tried before it is saved, and one that stops working shows Reconnect. The next Gmail extension uses this.
+- Everything about an extension is now in the Extensions tab, in plain words: what it still needs, which bots can use it, its switch, and Uninstall. Skills & MCP lists only your own.
+- Uninstalling an extension with its settings and data now also takes it from your bots. Before, they could use it again as soon as it was reinstalled.
 - Your phone can make a bot and change its models again when this computer uses LM Studio, Unsloth Studio or another local model server.
 - With no AI connected, commands that need none, such as /new and /usage, can be sent again.
 - Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
@@ -713,6 +714,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With Full on another of your computers, you can now see in Settings → Devices what each person did there lately and what they may run without asking, and clear that on your own computers.
 - Settings → Devices now says which device it was when somebody with more than one device did something.
 - In Settings → Devices of another of your computers you can now choose which way it uses for a device, try again, and turn a way off or on. A device's last way, and the ways to the computer you are using, can't be turned off from there.
+- Settings, Devices: your devices on your Mousse ID have their own row again, and Mousse no longer asks whose they are. A new one needs one Allow. Going from one device to another moves smoothly again.
+- A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

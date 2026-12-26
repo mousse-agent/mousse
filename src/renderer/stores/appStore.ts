@@ -503,10 +503,7 @@ export interface AppState {
   scheduledOpen: boolean
   /** The Extensions rail page is open (one rail page at most, like Automations and Usage). */
   extensionsOpen: boolean
-  /** The extension the Extensions page opens on (a "From <extension>" link); cleared when the page closes. */
-  extensionsInitialId: string | null
-  /** Opens or closes the Extensions page; `extensionId` opens it on that extension's page. */
-  setExtensionsOpen: (open: boolean, extensionId?: string | null) => void
+  setExtensionsOpen: (open: boolean) => void
   /** `deviceName` is the name this computer shows itself by: its nickname here (Settings → Devices), else `realDeviceName`. */
   appInfo: { platform: string; repoRoot: string; llmProvider: string; deviceName?: string; realDeviceName?: string } | null
   /** The name given this computer on itself (Settings → Devices); undefined for none. */
@@ -1413,10 +1410,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   settingsOpen: false,
   scheduledOpen: false,
   extensionsOpen: false,
-  extensionsInitialId: null,
-  setExtensionsOpen: (extensionsOpen, extensionId = null) => set(extensionsOpen
-    ? { extensionsOpen, extensionsInitialId: extensionId, settingsOpen: false, scheduledOpen: false, usageOpen: false }
-    : { extensionsOpen, extensionsInitialId: null }),
+  setExtensionsOpen: (extensionsOpen) => set(extensionsOpen
+    ? { extensionsOpen, settingsOpen: false, scheduledOpen: false, usageOpen: false }
+    : { extensionsOpen }),
   appInfo: null,
   selfNickname: undefined,
   shortcuts: {},
@@ -2123,7 +2119,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         profileId,
         usageOpen: false,
         extensionsOpen: false,
-        extensionsInitialId: null,
         profileReady: true,
         workspaceReady: false,
         shortcuts: {},
@@ -2138,7 +2133,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       profileId,
       usageOpen: false,
       extensionsOpen: false,
-      extensionsInitialId: null,
       profileReady: true,
       workspaceReady: false,
       warmView: null,
