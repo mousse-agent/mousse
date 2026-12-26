@@ -1,5 +1,6 @@
 import { loadWhisper, transcribeWhisper, type WhisperParts } from './whisperRecognizer'
 import { serveSttWorker } from './sttWorkerHost'
+import { loadedUnlessStopped } from './workerModel'
 
 /** Serves the Whisper model named in the page's `init` message. */
 serveSttWorker(['whisper'], (model) => {
@@ -21,6 +22,6 @@ serveSttWorker(['whisper'], (model) => {
     warm: async () => {
       await load()
     },
-    transcribe: async (samples, _vocabulary, { language }) => transcribeWhisper(await load(), samples, language)
+    transcribe: async (samples, _vocabulary, { language, signal }) => transcribeWhisper(await loadedUnlessStopped(load, signal), samples, language)
   }
 })

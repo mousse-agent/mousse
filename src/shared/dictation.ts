@@ -552,8 +552,8 @@ export interface NativeListenerOpened {
   tokenizer: Uint8Array
 }
 
-/** The tokens heard, or why the engine could not hear this. An engine that ended rejects instead. */
-export type NativeListenResult = { tokens: number[] } | { error: string }
+/** The tokens heard, why the engine could not hear this, or that it was told to stop. An engine that ended rejects instead. */
+export type NativeListenResult = { tokens: number[] } | { error: string } | { cancelled: true }
 
 export interface ProviderTranscriptionResult {
   text: string

@@ -11,11 +11,11 @@ import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtoco
 export interface SttEngine {
   /** Loads the model, and may run it once so the first real transcription starts quickly. */
   warm: () => Promise<void>
-  /** `vocabulary` is the user's terms; models that cannot use it, or `options`, ignore them. */
+  /** `vocabulary` is the user's terms; models that cannot use it, or `options`, ignore them. Rejects early on `signal` where the engine can stop. */
   transcribe: (
     samples: Float32Array,
     vocabulary: readonly DictationVocabularyTerm[],
-    options: { language?: string | null; cohereStyle?: CoherePromptStyle }
+    options: { language?: string | null; cohereStyle?: CoherePromptStyle; signal?: AbortSignal }
   ) => Promise<string>
 }
 
@@ -40,6 +40,8 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
   let startError: Error = new Error('The speech engine was not started with a model')
   let queue: Promise<void> = Promise.resolve()
   const page = askPageToHear(post)
+  /** Transcriptions queued or running, by request id. */
+  const stops = new Map<number, AbortController>()
 
   const init = (modelId: string, native: boolean): void => {
     try {
@@ -76,7 +78,19 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
         })
       )
     }
-    else if (message.type === 'transcribe') queue = queue.then(() => run(message.id, (ready) => gatedTranscribe(ready, engineModel?.sampleRate === 16_000 ? gate : null, engineModel!, message.samples, message.vocabulary ?? [], { language: message.language, cohereStyle: message.cohereStyle })))
+    else if (message.type === 'transcribe') {
+      const { id, samples, vocabulary = [], language, cohereStyle } = message
+      const stop = new AbortController()
+      stops.set(id, stop)
+      queue = queue
+        .then(() =>
+          run(id, (ready) => {
+            stop.signal.throwIfAborted()
+            return gatedTranscribe(ready, engineModel?.sampleRate === 16_000 ? gate : null, engineModel!, samples, vocabulary, { language, cohereStyle, signal: stop.signal })
+          })
+        )
+        .finally(() => stops.delete(id))
+    } else if (message.type === 'cancel') stops.get(message.id)?.abort()
     else if (!page.handleMessage(message)) handleFileResponse?.(message)
   })
 }

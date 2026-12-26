@@ -36,7 +36,8 @@ interface PieceModel {
   label: string
   sampleRate: number
   maxSegmentSeconds: number
-  transcribe(samples: Float32Array): Promise<string>
+  /** `signal`: nobody wants the text any more; a model on this computer then stops where it can. */
+  transcribe(samples: Float32Array, signal: AbortSignal): Promise<string>
   ready(): boolean
   /** Keeps the model loaded until the returned function is called. */
   hold(): () => void
@@ -55,7 +56,7 @@ function pieceModel(selection: DictationSelection, names: boolean): PieceModel {
   }
   const model = findLocalSttModel(selection.modelId)
   if (!model) throw new Error(`Unknown local dictation model: ${selection.modelId}`)
-  return { ...model, transcribe: (samples) => transcribeLocalSamples(model.id, samples, names), ready: () => localEngineState(model.id) === 'ready', hold: () => holdForRecording(model.id) }
+  return { ...model, transcribe: (samples, signal) => transcribeLocalSamples(model.id, samples, names, signal), ready: () => localEngineState(model.id) === 'ready', hold: () => holdForRecording(model.id) }
 }
 
 /** Whether `piece` holds only more of the same quiet after `from`, where a pass that ended in a pause stopped hearing it. */
@@ -118,8 +119,14 @@ export async function startLiveTranscription(
     maxSeconds: Math.min(chunks.maxSeconds, model.maxSegmentSeconds)
   })
   const minSamples = Math.ceil(MIN_SEGMENT_SECONDS * model.sampleRate)
+  /** Every turn's; a cancel stops them all. */
+  const stops = new Set<AbortController>()
   /** `heard` is the open piece's text by its last pass, `agreed` how much of it the pass before heard too. */
-  const freshTurn = () => ({ parts: [] as string[], heard: '', agreed: 0, failure: null as Error | null, discarded: false })
+  const freshTurn = () => {
+    const stop = new AbortController()
+    stops.add(stop)
+    return { parts: [] as string[], heard: '', agreed: 0, failure: null as Error | null, discarded: false, stop }
+  }
   type Turn = ReturnType<typeof freshTurn>
   let current = freshTurn()
   let queue: Promise<void> = Promise.resolve()
@@ -144,11 +151,11 @@ export async function startLiveTranscription(
     onWords?.(text ? { settled, open: text.slice(settled.length) } : null, turn === current)
   }
 
-  const transcribe = async (samples: Float32Array): Promise<string> => {
+  const transcribe = async (samples: Float32Array, turn: Turn): Promise<string> => {
     // The time says how fast the model is only when it is loaded and does nothing else.
     const timed = model.ready() && !passing
     const started = performance.now()
-    const text = await model.transcribe(samples)
+    const text = await model.transcribe(samples, turn.stop.signal)
     if (timed) {
       const took = performance.now() - started
       const seconds = samples.length / model.sampleRate
@@ -174,8 +181,9 @@ export async function startLiveTranscription(
       // A pass that failed or heard nothing is not taken for the final one.
       const heard = await heardAll?.catch(() => '')
       if (cancelled || turn.discarded) return
-      const text = heard || await transcribe(piece).catch((error: unknown) => {
-        turn.failure ??= error instanceof Error ? error : new Error(errorText(error))
+      const text = heard || await transcribe(piece, turn).catch((error: unknown) => {
+        // Stopped on purpose is no failure.
+        if (!cancelled && !turn.discarded) turn.failure ??= error instanceof Error ? error : new Error(errorText(error))
         return turn.heard
       })
       if (cancelled || turn.discarded || (!text && !turn.heard)) return
@@ -202,7 +210,7 @@ export async function startLiveTranscription(
     if (!model.ready()) return
     const turn = current
     const started = recordedSamples
-    const heard = transcribe(chunker.peek())
+    const heard = transcribe(chunker.peek(), turn)
     passing = true
     lastPass = { samples: pendingSamples, paused, text: heard }
     try {
@@ -212,6 +220,7 @@ export async function startLiveTranscription(
       turn.heard = text
       report(turn)
     } catch (error) {
+      if (cancelled || turn.discarded) return
       // The final passes go on and report what is wrong, if it still is.
       passes = false
       console.warn('[dictation] Words are shown only at pauses from here:', error)
@@ -244,12 +253,15 @@ export async function startLiveTranscription(
       const turn = current
       current = freshTurn()
       await queue
+      stops.delete(turn.stop)
       if (turn.failure) throw turn.failure
       return joinTranscriptParts(turn.parts)
     },
     ending: () => { passes = false },
     discard: () => {
       current.discarded = true
+      current.stop.abort()
+      stops.delete(current.stop)
       current = freshTurn()
       lastPass = null
       chunker.finish()
@@ -277,6 +289,7 @@ export async function startLiveTranscription(
     cancel: () => {
       listening = false
       cancelled = true
+      for (const stop of stops) stop.abort()
       release()
       pcm.close()
     }

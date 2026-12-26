@@ -165,15 +165,27 @@ export function createLocalEngine() {
     if (worker && !worker.recordings) end(worker, stopped())
   }
 
-  /** Sends one request to the worker of `model`, starting it if needed, and waits for the answer. */
-  function ask(model: LocalSttModel, message: (id: number) => LocalSttWorkerRequest, transfer: Transferable[] = []): Promise<Answer> {
+  /**
+   * Sends one request to the worker of `model`, starting it if needed, and waits for the answer. Aborting `signal` tells
+   * the worker to stop; its answer is still waited for, so nobody takes the model for free before it is.
+   */
+  function ask(model: LocalSttModel, message: (id: number) => LocalSttWorkerRequest, transfer: Transferable[] = [], signal?: AbortSignal): Promise<Answer> {
     return new Promise((resolve, reject) => {
       // Before the request is registered: switching models stops the old worker and fails its requests.
       const target = ensureWorker(model)
       const id = ++lastRequestId
       const request = message(id)
-      pending.set(id, { resolve, reject, transcribes: request.type === 'transcribe', worker: target })
+      const stop = (): void => target.worker.postMessage({ type: 'cancel', id } satisfies LocalSttWorkerRequest)
+      // A recording's signal outlives its pieces, so each takes its listener along when it is answered.
+      const settled = (): void => signal?.removeEventListener('abort', stop)
+      pending.set(id, {
+        resolve: (answer) => { settled(); resolve(answer) },
+        reject: (error) => { settled(); reject(error) },
+        transcribes: request.type === 'transcribe',
+        worker: target
+      })
       target.worker.postMessage(request, transfer)
+      signal?.addEventListener('abort', stop, { once: true })
     })
   }
 
@@ -247,24 +259,24 @@ export function createLocalEngine() {
 
   // Cohere always transcribes verbatim, so it never drops or rephrases words on its own; fillers are
   // removed afterwards by `postProcessTranscript` when the user asks for it.
-  function transcribeSegment(model: LocalSttModel, samples: Float32Array, names = true): Promise<Answer> {
+  function transcribeSegment(model: LocalSttModel, samples: Float32Array, names = true, signal?: AbortSignal): Promise<Answer> {
     // Framing always returns a fresh buffer: segments are views of one large buffer, and
     // transferring a view would detach all of it.
     const copy = frameAudioForModel(model, samples)
-    return ask(model, (id) => ({ type: 'transcribe', id, samples: copy, vocabulary: names ? vocabulary : [], language, cohereStyle: 'verbatim' }), [copy.buffer])
+    return ask(model, (id) => ({ type: 'transcribe', id, samples: copy, vocabulary: names ? vocabulary : [], language, cohereStyle: 'verbatim' }), [copy.buffer], signal)
   }
 
   /**
    * Transcribes one piece of 16 kHz audio (at most the model's longest segment) with a local model.
    * Live dictation sends each piece as the user pauses (`liveTranscription.ts`). `names` false: somebody else's words,
-   * which the model hears without this person's vocabulary.
+   * which the model hears without this person's vocabulary. `signal`: stops it where the engine can.
    */
-  async function transcribeLocalSamples(modelId: LocalSttModelId, samples: Float32Array, names = true): Promise<string> {
+  async function transcribeLocalSamples(modelId: LocalSttModelId, samples: Float32Array, names = true, signal?: AbortSignal): Promise<string> {
     const model = findLocalSttModel(modelId)
     if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
     const release = hold()
     try {
-      const { text } = await transcribeSegment(model, samples, names)
+      const { text } = await transcribeSegment(model, samples, names, signal)
       markReady(model.id)
       return text
     } finally {
@@ -275,7 +287,7 @@ export function createLocalEngine() {
   /**
    * Transcribes a recording with a local model, one segment at a time. `onPartial` receives the
    * text of the segments done so far after each one. Aborting `signal` stops before the next
-   * segment goes to the worker and rejects; the segment the worker is already on finishes unseen.
+   * segment goes to the worker and rejects; the segment the worker is already on stops too where the engine can.
    */
   async function transcribeWithLocalModel(
     modelId: LocalSttModelId,
@@ -300,7 +312,10 @@ export function createLocalEngine() {
         signal?.throwIfAborted()
         if (segment.length < minSamples || isSilent(segment)) continue
         segments++
-        const { text, gate } = await transcribeSegment(model, segment)
+        const { text, gate } = await transcribeSegment(model, segment, true, signal).catch((error: unknown) => {
+          signal?.throwIfAborted()
+          throw error
+        })
         gates.push(gate ?? 'off')
         if (text) {
           parts.push(text)

@@ -109,6 +109,13 @@ export class NativeListeners {
     })
   }
 
+  /** Stops the listener's pieces, also the one being heard; they resolve as cancelled. The model stays loaded. */
+  cancel(owner: NativeTtsOwner, id: unknown): void {
+    const listener = this.owned(owner, id)
+    for (const piece of this.takeQueued(listener)) piece.resolve({ cancelled: true })
+    this.stopRunning(listener)
+  }
+
   close(owner: NativeTtsOwner, id: unknown): void {
     this.closeListener(this.owned(owner, id), new Error('The speech engine was stopped'))
   }
@@ -203,6 +210,7 @@ export class NativeListeners {
     engine.running = null
     // Of no use when its listener was closed: its promise is settled then.
     if (event.type === 'heard') piece.resolve({ tokens: event.tokens })
+    else if (event.type === 'cancelled') piece.resolve({ cancelled: true })
     else piece.resolve({ error: event.type === 'error' && event.message ? event.message : 'The speech engine could not hear this' })
     this.next(engine)
   }
@@ -234,11 +242,21 @@ export class NativeListeners {
     if (!this.listeners.delete(listener.id)) return
     const { engine } = listener
     if (![...this.listeners.values()].some((other) => other.engine === engine)) return this.endEngine(engine, error)
-    for (const piece of engine.queue.filter((queued) => queued.listener === listener)) piece.reject(error)
-    engine.queue = engine.queue.filter((queued) => queued.listener !== listener)
-    if (engine.running?.listener !== listener) return
-    engine.running.reject(error)
-    engine.process?.write(cancelFrame(engine.running.id))
+    for (const piece of this.takeQueued(listener)) piece.reject(error)
+    if (engine.running?.listener === listener) engine.running.reject(error)
+    this.stopRunning(listener)
+  }
+
+  private takeQueued(listener: Listener): Piece[] {
+    const { engine } = listener
+    const taken = engine.queue.filter((piece) => piece.listener === listener)
+    engine.queue = engine.queue.filter((piece) => piece.listener !== listener)
+    return taken
+  }
+
+  /** Stops what the engine hears for this listener. The engine takes the next piece once it says so. */
+  private stopRunning({ engine, ...listener }: Listener): void {
+    if (engine.running?.listener.id === listener.id) engine.process?.write(cancelFrame(engine.running.id))
   }
 
   private endEngine(engine: Engine, error: Error): void {

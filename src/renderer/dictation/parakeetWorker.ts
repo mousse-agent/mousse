@@ -2,6 +2,7 @@ import * as ort from 'onnxruntime-web'
 import { localModelFileUrl } from '../../shared/localModels'
 import { loadNemoRecognizer, recognizeNemo, type NemoRecognizer } from './nemoRecognizer'
 import { serveSttWorker } from './sttWorkerHost'
+import { loadedUnlessStopped } from './workerModel'
 
 /** One second of a faint tone, quieter than any speech the model would transcribe. */
 function warmUpAudio(sampleRate: number): Float32Array {
@@ -37,6 +38,6 @@ serveSttWorker(['nemo-transducer'], (model) => {
       const recognizer = await load()
       await recognizeNemo(recognizer, warmUpAudio(model.sampleRate))
     },
-    transcribe: async (samples, vocabulary) => recognizeNemo(await load(), samples, vocabulary)
+    transcribe: async (samples, vocabulary, { signal }) => recognizeNemo(await loadedUnlessStopped(load, signal), samples, vocabulary)
   }
 })

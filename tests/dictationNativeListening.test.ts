@@ -3,7 +3,7 @@ import { MAX_LISTENERS_PER_OWNER, NativeListeners, type NativeListenersOptions }
 import type { NativeTtsOwner } from '../src/main/readAloud/NativeTtsSlots'
 import { listenFrame } from '../src/main/readAloud/voiceEngineProtocol'
 import { createCohereEngine } from '../src/renderer/dictation/cohereEngine'
-import { serveNativeListening, type NativeEngine } from '../src/renderer/dictation/nativeListening'
+import { askPageToHear, serveNativeListening, type NativeEngine } from '../src/renderer/dictation/nativeListening'
 import { COHERE_TRANSCRIBE_2_NANO, type NativeListenRequest } from '../src/shared/dictation'
 
 const wasm = vi.hoisted(() => vi.fn(async () => 'from WebAssembly'))
@@ -91,6 +91,33 @@ describe('the native speech engine in main', () => {
     engine.answer(6, engine.ids[0], [1])
     engine.answer(4, engine.ids[1])
     expect(await second).toEqual({ error: 'The speech engine could not hear this' })
+  })
+
+  it('stops one window\'s pieces on a cancel, keeps the model, and hears that window\'s next turn', async () => {
+    const native = listeners()
+    const [me, other] = [owner(1), owner(2)]
+    const { id, engine } = await opened(native, me)
+    const { id: theirs } = await native.open(other, 'cohere')
+    const [running, next] = [native.listen(me, id, SPEECH), native.listen(other, theirs, SPEECH)]
+    await settle()
+    // Another window's cancel stops nothing of this one.
+    native.cancel(other, theirs)
+    expect(await next).toEqual({ cancelled: true })
+    expect(engine.kinds.at(-1)).toBe(6)
+    expect(() => native.cancel(other, id)).toThrow('not open')
+
+    native.cancel(me, id)
+    expect(engine.kinds.at(-1)).toBe(3)
+    engine.answer(5, engine.ids[0])
+    expect(await running).toEqual({ cancelled: true })
+    const later = native.listen(me, id, SPEECH)
+    await settle()
+    engine.answer(6, engine.ids[1], [8])
+    expect(await later).toEqual({ tokens: [8] })
+    // With nothing running a cancel does nothing.
+    const sent = engine.kinds.length
+    native.cancel(me, id)
+    expect([engine.kinds.length, engine.killed]).toEqual([sent, false])
   })
 
   it('starts nothing unless it was turned on, and gives another window no access', async () => {
@@ -340,6 +367,58 @@ describe('dictation with the native engine', () => {
     const { load, hear } = engineWith(async () => { throw new Error('gone') })
     load.mockRejectedValue(new Error('Cohere is not downloaded') as never)
     for (let piece = 0; piece < 2; piece++) await expect(hear(new Float32Array(9))).rejects.toThrow('not downloaded')
+  })
+
+  it.each([
+    ['before the engine is asked', false],
+    ['while the engine hears', true]
+  ])('hears stopped speech with neither engine when it stops %s, and the next natively', async (_name, asked) => {
+    const stop = new AbortController()
+    const told: Array<AbortSignal | undefined> = []
+    const native = vi.fn(async (_speech: NativeListenRequest, signal?: AbortSignal) => {
+      told.push(signal)
+      // The engine may be done by then: its words are not used.
+      if (native.mock.calls.length === 1 && asked) stop.abort()
+      return [4]
+    })
+    const { load, hear } = engineWith(native)
+    if (!asked) stop.abort()
+    await expect(hear(new Float32Array(9), {}, stop.signal)).rejects.toThrow()
+    expect(await hear(new Float32Array(9))).toBe('native 4')
+    expect(told).toEqual(asked ? [stop.signal, undefined] : [undefined])
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it('carries a stop from the worker to main without ending the engine, and answers later turns even when it broke meanwhile', async () => {
+    let answer!: (result: unknown) => void
+    const api = { nativeOpen: vi.fn(async () => ({ id: 9, ...FILES })), nativeListen: vi.fn(() => new Promise((resolve) => { answer = resolve })), nativeCancel: vi.fn(async () => undefined), nativeClose: vi.fn(async () => undefined), onLocalModelStatus: () => () => undefined }
+    vi.stubGlobal('window', { mousse: { dictation: api } })
+    const worker = Object.assign(new EventTarget(), { postMessage: (message: { type: string }) => { asking.handleMessage(message) } })
+    const asking = askPageToHear((message) => { worker.dispatchEvent(new MessageEvent('message', { data: message })) })
+    serveNativeListening(worker as unknown as Worker, 'cohere-transcribe-2-nano')
+
+    const stop = new AbortController()
+    const stopped = expect(asking.hear(SPEECH, stop.signal)).rejects.toThrow()
+    await settle()
+    stop.abort()
+    await settle()
+    expect(api.nativeCancel).toHaveBeenCalledWith(9)
+    answer({ cancelled: true })
+    await stopped
+    expect(api.nativeClose).not.toHaveBeenCalled()
+
+    const later = asking.hear(SPEECH)
+    await settle()
+    answer({ tokens: [6] })
+    expect(await later).toEqual([6])
+    // The stop came for a turn that is over.
+    expect(api.nativeCancel).toHaveBeenCalledTimes(1)
+
+    const broken = expect(asking.hear(SPEECH)).rejects.toThrow('broken')
+    await settle()
+    answer({ error: 'broken' })
+    await broken
+    await expect(asking.hear(SPEECH)).rejects.toThrow('broken')
   })
 
   it('opens its engine at once, ends it on a failure, and leaves none when the worker ends while it loads', async () => {
