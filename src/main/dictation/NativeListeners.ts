@@ -46,8 +46,8 @@ interface Engine {
   /** What the process is hearing, until it answers, also when nobody waits for that any more. */
   running: Piece | null
   deadline: ReturnType<typeof setTimeout> | undefined
-  /** Called once nothing is being heard or waits. */
-  whenIdle: Array<() => void>
+  /** The process has read the model's files and needs them no more. */
+  doneReading: () => void
 }
 
 interface Listener {
@@ -59,8 +59,8 @@ interface Listener {
 export class NativeListeners {
   private readonly engines = new Map<string, Engine>()
   private readonly listeners = new Map<number, Listener>()
-  /** Per model, settles once every process that was started for it has exited, so its files are free. */
-  private readonly exits = new Map<string, Promise<unknown>>()
+  /** Processes that may have a model's files open: from the start until the model is loaded or the process has exited. */
+  private readonly reading = new Set<{ modelId: string; done: Promise<void> }>()
   /** Per model, the last deletion asked for; nothing opens the model until it is over. */
   private readonly deleting = new Map<string, Promise<unknown>>()
   private readonly watched = new Set<number>()
@@ -76,9 +76,17 @@ export class NativeListeners {
     if (owner.isDestroyed()) throw new Error('The window is gone')
     if (this.of(owner).length >= MAX_LISTENERS_PER_OWNER) throw new Error('Too many speech engines are open')
     this.watch(owner)
-    const listener: Listener = { id: this.nextId++, owner, engine: this.engines.get(model.id) ?? this.start(model) }
+    const running = this.engines.get(model.id)
+    const listener: Listener = { id: this.nextId++, owner, engine: running ?? this.start(model) }
     this.listeners.set(listener.id, listener)
-    await listener.engine.loaded
+    try {
+      // An engine may outlive its model's files, for the windows that already have it.
+      if (running) await this.options.filePath(model.id, model.encoder)
+      await listener.engine.loaded
+    } catch (error) {
+      this.closeListener(listener, asError(error))
+      throw error
+    }
     // Closed meanwhile, or the page went away.
     if (!this.listeners.has(listener.id)) throw new Error('The speech engine was stopped')
     return listener.id
@@ -103,17 +111,15 @@ export class NativeListeners {
   }
 
   /**
-   * Runs `remove`, which deletes the model's files, while no process has them open. Speech that other windows are waiting
-   * for is heard first: without the files WebAssembly could not hear it either. One deletion of a model runs at a time.
+   * Runs `remove`, which deletes the model's files, once no process still reads them. A loaded engine needs them no more
+   * and stays for the windows that have it, so a dictation goes on to its end, as with a model WebAssembly has loaded.
+   * One deletion of a model runs at a time.
    */
-  whileClosed<T>(modelId: string, remove: () => Promise<T>): Promise<T> {
+  whileUnread<T>(modelId: string, remove: () => Promise<T>): Promise<T> {
     const before = this.deleting.get(modelId)
     const deletion = (async () => {
       await before?.catch(() => undefined)
-      const engine = this.engines.get(modelId)
-      if (engine?.running || engine?.queue.length) await new Promise<void>((resolve) => { engine.whenIdle.push(resolve) })
-      if (engine) this.endEngine(engine, new Error('The speech model was deleted'))
-      await this.exits.get(modelId)
+      await Promise.all([...this.reading].filter((read) => read.modelId === modelId).map((read) => read.done))
       return remove()
     })()
     this.deleting.set(modelId, deletion)
@@ -131,9 +137,16 @@ export class NativeListeners {
     const loaded = new Promise<void>((resolve, reject) => { settleLoad = { resolve, reject } })
     // Every open awaits it; this keeps a failure from being reported as unhandled meanwhile.
     loaded.catch(() => undefined)
-    const engine: Engine = { modelId: model.id, process: null, loaded, settleLoad, queue: [], running: null, deadline: undefined, whenIdle: [] }
+    const engine: Engine = { modelId: model.id, process: null, loaded, settleLoad, queue: [], running: null, deadline: undefined, doneReading: () => undefined }
     this.engines.set(model.id, engine)
-    this.load(engine, model).catch((error: unknown) => this.endEngine(engine, asError(error)))
+    const read = { modelId: model.id, done: new Promise<void>((resolve) => { engine.doneReading = resolve }) }
+    this.reading.add(read)
+    void read.done.then(() => this.reading.delete(read))
+    this.load(engine, model).catch((error: unknown) => {
+      // No process was started.
+      engine.doneReading()
+      this.endEngine(engine, asError(error))
+    })
     return engine
   }
 
@@ -144,16 +157,13 @@ export class NativeListeners {
         return this.options.filePath(model.id, path)
       })
     )
-    if (this.engines.get(engine.modelId) !== engine) return
+    if (this.engines.get(engine.modelId) !== engine) return engine.doneReading()
     const child = this.options.spawn()
     engine.process = child
-    const exited = new Promise<void>((resolve) => {
-      child.onExit(() => {
-        resolve()
-        this.endEngine(engine, new Error('The speech engine stopped unexpectedly'))
-      })
+    child.onExit(() => {
+      engine.doneReading()
+      this.endEngine(engine, new Error('The speech engine stopped unexpectedly'))
     })
-    this.exits.set(engine.modelId, Promise.all([this.exits.get(engine.modelId), exited]))
     const reader = new VoiceEngineReader()
     child.onData((chunk) => {
       if (this.engines.get(engine.modelId) !== engine) return
@@ -171,6 +181,7 @@ export class NativeListeners {
     if (event.type === 'load-error') return this.endEngine(engine, new Error(event.message || 'The speech model could not be loaded'))
     if (event.type === 'ready') {
       clearTimeout(engine.deadline)
+      engine.doneReading()
       return engine.settleLoad.resolve()
     }
     const piece = engine.running
@@ -186,10 +197,7 @@ export class NativeListeners {
   private next(engine: Engine): void {
     if (engine.running) return
     engine.running = engine.queue.shift() ?? null
-    if (!engine.running) {
-      for (const idle of engine.whenIdle.splice(0)) idle()
-      return
-    }
+    if (!engine.running) return
     this.startDeadline(engine)
     engine.process?.write(engine.running.request)
   }
@@ -227,7 +235,6 @@ export class NativeListeners {
     for (const listener of [...this.listeners.values()]) if (listener.engine === engine) this.listeners.delete(listener.id)
     engine.settleLoad.reject(error)
     for (const piece of [...(engine.running ? [engine.running] : []), ...engine.queue.splice(0)]) piece.reject(error)
-    for (const idle of engine.whenIdle.splice(0)) idle()
     engine.process?.kill()
   }
 

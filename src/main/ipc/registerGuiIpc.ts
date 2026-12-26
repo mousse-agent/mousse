@@ -4944,8 +4944,8 @@ export function registerGuiIpc(
   registerHandler('dictation:localModels', () => localSttModels.list())
   registerHandler('dictation:downloadLocalModel', (_e, modelId: string) => localSttModels.download(modelId))
   registerHandler('dictation:cancelLocalModelDownload', (_e, modelId: string) => localSttModels.cancel(modelId))
-  // Windows deletes no file an engine still has open.
-  registerHandler('dictation:deleteLocalModel', (_e, modelId: string) => nativeListeners.whileClosed(modelId, () => localSttModels.delete(modelId)))
+  // Windows deletes no file an engine is still loading.
+  registerHandler('dictation:deleteLocalModel', (_e, modelId: string) => nativeListeners.whileUnread(modelId, () => localSttModels.delete(modelId)))
   registerHandler('dictation:readLocalModelFile', (_e, modelId: string, path: string) =>
     localSttModels.readFile(modelId, path)
   )

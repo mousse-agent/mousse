@@ -169,60 +169,72 @@ describe('the native speech engine in main', () => {
     await late
   })
 
-  it('deletes a model only once every process let go of it, one deletion at a time, and opens it for nobody meanwhile', async () => {
-    const native = listeners()
-    const me = owner()
-    const { id, engine } = await opened(native, me)
-    const removed: string[] = []
-    // The window that deletes lets go first, as the settings page does; its process is still exiting then.
-    native.close(me, id)
-    expect(engine.killed).toBe(true)
-    let fail: (error: Error) => void = () => undefined
-    const first = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, () => { removed.push('first'); return new Promise((_resolve, reject) => { fail = reject }) })
-    const second = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, async () => { removed.push('second') })
-    const failed = expect(first).rejects.toThrow('locked')
-    await settle()
-    expect(removed).toEqual([])
-    await expect(native.open(owner(2), 'cohere')).rejects.toThrow('being deleted')
-    engine.exit()
-    await settle()
-    expect(removed).toEqual(['first'])
-    fail(new Error('locked'))
-    await failed
-    await second
-    expect(removed).toEqual(['first', 'second'])
-    await opened(native, owner(2))
-  })
-
-  it('hears what another window waits for before its model is deleted', async () => {
-    const native = listeners()
+  it('goes on hearing a dictation whose model is deleted, through its pauses, but opens it for nobody new', async () => {
+    const model = { there: true }
+    const native = listeners({ filePath: async (_id, path) => { if (!model.there) throw new Error('not downloaded'); return path } })
     const [me, other] = [owner(1), owner(2)]
     const { id, engine } = await opened(native, me)
-    const pieces = [native.listen(me, id, SPEECH), native.listen(other, await native.open(other, 'cohere'), SPEECH)]
+    const say = async (tokens: number[]): Promise<unknown> => {
+      const heard = native.listen(me, id, SPEECH)
+      await settle()
+      engine.answer(6, engine.ids.at(-1), tokens)
+      return heard
+    }
+    const during = native.listen(me, id, SPEECH)
     await settle()
-    const remove = vi.fn(async () => undefined)
-    const deleting = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, remove)
+    // The deletion waits for no speech, however long the dictation goes on.
+    let locked: () => void = () => undefined
+    const deleting = native.whileUnread(COHERE_TRANSCRIBE_2_NANO.id, () => new Promise<void>((resolve) => { locked = () => { model.there = false; resolve() } }))
     await settle()
+    await expect(native.open(other, 'cohere')).rejects.toThrow('being deleted')
     engine.answer(6, engine.ids[0], [1])
-    engine.answer(6, engine.ids[1], [2])
-    expect(await Promise.all(pieces)).toEqual([{ tokens: [1] }, { tokens: [2] }])
-    await settle()
-    expect([engine.killed, remove.mock.calls.length]).toEqual([true, 0])
-    engine.exit()
+    expect(await during).toEqual({ tokens: [1] })
+    locked()
     await deleting
-    expect(remove).toHaveBeenCalled()
+    expect(await say([2])).toEqual({ tokens: [2] })
+    await expect(native.open(other, 'cohere')).rejects.toThrow('not downloaded')
+    expect(engine.killed).toBe(false)
+    expect(await say([3])).toEqual({ tokens: [3] })
+    native.close(me, id)
+    expect(engine.killed).toBe(true)
+    await expect(native.open(other, 'cohere')).rejects.toThrow('not downloaded')
+    expect(FakeEngine.all).toHaveLength(1)
   })
 
-  it('starts no process for a model that was deleted while its files were looked up', async () => {
-    let found: () => void = () => undefined
-    const looking = new Promise<void>((resolve) => { found = resolve })
-    const native = listeners({ filePath: async (_id, path) => { await looking; return path } })
-    const opening = expect(native.open(owner(), 'cohere')).rejects.toThrow('deleted')
-    await native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, async () => undefined)
-    await opening
-    found()
+  it.each([
+    ['has loaded it', (engine: FakeEngine) => engine.answer(1), true],
+    ['has exited', (engine: FakeEngine) => engine.exit(), false]
+  ])('deletes a model that is being loaded once the process %s', async (_name, happen, opens) => {
+    const native = listeners()
+    const me = owner()
+    const opening = native.open(me, 'cohere').then(() => true, () => false)
     await settle()
-    expect(FakeEngine.all).toHaveLength(0)
+    const [engine] = FakeEngine.all
+    // The window may be gone by then; its process still reads until it has exited.
+    if (!opens) me.handlers.destroyed()
+    const remove = vi.fn(async () => undefined)
+    const deleting = native.whileUnread(COHERE_TRANSCRIBE_2_NANO.id, remove)
+    await settle()
+    expect(remove).not.toHaveBeenCalled()
+    happen(engine)
+    await deleting
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(await opening).toBe(opens)
+  })
+
+  it('runs one deletion at a time, also after one that failed, and then opens the model again', async () => {
+    const native = listeners()
+    const order: string[] = []
+    let fail: (error: Error) => void = () => undefined
+    const first = expect(native.whileUnread(COHERE_TRANSCRIBE_2_NANO.id, () => { order.push('first'); return new Promise((_resolve, reject) => { fail = reject }) })).rejects.toThrow('locked')
+    const second = native.whileUnread(COHERE_TRANSCRIBE_2_NANO.id, async () => { order.push('second') })
+    await settle()
+    expect(order).toEqual(['first'])
+    fail(new Error('locked'))
+    await first
+    await second
+    expect(order).toEqual(['first', 'second'])
+    await opened(native, owner())
   })
 
   it('refuses too many listeners, a second piece at once, a missing engine and speech that is not what it says', async () => {
