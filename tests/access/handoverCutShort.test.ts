@@ -361,6 +361,9 @@ it('once everything has ended, only the note of that is tried again, and no prog
   peopleOf(mms).place([node], SAM)
   await soon(() => expect(again()).toBeDefined())
   expect([marks(), mms.net.access.waits(node), killed.mock.calls.length]).toEqual([1, false, 1])
+  // What runs by now is Sam's, so losing the right ends it as ever, note or not.
+  const net = mms.net as unknown as { programsHandedOver(): NodeId[]; allowedEditorDevices(): NodeId[] }
+  expect([net.programsHandedOver(), net.allowedEditorDevices()]).toEqual([[], []])
   noted.mockRestore()
   mms.net.resumeHandovers()
   again()!()
@@ -371,7 +374,8 @@ it('once everything has ended, only the note of that is tried again, and no prog
 it('no sweep of editor programs counts a device that waits as one without the right', async () => {
   const sweeps = () => (mms.net as unknown as { allowedEditorDevices(): NodeId[] | undefined }).allowedEditorDevices()
   let ended = (): void => {}
-  vi.spyOn(mms.net, 'editorsHandedOver').mockReturnValue(new Promise<boolean>((resolve) => (ended = () => resolve(true))))
+  const { tunnels } = mms.net as unknown as { tunnels: { options: { endpoint: { killDevice(node: NodeId): Promise<void> } } } }
+  vi.spyOn(tunnels.options.endpoint, 'killDevice').mockReturnValue(new Promise<void>((resolve) => (ended = resolve)))
   peopleOf(mms).place([node], SAM)
   expect(sweeps()).toEqual([node])
   await soon(() => expect(mms.net.access.waits(node)).toBe(false))

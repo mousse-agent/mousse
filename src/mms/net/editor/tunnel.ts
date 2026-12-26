@@ -1166,6 +1166,11 @@ export class EditorTunnels implements SessionTunnelPort {
     return (await this.handedOver([node])) && (await elsewhere) !== false
   }
 
+  /** Whether the programs of `node`'s person before were ended at its last handover. */
+  hasCleared(node: NodeId): boolean {
+    return this.cleared.has(node)
+  }
+
   /** Resolves once that is over for `nodes`: whether all of it was ended. */
   async handedOver(nodes: readonly NodeId[]): Promise<boolean> {
     // A sweep begun while the device had no right would end what the next person starts.

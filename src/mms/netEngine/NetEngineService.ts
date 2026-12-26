@@ -2981,6 +2981,7 @@ export class NetEngineService implements EngineDirectoryPort {
       useSystemSsh: () => net.editorUsesSystemSsh(),
       // The older networking's part is there for as long as the profile is open, and ends the programs of every device.
       handedOver: (node) => net.editorsHandedOver([node]),
+      handingOver: (node) => net.programsHandedOver().includes(node),
       onFirstOpen: (node) => net.editorFirstOpened(node),
       ...(this.editorTest ? { test: this.editorTest } : {})
     })

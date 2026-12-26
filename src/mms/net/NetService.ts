@@ -815,7 +815,7 @@ export class NetService {
         audit: this.state.audit,
         refusal: (link, kind, opening) => this.tunnelRefusal(link, kind, opening),
         allowedDevices: () => this.allowedEditorDevices(),
-        handingOver: (node) => people.handingOver().includes(node),
+        handingOver: (node) => this.programsHandedOver().includes(node),
         useSystemSsh: (node) =>
           this.config.editorSystemSsh === true ||
           this.config.editorSystemSshNodes?.includes(node) === true,
@@ -955,6 +955,14 @@ export class NetService {
   resumeHandovers(): void {
     this.handoversGoOn = true
     this.openedRuntime()?.people.resumeHandovers()
+  }
+  /**
+   * The devices whose editor programs are their handover's to end. Once they have ended, what runs is the next person's,
+   * and losing the right ends it as ever, also while the note of the handover is still to be deleted.
+   */
+  programsHandedOver(): NodeId[] {
+    const people = this.openedRuntime()?.people
+    return people?.handingOver().filter((node) => people.cutShort(node) || !this.tunnels?.hasCleared(node)) ?? []
   }
   /** A change to `editorSystemSshNodes` that is not on disk. */
   private sshNodesUnsaved = false
@@ -2423,7 +2431,7 @@ export class NetService {
     const self = rt.identity.self()
     // A computer that is not enrolled has no device with a right.
     // One that waits has its programs ended by its handover alone, so no sweep finds them after it is let go.
-    const waiting = rt.people.handingOver()
+    const waiting = this.programsHandedOver()
     if (!self) return waiting
     let subjects: NodeId[]
     try {

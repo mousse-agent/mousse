@@ -199,6 +199,26 @@ describe('a device given to somebody else with Full', () => {
     vi.restoreAllMocks()
   }, 90_000)
 
+  it('taking Full away ends the next person’s editor by force, also while the note of the handover could not be deleted', async () => {
+    const { desk, laptop, node, host } = await paired()
+    await place(desk, node, KIM)
+    const forced: boolean[] = []
+    const { editor } = (desk.mms.netEngine as unknown as { started: { editor: { tunnels: { options: { endpoint: EditorEndpointPort } } } } }).started
+    vi.spyOn(editor.tunnels.options.endpoint, 'available').mockReturnValue(true)
+    vi.spyOn(editor.tunnels.options.endpoint, 'hostKeys').mockReturnValue([KEY_B])
+    vi.spyOn(editor.tunnels.options.endpoint, 'serve').mockImplementation((stream) => { stream.on('error', () => {}); return { end: (force) => { forced.push(force); stream.destroy() }, counts: () => ({ exec: 0, shell: 0, sftp: 0, forwards: 0 }) } })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const noted = vi.spyOn(peopleOf(desk.mms), 'finished').mockImplementation(() => { throw new Error('disk full') })
+    await place(desk, node, SAM)
+    await soon(() => expect(noted).toHaveBeenCalled())
+    await laptop.dispatch('net.editor.ssh.prepare', {}, true)
+    const sams = await laptop.mms.net.openEditorTunnel(host)
+    await desk.dispatch('people.change', { person: personHere(desk, node).id, level: 'read' }, true)
+    await sams.tunnel.closed
+    expect(forced).toEqual([true])
+    vi.restoreAllMocks()
+  }, 90_000)
+
   it('editor programs tried again leave the next person’s browser tunnels alone', async () => {
     const { desk, node } = await paired()
     await place(desk, node, KIM)

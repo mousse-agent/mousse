@@ -269,7 +269,7 @@ export class EngineEditor {
   private readonly hostLinks = new WeakMap<EngineConnection, EngineTunnelLink>()
   private readonly clientLinks = new WeakMap<EngineClient, EngineTunnelLink>()
   constructor(options: {
-    rt: Pick<NetRuntime, 'access' | 'people' | 'audit' | 'keys'>
+    rt: Pick<NetRuntime, 'access' | 'audit' | 'keys'>
     /** Where the endpoint's own files go (its account's home on Windows, its host's scratch). */
     directory: string
     rights: EnginePairingRights
@@ -280,6 +280,8 @@ export class EngineEditor {
     useSystemSsh(node: NodeId): boolean
     /** `EditorTunnelOptions.handedOverElsewhere`. */
     handedOver?(node: NodeId): Promise<boolean>
+    /** `EditorTunnelOptions.handingOver`. */
+    handingOver?(node: NodeId): boolean
     onFirstOpen?(node: NodeId): void
     test?: EngineEditorTestOptions
   }) {
@@ -309,8 +311,8 @@ export class EngineEditor {
       clock: systemClock,
       audit,
       refusal: linkRefusal,
-      allowedDevices: () => options.devices().filter((node) => options.rt.people.handingOver().includes(node) || !refusalOf(() => refusal(node, 'ssh', false))),
-      handingOver: (node) => options.rt.people.handingOver().includes(node),
+      allowedDevices: () => options.devices().filter((node) => options.handingOver?.(node) || !refusalOf(() => refusal(node, 'ssh', false))),
+      handingOver: (node) => options.handingOver?.(node) === true,
       useSystemSsh: (node) => options.useSystemSsh(node),
       ...(options.handedOver ? { handedOverElsewhere: options.handedOver } : {}),
       ...(endpoint ? { endpoint } : {}),
