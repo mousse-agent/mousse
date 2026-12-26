@@ -34,6 +34,8 @@ export async function readerAnswer(view: ReaderView, method: ReadCall, params: R
     case 'threads.search':
       return { results: await view.search(text('query'), limit) }
     case 'thread.snapshot':
+      // Asked beside the thread's live view, which carries the messages.
+      if (params.transcript === false) return { kind: 'reader', thread: view.thread(text('threadId')), messages: [] }
       await view.warm(text('threadId'))
       return view.threadState(text('threadId'))
     case 'thread.messages':

@@ -5,11 +5,12 @@
  *
  * Both computers run in this process with few places, so a dozen threads are more than fit.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { NodeId } from '../../../src/shared/net'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { newId, type NodeId } from '../../../src/shared/net'
 import { PROJECT_SHELL_AGENT_ID } from '../../../src/shared/types'
 import { unqualifyId } from '../../../src/shared/threadRef'
 import { engineLimits } from '../../../src/mms/netEngine/limits'
+import { give } from '../../access/people'
 import { Fabric, step, type Computer } from './harness'
 
 const THREADS = 14
@@ -18,18 +19,16 @@ describe('more threads of another computer than the connection has places for', 
   const fabric = new Fabric()
   const places = engineLimits().appStreamsPerConnection
   let owner: Computer, caller: Computer
-  let ownerOnCaller: NodeId
+  let ownerOnCaller: NodeId, callerOnOwner: NodeId
   const threads: string[] = []
 
   beforeAll(async () => {
     owner = await fabric.computer('owner')
     caller = await fabric.computer('caller')
-    let callerOnOwner: NodeId
     ;({ ownerOnCaller, callerOnOwner } = await fabric.pair(owner, caller))
     fabric.shells(owner)
     await fabric.settle()
     await fabric.connect(caller, ownerOnCaller)
-    await owner.dispatch('bridge.policy', { node: callerOnOwner, terminal: true }, true)
     const node = ownerOnCaller
     const project = await step(undefined, () => caller.dispatch('projects.open', { node, path: fabric.folder() }))
     for (let i = 0; i < THREADS; i += 1) {
@@ -62,4 +61,36 @@ describe('more threads of another computer than the connection has places for', 
       before = threadId
     }
   }, 120_000)
+
+  it('asks for access again when it goes back to a thread that gave way, and is refused what its person may not have', async () => {
+    const { access } = owner.mms.net.runtime()
+    const { attached } = caller.mms.threadRouter as unknown as { attached: { state(): Array<{ threadId: string; attached: boolean }> } }
+    const live = (id: string) => attached.state().some((row) => row.threadId === unqualifyId(id) && row.attached)
+    const [first, second] = threads as [string, string]
+    expect([live(first), live(second)]).toEqual([false, false])
+    const gate = vi.spyOn(access, 'gate')
+    await caller.dispatch('threads.focus', { threadId: first })
+    await expect.poll(() => live(first)).toBe(true)
+    await caller.dispatch('thread.snapshot', { threadId: first })
+    const asked = gate.mock.calls.map(([, name]) => name)
+    expect(asked).toContain('routed.view.thread')
+    expect(asked).toContain('routed.thread.snapshot')
+    gate.mockRestore()
+
+    const small = () =>
+      caller.mms.netEngine
+        .client(ownerOnCaller)
+        .rpc('routed.thread.snapshot', { threadId: unqualifyId(first), transcript: false }, { id: newId('rpc'), deadlineMs: 15_000 })
+    // Somebody who may only read is answered without the messages too, and reads no file.
+    give(owner, callerOnOwner, 'read')
+    expect(await small()).toMatchObject({ ok: true, result: { kind: 'reader', messages: [] } })
+    await expect(
+      caller.mms.netEngine.client(ownerOnCaller).rpc('routed.files.read', { threadId: unqualifyId(first), path: 'a.txt' }, { id: newId('rpc'), deadlineMs: 15_000 })
+    ).rejects.toMatchObject({ details: { reason: 'read_only' } })
+    give(owner, callerOnOwner, 'off')
+    await expect(small()).rejects.toMatchObject({ details: { reason: 'off' } })
+    await caller.dispatch('threads.focus', { threadId: second }).catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    expect(live(second)).toBe(false)
+  }, 60_000)
 })

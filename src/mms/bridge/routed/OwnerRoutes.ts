@@ -863,7 +863,7 @@ export class OwnerRoutes {
     const { audit, people, services } = this.options
     const { node } = context.caller
     if (!isReadCall(method)) throw new NetError('forbidden', REFUSAL_WORDS.read_only, { details: { reason: 'read_only' } })
-    const large = ROUTED_LARGE_READS.includes(method)
+    const large = isRoutedLargeRead(method, params)
     if (large) this.enterLargeRead(node)
     try {
       const view = new ReaderView(services, () => people.personOf(node))
