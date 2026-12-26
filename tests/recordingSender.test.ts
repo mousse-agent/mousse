@@ -25,7 +25,7 @@ function computer() {
   link.promise.catch(() => undefined)
   let up = true
   const calls: Array<{ method: string; params: Record<string, unknown> }> = []
-  const state = { /** Holds the calls that clear, before they arrive. */ clears: null as Promise<void> | null, /** Sound arrives, its answer does not. */ mute: false, /** Sound arrives, its answer waits. */ answers: null as Promise<void> | null, refuse: null as object | null, /** Whose the device is there. */ person: 'me', /** Every call is refused before it is looked at. */ denied: null as Refused | null, jobs: 0, heard: [] as number[], /** The model gives up in the middle. */ endNow: false, /** Holds the text back until it resolves. */ slow: null as Promise<void> | null }
+  const state = { /** Holds the calls that clear, before they arrive. */ clears: null as Promise<void> | null, /** Sound arrives, its answer does not. */ mute: false, /** Sound arrives, its answer waits. */ answers: null as Promise<void> | null, refuse: null as object | null, /** Whose the device is there. */ person: 'me', /** Every call is refused before it is looked at. */ denied: null as Refused | null, /** Only the next call is. */ once: false, jobs: 0, heard: [] as number[], /** The model gives up in the middle. */ endNow: false, /** Holds the text back until it resolves. */ slow: null as Promise<void> | null }
 
   const work = async (own: SpeechRelay): Promise<void> => {
     for (;;) {
@@ -58,7 +58,11 @@ function computer() {
     calls.push({ method, params })
     if (!up) throw new LinkDown()
     if (params.cancel && state.clears) await state.clears
-    if (state.denied) throw state.denied
+    if (state.denied) {
+      const { denied } = state
+      if (state.once) state.denied = null
+      throw denied
+    }
     const now = link
     const row = phoneSpeechMethods(relay, undefined, () => state.person === 'me', undefined, () => state.person).find((entry) => entry.method === method)!
     const answer = row.handle(row.validate(params), {
@@ -95,6 +99,7 @@ function computer() {
       state.person = person
       relay.handedOver('node_phone')
     },
+    remembered: () => (relay as unknown as { begun: Map<string, Map<string, unknown>> }).begun.get('node_phone')!.size,
     /** So many other recordings of the device that the computer forgets the ones before. */
     forget: () => {
       for (let other = 0; other <= REMEMBERED; other++) relay.cancelUpload('node_phone', `rec_other_${other}`, () => state.person)
@@ -330,6 +335,57 @@ describe('a recording sent while it is made', () => {
     }
   })
 
+  it.each([
+    ['restarted, then given away', () => { there.restart(); there.give('guest') }, true],
+    ['forgotten, then given away', () => { there.forget(); there.give('guest') }, true],
+    ['only restarted', () => there.restart(), false]
+  ])('the first sound arrived, but no answer said so, and then: %s', async (_how, happen, over) => {
+    recording.cancel()
+    await vi.advanceTimersByTimeAsync(10)
+    there.state.mute = true
+    recording = record()
+    await say(1, 1)
+    expect(there.state.heard).toEqual([1, 1])
+    there.cut()
+    there.state.mute = false
+    // Longer than the computer keeps the sound.
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    happen()
+    const { jobs } = there.state
+    there.mend()
+    await say(2)
+    await vi.advanceTimersByTimeAsync(3_000)
+    const answer = recording.finish()
+    answer.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(3_000)
+    if (over) await expect(answer).rejects.toThrow('has changed')
+    else expect(await answer).toBe('1 1 2')
+    expect(there.state.jobs - jobs).toBe(over ? 0 : 1)
+  })
+
+  it('a device that changed hands earlier loses nothing when its first sound does not arrive', async () => {
+    recording.cancel()
+    there.give('guest')
+    there.give('me')
+    recording = record()
+    await vi.advanceTimersByTimeAsync(10)
+    there.cut()
+    await say(1, 1)
+    await vi.advanceTimersByTimeAsync(3_000)
+    there.mend()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(await recording.finish()).toBe('1 1')
+  })
+
+  it('remembers no more recordings of a device than it says, also when many end at once', async () => {
+    for (let one = 0; one < REMEMBERED + 5; one++) {
+      const upload = `rec_many_${one}`
+      void there.call('speech.upload', { upload, at: 0, data: 'AQ==', end: true })
+      expect(await there.call('speech.listen', { upload, mimeType: 'audio/webm' })).toEqual({ ok: true, text: '1' })
+    }
+    expect(there.remembered()).toBe(REMEMBERED)
+  })
+
   it('a device that changed hands earlier records, fails and tries again as any other', async () => {
     there.give('guest')
     there.give('me')
@@ -390,6 +446,46 @@ describe('a recording sent while it is made', () => {
     const { jobs } = there.state
     await expect(recording.finish()).rejects.toThrow('no access any more')
     expect(there.state.jobs).toBe(jobs)
+  })
+
+  it('a final no to throwing the recording away holds for a try that was already asked for', async () => {
+    await say(1)
+    const before = there.calls.length
+    const denied = Promise.withResolvers<void>()
+    there.state.clears = denied.promise
+    recording.cancel()
+    const answer = recording.finish()
+    answer.catch(() => undefined)
+    // Let in again right after the first call was refused.
+    there.state.denied = new Refused('no access any more', true)
+    there.state.once = true
+    denied.resolve()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(answer).rejects.toThrow('no access any more')
+    expect(there.calls.slice(before).filter(({ params }) => !params.cancel)).toEqual([])
+  })
+
+  it('a final no that comes after another failure still counts', async () => {
+    recording.cancel()
+    await vi.advanceTimersByTimeAsync(10)
+    const late = Promise.withResolvers<void>()
+    there.state.answers = late.promise.then(() => { throw new Refused('no access any more', true) })
+    there.state.answers.catch(() => undefined)
+    there.state.endNow = true
+    there.state.refuse = { ok: false, code: 'busy', error: 'Busy' }
+    recording = record()
+    await say(1)
+    there.state.endNow = false
+    there.state.refuse = null
+    const before = there.calls.length
+    const answer = recording.finish()
+    answer.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(100)
+    late.resolve()
+    there.state.answers = null
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(answer).rejects.toThrow('no access any more')
+    expect(there.calls.slice(before).filter(({ params }) => !params.cancel)).toEqual([])
   })
 
   it('a slow call to throw an earlier try away does not end the newer one', async () => {

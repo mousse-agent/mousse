@@ -339,7 +339,8 @@ export class SpeechRelay {
   ): Promise<PhoneSpeechUploaded | PhoneSpeechRefusal> {
     const key = uploadKey(node, upload)
     const known = this.recordings.get(key)
-    if (at > 0) this.goesOn(node, key, whose)
+    // The second byte alone only says that the recording began earlier (`RecordingSender.known`).
+    if (at > 0 && (at > 1 || data.byteLength > 1 || end || !this.begun.get(node)?.has(key))) this.goesOn(node, key, whose)
     // Nothing is held for a recording whose start is not here.
     if (!known && at > 0) return { ok: true, bytes: 0 }
     const recording = known ?? this.startRecording(key, node, whose)
@@ -421,14 +422,14 @@ export class SpeechRelay {
     const names = this.begun.get(node) ?? new Map<string, Begun>()
     this.begun.set(node, names)
     const known = names.get(key)
-    if (known) return known
+    if (known) {
+      names.delete(key)
+      names.set(key, known)
+      return known
+    }
     const begun: Begun = { by: this.holder(node, whose), sound: false }
     names.set(key, begun)
-    if (names.size > REMEMBERED) for (const old of names.keys()) {
-      if (this.recordings.has(old) || old === key) continue
-      names.delete(old)
-      break
-    }
+    if (names.size > REMEMBERED) names.delete(names.keys().next().value!)
     return begun
   }
 

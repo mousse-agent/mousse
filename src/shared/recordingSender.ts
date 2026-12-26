@@ -65,6 +65,7 @@ export class RecordingSender {
   /** The computer has sound of the recording, or may have: an answer that was lost counts. */
   private taken = false
   private readonly giving = new Set<Promise<unknown>>()
+  private asking: Promise<unknown> | undefined
   /** Wakes the sending when there is something new to send. */
   private wake: () => void = () => undefined
   /** The length of the longest text shown before the computer had to start again: shorter ones wait until it is back there. */
@@ -125,16 +126,26 @@ export class RecordingSender {
 
   /** The computer throws away what it holds of the recording. Never cut off: it could arrive later and end a newer try. */
   private clear(make: (call: () => Promise<unknown>) => Promise<unknown>): Promise<unknown> {
-    const clearing = this.cleared.then(() => make(() => this.call('speech.upload', { upload: this.upload, at: 0, data: '', cancel: true }, {})))
-    this.cleared = clearing.catch((error: unknown) => this.note(error))
+    // Sound still on its way would arrive after it, and its answer may be the final no.
+    const clearing = this.cleared.then(() => Promise.all(this.giving)).then(() => make(() => this.call('speech.upload', { upload: this.upload, at: 0, data: '', cancel: true }, {})))
+    this.cleared = clearing.catch(() => undefined)
     return clearing
   }
 
-  private note(error: unknown): void {
-    if (this.port.final(error)) this.refused ??= { error }
+  /**
+   * After a break, when the computer may have sound: tells it that this recording is not new, with one byte from
+   * its middle that it already has or has no place for. A computer that forgot it since would otherwise take it for one that begins now, with whoever has the device now.
+   */
+  private async known(): Promise<void> {
+    await Promise.all(this.giving)
+    if (!this.taken || this.length < 2) return
+    this.asking ??= this.call('speech.upload', { upload: this.upload, at: 1, data: this.port.encode(this.sound.slice(1, 2)) }, {}).finally(() => { this.asking = undefined })
+    await this.asking
   }
 
+  /** Every call goes through here: after a final no, whichever call it came with, only the clearing still does. */
   private async call(...[method, params, options]: Parameters<RecordingPort['call']>): Promise<unknown> {
+    if (this.refused && !params.cancel) throw this.refused.error
     const asked = this.port.call(method, params, options)
     if (params.data) {
       const given = asked.then(() => { this.taken = true }, (error: unknown) => { if (this.port.linkBroke(error)) this.taken = true })
@@ -143,11 +154,19 @@ export class RecordingSender {
     }
     try {
       return await asked
-    } catch (error) {
-      if (!this.port.noAccess(error)) throw error
-      // The sound still on its way says whether any arrived.
-      await Promise.all(this.giving)
-      throw this.taken ? this.port.ended(error) : error
+    } catch (reason) {
+      let error = reason
+      if (this.port.noAccess(error)) {
+        // The sound still on its way says whether any arrived.
+        await Promise.all(this.giving)
+        if (this.taken) error = this.port.ended(error)
+      }
+      if (this.port.final(error) && !this.refused) {
+        this.refused = { error }
+        // Also when it comes late, after another failure and into a newer try.
+        this.current.stop.abort()
+      }
+      throw error
     }
   }
 
@@ -158,7 +177,6 @@ export class RecordingSender {
     const next: Try = { sent: 0, unsure: false, failed: false, stop, text: Promise.resolve('') }
     const fail = (error: unknown): never => {
       next.failed = true
-      this.note(error)
       stop.abort()
       this.wake()
       throw this.refused ? this.refused.error : error
@@ -225,13 +243,16 @@ export class RecordingSender {
   /** Makes `call` until it gets through. A call that ran a while says the link was there meanwhile. */
   private async through(signal: AbortSignal, call: () => Promise<unknown>, broke?: () => void): Promise<unknown> {
     let away: number | undefined
+    let again = false
     for (;;) {
       if (signal.aborted) throw new Error('The recording was cancelled.')
       const started = Date.now()
       try {
+        if (again) await this.known()
         return await call()
       } catch (error) {
         if (signal.aborted || !this.port.linkBroke(error)) throw error
+        again = true
         broke?.()
         const now = Date.now()
         if (away === undefined || now - started > PATIENCE_MS) away = now
