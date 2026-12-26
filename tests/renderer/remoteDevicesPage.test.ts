@@ -20,6 +20,7 @@ const { DevicesSettings } = await import('../../src/renderer/components/netEngin
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { takeComputerStatus } = await import('../../src/renderer/lib/computers')
 const { useComputerProjectsStore } = await import('../../src/renderer/lib/computerProjects')
+const { dismissToastByKey, isToastShown } = await import('../../src/renderer/components/ui/Toast')
 const { useUpdateStore } = await import('../../src/renderer/stores/updateStore')
 
 const ONLINE = { kind: 'online', since: 0, revision: 1, links: { out: 'ready', in: true }, facts: { calls: true, accepted: true } }
@@ -72,6 +73,7 @@ const thisOne = () => {
     'people.place': () => (view = { ...view, unplaced: [] }),
     'people.change': there,
     'people.remove': there,
+    'people.let': there,
     'bridge.nodes': () => ({ nodes: COMPUTERS.map(({ node, name }) => ({ node, name, self: false, revoked: false, caps: ['read'], kind: 'computer', state: 'open', source: 'engine', computerStatus: ONLINE })) })
   })
   // What each computer's lists said: Old PC's don't name this page (older Mousse).
@@ -133,6 +135,59 @@ describe('Settings → Devices of another computer', () => {
     await click(button('Remove', popup('Remove Laptop')))
     expect(sent('people.remove')).toEqual([{ node: 'nod_mac', device: LAPTOP }])
     expect([...sent('netEngine.remove'), ...sent('bridge.revoke')]).toEqual([])
+  })
+
+  const TABLET = { device: 'nod_ipad', name: 'Studio', kind: 'computer', direction: 'both', online: true } as const
+  it.each<[string, () => void, string, string]>([
+    ['Read-only', () => undefined, 'PC will lose Full on Mac mini', 'Only Mac mini itself can give it back.'],
+    ['Full', () => void view.people[0]!.devices.push({ ...TABLET }), 'PC will no longer be yours on Mac mini', 'Only Mac mini itself or another of your computers can give it back.']
+  ])('asks before it gives this computer itself to somebody else with %s', async (level, before, title, line) => {
+    links = await told([device({ node: 'nod_pc', name: 'PC' }), device({ node: LAPTOP, name: 'Laptop' })])
+    before()
+    // The first of a few devices is open already.
+    await pick()
+    await click(document.querySelector<HTMLElement>('button[title="Say whose PC is"]'))
+    await whose({ name: 'Asha', level }, popup('Whose is PC?'))
+    await click(button('Save', popup('Whose is PC?')))
+    const question = () => [...document.querySelectorAll('[role="dialog"]')].find((item) => text(item).includes(title))
+    expect(text(question())).toContain(line)
+    await click(button('Cancel', question()))
+    expect(question()).toBeUndefined()
+    expect(sent('people.place')).toEqual([])
+
+    await click(button('Save', popup('Whose is PC?')))
+    dismissToastByKey('devices-change')
+    await click(button('Save', question()))
+    expect(sent('people.place')).toEqual([{ node: 'nod_mac', device: 'nod_pc', whose: expect.objectContaining({ name: 'Asha' }), confirmed: true }])
+    expect(isToastShown('devices-change')).toBe(true)
+  })
+
+  it('asks before it removes this computer itself', async () => {
+    links = await told([device({ node: 'nod_pc', name: 'PC' })])
+    await pick()
+    const question = () => [...document.querySelectorAll('[role="dialog"]')].find((item) => text(item).includes('PC will lose Full on Mac mini'))
+    for (const answer of ['Cancel', 'Remove']) {
+      await click(document.querySelector<HTMLElement>('button[aria-label="Remove PC…"]'))
+      await click(button('Remove', popup('Remove PC')))
+      expect(sent('people.remove')).toEqual([])
+      expect(text(question())).toContain('Only Mac mini itself can give it back.')
+      await click(button(answer, question()))
+    }
+    expect(sent('people.remove')).toEqual([{ node: 'nod_mac', device: 'nod_pc', confirmed: true }])
+  })
+
+  it('lets in a device that computer only uses, where its owner may', async () => {
+    links = await told([device({ node: LAPTOP, name: 'Laptop', direction: 'out', access: { there: { kind: 'level', level: 'full', isMe: true, raise: [], ask: { state: 'none' } }, here: { level: 'off', change: 'now' } } })])
+    await pick()
+    await open(LAPTOP)
+    expect(text(document.querySelector('.dp-side.here'))).toContain('Doesn’t use it')
+    await click(button('Let it'))
+    expect(sent('people.let')).toEqual([{ node: 'nod_mac', device: LAPTOP }])
+    expect(sent('netEngine.access.let')).toEqual([])
+    view = { ...view, mayChange: false }
+    await act(async () => lists('d2'))
+    await flush()
+    expect(button('Let it')).toBeUndefined()
   })
 
   it.each<[string, () => void, string, string]>([
