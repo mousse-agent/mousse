@@ -223,6 +223,31 @@ describe('the threads another device lists', () => {
   })
 })
 
+describe('the end of a thread’s work', () => {
+  it('says the thread finished though a window here showed it and it was seen at once, until it works again', () => {
+    const thread = row(1)
+    const p = profile([thread])
+    const reader = watchSource(new ListsSource(p.services), newId('node'))
+    const held = reader.full() as ListsState
+    /** The states the thread goes through before the lists are read again, and what they say of it then. */
+    const goes = (...states: ThreadActivityState[]) => {
+      for (const state of states) {
+        p.activity[thread.id] = state
+        ;(p.services.threadRuntimes as unknown as EventEmitter).emit('activity', { threadId: thread.id, state })
+      }
+      vi.advanceTimersByTime(200)
+      const { status, marks } = applyLists(held, reader.changes).threads[0]!
+      return { state: status?.state, marks }
+    }
+    expect(goes('processing')).toEqual({ state: 'processing', marks: undefined })
+    expect(goes('completed', 'idle')).toEqual({ state: undefined, marks: { finished: true } })
+    // The next turn fails or is stopped: nothing finished.
+    expect(goes('processing')).toEqual({ state: 'processing', marks: undefined })
+    expect(goes('idle')).toEqual({ state: undefined, marks: undefined })
+    reader.stop()
+  })
+})
+
 describe('what a change of the lists costs', () => {
   it('sends and reads the one row that changed among 2,000, and nothing when nothing did', () => {
     const threads = Array.from({ length: 2_000 }, (_, n) => row(n))

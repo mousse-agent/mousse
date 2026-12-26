@@ -9,7 +9,8 @@ import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { SkillsRegistry } from '../src/mms/integrations/skills/SkillsRegistry'
 import { SkillLifecycleService } from '../src/mms/integrations/skills/SkillLifecycleService'
 import { McpRegistry } from '../src/mms/integrations/mcp/McpRegistry'
-import { McpManager } from '../src/mms/integrations/mcp/McpManager'
+import { McpManager, type McpClientFactory } from '../src/mms/integrations/mcp/McpManager'
+import { FileMcpOAuthProvider, hasMcpOAuthTokens } from '../src/mms/integrations/mcp/McpOAuthProvider'
 import { McpLifecycleService } from '../src/mms/integrations/mcp/McpLifecycleService'
 import { IntegrationCatalog } from '../src/mms/integrations/catalog/IntegrationCatalog'
 import { registerIntegrationMethods, type IntegrationDomainServices } from '../src/mms/integrations/registerMethods'
@@ -17,24 +18,29 @@ import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import { INTEGRATION_CAPABILITY } from '../src/shared/integrationPlatform'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
 import type { ManagedMcpRecord, ManagedSkillRecord, SkillEditorDto } from '../src/shared/integrations/lifecycle'
-import { getManagedMcpConfigPath, getManagedSkillRoot, getManagedSkillStatePath } from '../src/mms/integrations/nativePaths'
+import { injectedFactory } from './fixtures/agent-platform/integrations/helpers'
+import { normalizeAppError } from '../src/shared/errors'
+import { getManagedMcpArchivePath, getManagedMcpConfigPath, getManagedMcpOAuthDir, getManagedSkillRoot, getManagedSkillStatePath } from '../src/mms/integrations/nativePaths'
 import { supportsOwnedMcpTree } from '../src/mms/integrations/mcp/ownedProcessTree'
 
 const roots: string[] = [], managers: McpManager[] = []
-function service(profileId: string): IntegrationDomainServices {
-  const profileRoot = mkdtempSync(join(tmpdir(), 'mousse-integration-domain-'))
-  roots.push(profileRoot)
+function newRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), 'mousse-integration-domain-'))
+  roots.push(root)
+  return root
+}
+function service(profileId: string, profileRoot = newRoot(), clientFactory?: McpClientFactory): IntegrationDomainServices {
   const context = { profileId, profileRoot, secrets: { resolveEnv: (text: string) => text } }
   const settings = new SettingsStore(MousseConfigStore.loadProfile(profileRoot))
   const projects = new ProjectManager(profileRoot)
   const skills = new SkillsRegistry(context), mcp = new McpRegistry(context)
-  const manager = new McpManager(mcp, settings, async () => {})
+  const manager = new McpManager(mcp, settings, async () => {}, { clientFactory })
   managers.push(manager)
   const catalog = new IntegrationCatalog(skills, mcp, manager, settings, new SkillLifecycleService(skills), new McpLifecycleService(mcp, manager))
   return { profileId, settings, projects, catalog, mcpManager: manager }
 }
-function fixture() {
-  const a = service('profile-a'), b = service('profile-b'), domains = new DomainHandlerRegistry()
+function fixture(root?: string, clientFactory?: McpClientFactory) {
+  const a = service('profile-a', root, clientFactory), b = service('profile-b'), domains = new DomainHandlerRegistry()
   const registration = registerIntegrationMethods(domains, (id) => id === 'profile-a' ? a : b)
   const context = (profileId: string): HandlerContext => ({ mms: {} as HandlerContext['mms'], globalSequence: () => 0, connection: { id: 'fixture', binding: { profileId, epoch: 1 }, capabilities: new Set([INTEGRATION_CAPABILITY]) } })
   const call = <T>(method: string, params: unknown, id = 'profile-a') => domains.dispatch(context(id), method, params) as Promise<T>
@@ -123,8 +129,19 @@ describe('managed integration domain methods', () => {
     const mcpPath = getManagedMcpConfigPath(profileRoot)
     mkdirSync(dirname(mcpPath), { recursive: true })
     writeFileSync(mcpPath, '{ malformed')
-    await expect(call('mcp.create', { name: 'must-not-write', scope: 'global', transport: 'http', url: 'https://example.invalid/mcp' })).rejects.toThrow(/cannot be read without risking data loss/)
+    await expect(call('mcp.create', { name: 'must-not-write', scope: 'global', transport: 'http', url: 'https://example.invalid/mcp' })).rejects.toThrow(/Nothing was changed/)
+    // The window shows this text as it is; an error it does not know would only say that something went wrong.
+    for (const change of [call('mcp.delete', { installationId: 'mousse:notes' }), call('mcp.enable', { installationId: 'mousse:notes', enabled: false })]) {
+      expect(normalizeAppError(await change.catch((error: unknown) => error)).message).toContain(`Nothing was changed: ${mcpPath}`)
+    }
     expect(readFileSync(mcpPath, 'utf8')).toBe('{ malformed')
+
+    const list = JSON.stringify({ mcpServers: { notes: { command: 'notes-server' } } }), archivePath = getManagedMcpArchivePath(profileRoot)
+    writeFileSync(mcpPath, list)
+    mkdirSync(dirname(archivePath), { recursive: true })
+    writeFileSync(archivePath, '{ malformed')
+    await expect(call('mcp.delete', { installationId: 'mousse:notes' })).rejects.toThrow(/Nothing was changed/)
+    expect([readFileSync(mcpPath, 'utf8'), readFileSync(archivePath, 'utf8')]).toEqual([list, '{ malformed'])
 
     const skillState = getManagedSkillStatePath(profileRoot)
     mkdirSync(dirname(skillState), { recursive: true })
@@ -220,4 +237,120 @@ describe('managed integration domain methods', () => {
     await call('mcp.delete', { installationId: created.installationId })
     expect(a.settings.get().integrations.mcp.enabledServers).not.toContain(created.installationId)
   }, 20_000)
+})
+
+// Every way an mcp.json can hold servers that the list shows as Mousse's own. `notes` is changed; `other` and what
+// Mousse does not know must stay. Expected ids are the ones these layouts have always been listed with.
+const notes = { command: 'notes-server', args: ['--stdio'], note: 'mine' }
+const other = { command: 'other-server', enabled: true, note: 'theirs' }
+const LAYOUTS = [
+  { layout: 'mcpServers', id: 'mousse:notes', otherId: 'mousse:other', file: { comment: 'kept', mcpServers: { notes: { ...notes, enabled: true }, other } } },
+  { layout: 'servers without a version', id: 'notes', otherId: 'other', file: { comment: 'kept', servers: { notes, other } } },
+  { layout: 'version 1, entry without an id', id: 'notes', otherId: 'other', file: { comment: 'kept', version: 1, servers: { notes, other } } },
+  { layout: 'version 1, id unlike its key', id: 'id-1', otherId: 'other', file: { comment: 'kept', version: 1, servers: { notes: { id: 'id-1', name: 'notes', ...notes }, other } } }
+]
+
+describe.each(LAYOUTS)('an mcp.json written by hand: $layout', ({ id, otherId, file }) => {
+  type Snapshot = { mcp: { servers: Array<{ installationId: string; name: string; enabled?: boolean; enabledTools?: string[] }> } }
+  type Stored = Record<string, Record<string, unknown>>
+  const setup = async () => {
+    const root = newRoot(), path = getManagedMcpConfigPath(root)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, JSON.stringify(file))
+    // Opening it again is a restart: new services that know only what is on disk.
+    const open = () => {
+      const { a, call } = fixture(root, injectedFactory())
+      return {
+        a, call,
+        list: async () => (await call<Snapshot>('integrations.snapshot', { refresh: true })).mcp.servers.filter((server) => (server as { managed?: boolean }).managed)
+      }
+    }
+    const read = () => JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+    const stored = () => (read().servers ?? read().mcpServers) as Stored
+    const first = open()
+    expect((await first.list()).map((server) => server.installationId).sort()).toEqual([id, otherId].sort())
+    first.a.settings.set({ integrations: { mcp: { enabled: true, enabledServers: [id, otherId] } } } as never)
+    await first.a.mcpManager.listTools(id)
+    await first.a.mcpManager.listTools(otherId)
+    expect(first.a.mcpManager.getActiveCount()).toBe(2)
+    return { ...first, open, read, stored }
+  }
+
+  it('deletes the server and only it', async () => {
+    const f = await setup()
+    await f.call('mcp.delete', { installationId: id })
+    expect(f.a.mcpManager.getActiveCount()).toBe(1)
+    expect(f.stored()).toEqual({ other })
+    expect(f.read().comment).toBe('kept')
+    const again = f.open()
+    expect((await again.list()).map((server) => server.installationId)).toEqual([otherId])
+    expect(again.a.settings.get().integrations.mcp.enabledServers).toEqual([otherId])
+  })
+
+  it('turns the server off and on in its own entry', async () => {
+    const f = await setup()
+    const before = f.stored()
+    await f.call('mcp.enable', { installationId: id, enabled: false })
+    expect(f.a.mcpManager.getActiveCount()).toBe(1)
+    expect(f.stored()).toEqual({ ...before, notes: { ...before.notes, enabled: false } })
+    const again = f.open()
+    expect((await again.list()).map((server) => [server.installationId, server.enabled ?? true]).sort()).toEqual([[id, false], [otherId, true]].sort())
+    expect(again.a.settings.get().integrations.mcp.enabledServers).toEqual([otherId])
+    await again.call('mcp.enable', { installationId: id, enabled: true })
+    expect(f.stored()).toEqual({ ...before, notes: { ...before.notes, enabled: true } })
+  })
+
+  it('adds a server beside the others, and edits keep the id', async () => {
+    const f = await setup()
+    const before = f.stored()
+    const added = await f.call<ManagedMcpRecord>('mcp.create', { name: 'added', scope: 'global', transport: 'stdio', command: 'added-server', enable: true })
+    expect(f.stored()).toMatchObject(before)
+    expect(f.read().comment).toBe('kept')
+    const read = await f.call<ManagedMcpRecord>('mcp.read', { installationId: id })
+    await f.call('mcp.update', { installationId: id, expectedRevision: read.revision, name: 'renamed', enabledTools: ['echo'] })
+    const again = f.open()
+    const list = await again.list()
+    expect(list.map((server) => [server.name, server.installationId]).sort()).toEqual([['added', added.installationId], ['other', otherId], ['renamed', id]])
+    expect(list.find((server) => server.installationId === id)?.enabledTools).toEqual(['echo'])
+    expect(again.a.settings.get().integrations.mcp.enabledServers.sort()).toEqual([added.installationId, id, otherId].sort())
+    await again.call('mcp.delete', { installationId: added.installationId })
+    expect((await again.list()).map((server) => server.name).sort()).toEqual(['other', 'renamed'])
+  })
+})
+
+describe('managed MCP servers with unusual entries', () => {
+  const write = (root: string, file: unknown) => {
+    const path = getManagedMcpConfigPath(root)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, JSON.stringify(file))
+    return path
+  }
+
+  it('turns off a server whose entry could not be saved as it is, and still refuses to turn it on', async () => {
+    const root = newRoot(), { call } = fixture(root)
+    const path = write(root, { mcpServers: { broken: { transport: 'stdio' } } })
+    await call('mcp.enable', { installationId: 'mousse:broken', enabled: false })
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ mcpServers: { broken: { transport: 'stdio', enabled: false } } })
+    await expect(call('mcp.enable', { installationId: 'mousse:broken', enabled: true })).rejects.toThrow(/require a command/)
+  })
+
+  it('changes neither of two entries with the same id', async () => {
+    const root = newRoot(), { call } = fixture(root)
+    const path = write(root, { version: 1, servers: { first: { id: 'same', command: 'one' }, second: { id: 'same', command: 'two' } } })
+    const before = readFileSync(path, 'utf8')
+    await expect(call('mcp.delete', { installationId: 'same' })).rejects.toThrow(/More than one MCP server/)
+    expect(readFileSync(path, 'utf8')).toBe(before)
+  })
+
+  it('keeps the sign-in of another server named like the deleted id', async () => {
+    const root = newRoot(), { call } = fixture(root)
+    write(root, { version: 1, servers: { notes: { command: 'one' }, second: { id: 'id-2', name: 'notes', url: 'https://example.invalid/mcp' } } })
+    const oauthDir = getManagedMcpOAuthDir(root)
+    for (const id of ['notes', 'id-2']) {
+      const provider = await FileMcpOAuthProvider.create(id, 'https://example.invalid/mcp', undefined, async () => {}, { oauthDir, profileId: 'profile-a' })
+      await provider.saveTokens({ access_token: 'fixture-token', token_type: 'bearer' })
+    }
+    await call('mcp.delete', { installationId: 'notes' })
+    expect(['notes', 'id-2'].map((id) => hasMcpOAuthTokens(id, oauthDir, 'profile-a'))).toEqual([false, true])
+  })
 })

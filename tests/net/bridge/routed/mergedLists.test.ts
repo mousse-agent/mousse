@@ -486,6 +486,10 @@ describe('a change on another computer', () => {
     status('processing')
     status('completed')
     expect(h.ofType('activity').map((event) => event.data.state)).toEqual(['processing', 'completed'])
+    // Finished and seen there at once: idle, and said to have finished.
+    status('processing')
+    h.view()!.changes(['lists.thread', { id: 'a', thread: row('a', { marks: { finished: true } }) }])
+    expect(h.ofType('activity').at(-1)!.data).toEqual({ threadId: h.q('a'), state: 'idle', finished: true })
     await h.offline()
     await h.back()
     const from = h.events.length

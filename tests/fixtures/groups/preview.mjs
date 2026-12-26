@@ -14,7 +14,7 @@ const server = await createServer({
     ]
   },
   optimizeDeps: { exclude: ['@onnxruntime-web-dist'] },
-  define: { __MOUSSE_VERSION__: '"preview"', __MOUSSE_CHANGELOG__: '""' },
+  define: { __MOUSSE_GROUPS_PREVIEW__: 'true', __MOUSSE_VERSION__: '"preview"', __MOUSSE_CHANGELOG__: '""' },
   server: { host: '127.0.0.1', port: 5429, strictPort: true }
 })
 await server.listen()

@@ -430,6 +430,16 @@ it.each(['pill first', 'main first'])('only the main window announces a completi
   expect(pill.webContents.send).not.toHaveBeenCalledWith('app:openThread', 't1')
 })
 
+it('says a thread of another computer finished when it was seen there at once, and stopped when it did not finish', () => {
+  const kinds = () => main.webContents.send.mock.calls.filter(([channel]) => channel === 'notifications:threadToast').map(([, toast]) => toast.kind)
+  deliver([main], 'activity', { state: 'processing' })
+  deliver([main], 'activity', { state: 'idle', finished: true })
+  expect(kinds()).toEqual(['completed'])
+  deliver([main], 'activity', { state: 'processing' })
+  deliver([main], 'activity', { state: 'idle' })
+  expect(kinds()).toEqual(['completed', 'idle'])
+})
+
 it('announces the completion in main after the pill catches up with the finished turn', async () => {
   deliver([main, pill], 'activity', { state: 'processing' })
   bus.emit('window-session-reopened', { senderId: pill.webContents.id })
