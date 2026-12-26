@@ -4,21 +4,22 @@ import type { ReviewPick } from "../../../lib/modelReviewTargets";
 
 /**
  * Next steps offered on the last turn: Retry after an error, Continue after a
- * stopped run. Both send through the composer's normal send path.
+ * stopped run. Both send through the composer's normal send path, so neither is
+ * there where nothing can be sent.
  */
 export type TurnActions = {
   /** Tooltip for Retry of the prompt with this message id; null when it cannot be sent again. */
-  retryTitle: (promptId: string) => string | null;
+  retryTitle?: (promptId: string) => string | null;
   /**
    * Sends the prompt with this message id again, with all its images: one known by name only is fetched first, and
    * when one cannot be, nothing is sent and the reason names it.
    */
-  retry: (promptId: string) => void;
+  retry?: (promptId: string) => void;
   /**
    * Sends `CONTINUE_INTERRUPTED_TEXT` to the thread after a stopped run. `failed` is called with the reason when the
    * message did not go out (refused, or it never arrived), so the notice can say why and offer Continue again.
    */
-  continueRun: (failed: (reason: string) => void) => void;
+  continueRun?: (failed: (reason: string) => void) => void;
   /**
    * Continues a run a restart left `uncertain` (SPEC §16.4), acknowledging the tools that may have run: the send names
    * the run (`continuationOfRunId`) with `acknowledgeUncertain`. Called only after the person confirmed. `failed` as
@@ -110,7 +111,7 @@ export function createTurnActions<Image extends RetryImage>({
   fetchImage?: (promptId: string, index: number) => Promise<{ data: string }>;
   /** Says why Retry sent nothing: an image of the prompt could not be fetched. */
   retryFailed?: (reason: string) => void;
-}): TurnActions {
+}): TurnActions & Required<Pick<TurnActions, "retryTitle" | "retry" | "continueRun">> {
   // Prompts whose images Retry is fetching: a second press meanwhile sends nothing more.
   const retrying = new Set<string>();
   return {

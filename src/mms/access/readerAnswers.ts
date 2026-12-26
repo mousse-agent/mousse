@@ -12,7 +12,7 @@ export type OwnRead = (method: string, params: Record<string, unknown>) => Promi
 const number = (value: unknown): number | undefined => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined)
 
 /**
- * What somebody who may only read is answered, for each call of `READS`: the same outer shape as the owner's answer, and
+ * What a device that may only read is answered, for each call of `READS`: the same outer shape as the owner's answer, and
  * inside it only what `ReaderView` writes out.
  */
 export async function readerAnswer(view: ReaderView, method: ReadCall, params: Record<string, unknown>, own?: OwnRead): Promise<unknown> {

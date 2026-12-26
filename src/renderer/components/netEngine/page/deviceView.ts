@@ -44,9 +44,9 @@ export interface DeviceView {
   shortId?: string
   /** It came with the owner's Mousse ID, which alone can let it go. */
   fromAccount: boolean
-  /** It is on the owner's Mousse ID, paired by hand too or not: it is theirs, so nobody is asked whose it is. */
+  /** It is on the owner's Mousse ID, paired by hand too or not. */
   onAccount: boolean
-  /** Whether it can use this computer. What for is said by whose it is (`people.ts`). */
+  /** Whether it can use this computer. What for is its mode there (`AccessRow`). */
   inside: Usable
   /** Whether this computer can use it; undefined for a phone, which nothing can be used on. */
   outside?: Usable
@@ -200,6 +200,6 @@ export function legacyView(
 /** The pill's colour: what waits on this owner first, then what needs a look, then whether it's here. */
 export const viewTone = (view: DeviceView, asking: boolean): Tone => (asking ? 'ask' : needsLook(view) ? 'warn' : view.line.tone)
 
-/** Devices in the order the page lists them: the ones that are here first, each group in the order they came. */
+/** Devices in the order the page lists them: the connected ones first, each group in the order they came. */
 export const orderViews = (views: readonly DeviceView[]): DeviceView[] =>
-  [...views].sort((a, b) => Number(a.line.tone === 'off') - Number(b.line.tone === 'off'))
+  [...views].sort((a, b) => Number(b.online) - Number(a.online))

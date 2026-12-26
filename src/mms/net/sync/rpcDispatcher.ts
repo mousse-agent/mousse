@@ -13,6 +13,7 @@ import {
   type RpcMethod,
   type SyncSession
 } from '../contracts'
+import type { AccessCaller } from '../../access/AccessGate'
 import type { NetDatabase } from '../store/database'
 import { canonicalJson, MAX_DISPLAY_JSON_NODES } from './codec'
 import type { SessionRpcPort } from './session'
@@ -32,8 +33,6 @@ interface OmittedResult {
   sha256: string
   bytes: number
 }
-/** What is kept of an answer whose device went to somebody else. */
-const WITHHELD: OmittedResult = { $ledger: 'omitted', sha256: '', bytes: 0 }
 const isOmittedResult = (value: unknown): value is OmittedResult =>
   typeof value === 'object' &&
   value !== null &&
@@ -51,7 +50,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
   private registry = new Map<string, RpcMethod>()
   private running = new Map<
     string,
-    { controller: AbortController; caller: NodeId; done: Promise<void>; handedOver?: true }
+    { controller: AbortController; caller: NodeId; done: Promise<void> }
   >()
   /** Every call being answered, reads too. */
   private readonly underWay = new Set<{ name: string; caller: RpcCaller; capability: NodeCapability; stop: AbortController }>()
@@ -84,7 +83,9 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
        * The whole policy for an engine caller (a pairing over the engine session): its grant and the gate. Without it
        * engine callers are refused.
        */
-      authorizeEngine?(name: string, caller: EngineCaller): void
+      authorizeEngine?(name: string, caller: EngineCaller & RpcCaller): void
+      /** The device another computer named by its network identity: `self`, or none this computer knows. */
+      nodeNamed?(identity: string): NodeId | 'self' | undefined
     }
   ) {
     options.db.database.exec(
@@ -197,6 +198,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     idem: string | undefined,
     context: RpcContext
   ): Promise<unknown> {
+    ;({ params, context } = this.named(name, params, context))
     this.options.gate?.(name, context.caller)
     const method = this.registry.get(name)
     if (!method) throw new NetError('forbidden')
@@ -223,6 +225,23 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     } finally {
       this.underWay.delete(call)
     }
+  }
+  /**
+   * `startedFrom` in a call's parameters names the other devices its work came from, by what every computer knows each by
+   * (its engine key, or its id on the older network). It is taken out here, before any method sees it, and goes with the
+   * caller, so the gate and each later check count what all of them may do. Only the calls work makes take it: the others
+   * would run as the caller's alone.
+   */
+  private named(method: string, params: unknown, context: RpcContext): { params: unknown; context: RpcContext } {
+    if (!params || typeof params !== 'object' || !Object.hasOwn(params, 'startedFrom')) return { params, context }
+    const { startedFrom, ...rest } = params as Record<string, unknown>
+    if (!/^(routed\.|bots\.(botMessage|threadMessage)\.)/.test(method) || !Array.isArray(startedFrom) || startedFrom.length > 64 || !startedFrom.every((name) => typeof name === 'string' && name.length <= 256))
+      throw new NetError('bad_request')
+    return { params: rest, context: { ...context, caller: { ...context.caller, ...this.callerFrom(context.caller.node, startedFrom) } } }
+  }
+  /** Device `node` with the others its work came from, named as in `startedFrom`; this computer is left out. */
+  callerFrom(node: NodeId, startedFrom: readonly string[]): Required<AccessCaller> {
+    return { node, startedFrom: startedFrom.map((name) => this.options.nodeNamed?.(name)).filter((each) => each !== 'self') }
   }
   /** Runs one call that was let in, or answers it from what the ledger has of it. */
   private async answer(
@@ -276,8 +295,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     context.signal.addEventListener('abort', abort, { once: true })
     let settle!: () => void
     const done = new Promise<void>((resolve) => (settle = resolve))
-    const live: { controller: AbortController; caller: NodeId; done: Promise<void>; handedOver?: true } = { controller, caller: context.caller.node, done }
-    this.running.set(id, live)
+    this.running.set(id, { controller, caller: context.caller.node, done })
     try {
       this.authorize(name, context.caller, capability)
       method.authorize?.(params, context)
@@ -301,10 +319,9 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       const bytes = canonicalJson(result, MAX_DISPLAY_JSON_NODES)
       const finishesOnCancel = method.finishesOnCancel
       if (controller.signal.aborted && !(typeof finishesOnCancel === 'function' ? finishesOnCancel(result) : finishesOnCancel)) {
-        if (!live.handedOver)
-          this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
-            error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
-          })
+        this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
+          error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
+        })
         throw new NetError('outcome_uncertain')
       }
       // A change that ended the caller's own access answers the call that made it (`answersOwnCut`).
@@ -329,9 +346,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         }
         publication?.commit()
       }
-      // Its row is settled and withheld already (`handOver`): the call that made it is still answered, once.
-      if (live.handedOver) this.options.db.transaction(commit)
-      else this.options.executions.transition(
+      this.options.executions.transition(
         id,
         'completed',
         this.options.clock.now(),
@@ -435,26 +450,16 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       }
     return aborted
   }
-  /** Stops each call under way for `node` that it may not make any more, as `abortCaller` stops all of them. */
+  /** Stops each call under way that `node` made, or that names it, and that may not be made any more. */
   abortRefused(node: NodeId): void {
     for (const { name, caller, capability, stop } of this.underWay) {
-      if (caller.node !== node) continue
+      if (caller.node !== node && !caller.startedFrom?.includes(node)) continue
       try {
         this.authorize(name, caller, capability)
       } catch {
         stop.abort()
       }
     }
-  }
-  /**
-   * `node` is somebody else's now: every call under way for it stops, and what its earlier requests were answered is
-   * given to nobody, on a retry either. The requests stay known, so none of them runs a second time. Kept in the
-   * ledger's own rows, which outlive a new grant of the pairing, and as an older build reads it too.
-   */
-  handOver(node: NodeId): void {
-    for (const { caller, stop } of this.underWay) if (caller.node === node) stop.abort()
-    for (const entry of this.running.values()) if (entry.caller === node) entry.handedOver = true
-    this.options.executions.withhold(node, WITHHELD)
   }
   private alias(
     id: RpcId,

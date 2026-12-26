@@ -1,0 +1,171 @@
+/* What a device may do on a computer: the mode wherever one is picked, and the devices of Settings → Devices. */
+
+/* ---------- The mode ---------- */
+.ask-box,
+.mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.ask-box > :is(p, fieldset, .mode),
+.mode > :not(.mode-actions) {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.mode-line,
+.mode-projects-head,
+.mode-actions,
+.ask-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mode-line {
+  gap: 4px 12px;
+}
+
+/* On a card it is a line like the others there. */
+.dp-uses > .mode {
+  gap: 4px;
+  padding-bottom: 4px;
+}
+
+.dp-uses .mode-line {
+  justify-content: space-between;
+  gap: 0 12px;
+}
+
+/* As high as the first line of the other card, also when the choice stands under it. */
+.dp-uses .mode-line > span {
+  line-height: 33px;
+  color: var(--text-secondary);
+}
+
+/* Nothing is chosen yet: no choice looks turned down. */
+.mode .settings-seg.unset button:not(:disabled) {
+  opacity: 0.85;
+}
+
+:is(.dp, .modal-body) .mode-means {
+  margin: 0;
+}
+
+.mode-means,
+.ask-muted {
+  color: var(--text-secondary);
+}
+
+.settings-input.mode-find {
+  width: 120px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  font-size: 12.5px;
+}
+
+.mode-ticks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 0 14px;
+  width: 100%;
+  /* Seven lines and a half: what is cut off says that there is more. */
+  max-height: 195px;
+  overflow-y: auto;
+}
+
+/* In a card there is just enough room for two columns. */
+.dp-side .mode-ticks {
+  grid-template-columns: 1fr 1fr;
+}
+
+.mode-tick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 26px;
+}
+
+.mode-tick > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mode-actions {
+  flex: 1 0 auto;
+  max-width: 100%;
+  align-self: end;
+  justify-content: flex-end;
+}
+
+.mode-ends {
+  margin-right: auto;
+  color: var(--text-primary);
+}
+
+/* ---------- A device that waits for a yes ---------- */
+:is(.dp, .modal-body) .ask-title {
+  margin: 0;
+  gap: 2px 8px;
+}
+
+.ask-title b {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ask-title > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.ask-also {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ask-also legend {
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+.dp-ask {
+  margin-bottom: 8px;
+  padding: 10px 12px;
+}
+
+/* ---------- The devices ---------- */
+.dp-row {
+  display: flex;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 42px;
+  margin: 0 0 12px;
+  padding: 5px 10px 5px 5px;
+  box-sizing: border-box;
+}
+
+.dp-row:has(+ .dp-row) {
+  margin-bottom: 5px;
+}
+
+.dp-row-mark {
+  display: flex;
+  flex: none;
+  padding: 0 7px;
+}

@@ -1,4 +1,3 @@
-import type { Person, PersonId } from '../../../shared/accessByPerson'
 import type { NodeId } from '../../../shared/net'
 import type { Clock } from '../contracts'
 import type { NetDatabase } from './database'
@@ -20,8 +19,6 @@ export interface BridgeAuditEntry {
   /** `ok`, `uncertain`, or the reason the call was refused here (`thread_not_found`, ...). */
   outcome: string
   kind: BridgeAuditKind
-  /** Whose the device was then; absent while nobody was asked. */
-  person?: PersonId
   /** `agent`: the call was marked as an agent's on the device (`ROUTED_AGENT_KEY`); absent for a person's. */
   actor?: 'agent'
 }
@@ -64,18 +61,16 @@ export class SqliteBridgeAudit {
   private readonly refusals = new Map<string, number>()
   constructor(
     private readonly db: NetDatabase,
-    private readonly clock: Clock,
-    private readonly personOf?: (node: NodeId) => Person
+    private readonly clock: Clock
   ) {}
 
-  record(entry: Omit<BridgeAuditEntry, 'at' | 'person'>): void {
+  record(entry: Omit<BridgeAuditEntry, 'at'>): void {
     try {
       this.db.transaction(() => {
-        const person = this.personOf?.(entry.node).id
         this.db.charge(1, 192)
         this.db.database
           .prepare(
-            'INSERT INTO bridge_audit(at,node,kind,method,thread,project,outcome,actor,person) VALUES(?,?,?,?,?,?,?,?,?)'
+            'INSERT INTO bridge_audit(at,node,kind,method,thread,project,outcome,actor) VALUES(?,?,?,?,?,?,?,?)'
           )
           .run(
             this.clock.now(),
@@ -85,9 +80,7 @@ export class SqliteBridgeAudit {
             entry.thread?.slice(0, 256) ?? null,
             entry.project?.slice(0, 256) ?? null,
             entry.outcome.slice(0, 96),
-            entry.actor === 'agent' ? 'agent' : null,
-            // One nobody was asked about stands for itself (`SqlitePeople`).
-            person === undefined || person === entry.node ? null : person
+            entry.actor === 'agent' ? 'agent' : null
           )
         if (++this.inserts % PRUNE_EVERY === 0) this.prune(entry.node)
       })
@@ -142,23 +135,16 @@ export class SqliteBridgeAudit {
     return this.rows('WHERE node=? AND method=? AND at>=? ORDER BY id DESC LIMIT ?', node, method, since, limit)
   }
 
-  recent(limit = 100, node?: NodeId): BridgeAuditEntry[] {
-    return node ? this.rows('WHERE node=? ORDER BY id DESC LIMIT ?', node, limit) : this.rows('ORDER BY id DESC LIMIT ?', limit)
-  }
-
-  /** What `person` did: from any of their devices then, and before there were people from `nodes`, theirs now. */
-  ofPerson(person: PersonId, nodes: readonly NodeId[], limit = 100): BridgeAuditEntry[] {
-    return this.rows(
-      'WHERE person=? OR (person IS NULL AND node IN (SELECT value FROM json_each(?))) ORDER BY id DESC LIMIT ?',
-      person,
-      JSON.stringify(nodes),
-      limit
-    )
+  /** The newest rows, of `nodes` (the pairings of one device) or of every device. */
+  recent(limit = 100, nodes?: readonly NodeId[]): BridgeAuditEntry[] {
+    return nodes
+      ? this.rows('WHERE node IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT ?', JSON.stringify(nodes), limit)
+      : this.rows('ORDER BY id DESC LIMIT ?', limit)
   }
 
   private rows(which: string, ...values: Array<string | number>): BridgeAuditEntry[] {
     return this.db.database
-      .prepare(`SELECT at,node,kind,method,thread,project,outcome,actor,person FROM bridge_audit ${which}`)
+      .prepare(`SELECT at,node,kind,method,thread,project,outcome,actor FROM bridge_audit ${which}`)
       .all(...values)
       .map((row) => ({
         at: Number(row.at),
@@ -168,8 +154,7 @@ export class SqliteBridgeAudit {
         ...(row.thread === null ? {} : { thread: String(row.thread) }),
         ...(row.project === null ? {} : { project: String(row.project) }),
         outcome: String(row.outcome),
-        ...(row.actor === 'agent' ? { actor: 'agent' as const } : {}),
-        ...(row.person === null ? {} : { person: String(row.person) })
+        ...(row.actor === 'agent' ? { actor: 'agent' as const } : {})
       }))
   }
 

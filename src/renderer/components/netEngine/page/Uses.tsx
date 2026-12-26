@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { AccessAsk, AccessThere } from '../../../../shared/netEngine/deviceAccess'
-import type { AskedLevel } from '../../../../shared/people'
-import { LEVEL_WORDS } from '../../../lib/people'
+import type { AskedLevel } from '../../../../shared/access'
+import { LEVEL_WORDS } from '../../../lib/access'
 import { useBotsStore } from '../../../stores/botsStore'
 import type { DeviceView } from './deviceView'
 import { askable, levelOnOld, levelThere } from '../../../lib/levelThere'
@@ -11,9 +11,9 @@ import { Faces, Line, TextButton } from './parts'
 import { useAccessThere } from './useAccessThere'
 
 /** What the computer whose page it is may do on another one, which only that one decides; more is asked for here. */
-export function Uses({ view, mine }: { view: DeviceView; mine: boolean }) {
+export function Uses({ view }: { view: DeviceView }) {
   const there = view.engine?.access.there
-  if (there) return <Level view={view} there={there} mine={mine} />
+  if (there) return <Level view={view} there={there} />
   return view.legacy ? <OldUses view={view} /> : null
 }
 
@@ -28,7 +28,7 @@ function Bots({ view }: { view: DeviceView }) {
   ) : null
 }
 
-function Level({ view, there, mine }: { view: DeviceView; there: AccessThere; mine: boolean }) {
+function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
   const page = usePage()
   const { place } = page
   const label = place.node ? 'Access' : 'Your access'
@@ -52,11 +52,9 @@ function Level({ view, there, mine }: { view: DeviceView; there: AccessThere; mi
   const more = there.ask.state === 'none' && page.can('netEngine.access.ask') ? askable(there) : []
   return (
     <div className="dp-uses">
-      {!(mine && level === 'full') && (
-        <Line label={label} title={`${name} decides this`}>
-          <b className={there.kind === 'level' ? undefined : 'dp-muted'}>{level ? LEVEL_WORDS[level] : there.kind === 'reading' ? 'Checking…' : 'Not known yet'}</b>
-        </Line>
-      )}
+      <Line label={label} title={`${name} decides this`}>
+        <b className={there.kind === 'level' ? undefined : 'dp-muted'}>{level ? LEVEL_WORDS[level] : there.kind === 'reading' ? 'Checking…' : 'Not known yet'}</b>
+      </Line>
       {asked}
       {more.length > 0 && (
         <span className="dp-actions end">

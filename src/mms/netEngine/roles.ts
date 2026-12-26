@@ -3,8 +3,8 @@ import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 
 /**
- * The role every grant is made with. It says nothing about what the device may do: that comes from whose it is here
- * (`PersonAccess`), on every call. Never `owner`: the helper gives a caller with that role this computer's device list
+ * The role every grant is made with. It says nothing about what the device may do: that is its mode here
+ * (`AccessGate`), asked on every call. Never `owner`: the helper gives a caller with that role this computer's device list
  * and lets it remove other devices here.
  */
 export const GRANT_ROLE = 'work'

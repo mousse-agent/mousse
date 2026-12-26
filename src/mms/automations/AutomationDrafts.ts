@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import type { PermissionMode } from '../../shared/permissionMode'
 import { opensThreads, type ScheduledJobPlace } from '../../shared/jobMode'
 import { DEFAULT_TELL_ME, parseTellMe, tellMeOf, type CreateScheduledJobInput, type JobSchedule, type ScheduledJob, type ScheduledJobPatch, type TellMe, type Thread, type ThreadEventKind } from '../../shared/types'

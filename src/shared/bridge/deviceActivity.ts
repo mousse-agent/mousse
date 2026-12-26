@@ -1,5 +1,5 @@
 /**
- * What another of the user's computers did on this one, as the Devices screen shows it.
+ * What another device did on a computer, as the Devices screen shows it.
  *
  * The owner's audit (`bridge_audit`) keeps one row per change a device made here, and the totals of
  * what it read. This file is the shape of what the Devices screen asks for, and the words it uses.
@@ -7,26 +7,14 @@
  * audit, and shown here only as "a folder".
  */
 import type { ApprovalRuleInfo } from '../types'
-import type { NodeId } from '../net/ids'
-import type { PersonId } from '../accessByPerson'
-import type { PersonActivityEntry } from '../people'
-
-/**
- * Local methods of this computer's windows. They read this computer's own records and are never routed.
- */
-export const BRIDGE_ACTIVITY_METHODS = [
-  'bridge.activity',
-  'bridge.clearDeviceRules'
-] as const
-export type BridgeActivityMethod = (typeof BRIDGE_ACTIVITY_METHODS)[number]
 
 /** How far back the counts in the one-line summary reach. */
 export const DEVICE_ACTIVITY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 /** Rows of the list under the summary. */
 export const DEVICE_ACTIVITY_ROWS = 40
 
-/** One call a person's device made here, with the names of the thread and project it was about. */
-export interface DeviceActivityEntry extends PersonActivityEntry {
+/** One call the device made here, with the names of the thread and project it was about. */
+export interface DeviceActivityEntry {
   at: number
   /** The protocol method (`files.save`), or a notice row (`thread.first_use`, `pty.first_open`, `project.first_open`, `pty.close`). */
   method: string
@@ -60,7 +48,10 @@ export interface DeviceRuleView {
   rule: ApprovalRuleInfo
 }
 
+/** What was done on a computer from a device, as that computer answers it (`deviceAccess.activity`). */
 export interface DeviceActivity {
+  /** That computer's clock, which every time in here is of. */
+  now: number
   /** The counts cover changes since this time. */
   since: number
   /** Changes that went through, per method. */
@@ -74,15 +65,6 @@ export interface DeviceActivity {
   /** What it read, an hour at a time, newest first, and the totals of those hours. */
   reads: { calls: number; bytes: number; hours: DeviceReadHour[] }
   rules: DeviceRuleView[]
-}
-
-/** Whose activity: a person's, or one device's nobody has placed. */
-export type ActivityOf = { person: PersonId } | { node: NodeId }
-
-export interface BridgeActivityParams {
-  'bridge.activity': ActivityOf
-  /** One rule (`threadId` and `ruleId`), or every rule they made. */
-  'bridge.clearDeviceRules': ActivityOf & { threadId?: string; ruleId?: string }
 }
 
 export interface DeviceRulesCleared {
@@ -177,9 +159,8 @@ const AUTOMATION_INBOX: Phrase = phrase('Resolved or tuned an automation’s run
 const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
-// Settings → Devices of this computer, changed from another of the user's computers with Full control here.
-const PEOPLE: Phrase = phrase('Changed who may do what here', 'changed who may do what here', 'changed who may do what here {n} times')
-const DEVICE_LET: Phrase = phrase('Let a device in here', 'let a device in here', 'let {n} devices in here')
+// Settings → Devices of this computer, changed from another computer with Full here.
+const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
 const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
 const SECRET_REVOKE: Phrase = phrase('Revoked shared secrets', 'revoked shared secrets', 'revoked shared secrets {n} times')
@@ -200,7 +181,7 @@ export const DEVICE_NOTICE_METHODS = [
 ] as const
 
 const NOTICE_ROWS: Record<string, string> = {
-  'thread.first_use': 'First change from this computer',
+  'thread.first_use': 'Made its first change here',
   'pty.first_open': 'Opened its first terminal here',
   'project.first_open': 'Opened its first folder as a project here',
   'pty.close': 'A terminal ended',
@@ -354,10 +335,9 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.signIn': PROVIDER_SIGN_IN,
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
   'providers.instances.signOut': PROVIDER_SIGN_IN,
-  'people.place': PEOPLE,
-  'people.change': PEOPLE,
-  'people.remove': DEVICE_REMOVE,
-  'people.let': DEVICE_LET,
+  'deviceAccess.set': DEVICE_ACCESS,
+  'deviceAccess.remove': DEVICE_REMOVE,
+  'deviceAccess.clearRules': RULES,
   'secrets.share': SECRET_SHARE,
   'secrets.shares.revoke': SECRET_REVOKE,
   'secrets.requests.answer': SECRET_ANSWER,
@@ -375,7 +355,7 @@ const phraseOf = (method: string): Phrase => PHRASES[method] ?? OTHER
  * 2 approvals or questions, made a commit, opened a terminal". Methods with the same words are added
  * together, and the order is the order of the most common first.
  */
-export function describeDeviceActivity(counts: readonly DeviceActivityCount[]): string {
+export function describeDeviceActivity(counts: readonly DeviceActivityCount[], place?: ActivityPlace): string {
   const totals = new Map<Phrase, number>()
   for (const { method, count } of counts) {
     if ((DEVICE_NOTICE_METHODS as readonly string[]).includes(method) || count <= 0) continue
@@ -386,8 +366,17 @@ export function describeDeviceActivity(counts: readonly DeviceActivityCount[]): 
     .sort((a, b) => b[1] - a[1])
     .map(([phrase, count]) => phrase.summary(count))
   if (!parts.length) return ''
-  return upperFirst(parts.join(', '))
+  return saidOf(place, upperFirst(parts.join(', ')))
 }
+
+/** Another computer than the one that shows this, on which it was done: "Studio", "on Studio". */
+export interface ActivityPlace {
+  name: string
+  at: string
+}
+/** The words above name the computer it was done on "here" and "this computer". */
+const saidOf = (place: ActivityPlace | undefined, text: string): string =>
+  place ? text.replace(/\b(?:[Tt]his computer|here)\b/g, (word) => (word === 'here' ? place.at : place.name)) : text
 
 const TERMINAL_ENDS: Record<string, string> = {
   exited: 'the shell ended',
@@ -409,7 +398,7 @@ const REFUSALS: Record<string, string> = {
   bad_request: 'not a valid request',
   off: 'Off',
   read_only: 'Read-only',
-  owner_only: 'only the owner changes that',
+  started_from: 'the work also came from a device that may not do that here',
   blocked: 'Off',
   capability: 'Read-only',
   net_off: 'networking is off',
@@ -441,11 +430,7 @@ export function formatBytes(bytes: number): string {
 
 const upperFirst = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
 
-/**
- * One row of the list, in plain words. A refusal says that first and why, then what was tried where the list has words
- * for it. A lost outcome says it may have happened.
- */
-export function describeActivityEntry(entry: Pick<DeviceActivityEntry, 'method' | 'kind' | 'outcome'>): string {
+const entryWords = (entry: Pick<DeviceActivityEntry, 'method' | 'kind' | 'outcome'>): string => {
   const notice = NOTICE_ROWS[entry.method]
   if (entry.kind === 'refused') {
     const tried = notice ?? PHRASES[entry.method]?.row
@@ -456,3 +441,9 @@ export function describeActivityEntry(entry: Pick<DeviceActivityEntry, 'method' 
   const row = phraseOf(entry.method).row
   return entry.outcome === 'uncertain' ? `${row} (may have happened)` : row
 }
+
+/**
+ * One row of the list, in plain words. A refusal says that first and why, then what was tried where the list has words
+ * for it. A lost outcome says it may have happened.
+ */
+export const describeActivityEntry = (entry: Parameters<typeof entryWords>[0], place?: ActivityPlace): string => saidOf(place, entryWords(entry))

@@ -6,6 +6,7 @@
  */
 import type { Duplex } from 'node:stream'
 import { NetError } from '../../shared/net/errors'
+import type { AccessCaller } from '../access/AccessGate'
 import type {
   Base64Url,
   BlobId,
@@ -391,11 +392,6 @@ export interface ExecutionLedger {
   get(id: ExecutionId): ExecutionRecord | undefined
   find(key: ExecutionKey): ExecutionRecord | undefined
   /**
-   * Every request of `scope` is kept as `completed` with `instead` as its answer: a refused one, and one that still runs,
-   * so neither what it comes to nor a restart, in an older build either, brings its answer back.
-   */
-  withhold(scope: string, instead: unknown): void
-  /**
    * After a process restart: `accepted` becomes `failed`, `running` and
    * `waitingApproval` become `uncertain`. Per-record callback atomically commits
    * terminal receipt/accounting with each state change; restart safely resumes
@@ -754,8 +750,11 @@ export interface EngineCaller {
   grant: string
   endpoint: string
 }
-/** Who made a request: a v1 peer or an engine pairing. Narrow with {@link isEngineCaller} before reading `delegation`. */
-export type RpcCaller = V1Peer | EngineCaller
+/**
+ * Who made a request: a v1 peer or an engine pairing, and the other devices its work came from, as the call named them
+ * (`DurableRpcDispatcher.named`). Narrow with {@link isEngineCaller} before reading `delegation`.
+ */
+export type RpcCaller = (V1Peer | EngineCaller) & Pick<AccessCaller, 'startedFrom'>
 export function isEngineCaller(caller: RpcCaller): caller is EngineCaller {
   return (caller as Partial<EngineCaller>).source === 'engine'
 }

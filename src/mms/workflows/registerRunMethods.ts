@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import type { PermissionMode } from '../../shared/permissionMode'
 import { WORKFLOW_RUN_CAPABILITY, WORKFLOW_RUN_METHODS, type WorkflowRunListPage, type WorkflowRunStartParams, type WorkflowRunTracePage } from '../../shared/workflowRunPlatform'
 import type { WorkflowRunSnapshot, WorkflowRuntimePort } from '../../shared/workflows'

@@ -34,7 +34,7 @@ export type PermissionRequestData = {
   cancelReason?: string;
   /** When it was answered or cancelled: the turn's time does not count the wait (`turnWaitSpans`). */
   settledAt?: string;
-  /** Somebody else's turn asks: their name. */
+  /** The device its turn came from, when that is another one. */
   from?: string;
 };
 
@@ -137,7 +137,7 @@ export function withPermissionRequests(
     if (request.runId && !olderThread && !turns.has(request.runId)) continue;
     const at = readTime(request.createdAt);
     if (at == null) continue;
-    const from = request.runId ? senders?.[request.runId]?.person : undefined;
+    const from = request.runId ? senders?.[request.runId]?.device : undefined;
     placed.push({
       at,
       message: requestMessage(

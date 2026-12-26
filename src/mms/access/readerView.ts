@@ -1,6 +1,6 @@
 import {
   READER_APPLET_MIME,
-  type Person,
+  type Access,
   type ReaderApplet,
   type ReaderAttachment,
   type ReaderLists,
@@ -12,7 +12,7 @@ import {
   type ReaderTask,
   type ReaderThread,
   type ReaderThreadState
-} from '../../shared/accessByPerson'
+} from '../../shared/access'
 import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import { redactAppletFences, type AppletReference } from '../../shared/applets'
 import { appendedAttachedFilesMarker, replaceAttachedFilesMarkers, type AttachedFileEntry } from '../../shared/attachedFilesMarker'
@@ -23,13 +23,13 @@ import { isSideChatThread, isSubagentThread } from '../../shared/threadLineage'
 import type { ChatMessage, Thread } from '../../shared/types'
 import { remoteFileType } from '../bridge/remote/botFiles'
 import { MmsRemoteBackend } from '../bridge/remote/MmsBackend'
-import { personSees } from '../data/localOnlyThreads'
+import { deviceSees } from '../data/localOnlyThreads'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { AGENT_MESSAGE_PREFIX, BOT_MESSAGE_PREFIX } from '../run/mcp/appTools/agentMessage'
 import { maskedCopy, type SecretMasker } from '../secrets/secretMasking'
 
 /**
- * What somebody who may only read gets (`docs/plans/access-by-person.md`, "What a reader gets"). Each answer is written
+ * What a Read-only device gets (`docs/plans/access-by-device.md`, "What a reader gets"). Each answer is written
  * out field by field from the record, never copied and cut down, so a field added to a record later stays here.
  */
 
@@ -181,14 +181,14 @@ function snippetOf(content: string, words: readonly string[]): string | undefine
 export class ReaderView {
   constructor(
     private readonly services: ReaderServices,
-    private readonly who: () => Person,
+    private readonly who: () => Access,
     private readonly backend = new MmsRemoteBackend(services as MmsProfileServices)
   ) {}
 
   /** Throws unless who reads may see the thread now. */
   check(threadId: string): void {
     const row = this.services.threads.getThread(threadId)
-    if (!row || !personSees(this.services.threads).sees(this.who(), threadId, row)) throw new NetError('stream_unknown', 'Thread not found.')
+    if (!row || !deviceSees(this.services.threads).sees(this.who(), threadId, row)) throw new NetError('stream_unknown', 'Thread not found.')
   }
 
   /**
@@ -271,7 +271,7 @@ export class ReaderView {
 
   async search(query: string, limit?: number): Promise<ReaderSearchResult[]> {
     const { threads } = this.services
-    const { sees } = personSees(threads)
+    const { sees } = deviceSees(threads)
     const hits = await threads.searchThreadsAsync(query, atMost(limit), {
       hideSubagents: true,
       includeArchived: true,
@@ -327,10 +327,10 @@ export class ReaderView {
 
   /** Those of `rows` who reads may see, as they get them. */
   private written(rows: readonly Thread[]): ReaderThread[] {
-    const { sees, projectOf } = personSees(this.services.threads)
-    const person = this.who()
+    const { sees, projectOf } = deviceSees(this.services.threads)
+    const access = this.who()
     const mask = this.masker()
-    return rows.filter((row) => sees(person, row.id, row)).map((row) => {
+    return rows.filter((row) => sees(access, row.id, row)).map((row) => {
       const projectId = projectOf(row.id, row)
       return {
         id: row.id,

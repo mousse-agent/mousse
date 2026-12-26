@@ -171,7 +171,7 @@ export function isNetErrorCode(value: unknown): value is NetErrorCode {
  * instead of a bare "not permitted". Fixed words only: it is the one detail of an error that crosses the wire.
  * `not_connected`: the other computer has not connected this device (a connection it refuses for that reason is
  * tried again slowly, never given up).
- * `off`, `read_only`, `owner_only`: what whoever has this device may do there (`REFUSAL_WORDS`).
+ * `off`, `read_only`, `started_from`: what this device, or one the work came from, may do there (`REFUSAL_WORDS`).
  * `answer_on_computer`: a bot's ask that only that computer can answer (an automation let alone with a tool; a computer
  * from before a memory export could be saved from another device refuses that ask so too).
  * `not_greeted`: the connection the call came on never finished its hello there, so nothing is served on it.
@@ -180,7 +180,7 @@ export const FORBIDDEN_REASONS = [
   'capability',
   'off',
   'read_only',
-  'owner_only',
+  'started_from',
   'blocked',
   'not_connected',
   'answer_on_computer',

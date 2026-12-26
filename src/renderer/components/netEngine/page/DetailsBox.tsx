@@ -1,11 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import type { PersonRow } from '../../../../shared/people'
 import { Copy } from '../../../lib/icons'
-import { isMe } from '../../../lib/people'
 import type { DeviceView } from './deviceView'
 import { usePage } from './pageApi'
+import { Activity } from './PairPanels'
 import { IconButton } from './parts'
-import { PlaceBox } from './People'
 
 /** Something to do about the device's Mousse version, and why, as its details show it. */
 export interface VersionAction {
@@ -15,21 +13,15 @@ export interface VersionAction {
   run: () => void
 }
 
-/** Whether its details say anything its card doesn't. */
-export const hasDetails = (view: DeviceView, rename: boolean): boolean => rename || !!view.shortId || !!view.behind || !view.version
-
-/** The device's name here, its version, its id, and whose it is. */
+/** The device's name here, its version, its id, and what was done from it. */
 export function DetailsBox({
   view,
-  person,
   version,
   versionNote,
   onRename,
   onUndoSetup
 }: {
   view: DeviceView
-  /** Whose it is, where that can be changed. */
-  person?: PersonRow
   version?: VersionAction
   /** Where it is updated, when it can't be done from here. */
   versionNote?: string
@@ -42,7 +34,6 @@ export function DetailsBox({
   const [name, setName] = useState(view.name)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [moving, setMoving] = useState(false)
   useEffect(() => setName(view.name), [view.name])
   const save = async (next: string | undefined) => {
     setSaving(true)
@@ -59,7 +50,6 @@ export function DetailsBox({
     event.preventDefault()
     void save(name.trim() || undefined)
   }
-  if (moving && person) return <PlaceBox device={{ device: view.node, name: view.name }} current={person} onClose={() => setMoving(false)} />
   return (
     <>
       {onRename && (
@@ -114,17 +104,6 @@ export function DetailsBox({
           </span>
         </div>
       )}
-      {person && (
-        <div className="dp-field">
-          <span className="dp-muted">Whose it is</span>
-          <span className="dp-field-row">
-            <span>{isMe(person.id) ? page.place.mine : person.name}</span>
-            <button type="button" className="settings-btn" onClick={() => setMoving(true)}>
-              Change
-            </button>
-          </span>
-        </div>
-      )}
       {onUndoSetup && (
         <div className="dp-field">
           <span className="dp-muted">Mousse installed it there over SSH</span>
@@ -135,6 +114,7 @@ export function DetailsBox({
           </span>
         </div>
       )}
+      <Activity device={view.node} />
     </>
   )
 }

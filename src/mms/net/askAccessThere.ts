@@ -23,7 +23,7 @@ export async function askAccessThere(rpc: AskRpc): Promise<BridgeAccessThere> {
     if (reason === 'not_connected') return { state: 'not_connected' }
     // A method it does not have is refused with no reason, as is a call this computer's grant does not cover there:
     // `net.info` tells the two apart. Any other refusal is one.
-    const knows = reason !== undefined || (await ask('net.info').then((info) => (info as { access?: unknown } | undefined)?.access === 1, () => false))
+    const knows = reason !== undefined || (await ask('net.info').then((info) => (info as { access?: unknown } | undefined)?.access !== undefined, () => false))
     return knows ? { state: 'refused' } : { state: 'unknown', reason: 'older' }
   }
 }

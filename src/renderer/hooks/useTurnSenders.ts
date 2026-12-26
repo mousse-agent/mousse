@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { ThreadSenders } from '../../shared/people'
+import type { ThreadSenders } from '../../shared/access'
 import type { TurnSenders } from '../chat/adapters/mousseToUI'
 import { useComputersStore } from '../lib/computers'
 import { levelThere } from '../lib/levelThere'

@@ -1,7 +1,6 @@
 import type { NodeId } from '../../shared/net'
-import { ME, type Starter } from '../../shared/accessByPerson'
+import { readStarter, type MessageSender, type Starter, type ThreadSenders } from '../../shared/access'
 import { cleanDeviceName } from '../../shared/bridge/deviceName'
-import type { MessageSender, ThreadSenders } from '../../shared/people'
 import { pairingsOf } from '../bridge/routed/deviceRuns'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { senderOf as startedBy } from '../run/delegation/sources'
@@ -15,25 +14,17 @@ const RECORDS_MAX = 5_000
  * has `run.joined_from` with its id in the run log. Only names are told, and to another computer never a nickname given here.
  */
 export function threadSenders(services: MmsProfileServices, threadId: string, caller?: NodeId): ThreadSenders {
-  const people = services.net.openedRuntime()?.people
   const store = services.runEngine.store.db
-  const asker = caller === undefined ? ME : people?.personOf(caller).id
   const own = new Set(caller === undefined ? [] : pairingsOf(services, caller))
   const known = new Map<NodeId, MessageSender | undefined>()
   const senderOf = (node: NodeId): MessageSender | undefined => {
     if (own.has(node)) return undefined
-    const person = people?.personOf(node)
-    const name = caller === undefined ? services.peers.name(node, 'another computer') : services.peers.realName(node, 'another computer')
-    // One nobody has placed is named by the device alone.
-    const theirs = person && person.id !== asker && person.id !== ME && person.id !== node
-    return { device: cleanDeviceName(name), ...(theirs ? { person: person.name } : {}) }
+    return { device: cleanDeviceName(caller === undefined ? services.peers.name(node, 'another computer') : services.peers.realName(node, 'another computer')) }
   }
-  // Somebody else's computer asks: what was sent on this one is not theirs.
-  const here: MessageSender | undefined = asker === ME ? undefined : { device: cleanDeviceName(services.netEngine.ownName()) }
   const senders: Record<string, MessageSender> = {}
-  const add = (id: string, node: unknown): void => {
-    if (typeof node === 'string' && !known.has(node as NodeId)) known.set(node as NodeId, senderOf(node as NodeId))
-    const sender = typeof node === 'string' ? known.get(node as NodeId) : here
+  const add = (id: string, node: NodeId): void => {
+    if (!known.has(node)) known.set(node, senderOf(node))
+    const sender = known.get(node)
     if (sender) senders[id] = sender
   }
   type Sent = { id: string; source: string; starter: Starter }
@@ -47,16 +38,15 @@ export function threadSenders(services: MmsProfileServices, threadId: string, ca
     )
     .all(threadId) as unknown as Sent[]
   for (const sent of [...runs, ...waiting]) {
-    const node = startedBy(sent as Parameters<typeof startedBy>[0])
+    const node = startedBy({ ...sent, starter: readStarter(sent.starter) } as Parameters<typeof startedBy>[0])
     if (node) add(sent.id, node)
-    else if (here && sent.starter === 'local' && (sent.source === 'gui' || sent.source === 'cli')) add(sent.id, null)
   }
   const joined = store
     .statement(
       `SELECT json_extract(payload, '$.message') AS message, json_extract(payload, '$.node') AS node FROM thread_events
        WHERE thread_id = ? AND type = 'run.joined_from' ORDER BY seq DESC LIMIT ?`
     )
-    .all(threadId, RECORDS_MAX) as Array<{ message: string | null; node: string | null }>
-  for (const { message, node } of joined) if (message) add(message, node)
+    .all(threadId, RECORDS_MAX) as Array<{ message: string | null; node: NodeId | null }>
+  for (const { message, node } of joined) if (message && node) add(message, node)
   return { senders }
 }

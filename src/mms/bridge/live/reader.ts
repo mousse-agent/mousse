@@ -1,4 +1,4 @@
-import type { Person, ReaderLists, ReaderThread, ReaderThreadState } from '../../../shared/accessByPerson'
+import type { Access, ReaderLists, ReaderThread, ReaderThreadState } from '../../../shared/access'
 import type { LiveSubject } from '../../../shared/bridge/live'
 import { NetError, type NodeId } from '../../../shared/net'
 import type { ChatMessage } from '../../../shared/types'
@@ -31,35 +31,35 @@ function listening() {
 }
 
 /**
- * The views of people who may only read. Theirs are apart from the owner's: a shared one numbers its changes, and the
- * numbers alone would tell a reader how much happens in projects that aren't theirs.
+ * The views of Read-only devices. Theirs are apart from the others: a shared one numbers its changes, and the
+ * numbers alone would tell a reader how much happens in projects it may not read.
  */
 export interface LiveReaders {
-  personOf(reader: NodeId): Person
-  /** Throws unless `person`, who isn't Full, may read `subject` now. */
-  check(person: Person, subject: LiveSubject): void
-  source(person: Person, subject: LiveSubject): LiveSource
+  accessOf(reader: NodeId): Access
+  /** Throws unless `access`, which isn't Full, lets `subject` be read now. */
+  check(access: Access, subject: LiveSubject): void
+  source(access: Access, subject: LiveSubject): LiveSource
 }
 
-/** `personOf` says whose computer it is, asked before everything that is sent. */
-export function readerSources(services: ReaderLiveServices, personOf: (reader: NodeId) => Person): LiveReaders {
+/** `accessOf` is asked before everything that is sent. */
+export function readerSources(services: ReaderLiveServices, accessOf: (reader: NodeId) => Access): LiveReaders {
   const backend = new MmsRemoteBackend(services as MmsProfileServices)
-  // The person a view was opened for: `LiveViews` ends it once they may do something else.
-  const viewOf = (person: Person) => new ReaderView(services, () => person, backend)
+  // What a view was opened with: `LiveViews` ends it once the device may do something else.
+  const viewOf = (access: Access) => new ReaderView(services, () => access, backend)
   return {
-    personOf,
-    check: (person, subject) => {
-      if (person.level !== 'read' || (subject.kind !== 'lists' && subject.kind !== 'thread')) throw new NetError('forbidden')
-      if (subject.kind === 'thread') viewOf(person).check(subject.threadId!)
+    accessOf,
+    check: (access, subject) => {
+      if (access.level !== 'read' || (subject.kind !== 'lists' && subject.kind !== 'thread')) throw new NetError('forbidden')
+      if (subject.kind === 'thread') viewOf(access).check(subject.threadId!)
     },
-    source: (person, subject) =>
+    source: (access, subject) =>
       subject.kind === 'lists'
-        ? new ReaderListsSource(services, viewOf(person))
-        : new ReaderThreadSource(services, viewOf(person), subject.threadId!)
+        ? new ReaderListsSource(services, viewOf(access))
+        : new ReaderThreadSource(services, viewOf(access), subject.threadId!)
   }
 }
 
-/** Projects and threads as one person gets them. Nothing is said of a change to any other. */
+/** Projects and threads as one device gets them. Nothing is said of a change to any other. */
 class ReaderListsSource implements LiveSource {
   private readonly rows = new Map<string, ReaderThread>()
   private projects: ReaderLists['projects'] = []
@@ -145,7 +145,7 @@ class ReaderListsSource implements LiveSource {
   }
 }
 
-/** One thread as one person gets it: its row and what is said in it. */
+/** One thread as one device gets it: its row and what is said in it. */
 class ReaderThreadSource implements LiveSource {
   /** What readers were given: one of these that is hidden later can only be taken back with the whole state. */
   private readonly given = new Set<string>()

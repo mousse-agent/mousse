@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import { groupedId, type NetEngineJoinCheck, type NetEngineJoinPreview, type NetEngineJoinProbe } from '../../../shared/netEngine/local'
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { useMode } from './page/Mode'
 import { usePage } from './page/pageApi'
-import { useWhose } from './page/Whose'
 import { CheckIcon } from './pairingParts'
 import { JoinRoutes } from './SendLinkParts'
 import { cannotUse, linkWays, waysText } from './ways'
@@ -13,7 +13,7 @@ const UNNAMED_HOST = 'the other computer'
 
 /**
  * "Use <name> from here": the ways its link names and whether it answered from here, or why it can't work and what
- * to do (with Check again) before anything is sent. Then whose it is, which says what it may do here, and Connect.
+ * to do (with Check again) before anything is sent. Then what it may do here, and Connect.
  *
  * An in-person link that was pasted (not scanned here) may have been swapped on its way, so it asks first:
  * "<name> · <device id> — same as on the other screen?". Connect is the yes: the join goes as a link with that id
@@ -43,7 +43,7 @@ export function CheckStep({
   const [probe, setProbe] = useState<NetEngineJoinProbe>()
   const [probing, setProbing] = useState(false)
   const [round, setRound] = useState(0)
-  const { question, whose, letsIn } = useWhose(usePage().people, busy)
+  const { question, access, letsIn } = useMode(usePage().access?.tickable, busy)
   const [share, setShare] = useState<string[]>([])
   const [joining, setJoining] = useState(false)
 
@@ -110,7 +110,7 @@ export function CheckStep({
     setJoining(true)
     const answer = await call('netEngine.join', {
       ticket,
-      whose,
+      access,
       ...(arrival === 'link' ? { arrival } : {}),
       ...(confirming && device ? { confirmed: device } : {}),
       ...(letsIn && share.length ? { share } : {})
@@ -223,7 +223,7 @@ export function CheckStep({
           type="button"
           className="settings-btn ui-btn-primary"
           disabled={
-            busy || whose === undefined || !!blocked || !!preview?.expired || (arrival === 'link' && kind === undefined) || (confirming && !device)
+            busy || !access || !!blocked || !!preview?.expired || (arrival === 'link' && kind === undefined) || (confirming && !device)
           }
           onClick={() => void connect()}
         >

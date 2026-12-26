@@ -1,4 +1,4 @@
-import { commonStarter } from '../../../../shared/accessByPerson'
+import { commonStarter } from '../../../../shared/access'
 import { runLineageIds } from '../../runWait'
 import { ALWAYS_OPTION_ID, PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { modelFacingReplyText } from '../../../../shared/applets'
@@ -406,15 +406,6 @@ export function botMayNameThread(host: AppToolHost, engine: RunEngine | undefine
   if (!bot.appTools.has('thread_list')) return false
   // Without the engine a delegation's lineage can't be read, so nothing is named.
   return engine !== undefined && botMayList(host, engine, callerThreadId, thread, inventory)
-}
-
-/**
- * The device whose person started run `runId`, or none for this computer's own work; undefined, so nothing is sent, when
- * that can't be told.
- */
-function writersOf(engine: RunEngine, runId: string | undefined): string[] | undefined {
-  const starter = engine.store.starterOf(runId)
-  return starter === 'unknown' ? undefined : starter === 'local' ? [] : [starter]
 }
 
 /**
@@ -990,8 +981,8 @@ function assertNotBotThread(host: AppToolHost, threadId: string, tool: string): 
   if (isBotThread(host, threadId)) throw new McpToolError('mousse_scope_denied', `Thread ${threadId} belongs to a bot; ${tool} cannot reach it. Its owner continues it from the Bots tab.`)
 }
 
-/** Two people's work never shares a turn (`RunStore.sharesRun`). */
-const otherStarter = (runId: string): string => `Somebody else started run ${runId}, so your text can't join it. Send a message instead: it runs as a turn of its own.`
+/** No text goes into a run of which it isn't known where it came from (`RunStore.sharesRun`). */
+const otherStarter = (runId: string): string => `Mousse can't tell which device run ${runId} came from, so your text can't join it. Send a message instead: it runs as a turn of its own.`
 
 /** What an accepted Stop or steer returns; every other result is a refusal the caller can act on. */
 function acceptedRunCommand(result: AgentRunCommandResult, expectedRunId: string): { runId: string; sequence: number; replayed: boolean; followUp?: true } {
@@ -1665,9 +1656,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         return json({ to: 'thread', computer: starter.computer, ...asked, note: `The thread on ${starter.computer} that started this one gets it as soon as the two computers are connected. Carry on unless you need its answer: then end your turn, and the answer comes as a message in this thread.` })
       }
       if (starter)
-        throw new McpToolError('mousse_scope_denied', starter.mine
-          ? `The user opened this thread from ${starter.computer}, so no thread there started it. If you need one there, message it with thread_send.`
-          : `A person opened this thread from ${starter.computer}, so there is no thread to ask. Start this from a thread on ${starter.computer}.`)
+        throw new McpToolError('mousse_scope_denied', `This thread was opened by hand from ${starter.computer}, so no thread there started it. If you need one there, message it with thread_send.`)
       throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread), a thread a personal bot started (to that bot) or a thread another computer\'s thread started, in a turn from there (to that thread), has one. Ask the user with question_ask instead.')
     }
     const requestId = toolRequestId(args, ctx)
@@ -1721,12 +1710,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       return refused('invalid_arguments', `A message to a bot is at most ${maxChars.toLocaleString('en-US')} characters; nothing was sent.`)
     const self = host.selfNode?.()
     const place = taggedBotPlace(tagged.botId, self)
-    // Every computer that wrote in the turn that tagged the bot, if one did, or in this one is checked.
-    const currentWriters = writersOf(engine, ctx.turn.runId)
-    const tagWriters = tagged.runId === undefined ? [] : writersOf(engine, tagged.runId)
-    if (!tagWriters || !currentWriters)
+    // The message came from every device that had a part in the turn that tagged the bot, if one did, and in this one.
+    const starter = commonStarter([tagged.runId, ctx.turn.runId ?? engine.getActiveRun(ctx.caller.threadId)?.runId].filter((id) => id !== undefined).map((id) => engine.store.starterOf(id)))
+    if (starter === 'unknown')
       return refused('scope_denied', `Mousse could not verify which computer sent the tag or the current turn. ${tagged.name} received nothing.`, { data: { reason: 'bot_not_shared', bot: tagged.botId } })
-    const writers = [...new Set([...tagWriters, ...currentWriters])]
     const deps = bots?.()
     const requestKey = `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
     const title = titleOf(ctx.caller.threadId) || 'Untitled thread'
@@ -1735,9 +1722,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       // A bot of another computer: by its exact id there, through that computer's checks (`bots.threadMessage.send`).
       if (!deps?.host.jobs?.messageElsewhere) return refused('unavailable', `${tagged.name} lives on another computer, which this one can't reach bots on now. Nothing was sent: tell the person.`, { data: { reason: 'bot_not_shared', bot: tagged.botId } })
       try {
-        // The bot's own computer checks this one as it always does, and each other writer too; its own person is not one.
-        const from = writers.filter((node) => node !== place.elsewhere.node)
-        const sent = await deps.host.jobs.messageElsewhere(place.elsewhere.node, place.elsewhere.botId, ctx.caller.threadId, engine.store.starterOf(ctx.caller.runId), { message: content, title, requestKey, ...(from.length ? { from } : {}) })
+        const sent = await deps.host.jobs.messageElsewhere(place.elsewhere.node, place.elsewhere.botId, ctx.caller.threadId, starter, { message: content, title, requestKey })
         return json({ to: 'bot', bot: sent.bot, botId: tagged.botId, replayed: sent.replayed, note: `${sent.bot} reads it in its chat on its own computer. Carry on unless you need its answer.${notifyNote}` })
       } catch (error) {
         return elsewhereRefusal(error, tagged)
@@ -1745,9 +1730,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
     if (!deps?.host.jobs?.message) return notAvailable('thread_send to a bot')
     try {
-      // A tag somebody else wrote, used in this turn: both are behind the bot's turn.
-      const starter = commonStarter([tagged.runId, ctx.turn.runId ?? engine.getActiveRun(ctx.caller.threadId)?.runId].filter((id) => id !== undefined).map((id) => engine.store.starterOf(id)))
-      const sent = await deps.host.jobs.message(place.here, ctx.caller.threadId, { message: content, title, requestKey, tagged: true, starter, ...(writers.length ? { from: writers } : {}) })
+      const sent = await deps.host.jobs.message(place.here, ctx.caller.threadId, { message: content, title, requestKey, tagged: true, starter })
       return json({ to: 'bot', bot: sent.bot, botId: tagged.botId, replayed: sent.replayed, note: `${sent.bot} reads it in its chat now, or after the turn it is running. Carry on unless you need its answer: it may reply in this thread.${notifyNote}` })
     } catch (error) {
       // As message_parent says it: a paused or deleted bot, or one past its flood guard (`data.conflict` names which).
@@ -2450,7 +2433,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     // Credited to the turn that sent it, as `work_note` is, and noted once per request.
     const activationId = ctx.turn.bot!.activationId
     const outcome = engine.noteBotWork(threadId, args.content, { from: activationId, requestKey: `${botRequestPrefix('thread_send', ctx.caller.threadId, activationId)}${toolRequestId(args, ctx)}`, ...(args.intent === 'note' ? { own: true } : {}) })
-    if (outcome === 'other_starter') throw new McpToolError('mousse_conflict', 'Somebody else started this work, so the message was not added. Start a new piece of work for it, or tell them so.', { conflict: 'bot_work_other_starter' })
+    if (outcome === 'other_starter') throw new McpToolError('mousse_conflict', "Mousse can't tell which device this work came from, so the message was not added. Start a new piece of work for it.", { conflict: 'bot_work_other_starter' })
     if (outcome !== 'noted') throw new McpToolError('mousse_conflict', `The work did not take the message (${outcome}).`, { conflict: `bot_work_${outcome}` })
     return json({ threadId, work: 'noted' })
   }

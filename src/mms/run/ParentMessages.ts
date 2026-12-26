@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Starter } from '../../shared/accessByPerson'
+import { devicesOf } from '../../shared/access'
 import type { WaitingMessage } from '../../shared/bridge/liveLists'
 import type { NodeId } from '../../shared/net'
 import type { Thread } from '../../shared/types'
@@ -7,7 +7,7 @@ import type { RunStore } from './RunStore'
 
 /**
  * What a thread here asks the thread on another computer that started it (`message_parent`,
- * docs/plans/access-by-person.md "Asking the thread that started you"). This computer needs no right there: the message
+ * docs/plans/access-by-device.md "Asking the thread that started you"). This computer needs no right there: the message
  * is kept in the thread's own log, this computer's live lists name it to that computer and to no other, and that
  * computer reads it and says what became of it.
  */
@@ -36,12 +36,10 @@ export interface ParentMessage {
 /** Whether a thread here has a thread on another computer to ask in this turn. */
 export interface StarterThread {
   node: string
-  /** False for a thread a person opened there by hand. */
+  /** False for a thread opened there by hand. */
   thread: boolean
-  /** Whether that computer started the thread's first turn and this one too. */
+  /** Whether this turn came from the same devices as the thread's first one, that computer among them. */
   sameStarter: boolean
-  /** Whether that computer is one of the owner's own, so that this thread reaches it directly. */
-  mine: boolean
 }
 
 /** The most named of one thread at once; its next ones follow as these are taken. One held there keeps no other thread's back. */
@@ -67,9 +65,9 @@ export class ParentMessages {
     const thread = this.threads.getThread(threadId)
     const from = thread?.startedFrom
     if (!from || thread.startedByBot || thread.lineage) return undefined
-    const starters: Starter[] = [this.store.firstStarterOf(threadId), this.store.starterOf(runId)]
+    const first = this.store.firstStarterOf(threadId)
     const node = from.node as NodeId
-    return { node, thread: Boolean(from.agent), sameStarter: starters.every((starter) => this.store.sameStarter(starter, node)), mine: this.store.sameStarter('local', node) }
+    return { node, thread: Boolean(from.agent), sameStarter: devicesOf(first).includes(node) && this.store.sameStarter(first, this.store.starterOf(runId)) }
   }
 
   /** Keeps a message for the thread that started its thread, named by `parentMessageId`. */

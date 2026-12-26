@@ -8,8 +8,8 @@ import {
 } from 'react'
 import type { NetEngineJoinPreview, NetEngineLinkJoin, NetEngineStatus } from '../../../shared/netEngine/local'
 import { ROUTE_WORDS } from './engineRows'
+import { useMode } from './page/Mode'
 import { usePage } from './page/pageApi'
-import { useWhose } from './page/Whose'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
 import { Checkbox } from '../ui/Tick'
 
@@ -20,8 +20,8 @@ const triesLeft = (left: number): string => (left === 1 ? '1 try left' : `${left
 
 /**
  * Enter link (§5.3): the link, read here before anything is dialled (a decode error says the link is damaged);
- * the consent with the destinations it will contact and whose it is (how it reaches this computer, and other ways to,
- * under it when that lets it in); then the code, typed in six boxes while the join waits for it.
+ * the consent with the destinations it will contact and what it may do here (how it reaches this computer, and other ways
+ * to, under it when that lets it in); then the code, typed in six boxes while the join waits for it.
  */
 export function EnterLinkPanel({
   status,
@@ -37,7 +37,7 @@ export function EnterLinkPanel({
   const [text, setText] = useState(initialLink ?? '')
   const [preview, setPreview] = useState<NetEngineJoinPreview & { link: string }>()
   const [share, setShare] = useState<string[]>([])
-  const { question, whose, letsIn } = useWhose(usePage().people, busy)
+  const { question, access, letsIn } = useMode(usePage().access?.tickable, busy)
   const [joining, setJoining] = useState(false)
 
   const read = async (link: string) => {
@@ -66,7 +66,7 @@ export function EnterLinkPanel({
     const answer = await call('netEngine.join', {
       ticket: preview.link,
       arrival: 'link',
-      whose,
+      access,
       ...(letsIn && share.length ? { share } : {})
     })
     setJoining(false)
@@ -107,7 +107,7 @@ export function EnterLinkPanel({
           <button
             type="button"
             className="settings-btn ui-btn-primary"
-            disabled={busy || whose === undefined}
+            disabled={busy || !access}
             onClick={() => void connect()}
           >
             Connect

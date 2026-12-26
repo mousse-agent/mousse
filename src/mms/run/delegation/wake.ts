@@ -1,3 +1,4 @@
+import { commonStarter } from '../../../shared/access'
 import type { RunCapabilities as ProviderCapabilities } from '../../../shared/harness/types'
 import { steerStrategy } from '../CommandPolicy'
 import { RunStoreError } from '../db/RunStoreError'
@@ -31,15 +32,15 @@ export type CapabilitiesFor = (threadId: string) => ProviderCapabilities | null
 export type AwaitsAnswer = (threadId: string) => boolean
 
 /**
- * The rows that may be delivered now, all of one starter: the active run's, or without one the starter of the oldest row
- * that may start a turn. The others wait for a turn of their own. While the thread waits on a person's answer, agent
+ * The rows that may be delivered now, all from the devices of the active run, or without one of the oldest row that may
+ * start a turn. The others wait for a turn of their own. While the thread waits on a person's answer, agent
  * notes and monitor events stay pending: a live provider settles the request when it takes a steer, and a note never
  * answers one. They go after the answer.
  */
 function deliverableRows(store: RunStore, threadId: string, rows: InboxRecord[], awaitsAnswer: boolean): InboxRecord[] {
   const free = awaitsAnswer ? rows.filter((row) => !waitsForAnswer(row)) : rows
   const starter = store.getActiveRun(threadId)?.starter ?? free.find((row) => !isQuietNoteRow(row))?.starter
-  return starter === undefined ? [] : free.filter((row) => store.sameStarter(row.starter, starter))
+  return starter === undefined ? [] : free.filter((row) => store.covers(starter, row.starter))
 }
 
 export interface WakeReport {
@@ -261,8 +262,8 @@ function wakeChain(store: RunStore, rows: ReadonlyArray<{ payload: unknown }>): 
 /**
  * Reconciler rule 4 (SPEC §12.4, §14.3). First, rows whose delivery failed or was cut off return
  * to pending (`restoreUndeliveredRows`). Then, for every thread with `pending` inbox rows:
- * - only rows of one starter go together (`deliverableRows`), and only into a run of theirs: the rest wait for a pass
- *   that finds no other turn in the way;
+ * - only rows from the same devices go together (`deliverableRows`), and only into a run from there: the rest wait for a
+ *   pass that finds no other turn in the way;
  * - no active run and no wake run already queued (its `turn.start` pending, deferred while the
  *   thread is busy, or claimed) → one `wake` run with a `turn.start` effect for those rows, which become `delivered`
  *   by that effect; never for notes sent with `attention: none` alone (`isQuietNoteRow`), which wait for a turn
@@ -358,7 +359,7 @@ export function wakeThreads(
           const chain = wakeChain(store, rows) ?? inheritedAgentChain(store, threadId, 'wake')
           const run = store.createRun({
             threadId,
-            starter: rows[0].starter,
+            starter: commonStarter(rows.map((row) => row.starter)),
             source: 'wake',
             clientRequestId: `wake:${rows[0].inboxId}`,
             ...(carriedHops !== undefined || chain ? { outcome: { ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}), ...(chain ? { agentChain: chain } : {}) } } : {})
@@ -386,7 +387,7 @@ export function wakeThreads(
           threadId,
           runId: active.runId,
           kind: 'turn.steer',
-          payload: { runId: active.runId, threadId, starter: steering[0].starter, text, inboxIds: steering.map((row) => row.inboxId) }
+          payload: { runId: active.runId, threadId, starter: commonStarter(steering.map((row) => row.starter)), text, inboxIds: steering.map((row) => row.inboxId) }
         })
         inbox.markDelivered(steering.map((row) => row.inboxId), effect.effectId)
         store.appendEvent({

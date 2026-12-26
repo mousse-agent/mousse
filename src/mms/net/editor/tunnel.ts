@@ -24,7 +24,7 @@ import {
   tunnelPathOf
 } from '../../../shared/net/tunnel'
 import type { TunnelMessage } from '../../../shared/net/wire'
-import { AccessRefused } from '../../access/PersonAccess'
+import { AccessRefused } from '../../access/AccessGate'
 import type { Clock, SessionTunnelPort, TunnelLink } from '../contracts'
 import type { SqliteBridgeAudit } from '../store/audit'
 import type { EditorEndpointPort, EndpointConnection, EndpointEvent } from './endpoint/port'
@@ -53,8 +53,8 @@ import { isHostKey } from './sshConfig'
  * tunnel therefore cannot become an open proxy.
  *
  * **It is shell access.** An SSH login on that server is a shell as the user. So a tunnel follows the rules
- * of a terminal (docs/net/threat-model.md): the device's person needs Full. It is asked again on every change,
- * for every live tunnel: a person put below Full, a lost grant, a revoke and Net being turned off end
+ * of a terminal (docs/net/threat-model.md): the device needs Full. It is asked again on every change,
+ * for every live tunnel: a device put below Full, a lost grant, a revoke and Net being turned off end
  * every tunnel of the device at once. Each open and each end is audited, with the bytes that went each way
  * and the path.
  */
@@ -531,8 +531,6 @@ export interface EditorTunnelOptions {
 export class EditorTunnels implements SessionTunnelPort {
   private readonly tunnels = new Map<string, Entry>()
   private readonly claims = new Set<Claim>()
-  /** Devices given to somebody else whose programs are still being ended: the next connection waits for that. */
-  private readonly clearing = new Map<NodeId, Promise<void>>()
   private readonly opens = new Map<NodeId, number[]>()
   /** When each device's checks were asked: they have a limit of their own, apart from the opens. */
   private readonly checks = new Map<NodeId, number[]>()
@@ -708,8 +706,6 @@ export class EditorTunnels implements SessionTunnelPort {
     const endpoint = this.endpointInUse(node)
     try {
       if (endpoint) {
-        // Or it could reach the editor's server of the person before, or be ended along with it.
-        await this.clearing.get(node)
         // Mousse's own endpoint: no SSH server of the system, nothing to connect to or to vouch for but its key.
         try {
           keys = endpoint.hostKeys()
@@ -1114,23 +1110,6 @@ export class EditorTunnels implements SessionTunnelPort {
   /** How many tunnels the devices `nodes` have open to this computer. */
   openOf(nodes: readonly NodeId[]): number {
     return [...this.tunnels.values()].filter((entry) => entry.role === 'host' && nodes.includes(entry.node)).length
-  }
-
-  /**
-   * `node` is somebody else's now, who may have tunnels too: those of the person before end, one on its way as well, and
-   * so does everything the endpoint started for it, or the next connection would find their editor's server running.
-   */
-  handOver(node: NodeId): void {
-    for (const claim of this.claims) if (claim.node === node) claim.cancelled ??= 'access_lost'
-    for (const entry of [...this.tunnels.values()])
-      if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true)
-    const { endpoint } = this.options
-    if (!endpoint?.available()) return
-    const cleared = endpoint
-      .killDevice(node)
-      .catch(() => undefined)
-      .then(() => void (this.clearing.get(node) === cleared && this.clearing.delete(node)))
-    this.clearing.set(node, cleared)
   }
 
   private refusal(link: TunnelLink, kind: TunnelKind, opening = false): TunnelReason | undefined {

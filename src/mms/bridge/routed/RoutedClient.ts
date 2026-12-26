@@ -1,3 +1,4 @@
+import { ACCESS_VERSION } from '../../../shared/access'
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
 import {
   ROUTED_AGENT_KEY,
@@ -202,6 +203,8 @@ interface PeerVersions {
   bots?: Record<string, number>
   /** A paged reply may be read whole on the bulk lane (`replyBlob`). */
   replyBlob?: boolean
+  /** It takes the devices a call's work came from (`ACCESS_VERSION`). */
+  takesStarters?: boolean
 }
 
 function versionsIn(value: unknown): Record<string, number> | undefined {
@@ -221,8 +224,27 @@ export class RoutedClient {
   private readonly lastSend = new Map<string, Promise<void>>()
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
 
+  /** The devices the work behind this client's calls came from, by what every computer knows them by (`forWork`). */
+  private readonly startedFrom?: () => readonly string[]
+
   constructor(private readonly deps: RoutedClientDeps) {
     this.sleep = deps.delay ?? delay
+  }
+
+  /**
+   * This client for a piece of work: the same sessions, order and limits, and every call names the devices `startedFrom`
+   * answers when it is made, so the other computer gives it no more than each of them may have there.
+   */
+  forWork(startedFrom: () => readonly string[]): RoutedClient {
+    return Object.create(this, { startedFrom: { value: startedFrom } }) as RoutedClient
+  }
+
+  /** `params` with the devices the work came from. A computer that would not look at them is sent nothing. */
+  private async withStarters(node: NodeId, session: BridgeClient, computer: ComputerRef, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const startedFrom = this.startedFrom?.()
+    if (!startedFrom?.length) return params
+    if (!(await this.guard(node, session, computer, () => this.info(node, session)))?.takesStarters) throw computerOutdated(computer, method, 'startedFrom')
+    return { ...params, startedFrom }
   }
 
   /** The versions of the routed rows `node` accepts; undefined for a computer from before the API. */
@@ -261,13 +283,14 @@ export class RoutedClient {
             id: newId('rpc'),
             deadlineMs: 10_000,
             signal: this.deps.signal
-          })) as { routed?: unknown; bots?: unknown; replyBlob?: unknown } | null
+          })) as { routed?: unknown; bots?: unknown; replyBlob?: unknown; access?: unknown } | null
           const routed = versionsIn(info?.routed)
           return routed
             ? {
                 routed,
                 bots: versionsIn(info?.bots),
-                ...(Number.isSafeInteger(info?.replyBlob) && (info!.replyBlob as number) >= ROUTED_REPLY_BLOB_VERSION ? { replyBlob: true } : {})
+                ...(Number.isSafeInteger(info?.replyBlob) && (info!.replyBlob as number) >= ROUTED_REPLY_BLOB_VERSION ? { replyBlob: true } : {}),
+                takesStarters: Number(info?.access) >= ACCESS_VERSION
               }
             : undefined
         } catch (error) {
@@ -864,6 +887,7 @@ export class RoutedClient {
     const remaining = (): number => Math.max(engineLimits().resultWaitFloorMs, deadlineAt - Date.now())
     const signal = options.signal
     let session = await this.sessionFor(node, computer, signal)
+    params = await this.withStarters(node, session, computer, method, params)
     let afterLoss = false
     for (;;) {
       try {

@@ -18,7 +18,7 @@ Usage:
   mousse-cli relay serve                    Run a self-hosted relay in the foreground
   mousse-cli net <subcommand>               Network identity, transports and recovery
   mousse-cli net-engine <subcommand>        Devices, pairing and routes of the new networking
-  mousse-cli people <subcommand>            Whose each paired device is, and what they may do here
+  mousse-cli access <subcommand>            What each paired device may do here
   mousse-cli bridge <subcommand>            Link and control my devices
   mousse-cli workspace --session <id>        Show authoritative thread workspace status
   mousse-cli publish --session <id> --target <branch>
@@ -309,8 +309,8 @@ export function commandHelp(command: string): string | null {
       return NET_HELP
     case 'net-engine':
       return NET_ENGINE_HELP
-    case 'people':
-      return PEOPLE_HELP
+    case 'access':
+      return ACCESS_HELP
     case 'bridge':
       return BRIDGE_HELP + '\n' + BRIDGE_HUB_HELP
     case 'workspace':
@@ -383,15 +383,15 @@ computer's profile instead, and --local-profile picks this computer's.
 status shows whether networking is on, this computer's identity and where it listens. devices lists the paired
 computers. A <device> is a device's id, its name or the start of its identity.
 invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
-you to confirm, and whose it is. --way is how that computer finds this one now (same network, Tailscale, port forward,
+you to confirm, and what it may do here. --way is how that computer finds this one now (same network, Tailscale, port forward,
 tunnel or relay); once paired it may use every way that is on. It waits until the pairing finishes, the
 code expires or you press Ctrl+C, which ends the invitation.
 join opens a link from Add a device: it shows the other computer's name (as the link gives it) and id, and asks
 whether that id is the one on the other computer's screen. A link with a six-digit code, made by an older version,
 asks for that code instead. It lists the addresses it will contact and asks before dialling. The id and the code are
 checked at the terminal only, never from an argument or a pipe; without a terminal join refuses. --yes skips only
-the address question and also needs a terminal. It asks whose the other computer is, which says what it may do here:
-nothing typed, or somebody with Off, and only this computer uses the other one. ssh add asks it too.
+the address question and also needs a terminal. It asks what the other computer may do here:
+nothing typed, or off, and only this computer uses the other one. ssh add asks it too.
 remove ends a pairing on both computers.
 addresses sets the addresses this computer dials a device at, replacing the ones set before: tcp://host:port,
 wss://host/.../mousse-net/1, ws://127.0.0.1:port/.../mousse-net/1 for a tunnel client on this computer, or ssh://.
@@ -406,23 +406,17 @@ it lists the profiles there and asks which one.
 ssh (no arguments) is what ssh add runs on the other computer. It is not meant to be run by hand.
 `
 
-export const PEOPLE_HELP = `Usage:
-  mousse-cli people
-  mousse-cli people mine <device> [--check]
-  mousse-cli people place <device> <person> [--check]
-  mousse-cli people place <device> --new <name> [--level off|read|full] [--projects all|<project>,...] [--check]
-  mousse-cli people change <person> [--name <name>] [--level off|read|full] [--projects all|<project>,...] [--check]
-  mousse-cli people remove <device> [--check]
+export const ACCESS_HELP = `Usage:
+  mousse-cli access
+  mousse-cli access set <device> [off|read|full] [--projects all|<project>,...] [--check]
+  mousse-cli access remove <device> [--check]
 
-What a paired computer or phone may do on this computer comes from the person it belongs to. Your own devices can do
-everything. Somebody else is Off, Read-only (threads and chats, in all projects or the ones you pick) or Full
-(everything but changing people). A device nobody has placed is listed with ?.
-Without a subcommand it lists the people here and their devices. mine says a device is your own. place gives it to
-somebody on the list, or with --new to somebody new, who is Read-only unless --level says more. change sets the name,
-the level or the projects of a person, for all their devices. remove ends every pairing with a device.
-Lowering somebody stops what they have running here. --check says what a change would stop, and changes nothing.
-A <device> and a <person> are named by name or id. --projects takes names or ids separated by commas; none stands for
-threads in no project.
+What each paired computer or phone may do on this computer: off is nothing, read is reading threads and chats and
+changing nothing, full is everything. A new device is off until you pick.
+Without a subcommand it lists the devices. set changes what one may do; --projects says which projects a device on read
+sees, by names or ids separated by commas, where none stands for threads in no project. remove ends every pairing with a
+device. Taking full away stops what the device has running here. --check says what a change would stop, and changes
+nothing. A <device> is named by name or id.
 `
 
 export const NET_HELP = `Usage:
@@ -502,14 +496,14 @@ paste uses a link made on another computer. Without an argument it reads the lin
 prompt, or from --link-file (a private regular file). Joining through a link holds the computer
 that made it until allow; a computer that is set up alone must start over first, which
 --start-over does only after the other computer answers. A device that came in by a link made
-here waits for allow. It can do nothing here until people says whose it is.
+here waits for allow. It can do nothing here until access set says what it may do.
 
 editor-server chooses which SSH server answers editor connections from your other computers:
 mousse (the default) is Mousse's own, which needs no SSH server on this computer; system is this
 computer's own SSH server (it needs one running, and a key it accepts). Without an argument it
 shows the setting. A Windows computer always uses its own SSH server for now.
 Only the current authority can invite, revoke or rename nodes, change capabilities or set a
-device's kind. What a device may do here is its person's: see people help.
+device's kind. What a device may do here is set with access: see access help.
 connect and disconnect act on this computer only: a device of your list that is not
 connected here gets nothing from it, and two computers open no session until each connected the
 other. Disconnect ends the device's streams and editor connections here; what it started runs on.

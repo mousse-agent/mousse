@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Person } from '../../shared/accessByPerson'
+import type { Access } from '../../shared/access'
 import type { Thread } from '../../shared/types'
 import { isLocalOnlyThread } from '../../shared/threadLineage'
 
@@ -104,11 +104,11 @@ export function otherComputersSee(threads: ThreadSharingSource): (threadId: stri
 }
 
 /**
- * What a person may see here: `otherComputersSee`, and for somebody who may only read also the projects they were given.
+ * What a device may see here: `otherComputersSee`, and for one that is Read-only also its projects.
  * A subagent follows the thread at the top of its family, whatever project it says itself. For a reader a thread whose
  * family can't be followed to its top is hidden, and in no project, as is the automation manager. Make one per request.
  */
-export function personSees(threads: ThreadSharingSource) {
+export function deviceSees(threads: ThreadSharingSource) {
   const see = otherComputersSee(threads)
   const recordOf = recordsOf(threads)
   /** The project the thread's family is in, null for none; undefined when the family's top can't be found. */
@@ -127,11 +127,11 @@ export function personSees(threads: ThreadSharingSource) {
     }
     return undefined
   }
-  const sees = (person: Person, threadId: string, row?: Partial<Thread>): boolean => {
-    if (person.level === 'off' || !see(threadId, row)) return false
-    if (person.level === 'full') return true
+  const sees = (access: Access, threadId: string, row?: Partial<Thread>): boolean => {
+    if (access.level === 'off' || !see(threadId, row)) return false
+    if (access.level === 'full') return true
     const project = projectOf(threadId, row)
-    return project !== undefined && (person.projects === null || person.projects.includes(project))
+    return project !== undefined && (access.projects === null || access.projects.includes(project))
   }
   return { sees, projectOf }
 }

@@ -1,8 +1,8 @@
 import { join } from 'node:path'
 import type { SQLInputValue } from 'node:sqlite'
 import type { ExecutionBinding } from '../../shared/harness/types'
-import { ONLY_ME, type StarterAccess } from '../access/PersonAccess'
-import { readStarter, type Starter } from '../../shared/accessByPerson'
+import { ONLY_HERE, type StarterAccess } from '../access/AccessGate'
+import { commonStarter, readStarter, type Starter } from '../../shared/access'
 import { ProfileDatabase } from './db/ProfileDatabase'
 import { RUN_MIGRATIONS } from './db/migrations'
 import { json, str, type Row } from './db/rows'
@@ -72,30 +72,43 @@ export class RunStore {
   private threadBackground: ((threadId: string) => boolean) | null = null
   private unreadSteers: ((threadId: string) => boolean) | null = null
 
-  /** What the gate says of a starter now (`setStarterAccess`). Absent: nobody but this computer's owner reaches it. */
-  private access: Pick<StarterAccess, 'mayStart' | 'sameStarter'> = ONLY_ME
+  /** What the gate says of a starter now (`setStarterAccess`). Absent: no other device reaches this computer. */
+  private access: Pick<StarterAccess, 'mayStart' | 'sameStarter' | 'covers'> = ONLY_HERE
 
   constructor(readonly db: ProfileDatabase) {
     db.migrate(RUN_MIGRATIONS)
   }
 
-  setStarterAccess(access: Pick<StarterAccess, 'mayStart' | 'sameStarter'>): void {
+  setStarterAccess(access: Pick<StarterAccess, 'mayStart' | 'sameStarter' | 'covers'>): void {
     this.access = access
   }
 
-  /** Whether work of `starter` may begin here now (`PersonAccess.mayStart`). */
+  /** Whether work of `starter` may begin here now (`AccessGate.mayStart`). */
   mayStart(starter: Starter): boolean {
     return this.access.mayStart(starter)
   }
 
-  /** Whether two pieces of work are one person's, so one turn may take both. */
+  /** Whether two pieces of work came from the same devices. */
   sameStarter(a: Starter, b: Starter): boolean {
     return this.access.sameStarter(a, b)
   }
 
-  /** Whether run `runId` may take in work of `starter`: never one somebody else started. */
+  /** Whether a turn of `run` takes in what came from `starter` and is still from the devices it was (`AccessGate.covers`). */
+  covers(run: Starter, starter: Starter): boolean {
+    return this.access.covers(run, starter)
+  }
+
+  /** Whether text from `starter` may join run `runId`: only when it is known where both came from. */
   sharesRun(runId: string | null, starter: Starter): boolean {
-    return this.sameStarter(this.starterOf(runId), starter)
+    const own = this.starterOf(runId)
+    return own === starter || (own !== 'unknown' && starter !== 'unknown')
+  }
+
+  /** Run `runId` is about to read what `starter` wrote: from then on it came from there too, and so does the work it makes. */
+  takeIn(runId: string, starter: Starter): void {
+    const own = this.starterOf(runId)
+    const both = commonStarter([own, starter])
+    if (both !== own) this.db.statement('UPDATE runs SET starter = ? WHERE run_id = ?').run(both, runId)
   }
 
   /**
@@ -312,18 +325,18 @@ export class RunStore {
     })
   }
 
-  /** Who started run `runId`, for the work it makes; `unknown` for a run that is gone, or none. */
+  /** The devices run `runId` came from, for the work it makes; `unknown` for a run that is gone, or none. */
   starterOf(runId: string | null | undefined): Starter {
     return (runId ? this.getRun(runId)?.starter : undefined) ?? 'unknown'
   }
 
-  /** Who started the thread's first run that got going, not one cancelled before it did; `unknown` for a thread with none. */
+  /** The devices the thread's first run came from that got going, not one cancelled before it did; `unknown` for a thread with none. */
   firstStarterOf(threadId: string): Starter {
     const first = this.db.statement('SELECT run_id FROM runs WHERE thread_id = ? AND started_at IS NOT NULL ORDER BY ordinal LIMIT 1').get(threadId)
     return this.starterOf(first ? String(first.run_id) : undefined)
   }
 
-  /** Somebody else edited the waiting message run `runId` was made for: the run is theirs. One that has started keeps its starter. */
+  /** The waiting message run `runId` was made for was edited: the run comes from where the message does now. One that has started keeps its starter. */
   setQueuedRunStarter(runId: string, starter: Starter): void {
     this.db.statement("UPDATE runs SET starter = ? WHERE run_id = ? AND status = 'queued'").run(starter, runId)
   }

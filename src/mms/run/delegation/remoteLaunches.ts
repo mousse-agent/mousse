@@ -1,4 +1,4 @@
-import { readStarter, type Starter } from '../../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../../shared/access'
 import type { RoutedAgentBot, RoutedAgentMark } from '../../../shared/bridge/routed'
 import { isPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { int, str, type Row } from '../db/rows'

@@ -17,7 +17,7 @@ import type { LiveSink, LiveSource } from './LiveView'
 /**
  * The bot views of one device on the bot's computer (`docs/plans/live-views.md`): the bots feed and one bot's chat. What
  * their rows say depends on who reads them, so each device has its own, and it carries only the bots the device reaches:
- * its person has Full here and the bot isn't private (`BotReachPort`). No thread switch decides them.
+ * it has Full here and the bot isn't private (`BotReachPort`). No thread switch decides them.
  */
 
 /** How another device knows what to tell of a bot, and when to take it back (`BotEngine.feedTelling`). */

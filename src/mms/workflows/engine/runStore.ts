@@ -21,7 +21,7 @@ import type {
   WorkflowRunManifest,
   WorkflowRunState
 } from '../../../shared/workflows'
-import { readStarter } from '../../../shared/accessByPerson'
+import { readStarter } from '../../../shared/access'
 import type { ArtifactReference, ExecutionWorkspaceRevision } from '../../../shared/execution/types'
 
 export interface RunLease {

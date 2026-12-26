@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import type { OtherComputerBotsStatus } from '../../shared/bots/personal/botMessages'
 import type { BotChatContext, BotChatContextInput, BotChatEpochSide, BotEpochTools } from './memory/contextPack'
 import type { BotChatEpochEnd } from './memory/contextBudget'
@@ -76,7 +76,7 @@ export interface BotRuntimeHold {
   canHoldBot(instanceId: string, policy: RunPolicy, model?: string): Enforceability
 }
 
-/** What became of a note to work. `other_starter`: somebody else started the work, and only their own notes join it. */
+/** What became of a note to work. `other_starter`: it isn't known which device the work or the note came from. */
 export type BotWorkNoteOutcome = 'noted' | 'held' | 'ended' | 'not_found' | 'question' | 'approval' | 'waiting' | 'other_starter'
 
 /** The engine's side of the bot app tools. WP2 implements; WP3's and WP6's app tools call. */
@@ -290,19 +290,16 @@ export interface BotToolHost {
      * A message thread `threadId`, which bot `botId` started, sends the bot while it works (`message_parent`): a notice
      * turn in the bot's chat, keyed by `requestKey` so a retry replays. `tagged`: the thread did not start the bot; the
      * person tagged the bot in that thread (`thread_send` to `bot:<id>`). Throws, with why
-     * in words for the thread, when it can't be sent. `from`: the other computers whose person wrote that turn
-     * ; each must reach the bot here (`bots_off_there`, `bot_not_shared` when not). Absent: threads here
-     * can't message their bot.
+     * in words for the thread, when it can't be sent. Absent: threads here can't message their bot.
      */
-    /** `starter`: whose the bot's turn is; absent: the thread's turn now. `maxChars`: the longest a new message may be; a retry of one that went replays whatever its length. */
-    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; from?: readonly string[]; starter?: Starter; maxChars?: number }): Promise<{ bot: string; replayed: boolean }>
+    /** `starter`: the devices the message came from (with `tagged`, each must reach the bot here: `bots_off_there`, `bot_not_shared`); absent: those of the thread's turn now. `maxChars`: the longest a new message may be; a retry of one that went replays whatever its length. */
+    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; starter?: Starter; maxChars?: number }): Promise<{ bot: string; replayed: boolean }>
     /**
      * `message` with `tagged` to bot `botId` of another of the owner's computers (`node`), from thread `threadId` here
      * (`bots.threadMessage.send` there). Throws, with a typed code (`OtherComputerBotRefusal`), when it did not go:
-     * offline, too old, bot access off, not shared, not confirmed, or the bot there refused it. `from`: the other
-     * computers whose person wrote that turn; that computer checks each as it checks this one. Absent: none here.
+     * offline, too old, bot access off, not shared, not confirmed, or the bot there refused it.
      */
-    messageElsewhere?(node: string, botId: string, threadId: string, starter: Starter, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }>
+    messageElsewhere?(node: string, botId: string, threadId: string, starter: Starter, input: { message: string; title: string; requestKey: string }): Promise<{ bot: string; replayed: boolean }>
     /**
      * Turn `from` of bot `botId` answers thread `threadId` of another computer that this computer can't reach (paired
      * one way), over the link that thread's message came in on (`BotEngine.replyToThreadElsewhere`): only a thread that

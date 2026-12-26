@@ -11,7 +11,7 @@ import type { PeerRow } from '../peers'
 
 /**
  * How this computer is connected to each of its devices (`devices.read`), for another computer that shows this one's
- * Devices page. Who may ask is the gate's, as for `people.list`; it is asked again here after the wait.
+ * Devices page. Who may ask is the gate's, as for `deviceAccess.list`; it is asked again here after the wait.
  */
 export class DevicesHost {
   /** What the last try of each way that stands by found (`ways`). */
@@ -21,8 +21,8 @@ export class DevicesHost {
 
   async read(caller: NodeId): Promise<RemoteDevicesView> {
     const devices = await this.devices()
-    // Looked up after the wait: whoever lost Full in between reads nothing.
-    const full = this.services.net.openedRuntime()?.people.personOf(caller).level === 'full'
+    // Looked up after the wait: a device that lost Full in between reads nothing.
+    const full = this.services.net.openedRuntime()?.devices.of(caller).level === 'full'
     return { now: Date.now(), about: { version: mousseVersion(), platform: process.platform }, devices: full ? devices : [] }
   }
 

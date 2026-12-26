@@ -1,6 +1,6 @@
 import type { SentWords } from '../../shared/recordingSender'
 import { PHONE_SPEECH_PCM, PHONE_SPEECH_PCM_RATE } from '../../shared/speechRelay'
-import { isFinalRefusal, sendRecording } from '../speech/remoteSpeechClient'
+import { sendRecording } from '../speech/remoteSpeechClient'
 import { pcmOfSamples } from '../speechRelay/audioEncoding'
 import type { LiveTranscription } from './liveTranscription'
 import { MissingSpeech } from './missingSpeech'
@@ -48,8 +48,6 @@ export async function listenThere(
     try {
       return await open(turn).finish()
     } catch (error) {
-      // Not to be sent again, and the device may be somebody else's by now: they do not get the words either.
-      if (isFinalRefusal(error)) throw error
       throw new MissingSpeech(error, turn.heard, () => finishTurn(turn))
     }
   }

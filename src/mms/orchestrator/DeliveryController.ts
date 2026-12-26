@@ -49,6 +49,8 @@ export interface DeliveryControllerOptions {
    * thread refuses as a steer). A row refused here is handed back to the orchestrator (`refuse`).
    */
   admits?(item: QueuedMessage): boolean
+  /** A row is about to go to the provider: the run comes from where the row does too from now on (`RunStore.takeIn`). */
+  taking(item: QueuedMessage): void
   /** Rows `admits` refused: the orchestrator makes them ordinary queued messages. */
   refuse?(items: QueuedMessage[]): void
   /** Whether a row counts as a person's message (a person, an owner's bot note, a person's answer to a question). */
@@ -470,6 +472,8 @@ export class DeliveryController implements TurnDeliveryPort {
     let resolve!: () => void
     const done = new Promise<void>((r) => (resolve = r))
     const pending: Pending = { token, trigger, rows: [], bot: [], settled: false, done, resolve, attempt, ...(trigger === 'interrupt' ? { stops: this.stopKey() } : {}), ...(automatic ? { automatic: true as const } : {}) }
+    // Before anything is claimed or read: when it fails, nothing goes in.
+    for (const row of queued) this.options.taking(row.item)
     // Held from the first claim: a wake that a claim's own commit causes offers nothing beside it.
     this.inflight = pending
     for (const row of queued) {

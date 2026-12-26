@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import { starterOfCaller } from '../protocol/threadVisibility'
 import { AUTOMATIONS_CAPABILITY, type AutomationIndex, type ManagerTurn } from '../../shared/automations'
 import { isId } from '../../shared/net'

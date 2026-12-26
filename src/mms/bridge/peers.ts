@@ -154,7 +154,7 @@ export class PeerDirectory {
   }
 
   /**
-   * The owner's other devices: v1's roster (not revoked, not this one) and the engine pairings that are serving, or
+   * The devices paired with this computer: v1's roster (not revoked, not this one) and the engine pairings that are serving, or
    * would be with the engine on. Undefined unless both are known: a device missing from it is gone, never only unread.
    */
   accountDevices(): NodeId[] | undefined {
@@ -163,8 +163,8 @@ export class PeerDirectory {
   }
 
   /**
-   * The owner's other devices that can be read now. `complete`: all of them; otherwise (the engine still starting, its
-   * pairings or v1's roster unreadable) one that is missing may be one of the owner's all the same.
+   * The paired devices that can be read now. `complete`: all of them; otherwise (the engine still starting, its
+   * pairings or v1's roster unreadable) one that is missing may be paired all the same.
    */
   membership(): { devices: NodeId[]; complete: boolean } {
     const engine = this.options.engine()

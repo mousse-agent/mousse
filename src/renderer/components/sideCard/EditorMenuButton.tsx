@@ -90,7 +90,7 @@ type SignInAdvice = NonNullable<Extract<RemoteOpenResult, { ok: true }>['advice'
 /**
  * The editor item of a thread that lives on another computer: the same button, which opens the thread's
  * folder in an editor installed here, over SSH. When it cannot open, the item says why in plain words, with
- * the next step and a button for what Mousse can do (ask that computer's owner for Full, try
+ * the next step and a button for what Mousse can do (ask that computer for Full, try
  * again, open Devices). The file manager is not offered: it would open this computer's own disk.
  */
 export function OpenInRemoteEditor({ threadId, node, computer, profileId }: { threadId: string; node: string; computer: string; profileId: string }) {

@@ -1,6 +1,6 @@
 import type { NodeCapability } from './capabilities'
 import type { NodeId, UserId } from './ids'
-import type { Level } from '../people'
+import type { Level } from '../access'
 import type { ComputerId } from '../ref'
 import type { Route } from './identity'
 import type { KeystoreState, RosterState } from './identity'
@@ -162,14 +162,12 @@ export interface NetLinkPasted {
 }
 /**
  * `bridge.access.mine`, a call one computer makes on another of its user's: what the computer that answers lets the
- * caller do there now, by whose it is there. A caller that is not connected there is refused (`forbidden`, reason
+ * caller do there now. A caller that is not connected there is refused (`forbidden`, reason
  * `not_connected`).
  */
 export interface BridgeAccessMine {
   v: 1
   level: Level
-  /** The caller is one of its owner's own there. */
-  isMe: boolean
   /** For a device paired by the network engine. */
   reach?: BridgeReach
 }

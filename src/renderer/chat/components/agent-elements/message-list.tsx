@@ -4326,8 +4326,8 @@ const AssistantParts = memo(function AssistantParts({
   );
   const turnActions = useTurnActions();
   const retryTitle =
-    retryPromptId && turnActions ? turnActions.retryTitle(retryPromptId) : null;
-  const retry = retryPromptId && turnActions ? turnActions.retry : undefined;
+    (retryPromptId && turnActions?.retryTitle?.(retryPromptId)) || null;
+  const retry = retryPromptId ? turnActions?.retry : undefined;
   // Rolling back to the version before the last update: on the last turn's error only, like Retry.
   const rollback = retryPromptId ? turnActions?.rollback : undefined;
 

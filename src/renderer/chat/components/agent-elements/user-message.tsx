@@ -404,8 +404,8 @@ export const UserMessage = memo(function UserMessage({
       )}
       </div>
       {sentFrom && (
-        <span className="chat-user-sent-from" title={`Sent from ${sentFrom.device}`}>
-          from {sentFrom.person ?? sentFrom.device}
+        <span className="chat-user-sent-from">
+          from {sentFrom.device}
         </span>
       )}
     </div>

@@ -10,7 +10,7 @@ import {
   type GoalTurnOutcome,
   type ThreadGoal
 } from '../../shared/threadGoal'
-import { readStarter, type Starter } from '../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../shared/access'
 import type { Thread } from '../../shared/types'
 
 /** The source of every turn Mousse starts for a goal: the first one (`/goal`) and each next one. */
@@ -36,7 +36,7 @@ export interface ThreadGoalHost {
   goalTurnQueued(threadId: string): boolean
   /** Anything waits in the thread's queue, or a turn is running or being started. */
   busy(threadId: string): boolean
-  /** Whether two starters are one person. */
+  /** Whether two starters are the same devices. */
   sameStarter(a: Starter, b: Starter): boolean
   /** An approval or a question waits for the person. */
   waitingForPerson(threadId: string): boolean
@@ -70,7 +70,7 @@ export class ThreadGoals {
     return this.get(threadId)?.state === 'working'
   }
 
-  /** The working goal a turn of `starter` starting now runs under (its `epoch`); undefined without one of theirs. */
+  /** The working goal a turn of `starter` starting now runs under (its `epoch`); undefined without one from the same devices. */
   epochFor(threadId: string, starter: Starter): string | undefined {
     const goal = this.get(threadId)
     return goal?.state === 'working' && this.host.sameStarter(readStarter(goal.starter), starter) ? goal.epoch : undefined
@@ -163,13 +163,13 @@ export class ThreadGoals {
   /**
    * A turn of the thread ended. Only a working goal is touched: it stops on a pause, a failure, an interruption or a
    * waiting question; otherwise its next turn is queued unless something else runs first or a limit is reached. A turn
-   * somebody else started (`starter`) only went first: the goal goes on after it as it was.
+   * from other devices (`starter`) only went first: the goal goes on after it as it was.
    */
   afterTurn(threadId: string, outcome: GoalTurnOutcome, source: string | undefined, turnEpoch: string | undefined, starter: Starter | undefined): void {
     const reported = this.reported.delete(threadId)
     const goal = this.get(threadId)
     if (goal?.state !== 'working') return
-    if (starter !== undefined && !this.host.sameStarter(readStarter(goal.starter), starter)) {
+    if (turnEpoch !== goal.epoch && starter !== undefined && !this.host.sameStarter(readStarter(goal.starter), starter)) {
       if (outcome !== 'paused' && !this.host.busy(threadId) && !this.host.waitingForPerson(threadId)) this.host.queueGoalTurn(threadId, { visible: false, starter: readStarter(goal.starter) })
       return
     }

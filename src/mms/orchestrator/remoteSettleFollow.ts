@@ -1,5 +1,5 @@
 import { ROUTED_RUN_WAIT_MAX_MS } from '../../shared/bridge/routed'
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import type { QueuedMessage } from '../../shared/types'
 import { STAYS_HERE } from '../access/workExit'
 import { DomainRpcError } from '../protocol/domainRegistry'

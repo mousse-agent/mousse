@@ -12,7 +12,7 @@ import type {
   ThreadSetupFailure
 } from '../../shared/types'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { readStarter, type Starter } from '../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../shared/access'
 import { normalizeChatMode } from '../../shared/chatMode'
 import { normalizeBotLook } from '../../shared/bots/personal/look'
 import { isComputerId } from '../../shared/ref'
@@ -114,7 +114,7 @@ const PERSON_STEER_REFUSALS: Partial<Record<QueueConflictCode, string>> = {
   queue_item_not_found: 'That message is no longer in the queue.',
   item_steering: 'That message is already on its way into the reply.',
   item_started: 'That message has already started.',
-  other_starter: 'Somebody else started this reply, so your message stays in the queue and runs as its own turn.'
+  other_starter: "Mousse can't tell which device this reply came from, so your message stays in the queue and runs as its own turn."
 }
 
 /** `error` as a person is told it, when it is a refusal of a message sent now (`PERSON_STEER_REFUSALS`); else as it is. */
@@ -607,15 +607,13 @@ function withoutAgentFirst(item: QueuedMessage): QueuedMessage {
 
 /** What changes in an edit of a queued message; a field left out stays as it is. */
 export interface QueuedMessagePatch {
-  /** The editor is somebody else than who sent it. */
-  otherPerson?: true
   content?: string
   mode?: ChatMode
   /** Who the edited text is from: set when an agent wrote it, so the item never passes for a person's; null when a person rewrote an agent's message and it is theirs now. */
   origin?: AgentOrigin | null
   /** The edited text has no known sender. */
   clearSender?: true
-  /** Who edited it: the message is theirs now. */
+  /** The devices the message comes from now. */
   starter: Starter
   /** The computer the edit came from: the text is theirs now. */
   sentFrom?: QueuedMessage['sentFrom']
@@ -671,8 +669,8 @@ export function editQueuedMessage(
     ...(patch.origin ? { origin: patch.origin } : {}),
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
-  // It is the editor's from now on, who did not say it.
-  if (content !== current.content || patch.otherPerson) delete item.spoken
+  // The new words were not said.
+  if (content !== current.content) delete item.spoken
   // A person rewrote it: it is theirs, in the same place.
   if (patch.origin === null) delete item.agentFirst
   // An agent's words were not sent with Send now.
@@ -950,7 +948,7 @@ export function queueHasSettleNotice(items: readonly QueuedMessage[], item: Pick
 }
 
 /**
- * Puts a settle notice in a thread's queue. Notices of one person's work (`same`) that arrive while one waits are
+ * Puts a settle notice in a thread's queue. Notices of work from the same devices (`same`) that arrive while one waits are
  * delivered as one: a notice joins the waiting notice item (pending, not yet claimed), whose turn then carries the larger count of agent messages in a row,
  * and which is held only while every notice in it is. Otherwise the notice is an item of its own at the back of the
  * queue. A notice the queue already carries changes nothing. `merged` is the item that carries it.

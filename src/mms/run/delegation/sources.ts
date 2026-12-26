@@ -1,3 +1,4 @@
+import { startersOf } from '../../../shared/access'
 import type { NodeId } from '../../../shared/net'
 import type { RunRecord } from '../types'
 
@@ -103,5 +104,6 @@ const UNWRITTEN_SOURCES: ReadonlySet<string> = new Set([...CARRIES_ON_SOURCES, .
 
 /** The other computer or phone whose message began the run, if one did. */
 export function senderOf(run: Pick<RunRecord, 'starter' | 'source'>): NodeId | undefined {
-  return run.starter === 'local' || run.starter === 'unknown' || UNWRITTEN_SOURCES.has(run.source) ? undefined : run.starter
+  const [first] = UNWRITTEN_SOURCES.has(run.source) ? [] : startersOf(run.starter)
+  return first === 'local' ? undefined : first
 }

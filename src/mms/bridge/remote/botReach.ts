@@ -46,7 +46,7 @@ function accountDelegations(
 }
 
 /**
- * The one test of who sees which bot here from another device: `full`, whether the device's person has Full here, and
+ * The one test of who sees which bot here from another device: `full`, whether the device has Full here, and
  * whether the bot is private. `devices`: the account's other devices, when they can be read. Each of `changes` may fire
  * for more than this (a connection that came or went): `onChange` is called only when one of these did change.
  */

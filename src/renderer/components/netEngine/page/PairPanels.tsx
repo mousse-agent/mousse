@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   describeActivityEntry,
   describeDeviceActivity,
@@ -7,12 +7,14 @@ import {
   type DeviceRulesCleared,
   type DeviceRuleView
 } from '../../../../shared/bridge/deviceActivity'
+import { accessCall } from '../../../lib/access'
 import { formatAgo } from '../../../lib/formatAgo'
 import { Copy, X } from '../../../lib/icons'
 import { isThreadShownOrOpening, openThread } from '../../../lib/openThread'
 import { useAppStore } from '../../../stores/appStore'
 import { reportError, useBugReportStore } from '../../../stores/bugReportStore'
 import { Switch } from '../../settings/SettingsRow'
+import { DelayedLoader } from '../../ui/DelayedLoader'
 import type { DeviceView } from './deviceView'
 import { connectionReport, diagnosis, publicReport } from './diagnostics'
 import { usePage } from './pageApi'
@@ -34,31 +36,39 @@ function Panel({ title, onClose, children }: { title: string; onClose: () => voi
 
 const REFRESH_MS = 10_000
 
-/** What somebody's devices did on this computer lately in one line, what they did in a list, and what they may run without asking. */
-export function Activity({ person, deviceName }: { person: string; /** The device's name, where there is more than one. */ deviceName: (device: string) => string | undefined }) {
+/** The answer with the times shown from it moved from the clock of the computer that gave it to this one's. */
+const onThisClock = (activity: DeviceActivity, now: number): DeviceActivity => ({
+  ...activity,
+  entries: activity.entries.map((entry) => ({ ...entry, at: entry.at + now - activity.now }))
+})
+
+/**
+ * What was done lately from `device` on the computer whose page this is, in one line and in a list, and what it may run
+ * there without asking. Another computer is asked when this opens, not again and again.
+ */
+export function Activity({ device }: { device: string }) {
   const page = usePage()
+  const { node, at } = page.place
+  const place = node ? page.place : undefined
   const [activity, setActivity] = useState<DeviceActivity | null>()
   const [listed, setListed] = useState(false)
-  const load = useCallback(
-    () =>
-      window.mousse.platformRequest
-        .request<DeviceActivity>('bridge.activity', { person })
-        .catch(() => null),
-    [person]
-  )
   useEffect(() => {
     let live = true
-    const read = () => void load().then((value) => live && setActivity((held) => value ?? held ?? null))
+    const read = () =>
+      void accessCall<DeviceActivity>('deviceAccess.activity', { ...(node ? { node } : {}), device })
+        .catch(() => undefined)
+        .then((value) => live && setActivity((held) => (value && onThisClock(value, Date.now())) ?? held ?? null))
     read()
-    const timer = setInterval(read, REFRESH_MS)
+    const timer = node ? undefined : setInterval(read, REFRESH_MS)
     return () => {
       live = false
       clearInterval(timer)
     }
-  }, [load])
+  }, [node, device])
   const clear = async (rule?: DeviceRuleView) => {
-    const answer = (await page.act('bridge.clearDeviceRules', {
-      person,
+    const answer = (await page.act('deviceAccess.clearRules', {
+      ...(node ? { node } : {}),
+      device,
       ...(rule ? { threadId: rule.threadId, ruleId: rule.rule.id } : {})
     })) as DeviceRulesCleared | undefined
     if (answer?.rules) setActivity((held) => held && { ...held, rules: answer.rules })
@@ -67,9 +77,9 @@ export function Activity({ person, deviceName }: { person: string; /** The devic
     void openThread(threadId).then(() => {
       if (isThreadShownOrOpening(threadId)) useAppStore.getState().setSettingsOpen(false)
     })
-  if (activity === undefined) return null
-  if (!activity) return <p className="dp-muted">What was done here can’t be read right now.</p>
-  const did = describeDeviceActivity(activity.counts)
+  if (activity === undefined) return <DelayedLoader size="small" label={`Reading what was done ${at}`} />
+  if (!activity) return <p className="dp-muted">What was done {at} can’t be read right now.</p>
+  const did = describeDeviceActivity(activity.counts, place)
   const extra = [
     activity.uncertain ? `${activity.uncertain} may not have finished` : '',
     activity.refused ? `${activity.refused} refused` : '',
@@ -79,7 +89,7 @@ export function Activity({ person, deviceName }: { person: string; /** The devic
   return (
     <>
       <p className="dp-muted">
-        Last 7 days: {did || 'nothing changed here'}
+        Last 7 days: {did || `nothing changed ${at}`}
         {extra.length ? ` (${extra.join(', ')})` : ''}
         {more && (
           <TextButton onClick={() => setListed(!listed)}>
@@ -89,26 +99,22 @@ export function Activity({ person, deviceName }: { person: string; /** The devic
       </p>
       {listed && activity.entries.length > 0 && (
         <ul className="dp-activity">
-          {activity.entries.map((entry, index) => {
-            const on = deviceName(entry.device)
-            return (
-              <li key={`${entry.at}-${entry.method}-${index}`} className={entry.kind === 'refused' ? 'refused' : undefined}>
-                <span className="dp-muted">{formatAgo(entry.at, Date.now())}</span>
-                <span>
-                  {describeActivityEntry(entry)}
-                  {entry.actor === 'agent' && ' by an agent'}
-                  {entry.thread && (
-                    <>
-                      {' in '}
-                      <ThreadName id={entry.thread.id} name={entry.thread.name} onOpen={show} />
-                    </>
-                  )}
-                  {entry.project?.name && `, project ${entry.project.name}`}
-                  {on && <span className="dp-muted"> · {on}</span>}
-                </span>
-              </li>
-            )
-          })}
+          {activity.entries.map((entry, index) => (
+            <li key={`${entry.at}-${entry.method}-${index}`} className={entry.kind === 'refused' ? 'refused' : undefined}>
+              <span className="dp-muted">{formatAgo(entry.at, Date.now())}</span>
+              <span>
+                {describeActivityEntry(entry, place)}
+                {entry.actor === 'agent' && ' by an agent'}
+                {entry.thread && (
+                  <>
+                    {' in '}
+                    <ThreadName id={entry.thread.id} name={entry.thread.name} onOpen={show} />
+                  </>
+                )}
+                {entry.project?.name && `, project ${entry.project.name}`}
+              </span>
+            </li>
+          ))}
         </ul>
       )}
       {listed && activity.rules.length > 0 && (
