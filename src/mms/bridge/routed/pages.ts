@@ -26,7 +26,7 @@ interface Held {
 /**
  * Results of routed reads that did not fit one RPC reply. The owner serializes the reply once,
  * keeps it in memory (a read leaves nothing on disk) for a minute, and the caller fetches it in
- * pages with `routed.page`. Each caller holds at most eight results and 36 MiB; a newer result
+ * pages with `routed.page`. Each caller holds at most eight results and 32 MiB; a newer result
  * pushes out its oldest that is not being read, so a caller that walks away cannot block itself.
  */
 export class ReplyPages {
@@ -95,7 +95,7 @@ export class ReplyPages {
    * One read of a result `caller` holds, whole (`whole`), for a stream on the bulk lane: `held()` says whether it is
    * still held as it was, and `release()` ends the read. A caller has at most `ROUTED_REPLY_READS_PER_CALLER` under way;
    * one more is refused busy (it reads in pages). The bytes of a read stay in memory until it ends, held or not, and stay
-   * counted in the caller's 36 MiB and the computer's total until then: a newer result that does not fit is refused busy.
+   * counted in the caller's 32 MiB and the computer's total until then: a newer result that does not fit is refused busy.
    */
   read(caller: NodeId, id: string): { bytes: Buffer; held(): boolean; release(): void } | undefined {
     const bytes = this.whole(caller, id)

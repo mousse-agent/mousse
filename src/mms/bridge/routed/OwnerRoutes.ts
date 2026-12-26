@@ -603,7 +603,7 @@ export class OwnerRoutes {
       // Nothing has run yet: a call that was cancelled before it started is a refusal, not an unknown outcome.
       if (context.signal.aborted)
         throw new DomainRpcError('cancelled', 'The request was cancelled before it started.')
-      // Reads whose result can be megabytes build several copies of it; a computer may have a few under way.
+      // Reads whose result can be megabytes build several copies of it; a computer may have two under way.
       if (isRoutedLargeRead(method, params)) {
         this.enterLargeRead(node)
         entered = true
