@@ -77,7 +77,8 @@ export function loadListenerFrame({ encoder, cacheInit, decoder, threads, heads,
 export function listenFrame(id: number, request: NativeListenRequest): Uint8Array {
   const { features, bins, frames, valid, prompt, eosTokenId, maxTokens } = request ?? {}
   const sizes = [eosTokenId, maxTokens, bins, frames, valid]
-  if (!(features instanceof Float32Array) || !Array.isArray(prompt) || prompt.length > 64 || ![...sizes, ...prompt].every((value) => Number.isInteger(value) && value >= 0)) {
+  const fits = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0x7fffffff
+  if (!(features instanceof Float32Array) || !Array.isArray(prompt) || prompt.length > 64 || ![...sizes, ...prompt].every(fits)) {
     throw new Error('This is not speech the engine can hear')
   }
   if (frames > 3_200 || bins > 256 || features.length !== frames * bins) throw new Error('The speech is of another size than it says')

@@ -85,6 +85,20 @@ it('disposing a meeting worker leaves the shared dictation worker running', asyn
   engine.disposeLocalEngine()
 })
 
+it.each([[true, 1], [false, 0]])('a Cohere worker reaches the native engine only when that is on (%s), and lets go of it when it ends', async (nativeListening, opened) => {
+  const dictation = { nativeListening, nativeOpen: vi.fn(async () => 5), nativeListen: vi.fn(async () => ({ tokens: [1] })), nativeClose: vi.fn(async () => undefined), readLocalModelFile: vi.fn() }
+  vi.stubGlobal('window', { mousse: { dictation } })
+  const text = engine.transcribeLocalSamples('cohere-transcribe-2-nano', new Float32Array(SAMPLE_RATE))
+  const [worker] = FakeWorker.all
+  worker.dispatchEvent(new MessageEvent('message', { data: { type: 'native-request', reqId: 1, speech: {} } }))
+  await vi.waitFor(() => expect(worker.sent.filter((type) => type === 'native-response')).toHaveLength(opened))
+  worker.answer(0, 'heard')
+  await text
+  engine.disposeLocalEngine()
+  await vi.waitFor(() => expect(dictation.nativeClose).toHaveBeenCalledTimes(opened))
+  expect(dictation.nativeOpen).toHaveBeenCalledTimes(opened)
+})
+
 describe('warming a model up for a phone', () => {
   const samples = () => new Float32Array(SAMPLE_RATE)
 

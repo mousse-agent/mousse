@@ -33,7 +33,7 @@ export function serveNativeListening(worker: Worker, modelId: LocalSttModelId): 
     const { reqId, speech } = event.data as NativeHearRequest
     engine ??= api.nativeOpen(modelId)
     engine
-      .then((id) => (speech ? api.nativeListen(id, speech) : { tokens: [] }))
+      .then((id) => (speech && !closed ? api.nativeListen(id, speech) : { tokens: [] }))
       .then((result) => {
         if (closed) return
         if ('error' in result) throw new Error(result.error)
