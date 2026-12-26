@@ -723,8 +723,9 @@ export function GroupConversation({
     let live = true
     let reading = false
     let again = false
-    // A read failed: it is done once more when something says that it may work now, never by time. A refusal waits for
-    // the list or the live connection, as another request that worked says nothing about it.
+    // A read failed: it is done once more when something says that it may work now, and the chat asks for it after a
+    // while when that can help. A refusal waits for the list or the live connection, as another request that worked
+    // says nothing about it.
     let owed: 'words' | 'openings' | undefined
     // Reading marks as read: while nobody can see the window it waits until it shows again, whatever asked for it.
     let held = false
@@ -742,6 +743,7 @@ export function GroupConversation({
       reading = true
       const startOver = latest
       latest = false
+      const asked = useGroupsStore.getState()
       const shown = !startOver && chat.store.getState().history.has(id)
       void chat.open(view, startOver).then(
         () => {
@@ -783,6 +785,8 @@ export function GroupConversation({
           setErrorMessage(openErrorMessage(error?.code))
           setStatus('error')
           owed = error?.code === 'access_denied' ? 'openings' : 'words'
+          // It was said while this read was on its way, too late for it.
+          again ||= saidSince(asked)
         }
       ).finally(() => {
         reading = false
@@ -791,6 +795,8 @@ export function GroupConversation({
         read()
       })
     }
+    const saidSince = (before: ReturnType<typeof useGroupsStore.getState>, now = useGroupsStore.getState()) =>
+      !!owed && (now[owed] !== before[owed] || now.openings !== before.openings)
     const visible = () => {
       // Without live updates, coming back to the window is what brings new messages.
       if (document.visibilityState === 'hidden' || (!held && !owed && chat.store.getState().live === 'on')) return
@@ -803,9 +809,12 @@ export function GroupConversation({
       if (now.revision !== before.revision && !refused.has(id)) read()
     })
     const stopWords = useGroupsStore.subscribe((now, before) => {
-      if (owed && (now[owed] !== before[owed] || now.openings !== before.openings)) read()
+      if (saidSince(before, now)) read()
     })
-    retry.current = read
+    retry.current = () => {
+      chat.hurry()
+      read()
+    }
     return () => {
       live = false
       stopWords()

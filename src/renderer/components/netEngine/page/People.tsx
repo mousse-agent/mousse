@@ -69,8 +69,6 @@ function Row({ person, devices, mark, plain, ...list }: ListProps & {
   const open = !plain && opened.person === person.id
   const name = me ? place.mine : person.name
   const words = levelWords(person, people?.tickable ?? [])
-  // On another computer's page a person's part is what can be changed there, or read: which projects.
-  const opens = !plain && (!place.node || (!me && (people?.mayChange || person.level === 'read')))
   const who = mark ? (
     <MousseMark size={18} />
   ) : (
@@ -79,11 +77,12 @@ function Row({ person, devices, mark, plain, ...list }: ListProps & {
       {!me && <small title={words}>{words}</small>}
     </span>
   )
-  const title = place.node ? `${name}: level and projects` : me ? `${mark ? 'On your Mousse ID: what' : 'What'} your devices did here` : `${name}: level, projects and what they did here`
+  const its = place.node && place.mine !== 'Mine' ? 'its owner’s' : 'your'
+  const title = me ? `${mark ? 'On the Mousse ID: what' : 'What'} ${its} devices did ${place.at}` : `${name}: level, projects and what they did ${place.at}`
   return (
     <li className={person.level === 'off' ? 'off' : undefined}>
       <div className="pp-row">
-        {opens ? (
+        {!plain ? (
           <button type="button" className="pp-who" aria-expanded={open} title={open ? undefined : title} aria-label={mark ? title : undefined} onClick={() => onOpen({ ...opened, person: open ? undefined : person.id })}>
             {who}
             {!mark && <ChevronDown size={13} aria-hidden="true" />}
@@ -99,7 +98,7 @@ function Row({ person, devices, mark, plain, ...list }: ListProps & {
           ))}
         </div>
       </div>
-      {open && opens && <PersonPanel key={person.id} person={person} />}
+      {open && <PersonPanel key={person.id} person={person} />}
     </li>
   )
 }
