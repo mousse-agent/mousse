@@ -23,7 +23,7 @@ import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { appToolRegistry, appTurn, refusalOf } from '../run/appToolsFixture'
 import { PI } from '../run/phase6Fixture'
 import { ScriptedPi } from '../run/subagentWorld'
-import { give, own, peopleOf } from './people'
+import { give, letGo, own, peopleOf } from './people'
 
 type Asked = Record<string, string>
 /** The end of the refusal, with the way on. */
@@ -93,6 +93,7 @@ describe('the starter decides', () => {
     give(pc, sam, 'full')
     own(pc, phone)
     own(mac, pcOnMac)
+    await Promise.all([letGo(pc, sam), letGo(pc, phone), letGo(mac, pcOnMac)])
     await pc.mms.start()
     pc.mms.settings.set({ provider: PI })
     pc.mms.orchestrator.setHarness(harnessOf(() => pc.mms))
@@ -313,6 +314,7 @@ describe('the starter decides', () => {
     expect([samJob, myJob].map((id) => scheduled.getJob(id)?.enabled)).toEqual([false, true])
     expect(ended.mock.calls).toEqual([[theirs, 'sam’s']])
     give(pc, sam, 'full')
+    await letGo(pc, sam)
     expect(said()).toEqual(['cancelled', 'waiting'])
   }, 90_000)
 
@@ -380,6 +382,7 @@ describe('the starter decides', () => {
     const late = await send(thread('Too late'), 'Go.', sam)
     await vi.waitFor(() => expect(status(late.runId!)).toBe('cancelled'), { timeout: 15_000 })
     give(pc, sam, 'full')
+    await letGo(pc, sam)
     for (const end of held.values()) end()
   }, 120_000)
 

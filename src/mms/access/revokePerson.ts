@@ -62,15 +62,20 @@ export function endsOf(services: MmsProfileServices, nodes: readonly NodeId[]): 
  * thread" rules they made, which would answer other people's turns.
  *
  * Work is theirs by its starter. Everybody else's goes on, in the same threads too. Each step goes on when another fails,
- * and running it twice does no harm.
+ * and running it twice does no harm. Resolves with whether every step worked.
  */
-export async function revokePerson({ services, closeOpen, handOver }: RevokeParts, { before, after, nodes }: AccessChange): Promise<void> {
+export async function revokePerson({ services, closeOpen, handOver }: RevokeParts, { before, after, nodes }: AccessChange): Promise<boolean> {
   const { orchestrator, runEngine: engine, scheduled, monitors, threadWakes } = services
+  let worked = true
+  const failed = (what: string, error: unknown): void => {
+    worked = false
+    console.warn(`taking access away could not ${what}`, { nodes, error: error instanceof Error ? error.message : String(error) })
+  }
   const step = (what: string, work: () => void): void => {
     try {
       work()
     } catch (error) {
-      console.warn(`taking access away could not ${what}`, { nodes, error: error instanceof Error ? error.message : String(error) })
+      failed(what, error)
     }
   }
   const handedOver = nodes.some((node) => changesHands(before, node, after?.id))
@@ -78,7 +83,7 @@ export async function revokePerson({ services, closeOpen, handOver }: RevokePart
     step('close what was open', () => closeOpen(node, handedOver))
     if (handedOver) step('forget what it was answered', () => handOver(node))
   }
-  if (after?.level === 'full' && !handedOver) return
+  if (after?.level === 'full' && !handedOver) return worked
 
   const theirs = startedBy(nodes)
   const work = workOf(services, nodes)
@@ -102,10 +107,10 @@ export async function revokePerson({ services, closeOpen, handOver }: RevokePart
       step('pause a schedule', () => scheduled.pauseJob(job.id, why))
   })
   // Below Full the device loses the bots, which withdraws them (`BridgeProfileService`); the next person with Full keeps the bots.
+  let withdrawn: Promise<unknown> | undefined
   if (after?.level === 'full')
     step('withdraw messages to bots', () => {
-      void services.personalBots?.service.withdrawQueued((_bot, node) => theirs(node)).catch((error: unknown) =>
-        console.warn('taking access away could not withdraw messages to bots', { nodes, error: error instanceof Error ? error.message : String(error) }))
+      withdrawn = services.personalBots?.service.withdrawQueued((_bot, node) => theirs(node)).catch((error: unknown) => failed('withdraw messages to bots', error))
     })
   step('end background work', () => {
     const setByThem = (runId: string | undefined): boolean => runId !== undefined && theirs(engine.store.starterOf(runId))
@@ -117,5 +122,7 @@ export async function revokePerson({ services, closeOpen, handOver }: RevokePart
   step('revoke rules', () => {
     for (const node of nodes) orchestrator.clearApprovalRulesMadeBy(node)
   })
-  await orchestrator.stopRunsOf(nodes, work.turns()).catch((error: unknown) => console.warn('taking access away could not stop turns', { nodes, error: error instanceof Error ? error.message : String(error) }))
+  await orchestrator.stopRunsOf(nodes, work.turns()).catch((error: unknown) => failed('stop turns', error))
+  await withdrawn
+  return worked
 }

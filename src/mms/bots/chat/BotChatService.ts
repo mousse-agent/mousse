@@ -1593,7 +1593,8 @@ export class BotChatService {
       return {
         botId,
         spoken: this.store.spokenWaits(botId).filter(({ node }) => node !== undefined && lost(botId, node)),
-        turns: theirs.filter((row) => row.status === 'queued'),
+        /** Those that wait, and one that is being prepared: it has no run yet that could be stopped. */
+        turns: theirs.filter((row) => row.status === 'queued' || (row.status === 'running' && !this.store.lastMainDispatch(row.id)?.runId)),
         /** The notes of the messages that joined a turn of theirs and that it hasn't read. */
         joined: theirs.flatMap((row) => this.store.pendingWorkNotes(row.id).map((note) => note.id))
       }

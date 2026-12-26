@@ -512,6 +512,10 @@ export interface EditorTunnelOptions {
    * already had the switch on when the endpoint arrived and keeps the server it had. Read for every open.
    */
   useSystemSsh?: (node: NodeId) => boolean
+  /** Whether a handover of `node` isn't over: that ends its programs, so losing the right meanwhile starts no other end of them. */
+  handingOver?: (node: NodeId) => boolean
+  /** Somebody else ends the programs of `node`'s person before, for as long as the profile is open; this only asks: whether all were ended. */
+  handedOverElsewhere?: (node: NodeId) => Promise<boolean>
   /**
    * The devices that may have a tunnel here now: every one on the roster that `refusal` would let in. Everything
    * the endpoint started for any other device is stopped, whatever device that was and whether or not anything here
@@ -532,7 +536,11 @@ export class EditorTunnels implements SessionTunnelPort {
   private readonly tunnels = new Map<string, Entry>()
   private readonly claims = new Set<Claim>()
   /** Devices given to somebody else whose programs are still being ended: the next connection waits for that. */
-  private readonly clearing = new Map<NodeId, Promise<void>>()
+  private readonly clearing = new Map<NodeId, Promise<boolean>>()
+  /** The devices whose programs were ended at their last handover: from then on what runs is the next person's. */
+  private readonly cleared = new Set<NodeId>()
+  /** Sweeps that still run: each stops whatever it was told then has no right. */
+  private readonly sweeping = new Set<Promise<number>>()
   private readonly opens = new Map<NodeId, number[]>()
   /** When each device's checks were asked: they have a limit of their own, apart from the opens. */
   private readonly checks = new Map<NodeId, number[]>()
@@ -707,9 +715,9 @@ export class EditorTunnels implements SessionTunnelPort {
     let endpointEnd: Duplex | undefined
     const endpoint = this.endpointInUse(node)
     try {
+      // Or it could reach the editor's server of the person before, or be ended along with it; at the system's SSH server too.
+      if (!(await this.mayServe(node))) return refuse('access_lost')
       if (endpoint) {
-        // Or it could reach the editor's server of the person before, or be ended along with it.
-        await this.clearing.get(node)
         // Mousse's own endpoint: no SSH server of the system, nothing to connect to or to vouch for but its key.
         try {
           keys = endpoint.hostKeys()
@@ -932,7 +940,10 @@ export class EditorTunnels implements SessionTunnelPort {
       allowed = undefined
     }
     if (!allowed) return Promise.resolve(0)
-    return endpoint.sweep(allowed).catch(() => 0)
+    const run = endpoint.sweep(allowed).catch(() => 0)
+    this.sweeping.add(run)
+    void run.then(() => this.sweeping.delete(run))
+    return run
   }
 
   private hostCount(): number {
@@ -1102,7 +1113,8 @@ export class EditorTunnels implements SessionTunnelPort {
       const why = this.refusal(entry.link, 'ssh')
       if (!why) continue
       // A grant lost while a tunnel was open is not a refusal of a new one.
-      this.finish(entry, why === 'capability' ? 'access_lost' : why, true)
+      const reason = why === 'capability' ? 'access_lost' : why
+      this.finish(entry, reason, true, FORCED_ENDS.has(reason) && !this.options.handingOver?.(entry.node))
       ended++
     }
     // A device that no longer has the right also loses what it started, even with no tunnel open now: an editor's
@@ -1120,17 +1132,50 @@ export class EditorTunnels implements SessionTunnelPort {
    * `node` is somebody else's now, who may have tunnels too: those of the person before end, one on its way as well, and
    * so does everything the endpoint started for it, or the next connection would find their editor's server running.
    */
-  handOver(node: NodeId): void {
+  handOver(node: NodeId, again = false): void {
+    // Tried again for another reason, or another pairing: an editor may be open here by now.
+    const elsewhere = !!this.options.handedOverElsewhere
+    if (again && (elsewhere || this.cleared.has(node))) return
+    this.cleared.delete(node)
     for (const claim of this.claims) if (claim.node === node) claim.cancelled ??= 'access_lost'
     for (const entry of [...this.tunnels.values()])
-      if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true)
+      if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true, !elsewhere)
+    if (elsewhere) return
+    // Also while the endpoint isn't ready yet, as right after a start: what an earlier run started is there already.
     const { endpoint } = this.options
-    if (!endpoint?.available()) return
-    const cleared = endpoint
+    if (!endpoint) return
+    const cleared: Promise<boolean> = endpoint
       .killDevice(node)
-      .catch(() => undefined)
-      .then(() => void (this.clearing.get(node) === cleared && this.clearing.delete(node)))
+      .then(
+        () => {
+          if (this.clearing.get(node) === cleared) {
+            this.clearing.delete(node)
+            this.cleared.add(node)
+          }
+          return true
+        },
+        // Kept, so nothing is served from here until a later try works.
+        () => false
+      )
     this.clearing.set(node, cleared)
+  }
+
+  /** Whether nothing that ends programs of `node` is still on its way, here or elsewhere, and nothing was left behind. */
+  private async mayServe(node: NodeId): Promise<boolean> {
+    const elsewhere = this.options.handedOverElsewhere?.(node).catch(() => false)
+    return (await this.handedOver([node])) && (await elsewhere) !== false
+  }
+
+  /** Whether the programs of `node`'s person before were ended at its last handover. */
+  hasCleared(node: NodeId): boolean {
+    return this.cleared.has(node)
+  }
+
+  /** Resolves once that is over for `nodes`: whether all of it was ended. */
+  async handedOver(nodes: readonly NodeId[]): Promise<boolean> {
+    // A sweep begun while the device had no right would end what the next person starts.
+    await Promise.all(this.sweeping)
+    return !(await Promise.all(nodes.map((node) => this.clearing.get(node)))).includes(false)
   }
 
   private refusal(link: TunnelLink, kind: TunnelKind, opening = false): TunnelReason | undefined {

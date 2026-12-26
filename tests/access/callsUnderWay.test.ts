@@ -10,7 +10,7 @@ import { routedNetMethod } from '../../src/shared/bridge/routed'
 import { newId, type NodeId, type RpcId } from '../../src/shared/net'
 import { linkedOverOldNet } from '../net/bridge/routed/oldNetFixture'
 import { cleanupAll, linked } from '../net/bridge/routed/routerFixture'
-import { letThem, mine, peopleOf } from './people'
+import { letGoOf, letThem, mine, peopleOf } from './people'
 
 afterAll(cleanupAll)
 
@@ -44,6 +44,7 @@ it.each(['engine', 'net'] as const)('no longer Full, over the %s networking: the
   const people = peopleOf(t.owner)
   const session: Session = network === 'engine' ? t.caller.netEngine.client(t.node) : t.caller.net.session(t.node)
   letThem(people, t.callerNode, 'full')
+  await letGoOf(people, t.callerNode)
   const callers: Array<[NodeId, Session]> = [[t.callerNode, session]]
   if ('fabric' in t) {
     // The owner's own computer beside it.
@@ -51,6 +52,7 @@ it.each(['engine', 'net'] as const)('no longer Full, over the %s networking: the
     const { ownerOnCaller, callerOnOwner } = await t.fabric.pair(t.ownerComputer, own)
     await t.fabric.connect(own, ownerOnCaller)
     mine(people, callerOnOwner)
+    await letGoOf(people, callerOnOwner)
     callers.push([callerOnOwner, own.mms.netEngine.client(ownerOnCaller)])
   }
   const going = hold(t.owner)
@@ -86,6 +88,7 @@ it('given to somebody else with Full: every call under way stops, and the change
   const t = await linked()
   const people = peopleOf(t.owner)
   letThem(people, t.callerNode, 'full')
+  await letGoOf(people, t.callerNode)
   const going = hold(t.owner)
   const answers = Object.entries(CALLS).map(([name, params]) =>
     [name, refusal(t.caller.netEngine.client(t.node).rpc(name, params, { id: newId('rpc'), ...(name === FETCH ? { idem: newId('rpc') } : {}), deadlineMs: 60_000 }))] as const)
@@ -119,6 +122,7 @@ it.each(['engine', 'net'] as const)('a long answer over the %s networking is let
   }
   const gone = ways.map(([, , code]) => code)
   letThem(people, t.callerNode, 'full')
+  await letGoOf(people, t.callerNode)
   let pages = await held()
   letThem(people, t.callerNode, 'read')
   expect(await pages()).toEqual(gone)

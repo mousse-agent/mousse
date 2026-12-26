@@ -84,8 +84,8 @@ import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
 import { SqliteExecutionLedger } from './store/executions'
 import { SqliteOutbox } from './store/outbox'
-import { changesHands, SqlitePeople } from './store/people'
-import { ME } from '../../shared/accessByPerson'
+import { changesHands, handoversCutShort, SqlitePeople } from './store/people'
+import { ME, type Starter } from '../../shared/accessByPerson'
 import type { Whose } from '../../shared/people'
 import {
   SqliteConnections,
@@ -463,8 +463,16 @@ export class NetService {
 
   /** What a piece of work may do by who started it (`PersonAccess`). */
   get access(): StarterAccess {
-    return this.state?.access ?? ONLY_ME
+    if (this.state) return this.state.access
+    const { heldWhileClosed: held } = this
+    if (!held.length) return ONLY_ME
+    const waits = (starter: Starter): boolean => held.includes(starter as NodeId)
+    return { ...ONLY_ME, mayStart: (starter) => !waits(starter), waits }
   }
+  /** The devices of `SqlitePeople.cutShort` while the storage isn't open. */
+  private heldWhileClosed: NodeId[] = []
+  /** The start got to where an interrupted handover may be ended: from now on that happens as soon as the storage opens. */
+  private handoversGoOn = false
 
   runtime(): NetRuntime {
     if (this.stopped) throw new NetError('cancelled')
@@ -807,6 +815,7 @@ export class NetService {
         audit: this.state.audit,
         refusal: (link, kind, opening) => this.tunnelRefusal(link, kind, opening),
         allowedDevices: () => this.allowedEditorDevices(),
+        handingOver: (node) => this.programsHandedOver().includes(node),
         useSystemSsh: (node) =>
           this.config.editorSystemSsh === true ||
           this.config.editorSystemSshNodes?.includes(node) === true,
@@ -828,16 +837,19 @@ export class NetService {
         const { after, nodes } = change
         // An editor tunnel is shell access: it ends with the Full that opened it. This
         // comes first, and cannot throw, so nothing below it that fails can leave a tunnel standing.
-        this.tunnels?.reconcile()
+        // A handover tried again changed nobody's rights: no other device's programs are looked at for it.
+        if (!change.again) this.tunnels?.reconcile()
         const given = nodes.filter((node) => changesHands(change.before, node, after?.id))
-        for (const node of given) this.tunnels?.handOver(node)
-        if (change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
+        for (const node of given) this.tunnels?.handOver(node, change.again)
+        if (!change.editors && change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
         void access.revokePerson(change).catch(() => undefined)
         // Last: a settings file that can't be written keeps nothing above from ending.
         const kept = this.config.editorSystemSshNodes
         if ((after?.level !== 'full' || given.length) && kept?.some((node) => nodes.includes(node))) {
           this.config = { ...this.config, editorSystemSshNodes: kept.filter((node) => !nodes.includes(node)) }
+          this.sshNodesUnsaved = true
           this.saveConfig()
+          this.sshNodesUnsaved = false
         }
       })
       // Connecting or disconnecting takes effect on the open sessions, with no redial.
@@ -866,6 +878,7 @@ export class NetService {
       })
       // Once when Net starts: whatever an earlier run of the daemon left running for a device that has no right now.
       void this.tunnels.sweepStrays()
+      if (this.handoversGoOn) people.resumeHandovers()
       return this.state
     } catch (error) {
       void this.domain?.close?.()
@@ -924,6 +937,42 @@ export class NetService {
   }
   private saveConfig(): void {
     this.writeConfig(this.runtime().db)
+  }
+  /**
+   * Before anything starts at a start: with a handover the last run was stopped in, the storage opens now, networking on
+   * or off, and nothing of that device starts until what was going has ended. A storage that can't be opened is `start`'s
+   * to report; the devices wait all the same. One that can't even be read says of no device that it waits, and stops none.
+   */
+  holdHandovers(): void {
+    try {
+      this.heldWhileClosed = handoversCutShort(this.options.profileDir)
+      if (this.heldWhileClosed.length) this.runtime()
+    } catch {
+      // `start` meets the same storage, and says what is wrong with it.
+    }
+  }
+  /** Ends what those handovers left going, now or once the storage opens. */
+  resumeHandovers(): void {
+    this.handoversGoOn = true
+    this.openedRuntime()?.people.resumeHandovers()
+  }
+  /**
+   * The devices whose editor programs are their handover's to end. Once they have ended, what runs is the next person's,
+   * and losing the right ends it as ever, also while the note of the handover is still to be deleted.
+   */
+  programsHandedOver(): NodeId[] {
+    const people = this.openedRuntime()?.people
+    return people?.handingOver().filter((node) => people.cutShort(node) || !this.tunnels?.hasCleared(node)) ?? []
+  }
+  /** A change to `editorSystemSshNodes` that is not on disk. */
+  private sshNodesUnsaved = false
+  /** Resolves once the editor programs of the persons before of `nodes`, and their way to the system's SSH server, are gone: whether they are. */
+  async editorsHandedOver(nodes: readonly NodeId[]): Promise<boolean> {
+    if (this.sshNodesUnsaved) {
+      this.saveConfig()
+      this.sshNodesUnsaved = false
+    }
+    return (await this.tunnels?.handedOver(nodes)) ?? true
   }
   async start(): Promise<void> {
     if (!existsSync(join(this.options.profileDir, 'net', 'net.db'))) return
@@ -1487,6 +1536,7 @@ export class NetService {
    * loads the profile's network again from disk. Follows `shutdown()`.
    */
   private async closeRuntime(): Promise<void> {
+    this.heldWhileClosed = this.state?.people.allCutShort() ?? this.heldWhileClosed
     this.tunnels?.endAll('net_off')
     this.localTunnelStore?.closeAll()
     this.transport?.admission.close()
@@ -2380,7 +2430,9 @@ export class NetService {
     if (!rt) return undefined
     const self = rt.identity.self()
     // A computer that is not enrolled has no device with a right.
-    if (!self) return []
+    // One that waits has its programs ended by its handover alone, so no sweep finds them after it is let go.
+    const waiting = this.programsHandedOver()
+    if (!self) return waiting
     let subjects: NodeId[]
     try {
       const roster = rt.identity.verifySigned<Roster>(
@@ -2393,7 +2445,7 @@ export class NetService {
     } catch {
       return undefined
     }
-    return [...new Set(subjects)].filter((node) => !refusalOf(() => this.deviceRefusal(node)))
+    return [...new Set([...waiting, ...subjects.filter((node) => !refusalOf(() => this.deviceRefusal(node)))])]
   }
   /** The same checks for a device named by id, which has no session now (what it started may still be running). */
   private deviceRefusal(node: NodeId, kind: TunnelKind = 'ssh', opening = false): TunnelReason | undefined {

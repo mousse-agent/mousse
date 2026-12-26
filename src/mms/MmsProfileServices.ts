@@ -1930,6 +1930,7 @@ export class MmsProfileServices {
       mayStart: (starter) => this.net.access.mayStart(starter),
       sameStarter: (a, b) => this.net.access.sameStarter(a, b)
     })
+    this.scheduled.setWaits((starter) => this.net.access.waits(starter))
     this.deviceNicknames = new DeviceNicknames(this.homeDir)
     this.netEngine = new NetEngineService({
       nickname: (node) => this.deviceNicknames.get(node),
@@ -4066,6 +4067,7 @@ export class MmsProfileServices {
     startupPhase('start.runEngineRecovery', () => this.orchestrator.recoverRunEngineOnBoot({
       carriedOnElsewhere: (threadId) => this.personalBots?.carriesOnAfterRestart(threadId) ?? false
     }))
+    startupPhase('start.holdHandovers', () => this.net.holdHandovers())
     // Personal bots settle what the crash left before any worker can change a bot run (PR 6 §5a).
     if (this.personalBots) {
       try {
@@ -4074,6 +4076,8 @@ export class MmsProfileServices {
         console.warn('the bot startup pass failed', { error: error instanceof Error ? error.message : String(error) })
       }
     }
+    // What a device's person before left going ends before a worker, a wake-up or a schedule can start any of it.
+    startupPhase('start.resumeHandovers', () => this.net.resumeHandovers())
     // Installed extensions load before any MCP server or run worker can start a turn and query extension tools/skills.
     await startupPhase('start.extensions', () => this.extensions?.ready)
     // Workers can start recovered turns immediately. Attach MCP before they can start a turn without it.

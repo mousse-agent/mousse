@@ -12,6 +12,7 @@ import type { BotChatMessage } from '../../../../src/shared/bots/personal/chat'
 import { botManifestDigest } from '../../../../src/mms/bots/grants/compile'
 import { BotMcp, callForBot } from '../../../../src/mms/bots/mcp/BotMcp'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../../bots/botFixture'
+import { letGoOf, peopleOf } from '../../../access/people'
 import { cleanupAll, cleanups, linked } from './routerFixture'
 
 const BOT = 'bot-0123456789ab'
@@ -42,9 +43,10 @@ beforeAll(async () => {
     filesFolderOf: () => '/no-files',
     actionMessage: () => message,
     actionCheck: () => check(),
-    answerAction: (input: unknown) => answer(input)
+    answerAction: (input: unknown) => answer(input),
+    withdrawQueued: async () => 0
   }
-  Object.defineProperty(t.owner, 'personalBots', { value: { service, events: new EventEmitter(), liveActivity: () => undefined }, configurable: true })
+  Object.defineProperty(t.owner, 'personalBots', { value: { service, events: new EventEmitter(), liveActivity: () => undefined, cancelRemindersOf: () => undefined }, configurable: true })
   // A bot reaches only its own computer until the owner adds a device to its Devices: the calling device is added.
   t.owner.botPrivacy.set(BOT, false)
   cleanups.push(() => { if (real) Object.defineProperty(t.owner, 'personalBots', real) })
@@ -138,7 +140,10 @@ it('keeps Off ahead of preflight for Send and Not now', async () => {
     for (const choice of ['send', 'not_now']) await expect(rpcAnswer(choice)).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'off' } })
     expect(checked).toBe(0)
     expect(answer).not.toHaveBeenCalled()
-  } finally { t.may('full') }
+  } finally {
+    t.may('full')
+    await letGoOf(peopleOf(t.owner), t.callerNode)
+  }
 }, 60_000)
 
 it('keeps a failure after preflight uncertain', async () => {

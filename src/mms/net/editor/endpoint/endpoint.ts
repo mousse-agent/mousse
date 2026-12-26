@@ -7,6 +7,7 @@ import {
 } from 'node:net'
 import type { Duplex } from 'node:stream'
 import type { AuthContext, Connection, ServerChannel, ServerSession } from 'ssh2'
+import { NetError } from '../../../../shared/net/errors'
 import type { NodeId } from '../../../../shared/net/ids'
 import type { TunnelHostKey } from '../../../../shared/net/tunnel'
 import type { KeyStore } from '../../contracts'
@@ -90,6 +91,16 @@ export class EditorEndpoint implements EditorEndpointPort {
     return this.scopeKey
   }
 
+  private hasScopeKey(): boolean {
+    if (this.scopeKey) return true
+    try {
+      return this.options.keys.getSecret(SCOPE_KEY_SECRET) !== undefined
+    } catch (error) {
+      if (error instanceof NetError && error.code === 'keystore_missing') return false
+      throw error
+    }
+  }
+
   /** The marker of `node`'s programs: stable across restarts (a keyed hash of the id), so they are still found. */
   scopeOf(node: NodeId): string {
     return scopeToken(this.scopeSecret(), node)
@@ -129,6 +140,8 @@ export class EditorEndpoint implements EditorEndpointPort {
   }
 
   async killDevice(node: NodeId): Promise<void> {
+    // No program carries a marker of a key that was never made. One that can't be read (it is locked) fails here.
+    if (!this.hasScopeKey()) return
     await this.options.host?.killScope(this.scopeOf(node))
   }
 

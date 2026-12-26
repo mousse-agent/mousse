@@ -24,6 +24,9 @@ export function scopeWords(projects: ProjectScope, tickable: PeopleView['tickabl
 export const levelWords = ({ level, projects }: Pick<PersonRow, 'level' | 'projects'>, tickable: PeopleView['tickable']): string =>
   level === 'read' ? `${LEVEL_WORDS.read} · ${scopeWords(projects, tickable)}` : LEVEL_WORDS[level]
 
+/** Said of a device that went to somebody else while what the person before left there is still being ended. */
+export const WAITS = 'Can only read until what the last person left running has ended.'
+
 /** "Stops 2 turns and 1 schedule.", or nothing when nothing would end. */
 export function endsWords(ends: PersonEnds): string | undefined {
   const kinds = [

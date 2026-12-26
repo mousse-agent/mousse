@@ -14,6 +14,7 @@ import { ME, type Person } from '../../src/shared/accessByPerson'
 import { newId, type NodeId, type RpcId, type StreamId } from '../../src/shared/net'
 import { TUNNEL_KINDS } from '../../src/shared/net/tunnel'
 import type { Level } from '../../src/shared/people'
+import { letGoOf } from './people'
 import { PersonAccess } from '../../src/mms/access/PersonAccess'
 import { HANDSHAKE as SHAKES, OWNER_ONLY, REACHABLE, READS, TUNNEL_NAMES, VIEW_NAMES } from '../../src/mms/access/reachable'
 import type { MousseMainService } from '../../src/mms/MousseMainService'
@@ -241,6 +242,8 @@ describe.each(['engine', 'net'] as const)('each level, over the %s networking', 
     const { access, people } = t.owner.net.runtime()
     for (const level of ['full', 'read', 'off'] as const) {
       t.may(level)
+      // Until what the person before left has ended, it may only read (`tests/access/handoverCutShort.test.ts`).
+      await letGoOf(people, t.callerNode)
       for (const method of t.owner.net.runtime().rpc.methods()) {
         let why: string | undefined
         try {
@@ -269,9 +272,11 @@ it('a recording begun before its device was given away and back is over, though 
   const said = { upload: 'rec_handover', mimeType: 'audio/webm' }
   const { people } = t.owner.net.runtime()
   people.place([t.callerNode], ME)
+  await letGoOf(people, t.callerNode)
   expect(await call('speech.upload', { upload: said.upload, at: 0, data: 'AQ==' })).toMatchObject({ bytes: 1 })
   people.place([t.callerNode], { name: 'Kim', level: 'full' })
   people.place([t.callerNode], ME)
+  await letGoOf(people, t.callerNode)
   const heard = call('speech.listen', said)
   await call('speech.upload', { upload: said.upload, at: 1, data: 'Ag==', end: true })
   expect(await heard).toMatchObject({ ok: false, stopped: true })

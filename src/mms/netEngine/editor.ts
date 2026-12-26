@@ -278,6 +278,10 @@ export class EngineEditor {
     /** Whether `node`'s hello said `loopback-tunnel`: only then is it sent a loopback open. */
     saysLoopback?(node: NodeId): boolean
     useSystemSsh(node: NodeId): boolean
+    /** `EditorTunnelOptions.handedOverElsewhere`. */
+    handedOver?(node: NodeId): Promise<boolean>
+    /** `EditorTunnelOptions.handingOver`. */
+    handingOver?(node: NodeId): boolean
     onFirstOpen?(node: NodeId): void
     test?: EngineEditorTestOptions
   }) {
@@ -307,8 +311,10 @@ export class EngineEditor {
       clock: systemClock,
       audit,
       refusal: linkRefusal,
-      allowedDevices: () => options.devices().filter((node) => !refusalOf(() => refusal(node, 'ssh', false))),
+      allowedDevices: () => options.devices().filter((node) => options.handingOver?.(node) || !refusalOf(() => refusal(node, 'ssh', false))),
+      handingOver: (node) => options.handingOver?.(node) === true,
       useSystemSsh: (node) => options.useSystemSsh(node),
+      ...(options.handedOver ? { handedOverElsewhere: options.handedOver } : {}),
       ...(endpoint ? { endpoint } : {}),
       transportOf: () => 'engine',
       ...(options.onFirstOpen ? { onFirstOpen: options.onFirstOpen } : {}),
@@ -377,8 +383,9 @@ export class EngineEditor {
   }
 
   /** `node` is somebody else's now: what the person before had open from it ends, whatever the next one may do. */
-  handOver(node: NodeId): void {
-    this.tunnels.handOver(node)
-    this.loopback.handOver(node)
+  handOver(node: NodeId, again = false): void {
+    this.tunnels.handOver(node, again)
+    // Those of the person before ended the first time: a browser's tunnels are the next person's by now.
+    if (!again) this.loopback.handOver(node)
   }
 }

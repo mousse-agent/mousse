@@ -74,20 +74,25 @@ function assertDatabaseFile(path: string): void {
     fail('forbidden', 'Net database is not an owned regular file.')
 }
 
-/** Keychain recovery may set the folder aside only after recognizing the database it holds, one of the step before too. */
-export function assertNetSchemaBeforeMove(profileDir: string): void {
+/** Reads the profile's database without opening it for good, the checks of its folder and file first; undefined when there is none. */
+export function peekNetDatabase<T>(profileDir: string, read: (database: DatabaseSync, directory: string) => T): T | undefined {
   const directory = netDirectory(profileDir, false)
-  if (!directory) return
+  if (!directory) return undefined
   const path = join(directory, 'net.db')
-  if (!existsSync(path)) return
+  if (!existsSync(path)) return undefined
   assertDatabaseFile(path)
   const database = new DatabaseSync(path, { readOnly: true })
   try {
     database.exec('PRAGMA busy_timeout=5000; BEGIN')
-    checkSchema(database, existsSync(join(directory, 'ledger-established')))
+    return read(database, directory)
   } finally {
     database.close()
   }
+}
+
+/** Keychain recovery may set the folder aside only after recognizing the database it holds, one of the step before too. */
+export function assertNetSchemaBeforeMove(profileDir: string): void {
+  peekNetDatabase(profileDir, (database, directory) => void checkSchema(database, existsSync(join(directory, 'ledger-established'))))
 }
 
 /** One transaction boundary for every participating ledger, on one connection at `synchronous=FULL` that is never changed. */
@@ -103,6 +108,7 @@ export class NetDatabase {
   private bytes = 0
   private doomed: unknown
   private deferred: Array<() => void> = []
+  private readonly finals = new Set<() => () => void>()
   private closed = false
   private writeFault?: 'storage_full' | 'storage_corrupt'
 
@@ -211,6 +217,9 @@ export class NetDatabase {
     }
   }
 
+  get isClosed(): boolean {
+    return this.closed
+  }
   get inTransaction(): boolean {
     return this.depth > 0
   }
@@ -241,12 +250,15 @@ export class NetDatabase {
     this.bytes = 0
     this.doomed = undefined
     this.deferred = []
+    this.finals.clear()
     let result: T
     try {
       this.database.exec('BEGIN IMMEDIATE')
       result = work()
       this.assertSynchronous(result)
       if (this.doomed) throw this.doomed
+      const first = [...this.finals].map((read) => read())
+      this.deferred.unshift(...first)
       this.checkpoint('transaction.beforeCommit')
       this.database.exec('COMMIT')
     } catch (error) {
@@ -298,6 +310,14 @@ export class NetDatabase {
     this.bytes += bytes
     if (this.rows > STORE_TXN_MAX_ROWS || this.bytes > STORE_TXN_MAX_BYTES)
       fail('too_large', 'Net transaction exceeded its row or byte limit.')
+  }
+  /**
+   * `read` runs once at the end of the outermost transaction, when all of it is written: what fails there fails the
+   * transaction. What it returns runs first once that is on disk.
+   */
+  beforeCommit(read: () => () => void): void {
+    if (!this.depth) fail('forbidden', 'A read before the commit requires an active transaction.')
+    this.finals.add(read)
   }
   afterCommit(callback: () => void): void {
     if (this.depth) this.deferred.push(callback)

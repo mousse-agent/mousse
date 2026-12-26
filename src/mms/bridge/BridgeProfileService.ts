@@ -6,7 +6,7 @@ import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
 import type { Clock, RpcCaller, RpcContext } from '../net/contracts'
 import { systemClock } from '../net/clock'
-import { isUnplaced } from '../net/store/people'
+import { changesHands, isUnplaced } from '../net/store/people'
 import { dropRetiredLater } from '../net/store/retired'
 import {
   NetError,
@@ -63,6 +63,9 @@ import { deviceNameOf } from './routed/deviceName'
 import { clearDeviceRules, deviceActivityOf, validateActivityParams } from './deviceActivity'
 import type { BridgeActivityMethod, BridgeActivityParams } from '../../shared/bridge/deviceActivity'
 import { BOT_FILE_BLOB_READS_PER_CALLER, BOT_FILE_PICTURES_VERSION } from '../../shared/bots/personal/remoteFiles'
+
+/** When the end of a handover that failed is tried again; the last one again and again. */
+export const HANDOVER_RETRIES_MS = [60_000, 5 * 60_000, 30 * 60_000]
 
 /** Actual profile services own Bridge; no received DTO supplies a backend or path. */
 export class BridgeProfileService {
@@ -135,9 +138,74 @@ export class BridgeProfileService {
         (services.netEngine?.isPhone(node as NodeId) === true && rt.people.personOf(node as NodeId).id === ME) || net.recordedNodeKind(node as NodeId) === 'phone',
     }
     services.botReach = botReach
+    // Bridge may be off by now: what a person has going is this computer's own, so it ends as long as this storage is open.
+    const over = (): boolean => net.openedRuntime() !== rt
+    rt.people.endsWork = true
     rt.access.revokePerson = async (change) => {
-      if (!this.stopped) await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
+      if (over()) return
+      // Only a handover ends all of it: a new name or level meanwhile leaves the mark.
+      const given = change.nodes.filter((node) => changesHands(change.before, node, change.after?.id))
+      // The wait is over: views refused meanwhile are asked for again, and nothing ends.
+      if (change.again && !given.length) return this.stopped ? undefined : this.views.recheck(true)
+      try {
+        // What can end now does, also when the mark can't be read: only its end waits for that.
+        let ending: string[] | undefined
+        try {
+          ending = rt.people.unfinished(given, change.editors)
+        } catch (error) {
+          console.warn('the mark of a handover could not be read', { nodes: given, error: error instanceof Error ? error.message : String(error) })
+        }
+        const ended = change.editors || await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
+        if (!given.length) return
+        // Cut short by a stop, it stays marked, and the next start ends it.
+        if (over()) return
+        if (ended && ending) {
+          // Only a new editor connection waits for the rest (`EditorTunnels`).
+          rt.people.workEnded(ending)
+          peopleChanged()
+          const editors = await this.track(Promise.all([net.editorsHandedOver(given), services.netEngine?.editorsHandedOver(given) ?? true]))
+          if (over()) return
+          if (!editors.includes(false)) return allEnded(given, ending)
+        }
+      } catch (error) {
+        if (!given.length) throw error
+        console.warn('a handover could not be finished', { nodes: given, error: error instanceof Error ? error.message : String(error) })
+      }
+      // Something failed: the device's work waits, everybody else's goes on, and it is tried again.
+      if (over()) return
+      rt.people.hold(given)
+      const left = rt.people.handingOver()
+      for (const node of given) if (left.includes(node)) retryLater(node)
+      peopleChanged()
     }
+    // Everything has ended. Only noting that is tried again: the next person may have an editor here by then.
+    const allEnded = (given: readonly NodeId[], ending: readonly string[], tries = 0): void => {
+      if (over()) return
+      try {
+        rt.people.finished(ending)
+        const left = rt.people.handingOver()
+        for (const node of given) if (!left.includes(node)) retries.delete(node)
+      } catch (error) {
+        console.warn('a finished handover could not be noted', { nodes: given, error: error instanceof Error ? error.message : String(error) })
+        setTimeout(() => allEnded(given, ending, tries + 1), HANDOVER_RETRIES_MS[Math.min(tries, HANDOVER_RETRIES_MS.length - 1)]).unref?.()
+      }
+    }
+    const retries = new Map<NodeId, { tries: number; waiting: boolean }>()
+    const retryLater = (node: NodeId): void => {
+      const retry = retries.get(node) ?? { tries: 0, waiting: false }
+      retries.set(node, retry)
+      if (retry.waiting) return
+      retry.waiting = true
+      setTimeout(() => {
+        retry.waiting = false
+        if (!over()) rt.people.resumeHandovers(node)
+      }, HANDOVER_RETRIES_MS[Math.min(retry.tries++, HANDOVER_RETRIES_MS.length - 1)]).unref?.()
+    }
+    // Every window of this computer reads its people again, whoever changed them.
+    const peopleChanged = (): void => services.events.emit({
+      channel: 'protocol:event',
+      data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: services.profileId } }
+    })
     // A device removed from the account on another computer is nobody's here from then on, so what it has going ends
     // (`revokePerson`). A list that can't be read removes nobody. Back on the account, it is asked again whose it is.
     const forgetRemoved = (): void => {
@@ -386,16 +454,10 @@ export class BridgeProfileService {
         // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
         routes.pages.dropAll()
       }),
-      rt.people.onChange(({ before, after, nodes }) => {
-        if (before.id !== after?.id) for (const node of nodes) services.speechRelay.handedOver(node)
+      rt.people.onChange(({ before, after, nodes, editors }) => {
+        if (!editors && before.id !== after?.id) for (const node of nodes) services.speechRelay.handedOver(node)
       }),
-      // Every window of this computer reads its people again, whoever changed them.
-      rt.people.onChange(() =>
-        services.events.emit({
-          channel: 'protocol:event',
-          data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: services.profileId } }
-        })
-      )
+      rt.people.onChange(peopleChanged)
     ]
     this.disposers.add(() => {
       for (const off of offViews) off()

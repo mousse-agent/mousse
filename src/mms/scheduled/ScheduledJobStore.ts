@@ -1043,7 +1043,7 @@ export class ScheduledJobStore {
    * Atomically claim due jobs for execution. Each claimed job receives a durable
    * runClaim (pid + process instance + token). Live running claims are never stolen.
    */
-  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; downtime?: SchedulerDowntime; onSaved?: () => void } = {}): ScheduledJob[] {
+  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; waits?: (job: ScheduledJob) => boolean; downtime?: SchedulerDowntime; onSaved?: () => void } = {}): ScheduledJob[] {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       // Reconcile dead running owners before taking new claims (same lock section).
       this.reconcileStaleRunningJobsUnlocked(now)
@@ -1084,7 +1084,7 @@ export class ScheduledJobStore {
         }
         if (!job.enabled || job.draft || job.state === 'paused' || job.state === 'running' || job.runClaim) continue
         // A job this process is already running is not claimed again: the caller would drop the claim.
-        if (options.skipJobIds?.has(job.id)) continue
+        if (options.skipJobIds?.has(job.id) || options.waits?.(job)) continue
         // A bounded start (catch-up after downtime): the rest stay due for the next tick.
         if (options.limit !== undefined && due.length >= options.limit) break
         // One outstanding occurrence per job, held until its run is terminal.

@@ -121,6 +121,11 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   color: var(--text-secondary);
 }
 
+/* Mostly over before it could be read: said only once it takes a while. */
+.dp .dp-waits {
+  animation: dp-in var(--ui-dur-slow) 400ms linear backwards;
+}
+
 .dp-warn {
   color: var(--warning);
 }

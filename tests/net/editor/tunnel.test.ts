@@ -1,3 +1,6 @@
+import { EditorEndpoint } from '../../../src/mms/net/editor/endpoint/endpoint'
+import type { ProcessHost } from '../../../src/mms/net/editor/endpoint/host'
+import type { KeyStore } from '../../../src/mms/net/contracts'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
@@ -988,6 +991,141 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(fake.served).toHaveLength(2)
   })
 
+  it('given to somebody else before the endpoint is ready, as right after a start, still ends what an earlier run started', async () => {
+    const fake = fakeEndpoint()
+    fake.state.available = false
+    let ended = (): void => {}
+    fake.endpoint.killDevice = (node) => { fake.killed.push(node); return new Promise((resolve) => (ended = resolve)) }
+    const t = await bed({ host: { endpoint: fake.endpoint } })
+    t.host.handOver(CALLER)
+    expect(fake.killed).toEqual([CALLER])
+    let done = false
+    const all = t.host.handedOver([CALLER, newId('node')]).then(() => (done = true))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(done).toBe(false)
+    ended()
+    await all
+  })
+
+  it('given to somebody else, is over only once a sweep begun before has ended as well', async () => {
+    const fake = fakeEndpoint()
+    let swept = (): void => {}
+    fake.endpoint.sweep = () => new Promise((resolve) => (swept = () => resolve(0)))
+    const t = await bed({ host: { endpoint: fake.endpoint, allowedDevices: () => [] } })
+    void t.host.sweepStrays()
+    t.host.handOver(CALLER)
+    let done: boolean | undefined
+    const all = t.host.handedOver([CALLER]).then((ended) => (done = ended))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(done).toBeUndefined()
+    swept()
+    await all
+    expect(done).toBe(true)
+  })
+
+  it('opens to the next person only once whoever else ends programs of the device has, and a sweep that still runs', async () => {
+    const fake = fakeEndpoint()
+    let swept = (): void => {}, elsewhere = (_ended: boolean): void => {}
+    fake.endpoint.sweep = () => new Promise((resolve) => (swept = () => resolve(0)))
+    const t = await bed({ host: { endpoint: fake.endpoint, allowedDevices: () => [], handedOverElsewhere: () => new Promise((resolve) => (elsewhere = resolve)) } })
+    void t.host.sweepStrays()
+    const opening = t.open()
+    await until(() => t.host.count(CALLER) === 1, 'the open to arrive')
+    swept()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(fake.served).toEqual([])
+    elsewhere(true)
+    await opening
+    expect(fake.served).toHaveLength(1)
+    const refused = rejection(t.open())
+    await until(() => t.host.count(CALLER) === 2, 'the open to arrive')
+    elsewhere(false)
+    expect((await refused).reason).toBe('access_lost')
+  })
+
+  it('ends programs again only while no editor may open: never once they were ended, until the device is given away anew', async () => {
+    const fake = fakeEndpoint()
+    const kill = fake.endpoint.killDevice
+    const t = await bed({ host: { endpoint: fake.endpoint } })
+    // A try after a start, one that fails, and the one that works.
+    t.host.handOver(CALLER, true)
+    expect(await t.host.handedOver([CALLER])).toBe(true)
+    t.host.handOver(CALLER)
+    fake.endpoint.killDevice = async () => { throw new Error('refused') }
+    t.host.handOver(CALLER)
+    expect(await t.host.handedOver([CALLER])).toBe(false)
+    fake.endpoint.killDevice = kill
+    t.host.handOver(CALLER, true)
+    expect(await t.host.handedOver([CALLER])).toBe(true)
+    const tries = fake.killed.length
+    // The next person's editor stays, whatever else of the handover is tried again.
+    const next = await t.open()
+    t.host.handOver(CALLER, true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect([t.host.openOf([CALLER]), fake.killed.length]).toEqual([1, tries])
+    t.host.handOver(CALLER)
+    expect(await next.closed).toBe('access_lost')
+    expect(fake.killed.length).toBe(tries + 1)
+  })
+
+  it('closes a tunnel that lost its right during a handover without ending programs, which the handover does', async () => {
+    const fake = fakeEndpoint()
+    let refused = false, handing = true
+    const t = await bed({ host: { endpoint: fake.endpoint, handingOver: () => handing, refusal: () => (refused ? 'access_lost' : undefined) } })
+    for (const forced of [false, true]) {
+      const tunnel = await t.open()
+      handing = !forced
+      refused = true
+      t.host.reconcile()
+      expect(await tunnel.closed).toBe('access_lost')
+      expect(fake.served.at(-1)!.ended).toEqual([forced])
+      refused = false
+    }
+  })
+
+  it('leaves ending programs to the one that does: closes its own tunnels, once, and opens when that one is done', async () => {
+    const fake = fakeEndpoint()
+    let done = false
+    const t = await bed({ host: { endpoint: fake.endpoint, handedOverElsewhere: async () => done } })
+    done = true
+    const theirs = await t.open()
+    done = false
+    t.host.handOver(CALLER)
+    expect(await theirs.closed).toBe('access_lost')
+    // Not by force, which would start an end of programs nobody waits for.
+    expect([fake.served[0]!.ended, fake.killed]).toEqual([[false], []])
+    expect((await rejection(t.open())).reason).toBe('access_lost')
+    done = true
+    await t.open()
+    // As a manager made anew by turning networking off and on is asked too.
+    t.host.handOver(CALLER, true)
+    expect([t.host.openOf([CALLER]), fake.killed]).toEqual([1, []])
+  })
+
+  it('given to somebody else, opens nothing at the system’s SSH server either while programs could not be ended', async () => {
+    const fake = fakeEndpoint()
+    fake.endpoint.killDevice = async () => { throw new Error('refused') }
+    const t = await bed({ host: { endpoint: fake.endpoint, useSystemSsh: () => true } })
+    t.host.handOver(CALLER)
+    expect((await rejection(t.open())).reason).toBe('access_lost')
+    expect(t.echo.connections).toBe(0)
+  })
+
+  it('given to somebody else, serves nobody from there while what the person before started could not be ended', async () => {
+    const fake = fakeEndpoint()
+    const kill = fake.endpoint.killDevice
+    fake.endpoint.killDevice = async () => { throw new Error('refused') }
+    const t = await bed({ host: { endpoint: fake.endpoint } })
+    t.host.handOver(CALLER)
+    expect(await t.host.handedOver([CALLER])).toBe(false)
+    expect((await rejection(t.open())).reason).toBe('access_lost')
+    fake.endpoint.killDevice = kill
+    t.host.handOver(CALLER)
+    expect(await t.host.handedOver([CALLER])).toBe(true)
+    await t.open()
+    expect(fake.served).toHaveLength(1)
+  })
+
   it('an open its caller gave up on while it waited for that is never served, and the next one is', async () => {
     const fake = fakeEndpoint()
     let ended = (): void => {}
@@ -1054,4 +1192,20 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(closing.swept).toEqual([])
     expect(closing.killed).toEqual([])
   })
+})
+
+it('ends nothing where no program was ever marked, and says so when the key of the marks can’t be read', async () => {
+  const killed: string[] = []
+  const host = { killScope: async (scope: string) => void killed.push(scope) } as unknown as ProcessHost
+  let secret: () => Uint8Array | undefined = () => { throw new NetError('keystore_missing') }
+  const endpoint = new EditorEndpoint({ keys: { getSecret: () => secret() } as unknown as KeyStore, host })
+  await endpoint.killDevice(CALLER)
+  secret = () => undefined
+  await endpoint.killDevice(CALLER)
+  expect(killed).toEqual([])
+  secret = () => { throw new NetError('keystore_locked') }
+  await expect(endpoint.killDevice(CALLER)).rejects.toMatchObject({ code: 'keystore_locked' })
+  secret = () => new Uint8Array(32)
+  await endpoint.killDevice(CALLER)
+  expect(killed).toEqual([endpoint.scopeOf(CALLER)])
 })

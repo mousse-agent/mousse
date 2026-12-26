@@ -493,6 +493,10 @@ export class NetEngineService implements EngineDirectoryPort {
   editorsOf(nodes: readonly NodeId[]): number {
     return this.started?.editor.tunnels.openOf(nodes) ?? 0
   }
+  /** As `NetService.editorsHandedOver`, for what the engine's own tunnels ended. */
+  async editorsHandedOver(nodes: readonly NodeId[]): Promise<boolean> {
+    return (await this.started?.editor.tunnels.handedOver(nodes)) ?? true
+  }
 
   /** Every pairing row, tombstones too (read-only; for diagnostics and tests). */
   peerRows(): EnginePeerRow[] {
@@ -2797,7 +2801,7 @@ export class NetEngineService implements EngineDirectoryPort {
     else if (!net.v1On())
       throw new NetError('forbidden', NON_KEEPER_MESSAGE, { details: { reason: 'not_keeper' } })
     const peers = this.registry(rt.db)
-    peers.peopleWritten = () => rt.people.reread()
+    peers.peopleWritten = () => rt.people.written()
     const revocations = new Map<NodeId, AbortController>()
     /**
      * A pairing's row while this run of the engine is on. A helper's pipe can close after the profile's database
@@ -2975,6 +2979,9 @@ export class NetEngineService implements EngineDirectoryPort {
       devices: () => peers.all().map((row) => row.localId),
       saysLoopback: (node) => sessions.says(node, LOOPBACK_TUNNEL_FEATURE) === true,
       useSystemSsh: () => net.editorUsesSystemSsh(),
+      // The older networking's part is there for as long as the profile is open, and ends the programs of every device.
+      handedOver: (node) => net.editorsHandedOver([node]),
+      handingOver: (node) => net.programsHandedOver().includes(node),
       onFirstOpen: (node) => net.editorFirstOpened(node),
       ...(this.editorTest ? { test: this.editorTest } : {})
     })
@@ -3111,13 +3118,15 @@ export class NetEngineService implements EngineDirectoryPort {
     timer.unref?.()
     // Whose a device is, or what they may do: what it opened without the right to it ends at once.
     const release = [
-      rt.people.onChange(({ before, after, nodes }) => {
-        editor.reconcile()
+      rt.people.onChange(({ before, after, nodes, again, editors }) => {
+        if (!again) editor.reconcile()
         for (const node of nodes) {
-          if (changesHands(before, node, after?.id)) editor.handOver(node)
-          if (!peers.serving(node)) continue
-          if (!after || after.level === 'off') this.stopServing(node)
-          this.tellAccess(node)
+          if (changesHands(before, node, after?.id)) editor.handOver(node, again)
+          if (editors || !peers.serving(node)) continue
+          // Full is said once it is so, as what is asked for before that is refused; anything less at once.
+          const full = after?.level === 'full'
+          if (!again && (!after || after.level === 'off')) this.stopServing(node)
+          if (full ? !rt.access.waits(node) : !again) this.tellAccess(node)
         }
         this.changed()
       })

@@ -1,6 +1,6 @@
 import type { ComponentProps, ReactNode } from 'react'
 import type { PeopleView, PersonDevice } from '../../../../shared/people'
-import { deviceOf, personOf } from '../../../lib/people'
+import { deviceOf, personOf, WAITS } from '../../../lib/people'
 import { useAppStore } from '../../../stores/appStore'
 import { runFix } from './Between'
 import { viewTone, type DeviceView } from './deviceView'
@@ -88,7 +88,8 @@ export function DevicesBody({
       })
     : []
 
-  const pill = ({ device, online, removing: leaving }: PersonDevice): PillState => {
+  const pill = ({ device, online, removing: leaving, waits }: PersonDevice): PillState => {
+    if (waits) return { tone: 'warn', status: WAITS }
     const view = viewOf(device)
     if (view) return { tone: viewTone(view, !!asking?.has(view.node)), status: view.line.text }
     return leaving ? { tone: 'warn', status: 'Not removed yet' } : { tone: online ? 'ok' : 'off', status: online ? 'Connected' : 'Offline' }

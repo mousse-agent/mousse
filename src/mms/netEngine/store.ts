@@ -5,7 +5,7 @@ import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId } from '../../shared/net'
 import type { NetDatabase } from '../net/store/database'
-import { forgetGone, forgetNode, personIn, placeLike } from '../net/store/people'
+import { forgetGone, forgetNode, markHandover, personIn, placeLike } from '../net/store/people'
 import { isWhose, type Whose } from '../../shared/people'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 import { isComputerId, type ComputerId } from '../../shared/ref'
@@ -682,7 +682,7 @@ export class DeviceRegistry {
     this.db.transaction(() => {
       this.db.charge(1)
       placeLike(this.db, from, to)
-      this.db.afterCommit(() => this.peopleWritten?.())
+      this.peopleWritten?.()
     })
   }
 
@@ -691,10 +691,12 @@ export class DeviceRegistry {
     if (!this.placed(from)) return
     this.db.transaction(() => {
       this.db.charge(2)
-      if (this.placed(to)) forgetNode(this.db, to)
+      const before = personIn(this.db, to)
+      if (before) forgetNode(this.db, to)
       placeLike(this.db, from, to)
+      if (before) markHandover(this.db, before, to, personIn(this.db, to)?.id)
       this.forgetPerson(from)
-      this.db.afterCommit(() => this.peopleWritten?.())
+      this.peopleWritten?.()
     })
   }
 
@@ -768,7 +770,7 @@ export class DeviceRegistry {
 
   /** In the caller's transaction. */
   private forgetPerson(node: NodeId): void {
-    if (forgetNode(this.db, node)) this.db.afterCommit(() => this.peopleWritten?.())
+    if (forgetNode(this.db, node)) this.peopleWritten?.()
   }
 
   /**

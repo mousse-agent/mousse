@@ -11,15 +11,21 @@ import { endsOf } from '../../src/mms/access/revokePerson'
 import { ME } from '../../src/shared/accessByPerson'
 import { routedNetMethod } from '../../src/shared/bridge/routed'
 import { newId, type NodeId, type RpcId } from '../../src/shared/net'
-import type { PersonEnds, Whose } from '../../src/shared/people'
+import type { PeopleView, PersonEnds, Whose } from '../../src/shared/people'
 import { qualifyId } from '../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
-import { own, peopleOf, personHere } from './people'
+import { letGo, own, peopleOf, personHere } from './people'
 import { NOTHING, WORK, withWork } from './theirWork'
+import { KEY_B } from '../net/ssh/bed'
+import type { EditorEndpointPort } from '../../src/mms/net/editor/endpoint/port'
+
+vi.mock('../../src/mms/net/editor/sshConfig', async (importOriginal) => ({ ...(await importOriginal<object>()), systemSshVerifier: () => async () => ({ ok: true as const }) }))
 
 const KIM: Whose = { name: 'Kim', level: 'full' }, SAM: Whose = { name: 'Sam', level: 'full' }
 
+/** Editor programs are looked for among all of the computer's, which takes a while on a busy one. */
+const soon = <T>(check: () => T | Promise<T>, { timeout } = { timeout: 15_000 }) => vi.waitFor(check, { timeout })
 describe('a device given to somebody else with Full', () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 60_000)
@@ -32,7 +38,9 @@ describe('a device given to somebody else with Full', () => {
     await fabric.connect(laptop!, host)
     return { desk: desk!, laptop: laptop!, node, host }
   }
-  const place = (desk: Computer, node: NodeId, whose: Whose) => desk.dispatch('people.place', { device: node, whose }, true)
+  const give = (desk: Computer, node: NodeId, whose: Whose) => desk.dispatch('people.place', { device: node, whose }, true)
+  /** To its end: from then on the next person may do all of theirs. */
+  const place = async (desk: Computer, node: NodeId, whose: Whose) => { await give(desk, node, whose); await letGo(desk, node) }
   const wouldEnd = (desk: Computer, node: NodeId, whose: Whose): Promise<PersonEnds> =>
     desk.dispatch('people.ends', { change: { device: node, whose } }, true) as Promise<PersonEnds>
   const jobs = (desk: Computer) => desk.mms.scheduled.listJobs().map((job) => [job.enabled, job.pausedReason])
@@ -97,7 +105,7 @@ describe('a device given to somebody else with Full', () => {
     expect(await wouldEnd(desk, node, SAM)).toEqual({ ...WORK, messages: 2, terminals: 1 })
     await place(desk, node, SAM)
     expect(shells.map((shell) => shell.pty.killed)).toEqual([true])
-    await vi.waitFor(() => expect(service.waitingFrom([node])).toBe(0), { timeout: 15_000 })
+    await soon(() => expect(service.waitingFrom([node])).toBe(0), { timeout: 15_000 })
     work.finish()
     await work.ended()
   }, 90_000)
@@ -115,6 +123,113 @@ describe('a device given to somebody else with Full', () => {
     await place(desk, node, ME)
     expect(net.config.editorSystemSshNodes).toEqual([other])
     expect(save).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
+  }, 90_000)
+
+  it('while the cleanup fails, the next person gets no answer of the one before, starts nothing, and the page says it waits', async () => {
+    const { desk, laptop, node, host } = await paired()
+    await place(desk, node, KIM)
+    const thread = desk.mms.threads.createThread('Plan').id
+    expect(await rename(laptop, host, thread, 'Plan B', 'kims')).toBe('answered')
+    const job = desk.mms.scheduled.createJob({ name: 'Report', prompt: 'Go.', schedule: { kind: 'interval', minutes: 60 }, threadId: thread, starter: node } as never)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const pause = vi.spyOn(desk.mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
+    const waits = async () => ((await desk.dispatch('people.list', {}, true)) as PeopleView).people.flatMap(({ name, devices }) => devices.map((each) => [name, each.waits]))
+    await give(desk, node, SAM)
+    await soon(() => expect(pause).toHaveBeenCalled())
+    expect(await waits()).toEqual([['Sam', true]])
+    expect(['answered', 'refused']).not.toContain(await rename(laptop, host, thread, 'Plan B', 'kims'))
+    expect(['answered', 'refused']).not.toContain(await rename(laptop, host, thread, 'Plan C', 'sams'))
+    expect(desk.mms.threads.getThread(thread)?.name).toBe('Plan B')
+
+    // Nothing is held back from somebody who may only read, or nothing: nothing is said of it.
+    const sam = personHere(desk, node).id
+    await desk.dispatch('people.change', { person: sam, level: 'off' }, true)
+    expect(await waits()).toEqual([['Sam', undefined]])
+    await desk.dispatch('people.change', { person: sam, level: 'full' }, true)
+    expect(await waits()).toEqual([['Sam', true]])
+
+    pause.mockRestore()
+    const told = vi.spyOn(desk.mms.events, 'emit')
+    // The try before may still be on its way to failing.
+    await soon(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).cutShort(node)).toBe(false) }, { timeout: 15_000 })
+    await soon(async () => expect(await waits()).toEqual([['Sam', undefined]]))
+    expect(JSON.stringify(told.mock.calls)).toContain('net-engine')
+    expect(desk.mms.scheduled.getJob(job.id)?.enabled).toBe(false)
+    expect(await rename(laptop, host, thread, 'Plan B', 'kims')).toBe('outcome_uncertain')
+    expect(await rename(laptop, host, thread, 'Plan C', 'sams2')).toBe('answered')
+    vi.restoreAllMocks()
+  }, 90_000)
+
+  it('given to somebody who is Off: a cleanup tried again, and its end, look at no other device’s editor programs', async () => {
+    const { desk, node } = await paired()
+    await place(desk, node, KIM)
+    const { started } = desk.mms.netEngine as unknown as { started: { editor: { reconcile(): void } } }
+    const older = (desk.mms.net as unknown as { tunnels: { reconcile(): number } }).tunnels
+    desk.mms.scheduled.createJob({ name: 'Report', prompt: 'Go.', schedule: { kind: 'interval', minutes: 60 }, threadId: desk.mms.threads.createThread('Plan').id, starter: node } as never)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const pause = vi.spyOn(desk.mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
+    await give(desk, node, { name: 'Sam', level: 'off' })
+    await soon(() => expect(pause).toHaveBeenCalled())
+    const looked = [vi.spyOn(started.editor, 'reconcile'), vi.spyOn(older, 'reconcile')]
+    pause.mockRestore()
+    await soon(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).cutShort(node)).toBe(false) }, { timeout: 15_000 })
+    for (const each of looked) expect(each).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
+  }, 90_000)
+
+  it('pairings of one device that different people had go to one: no end of programs but the handover’s own', async () => {
+    const { desk, laptop, node, host } = await paired()
+    await place(desk, node, KIM)
+    const other = newId('node')
+    peopleOf(desk.mms).place([other], { name: 'Lee', level: 'full' })
+    await letGo(desk, other)
+    const forced: boolean[] = []
+    const { editor } = (desk.mms.netEngine as unknown as { started: { editor: { tunnels: { options: { endpoint: EditorEndpointPort } } } } }).started
+    vi.spyOn(editor.tunnels.options.endpoint, 'available').mockReturnValue(true)
+    vi.spyOn(editor.tunnels.options.endpoint, 'hostKeys').mockReturnValue([KEY_B])
+    vi.spyOn(editor.tunnels.options.endpoint, 'serve').mockImplementation((stream) => { stream.on('error', () => {}); return { end: (force) => { forced.push(force); stream.destroy() }, counts: () => ({ exec: 0, shell: 0, sftp: 0, forwards: 0 }) } })
+    await laptop.dispatch('net.editor.ssh.prepare', {}, true)
+    const theirs = await laptop.mms.net.openEditorTunnel(host)
+    // The other pairing's group is told first: the check that follows it finds this one's tunnel.
+    peopleOf(desk.mms).place([other, node], SAM)
+    expect(await theirs.tunnel.closed).toBe('access_lost')
+    expect(forced).toEqual([false])
+    await Promise.all([letGo(desk, node), letGo(desk, other)])
+    vi.restoreAllMocks()
+  }, 90_000)
+
+  it('taking Full away ends the next person’s editor by force, also while the note of the handover could not be deleted', async () => {
+    const { desk, laptop, node, host } = await paired()
+    await place(desk, node, KIM)
+    const forced: boolean[] = []
+    const { editor } = (desk.mms.netEngine as unknown as { started: { editor: { tunnels: { options: { endpoint: EditorEndpointPort } } } } }).started
+    vi.spyOn(editor.tunnels.options.endpoint, 'available').mockReturnValue(true)
+    vi.spyOn(editor.tunnels.options.endpoint, 'hostKeys').mockReturnValue([KEY_B])
+    vi.spyOn(editor.tunnels.options.endpoint, 'serve').mockImplementation((stream) => { stream.on('error', () => {}); return { end: (force) => { forced.push(force); stream.destroy() }, counts: () => ({ exec: 0, shell: 0, sftp: 0, forwards: 0 }) } })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const noted = vi.spyOn(peopleOf(desk.mms), 'finished').mockImplementation(() => { throw new Error('disk full') })
+    await place(desk, node, SAM)
+    await soon(() => expect(noted).toHaveBeenCalled())
+    await laptop.dispatch('net.editor.ssh.prepare', {}, true)
+    const sams = await laptop.mms.net.openEditorTunnel(host)
+    await desk.dispatch('people.change', { person: personHere(desk, node).id, level: 'read' }, true)
+    await sams.tunnel.closed
+    expect(forced).toEqual([true])
+    vi.restoreAllMocks()
+  }, 90_000)
+
+  it('editor programs tried again leave the next person’s browser tunnels alone', async () => {
+    const { desk, node } = await paired()
+    await place(desk, node, KIM)
+    const { editor } = (desk.mms.netEngine as unknown as { started: { editor: { tunnels: { handOver(node: NodeId): void }; loopback: { handOver(node: NodeId): void } } } }).started
+    const [programs, browser] = [vi.spyOn(editor.tunnels, 'handOver'), vi.spyOn(editor.loopback, 'handOver')]
+    const failing = vi.spyOn(desk.mms.net, 'editorsHandedOver').mockResolvedValueOnce(false)
+    await place(desk, node, SAM)
+    await soon(() => expect(failing).toHaveBeenCalled())
+    expect([programs, browser].map((each) => each.mock.calls.length)).toEqual([1, 1])
+    await soon(() => { peopleOf(desk.mms).resumeHandovers(); expect(peopleOf(desk.mms).unfinished([node])).toEqual([]) })
+    expect([programs, browser].map((each) => each.mock.calls.length)).toEqual([2, 1])
     vi.restoreAllMocks()
   }, 90_000)
 
@@ -139,6 +254,7 @@ describe('a device given to somebody else with Full', () => {
     peopleOf(desk.mms).forget([node])
     db.database.exec(`INSERT INTO net_person(id,name,level) VALUES('${node}','','full'); INSERT INTO net_node_person(node,person) VALUES('${node}','${node}')`)
     peopleOf(desk.mms).reread()
+    await letGo(desk, node)
     const work = await withWork(desk.mms, node)
     const thread = desk.mms.threads.createThread('Plan').id
     expect(await rename(laptop, host, thread, 'First', 'key-1')).toBe('answered')
@@ -183,6 +299,7 @@ describe('a device given to somebody else with Full', () => {
     vi.restoreAllMocks()
     expect([runEngine.listRuns(thread), desk.mms.orchestrator.listQueue(thread)]).toEqual([[], []])
     // One sent since does start.
+    await letGo(desk, node)
     await expect(write()).resolves.toMatchObject({ ok: true })
     expect(runEngine.listRuns(thread)).toHaveLength(1)
     work.finish()
@@ -203,6 +320,7 @@ describe('a device given to somebody else with Full', () => {
     copying.mockRestore()
     expect(accept).not.toHaveBeenCalled()
 
+    await letGo(desk, node)
     // A file sent ahead goes with the person who sent it.
     const left = await stage()
     await place(desk, node, SAM)
