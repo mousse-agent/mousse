@@ -64,7 +64,7 @@
         "src/renderer/stores/groupReads.ts"
       ],
       "claimedAt": "2026-12-26T19:39:57.088Z",
-      "expiresAt": "2026-12-26T22:27:20.812Z"
+      "expiresAt": "2026-12-26T23:58:35.311Z"
     },
     {
       "task": "groups-stop-personal-turns",
