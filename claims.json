@@ -26,18 +26,6 @@
       "expiresAt": "2026-12-26T22:56:28.127Z"
     },
     {
-      "task": "groups-visible-after-reload",
-      "session": "pc-0db3bc-0acb5d",
-      "machine": "pc-0db3bc",
-      "branch": "groups-visible-after-reload",
-      "paths": [
-        "src/renderer/stores/profileGroups.ts",
-        "tests/renderer/groupsWorkspace.test.ts"
-      ],
-      "claimedAt": "2026-12-26T20:40:50.301Z",
-      "expiresAt": "2026-12-26T23:58:38.318Z"
-    },
-    {
       "task": "handover-ends-editor-connections",
       "session": "pc-edd4ed-7f7fe4",
       "machine": "pc-edd4ed",
