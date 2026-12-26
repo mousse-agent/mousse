@@ -20,7 +20,7 @@ import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatG
 import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
 import { providerComputers } from '../../lib/netDevices'
 import { useComputersStore } from '../../lib/computers'
-import { showToast, useToastObstruction } from '../ui/Toast'
+import { showToast } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import type { SpeechAttachments } from '../../readAloud/speechText'
@@ -1530,9 +1530,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       fileFailed(typeof message === 'string' && message ? message : 'The bot’s browser could not open this link')
     })
   } : undefined, [homeThreadId, bot.id, showSide, fileFailed])
-  const composerArea = useRef<HTMLDivElement>(null)
-  // Toasts sit above the composer instead of over what you type.
-  useToastObstruction(composerArea)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
   const setGrant = chatGrant.set
@@ -1894,7 +1891,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {paused && <p className="bot-paused-line" role="status">{(pauseLine ?? (presence.line || 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
       </div>
       </div>
-      <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
+      <div className="chat-input-area bot-input-area" data-applet-composer>
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}
         {!unreachable && !!pinnedOff.length && <div className="bot-pins" role="status" aria-label="Waiting on you">{pinnedOff.map((item) => <PinnedLine key={item.kind} botId={bot.id} item={item} />)}</div>}
         {/* Its computer is offline: the chat is the copy kept here, and nothing can be sent until it is back. */}

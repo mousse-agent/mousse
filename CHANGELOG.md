@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Groups are hidden until they are finished. The ones you have stay saved and come back then.
 - Messages that arrive as a new Group channel opens now show up right away.
+- Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
 - When you give a device to somebody else who also has Full, what the person before had going from it now ends: replies, waiting messages, goals, schedules, terminals and editor connections. The page says what stops before you save.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
@@ -22,6 +23,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
 - A message someone else sent, or you sent from another device, now says who it is from, also while it waits, when it joined a running reply and in threads on another computer.
 - A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
+- A Group channel you were added to while disconnected now gets new messages as soon as you are back. Before, they could stay missing.
 - Voice chat on your computer now also uses the names you listed under "Names to spell right".
 - Names you listed under "Names to spell right" now also work with speech models that take no list. "Tailskill" becomes Tailscale and "Open Code" becomes OpenCode.
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.

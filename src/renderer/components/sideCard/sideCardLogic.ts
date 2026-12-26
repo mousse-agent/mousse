@@ -1,5 +1,6 @@
 import { shouldCloseSideCardOverlay, useAppStore } from '../../stores/appStore'
 import { useChatsStore } from '../../stores/chatsStore'
+import { CORNER_CARD_WIDTH } from '../../lib/cornerCardWidth'
 import { botThreadShownNow, useShownBotThread } from '../../lib/botThread'
 
 /**
@@ -9,8 +10,8 @@ import { botThreadShownNow, useShownBotThread } from '../../lib/botThread'
  */
 export const SIDE_CARD_MIN_THREAD_WIDTH = 1000
 
-/** The docked card's width (sideCard.css) plus the 12px gutter on its left; it sits flush with the pane's right edge. */
-const SIDE_CARD_SPACE = 296 + 12
+/** The docked card's width plus the 12px gutter on its left; it sits flush with the pane's right edge. */
+const SIDE_CARD_SPACE = CORNER_CARD_WIDTH + 12
 
 /** The conversation column at the default Chat width (736px of text plus its gutters). */
 const NORMAL_COLUMN_WIDTH = 784
