@@ -5,6 +5,7 @@ import { voiceAskOf, type VoiceAsk, type VoiceValues } from '../../shared/voiceA
 import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
 import { useDictationStore } from '../dictation/dictationStore'
 import type { LiveWords } from '../dictation/liveWords'
+import { MissingSpeech } from '../dictation/missingSpeech'
 import { openMicrophone, type Microphone } from '../dictation/microphone'
 import { holdLocalEngine } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
@@ -42,6 +43,8 @@ export interface VoiceSessionOptions {
   onChange: (snapshot: VoiceSessionSnapshot) => void
   /** Voice chat has ended, and the last words said could not be sent. */
   onUnsentAfterEnd?: (error: string) => void
+  /** Part of what was said could not be heard, so none of it is sent. Also comes after the end. */
+  onMissing?: (missing: MissingSpeech) => void
   /** Brief grace period when a closing turn settles with no audio yet, in case a late short reply row is still arriving. */
   endGraceMs?: number
 }
@@ -127,6 +130,7 @@ export class VoiceSession {
   private readonly endGraceMs: number
   private readonly onChange: VoiceSessionOptions['onChange']
   private readonly onUnsentAfterEnd: VoiceSessionOptions['onUnsentAfterEnd']
+  private readonly onMissing: VoiceSessionOptions['onMissing']
   private readonly unsubscribers: Array<() => void> = []
   private microphone: Microphone | undefined
   private microphoneHold: VoiceChatMicrophone | undefined
@@ -194,9 +198,10 @@ export class VoiceSession {
   private spokeDuringEnd = false
   private endGraceTimer: ReturnType<typeof setTimeout> | undefined
 
-  constructor({ target, settings, onChange, onUnsentAfterEnd, endGraceMs }: VoiceSessionOptions) {
+  constructor({ target, settings, onChange, onUnsentAfterEnd, onMissing, endGraceMs }: VoiceSessionOptions) {
     this.target = target
     this.onUnsentAfterEnd = onUnsentAfterEnd
+    this.onMissing = onMissing
     this.onChange = onChange
     this.takeVoice(settings)
     this.endGraceMs = endGraceMs ?? END_LATE_REPLY_GRACE_MS
@@ -792,7 +797,8 @@ export class VoiceSession {
       const [result] = await text
       if (result.status === 'rejected') {
         this.letReplyGoOn(id)
-        this.fail(result.reason)
+        if (this.onMissing && result.reason instanceof MissingSpeech) this.onMissing(result.reason.written((words) => writeVoiceNames(words)))
+        else this.fail(result.reason)
         return
       }
       const words = result.value.trim()

@@ -31,7 +31,7 @@ import {
   entryBaseUrl,
   type ClaudeApiKeyChecker
 } from '../claude/apiKey'
-import { installClaudeCode } from '../claude/nativeInstall'
+import { installClaudeCode, installedInstead } from '../claude/nativeInstall'
 import { cliNames, ownedLaunchEnv, ownedUserEnv } from '../env'
 import { CLAUDE_NATIVE_TOOLS } from '../claude/botTurn'
 import { claudeSandboxSupport } from '../../bots/sandbox/claudeSupport'
@@ -538,6 +538,8 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
           const { CLAUDE_CONFIG_DIR: _own, ...userEnv } = context.env.env
           try {
             await installClaudeCode({ env: privateHome ? { ...context.env, env: userEnv } : context.env, staging: join(context.stateDir, 'install'), onProgress, signal: abort.signal })
+            const binaryPath = installedInstead(context.config.binaryPath ?? context.findBinary(), userEnv)
+            return binaryPath ? { config: { binaryPath } } : undefined
           } catch (error) {
             throw abort.signal.aborted ? new Error('Install cancelled') : error
           } finally {

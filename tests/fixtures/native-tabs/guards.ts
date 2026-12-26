@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -8,7 +8,7 @@ import { app, BrowserWindow, session } from 'electron'
 import { NativeBrowserHost } from '../../../src/main/browser/NativeBrowserHost'
 import { NativeTabs, TABS_PER_PROFILE, browserPartition } from '../../../src/main/browser/NativeTabs'
 import { browserPartitionDirectory, drainBrowserPartitionPurges, eraseBrowserPartition } from '../../../src/main/browser/partitionPurge'
-import { AGENT_TABS_MAX, BROWSER_DOWNLOAD_MAX_BYTES } from '../../../src/shared/browserHostTransport'
+import { AGENT_TABS_MAX } from '../../../src/shared/browserHostTransport'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 /**
@@ -20,6 +20,8 @@ runWithoutGpu({ app, BrowserWindow })
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 const PROFILE = 'one'
+/** More than the 50 MB a download was once held to. */
+const HUGE = 60 * 1024 * 1024
 const context = (requestId: string) => ({ profileId: PROFILE, requestId, signal: new AbortController().signal })
 
 app.whenReady().then(async () => {
@@ -36,20 +38,20 @@ app.whenReady().then(async () => {
       response.end('statement bytes')
       return
     }
-    if (request.url === '/huge.bin') {
+    const cut = request.url?.startsWith('/cut')
+    if (cut || request.url === '/huge.bin') {
       response.setHeader('Content-Type', 'application/octet-stream')
       response.setHeader('Content-Disposition', 'attachment; filename="huge.bin"')
-      response.setHeader('Content-Length', String(BROWSER_DOWNLOAD_MAX_BYTES + 1))
-      response.flushHeaders()
-      const timer = setInterval(() => {
-        if (response.destroyed || response.writableEnded) clearInterval(timer)
-        else response.write(Buffer.alloc(64 * 1024))
-      }, 10)
-      request.once('close', () => clearInterval(timer))
+      if (request.url !== '/cut-chunked') response.setHeader('Content-Length', String(HUGE))
+      // With one of these Chromium could go on later, so it reports the drop another way.
+      if (request.url === '/cut-tagged') { response.setHeader('ETag', '"one"'); response.setHeader('Accept-Ranges', 'bytes') }
+      if (cut) response.write(Buffer.alloc(1024 * 1024), () => setTimeout(() => response.destroy(), 50))
+      else response.end(Buffer.alloc(HUGE))
       return
     }
     response.setHeader('Content-Type', 'text/html')
-    response.end('<title>Page</title><a id="get" href="/report.txt">get</a><a id="trav" href="/traversal.txt">trav</a><a id="huge" href="/huge.bin">huge</a>')
+    response.end('<title>Page</title><a id="get" href="/report.txt">get</a><a id="trav" href="/traversal.txt">trav</a><a id="huge" href="/huge.bin">huge</a>'
+      + ['cut', 'cut-tagged', 'cut-chunked'].map((name) => `<a id="${name}" href="/${name}">${name}</a>`).join(''))
   })
   site.listen(0, '127.0.0.1')
   await once(site, 'listening')
@@ -96,7 +98,7 @@ app.whenReady().then(async () => {
   assert.equal(refusedRecord?.status, 'cancelled')
   assert.equal(existsSync(join(app.getPath('downloads'), 'report.txt')), false)
 
-  // With a download folder, downloads save automatically with no Save dialog, sanitized names, and size cap.
+  // With a download folder, downloads save automatically with no Save dialog and sanitized names, whatever their size.
   const dlDir = join(process.env.TEST_BROWSER_HOME!, 'thread-dl')
   mkdirSync(dlDir, { recursive: true })
   const dlTab = open('thread-dl', undefined, dlDir)
@@ -105,7 +107,7 @@ app.whenReady().then(async () => {
   void tabs.navigate(dlTab.id, url)
   await dlLoaded
   const waitCount = async (expected: number): Promise<void> => {
-    const deadline = Date.now() + 3000
+    const deadline = Date.now() + 10_000
     while ((tabs.downloads(dlTab.id)?.count ?? 0) < expected) {
       if (Date.now() > deadline) throw new Error(`Timed out waiting for download #${expected}, got ${JSON.stringify(tabs.downloads(dlTab.id))}`)
       await delay(20)
@@ -132,11 +134,19 @@ app.whenReady().then(async () => {
 
   await dlPage.executeJavaScript(`document.getElementById('huge').click()`)
   await waitCount(3)
-  const capped = tabs.downloads(dlTab.id)
-  assert.equal(capped?.count, 3)
-  assert.equal(capped?.status, 'cancelled')
-  assert.match(capped?.error ?? '', /50 MB/)
-  assert.equal(existsSync(join(dlDir, 'huge.bin')), false)
+  const huge = tabs.downloads(dlTab.id)
+  assert.deepEqual([huge?.count, huge?.status, huge?.size], [3, 'saved', HUGE])
+  assert.equal(statSync(huge!.path!).size, HUGE)
+  rmSync(huge!.path!)
+
+  // One whose connection drops failed, however Chromium reports it, and nothing of it stays in the folder.
+  const finished = readdirSync(dlDir).sort()
+  for (const [index, name] of ['cut', 'cut-tagged', 'cut-chunked'].entries()) {
+    await dlPage.executeJavaScript(`document.getElementById('${name}').click()`)
+    await waitCount(4 + index)
+    assert.deepEqual([tabs.downloads(dlTab.id)?.count, tabs.downloads(dlTab.id)?.status], [4 + index, 'failed'], name)
+    assert.deepEqual(readdirSync(dlDir).sort(), finished, `${name} leaves nothing`)
+  }
   tabs.close(dlTab.id)
   rmSync(dlDir, { recursive: true, force: true })
 
