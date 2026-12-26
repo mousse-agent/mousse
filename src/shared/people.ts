@@ -53,6 +53,8 @@ export interface PersonEnds {
   goals: number
   schedules: number
   terminals: number
+  /** Editor connections. Absent when there are none, and from a computer whose Mousse doesn't count them. */
+  editors?: number
 }
 
 /** One computer or phone, however many pairings there are with it. */

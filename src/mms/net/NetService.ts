@@ -84,7 +84,7 @@ import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
 import { SqliteExecutionLedger } from './store/executions'
 import { SqliteOutbox } from './store/outbox'
-import { SqlitePeople } from './store/people'
+import { changesHands, SqlitePeople } from './store/people'
 import { ME } from '../../shared/accessByPerson'
 import type { Whose } from '../../shared/people'
 import {
@@ -829,13 +829,16 @@ export class NetService {
         // An editor tunnel is shell access: it ends with the Full that opened it. This
         // comes first, and cannot throw, so nothing below it that fails can leave a tunnel standing.
         this.tunnels?.reconcile()
+        const given = nodes.filter((node) => changesHands(change.before, node, after?.id))
+        for (const node of given) this.tunnels?.handOver(node)
+        if (change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
+        void access.revokePerson(change).catch(() => undefined)
+        // Last: a settings file that can't be written keeps nothing above from ending.
         const kept = this.config.editorSystemSshNodes
-        if (after?.level !== 'full' && kept?.some((node) => nodes.includes(node))) {
+        if ((after?.level !== 'full' || given.length) && kept?.some((node) => nodes.includes(node))) {
           this.config = { ...this.config, editorSystemSshNodes: kept.filter((node) => !nodes.includes(node)) }
           this.saveConfig()
         }
-        if (change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
-        void access.revokePerson(change).catch(() => undefined)
       })
       // Connecting or disconnecting takes effect on the open sessions, with no redial.
       this.connectionsListener = connections.onChange((events) => this.connectionsChanged(events))
@@ -1415,6 +1418,10 @@ export class NetService {
    */
   v1On(): boolean {
     return !this.stopped && !this.disabled && this.config.enabled
+  }
+  /** How many editor connections the devices `nodes` have to this computer over v1. */
+  editorsOf(nodes: readonly NodeId[]): number {
+    return this.tunnels?.openOf(nodes) ?? 0
   }
   /** "Use this computer's SSH server": the engine's tunnels end at the system's SSH server too, not the endpoint. */
   editorUsesSystemSsh(): boolean {

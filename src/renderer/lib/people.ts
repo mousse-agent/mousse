@@ -31,7 +31,8 @@ export function endsWords(ends: PersonEnds): string | undefined {
     ends.messages && count(ends.messages, 'waiting message'),
     ends.goals && count(ends.goals, 'goal'),
     ends.schedules && count(ends.schedules, 'schedule'),
-    ends.terminals && count(ends.terminals, 'terminal')
+    ends.terminals && count(ends.terminals, 'terminal'),
+    ends.editors && count(ends.editors, 'editor connection')
   ].filter((words): words is string => !!words)
   if (!kinds.length) return undefined
   return `Stops ${kinds.length === 1 ? kinds[0] : `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}`}.`

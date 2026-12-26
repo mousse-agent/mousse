@@ -5,7 +5,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server, type Socket } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { TunnelMessage } from '../../src/shared/net/wire'
 import { PersonAccess } from '../../src/mms/access/PersonAccess'
@@ -257,6 +257,29 @@ describe('the owner\'s end of a loopback tunnel', () => {
     expect(heard.filter((header) => header.t === 'tunnel.opened')).toEqual([])
     expect(server.connections()).toBe(1)
     expect(server.open()).toBe(0)
+  })
+
+  it('given to somebody else, ends the tunnels that device has open here, and one the owner is still opening', async () => {
+    const server = await upperServer()
+    const t = bed()
+    const tunnel = await t.viewer.loopback.open(t.link, { port: server.port })
+    const id = randomBytes(16).toString('hex')
+    const channel = new Channel(t.outbound.open('mousse.tunnel'))
+    const heard: Array<Record<string, unknown>> = []
+    channel.onMessage(({ header }) => heard.push(header))
+    channel.send({ t: 'tunnel.open', tunnel: id, kind: 'loopback', port: server.port })
+    while (!t.owner.loopback.has(id)) await new Promise((resolve) => setImmediate(resolve))
+    expect(heard).toEqual([])
+    // The next person has Full too: no right is lost.
+    t.owner.handOver(t.viewerNode)
+    await expect(tunnel.closed).resolves.toBe('access_lost')
+    await vi.waitFor(() => expect(heard).toMatchObject([{ t: 'tunnel.close', reason: 'access_lost' }]))
+    expect(t.owner.loopback.list()).toEqual([])
+    await vi.waitFor(() => expect(server.open()).toBe(0))
+    // Whoever has it now opens anew.
+    const next = await t.viewer.loopback.open(t.link, { port: server.port })
+    expect(await roundTrip(next, 'hi')).toBe('HI')
+    next.close()
   })
 
   it('checks the address again past the wire schema', async () => {
