@@ -988,6 +988,25 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(fake.served).toHaveLength(2)
   })
 
+  it('an open its caller gave up on while it waited for that is never served, and the next one is', async () => {
+    const fake = fakeEndpoint()
+    let ended = (): void => {}
+    fake.endpoint.killDevice = () => new Promise((resolve) => (ended = resolve))
+    const t = await bed({ host: { endpoint: fake.endpoint } })
+    t.host.handOver(CALLER)
+    const giveUp = new AbortController()
+    const left = rejection(t.caller.open(t.toHost, giveUp.signal))
+    await until(() => t.host.count(CALLER) === 1, 'the open to arrive')
+    giveUp.abort()
+    expect((await left).reason).toBe('cancelled')
+    await until(() => t.toHost.sent.some((message) => message.t === 'tunnel.close'), 'the close to arrive')
+    ended()
+    await until(() => t.host.count(CALLER) === 0, 'the open to end')
+    expect(fake.served).toEqual([])
+    await t.open()
+    expect(fake.served).toHaveLength(1)
+  })
+
   it('stops what a device started after its tunnels are gone: the sweep is told who is allowed, not who is known', async () => {
     const fake = fakeEndpoint()
     let allowed: NodeId[] | undefined = [CALLER]

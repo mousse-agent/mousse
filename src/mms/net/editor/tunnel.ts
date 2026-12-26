@@ -446,6 +446,7 @@ export interface CheckAnswer {
 type EndReason = TunnelEnd | 'timeout' | 'cancelled' | 'offline'
 
 interface Claim {
+  id: string
   node: NodeId
   link: TunnelLink
   cancelled?: TunnelReason
@@ -641,6 +642,8 @@ export class EditorTunnels implements SessionTunnelPort {
           // that the device is done; what a computer says about why it refused or ended matters to the one that asked.
           if (entry?.link === link)
             this.finish(entry, entry.role === 'host' ? 'closed' : message.reason, false)
+          // Given up on while it is still being opened: it opens nothing later.
+          else if (!entry) for (const claim of this.claims) if (claim.id === message.tunnel && claim.link === link) claim.cancelled ??= 'closed'
           return
         }
       }
@@ -696,7 +699,7 @@ export class EditorTunnels implements SessionTunnelPort {
       return refuse('limit')
     }
     // The slot is taken before anything is awaited, so two opens made at once cannot both pass.
-    const claim: Claim = { node, link }
+    const claim: Claim = { id, node, link }
     this.claims.add(claim)
     let socket: Duplex | undefined
     let keys: TunnelHostKey[]
