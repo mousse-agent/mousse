@@ -26,6 +26,21 @@
       "expiresAt": "2026-12-26T22:56:28.127Z"
     },
     {
+      "task": "extensions-tab-one-place",
+      "session": "pc-0db3bc-1224a8",
+      "machine": "pc-0db3bc",
+      "branch": "extensions-tab-one-place",
+      "paths": [
+        "src/mms/extensions",
+        "src/renderer/components/extensions",
+        "src/shared/extensions",
+        "src/renderer/components/integrations",
+        "src/mms/bots/activation/BotEngine.ts"
+      ],
+      "claimedAt": "2026-12-26T21:18:45.254Z",
+      "expiresAt": "2026-12-26T23:18:45.254Z"
+    },
+    {
       "task": "groups-automatic-recovery",
       "session": "pc-0db3bc-67cf7c",
       "machine": "pc-0db3bc",
