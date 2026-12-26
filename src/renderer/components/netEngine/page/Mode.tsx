@@ -74,7 +74,7 @@ function ModeChoice({ label, value, tickable, disabled, onChange }: { label: str
   return (
     <>
       <div className="mode-line">
-        <span>{label}</span>
+        <span title={label}>{label}</span>
         <Segmented<Level | ''> ariaLabel={label} value={value.level ?? ''} options={OPTIONS} disabled={disabled} onChange={(level) => level && onChange({ ...value, level })} />
       </div>
       {value.level === 'read' && (
@@ -149,7 +149,7 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
 
   return (
     <div className="mode">
-      <ModeChoice label="Its access" value={draft ?? now} tickable={access?.tickable ?? []} disabled={fixed || busy} onChange={setDraft} />
+      <ModeChoice label={`${row.name}’s access`} value={draft ?? now} tickable={access?.tickable ?? []} disabled={fixed || busy} onChange={setDraft} />
       {!now.level && !draft && <p className="mode-means">Off until you pick one.</p>}
       {error && (
         <p role="alert" className="chat-error">

@@ -31,7 +31,7 @@ function Bots({ view }: { view: DeviceView }) {
 function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
   const page = usePage()
   const { place } = page
-  const label = place.node ? 'Access' : 'Your access'
+  const label = place.node ? `${place.name}’s access` : 'Your access'
   const { name, node } = view
   const asked = there.ask.state !== 'none' && (
     <Asked name={name} ask={there.ask} away={there.kind === 'offline'} onEnd={page.can('netEngine.access.cancel') ? () => void page.act('netEngine.access.cancel', { node }) : undefined} />

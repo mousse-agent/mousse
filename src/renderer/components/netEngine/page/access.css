@@ -44,8 +44,11 @@
 
 /* As high as the first line of the other card, also when the choice stands under it. */
 .dp-uses .mode-line > span {
+  overflow: hidden;
   line-height: 33px;
   color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Nothing is chosen yet: no choice looks turned down. */
