@@ -21,6 +21,7 @@ VITE_MOUSSE_GROUPS_PREVIEW=1 npm run dist:linux            # an app for the team
   answers for no Group bot and doesn't ask Plus for Groups. If a bot was answering a Group mention or had one waiting,
   it keeps the request on hold (`BotEngine.groupTurnHeld`). Its private chats and reminders still work. When Groups
   are back on, the usual restart rules apply, so the bot may answer an old mention.
+  In any build, a bot's **Resume** after a usage limit answers only its own chat again, never a Group mention.
 - Off, nothing saved is removed: Groups, bot bindings, notes, replies that wait and half-made Groups are there again
   in a build with the switch on. Two things go on as before, on this computer only: kept messages are deleted when
   their time is over, and signing out of Mousse ID takes that account's Groups off this computer.

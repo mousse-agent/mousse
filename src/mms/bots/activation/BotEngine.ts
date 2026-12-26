@@ -146,7 +146,7 @@ import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, botSandboxAllowanceOf, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
-import { BOT_MESSAGE_KEY_PREFIX, groupMentionInput, groupTurnOf, isGroupTurnKey, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_KEY_PREFIX, groupMentionInput, groupTurnOf, isGroupTurnCopy, isGroupTurnKey, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, BOT_CARRY_NOT_YET, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, withoutChips, type BotCarriedMessage, type BotCarryRefusal, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
@@ -2977,10 +2977,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * Whether this is a chat Group's turn in a build without Groups (`GROUPS_PREVIEW`): it is kept as it is, and neither
-   * starts, goes on nor holds a place that the bot's other turns wait for.
+   * starts, goes on nor holds a place that the bot's other turns wait for. So is, in every build, the copy that an earlier
+   * one made of such a turn for the owner's chat (`isGroupTurnCopy`): what is said in a Group is not answered there.
    */
-  private groupTurnHeld(row: Pick<BotActivationRow, 'idempotencyKey'>): boolean {
-    return !GROUPS_PREVIEW && isGroupTurnKey(row.idempotencyKey)
+  private groupTurnHeld(row: Pick<BotActivationRow, 'idempotencyKey' | 'trigger'>): boolean {
+    return (!GROUPS_PREVIEW && isGroupTurnKey(row.idempotencyKey)) || isGroupTurnCopy(row)
   }
 
   /**
@@ -11428,7 +11429,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * A Group's turn that a build without Groups finds at its start. One that ran is cut off and kept (`GROUPS_OFF`), with
    * what it was asked and did; one that waits, for its place or for its owner, stays as it is. A run that never started
-   * would count as work for as long as Groups are off: a dispatch not sent yet takes its place, as after any restart.
+   * would count as work for as long as Groups are off: a dispatch not sent yet takes its place, as after any restart. A
+   * copy (`isGroupTurnCopy`) never goes on, so it gets none: its words are not sealed.
    */
   private holdGroupTurn(row: BotActivationRow, runs: RunEngine): void {
     if (row.status !== 'running' && row.endReason !== GROUPS_OFF) return
@@ -11437,7 +11439,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Words that can't be read now would be lost in the copy: the next start tries again.
     if (!main || main.wordsUnreadable) return
     const queued = (runId: string | null) => runId !== null && runs.getRun(runId)?.status === 'queued'
-    if (queued(main.runId)) {
+    if (queued(main.runId) && !isGroupTurnCopy(row)) {
       const n = this.store.nextDispatchN(row.id)
       this.store.insertDispatch({ activationId: row.id, n, kind: 'continue', clientRequestId: `${row.id}:d${n}`, threadId: main.threadId, prompt: main.prompt, policyDigest: row.grantDigest, send: main.send })
     }
@@ -13617,15 +13619,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The chat turn Resume answers again: the newest one, when a usage limit ended it and nothing in the chat lane runs
-   * or waits. None when the bot can't run now (its approval, its thread in the trash): Resume still clears the pause.
+   * or waits. A Group's turns count for neither, in any build: what is said there stays there. None when the bot can't
+   * run now (its approval, its thread in the trash): Resume still clears the pause.
    * Its key keeps the owner's start (`chat:`, `answer:`), as `chat:after:` does, so the retry still holds the owner's
    * threads and memory (`threadsActOf`, `memoryLaneOf`). A start that may act without the owner (a wake, a thread's
    * notice, a question's default) follows the `resume:` (`resume:wake:<id>`), so the retry may act as its original
    * could. Any other start (another bot's message) is `resume:` alone, which acts as that message's turn could.
    */
   private chatToRetry(botId: string): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {
-    if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).some((row) => !this.groupTurnHeld(row))) return undefined
-    const row = this.store.newestActivation(botId, 'chat')
+    if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).some((row) => !isGroupTurnKey(row.idempotencyKey) && !isGroupTurnCopy(row))) return undefined
+    const row = this.store.newestOwnChatTurn(botId)
     if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual') return undefined
     return this.chatRetryOf(botId, row)
   }
@@ -16356,7 +16359,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const registry = this.store.registry(input.botId)
     if (!registry) throw new BotEngineError('bot_not_found', 'This bot is gone.')
     const senderId = qualifyId(input.from.node, input.from.botId)
-    if (this.groupTurnHeld({ idempotencyKey: botMessageKey(senderId, input.messageId) })) throw new BotEngineError(GROUPS_OFF, GROUPS_OFF_TEXT)
+    if (!GROUPS_PREVIEW && isGroupTurnKey(botMessageKey(senderId, input.messageId))) throw new BotEngineError(GROUPS_OFF, GROUPS_OFF_TEXT)
     const before = this.store.activationByKey(botMessageKey(senderId, input.messageId))
     // A Group's mention whose turn a restart left without its words comes again with them: its turn starts over, unless
     // that already happened once.

@@ -4,7 +4,9 @@
  * `bots.db` and run database; the executor's queue (`turn.start`) is drained into a scripted provider.
  *
  * Inputs: where the turn was (waiting for its place, sent and not started, answering, at its owner's limit, cut off by
- * the owner's Pause), and whether Mousse stopped cleanly or crashed; then a second start without Groups.
+ * the owner's Pause), and whether Mousse stopped cleanly or crashed; then a second start without Groups. For Resume after
+ * a usage limit: whether the limit ended the Group's turn, the bot's own, or both, in either order, with Groups or not,
+ * and a copy of the Group's turn that an earlier build's Resume left.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,7 +17,7 @@ vi.mock('../../src/shared/groupsPreview', () => ({ get GROUPS_PREVIEW() { return
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { isBotTurnPayload } from '../../src/mms/run/types'
 import { osVault } from '../fixtures/osVault'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, payloadOf, start, type BotFixture } from './botFixture'
 
 const hex = (c: string) => c.repeat(32)
 const HOUR = 60 * 60_000
@@ -176,4 +178,103 @@ it('does not send a limit’s answer to a turn of a Group without Groups, and ha
   await drain()
   expect(asked).toHaveLength(1)
   expect(f.store.activation(turn!.id)!.status).toBe('done')
+})
+
+const files = () => (readdirSync(f.profile, { recursive: true }) as string[]).map((path) => join(f.profile, path)).filter((path) => statSync(path).isFile())
+const onDisk = (word: string) => files().filter((path) => readFileSync(path).includes(word))
+
+/** The turn asked `word` meets the provider's usage limit: the bot pauses with it. */
+async function limit(word: string) {
+  const row = f.store.laneActivations(bot, 'chat', ['running']).find((each) => each.trigger.kind === 'manual' && each.trigger.input.includes(word))!
+  const payload = payloadOf(f, row.id)
+  await start(f, payload.activationId, payload.dispatchN)
+  await finish(f, payload, 'failed', { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + HOUR).toISOString() } })
+  expect(f.store.activation(row.id)).toMatchObject({ status: 'failed', endReason: 'usage_limit' })
+  expect(f.store.registry(bot)!.pausedReason).toBe('usage_limit')
+}
+/** The owner's Resume, once the provider answers again. */
+async function resume() {
+  f.limited.clear()
+  await f.bots.service.resume(bot)
+}
+const own = {
+  owner: () => f.bots.service.chatSend({ botId: bot, text: 'own-word', clientRequestId: 'own' }),
+  paired: () => send('node-1', 'own-word', hex('7'))
+}
+const limitedTurns = () => f.store.listActivations(bot).filter((row) => row.status === 'failed' && row.endReason === 'usage_limit')
+
+it.each([[true, false], [false, false], [false, true]])('Resume answers no Group turn that a usage limit ended in the private chat, Groups: %s, crashed: %s', async (groups, crashed) => {
+  await mention('canary-asked', '1')
+  await flush()
+  await limit('canary-asked')
+  expect(limitedTurns().map((row) => row.id)).toEqual([groupTurns()[0]!.id])
+  const before = [f.store.listActivations(bot).length, JSON.stringify(chatOf(f, bot))]
+  build.groups = groups
+  await f.restart({ crashed })
+  await resume()
+  await flush()
+  await drain()
+  expect(f.store.registry(bot)!.pausedReason).toBeNull()
+  expect(asked).toEqual([])
+  expect([f.store.listActivations(bot).length, JSON.stringify(chatOf(f, bot))]).toEqual(before)
+  expect(before[1]).not.toContain('canary-asked')
+  // The search finds what is there.
+  expect(onDisk('Hello.').length).toBeGreaterThan(0)
+  expect(onDisk('canary-asked')).toEqual([])
+  // And the bot goes on with its own.
+  await own.owner()
+  await flush()
+  await drain()
+  expect(askedOf('own-word')).toBe(1)
+})
+
+// Each: whose turn the limit ended, and what the Group's newer turn does meanwhile.
+it.each([['owner', 'ended by the limit too'], ['paired', 'ended by the limit too'], ['owner', 'held']] as const)('Resume answers the %s’s own turn that a limit ended, once, beside a newer Group turn %s', async (who, group) => {
+  await own[who]()
+  await flush()
+  // Under way or waiting behind it when the limit came: a bot that a limit paused takes no mention.
+  f.clock.now += 1000
+  await mention('canary-asked', '1')
+  await flush()
+  await limit('own-word')
+  const ownTurn = limitedTurns().find((row) => !groupTurns().some((each) => each.id === row.id))
+  // Behind a paired bot's turn it starts as that one ends, and meets the same limit by itself.
+  if (group === 'ended by the limit too' && who === 'owner') await limit('canary-asked')
+  expect(limitedTurns()).toHaveLength(group === 'held' ? 1 : 2)
+  build.groups = false
+  await f.restart()
+  await resume()
+  await flush()
+  await drain()
+  await resume()
+  await flush()
+  await drain()
+  expect([askedOf('own-word'), askedOf('canary-asked')]).toEqual([1, 0])
+  expect(f.store.listActivations(bot).filter((row) => row.idempotencyKey.endsWith(`resume:${ownTurn!.id}`)).map((row) => row.status)).toEqual(['done'])
+  expect(onDisk('canary-asked')).toEqual([])
+})
+
+// Resume of an earlier build queued the Group's turn again as one of the bot's own (`resume:<id>`), its words readable.
+it.each((['queued', 'running', 'failed'] as const).flatMap((status) => [[status, true], [status, false]] as const))('a copy that an earlier build made of a Group turn, %s, is asked of no model and kept, Groups: %s; the owner’s own is answered', async (status, groups) => {
+  await own.owner()
+  await mention('canary-asked', '1')
+  await flush()
+  await limit('own-word')
+  await limit('canary-asked')
+  const [turn] = groupTurns()
+  f.clock.now += 1000
+  f.store.run(`INSERT INTO bot_activations(id, bot_id, revision, grant_digest, trigger_json, idempotency_key, status, end_reason, created_at, lane, provenance, read_outside)
+    SELECT 'act_copy', bot_id, revision, grant_digest, ?, 'resume:' || id, ?, ?, ?, lane, provenance, read_outside FROM bot_activations WHERE id = ?`,
+  JSON.stringify(turn!.trigger), status, status === 'failed' ? 'usage_limit' : null, new Date(f.clock.now).toISOString(), turn!.id)
+  build.groups = groups
+  await f.restart({ crashed: true })
+  await resume()
+  await send('node-1', 'paired-word', hex('6'))
+  await flush()
+  await drain()
+  await f.restart()
+  await drain()
+  expect([askedOf('canary-asked'), askedOf('own-word'), askedOf('paired-word')]).toEqual([0, 1, 1])
+  expect(f.store.activation('act_copy')).toMatchObject({ status: status === 'running' ? 'paused' : status, trigger: turn!.trigger })
+  expect(f.bots.isIdle(bot)).toBe(true)
 })
