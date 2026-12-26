@@ -177,13 +177,17 @@ describe('the native speech engine in main', () => {
     // The window that deletes lets go first, as the settings page does; its process is still exiting then.
     native.close(me, id)
     expect(engine.killed).toBe(true)
-    const first = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, async () => { removed.push('first'); throw new Error('locked') })
+    let fail: (error: Error) => void = () => undefined
+    const first = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, () => { removed.push('first'); return new Promise((_resolve, reject) => { fail = reject }) })
     const second = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, async () => { removed.push('second') })
     const failed = expect(first).rejects.toThrow('locked')
     await settle()
     expect(removed).toEqual([])
     await expect(native.open(owner(2), 'cohere')).rejects.toThrow('being deleted')
     engine.exit()
+    await settle()
+    expect(removed).toEqual(['first'])
+    fail(new Error('locked'))
     await failed
     await second
     expect(removed).toEqual(['first', 'second'])
