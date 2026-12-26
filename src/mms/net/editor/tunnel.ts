@@ -535,6 +535,8 @@ export class EditorTunnels implements SessionTunnelPort {
   private readonly claims = new Set<Claim>()
   /** Devices given to somebody else whose programs are still being ended: the next connection waits for that. */
   private readonly clearing = new Map<NodeId, Promise<boolean>>()
+  /** The devices whose programs were ended at their last handover: from then on what runs is the next person's. */
+  private readonly cleared = new Set<NodeId>()
   /** Sweeps that still run: each stops whatever it was told then has no right. */
   private readonly sweeping = new Set<Promise<number>>()
   private readonly opens = new Map<NodeId, number[]>()
@@ -1127,7 +1129,10 @@ export class EditorTunnels implements SessionTunnelPort {
    * `node` is somebody else's now, who may have tunnels too: those of the person before end, one on its way as well, and
    * so does everything the endpoint started for it, or the next connection would find their editor's server running.
    */
-  handOver(node: NodeId): void {
+  handOver(node: NodeId, again = false): void {
+    // Tried again for another reason, or another pairing: an editor may be open here by now.
+    if (again && this.cleared.has(node)) return
+    this.cleared.delete(node)
     for (const claim of this.claims) if (claim.node === node) claim.cancelled ??= 'access_lost'
     for (const entry of [...this.tunnels.values()])
       if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true)
@@ -1138,7 +1143,10 @@ export class EditorTunnels implements SessionTunnelPort {
       .killDevice(node)
       .then(
         () => {
-          if (this.clearing.get(node) === cleared) this.clearing.delete(node)
+          if (this.clearing.get(node) === cleared) {
+            this.clearing.delete(node)
+            this.cleared.add(node)
+          }
           return true
         },
         // Kept, so nothing is served from here until a later try works.

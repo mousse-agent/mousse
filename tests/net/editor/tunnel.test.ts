@@ -1043,6 +1043,31 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect((await refused).reason).toBe('access_lost')
   })
 
+  it('ends programs again only while no editor may open: never once they were ended, until the device is given away anew', async () => {
+    const fake = fakeEndpoint()
+    const kill = fake.endpoint.killDevice
+    const t = await bed({ host: { endpoint: fake.endpoint } })
+    // A try after a start, one that fails, and the one that works.
+    t.host.handOver(CALLER, true)
+    expect(await t.host.handedOver([CALLER])).toBe(true)
+    t.host.handOver(CALLER)
+    fake.endpoint.killDevice = async () => { throw new Error('refused') }
+    t.host.handOver(CALLER)
+    expect(await t.host.handedOver([CALLER])).toBe(false)
+    fake.endpoint.killDevice = kill
+    t.host.handOver(CALLER, true)
+    expect(await t.host.handedOver([CALLER])).toBe(true)
+    const tries = fake.killed.length
+    // The next person's editor stays, whatever else of the handover is tried again.
+    const next = await t.open()
+    t.host.handOver(CALLER, true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect([t.host.openOf([CALLER]), fake.killed.length]).toEqual([1, tries])
+    t.host.handOver(CALLER)
+    expect(await next.closed).toBe('access_lost')
+    expect(fake.killed.length).toBe(tries + 1)
+  })
+
   it('given to somebody else, serves nobody from there while what the person before started could not be ended', async () => {
     const fake = fakeEndpoint()
     const kill = fake.endpoint.killDevice

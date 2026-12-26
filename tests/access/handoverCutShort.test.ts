@@ -335,6 +335,22 @@ it('given away again while editor programs of the first handover are left: the s
   await soon(() => expect([marks(), mms.net.access.waits(node), enabled(sams)]).toEqual([0, false, false]))
 }, 90_000)
 
+it('an SSH list that could not be saved is saved later without ending the next person’s editor programs', async () => {
+  const net = mms.net as unknown as { config: { editorSystemSshNodes?: NodeId[] }; saveConfig(): void; tunnels: { options: { endpoint: { killDevice(node: NodeId): Promise<void> } } } }
+  net.config = { ...net.config, editorSystemSshNodes: [node] }
+  net.saveConfig()
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const killed = vi.spyOn(net.tunnels.options.endpoint, 'killDevice').mockResolvedValue()
+  const save = vi.spyOn(net, 'saveConfig').mockImplementation(() => { throw new Error('disk full') })
+  peopleOf(mms).place([node], SAM)
+  await settled()
+  expect([marks(), mms.net.access.waits(node), killed.mock.calls.length]).toEqual([1, false, 1])
+  save.mockRestore()
+  mms.net.resumeHandovers()
+  await soon(() => expect(marks()).toBe(0))
+  expect(killed).toHaveBeenCalledTimes(1)
+}, 90_000)
+
 it('once everything has ended, only the note of that is tried again, and no program is looked for', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   const { tunnels } = mms.net as unknown as { tunnels: { handOver(node: NodeId): void } }

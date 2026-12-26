@@ -839,7 +839,7 @@ export class NetService {
         // A handover tried again changed nobody's rights: no other device's programs are looked at for it.
         if (!change.again) this.tunnels?.reconcile()
         const given = nodes.filter((node) => changesHands(change.before, node, after?.id))
-        for (const node of given) this.tunnels?.handOver(node)
+        for (const node of given) this.tunnels?.handOver(node, change.again)
         if (!change.editors && change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
         void access.revokePerson(change).catch(() => undefined)
         // Last: a settings file that can't be written keeps nothing above from ending.
