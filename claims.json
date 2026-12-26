@@ -90,7 +90,7 @@
         "tests/renderer/groupsWorkspace.test.ts"
       ],
       "claimedAt": "2026-12-26T20:40:50.301Z",
-      "expiresAt": "2026-12-26T22:40:50.301Z"
+      "expiresAt": "2026-12-26T23:58:38.318Z"
     },
     {
       "task": "handover-ends-editor-connections",
