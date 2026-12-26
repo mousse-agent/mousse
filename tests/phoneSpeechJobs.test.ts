@@ -397,6 +397,13 @@ describe('phone speech jobs', () => {
       expect(fake.listen).not.toHaveBeenCalled()
     })
 
+    it('says that the recording may not be sent again when that computer says so', async () => {
+      const fake = routed()
+      const error = Object.assign(new Error('Has changed'), { code: 'failed', stopped: true })
+      fake.route.listen.mockImplementation(() => ({ ...hears(''), add: () => undefined, finish: async () => { throw error } }))
+      expect(await runPhoneSpeechJob(fromPhone(job('listen', 'dictation', { mimeType: 'audio/webm' })), fake.deps, io().io)).toEqual({ ok: false, code: 'failed', error: 'Has changed', stopped: true })
+    })
+
     it("stops the reading there once the phone stops listening", async () => {
       let signal: AbortSignal | undefined
       const fake = routed({

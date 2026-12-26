@@ -373,9 +373,15 @@ describe('phone speech methods', () => {
       mine = false
       if (moment === 'words') await relay.progress('window-a', jobs[0].id, { ...words, settled: 'Xorblatt again' })
       if (moment === 'text') relay.finish('window-a', jobs[0].id, { ok: true, text: 'Xorblatt' })
-      const last = moment === 'again' ? await ask() : await answer
-      expect(last, moment).toMatchObject({ ok: false, code: 'failed' })
-      expect(JSON.stringify(last), moment).not.toContain('Xorblatt')
+      const last = moment === 'again' ? ask() : answer
+      let told = false
+      void last.then(() => { told = true })
+      await new Promise((resolve) => setImmediate(resolve))
+      // Not before the device sent all of it: an older one would send it again.
+      expect(told, moment).toBe(false)
+      await call(relay, 'speech.upload', { upload: 'rec_moves1234', at: 0, data: '', end: true }, context())
+      expect(await last, moment).toMatchObject({ ok: false, code: 'failed', stopped: true })
+      expect(JSON.stringify(await last), moment).not.toContain('Xorblatt')
       expect(sent, moment).toEqual([words])
       relay.shutdown()
     }
@@ -600,7 +606,7 @@ describe('recordings transcribed while they are made', () => {
 
   it('takes no more sound than a window may leave unread, and more once it reads', async () => {
     const { relay, id } = await listening()
-    relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false)
+    relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false, () => 'other')
     let taken = false
     const next = send(relay, PHONE_SPEECH_MAX_UNREAD_BYTES, [1]).then(() => { taken = true })
     await flush()
@@ -613,7 +619,7 @@ describe('recordings transcribed while they are made', () => {
 
   it.each([['in the middle', undefined], ['at the end', true]] as const)('answers a piece %s after a while though the window reads nothing, so the link does not seem broken', async (_name, end) => {
     const { relay, clock, id } = await listening()
-    void relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false)
+    void relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false, () => 'other')
     const last = send(relay, PHONE_SPEECH_MAX_UNREAD_BYTES, [1], end)
     // The window reads no more after the end, so it never makes room then.
     if (end) expect(await relay.audio('window-a', id, 0)).toMatchObject({ end: true })

@@ -215,7 +215,8 @@ async function handlePhoneSpeech(
   context: RpcContext,
   isComputer: (node: string) => boolean,
   isOwners: (node: string) => boolean,
-  learned: () => readonly DictationVocabularyTerm[]
+  learned: () => readonly DictationVocabularyTerm[],
+  personOf: (node: string) => string
 ): Promise<unknown> {
   if (context.signal.aborted) throw new NetError('cancelled')
   const { node } = context.caller
@@ -243,19 +244,17 @@ async function handlePhoneSpeech(
     case PHONE_SPEECH_METHODS.configure:
       return submit('configure', 'readAloud', params)
     case PHONE_SPEECH_METHODS.listen:
-      // Written with the owner's names, so asked again for all it is sent: the device can become somebody else's meanwhile.
       // Voice chat's names include what was learned from the owner's own voice, so only the owner's recording says it is one.
       return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...(params.model !== undefined ? { model: params.model } : {}), ...(params.voice === true && options.from?.owner ? { voice: true } : {}) }, {
-        ...options, ...(options.from?.owner ? { stillMay: () => isOwners(node) } : {}),
-        as: (data) => asStillLearned(data, learned())
-      })
+        ...options, as: (data) => asStillLearned(data, learned())
+      }, () => personOf(node))
     case PHONE_SPEECH_METHODS.upload: {
       const upload = params.upload as string
       if (params.cancel) {
-        relay.cancelUpload(node, upload)
+        relay.cancelUpload(node, upload, () => personOf(node))
         return { ok: true, bytes: 0 }
       }
-      return relay.appendUpload(node, upload, params.at as number, Buffer.from(params.data as string, 'base64'), params.end === true)
+      return relay.appendUpload(node, upload, params.at as number, Buffer.from(params.data as string, 'base64'), params.end === true, () => personOf(node))
     }
     case PHONE_SPEECH_METHODS.speak:
       // The sound goes out only while the device listens, and the voice model reads one text at a time: work for a
@@ -275,12 +274,14 @@ async function handlePhoneSpeech(
  * never sends a request on (see `SpeechJobCaller`).
  * `isOwners`: whether the device is one of this computer's owner's; without it none is.
  * `learned`: the names Voice Learning has now.
+ * `personOf`: who has the device now. A recording ends when that changes, so one person's words never go out as another's.
  */
 export function phoneSpeechMethods(
   relay: SpeechRelay,
   isComputer: (node: string) => boolean = () => true,
   isOwners: (node: string) => boolean = () => false,
-  learned: () => readonly DictationVocabularyTerm[] = () => []
+  learned: () => readonly DictationVocabularyTerm[] = () => [],
+  personOf: (node: string) => string = (node) => (isOwners(node) ? 'owner' : 'other')
 ): Array<RpcMethod & { validate(params: unknown): unknown }> {
   return (
     Object.keys(PHONE_SPEECH_CAPABILITIES) as Array<keyof typeof PHONE_SPEECH_CAPABILITIES>
@@ -289,6 +290,6 @@ export function phoneSpeechMethods(
     ...PHONE_SPEECH_CAPABILITIES[method],
     validate: (params) => validatePhoneSpeechParams(method, params),
     handle: (params, context) =>
-      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context, isComputer, isOwners, learned)
+      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context, isComputer, isOwners, learned, personOf)
   }))
 }
