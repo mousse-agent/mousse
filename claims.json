@@ -130,6 +130,17 @@
       "expiresAt": "2026-12-26T02:50:20.328Z"
     },
     {
+      "task": "new-bot-local-model",
+      "session": "pc-0db3bc-45616d",
+      "machine": "pc-0db3bc",
+      "branch": "new-bot-local-model",
+      "paths": [
+        "src/mms/providers/local/LocalConnections.ts"
+      ],
+      "claimedAt": "2026-12-26T21:28:39.620Z",
+      "expiresAt": "2026-12-26T23:28:39.620Z"
+    },
+    {
       "task": "remote-devices-activity",
       "session": "pc-0db3bc-6bcf22",
       "machine": "pc-0db3bc",
