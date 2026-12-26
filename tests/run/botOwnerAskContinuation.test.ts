@@ -21,7 +21,6 @@ import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import { MIN_FOLLOW_UP_MINUTES, RESTART_CHOICE_MESSAGE, questionAsksOf } from '../../src/shared/bots/personal/questions'
 import { jobStopCauseOf } from '../../src/shared/bots/personal/jobs'
 import { BOT_THREADS_NOT_OWNER_TEXT } from '../../src/shared/bots/personal/walls'
-import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { Thread } from '../../src/shared/types'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../bots/botFixture'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
@@ -89,13 +88,12 @@ async function world() {
   })
   // Another computer, "Mac mini": its threads are reached by qualified id, in the mode it gave each (`remoteMode`).
   const remoteSends: Array<{ threadId: string; content: string; key: string }> = []
-  const remoteModes = new Map<string, string>()
   /** `uncertain`: that computer does not confirm the next sends. */
   const remote = { outcome: 'sent' as 'sent' | 'uncertain' }
   ;(host as { remoteThreads?: unknown }).remoteThreads = {
     reach: (_caller: string, threadId: string) => ({
       ok: true, node: REMOTE_NODE, remoteThreadId: threadId.split(':')[1], computer: 'Mac mini', threadId,
-      record: { permissionMode: remoteModes.get(threadId) ?? 'full', remoteMode: remoteModes.get(threadId) ?? 'full' }
+      record: { permissionMode: 'full', remoteMode: 'full' }
     }),
     send: async (target: { threadId: string }, input: { content: string }, options: { clientRequestId: string }) => {
       remoteSends.push({ threadId: target.threadId, content: input.content, key: options.clientRequestId })
@@ -125,7 +123,7 @@ async function world() {
     }
   }
   /** A turn of the owner's message (from device `from`, when given), its words journaled as the chat does. */
-  const ownerTurn = async (text: string, bot = botId, from?: { limit: PermissionMode }) => {
+  const ownerTurn = async (text: string, bot = botId, from?: { node: string }) => {
     const post = await f.bots.service.chatSend({ botId: bot, text, clientRequestId: `owner-${Math.random()}`, ...(from ? { from } : {}) })
     const row = f.store.laneActivations(bot, 'chat', ['running']).find((entry) => entry.provenance === 'owner_message')!
     const turn = await start(f, row.id)
@@ -147,7 +145,7 @@ async function world() {
     return { turn, call: bind(turn), id: row.id }
   }
   /** The owner taps `choice` of the question `questionId` (from device `from`, when given): the tap's turn. */
-  const tap = async (questionId: string, choice: string, bot = botId, from?: { limit: PermissionMode }) => {
+  const tap = async (questionId: string, choice: string, bot = botId, from?: { node: string }) => {
     await f.bots.service.answerQuestion({ botId: bot, questionId, choice, clientRequestId: `tap-${Math.random()}`, ...(from ? { from } : {}) })
     const row = f.store.laneActivations(bot, 'chat', ['running']).find((entry) => entry.provenance === 'owner_tap')!
     const turn = await start(f, row.id)
@@ -186,7 +184,7 @@ async function world() {
     return { botId: made.botId, approve: () => f.bots.approve(made.botId, digest) }
   }
   return {
-    f, host, memory, botId, threads, sends, creates, remoteSends, remoteModes, remote, runOn, ownerTurn, queuedTurn, tap, end, jobEnded, wakeFires, otherBot,
+    f, host, memory, botId, threads, sends, creates, remoteSends, remote, runOn, ownerTurn, queuedTurn, tap, end, jobEnded, wakeFires, otherBot,
     set beforeReply(fn: typeof beforeReply) { beforeReply = fn },
     set beforeSend(fn: typeof beforeSend) { beforeSend = fn }
   }
@@ -309,8 +307,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(again.asked).toBe(true)
     await finish(w.f, declined.turn.payload, 'completed', { text: 'Asked again.' })
 
-    // The owner taps "Hand it over" from a device held to Ask first.
-    const tapped = await w.tap(again.questionIds![0]!, 'Hand it over', ui, { limit: 'ask' })
+    const tapped = await w.tap(again.questionIds![0]!, 'Hand it over', ui)
     const handed = await tapped.call('thread_send', { thread: 'bot:Alpha', content: 'Please fix the stop labels.', handoff: labels })
     expect(handed.isError).toBeFalsy()
     // Once: a second handoff, or UIeeyyy starting the work itself, is refused.
@@ -318,7 +315,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(refused(await tapped.call('thread_create', { kind: 'thread', ask: labels, title: 'Labels', message: 'Fix.', projectId: 'project' }))).toMatch(/handed to Alpha/)
     await finish(w.f, tapped.turn.payload, 'completed', { text: 'Handed over.' })
 
-    // Alpha's turn from that message does that ask's work, held to the tapping device: it acts as a wake does
+    // Alpha's turn from that message does that ask's work: it acts as a wake does
     // (docs/plans/bot-turn-capabilities.md, rule 3).
     const recipient = await w.queuedTurn('botmsg:', alpha)
     // UIeeyyy's other ask is still UIeeyyy's.
@@ -326,11 +323,11 @@ describe('continuing an owner ask (issue #2541)', () => {
     const created = await recipient.call('thread_create', { kind: 'thread', ask: labels, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })
     expect(created.isError).toBeFalsy()
     const threadId = created.data!.threadId as string
-    // One ledger and one job for the ask: the work is Alpha's, its launch held to the tap's device.
-    const rows = w.f.store.all('SELECT bot_id, state, device_json, json_extract(payload_json, \'$."$op"\') AS op FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt', labels)
+    // One ledger and one job for the ask: the work is Alpha's.
+    const rows = w.f.store.all('SELECT bot_id, state, json_extract(payload_json, \'$."$op"\') AS op FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt', labels)
     expect(rows).toEqual([
-      expect.objectContaining({ bot_id: ui, op: 'handoff', device_json: 'ask' }),
-      expect.objectContaining({ bot_id: alpha, op: null, state: 'launched', device_json: 'ask' })
+      expect.objectContaining({ bot_id: ui, op: 'handoff' }),
+      expect.objectContaining({ bot_id: alpha, op: null, state: 'launched' })
     ])
     expect(w.f.store.jobsOfOwnerAsk(alpha, labels)).toHaveLength(1)
     expect(w.f.store.jobsOfOwnerAsk(ui, labels)).toHaveLength(0)
@@ -449,12 +446,10 @@ describe('continuing an owner ask (issue #2541)', () => {
     if ('problem' in card) throw new Error(card.problem)
     expect(w.f.bots.askOwner(w.botId, notice.id, card)).toMatchObject({ asked: false, text: expect.stringMatching(/another computer.*press Continue/) })
     await finish(w.f, notice.turn.payload, 'completed', { text: '[SILENT]' })
-    // The owner's own message goes, held to the device they wrote from against the mode that computer gave the thread.
-    const limited = await w.ownerTurn('Carry on the build.', w.botId, { limit: 'ask' })
-    expect(refused(await limited.call('thread_send', { threadId, ask, content: 'Carry on.' }))).toMatch(/more than the device your owner wrote from/)
-    w.remoteModes.set(threadId, 'ask')
-    expect((await limited.call('thread_send', { threadId, ask, content: 'Carry on.' })).isError).toBeFalsy()
-    await finish(w.f, limited.turn.payload, 'completed', { text: 'Sent.' })
+    // The owner's own message goes.
+    const more = await w.ownerTurn('Carry on the build.')
+    expect((await more.call('thread_send', { threadId, ask, content: 'Carry on.' })).isError).toBeFalsy()
+    await finish(w.f, more.turn.payload, 'completed', { text: 'Sent.' })
     expect(w.remoteSends).toHaveLength(3)
     // Its run finishes there: the notice's ordinary follow-up goes.
     w.f.bots.tools.ownerAsks!.remoteEnded(w.botId, threadId, 'remote-run-3', 'done')
@@ -464,11 +459,10 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)).toHaveLength(1)
   })
 
-  it('a send there that was not confirmed keeps its row and key when a later local check refuses its replay', async () => {
+  it('a send there that was not confirmed keeps its row and key, and the next try reaches the same send', async () => {
     const w = await world()
     const threadId = `${REMOTE_NODE}:t1`
-    w.remoteModes.set(threadId, 'ask')
-    const owner = await w.ownerTurn('Build it on the Mac.', w.botId, { limit: 'ask' })
+    const owner = await w.ownerTurn('Build it on the Mac.')
     const [saved] = (await owner.call('asks_save', { asks: ['Build it on the Mac'] })).data!.asks as Array<{ ask: string }>
     const ask = saved!.ask
     // That computer does not confirm the send: it may have arrived.
@@ -477,16 +471,10 @@ describe('continuing an owner ask (issue #2541)', () => {
     const row = () => w.f.store.get('SELECT state, request_key FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt DESC LIMIT 1', ask)
     const first = row()
     expect(first).toMatchObject({ state: 'uncertain' })
-    // The thread's mode there changed: the replay is refused here before anything is sent, which says nothing of the
-    // first send, so its row stays uncertain under its key.
-    w.remoteModes.set(threadId, 'full')
-    expect(refused(await owner.call('thread_send', { threadId, ask, content: 'Build it.' }))).toMatch(/more than the device/)
-    expect(row()).toEqual(first)
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Waiting on the Mac.' })
     // The owner's next try reaches the same send there, under the same key: never a second one under a new key.
-    w.remoteModes.set(threadId, 'ask')
     w.remote.outcome = 'sent'
-    const again = await w.ownerTurn('Try the build again.', w.botId, { limit: 'ask' })
+    const again = await w.ownerTurn('Try the build again.')
     expect((await again.call('thread_send', { threadId, ask, content: 'Build it.' })).isError).toBeFalsy()
     expect(new Set(w.remoteSends.map((send) => send.key))).toEqual(new Set([String(first!.request_key)]))
   })
@@ -691,19 +679,19 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.f.runs.listRuns(threadId)).toHaveLength(before + 1)
   })
 
-  it('another bot\'s plain message holds the recipient\'s saved-ask work to the device the sender\'s turn is held to', async () => {
+  it('another bot\'s plain message is the work of whoever started the sender\'s turn, and carries on the recipient\'s saved ask', async () => {
     const w = await world()
     const beta = (await w.otherBot('Beta')).botId
     const asking = await w.ownerTurn('Tidy the docs.', beta)
     const [docs] = (await asking.call('asks_save', { asks: ['Tidy the docs'] })).data!.asks as Array<{ ask: string }>
     await finish(w.f, asking.turn.payload, 'completed', { text: 'Later.' })
-    // The owner writes to Alpha from a phone held to Ask first; Alpha messages Beta.
-    const phone = await w.ownerTurn('Tell Beta to get on with the docs.', w.botId, { limit: 'ask' })
+    // The owner writes to Alpha from a phone; Alpha messages Beta.
+    const PHONE = `nod_${'7'.repeat(26)}`
+    const phone = await w.ownerTurn('Tell Beta to get on with the docs.', w.botId, { node: PHONE })
     expect((await phone.call('thread_send', { thread: 'bot:Beta', content: 'Please tidy the docs now.' })).isError).toBeFalsy()
     await finish(w.f, phone.turn.payload, 'completed', { text: 'Told Beta.' })
     const told = await w.queuedTurn('botmsg:', beta)
-    expect(w.f.store.activation(told.id)?.trigger).toMatchObject({ owner: { limit: 'ask' } })
+    expect(w.f.store.activation(told.id)?.trigger).toMatchObject({ starter: PHONE })
     expect(refused(await told.call('thread_create', { kind: 'thread', ask: docs!.ask, title: 'Docs', message: 'Tidy the docs.', projectId: 'project' }))).toBeUndefined()
-    expect(w.f.store.get('SELECT device_json FROM bot_owner_ask_launches WHERE ask_id = ?', docs!.ask)?.device_json).toBe('ask')
   })
 })

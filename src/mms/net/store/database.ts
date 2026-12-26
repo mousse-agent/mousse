@@ -20,6 +20,7 @@ import type { Clock } from '../contracts'
 import { systemClock } from '../clock'
 import { canonicalJson } from '../sync/codec'
 import { syncDirectory } from './directorySync'
+import { convertDevices } from './convertDevices'
 import { WAL_SIZE_LIMIT_BYTES, WalCheckpointer, type WalCheckpointStatus } from '../../data/walCheckpointer'
 
 export type StoreFault = (point: string) => void
@@ -73,7 +74,7 @@ function assertDatabaseFile(path: string): void {
     fail('forbidden', 'Net database is not an owned regular file.')
 }
 
-/** Keychain recovery may set the folder aside only after recognizing the database it holds. */
+/** Keychain recovery may set the folder aside only after recognizing the database it holds, one of the step before too. */
 export function assertNetSchemaBeforeMove(profileDir: string): void {
   const directory = netDirectory(profileDir, false)
   if (!directory) return
@@ -137,14 +138,21 @@ export class NetDatabase {
       this.database.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL')
       this.database.exec('BEGIN IMMEDIATE')
       try {
-        const initialize = checkSchema(this.database, wasEstablished)
+        const found = checkSchema(this.database, wasEstablished)
         const integrity = this.database.prepare('PRAGMA quick_check').all()
         if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok')
           fail('storage_corrupt', 'Net database failed its integrity check; recovery is required.')
-        if (initialize) {
-          this.database.exec(SCHEMA)
+        if (found === 'empty') {
+          this.database.exec(STEP_2 + STEP_3 + STEP_3_ENDS)
           this.database.exec(`PRAGMA user_version=${NET_SCHEMA_VERSION}`)
           this.checkpoint('database.initialize.beforeCommit')
+        } else if (found === 2) {
+          this.database.exec(STEP_3)
+          convertDevices(this.database)
+          this.database.exec(STEP_3_ENDS)
+          this.database.exec(`PRAGMA user_version=${NET_SCHEMA_VERSION}`)
+          checkSchema(this.database, true)
+          this.checkpoint('database.update.beforeCommit')
         }
         this.database.exec('COMMIT')
       } catch (error) {
@@ -404,9 +412,10 @@ export class NetDatabase {
 }
 
 /** Layout of the current Net tables, also used by databases that still hold retired metadata. */
-export const NET_SCHEMA_VERSION = 2
+export const NET_SCHEMA_VERSION = 3
 
-const SCHEMA = `
+/** The layout up to step 2. Never changed again: a new database is made by the steps an older one goes through. */
+const STEP_2 = `
 CREATE TABLE net_streams(id TEXT PRIMARY KEY, descriptor TEXT NOT NULL, space_id TEXT, kind TEXT NOT NULL, epoch INTEGER NOT NULL, head INTEGER NOT NULL, cursor INTEGER NOT NULL, retained INTEGER NOT NULL, active_generation TEXT NOT NULL) STRICT;
 CREATE TABLE net_generations(id TEXT PRIMARY KEY, stream TEXT NOT NULL REFERENCES net_streams(id), state TEXT NOT NULL, epoch INTEGER NOT NULL, through_seq INTEGER NOT NULL, projection INTEGER NOT NULL) STRICT;
 CREATE TABLE net_snapshot_progress(generation TEXT PRIMARY KEY REFERENCES net_generations(id) ON DELETE CASCADE, progress TEXT NOT NULL) STRICT;
@@ -437,6 +446,20 @@ CREATE TABLE net_update_rollout(singleton INTEGER PRIMARY KEY CHECK(singleton=1)
 CREATE TABLE net_authority_node_kinds(node TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('computer','phone')), authority TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 `
 
+/**
+ * Step 3: who somebody is decides what they may do here, not their device. A device in `net_node_person` is that person's;
+ * one of a person whose id is the device's own is nobody's yet, and may do what it could before there were people
+ * (`convertDevices`). A device in neither may do nothing.
+ */
+const STEP_3 = `
+CREATE TABLE net_person(id TEXT PRIMARY KEY, name TEXT NOT NULL, level TEXT NOT NULL CHECK(level IN ('off','read','full')), projects TEXT CHECK(projects IS NULL OR (level='read' AND json_valid(projects) AND json_type(projects)='array')), CHECK(id!='me' OR level='full')) STRICT;
+CREATE TABLE net_node_person(node TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES net_person(id)) STRICT;
+INSERT INTO net_person(id,name,level) VALUES('me','Me','full');
+ALTER TABLE bridge_audit ADD COLUMN person TEXT;
+`
+/** Once the devices are converted. */
+const STEP_3_ENDS = 'DROP TABLE net_node_policy;'
+
 function schemaVersion(database: DatabaseSync): number {
   return Number(database.prepare('PRAGMA user_version').get()!.user_version)
 }
@@ -459,33 +482,33 @@ function schemaSql(sql: string): string {
   return sql.replace(/^(CREATE TABLE )"([a-z_]+)"/, '$1$2')
 }
 
-let currentDefinitions: ReadonlyMap<string, string> | undefined
-function schemaDefinitions(): ReadonlyMap<string, string> {
-  if (!currentDefinitions) {
+const definitionsOf = new Map<number, ReadonlyMap<string, string>>()
+function schemaDefinitions(version: number): ReadonlyMap<string, string> {
+  let definitions = definitionsOf.get(version)
+  if (!definitions) {
     const reference = new DatabaseSync(':memory:')
     try {
-      reference.exec(SCHEMA)
-      currentDefinitions = new Map(
-        schemaObjects(reference).map((row) => [String(row.name), String(row.sql)])
-      )
+      reference.exec(version === 2 ? STEP_2 : STEP_2 + STEP_3 + STEP_3_ENDS)
+      definitions = new Map(schemaObjects(reference).map((row) => [String(row.name), String(row.sql)]))
+      definitionsOf.set(version, definitions)
     } finally {
       reference.close()
     }
   }
-  return currentDefinitions
+  return definitions
 }
 
-/** Returns true when the caller may create the schema in an empty file. */
-function checkSchema(database: DatabaseSync, established: boolean): boolean {
+/** The step a database is at, its layout checked; `empty` when the caller may create it. */
+function checkSchema(database: DatabaseSync, established: boolean): 'empty' | 2 | 3 {
   const version = schemaVersion(database)
   if (version > NET_SCHEMA_VERSION) fail('downgrade_unsupported', 'Net database has a newer schema.')
-  if (!established && isEmptySchema(database)) return true
-  if (version !== NET_SCHEMA_VERSION)
+  if (!established && isEmptySchema(database)) return 'empty'
+  if (version !== 2 && version !== NET_SCHEMA_VERSION)
     fail('unsupported_version', 'Net database has an unsupported schema version.')
 
   // Several services own additional tables in this file. Check the Net store's definitions without touching
   // their tables or any retired metadata, and before startup recovery can remove any staging rows.
-  const definitions = schemaDefinitions()
+  const definitions = schemaDefinitions(version)
   const found = new Map<string, string>()
   for (const row of schemaObjects(database)) {
     const name = String(row.name)
@@ -496,5 +519,5 @@ function checkSchema(database: DatabaseSync, established: boolean): boolean {
   for (const [name, sql] of definitions)
     if (found.get(name) !== sql)
       fail('unsupported_version', `Net database has an unsupported definition for ${name}.`)
-  return false
+  return version
 }

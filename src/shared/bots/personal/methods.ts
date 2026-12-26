@@ -7,7 +7,6 @@ import type { BotLook } from './look'
 import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
-import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
 import type { BotCardAnswer } from './questions'
 import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
 import type { BotForwardChange, BotSandboxServers } from './localServers'
@@ -83,24 +82,8 @@ export interface BotRunsOnChoices {
   imageProviders?: LlmProviderOption[]
   /** What the owner can add for the Images row to offer a model, while it offers none (its tooltip). */
   imagesMissing?: string
-  /**
-   * The service takes `access` on `bots.create`, saved before the bot is listed anywhere. Absent from an older service,
-   * which refuses the key, so the app sends none there.
-   */
-  reachOnCreate?: true
   /** The service takes `sandbox` on `bots.create` (New bot's Sandbox step). Absent from an older service, which refuses the key. */
   sandboxOnCreate?: true
-  /**
-   * The owner's last new bot is on every device: New bot's "All my devices" starts on. Absent otherwise, and from
-   * `bots.model.get`.
-   */
-  lastEveryDevice?: true
-  /**
-   * The owner's other devices (phones too), for New bot's Devices step: a new bot reaches this computer alone plus the
-   * ones ticked there, or every device. Absent when there are none, from `bots.model.get`,
-   * and from an older service.
-   */
-  devices?: BotDeviceChoice[]
 }
 
 /** A bot's rows as Runs on shows them: each a pick on an entry, or null (Talk: Pick a model; Work: Same as Talk). */
@@ -172,7 +155,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.reminders.restore', 'bots.schedules.setPaused', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.settings.undo', 'bots.questions.answer', 'bots.memory.edit',
   'bots.actions.answer', 'bots.chat.heard', 'bots.chat.voiceAnswer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
   'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward',
-  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.secrets.requests.list', 'bots.secrets.requests.answer', 'bots.secrets.requests.useSaved', 'bots.secrets.requests.decline', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip'] as const
+  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.secrets.requests.list', 'bots.secrets.requests.answer', 'bots.secrets.requests.useSaved', 'bots.secrets.requests.decline', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip', 'bots.private.set', 'bots.offers.set'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 /** How a bot's secret request was answered: under which name it was kept, or why nothing was, in words without the value. */
 export type BotSecretAnswered = { ok: true; name?: string } | { ok: false; code: 'not_found' | 'invalid' | 'not_saved'; error: string }
@@ -240,13 +223,11 @@ export interface BotsPersonalV2Api {
    * `slots`: the rows picked on New bot (#673), Talk and maybe Work, each a model on an entry among `bots.model.choices`'
    * `providers`. The service refuses unavailable picks with `model_unavailable`. Calls without slots leave the bot on
    * automatic model selection. `image`: the Images row (#1088), one of `imageProviders`' models; sent only to a
-   * service whose choices carry `imageProviders`. `access`: which devices reach the new bot (New bot's Devices step),
-   * saved before the bot is listed anywhere; sent only to a service whose choices carry `reachOnCreate`. Absent, or
-   * `all` from an older app, this computer alone. `node` (a window only): made on that other computer of the owner's,
-   * New bot's "Lives on", routed there; it always reaches this computer too. `sandbox`: New bot's Sandbox step, written with
+   * service whose choices carry `imageProviders`. `node` (a window only): made on that other computer of the owner's,
+   * New bot's "Lives on", routed there. `sandbox`: New bot's Sandbox step, written with
    * the bot so its first turn already runs under it; sent only to a service whose choices carry `sandboxOnCreate`.
    */
-  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[]; node?: string }; result: { bot: BotSummary } }
+  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; sandbox?: NewBotSandbox; extensions?: string[]; node?: string }; result: { bot: BotSummary } }
   'bots.get': { params: { botId: string }; result: BotDetail }
   /**
    * Renames the bot, changes its look, or (`description`) edits its prompt in About: the description it works under from
@@ -317,6 +298,10 @@ export interface BotsPersonalV2Api {
   'bots.secrets.requests.decline': { params: { botId: string; requestId: string }; result: BotSecretAnswered }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
+  /** A private bot is seen on its own computer alone; it takes no offered messages either. */
+  'bots.private.set': { params: { botId: string; private: boolean }; result: { bot: BotSummary } }
+  /** Whether the bot takes messages that bots of other computers offer it (`BotDetail.offers`): on its own computer only. */
+  'bots.offers.set': { params: { botId: string; open: boolean }; result: BotDetail }
   /** Archives now; everything is purged at `purgeAt` (30 days). */
   'bots.delete': { params: { botId: string }; result: { purgeAt: string } }
   'bots.chat.list': {
@@ -501,7 +486,7 @@ export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.r
  * (`bots.remote.appletState`). The main process's alone, as `applets.*` are: the window's request bridge does not offer them.
  */
 export const BOTS_ELSEWHERE_APPLET_METHODS = ['bots.remote.applet', 'bots.remote.appletState'] as const
-/** Another computer a new bot can live on: one where this computer has Full bot access. */
+/** Another computer a new bot can live on: one where this computer has Full. */
 export interface BotElsewhereComputer {
   node: string
   name: string
@@ -515,7 +500,7 @@ export interface BotElsewhereComputer {
 export type BotsElsewhereMethod = (typeof BOTS_ELSEWHERE_METHODS)[number] | (typeof BOTS_ELSEWHERE_APPLET_METHODS)[number]
 export interface BotsElsewhereApi {
   /**
-   * `computers`: the other computers where this one has Full bot access, for New bot's "Lives on" (offline ones marked,
+   * `computers`: the other computers where this one has Full, for New bot's "Lives on" (offline ones marked,
    * not offered). `allComputers`: every other paired computer with its online and Full-access state, for showing
    * multi-computer transfer options. Absent from an older service. `unavailable`: this service lists no other computer
    * right now (its Bridge is not running), so the lists are empty without meaning those computers have no bots.

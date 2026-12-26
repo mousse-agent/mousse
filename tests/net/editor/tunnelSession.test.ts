@@ -8,6 +8,8 @@ import { NetService, type NetDomainComposition } from '../../../src/mms/net/NetS
 import type { SshVerifier } from '../../../src/mms/net/editor/sshConfig'
 import { TunnelError, type ClientTunnel } from '../../../src/mms/net/editor/tunnel'
 import { NetError, newId, type NodeId } from '../../../src/shared/net'
+import type { Level } from '../../../src/shared/people'
+import { letThem, mine } from '../../access/people'
 import { KEY_A } from '../ssh/bed'
 
 const cleanups: Array<() => unknown> = []
@@ -144,8 +146,9 @@ async function pair(
     () => expect(laptop.status().peers).toContainEqual({ node: self, state: 'open' }),
     { timeout: 10_000 }
   )
-  const policy = (change: Record<string, unknown>) =>
-    owner.request('bridge.policy', { node: laptopNode, ...change })
+  /** The laptop is one of the owner's own; from the first call on it is somebody else's. */
+  mine(owner.runtime().people, laptopNode)
+  const may = (level: Level) => letThem(owner.runtime().people, laptopNode, level)
   const open = (signal?: AbortSignal) => laptop.openEditorTunnel(self, signal)
   const closes = () =>
     owner
@@ -159,7 +162,7 @@ async function pair(
     echo,
     self: { node: self },
     laptopNode,
-    policy,
+    may,
     open,
     closes,
     home,
@@ -177,20 +180,14 @@ async function echoed(tunnel: ClientTunnel, text = 'SSH-2.0-mousse'): Promise<vo
 describe('editor tunnels over a real session', () => {
   it.each([
     [
-      'the device is blocked',
+      'its person is turned Off',
       'blocked',
-      (t: Awaited<ReturnType<typeof pair>>) => t.policy({ blocked: true })
+      (t: Awaited<ReturnType<typeof pair>>) => t.may('off')
     ],
     [
-      'the editor switch goes off',
-      'editor_off',
-      (t: Awaited<ReturnType<typeof pair>>) => t.policy({ editor: false })
-    ],
-    [
-      'the owner’s switch for other computers goes off',
-      'setting_off',
-      (t: Awaited<ReturnType<typeof pair>>) =>
-        t.owner.request('bridge.workOnThreads', { enabled: false })
+      'its person may only read from now on',
+      'access_lost',
+      (t: Awaited<ReturnType<typeof pair>>) => t.may('read')
     ],
     [
       'the device loses "Works on threads"',
@@ -202,7 +199,6 @@ describe('editor tunnels over a real session', () => {
     'ends every tunnel of the device at once when %s',
     async (_name, ended, change) => {
       const t = await pair()
-      await t.policy({ editor: true })
       const tunnels = [(await t.open()).tunnel, (await t.open()).tunnel, (await t.open()).tunnel]
       for (const tunnel of tunnels) await echoed(tunnel)
       expect(t.echo.sockets.size).toBe(3)
@@ -227,7 +223,6 @@ describe('editor tunnels over a real session', () => {
 
   it('ends every tunnel, on both computers, when Net is turned off on the owner', async () => {
     const t = await pair()
-    await t.policy({ editor: true })
     const { tunnel } = await t.open()
     await echoed(tunnel)
     await t.owner.request('net.disable', {})
@@ -257,7 +252,6 @@ describe('editor tunnels over a real session', () => {
 describe('a computer from before tunnels', () => {
   it('is told `unsupported`, and nothing is sent on the tunnel lane or accepted from it', async () => {
     const t = await pair({ laptopOffers: false })
-    await t.policy({ editor: true })
     const sessionOf = (net: NetService) =>
       [
         ...(
@@ -305,17 +299,11 @@ describe('the check before an editor opens (net.editor.probe)', () => {
   it('says each refusal by its fixed reason, and a refusal of a permission never reaches the SSH server', async () => {
     const t = await pair()
 
-    // Off by default: the owner's own words for it, and nothing was sent to the SSH server.
-    expect(await probe(t)).toMatchObject({ ok: false, reason: 'editor_off' })
-    expect(t.echo.connections).toBe(0)
-
-    await t.policy({ blocked: true })
+    t.may('off')
     expect(await probe(t)).toMatchObject({ ok: false, reason: 'blocked' })
-    await t.policy({ blocked: false })
-
-    await t.owner.request('bridge.workOnThreads', { enabled: false })
-    expect(await probe(t)).toMatchObject({ ok: false, reason: 'setting_off' })
-    await t.owner.request('bridge.workOnThreads', { enabled: true })
+    t.may('read')
+    expect(await probe(t)).toMatchObject({ ok: false, reason: 'capability' })
+    t.may('full')
 
     await t.owner.request('bridge.setCaps', { node: t.laptopNode, caps: ['read', 'chat', 'write'] })
     expect(await probe(t)).toMatchObject({ ok: false, reason: 'capability' })
@@ -327,7 +315,7 @@ describe('the check before an editor opens (net.editor.probe)', () => {
     // None of the refusals above reached the SSH server.
     expect(t.echo.connections).toBe(0)
 
-    await t.policy({ editor: true })
+    t.may('full')
     await rm(t.keyFile)
     expect(await probe(t)).toMatchObject({ ok: false, reason: 'no_host_key' })
     await writeFile(t.keyFile, `${KEY_A.type} ${KEY_A.key} root@owner\n`)

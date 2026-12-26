@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { readStarter, type Starter } from '../../../shared/accessByPerson'
 import type { NodeId } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import {
@@ -30,6 +31,7 @@ const ROUTE_OF_KEY = 'carry-route-of:'
 const CARRIED_KEY = 'carried:'
 const MARK_KEY = 'carry-mark:'
 const TRY_KEY = 'carry-try:'
+const OWNER_KEY = 'carry-owner:'
 /** The answers by which the receiving computer refuses this one: not reaching the bot there, or a call it won't take. */
 const REFUSED_CODES: ReadonlySet<string> = new Set(['forbidden', 'computer_forbidden', 'stream_unknown', 'not_found', 'bot_not_found', 'bad_request', 'invalid_params', 'unauthorized'])
 
@@ -44,7 +46,9 @@ export interface CarrierMemory {
 /** A bot of another computer as a route names it to the computers it carries messages to. */
 interface Route { node: string; botId: string; name: string; at: string }
 /** One message this computer carried: from which bot to which, so only answers between those two go back. */
-interface Carried { fromNode: string; fromBot: string; toNode: string; toBot: string; at: string; replies: string[] }
+interface Carried { fromNode: string; fromBot: string; toNode: string; toBot: string; at: string; replies: string[]; starter: Starter }
+/** A message this computer sent to a bot of another one: who wrote it, and its words' digest (never the words). */
+interface OwnerSend { starter: Starter; words: string; at: string }
 /** What became of the owner's tag in a chat of a bot of another computer, as this computer carried it. */
 interface Mark { messageId: string; state: BotTagDelivery['state']; name: string; computer?: string; reason?: string; at: string; to?: { node: string; botId: string } }
 
@@ -75,6 +79,8 @@ function read<T>(value: string | undefined): T | undefined {
     return undefined
   }
 }
+
+const digest = (text: string): string => createHash('sha256').update(text.trim()).digest('hex')
 
 const nameKey = (name: string): string => name.replace(/\s+/g, ' ').trim().toLowerCase()
 
@@ -137,6 +143,44 @@ export class BotCarrier {
     })
   }
 
+  /** Messages on their way to a bot of another computer, by its chat: an item of that chat waits for their answer. */
+  private readonly onTheirWay = new Map<string, Set<Promise<void>>>()
+
+  /** `starter` sends bot `botId` of computer `node` a message from here; `answer` names it. Kept, so its tag is known as theirs. */
+  sending(node: string, botId: string, text: string, starter: Starter, answer: Promise<unknown>): void {
+    const chat = qualifyId(node, botId)
+    const waiting = this.onTheirWay.get(chat) ?? new Set()
+    const kept = answer.then((result) => {
+      const id = isRecord(result) && isRecord(result.message) ? result.message.id : undefined
+      const memory = this.options.memory()
+      if (typeof id !== 'string' || !memory) return
+      memory.set(`${OWNER_KEY}${chat}:${id}`, JSON.stringify({ starter, words: digest(text), at: new Date(this.now()).toISOString() } satisfies OwnerSend))
+      this.tidy(memory)
+    }).catch(() => undefined).finally(() => {
+      waiting.delete(kept)
+      if (!waiting.size) this.onTheirWay.delete(chat)
+    })
+    this.onTheirWay.set(chat, waiting.add(kept))
+  }
+
+  /**
+   * Who started what `input` asks to carry. A tag is of whoever sent its words from here, and so is what the bot writes in
+   * the turn of that message to the bot the tag went to; an answer is of whoever started the message it answers. Anything
+   * else is of the computer it was pulled from, which can't say more.
+   */
+  async starterOf({ node, from, item }: Parameters<BotCarrier['carry']>[0]): Promise<Starter> {
+    const chat = qualifyId(node, from.botId)
+    await Promise.all(this.onTheirWay.get(chat) ?? [])
+    const memory = this.options.memory()
+    if (item.kind === 'reply') {
+      const answered = read<Carried>(memory?.get(`${CARRIED_KEY}${item.replyTo}`))
+      return answered?.toNode === node && answered.toBot === from.botId ? readStarter(answered.starter) : readStarter(node)
+    }
+    const sent = item.messageId ? read<OwnerSend>(memory?.get(`${OWNER_KEY}${chat}:${item.messageId}`)) : undefined
+    const mine = sent && (item.toName === undefined ? sent.words === digest(item.text) : this.follows(node, from.botId, item.toName, item.messageId))
+    return mine ? readStarter(sent.starter) : readStarter(node)
+  }
+
   /** Whether `id` is a route this computer gave a bot: a reply to it is carried back here, never taken by a bot here. */
   isRoute(id: string | undefined): boolean {
     const memory = this.options.memory()
@@ -168,6 +212,10 @@ export class BotCarrier {
     for (const row of memory.list(CARRIED_KEY)) {
       const carried = read<Carried>(row.value)
       if (!carried || Date.parse(carried.at) < since) memory.drop(row.key)
+    }
+    for (const row of memory.list(OWNER_KEY)) {
+      const sent = read<OwnerSend>(row.value)
+      if (!sent || Date.parse(sent.at) < since) memory.drop(row.key)
     }
   }
 
@@ -344,7 +392,7 @@ export class BotCarrier {
     // Kept so the answers go back between these two bots alone (`carryReply`), and a message to a name follows the tag.
     // A reply is not kept: it can't be answered, so an exchange ends with the answers to the owner's tag.
     if (kind !== 'reply' && !memory.get(`${CARRIED_KEY}${item.id}`))
-      memory.set(`${CARRIED_KEY}${item.id}`, JSON.stringify({ fromNode: node, fromBot: from.botId, toNode: to.node, toBot: to.botId, at: new Date(this.now()).toISOString(), replies: [] } satisfies Carried))
+      memory.set(`${CARRIED_KEY}${item.id}`, JSON.stringify({ fromNode: node, fromBot: from.botId, toNode: to.node, toBot: to.botId, at: new Date(this.now()).toISOString(), replies: [], starter: await this.starterOf({ node, from, item }) } satisfies Carried))
     return { state: 'delivered' }
   }
 }

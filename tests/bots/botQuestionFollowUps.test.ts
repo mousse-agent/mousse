@@ -165,7 +165,7 @@ describe('a question that never follows up', () => {
 
   it.each([
     ['answered with a tap', 'answered', async (q: Awaited<ReturnType<typeof workAsks>>) => { await tap(q.questionId, 'Flat B') }],
-    ['withdrawn by Stop', 'withdrawn', async (q: Awaited<ReturnType<typeof workAsks>>) => { await f.bots.stopWork(botId, q.workId) }],
+    ['withdrawn by Stop', 'withdrawn', async (q: Awaited<ReturnType<typeof workAsks>>) => { await f.bots.stopWork(botId, q.workId, 'local') }],
     ['withdrawn when its bubble is forgotten', 'withdrawn', async (q: Awaited<ReturnType<typeof workAsks>>) => {
       const memory = memoryStore()
       memory.forget(botId, { refs: [journaled(memory, q.bubble, 'notice')], by: 'owner_ui' })

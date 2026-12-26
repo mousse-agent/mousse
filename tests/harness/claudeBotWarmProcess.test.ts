@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import type { ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
-import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { BOT_LIVE_IDLE_CLOSE_MS, ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import { FakeClaudeCli, resultFrame, SESSION, textDelta } from '../run/fakeClaudeCli'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
@@ -183,6 +183,25 @@ describe("a bot's warm chat process", () => {
     expect(service.releaseBotProcess('bot-home')).toBe(true)
     expect(cli.last.closed).toBe(true)
     expect(service.releaseBotProcess('bot-home')).toBe(false)
+  })
+
+  it('warm keeps an idle process for its full idle time from then, and starts no process or turn', async () => {
+    const { service, cli, lockedTurn, turn } = fixture()
+    await turn(lockedTurn())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      service.warm('bot-home')
+      vi.advanceTimersByTime(BOT_LIVE_IDLE_CLOSE_MS - 1000)
+      service.warm('bot-home')
+      vi.advanceTimersByTime(BOT_LIVE_IDLE_CLOSE_MS - 1000)
+      expect(cli.last.closed).toBe(false)
+      vi.advanceTimersByTime(1000)
+      expect(cli.last.closed).toBe(true)
+      service.warm('bot-home')
+      expect(cli.processes).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   // The process of the chat ended (idle), so a new warm one resumes its session and names another: it is closed there, its

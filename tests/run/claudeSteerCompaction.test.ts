@@ -63,7 +63,7 @@ describe('a steer while Claude Code cannot answer yet', () => {
     stops.push(d.stop)
     const thread = d.store.createThread('Steer')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    const first = d.orch.send('first', false, { threadId: thread.id, clientRequestId: 'turn-1' })
+    const first = d.orch.send('first', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' })
     await waitFor(() => cli.processes.length === 1 && cli.last.inputs.length === 1, 'the first prompt to be read')
     const claude = cli.last
     const prompt = claude.uuid(0)

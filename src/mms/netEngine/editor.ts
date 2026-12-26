@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
 import { validateWireMessage } from '../../shared/net/schemas'
-import { TUNNEL_NAMES } from '../../shared/net/accessClasses'
+import { TUNNEL_NAMES } from '../access/reachable'
 import type { TunnelKind, TunnelReason } from '../../shared/net/tunnel'
 import type { TunnelMessage } from '../../shared/net/wire'
 import type { SessionState, SessionTunnelPort, TunnelLink } from '../net/contracts'
@@ -374,5 +374,11 @@ export class EngineEditor {
   reconcile(): void {
     this.tunnels.reconcile()
     this.loopback.reconcile()
+  }
+
+  /** `node` is somebody else's now: what the person before had open from it ends, whatever the next one may do. */
+  handOver(node: NodeId): void {
+    this.tunnels.handOver(node)
+    this.loopback.handOver(node)
   }
 }

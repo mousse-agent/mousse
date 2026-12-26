@@ -1,6 +1,6 @@
 /**
  * The Devices screen asks this computer what another one did here: the audit in plain words, the "Always"
- * rules a person on it made (with Clear), and which turns of a thread it sent.
+ * rules a person on it made (with Clear).
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -38,7 +38,7 @@ async function owner(options: { onFirstProject?: (info: { node: NodeId; name: st
   new OwnerRoutes({
     services: f.mms,
     rpc: f.targetRpc,
-    policy: f.policy,
+    people: f.people,
     audit,
     track: (work) => work,
     deviceName: () => 'Hub caller',
@@ -93,11 +93,11 @@ describe('what a device did on this computer', () => {
     await ok('threads.rename', { threadId: thread.id, name: 'Renamed again' })
     await call('threads.rename', { threadId: 'missing', name: 'x' })
     const opened = await ok('projects.open', { path: repo() })
-    const refused = await call('projects.open', { path: f.targetPath })
+    const refused = await call('projects.open', { path: join(f.targetPath, 'missing') })
     expect(refused).toMatchObject({ ok: false, error: { code: 'project_refused' } })
     await ok('threads.get', { threadId: thread.id })
 
-    const activity = deviceActivityOf(sources(), f.callerNode)
+    const activity = deviceActivityOf(sources(), { node: f.callerNode })
     expect(Object.fromEntries(activity.counts.map((row) => [row.method, row.count]))).toMatchObject({
       'threads.rename': 2,
       'projects.open': 1
@@ -125,17 +125,17 @@ describe('what a device did on this computer', () => {
     expect(activity.reads.calls).toBeGreaterThanOrEqual(1)
     expect(activity.reads.hours.length).toBeGreaterThanOrEqual(1)
     // Another device has nothing of it.
-    expect(deviceActivityOf(sources(), newId('node') as never)).toMatchObject({ counts: [], refused: 0, entries: [] })
+    expect(deviceActivityOf(sources(), { node: newId('node') as never })).toMatchObject({ counts: [], refused: 0, entries: [] })
   }, 120_000)
 })
 
 describe('a refused row', () => {
   it.each([
-    ['files.read', 'blocked', 'Refused: Blocked'],
-    ['view.thread', 'blocked', 'Refused: Blocked'],
-    ['pty.write', 'policy_denied', 'Refused: Policy denied'],
+    ['files.read', 'off', 'Refused: Off'],
+    ['view.thread', 'off', 'Refused: Off'],
+    ['pty.write', 'some_code', 'Refused: Some code'],
     ['threads.rename', 'thread_not_found', 'Refused: The thread was gone (tried: renamed a thread)'],
-    ['editor.open', 'editor_off', 'Refused: Editor connections are off for the device (tried: opened its editor here)']
+    ['editor.open', 'capability', 'Refused: Read-only (tried: opened its editor here)']
   ])('%s, %s: %s', (method, outcome, words) => {
     expect(describeActivityEntry({ method, outcome, kind: 'refused' })).toBe(words)
   })
@@ -152,7 +152,7 @@ describe('the "Always" rules a device made', () => {
     rule(f, thread.id, 'mine', { kind: 'user', via: 'gui' })
     rule(f, thread.id, 'theirs', { kind: 'user', via: 'bridge', node: newId('node') })
 
-    const listed = deviceActivityOf(sources(), f.callerNode).rules
+    const listed = deviceActivityOf(sources(), { node: f.callerNode }).rules
     expect(listed.map((row) => [row.threadName, row.rule.id, row.rule.summary]).sort()).toEqual([
       ['More rules', 'fp-device-c', 'run device-c'],
       ['Rules', 'fp-device-a', 'run device-a'],
@@ -204,8 +204,6 @@ describe('the Devices screen requests', () => {
     // A rule is named by its thread and its id together.
     expect(() => validateActivityParams('bridge.clearDeviceRules', { node, ruleId: 'r' })).toThrow()
     expect(() => validateActivityParams('bridge.clearDeviceRules', { node, threadId: 't' })).toThrow()
-    expect(validateActivityParams('bridge.messageSenders', { threadId: 't' })).toEqual({ threadId: 't' })
-    expect(() => validateActivityParams('bridge.messageSenders', { threadId: '' })).toThrow()
     expect(() => validateActivityParams('bridge.hub.get' as never, {})).toThrow()
   })
 })

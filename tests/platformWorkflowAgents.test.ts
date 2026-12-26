@@ -8,6 +8,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { MmsWorkflowAgents } from '../src/mms/platform/MmsWorkflowAgents'
 import { defaultAgentSettings } from '../src/shared/agents/defaults'
+import { permissionModeFixed } from '../src/shared/permissionMode'
 import type { ExecutionActor, ExecutionContext, ExecutionPolicyLayer, ExecutionPolicySnapshot } from '../src/shared/execution/types'
 import type { StartWorkflowRequest, WorkflowBundle, WorkflowRunManifest } from '../src/shared/workflows'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
@@ -246,6 +247,40 @@ describe('production workflow Agent/Instruction adapter', () => {
       expect(snapshot.result).toEqual({ summary: 'user-ok' })
       expect(JSON.stringify(f.captured[0])).toContain('PINNED_SYSTEM')
       expect(JSON.stringify(f.captured[0])).not.toContain('CHANGED_DRAFT')
+    } finally { await f.close() }
+  }, 30_000)
+
+  /** Starts a workflow with one agent of its own, from the command line, in the fixture's empty thread; new threads start in Full. */
+  const startInEmptyThread = async (f: Fixture) => {
+    f.services.settings.set({ permissions: { ...f.services.settings.get().permissions, defaultMode: 'full' } })
+    f.outputs.push(providerResponse([{ type: 'text', text: '{"summary":"ok"}' }], 'stop'))
+    const created = f.services.platform.agentDefinitions.createDraft({ settings: agentSettings('Own Rules', f.modelRef), systemPrompt: 'OWN' })
+    f.services.platform.agentDefinitions.publish(created.id, created.draftHash)
+    const record = publishWorkflow(f, { id: 'agent', type: 'agent', version: 1, config: { agent: { kind: 'user', definitionId: created.id }, instructions: 'Return a summary' } })
+    return f.services.platform.workflowRuns.start({
+      profileId: f.alice.id, definitionId: record.definitionId, requestId: randomUUID(), input: {}, threadId: f.thread.id
+    }, { source: 'cli', connectionId: 'cli', starter: 'local' })
+  }
+
+  it('fixes the mode of an empty thread it is started in, and runs in that', async () => {
+    const f = await fixture()
+    try {
+      expect(permissionModeFixed(f.services.threads.getThread(f.thread.id)!)).toBe(false)
+      const started = await startInEmptyThread(f)
+      const target = f.services.threads.getThread(f.thread.id)!
+      expect(permissionModeFixed(target)).toBe(true)
+      expect([started.manifest.permissionMode, target.permissionMode]).toEqual(['full', 'full'])
+      await waitState(f, started.manifest.runId, 'succeeded')
+    } finally { await f.close() }
+  }, 30_000)
+
+  it('saves the thread of an agent with its own definition in the mode its turn runs in', async () => {
+    const f = await fixture()
+    try {
+      await waitState(f, (await startInEmptyThread(f)).manifest.runId, 'succeeded')
+      const own = f.services.threads.listAllThreads().find((thread) => thread.name.startsWith('Workflow agent ') && thread.id !== f.thread.id)!
+      const run = f.services.runEngine.listRuns(own.id).at(-1)!
+      expect(own.permissionMode).toBe(f.services.runEngine.bindingForRun(run.runId)!.policy.permissionMode)
     } finally { await f.close() }
   }, 30_000)
 

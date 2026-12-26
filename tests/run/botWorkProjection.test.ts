@@ -40,11 +40,11 @@ describe('a bot work\'s projection beside ordinary threads, with no bots here', 
     expect(engine.delegations.listForParentThread('home')).toEqual([])
     expect(engine.delegations.listForChildThread('work')).toEqual([])
     // A Stop for the work with no bots here has nowhere to go, and a Stop of its thread leaves the row alone.
-    expect(await engine.stopBotWork('work')).toBe('no_port')
+    expect(await engine.stopBotWork('work', { starter: 'local' })).toBe('no_port')
     expect(engine.noteBotWork('work', 'Only cordless ones.')).toBe('no_port')
     engine.stopSubtree({ threadId: 'work', reason: 'user' })
     // An ordinary thread is never a bot work's.
-    expect(await engine.stopBotWork('parent')).toBeNull()
+    expect(await engine.stopBotWork('parent', { starter: 'local' })).toBeNull()
     expect(botWorkInto(store, 'work')).toMatchObject({ status: 'running', result: null })
     expect(store.db.statement("SELECT COUNT(*) AS n FROM inbox WHERE thread_id IN ('home', 'work')").get()!.n).toBe(0)
   })

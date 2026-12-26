@@ -1,30 +1,23 @@
-import type { BotForDevice } from '../../../../shared/bots/personal/deviceAccess'
 import type { RemoteDevice, RemoteDevicesView, RemoteLink } from '../../../../shared/bridge/remoteDevices'
 import type { DeviceAccess } from '../../../../shared/netEngine/deviceAccess'
 import { linkState, type LinkState } from '../../../../shared/netEngine/deviceState'
 import { groupedId } from '../../../../shared/netEngine/local'
-import type { BridgeNodePolicy } from '../../../../shared/net/local'
 import { connectedHere, connectStep, isIncompatible, lastSeenLabel, routeDetails, versionTag, type Device } from '../../../lib/netDevices'
 import { needsLook } from './diagnostics'
+import { levelThere } from '../../../lib/levelThere'
 import { pairFix, pairLine, STALE_MS, type PairFix, type PairLine, type Tone, type Tried } from './pairState'
 import { HERE, type Place } from './place'
 import type { PairWay } from '../../../../shared/netEngine/pairWays'
 import { platformWord, shortVersion, versionStep } from './versions'
 
-/** Whether this computer can use the device. */
-export type OutSide = 'on' | 'never'
-/** Whether the device can use this computer: on, turned off here (its settings are kept), or never let in. */
-export type InSide = 'on' | 'blocked' | 'never'
+/** Whether one of the two can use the other. */
+export type Usable = 'on' | 'never'
 
-function outSide(there: NonNullable<DeviceAccess['there']>): OutSide {
-  const level = there.kind === 'level' ? there.level : there.kind === 'offline' || there.kind === 'reading' ? there.last : undefined
-  return level === 'none' || (there.kind === 'unavailable' && there.why === 'one_way') ? 'never' : 'on'
-}
+const outSide = (there: NonNullable<DeviceAccess['there']>): Usable =>
+  levelThere(there) === 'off' || (there.kind === 'unavailable' && there.why === 'one_way') ? 'never' : 'on'
 
-const inSide = ({ level, kept }: DeviceAccess['here']): InSide => (level !== 'none' ? 'on' : kept ? 'blocked' : 'never')
-
-/** What the page reads of a device's row among the computers: its version beside that computer's, and its access. */
-export type DeviceRow = Pick<Device, 'version' | 'platform' | 'lastSeenAt' | 'olderThanThis' | 'newerThanThis' | 'otherChannel' | 'update' | 'policy'>
+/** What the page reads of a device's row among the computers: its version beside that computer's. */
+export type DeviceRow = Pick<Device, 'version' | 'platform' | 'lastSeenAt' | 'olderThanThis' | 'newerThanThis' | 'otherChannel' | 'update'>
 
 /** One device as the page shows it, worked out from its pairing every time and never stored. */
 export interface DeviceView {
@@ -51,22 +44,14 @@ export interface DeviceView {
   shortId?: string
   /** It came with the owner's Mousse ID. */
   fromAccount: boolean
-  /** Whether it can use this computer, and what for. */
-  inside: InSide
-  policy?: BridgeNodePolicy
+  /** Whether it can use this computer. What for is said by whose it is (`people.ts`). */
+  inside: Usable
   /** Whether this computer can use it; undefined for a phone, which nothing can be used on. */
-  outside?: OutSide
+  outside?: Usable
   online: boolean
   line: PairLine
   fix?: PairFix
   ways: PairWay[]
-  /**
-   * On another computer's page: which of its bots the device can use, `fixed` for this computer itself, whose own can't be
-   * set from here. This computer's own page reads them for the device that is open (`useDeviceBots`).
-   */
-  bots?: { list: readonly BotForDevice[]; fixed: boolean }
-  /** That computer says only whether the device is connected, not how. */
-  waysUnsaid?: true
   /** Not seen for so long that it may not be needed any more. */
   stale: boolean
   /** This computer can remove it. A device of the old networking is removed by the computer that keeps its list. */
@@ -102,23 +87,20 @@ export interface PairingFacts {
   device: RemoteLink & { node: string; name: string; realName?: string }
   /** Other pairings with the same device. */
   others: string[]
-  /** None where that computer doesn't say them. */
-  ways?: PairWay[]
+  ways: PairWay[]
   tried?: Tried
-  policy?: BridgeNodePolicy
 }
 
 /** A device paired on the new networking. `row` is its entry among the computers, where it has one. */
 export function engineView(
-  { device, others, ways: said, tried, policy }: PairingFacts,
+  { device, others, ways, tried }: PairingFacts,
   row: DeviceRow | undefined,
   { current, now, place }: { current?: string; now: number; place: Place }
 ): DeviceView {
-  const ways = said ?? []
   const state = linkState(device, !ways.length && !!device.waysOff?.length)
   const phone = device.deviceKind === 'phone'
   const version = versionOf(row, device.name, current, place)
-  const line = pairLine(device, state, said, { lastSeenAt: row?.lastSeenAt, now, tried, place })
+  const line = pairLine(device, state, ways, { lastSeenAt: row?.lastSeenAt, now, tried, place })
   const fix = pairFix(device, state, place, version.behind)
   const platform = platformWord(row?.platform)
   return {
@@ -132,14 +114,12 @@ export function engineView(
     ...version,
     ...(device.shortId ? { shortId: groupedId(device.shortId) } : {}),
     fromAccount: !!device.fromAccount || !!device.automaticComputer,
-    inside: inSide(device.access.here),
-    ...(policy ? { policy } : {}),
+    inside: device.access.here.level === 'off' ? 'never' : 'on',
     ...(device.access.there ? { outside: outSide(device.access.there) } : {}),
     online: state.kind === 'connected',
     line: fix ? { tone: 'warn', text: fix.title, detail: fix.text } : line,
     ...(fix ? { fix } : {}),
     ways,
-    ...(said ? {} : { waysUnsaid: true as const }),
     removable: true,
     stale: state.kind === 'offline' && row?.lastSeenAt !== undefined && now - row.lastSeenAt > STALE_MS,
     ...(row?.lastSeenAt !== undefined ? { lastSeenAt: row.lastSeenAt } : {}),
@@ -150,20 +130,14 @@ export function engineView(
 
 /**
  * A device of another computer's page (`list`), as that computer's own page shows it. One of the old networking comes
- * without a pairing: only its name, version, access and whether it's connected.
+ * without a pairing: only its name, its version and whether it's connected.
  */
-export function remoteView(item: RemoteDevice, list: RemoteDevicesView, place: Place, now: number): DeviceView {
+export function remoteView(item: RemoteDevice, list: RemoteDevicesView, place: Place, mayChange: boolean, now: number): DeviceView {
   const at = { current: list.about.version, now, place }
-  const { device: node, name, others, policy, link, ways, tried } = item
-  const on = item.bots && new Set(item.bots.on)
-  const bots = on && list.bots ? { bots: { list: list.bots.map((bot) => ({ ...bot, on: on.has(bot.botId) })), fixed: !!item.caller } } : {}
-  if (link)
-    return {
-      ...bots,
-      ...engineView({ device: { ...link, node, name }, others, ways, tried, policy }, item, at),
-      removable: !!item.removable
-    }
-  return { ...bots, ...legacyView({ ...item, node, state: item.online ? 'open' : 'closed' }, { ...at, keepsList: !!item.removable }) }
+  const { device: node, name, others, link, ways = [], tried } = item
+  const removable = mayChange && !!item.removable
+  if (link) return { ...engineView({ device: { ...link, node, name }, others, ways, tried }, item, at), removable }
+  return legacyView({ ...item, node, state: item.online ? 'open' : 'closed' }, { ...at, keepsList: removable })
 }
 
 /** What the page reads of a device of the old networking. */
@@ -206,8 +180,7 @@ export function legacyView(
     ...(platform ? { platform } : {}),
     ...versionOf(device, device.name, current, place),
     fromAccount: false,
-    inside: device.policy?.blocked ? 'blocked' : 'on',
-    ...(device.policy ? { policy: device.policy } : {}),
+    inside: 'on',
     ...(phone ? {} : { outside: 'on' as const }),
     online,
     line,

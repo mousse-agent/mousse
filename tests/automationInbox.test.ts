@@ -170,8 +170,9 @@ describe('the draft tool in an ordinary chat', () => {
       resume: (id, starter) => scheduler.resumeJob(id, starter),
       projects: () => [{ id: 'p1', name: 'mousse' }],
       thread: (id) => threads.get(id),
-      personCeiling: () => 'accept_edits',
-      reuseThread: (jobId) => ({ id: `thread-for-${jobId}` }),
+      threadMode: () => 'accept_edits',
+      jobRefusal: () => undefined,
+      reuseThread: (job) => ({ id: `thread-for-${job.id}` }),
       meta: { get: (jobId) => runs.meta(jobId), set: (jobId, meta) => runs.setMeta(jobId, meta), move: (from, to) => runs.moveMeta(from, to) }
     })
   }

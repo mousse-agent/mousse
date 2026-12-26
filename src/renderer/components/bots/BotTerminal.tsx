@@ -5,6 +5,7 @@ import { UNKNOWN_COMPUTER_NAME, isOtherComputer, useComputers } from '../../lib/
 import { attachBotTerminal, botTerminalHome, useBotTerminals, type BotTerminal } from '../../stores/botTerminalsStore'
 import { Select, type SelectOption } from '../ui/Select'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { AskFullButton } from '../AskFullButton'
 
 /**
  * A bot's Terminal view in its side panel: a thin bar (the computer the shell runs on, and the bot's folder there) over
@@ -131,9 +132,12 @@ function BotTerminalNotice({ terminal, name, pinned }: { terminal: BotTerminal; 
       break
     case 'denied':
       // That computer decides who may open a terminal there.
-      line = <p title={`Allow it in Settings → Devices on ${name}`}>{name} doesn’t allow terminals from this computer</p>
-      // Once it is allowed there, the same tab tries again; the picker moves it to another computer.
-      button = action('Retry', () => store.restart(terminal.id))
+      line = <p>A terminal needs Full on {name}</p>
+      // Once it is given there, the same tab tries again; the picker moves it to another computer.
+      button = <>
+        {terminal.node && <AskFullButton node={terminal.node} className="settings-btn bot-terminal-action" />}
+        {action('Retry', () => store.restart(terminal.id))}
+      </>
       break
     case 'update':
       line = <p>Update Mousse on {name} to open a terminal there</p>

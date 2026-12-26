@@ -1,6 +1,7 @@
 import { watchThreadQuestions } from './watchThreadQuestions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { UIMessage } from 'ai'
+import type { TurnSenders } from '../chat/adapters/mousseToUI'
 import type { PendingUserQuestions, QuestionAnswerOutcome, ThreadApprovalRequest } from '../../shared/types'
 import {
   permissionRequestOptions,
@@ -21,6 +22,7 @@ function answerOf(pending: PendingUserQuestions, optionId: string): LocalPermiss
 /** The first waiting request this window can answer: what the composer's cue and the approval commands act on. */
 export interface CurrentPermissionRequest {
   requestId: string
+  runId?: string
   prompt: string
   action: PermissionRequestData['action']
   controls: PermissionRequestControls
@@ -42,7 +44,7 @@ export function usePermissionRequests(
   controls: Readonly<Record<string, PermissionRequestControls>>
   waiting: boolean
   current: CurrentPermissionRequest | null
-  place: (messages: UIMessage[]) => UIMessage[]
+  place: (messages: UIMessage[], senders?: TurnSenders) => UIMessage[]
 } {
   const [waiting, setWaiting] = useState<PendingUserQuestions[]>([])
   const [saved, setSaved] = useState<ThreadApprovalRequest[]>([])
@@ -177,17 +179,19 @@ export function usePermissionRequests(
   const current = useMemo((): CurrentPermissionRequest | null => {
     const first = waiting.find((pending) => controls[pending.requestId])
     if (!first) return null
+    const row = saved.find((request) => request.requestId === first.requestId)
     return {
       requestId: first.requestId,
-      prompt: saved.find((request) => request.requestId === first.requestId)?.prompt ?? first.questions[0]!.prompt,
-      action: saved.find((request) => request.requestId === first.requestId)?.action ?? 'tool',
+      ...(row?.runId ? { runId: row.runId } : {}),
+      prompt: row?.prompt ?? first.questions[0]!.prompt,
+      action: row?.action ?? 'tool',
       controls: controls[first.requestId]!,
       inView: Boolean(inView[first.requestId])
     }
   }, [waiting, saved, controls, inView])
 
   const place = useCallback(
-    (messages: UIMessage[]) => withPermissionRequests(messages, saved, waiting, answered),
+    (messages: UIMessage[], senders?: TurnSenders) => withPermissionRequests(messages, saved, waiting, answered, senders),
     [saved, waiting, answered]
   )
 

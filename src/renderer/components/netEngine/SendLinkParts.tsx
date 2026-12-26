@@ -8,7 +8,8 @@ import {
 } from 'react'
 import type { NetEngineJoinPreview, NetEngineLinkJoin, NetEngineStatus } from '../../../shared/netEngine/local'
 import { ROUTE_WORDS } from './engineRows'
-import { AlsoLet } from './pairingParts'
+import { usePage } from './page/pageApi'
+import { useWhose } from './page/Whose'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
 import { Checkbox } from '../ui/Tick'
 
@@ -19,8 +20,8 @@ const triesLeft = (left: number): string => (left === 1 ? '1 try left' : `${left
 
 /**
  * Enter link (§5.3): the link, read here before anything is dialled (a decode error says the link is damaged);
- * the consent with the destinations it will contact and "Also let it use this computer", unticked (how it
- * reaches this computer, and other ways to, under it once ticked); then the code, typed in six boxes while the join waits for it.
+ * the consent with the destinations it will contact and whose it is (how it reaches this computer, and other ways to,
+ * under it when that lets it in); then the code, typed in six boxes while the join waits for it.
  */
 export function EnterLinkPanel({
   status,
@@ -36,7 +37,7 @@ export function EnterLinkPanel({
   const [text, setText] = useState(initialLink ?? '')
   const [preview, setPreview] = useState<NetEngineJoinPreview & { link: string }>()
   const [share, setShare] = useState<string[]>([])
-  const [back, setBack] = useState(false)
+  const { question, whose, letsIn } = useWhose(usePage().people, busy)
   const [joining, setJoining] = useState(false)
 
   const read = async (link: string) => {
@@ -65,8 +66,8 @@ export function EnterLinkPanel({
     const answer = await call('netEngine.join', {
       ticket: preview.link,
       arrival: 'link',
-      back,
-      ...(back && share.length ? { share } : {})
+      whose,
+      ...(letsIn && share.length ? { share } : {})
     })
     setJoining(false)
     if (answer) onJoined()
@@ -92,19 +93,11 @@ export function EnterLinkPanel({
     return (
       <div className="engine-confirm">
         <p>Use {preview.name || 'the computer in this link'} from here?</p>
-        <AlsoLet
-          name={name}
-          checked={back}
-          disabled={busy}
-          onChange={(next) => {
-            setBack(next)
-            if (!next) setShare([])
-          }}
-        />
+        {question}
         <JoinRoutes
           preview={preview}
           name={name}
-          back={back}
+          back={letsIn}
           share={share}
           onShare={(route, on) =>
             setShare((list) => (on ? [...list, route] : list.filter((item) => item !== route)))
@@ -114,7 +107,7 @@ export function EnterLinkPanel({
           <button
             type="button"
             className="settings-btn ui-btn-primary"
-            disabled={busy}
+            disabled={busy || whose === undefined}
             onClick={() => void connect()}
           >
             Connect
@@ -261,7 +254,7 @@ export function CodeEntry({ join }: { join: NetEngineLinkJoin }) {
 
 /**
  * The Connect dialog's routes (1b §1.3): every destination the ticket names, with its class (Connect approves
- * them). With "Also let" ticked (`back`), the line that says how the other computer reaches this one: the same way,
+ * them). When it may use this computer (`back`), the line that says how the other computer reaches this one: the same way,
  * its routes of the link's kinds going with the pairback; this computer's routes of other kinds are unticked boxes
  * under "Other ways to reach this computer".
  */
@@ -275,7 +268,7 @@ export function JoinRoutes({
   preview: NetEngineJoinPreview
   /** The other computer's name, for the line on how it reaches this one. */
   name: string
-  /** "Also let" is ticked: it may use this computer, so it needs a way to reach it. */
+  /** It may use this computer, so it needs a way to reach it. */
   back: boolean
   share: string[]
   onShare: (route: string, on: boolean) => void

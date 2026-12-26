@@ -12,7 +12,7 @@
  * - a saved password is for a message whose sender's turn the owner began, and not for a turn that also took in another
  * - news: the sender hears that the other bot asked the owner, then that it answered
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
@@ -89,6 +89,8 @@ describe('a message from one of the owner\'s own bots', () => {
 })
 
 it('a turn reads a saved password only when the owner began every turn whose message it took in', async () => {
+  // The thread's own turn was started here, as the owner's.
+  vi.spyOn(f.bots as unknown as { threadStarter(): string }, 'threadStarter').mockReturnValue('local')
   await f.bots.threadMessage(plusy, 'thread-1', { message: 'Ask Alpha for the password.', title: 'Lab', requestKey: 'k1', tagged: true })
   const outside = await turnOf(plusy, 'threadmsg:')
   const owner = await chat(plusy, 'Ask Alpha to open the statement.', 'm1')

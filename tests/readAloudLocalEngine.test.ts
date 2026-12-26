@@ -319,6 +319,108 @@ describe('warming a model before voice mode reads', () => {
   })
 })
 
+describe('how long a voice stays loaded', () => {
+  const MINUTE = 60_000
+
+  it('is five minutes after voice chat ends, and a new voice chat meanwhile reuses it', async () => {
+    const end = engine.holdLocalEngine('kokoro-82m')
+    await answerAll()
+    await vi.advanceTimersByTimeAsync(30 * MINUTE)
+    end()
+    await vi.advanceTimersByTimeAsync(4 * MINUTE)
+    const endAgain = engine.holdLocalEngine('kokoro-82m')
+    await answerAll()
+    await vi.advanceTimersByTimeAsync(10 * MINUTE)
+    expect(engines.map((entry) => entry.terminated)).toEqual([0])
+    endAgain()
+    await vi.advanceTimersByTimeAsync(5 * MINUTE - 1)
+    expect(engines[0].terminated).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(engines[0].terminated).toBe(1)
+  })
+
+  /** A voice chat's reply that stays open, on a voice that cannot stop a segment it computes. */
+  const reply = (controller: AbortController) =>
+    engine.speakWithLocalStream('supertonic-3', (async function* () {
+      yield { text: SHORT }
+      await new Promise(() => undefined)
+    })(), { signal: controller.signal, onPlaying: vi.fn(), voice: undefined, speed: () => 1, pause: new PauseGate(), onLevels: () => undefined })
+
+  it('starts again on a fresh, warmed voice when voice chat ends in the middle of a sentence, so the next one never waits for that', async () => {
+    const end = engine.holdLocalEngine('supertonic-3')
+    await answerAll()
+    const stop = new AbortController()
+    const spoken = reply(stop)
+    await flush()
+    const old = engines.filter((entry) => entry.speakRequests().some((request) => request.text !== 'Hi.'))
+    expect(old).toHaveLength(1)
+    stop.abort()
+    await spoken
+    expect(old[0].terminated).toBe(0)
+    end()
+    expect(old[0].terminated).toBe(1)
+    const live = engines.filter((entry) => !entry.terminated)
+    expect(live).toHaveLength(engines.length - 1)
+    expect(live.length).toBeGreaterThan(0)
+    expect(live.every((entry) => entry.speakRequests()[0]?.text === 'Hi.')).toBe(true)
+    await answerAll()
+    await vi.advanceTimersByTimeAsync(5 * MINUTE - 1)
+    expect(live.map((entry) => entry.terminated)).toEqual(live.map(() => 0))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(live.map((entry) => entry.terminated)).toEqual(live.map(() => 1))
+  })
+
+  it('leaves the voice alone that was loaded after this one was dropped', async () => {
+    const end = engine.holdLocalEngine('kokoro-82m', 'af_heart')
+    await answerAll()
+    engine.disposeLocalEngine()
+    const endNew = engine.holdLocalEngine('kokoro-82m', 'bm_george')
+    await answerAll()
+    end()
+    await answerAll()
+    expect(engines).toHaveLength(2)
+    expect(engines[1].speakRequests().map((request) => request.voice)).toEqual(['bm_george'])
+    endNew()
+  })
+
+  it('keeps the voice when a reply was interrupted but the voice has read on since', async () => {
+    const end = engine.holdLocalEngine('supertonic-3')
+    await answerAll()
+    const stop = new AbortController()
+    const spoken = reply(stop)
+    await flush()
+    stop.abort()
+    await spoken
+    const next = new AbortController()
+    const after = reply(next)
+    await answerAll()
+    next.abort()
+    await after
+    end()
+    expect(engines.map((entry) => entry.terminated)).toEqual(engines.map(() => 0))
+  })
+
+  it('is five minutes after the last warm-up from a phone', async () => {
+    engine.warmLocalEngine('kokoro-82m')
+    await answerAll()
+    await vi.advanceTimersByTimeAsync(4 * MINUTE)
+    engine.warmLocalEngine('kokoro-82m')
+    await vi.advanceTimersByTimeAsync(4 * MINUTE)
+    expect(engines.map((entry) => entry.terminated)).toEqual([0])
+    await vi.advanceTimersByTimeAsync(MINUTE + 1)
+    expect(engines[0].terminated).toBe(1)
+  })
+
+  it('ends at once when another voice model is wanted, so two never stay loaded', async () => {
+    const end = engine.holdLocalEngine('kokoro-82m')
+    await answerAll()
+    end()
+    engine.warmLocalEngine('supertonic-3')
+    await flush()
+    expect(engines[0].terminated).toBe(1)
+  })
+})
+
 describe('playback speed and pause scaling', () => {
   it('scales inter-chunk pauses down when speaking above 1x', async () => {
     const runAt = async (speed: number): Promise<number> => {

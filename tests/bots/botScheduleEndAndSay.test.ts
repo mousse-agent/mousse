@@ -24,7 +24,7 @@ it.each([false, true])('an unfinished scheduler claim retried after the stale cu
     f.clock.now = T0 + 70 * MIN
     await scheduler.tickNow()
     if (wipe) {
-      await f.bots.wipeMemory(botId, 'saved')
+      await f.bots.wipeMemory(botId, 'saved', 'local')
       expect(chatOf(f, botId)).toEqual([])
     }
     const claim = store.getJob(entry.jobId)!.runClaim!

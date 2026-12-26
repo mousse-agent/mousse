@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { SQLInputValue } from 'node:sqlite'
 import type { ExecutionBinding } from '../../shared/harness/types'
+import { ONLY_ME, type StarterAccess } from '../access/PersonAccess'
 import { readStarter, type Starter } from '../../shared/accessByPerson'
 import { ProfileDatabase } from './db/ProfileDatabase'
 import { RUN_MIGRATIONS } from './db/migrations'
@@ -71,8 +72,30 @@ export class RunStore {
   private threadBackground: ((threadId: string) => boolean) | null = null
   private unreadSteers: ((threadId: string) => boolean) | null = null
 
+  /** What the gate says of a starter now (`setStarterAccess`). Absent: nobody but this computer's owner reaches it. */
+  private access: Pick<StarterAccess, 'mayStart' | 'sameStarter'> = ONLY_ME
+
   constructor(readonly db: ProfileDatabase) {
     db.migrate(RUN_MIGRATIONS)
+  }
+
+  setStarterAccess(access: Pick<StarterAccess, 'mayStart' | 'sameStarter'>): void {
+    this.access = access
+  }
+
+  /** Whether work of `starter` may begin here now (`PersonAccess.mayStart`). */
+  mayStart(starter: Starter): boolean {
+    return this.access.mayStart(starter)
+  }
+
+  /** Whether two pieces of work are one person's, so one turn may take both. */
+  sameStarter(a: Starter, b: Starter): boolean {
+    return this.access.sameStarter(a, b)
+  }
+
+  /** Whether run `runId` may take in work of `starter`: never one somebody else started. */
+  sharesRun(runId: string | null, starter: Starter): boolean {
+    return this.sameStarter(this.starterOf(runId), starter)
   }
 
   /**
@@ -292,6 +315,12 @@ export class RunStore {
   /** Who started run `runId`, for the work it makes; `unknown` for a run that is gone, or none. */
   starterOf(runId: string | null | undefined): Starter {
     return (runId ? this.getRun(runId)?.starter : undefined) ?? 'unknown'
+  }
+
+  /** Who started the thread's first run that got going, not one cancelled before it did; `unknown` for a thread with none. */
+  firstStarterOf(threadId: string): Starter {
+    const first = this.db.statement('SELECT run_id FROM runs WHERE thread_id = ? AND started_at IS NOT NULL ORDER BY ordinal LIMIT 1').get(threadId)
+    return this.starterOf(first ? String(first.run_id) : undefined)
   }
 
   /** Somebody else edited the waiting message run `runId` was made for: the run is theirs. One that has started keeps its starter. */

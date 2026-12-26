@@ -127,7 +127,7 @@ describe('a question asked without waiting (question_ask wait: false)', () => {
     const thread = d.store.createThread('Badge', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
     let sends = 0
-    const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}`, awaitMode: 'ack' })
+    const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}`, starter: 'local', awaitMode: 'ack' })
     /** `question_ask` with `wait: false`, through the host call the tool makes. */
     const ask = (questions = BADGE, runId: string | null = d.engine.getActiveRun(thread.id)?.runId ?? null) => d.orch.mcpToolHost().askWithoutWaiting!(thread.id, questions, runId)
     const messages = (daemon = d): ChatMessage[] => daemon.orch.getOrCreateSession(thread.id).messages

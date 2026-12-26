@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BotChip } from '../../../../src/shared/bots/personal/chat'
-import type { BotLevel } from '../../../../src/shared/net/local'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { BotMarksStore } from '../../../../src/mms/bots/marks/BotMarksStore'
 import { botsFeedSource, botStreamSource, type BotStreamsServices } from '../../../../src/mms/bridge/live/bots'
@@ -46,7 +45,7 @@ function botsThere() {
   const bots = [KEEPER, WRITER].map((id) => ({ id, name: id, stateText: 'Idle', homeThreadId: `home-${id}` }))
   const messages = new Map<string, any[]>()
   const chips = new Map<string, BotChip>()
-  const access = { level: 'use' as BotLevel, grant: undefined as BotLevel | undefined, hidden: new Set<string>(), broken: false }
+  const access = { off: false, hidden: new Set<string>(), broken: false }
   const reach = new EventEmitter()
   const services = {
     orchestrator,
@@ -68,9 +67,7 @@ function botsThere() {
       feedTelling: () => ({ readSeq: 0, attention: [] })
     },
     botReach: {
-      canReach: (id: string) => !access.hidden.has(id),
-      level: () => access.level,
-      grant: () => access.grant ?? access.level,
+      canReach: (id: string) => !access.off && !access.hidden.has(id),
       hiddenFor: () => (id: string) => access.hidden.has(id),
       onChange: (listener: () => void) => {
         reach.on('changed', listener)
@@ -109,7 +106,7 @@ function botsThere() {
     },
     /** As `BridgeProfileService.admitLiveView` decides it. */
     may: (subject: { kind: string; botId?: string }) => {
-      if (access.level === 'off') throw new NetError('forbidden')
+      if (access.off) throw new NetError('forbidden')
       if (subject.kind === 'bot' && (access.hidden.has(subject.botId!) || !bots.some((bot) => bot.id === subject.botId))) throw new NetError('stream_unknown')
     }
   }
@@ -294,10 +291,10 @@ describe('what a computer sends of its bots', () => {
 
 /** Every way this computer loses bots of another computer, and which: rows, chat copies, marks and files go at once. */
 const losses: Array<{ name: string; lost: string[]; lose(h: Harness, registry: RemoteBotRegistry): void }> = [
-  { name: 'that computer sets its bot level to Off', lost: [KEEPER, WRITER], lose: (h) => { h.there.access.level = 'off'; h.there.accessChanged() } },
+  { name: 'that computer takes Full away', lost: [KEEPER, WRITER], lose: (h) => { h.there.access.off = true; h.there.accessChanged() } },
   { name: 'that computer no longer lets this one in', lost: [KEEPER, WRITER], lose: (h) => { h.drop(); h.setStatus('denied') } },
   { name: 'it leaves the user’s computers', lost: [KEEPER, WRITER], lose: (h, registry) => { h.roster.list = []; registry.reconcile() } },
-  { name: 'the bot’s Devices leave this computer out', lost: [KEEPER], lose: (h) => { h.there.access.hidden.add(KEEPER); h.there.accessChanged() } },
+  { name: 'the bot is made private there', lost: [KEEPER], lose: (h) => { h.there.access.hidden.add(KEEPER); h.there.accessChanged() } },
   { name: 'the bot is deleted there', lost: [KEEPER], lose: (h) => h.there.delete(KEEPER) },
   {
     name: 'the bot is deleted there while this computer is away',
@@ -434,11 +431,11 @@ describe('how a computer’s bots stand here', () => {
     h.there.accessChanged()
     await vi.waitFor(() => expect(stands()).toEqual(['live', undefined, 'reached']), soon)
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    h.there.access.level = 'off'
+    h.there.access.off = true
     h.there.accessChanged()
     await vi.waitFor(() => expect(stands()).toEqual(['refused', 'forbidden', 'no_access']), soon)
     // Given back: nothing there says so to a device that reads nothing, so it is asked again after a while.
-    h.there.access.level = 'use'
+    h.there.access.off = false
     h.there.accessChanged()
     registry.reconcile()
     expect(stands()![0]).toBe('refused')
@@ -447,23 +444,16 @@ describe('how a computer’s bots stand here', () => {
     await vi.waitFor(() => expect(h.rows(registry)).toEqual([[KEEPER, false], [WRITER, false]]), soon)
   })
 
-  it('has this computer’s level there as its feed says it, lowered at once by a refusal there', async () => {
+  it('has Full there while its feed says so, and no more once refused there', async () => {
     const h = harness()
     const registry = h.open()
+    expect(registry.reaches(h.node)).toBe(false)
     await h.listed(registry)
-    expect(registry.levelOn(h.node)).toBe('use')
-    h.there.access.level = 'full'
+    expect(registry.reaches(h.node)).toBe(true)
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    h.there.access.off = true
     h.there.accessChanged()
-    await vi.waitFor(() => expect(registry.levelOn(h.node)).toBe('full'), soon)
-    // Its grant there lost write: Use, though the device's level there is still Full.
-    h.there.access.grant = 'use'
-    h.there.accessChanged()
-    await vi.waitFor(() => expect(registry.levelOn(h.node)).toBe('use'), soon)
-    h.there.access.grant = 'full'
-    h.there.accessChanged()
-    await vi.waitFor(() => expect(registry.levelOn(h.node)).toBe('full'), soon)
-    registry.levelRefused(h.node)
-    expect(registry.levelOn(h.node)).toBe('use')
+    await vi.waitFor(() => expect(registry.reaches(h.node)).toBe(false), soon)
   })
 })
 

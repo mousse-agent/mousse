@@ -6,7 +6,7 @@ import type { ScheduledJob } from '../src/shared/types'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync } from 'fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { dirname } from 'path'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -37,18 +37,18 @@ describe('ScheduledJobStore', () => {
     rmSync(tempHome, { recursive: true, force: true })
   })
 
-  it('keeps who created a job, the creating call\'s key and the limits its runs carry through a reload', () => {
+  it('keeps who created a job, the creating call\'s key and the mode of its runs through a reload', () => {
     const job = store.createJob({
       name: 'By an agent',
       prompt: 'Report',
       schedule: { kind: 'manual' },
       createdBy: { threadId: 'agent-thread', runId: 'run-1', requestId: 'schedule_create:agent-thread:req-1' },
-      permissionCeiling: 'ask'
+      permissionMode: 'ask'
     })
     const reloaded = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome)).getJob(job.id)
     expect(reloaded).toMatchObject({
       createdBy: { threadId: 'agent-thread', runId: 'run-1', requestId: 'schedule_create:agent-thread:req-1' },
-      permissionCeiling: 'ask'
+      permissionMode: 'ask'
     })
   })
 
@@ -901,12 +901,12 @@ describe('ScheduledJobService concurrency and occurrences', () => {
 
   describe('Keep on a job an agent created', () => {
     it('removes only its end, starts an ended one again on its schedule, and is refused on a person\'s job', () => {
-      const ended = due('Ended', { createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() - 1000).toISOString(), permissionCeiling: 'ask' })
+      const ended = due('Ended', { createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() - 1000).toISOString(), permissionMode: 'ask' })
       store.claimDueJobs()
       expect(store.getJob(ended.id)).toMatchObject({ state: 'completed' })
       const kept = store.keepJob(ended.id)!
       expect(kept.expiresAt).toBeUndefined()
-      expect(kept).toMatchObject({ state: 'scheduled', permissionCeiling: 'ask', schedule: ended.schedule, createdBy: { threadId: 'agent-thread' } })
+      expect(kept).toMatchObject({ state: 'scheduled', permissionMode: 'ask', schedule: ended.schedule, createdBy: { threadId: 'agent-thread' } })
       const person = due('Person made')
       expect(() => store.keepJob(person.id)).toThrow(/Only an automation an agent added/)
     })
@@ -946,44 +946,41 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     })
   })
 
-  it('hands a job\'s permission ceiling and name to the run, so the run is bound by them', async () => {
+  it('hands the mode of the threads a job opens, and its name, to the run', async () => {
     const ingresses: Array<Record<string, unknown>> = []
-    const job = due('Capped', { createdBy: { threadId: 'agent-thread' }, permissionCeiling: 'accept_edits' })
+    const job = due('Capped', { createdBy: { threadId: 'agent-thread' }, permissionMode: 'accept_edits' })
     serviceOf({ runIsolated: async (_prompt, ingress) => { ingresses.push({ ...ingress }); return { text: 'ok', silent: false, transcriptWritten: true } } }).start()
     await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
-    expect(ingresses[0]).toMatchObject({ permissionCeiling: 'accept_edits', jobName: 'Capped' })
+    expect(ingresses[0]).toMatchObject({ permissionMode: 'accept_edits', jobName: 'Capped' })
   })
 
-  // A job a bot made (schedule_create) in a turn held to another device's limit keeps that device: each run is held to
-  // the narrower of its ceiling, the limit saved then and the device's limit now, and runs at Ask once the device no
-  // longer reaches the bot, its limit can't be read safely, or what was saved can't be read.
-  it.each([
-    ['unchanged', 'accept_edits', {}, 'accept_edits'],
-    ['lowered since', 'ask', {}, 'ask'],
-    ['raised since: never wider than saved', 'full', {}, 'accept_edits'],
-    ['unknown now (Bridge is off): the saved limit', undefined, {}, 'accept_edits'],
-    ['no longer reaching the bot', null, {}, 'ask'],
-    ['unreadable now (the read throws)', 'throws', {}, 'ask'],
-    ['saved unreadable', 'full', { limit: 'root' }, 'ask'],
-    ['saved read-only', 'full', { readOnly: true }, 'ask']
-  ] as const)('a job a bot made for another device: its device %s', async (_name, now, saved, expected) => {
-    const ingresses: Array<Record<string, unknown>> = []
-    const asked: string[] = []
-    const job = due('Held', { createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'full', heldTo: { botId: 'b1', node: 'n_phone', limit: 'accept_edits', ...saved } as never })
-    const service = serviceOf({ runIsolated: async (_prompt, ingress) => { ingresses.push({ ...ingress }); return { text: 'ok', silent: false, transcriptWritten: true } } })
-    service.setBotRunner({
-      findOccurrence: () => undefined,
-      runOccurrence: () => ({ kind: 'not_ready' }),
-      deviceLimit: (botId, node) => {
-        asked.push(`${botId}/${node}`)
-        if (now === 'throws') throw new Error('unreadable')
-        return now
-      }
+  // Saved by an earlier version, with a limit of the device it was made from.
+  it('a job saved with a device\'s limit is paused once with a note, without the limit; resumed, it runs in its own mode', async () => {
+    const held = due('Held', { createdBy: { threadId: 'bot-chat' }, permissionMode: 'full' })
+    const bots = due('Bot\'s', { bot: { botId: 'b1', scheduleId: 's1', createdBy: 'bot' } })
+    const off = due('Off already', {})
+    const until = due('Off until later', {})
+    const plain = due('Plain', {})
+    store.pauseJob(off.id, 'Mine')
+    store.pauseJob(until.id, 'Back soon', new Date(Date.now() + 60_000).toISOString())
+    const config = MousseConfigStore.loadProfile(tempHome)
+    config.updateScheduledSection({
+      jobs: config.getScheduledSection().jobs.map((job) => job.id === plain.id ? job : job.id === bots.id
+        ? { ...job, bot: { ...job.bot!, device: { node: 'n_phone', limit: 'ask' } } }
+        : { ...job, heldTo: { botId: 'b1', node: 'n_phone', limit: 'ask' } }) as never
     })
-    service.start()
-    await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
-    expect(ingresses[0]).toMatchObject({ permissionCeiling: expected })
-    if (!('limit' in saved) && !('readOnly' in saved)) expect(asked).toContain('b1/n_phone')
+    store = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome))
+    expect(store.dropLimits(() => 'full')).toBe(4)
+    for (const id of [held.id, bots.id, off.id, until.id]) expect(store.getJob(id)).toMatchObject({ enabled: false, state: 'paused', pausedReason: expect.stringContaining('another device') })
+    expect(store.getJob(plain.id)).toMatchObject({ enabled: true })
+    // The end of its pause comes, and it stays off: only somebody's Resume brings it back.
+    store.claimDueJobs(new Date(Date.now() + 3_600_000), { skipJobIds: new Set([plain.id]) })
+    expect(store.getJob(until.id)).toMatchObject({ enabled: false, state: 'paused' })
+    expect(readFileSync(join(tempHome, 'mousse.conf'), 'utf8')).not.toContain('n_phone')
+
+    store.resumeJob(held.id, 'local')
+    expect(store.dropLimits(() => 'full')).toBe(0)
+    expect(store.getJob(held.id)).toMatchObject({ enabled: true, starter: 'local', permissionMode: 'accept_edits' })
   })
 })
 

@@ -3,6 +3,7 @@ import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from './appStore'
 import { useBotsStore } from './botsStore'
 import { useGroupsStore, type Panel } from './groupsStore'
+import { closeRailPages } from '../lib/railPages'
 
 /** How long a bot being opened waits for its messages before it opens without them (see `openingBotId`). */
 export const OPEN_BOT_HOLD_MS = 1000
@@ -36,6 +37,7 @@ export function captureChatSelection() {
 }
 export const beginChoice = () => useGroupsStore.getState().connected ? ++selection : selection
 let stopOpenBot: (() => void) | undefined
+let stopOpenGroup: (() => void) | undefined
 export const useChatsStore = create<ChatsState>((set, get) => ({
   profileId: null, activeBotId: null, openingBotId: null, botThread: null, newChatOpen: false,
   activate(profileId) {
@@ -47,6 +49,9 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     // A bot's notification was clicked: open its chat.
     stopOpenBot?.()
     stopOpenBot = window.mousse?.app?.onOpenBot?.((botId) => { void get().openBot(botId) })
+    // The same for a Group message: open its channel.
+    stopOpenGroup?.()
+    stopOpenGroup = window.mousse?.app?.onOpenGroup?.(({ groupId, channelId }) => { void get().openGroup(groupId, channelId) })
   },
   async openGroup(groupId, channelId, panel) {
     const groups = useGroupsStore.getState()
@@ -54,6 +59,8 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     const choice = beginChoice()
     if (!await confirmNavigation() || choice !== selection || groups.groups !== useGroupsStore.getState().groups) return
     useAppStore.getState().setSidebarMode('chats')
+    // A notification can be clicked while Usage, Automations or Settings covers the chats.
+    closeRailPages()
     set({ activeBotId: null, openingBotId: null, botThread: null })
     await groups.open(groupId, channelId, panel)
   },

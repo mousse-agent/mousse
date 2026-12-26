@@ -222,7 +222,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     stops.push(d.stop)
     const thread = d.store.createThread(label)
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    d.orch.setThreadPermissionMode(thread.id, 'full')
+    d.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
     let sends = 0
     const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
     return { d, thread, send }

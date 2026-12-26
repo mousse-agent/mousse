@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_PERMISSION_MODE, effectivePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, permissionCeilingOf, permissionModeAllows, supportedPermissionModes } from '../src/shared/permissionMode'
+import { DEFAULT_PERMISSION_MODE, describePermissionMode, effectivePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, permissionModeAllows, supportedPermissionModes } from '../src/shared/permissionMode'
 import { BRIDGE_REMOTE_METHODS } from '../src/mms/bridge/remote/capabilities'
 import type { DriverContext } from '../src/mms/harness/driver'
 import { CODEX_CAPS, CODEX_PERMISSION_LIMITS, codexDriver } from '../src/mms/harness/drivers/codex'
@@ -37,18 +37,6 @@ describe('permission modes', () => {
     expect(permissionModeAllows('full', 'tool')).toBe(true)
   })
 
-  it('narrows over a lineage: each ancestor counts, not only the parent', () => {
-    const threads = [
-      { id: 'root', permissionMode: 'accept_edits' as const },
-      { id: 'mid', lineage: { parentThreadId: 'root' }, permissionMode: 'full' as const },
-      { id: 'leaf', lineage: { parentThreadId: 'mid' } }
-    ]
-    expect(permissionCeilingOf(threads[2], threads, 'full')).toBe('accept_edits')
-    expect(permissionCeilingOf(threads[0], threads, 'full')).toBe('full')
-    // An ancestor without a stored mode follows the profile default.
-    expect(permissionCeilingOf({ id: 'child', lineage: { parentThreadId: 'plain' } }, [{ id: 'plain' }], 'ask')).toBe('ask')
-  })
-
   it('supports every mode with tool control, and only Full access without it', () => {
     expect(supportedPermissionModes({ toolControl: 'exact' })).toEqual(['ask', 'accept_edits', 'full'])
     expect(supportedPermissionModes({ toolControl: 'approval_only' })).toEqual(['ask', 'accept_edits', 'full'])
@@ -75,7 +63,7 @@ describe('permission modes', () => {
     for (const mode of ['ask', 'accept_edits'] as const) {
       const refused = effectivePermissionMode(mode, generic, { agent: 'Gemini' })
       expect(refused).toMatchObject({ refused: true })
-      expect(refused.reason).toBe('Gemini approves tools itself; set this thread to Full access or pick another agent.')
+      expect(refused.reason).toBe(`Gemini has no ${describePermissionMode(mode)}. It has Full access.`)
     }
   })
 

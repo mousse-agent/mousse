@@ -26,7 +26,7 @@ interface Held {
   chat?: { close(): void }
   /** The usage its computer told last (`bots.usage`): undefined before any, null when that computer is too old to tell. */
   usage?: BotTalkUsage | null
-  /** The revision of the bot's model rows it told with it, at Full (`BotTalkRow.rows`). */
+  /** The revision of the bot's model rows it told with it (`BotTalkRow.rows`). */
   rows?: string
 }
 

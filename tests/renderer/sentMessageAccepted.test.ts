@@ -262,7 +262,7 @@ describe('every other way to send', () => {
     const made = thread('thread-n', { projectId: 'p1', settingsRevision: 0, firstSendPending: true } as Partial<Thread>)
     bridge.threads = {
       create: async () => made, get: async () => made, select: async () => undefined,
-      applySettings: async (_id: string, _setup: unknown, revision: number) => ({ ok: true, thread: { ...made, settingsRevision: revision + 1 } })
+      applyModel: async (_id: string, _model: unknown, revision: number) => ({ ok: true, thread: { ...made, settingsRevision: revision + 1 } })
     }
     bridge.settings = {
       get: async () => ({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }),

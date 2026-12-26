@@ -33,7 +33,7 @@ describe('a Connect made while a start’s recovery waits on the helper', () => 
     const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
     const stopApproving = approveAll(owner)
     try {
-      const joined = caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
+      const joined = caller.dispatch('netEngine.join', { ticket: invite.uri, whose: 'me' }, true)
       await eventually(() => expect(helper!.held('join')).toBe(1))
       expect(rowFor(caller, owner)?.state).toBe('consented')
       // The recovery goes on and lists what to resume, the Connect's row among them.

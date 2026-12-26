@@ -6,7 +6,7 @@
  *
  * What it covers, as rows (design §8, "S0 covers"):
  * - a profile with no `net.db` turns the engine on: `net.status` stays off and no transport starts;
- * - the pairing is listed by `bridge.nodes`, and `bridge.policy` sets its terminal access;
+ * - the pairing is listed by `bridge.nodes`, and nobody opens a terminal there before the owner says whose it is;
  * - one routed call;
  * - a thread and a terminal, each as a live view; only what was missed after the link comes back;
  * - a paged reply read whole on the bulk lane, a durable artifact reply and a staged write, each by its own path;
@@ -41,7 +41,7 @@ import { cleanupAll as cleanupV1 } from '../net/bridge/routed/routerFixture'
 import { fakeLink, type CrossedMessage, sayHello } from './fakeLink'
 import { mousseVersion } from '../../src/mms/appVersion'
 import { remoteUpdatesFor } from '../../src/mms/updates/remoteUpdates'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { letThem, mine, peopleOf } from '../access/people'
 import { selfUpdateReportPath } from '../../src/mms/updates/selfUpdateReport'
 import { channelForVersion, NO_DESKTOP_APP_REASON } from '../../src/shared/updates'
 import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
@@ -181,6 +181,7 @@ describe('Bridge over an engine session, v1 off', () => {
       name: 'Caller computer',
       state: 'connected'
     }).localId
+    mine(peopleOf(owner), callerOnOwner)
     ownerOnCaller = caller.netEngine.pair({
       endpoint: 'owner.test:7000',
       fingerprint: 'sha256:owner',
@@ -243,14 +244,14 @@ describe('Bridge over an engine session, v1 off', () => {
     expect(second.version).toBeUndefined()
   })
 
-  it('refuses a terminal until the owner turns terminals on with bridge.policy', async () => {
+  it('lets the caller open nothing until the owner says it is theirs', async () => {
+    letThem(peopleOf(owner), callerOnOwner, 'off')
     const thread = folderThread()
     expect(
       await refused(dispatch('pty.create', { threadId: q(thread.id), agentId: `${PROJECT_SHELL_AGENT_ID}:tab-1` }))
-    ).toMatchObject({ code: 'computer_forbidden', details: { reason: 'terminal_off' } })
+    ).toMatchObject({ code: 'computer_forbidden' })
     expect(shells).toHaveLength(0)
-    const set = await ownerLocal('bridge.policy', { node: callerOnOwner, terminal: true })
-    expect(set.policy.terminal).toBe(true)
+    mine(peopleOf(owner), callerOnOwner)
   })
 
   it('runs a routed call on the owner', async () => {
@@ -259,16 +260,14 @@ describe('Bridge over an engine session, v1 off', () => {
     expect(owner.threads.getThread(thread.id)?.name).toBe('After')
   })
 
-  it('refuses a paired computer the methods off the allow-list: local ones and the routed editor rows', async () => {
-    const thread = owner.threads.createThread('Editor')
+  it('refuses a paired computer the methods off the allow-list: local ones', async () => {
     const call = (method: string, params: unknown) =>
       caller.netEngine
         .client(ownerOnCaller)
         .rpc(method, params, { id: newId('rpc') as RpcId, deadlineMs: 10_000 })
     for (const [method, params, code] of [
       ['netEngine.status', {}, 'forbidden'],
-      ['bridge.policy', { terminal: true }, 'forbidden'],
-      [routedNetMethod('editor.folder'), { threadId: thread.id }, 'policy_denied']
+      ['people.change', { person: 'me', level: 'full' }, 'forbidden']
     ] as const)
       expect(await refused(call(method, params)), method).toMatchObject({ code })
   })
@@ -609,7 +608,7 @@ describe('Bridge over an engine session, v1 off', () => {
     ])
   })
 
-  it('updates the owner from the caller only with Full control there, checked again before it installs', async () => {
+  it('updates the owner from the caller only with Full there, checked again before it installs', async () => {
     // The owner's desktop app updates itself (its report) and takes update requests (its registration on its service).
     writeFileSync(selfUpdateReportPath(ownerHome), JSON.stringify({ channel: 'stable', self: true }))
     const hub = remoteUpdatesFor(ownerHome)
@@ -617,16 +616,11 @@ describe('Bridge over an engine session, v1 off', () => {
     cleanups.push(() => hub.detach('owner-app'))
     const ask = (params: Record<string, unknown>) =>
       dispatch('net.update.there', { node: ownerOnCaller, ...params }, window('settings', true))
-    // The level is saved; with no helper here, the grant's role stays pending, which this check does not read.
-    const level = (id: 'full' | 'work') =>
-      ownerLocal('bridge.policy', { node: callerOnOwner, ...accessPreset(id).fields }).catch((error) => {
-        if (error?.details?.reason !== 'role_pending') throw error
-      })
-    // The pairing's owner grant alone is not Full control: refused before anything is kept.
+    letThem(peopleOf(owner), callerOnOwner, 'read')
     expect(await ask({ step: 'prepare', version: '9.9.9' })).toMatchObject({ phase: 'failed', error: 'forbidden' })
     expect(hub.current()).toBeNull()
 
-    await level('full')
+    letThem(peopleOf(owner), callerOnOwner, 'full')
     // Asked again, the owner says it takes requests now (what shows Update in Devices).
     await ask({ step: 'refresh' })
     const row = (await dispatch('bridge.nodes', {}, window('settings', true))).nodes.find(
@@ -640,8 +634,8 @@ describe('Bridge over an engine session, v1 off', () => {
     hub.progress('owner-app', prepared.job, { phase: 'ready' })
     expect(await ask({ step: 'install', job: prepared.job, runningTurns: 0 })).toMatchObject({ phase: 'countdown' })
 
-    // Lowered to Work on threads during the countdown: the status is refused, and the install never starts.
-    await level('work')
+    // Lowered to Read-only during the countdown: the status is refused, and the install never starts.
+    letThem(peopleOf(owner), callerOnOwner, 'read')
     expect(await ask({ step: 'status', job: prepared.job })).toMatchObject({ phase: 'failed', error: 'forbidden' })
     expect(hub.begin('owner-app', prepared.job)).toMatchObject({ go: false, wait: false, job: { error: 'forbidden' } })
   })
@@ -705,9 +699,7 @@ describe('Bridge over an engine session, v1 off', () => {
       if (poll === undefined) delete process.env.MOUSSE_NET_UPDATE_POLL_MS
       else process.env.MOUSSE_NET_UPDATE_POLL_MS = poll
     })
-    await ownerLocal('bridge.policy', { node: callerOnOwner, ...accessPreset('full').fields }).catch((error) => {
-      if (error?.details?.reason !== 'role_pending') throw error
-    })
+    mine(peopleOf(owner), callerOnOwner)
     const settings = window('settings', true)
     // What the owner runs now, asked again (as the list does when it opens).
     await dispatch('net.update.there', { node: ownerOnCaller, step: 'refresh' }, settings)

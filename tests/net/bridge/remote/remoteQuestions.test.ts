@@ -335,6 +335,8 @@ describe('remote approval requests (SPEC §17)', () => {
     const p = await restartWithApproval()
     const { thread, requestId } = p
     const { b } = await p.connect()
+    // The device is the owner's phone, which this pairing doesn't say: the answer goes with a message of the same person.
+    vi.spyOn(p.mms.net.access, 'sameStarter').mockReturnValue(true)
     const message = 'Please skip the sample action'
     const delivered = Promise.withResolvers<void>()
     const pi = piAdapter(input => {
