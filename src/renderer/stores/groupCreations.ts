@@ -21,7 +21,7 @@ export type PendingGroup = Readonly<{
    * here yet: then nothing can be told, and nothing is hidden.
    */
   known?: readonly string[]
-  /** Why it was not set up. It waits for Try again or Remove; only `unopened` (made, but it can't be read yet) goes on. */
+  /** Why it was not set up. It waits for Try again or Remove, except for what `GOES_ON` says. */
   error?: string
   cancelling?: true
   /** Taking longer than usual. */
@@ -171,6 +171,11 @@ const opening = new Map<string, Promise<void>>()
 // Your own server, or its client, says no for good. Anything else it can't answer now may pass.
 const REFUSED = new Set<unknown>(['access_denied', 'trust_failed', 'id_conflict', 'limit', 'unsupported', 'update_required'])
 const PASSING = new Set<unknown>(['busy', 'unavailable'])
+/**
+ * Told to the person after a while, and still tried: `unopened` was made but can't be read yet, and the Group client says
+ * `trust_failed` also when the connection only broke before the server had shown who it is.
+ */
+const GOES_ON = new Set<unknown>(['unopened', 'trust_failed'])
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 /** What a request that was not answered says. Only your own server refuses this way: the profile answers for Plus. */
 function unanswered({ request }: PendingGroup, error: unknown): CreationResult {
@@ -225,7 +230,14 @@ async function follow(opId: string, first: boolean, retrying = false) {
   const slow = setTimeout(() => {
     if (live()) patch(opId, { slow: true })
   }, SLOW_MS)
-  let made: number | undefined
+  let stuck: number | undefined
+  /** Tells the person once it lasts, and answers whether it does. */
+  const tell = (error: string) => {
+    stuck ??= Date.now()
+    if (!groups().online || Date.now() - stuck < SLOW_MS) return false
+    if (find(opId)!.error !== error) patch(opId, { error })
+    return true
+  }
   try {
     for (let attempt = 0; live(); attempt++) {
       const item = find(opId)!
@@ -237,12 +249,10 @@ async function follow(opId: string, first: boolean, retrying = false) {
       if (result.state === 'created') {
         const taken = await take(opId, result, live)
         if (taken === 'taken' || !live()) return
-        made ??= Date.now()
-        // It is there but does not open for this long: the person is told, and it goes on unless that is refused.
-        if (groups().online && Date.now() - made >= SLOW_MS) {
-          if (find(opId)!.error !== 'unopened') patch(opId, { error: 'unopened' })
-          if (taken === 'refused') return
-        }
+        // Refused for good, unless it is only too early.
+        if (tell('unopened') && taken === 'refused') return
+      } else if (result.state === 'failed' && !hosted && GOES_ON.has(result.errorCode)) {
+        tell(result.errorCode!)
       } else if (result.state === 'failed' && (hosted || !PASSING.has(result.errorCode))) {
         if (result.errorCode === 'cancelled') return drop(opId)
         if (result.errorCode === 'limit' || result.errorCode === 'group_limit') return refuse(opId)
@@ -290,7 +300,7 @@ async function take(
   const ready = await groups()
     .openReceipt(groupId, channelId, live, undefined, shown)
     .catch((error) => {
-      refused = codeOf(error) === 'access_denied' || codeOf(error) === 'trust_failed'
+      refused = codeOf(error) === 'access_denied'
       return false
     })
   if (!live()) return 'later'
@@ -430,7 +440,7 @@ function restore(item: PendingGroup) {
   if (item.scope !== shownScope || find(opId)) return
   useGroupCreations.setState({ items: [...state().items, item] })
   void openPendingGroup(opId)
-  if (item.error === 'unopened') void follow(opId, false)
+  if (GOES_ON.has(item.error)) void follow(opId, false)
 }
 
 export async function cancelGroup(opId: string) {
@@ -519,8 +529,7 @@ function sync() {
   for (const { request, error, cancelling } of state().items)
     if (!reachable(find(request.opId))) continue
     else if (cancelling) void cancelGroup(request.opId)
-    // Made, but it did not open yet.
-    else if (!error || error === 'unopened') void follow(request.opId, false)
+    else if (!error || GOES_ON.has(error)) void follow(request.opId, false)
   const waiting = afterSignIn
   if (waiting && !creation.away && waiting.profile === profile && creation.port.signedIn !== false) {
     afterSignIn = undefined

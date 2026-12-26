@@ -2154,6 +2154,31 @@ it('takes a server that is busy for no refusal, and a refusal for one, always wi
   expect(groupRows()).toHaveLength(1)
 })
 
+it('goes on when the connection to a server broke before it had shown who it is, and says so once it lasts', async () => {
+  const port = await startCreation()
+  const look = port['groups.status']
+  const submit = port['groups.create']
+  // The Group client calls both a broken handshake and a wrong server this.
+  const unproven = { state: 'failed', errorCode: 'trust_failed' } as const
+  const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+    await submit(request)
+    return unproven
+  })
+  const status = vi.spyOn(port, 'groups.status').mockResolvedValue(unproven)
+  await onFakeTime(async (pass) => {
+    await createOn('server')
+    await pass(10_000)
+    expect(find('Try again')).toBeUndefined()
+    await pass(50_000)
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('can’t confirm yet')
+    status.mockImplementation(look)
+    await pass(60_000)
+  })
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
+  expect(groupRows()).toHaveLength(1)
+})
+
 it('says so when the server refuses the create before it is sent', async () => {
   const port = await startCreation()
   const create = vi.spyOn(port, 'groups.create').mockRejectedValue(Object.assign(new Error(), { code: 'access_denied' }))

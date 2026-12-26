@@ -11,7 +11,7 @@ const reasons: Record<string, string> = {
   expired: 'Setup took too long and was stopped.',
   unopened: 'Your Group was made, but it can’t be opened yet.',
   access_denied: 'Your server doesn’t let this computer create Groups.',
-  trust_failed: 'Your server isn’t the one this computer was connected to.',
+  trust_failed: 'This computer can’t confirm yet that it reaches your server.',
   hosted_unsupported: 'Mousse Plus Groups need a newer Mousse on this computer.',
   hosted_not_ready: 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
 }
