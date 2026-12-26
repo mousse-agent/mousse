@@ -12,5 +12,6 @@ export function buildChangelog(options: {
   version: string
   today?: string
   strict?: boolean
+  groups?: boolean
   git?: (args: string[]) => string
 }): ChangelogSection[]
