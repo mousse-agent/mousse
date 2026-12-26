@@ -2,33 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "big-files",
-      "session": "pc-0db3bc-cf8426",
-      "machine": "pc-0db3bc",
-      "branch": "big-files",
-      "paths": [
-        "src/mms/files/FileService.ts",
-        "src/main/browser/NativeTabs.ts",
-        "src/shared/browserHostTransport.ts",
-        "src/renderer/components/FilesPanel.tsx"
-      ],
-      "claimedAt": "2026-12-25T15:48:46.823Z",
-      "expiresAt": "2026-12-25T17:48:46.823Z"
-    },
-    {
-      "task": "ctrl-enter-latest",
-      "session": "pc-0db3bc-0ea098",
-      "machine": "pc-0db3bc",
-      "branch": "ctrl-enter-latest",
-      "paths": [
-        "src/renderer/lib/queuedContent.ts",
-        "src/renderer/hooks/useThreadQueue.ts",
-        "src/renderer/chat/components/agent-elements/steer-hold.tsx"
-      ],
-      "claimedAt": "2026-12-25T14:26:51.782Z",
-      "expiresAt": "2026-12-25T16:26:51.782Z"
-    },
-    {
       "task": "finished-not-stopped",
       "session": "pc-0db3bc-33a3d0",
       "machine": "pc-0db3bc",
@@ -67,19 +40,6 @@
       "expiresAt": "2026-12-26T02:50:20.328Z"
     },
     {
-      "task": "reader-view",
-      "session": "pc-0db3bc-6342b3",
-      "machine": "pc-0db3bc",
-      "branch": "reader-view",
-      "paths": [
-        "src/mms/bridge/live",
-        "src/mms/data/localOnlyThreads.ts",
-        "src/shared/accessByPerson.ts"
-      ],
-      "claimedAt": "2026-12-25T14:36:40.168Z",
-      "expiresAt": "2026-12-25T16:36:40.168Z"
-    },
-    {
       "task": "remote-devices-activity",
       "session": "pc-0db3bc-6bcf22",
       "machine": "pc-0db3bc",
@@ -105,6 +65,23 @@
       ],
       "claimedAt": "2026-12-25T15:55:40.775Z",
       "expiresAt": "2026-12-25T19:02:08.915Z"
+    },
+    {
+      "task": "simplify-bot-guidance",
+      "session": "pc-0db3bc-dea81a",
+      "machine": "pc-0db3bc",
+      "branch": "simplify-bot-guidance",
+      "paths": [
+        "src/mms/bots/instructions.ts",
+        "src/mms/bots/memory/contextPack.ts",
+        "src/shared/bots/personal/items.ts",
+        "src/mms/run/mcp/appTools/botCompactSchemas.ts",
+        "src/mms/run/mcp/appTools/bots.ts",
+        "src/mms/run/mcp/appTools/botMemory.ts",
+        "src/shared/bots/personal/questions.ts"
+      ],
+      "claimedAt": "2026-12-26T18:42:14.831Z",
+      "expiresAt": "2026-12-26T20:42:14.831Z"
     },
     {
       "task": "stopped-recording-not-resent",
