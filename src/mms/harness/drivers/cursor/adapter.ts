@@ -27,7 +27,6 @@ export const CURSOR_CAPABILITIES: ProviderCapabilities = Object.freeze({
 /** The slice of the Cursor runtime a turn drives. */
 export interface CursorTurnClient {
   chat(input: CursorChatInput): Promise<CursorChatResult>
-  commitConversation(threadId: string, headEntryId: string | null): void
   /** Per-thread private working directory when a chat has no project workspace. */
   standaloneWorkspace?(threadId: string): string
   configured(): boolean
@@ -126,9 +125,6 @@ export class CursorAdapter implements ProviderAdapter {
       ? { input: result.usage.inputTokens, output: result.usage.outputTokens, cacheRead: result.usage.cacheReadTokens, cacheWrite: result.usage.cacheWriteTokens }
       : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
     if (result.usage) sink.usage(usage)
-    // The reply joins the transcript once, stopped or not. A turn whose host ended commits nothing:
-    // its agent is gone, so the next turn hands the history over.
-    client.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(result.text))
     const aborted = result.interrupted || input.signal.aborted
     // A stopped reply stays open: the orchestrator keeps it as the incomplete reply.
     if (!aborted) streams.text.complete(result.text)

@@ -858,7 +858,7 @@ describe('Claude Subscription native provider', () => {
       service.commitConversation('thread', 'H1')
       await expect(service.chat({ ...chatInput(home), headEntryId: 'H1', history: 'H1', signal: stop.signal })).rejects.toThrow()
       // The adapter records the head cursor the stopped turn left: H1 and the stopped request.
-      service.commitInterrupted('thread', 'H1 + stopped request')
+      service.commitConversation('thread', 'H1 + stopped request')
       await service.chat({ ...chatInput(home), headEntryId: 'H1 + stopped request', history: 'H1 + stopped request' })
       return inputs
     }
@@ -888,7 +888,7 @@ describe('Claude Subscription native provider', () => {
         return Object.assign(events, { close: vi.fn(), interrupt: vi.fn(async () => {}) }) as unknown as Query
       })
       await expect(service.chat({ ...chatInput(home), signal: stop.signal })).rejects.toThrow()
-      service.commitInterrupted('thread', 'what the stopped turn left')
+      service.commitConversation('thread', 'what the stopped turn left')
       await service.chat({ ...chatInput(home), history: 'something else' })
       expect(inputs[1].options.resume).toBeUndefined()
     })
@@ -1738,7 +1738,7 @@ describe('a plan usage limit (one-shot query)', () => {
     })
     await expect(service.chat({ ...chatInput(home), headEntryId: 'H1', history: 'H1' })).rejects.toMatchObject({ code: 'provider_usage_limit' })
     // The adapter reports the head cursor the failed turn left: H1 and its request.
-    service.commitFailed('thread', 'H1 + request')
+    service.commitConversation('thread', 'H1 + request')
     await service.chat({ ...chatInput(home), headEntryId: 'H1 + request', history: 'H1 + request' })
     expect(inputs[1].options.resume).toBe('vendor-session')
   })
@@ -1751,7 +1751,7 @@ describe('a plan usage limit (one-shot query)', () => {
       return inputs.length === 1 ? fakeQuery([init, rejected(), assistantText, failure({ api_error_status: 503, errors: ['overloaded'] })]) : fakeQuery([result])
     })
     await expect(service.chat({ ...chatInput(home), headEntryId: 'H1', history: 'H1' })).rejects.toThrow('overloaded')
-    service.commitFailed('thread', 'H1 + request')
+    service.commitConversation('thread', 'H1 + request')
     await service.chat({ ...chatInput(home), headEntryId: 'H1 + request', history: 'H1 + request' })
     expect(inputs[1].options.resume).toBeUndefined()
   })

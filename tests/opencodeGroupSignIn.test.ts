@@ -163,7 +163,7 @@ describe.skipIf(!binary)('with the real OpenCode', () => {
       { runId: 'r', attemptId: 'a', threadId: unwritten ? 'groups' : 'other', instanceId: 'opencode:opencode', llmProvider: '', model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'canary-group', ...(unwritten ? { unwritten: true } : {}), messages: [], cwd: files, headEntryId: null, signal: AbortSignal.timeout(60_000) } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
       { delivery: noDelivery(), heartbeat: () => {} } as never,
-      { tools: {}, bot: { check: () => ({ ok: true }) }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+      { tools: {}, bot: { check: () => ({ ok: true }) } } as never
     )
     // Their OpenCode makes its database at its first start; the sign-in is put there as it keeps it.
     await runtime.auth({ force: true, signal: AbortSignal.timeout(30_000) } as never)

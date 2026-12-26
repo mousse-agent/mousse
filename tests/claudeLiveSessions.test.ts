@@ -181,7 +181,7 @@ describe('a live Claude query', () => {
     expect(process.interrupts).toBe(1)
     expect(process.closed).toBe(false)
     // The adapter fingerprints the stopped turn, so the next turn may reuse the process.
-    service.commitInterrupted('thread', '')
+    service.commitConversation('thread', '')
 
     // The next turn runs on the same process; the result the interrupt produced is not its own.
     process.onInput = (message, self) => {
@@ -1216,7 +1216,7 @@ describe('Stop and process lifetime', () => {
     abort.abort()
     await expect(stopped).rejects.toThrow()
     // The adapter fingerprints the stopped turn as the history the next turn will send.
-    f.service.commitInterrupted('thread', 'h1')
+    f.service.commitConversation('thread', 'h1')
     f.cli.reply = (message, process) => {
       process.emit(resultFrame({ uuids: [f.cli.last.uuid(1)], terminalReason: 'aborted_streaming' }))
       process.answer(String(message.uuid), 'next')
@@ -1597,7 +1597,7 @@ describe('result routing and steering edge cases', () => {
     await later(20)
     abort.abort()
     await expect(second).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h')
+    f.service.commitConversation('thread', 'h')
     return process
   }
 
@@ -1650,7 +1650,7 @@ describe('result routing and steering edge cases', () => {
     await inputs(f.cli, 3)
     abort.abort()
     await expect(second).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h')
+    f.service.commitConversation('thread', 'h')
     // The run owns a steer Claude has not read: the interrupt itself cancels the queue.
     await vi.waitFor(() => expect(process.interruptOptions).toEqual([{ cancelQueued: true }]))
     await vi.waitFor(() => expect(f.host.notice).toHaveBeenCalledExactlyOnceWith('thread', expect.stringMatching(/may not have been delivered.*stays waiting.*Stop releases it now/)))
@@ -1683,7 +1683,7 @@ describe('result routing and steering edge cases', () => {
     const steer = process.uuid(2)
     abort.abort()
     await expect(second).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h')
+    f.service.commitConversation('thread', 'h')
     await vi.waitFor(() => expect(process.interruptOptions).toEqual([{ cancelQueued: true }]))
     // The helper's notification is still queued, so its result is not lost; the helper keeps the process.
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('may run twice'), expect.objectContaining({ messageIds: [steer], steers: 1 })))
@@ -1801,7 +1801,7 @@ describe('result routing and steering edge cases', () => {
     await inputs(f.cli, 3)
     abort.abort()
     await expect(second).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h')
+    f.service.commitConversation('thread', 'h')
     // The cancel runs asynchronously: the tasks are lost once it has.
     await vi.waitFor(() => expect(f.host.notice).toHaveBeenCalled())
     await expect(f.chat({ history: 'h', systemPromptAppend: 'new rules' })).rejects.toMatchObject({
@@ -1842,7 +1842,7 @@ describe('result routing and steering edge cases', () => {
     await inputs(f.cli, 4)
     abort.abort()
     await expect(third).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h')
+    f.service.commitConversation('thread', 'h')
     await vi.waitFor(() => expect(process.interruptOptions).toEqual([undefined, { cancelQueued: true }]))
     await vi.waitFor(() => expect(f.host.notice).toHaveBeenCalledExactlyOnceWith('thread', expect.stringContaining('four-hour limit')))
     await expect(f.chat({ history: 'h', systemPromptAppend: 'new rules' })).rejects.toMatchObject({ message: expect.stringMatching(/may not arrive/) })
@@ -1896,7 +1896,7 @@ describe('result routing and steering edge cases', () => {
         // The cancel is unconfirmed and the helpers keep the process: the steer may run there too, which is logged.
         await vi.waitFor(() => expect(runTwice()).toEqual([[expect.any(String), expect.objectContaining({ messageIds: [steer], messages: 1, steers: 1 })]]))
         // The steer's own result belongs to the cancelled wake, not to the next turn.
-        f.service.commitInterrupted('thread', '')
+        f.service.commitConversation('thread', '')
         f.cli.reply = undefined
         let done = false
         const next = f.chat({ history: '' }).then((text) => { done = true; return text })
@@ -1917,10 +1917,10 @@ describe('result routing and steering edge cases', () => {
     await f.turn({ history: 'h' }, 'h')
     f.cli.reply = (message, process) => process.emit(resultFrame({ uuids: [String(message.uuid)], error: 'rate limit' }))
     await expect(f.chat({ history: 'h' })).rejects.toThrow('rate limit')
-    f.service.commitFailed('thread', 'h + A')
+    f.service.commitConversation('thread', 'h + A')
     // Turn B fails before it pushes anything (an image Claude cannot take).
     await expect(f.chat({ history: 'h + A', images: [{ name: 'x.bmp', mimeType: 'image/bmp', data: 'AAAA' }] as never })).rejects.toThrow('Unsupported Claude image')
-    f.service.commitFailed('thread', 'h + A + B')
+    f.service.commitConversation('thread', 'h + A + B')
     // Claude never saw B, so a request that carries B must not continue on the process.
     await expect(f.chat({ history: 'h + A + B' })).rejects.toMatchObject({ message: expect.stringContaining('conversation changed') })
   })
@@ -2013,7 +2013,7 @@ describe('result routing and steering edge cases', () => {
     process.interruptGate = new Promise(() => undefined)
     abort.abort()
     await expect(first).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h')
+    f.service.commitConversation('thread', 'h')
     await vi.waitFor(() => expect(process.interrupts).toBe(1))
     return process
   }
@@ -2099,12 +2099,12 @@ describe('result routing and steering edge cases', () => {
     f.cli.reply = undefined
     // The conversation was edited: the history before this request is not what the process holds.
     await expect(f.chat({ history: 'edited', model: 'sonnet' })).rejects.toMatchObject({ message: expect.stringContaining('conversation changed') })
-    f.service.commitFailed('thread', 'edited + the refused request')
+    f.service.commitConversation('thread', 'edited + the refused request')
     await expect(f.chat({ history: 'edited + the refused request' })).rejects.toMatchObject({ message: expect.stringContaining('conversation changed') })
     expect(f.cli.processes).toHaveLength(1)
     // Whereas a refusal that only the new message caused leaves the boundary.
     await expect(f.chat({ history: 'h', systemPromptAppend: 'new rules' })).rejects.toMatchObject({ message: expect.stringContaining('instructions changed') })
-    f.service.commitFailed('thread', 'h + refused')
+    f.service.commitConversation('thread', 'h + refused')
     f.cli.reply = (message, process) => process.answer(String(message.uuid), 'ok')
     expect(await f.chat({ history: 'h + refused' })).toBe('ok')
     expect(f.cli.processes).toHaveLength(1)
@@ -2138,7 +2138,7 @@ describe('result routing and steering edge cases', () => {
     process.interruptGate = new Promise<void>((resolve) => { release = resolve })
     abort.abort()
     await expect(first).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h')
+    f.service.commitConversation('thread', 'h')
     await vi.waitFor(() => expect(process.interrupts).toBe(1))
     // A new turn starts meanwhile: its prompt waits for the cancel to finish instead of racing it.
     f.cli.reply = (message, self) => self.answer(String(message.uuid), 'second answer')
@@ -2455,7 +2455,8 @@ describe('result routing and steering edge cases', () => {
     await expect(f.chat({ history: 'h' })).rejects.toThrow('rate limit')
     // The adapter reports what the failed turn left: the history with its request in it. The process holds it, so a
     // turn that continues the failed one may go on there.
-    expect(f.service.commitFailed('thread', 'h + failed request')).toBe(true)
+    expect(f.service.failedTurnKept('thread')).toBe(true)
+    f.service.commitConversation('thread', 'h + failed request')
     f.cli.reply = (message, process) => process.answer(String(message.uuid), 'again')
     // The conversation was undone back to before the failed request: the process still holds it.
     await expect(f.chat({ history: 'h' })).rejects.toMatchObject({ message: expect.stringContaining('conversation changed') })
@@ -2511,7 +2512,7 @@ describe('result routing and steering edge cases', () => {
     await inputs(f.cli, 3)
     abort.abort()
     await expect(second).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h')
+    f.service.commitConversation('thread', 'h')
     if (!receipts) {
       // A Claude Code with no receipt ignored the queue cancel, and nothing keeps its process: it is closed, so the
       // steer handed back to Mousse does not also run there. The next turn starts a fresh process.
@@ -2565,7 +2566,7 @@ describe('background helpers as the real Claude Code reports them', () => {
     await moment(20)
     abort.abort()
     await expect(second).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h')
+    f.service.commitConversation('thread', 'h')
     await vi.waitFor(() => expect(process.interrupts).toBe(1))
     await moment(30)
     return process
@@ -2637,7 +2638,7 @@ describe('background helpers as the real Claude Code reports them', () => {
     await vi.waitFor(() => expect(process.interrupts).toBe(1))
     process.emit(resultFrame({ terminalReason: 'aborted_streaming', origin: 'task-notification' }))
     await later(30)
-    f.service.commitInterrupted('thread', '')
+    f.service.commitConversation('thread', '')
     f.cli.reply = (message, self) => self.answer(String(message.uuid), 'next')
     expect(await f.turn({ history: '' })).toBe('next')
     expect(f.service.hasBackgroundWork('thread')).toBe(false)
@@ -2693,7 +2694,7 @@ describe('background helpers as the real Claude Code reports them', () => {
     await vi.waitFor(() => expect(process.interrupts).toBe(1))
     process.emit(resultFrame({ terminalReason: 'aborted_streaming', origin: 'task-notification' }))
     await later(30)
-    f.service.commitInterrupted('thread', '')
+    f.service.commitConversation('thread', '')
     return f.chat({ history: '', systemPromptAppend: 'new rules' }).then(() => undefined, (caught: Error) => caught)
   }
 
@@ -2728,7 +2729,7 @@ describe('background helpers as the real Claude Code reports them', () => {
     // No wake follows (Claude may have handed the notification to the turn that was running).
     expect(f.host.continuationStarted).toHaveBeenCalledTimes(1)
     expect(f.service.hasBackgroundWork('thread')).toBe(true)
-    f.service.commitInterrupted('thread', '')
+    f.service.commitConversation('thread', '')
     f.cli.reply = (message, self) => self.answer(String(message.uuid), 'next')
     expect(await f.turn({ history: '' })).toBe('next')
     expect(f.service.hasBackgroundWork('thread')).toBe(false)
@@ -2921,7 +2922,7 @@ describe('background helpers as the real Claude Code reports them', () => {
     process.emit(resultFrame({ terminalReason: 'aborted_streaming', origin: 'task-notification' }))
     await later(30)
     // The next turn commits and clears bash-2, guessing that its wake will not come.
-    f.service.commitInterrupted('thread', '')
+    f.service.commitConversation('thread', '')
     f.cli.reply = (message, self) => self.answer(String(message.uuid), 'next')
     expect(await f.turn({ history: '' })).toBe('next')
     expect(f.service.hasBackgroundWork('thread')).toBe(false)
@@ -3170,7 +3171,7 @@ describe('background helpers as the real Claude Code reports them', () => {
     await inputs(f.cli, 2)
     abort.abort()
     await expect(cancelled).rejects.toThrow()
-    f.service.commitInterrupted('thread', '')
+    f.service.commitConversation('thread', '')
     const second = f.chat({ prompt: 'second', history: '' })
     await inputs(f.cli, 3)
     process.answerBatch([process.uuid(1), process.uuid(2)], 'both answered')
@@ -3245,7 +3246,7 @@ describe('a plan usage limit', () => {
     expect(error).toMatchObject({ code: 'provider_usage_limit', details: { limitKind: 'five_hour' } })
     expect(f.cli.last.interrupts).toBe(1)
     // The process keeps the session: the next turn runs on it and reads only its own result.
-    f.service.commitFailed('thread', 'H1 + request')
+    f.service.commitConversation('thread', 'H1 + request')
     f.cli.reply = (message, process) => process.answer(String(message.uuid), 'continued')
     expect(await f.chat({ history: 'H1 + request' })).toBe('continued')
     expect(f.cli.processes).toHaveLength(1)
@@ -3663,7 +3664,6 @@ describe('Send now on Claude Code, through the real delivery controller', () => 
   const hostOf = (): AdapterHost => ({
     tools: {},
     bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => text }
   } as AdapterHost)
 
   async function clicked() {
@@ -3977,7 +3977,7 @@ describe('a message refused because its sign-in check gave no answer, as the ada
   /**
    * The thread as Mousse runs it: a turn that leaves a background task running commits the history after it (`H1`); the
    * next message carries `incoming` and both its checks give no answer, so it is refused; the adapter keeps the refused
-   * message in the transcript and reports that boundary (`commitFailed`, `H2`).
+   * message in the transcript and reports that boundary (`H2`).
    */
   async function refusedAfterBackgroundWork(incoming: string) {
     const auth = authScript()
@@ -3993,7 +3993,7 @@ describe('a message refused because its sign-in check gave no answer, as the ada
     auth.otherwise = 'hang'
     await expect(f.chat({ prompt: 'and then?', history: incoming })).rejects.toThrow(/nothing was sent/)
     expect(process.inputs).toHaveLength(sent)
-    f.service.commitFailed('thread', `${incoming} + refused`)
+    f.service.commitConversation('thread', `${incoming} + refused`)
     auth.otherwise = 'ok'
     f.cli.reply = (message, self) => self.answer(String(message.uuid), 'continued')
     return { f, process, sent }
@@ -4023,7 +4023,7 @@ describe('a message stopped while its sign-in check was retried after no answer,
   /**
    * A turn that leaves a background task running commits `H1`; the next message carries `incoming`, its own check gives
    * no answer (the real runner ends it at its timeout), and the run is stopped while the retry runs. The adapter keeps
-   * the stopped message and reports that boundary (`commitInterrupted`).
+   * the stopped message and reports that boundary.
    */
   async function stoppedDuringRetry(incoming: string) {
     const auth = authScript()
@@ -4046,7 +4046,7 @@ describe('a message stopped while its sign-in check was retried after no answer,
     await expect(f.chat({ prompt: 'and then?', history: incoming, signal: stop.signal })).rejects.toThrow()
     expect(retried).toBe(true)
     expect(process.inputs).toHaveLength(sent)
-    f.service.commitInterrupted('thread', `${incoming} + stopped`)
+    f.service.commitConversation('thread', `${incoming} + stopped`)
     f.cli.reply = (message, self) => self.answer(String(message.uuid), 'continued')
     return { f, process, sent }
   }

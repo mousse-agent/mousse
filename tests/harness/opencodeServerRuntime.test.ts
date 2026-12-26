@@ -47,7 +47,7 @@ async function setup() {
   const project = join(root, 'project')
   mkdirSync(project, { recursive: true })
   const driver = opencodeDriver({ startServer: (launch, signal) => fake.start(launch, signal), interruptWaitMs: 2_000 })
-  const runtime = driver.create({
+  const create = () => driver.create({
     instanceId: 'opencode:opencode',
     builtIn: false,
     config: driver.decodeConfig({ binaryPath }),
@@ -61,8 +61,14 @@ async function setup() {
     signedOut: () => false,
     saveLaunch: async () => {}
   })
-  cleanups.push(async () => { await runtime.stop(); await fake.close() })
-  return { fake, runtime, project, stateDir, driver }
+  /** The runtime of the next daemon, over the same files. */
+  const restart = () => {
+    const runtime = create()
+    cleanups.unshift(() => runtime.stop())
+    return runtime
+  }
+  cleanups.push(() => fake.close())
+  return { fake, runtime: restart(), restart, project, stateDir, driver }
 }
 
 /** A prompter that answers every approval with `pick` and records what it was asked. */
@@ -92,7 +98,6 @@ interface TurnOptions {
 /** One turn through the adapter, as the gateway runs it. */
 async function turn(runtime: DriverRuntime, project: string, options: TurnOptions = {}) {
   const tools: Array<{ phase: string; callId?: string; title: string }> = []
-  let committed: string | undefined
   const result = await runtime.adapter.startTurn(
     {
       runId: 'r', attemptId: 'a', threadId: options.threadId ?? 't1', instanceId: 'opencode:opencode', llmProvider: '',
@@ -105,9 +110,10 @@ async function turn(runtime: DriverRuntime, project: string, options: TurnOption
     {
       tools: {},
       ...(options.prompter || options.mcp ? { bridge: { mcp: options.mcp ?? null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', ...(options.prompter ? { permission: options.prompter } : {}) } } : {}),
-      context: { headEntryIdAfterTurn: (text: string) => { committed = `${options.history ?? ''}|${text}`; return committed } }
     } as never
   )
+  const committed = `${options.history ?? ''}|${result.text}`
+  runtime.commitConversation?.(options.threadId ?? 't1', committed)
   return { result, tools, committed }
 }
 
@@ -247,6 +253,23 @@ describe('OpenCode on its server API', () => {
     await turn(runtime, project, { mode: 'ask', history: 'something else' })
     expect(fake.sessions.size).toBe(2)
     expect(String(fake.calls.filter((call) => call.path.endsWith('/prompt')).at(-1)!.body?.text)).toMatch(/Previous conversation[\s\S]*something else/)
+  })
+
+  it('a turn a restart cut off, once OpenCode took it, goes on in the same session from where its thread stopped', async () => {
+    const { fake, runtime, restart, project } = await setup()
+    const first = await turn(runtime, project)
+    fake.onPrompt = (session) => fake.emit('session.execution.started', { sessionID: session.id })
+    const prompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt'))
+    void turn(runtime, project, { history: first.committed }).catch(() => undefined)
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    const next = restart()
+    next.commitConversation!('t1', 'cut off')
+    fake.onPrompt = (session) => fake.reply(session.id, 'carrying on')
+    await turn(next, project, { history: 'cut off' })
+    expect(fake.sessions.size).toBe(1)
+    expect(String(prompts()[2]!.body?.text)).not.toMatch(/Previous conversation/)
   })
 
   it('Stop interrupts the run on the server and ends the turn', async () => {

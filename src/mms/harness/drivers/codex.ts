@@ -449,7 +449,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'forgetThread' | 'compactConversation' | 'oneShotTransport' | 'imageModels' | 'generateImage' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'commitConversation' | 'forgetConversation' | 'forgetThread' | 'compactConversation' | 'oneShotTransport' | 'imageModels' | 'generateImage' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
     return {
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
@@ -466,6 +466,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
         await service.status()
         await service.refreshModels()
       },
+      commitConversation: (threadId, headEntryId) => service.commitConversation(threadId, headEntryId),
       forgetConversation: (threadId) => service.forgetConversation(threadId),
       forgetThread: (threadId, sessionIds) => service.forgetThread(threadId, sessionIds),
       // Codex compacts with no focus of its own.

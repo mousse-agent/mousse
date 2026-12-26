@@ -14,6 +14,7 @@ import { isNotFound, OpencodeApiError, type OpencodeClient } from './client'
 import { actionKind, mousseServerName, permissionKind, sessionRules } from './rules'
 import { answerOpencodeBotAsk, botSessionRules } from './botApprovals'
 import { answerOpencodeReadOnlyAsk, readOnlyChildSessionRules, rulesHeld, savedGrantReachesMousseTools } from './readOnlyChild'
+import { holdsHead, withTurn, withTurnEnd, type SessionHead } from '../sessionHead'
 
 /**
  * Turns on an OpenCode server (`server.ts`), one OpenCode session per thread.
@@ -26,11 +27,9 @@ import { answerOpencodeReadOnlyAsk, readOnlyChildSessionRules, rulesHeld, savedG
  */
 
 /** A thread's OpenCode session, as Mousse keeps it. */
-export interface SavedOpencodeSession {
+export interface SavedOpencodeSession extends SessionHead {
   sessionId: string
   cwd: string
-  /** The immutable head entry ID the session last answered (`commitConversation`). */
-  headEntryId?: string | null
   instanceId?: string
   /** Hash of the session instructions the session was given; changed ones are sent again on resume. */
   instructionsHash?: string
@@ -238,8 +237,6 @@ export class OpencodeSessions {
   private readonly listeners = new Map<string, (event: Record<string, unknown>) => void>()
   /** The session of each thread's running turn. */
   private readonly running = new Map<string, string>()
-  /** Threads whose stopped or failed turn left their session resumable (`commitInterrupted`). */
-  private readonly interrupted = new Map<string, string>()
   /** Mousse's MCP server attached for a thread: its name and bearer, so it is replaced only when they change. */
   private readonly attached = new Map<string, string>()
 
@@ -369,7 +366,6 @@ export class OpencodeSessions {
     const { label, store } = this.options
     input.signal?.throwIfAborted()
     if (input.continuation) return ''
-    this.interrupted.delete(input.threadId)
     const release = this.options.server.hold()
     try {
       const client = await this.options.server.client(input.signal)
@@ -398,7 +394,7 @@ export class OpencodeSessions {
       const instanceId = input.instanceId ?? this.options.defaultInstanceId
       const instructionsHash = input.orchestrationInstructions ? hash(input.orchestrationInstructions, 32) : undefined
       const stored = store.saved(input.threadId)
-      let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId && stored.cwd === input.cwd && headNow !== null && stored.headEntryId === headNow ? stored : undefined
+      let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId && stored.cwd === input.cwd && holdsHead(stored, headNow) ? stored : undefined
       if (stored && !saved) {
         const reason = (stored.instanceId ?? this.options.defaultInstanceId) !== instanceId
           ? 'provider_switched'
@@ -956,6 +952,7 @@ export class OpencodeSessions {
           working = false
           cutRefused = false
           interruptAsked = false
+          this.saveTurn(input.threadId, false)
           await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body, ...(input.signal ? { signal: input.signal } : {}) })
             .catch((error: unknown) => {
               if (input.signal?.aborted) return
@@ -965,6 +962,8 @@ export class OpencodeSessions {
               if (error instanceof OpencodeApiError && error.status < 500) for (const token of carried.splice(0)) input.delivery?.rejected(token)
               throw error
             })
+          // OpenCode took the prompt: however the run ends, the session holds it and the next turn resumes it.
+          this.saveTurn(input.threadId, true)
           input.onProviderTurn?.()
           if (carried.length) {
             input.onSteerRead?.()
@@ -979,8 +978,6 @@ export class OpencodeSessions {
           for (const callId of [...openTools.keys()]) closeTool(callId, 'unfinished')
           if (end.kind === 'failed' && !input.signal?.aborted) {
             if (reportedUsage) input.onUsage?.(usage)
-            // The run failed: the session holds the request, so the next turn resumes it.
-            this.interrupted.set(input.threadId, sessionId)
             throw opencodeTurnError(label, end.error)
           }
           const cut = interruptAsked && end.kind === 'interrupted' && !input.signal?.aborted
@@ -995,7 +992,6 @@ export class OpencodeSessions {
           if (!input.signal?.aborted && end.kind === 'succeeded' && !unsafe) await input.delivery?.atBoundary()
           if (input.signal?.aborted || unsafe || !nextPrompt.length || (end.kind === 'interrupted' && !cut)) {
             if (reportedUsage) input.onUsage?.(usage)
-            if (end.kind === 'interrupted' || input.signal?.aborted) this.interrupted.set(input.threadId, sessionId)
             return text
           }
           const batches = nextPrompt.splice(0)
@@ -1023,25 +1019,20 @@ export class OpencodeSessions {
     })()
   }
 
-  /** Record the committed head entry cursor for the owning turn. */
+  /** The thread's turn ended, finished or not: its session, when it holds the turn, now holds the history up to `headEntryId`. */
   commitConversation(threadId: string, headEntryId: string | null): void {
-    const saved = this.options.store.saved(threadId)
-    if (!saved) return
-    this.options.store.setSaved(threadId, { ...saved, headEntryId })
+    const saved = withTurnEnd(this.options.store.saved(threadId), headEntryId)
+    if (saved) this.options.store.setSaved(threadId, saved)
   }
 
-  /** A turn that did not finish left its session resumable with the head entry cursor it left. */
-  commitInterrupted(threadId: string, headEntryId: string | null): void {
-    const sessionId = this.interrupted.get(threadId)
-    this.interrupted.delete(threadId)
+  /** Saves with the thread's session whether it holds the running turn (`SessionHead.midTurn`). */
+  private saveTurn(threadId: string, holds: boolean): void {
     const saved = this.options.store.saved(threadId)
-    if (!sessionId || !saved || saved.sessionId !== sessionId) return
-    this.options.store.setSaved(threadId, { ...saved, headEntryId })
+    if (saved) this.options.store.setSaved(threadId, withTurn(saved, holds))
   }
 
   /** Drops the thread's session; its next turn starts a new one with the history in the prompt. */
   forgetConversation(threadId: string): void {
-    this.interrupted.delete(threadId)
     if (this.options.store.saved(threadId)) this.options.store.setSaved(threadId, undefined)
   }
 

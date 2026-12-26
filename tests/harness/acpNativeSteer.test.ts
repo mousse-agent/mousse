@@ -147,10 +147,10 @@ function agyTurn(agent: ReturnType<typeof agyAgent>, options: { promptSilenceMs?
   const hold = deliveryControl(ANTIGRAVITY_CAPS)
   const texts: string[] = []
   const sink = hold.wrap({ text: (event: { content: string }) => void texts.push(event.content), thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
-  const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
+  const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
   const input = { threadId: 't', instanceId: 'antigravity', llmProvider: '', model: 'fast', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
   let settled = false
-  const result = adapter.startTurn(input, sink, hold.ctl, { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  const result = adapter.startTurn(input, sink, hold.ctl, {} as unknown as AdapterHost)
   void result.then(() => { settled = true }, () => { settled = true })
   const events = () => hold.log.map(([event, detail]) => `${event}:${event.startsWith('offer') ? detail : ''}`)
   void result.finally(() => hold.close()).catch(() => undefined)

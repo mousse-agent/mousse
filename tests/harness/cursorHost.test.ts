@@ -71,7 +71,7 @@ function setup() {
       usage: () => {}
     } as never,
     { delivery: noDelivery(), heartbeat: () => {} } as never,
-    { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+    { mcp: null } as never
   )
   return { runtime, calls, turn, tools, thinking, stateDir }
 }

@@ -30,15 +30,20 @@ function fixture(blockMethod?: string, installed = false, fail?: (method: string
   homes.push(home)
   const processes: Array<ReturnType<typeof createProcess>> = []
   // Replace only the external process boundary; exercise the production lifecycle.
-  const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
-    connect: () => {
-      const active = createProcess()
-      processes.push(active)
-      return active as never
-    }
-  })
-  services.push(service)
-  vi.spyOn(service, 'configured').mockReturnValue(true)
+  /** The service of a daemon; called again, the next daemon's over the same files. */
+  const restart = () => {
+    const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
+      connect: () => {
+        const active = createProcess()
+        processes.push(active)
+        return active as never
+      }
+    })
+    services.push(service)
+    vi.spyOn(service, 'configured').mockReturnValue(true)
+    return service
+  }
+  const service = restart()
   if (installed) vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime')
     .mockReturnValue({ binary: join(home, 'agy'), source: 'managed' })
   let finishPrompt: (() => void) | undefined
@@ -75,7 +80,7 @@ function fixture(blockMethod?: string, installed = false, fail?: (method: string
     return active
   }
   const input = { threadId: 'thread', cwd: home, model: 'account-model', prompt: 'current request', onText: vi.fn() }
-  return { service, input, processes }
+  return { service, restart, input, processes }
 }
 
 describe('Antigravity turn lifecycle', () => {
@@ -158,7 +163,7 @@ describe('Antigravity after a turn that did not finish', () => {
     failing = true
     await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first' })).rejects.toThrow()
     // The adapter reports the head cursor the failed turn left: its request, no reply.
-    service.commitInterrupted(input.threadId, 'after first + second')
+    service.commitConversation(input.threadId, 'after first + second')
     failing = false
     await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes).toHaveLength(2)
@@ -183,8 +188,25 @@ describe('Antigravity after a turn that did not finish', () => {
       })
     })
     await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first', signal: stop.signal })).rejects.toThrow()
-    service.commitInterrupted(input.threadId, 'after first + second')
+    service.commitConversation(input.threadId, 'after first + second')
     await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
+    expect(processes[1].connection.agent.request).toHaveBeenCalledWith(methods.agent.session.resume, expect.objectContaining({ sessionId: 'session-1' }))
+    expect(promptsOf(processes[1])).toEqual(['third'])
+  })
+
+  it('resumes the session after a prompt a restart cut off', async () => {
+    const { service, restart, input, processes } = fixture()
+    await service.chat({ ...input, prompt: 'first' })
+    service.commitConversation(input.threadId, 'after first')
+    const answer = processes[0].connection.agent.request.getMockImplementation()!
+    processes[0].connection.agent.request.mockImplementation((method: string, params: { prompt?: Array<{ text?: string }> }) =>
+      method === methods.agent.session.prompt ? new Promise<never>(() => {}) : answer(method, params))
+    void service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first' }).catch(() => undefined)
+    await vi.waitFor(() => expect(promptsOf(processes[0])).toHaveLength(2))
+
+    const next = restart()
+    next.commitConversation(input.threadId, 'after first + second')
+    await next.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes[1].connection.agent.request).toHaveBeenCalledWith(methods.agent.session.resume, expect.objectContaining({ sessionId: 'session-1' }))
     expect(promptsOf(processes[1])).toEqual(['third'])
   })
@@ -194,7 +216,7 @@ describe('Antigravity after a turn that did not finish', () => {
     let failing = true
     const { service, input, processes } = fixture(undefined, false, (method) => failing && method === methods.agent.session.prompt && quota())
     await expect(service.chat({ ...input, prompt: 'first', headEntryId: 'old history', history: 'old history' })).rejects.toThrow()
-    service.commitInterrupted(input.threadId, 'old history + first')
+    service.commitConversation(input.threadId, 'old history + first')
     failing = false
     await service.chat({ ...input, prompt: 'second', headEntryId: 'old history + first', history: 'old history + first' })
     expect(processes[1].connection.agent.request).not.toHaveBeenCalledWith(methods.agent.session.resume, expect.anything())
@@ -224,7 +246,7 @@ describe('Antigravity after a turn that did not finish', () => {
     await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first', delivery: port })).rejects.toThrow()
     expect(token).toBeDefined()
     expect(delivery.reports.filter(([, reported]) => reported === token).map(([event]) => event)).not.toContain('consumed')
-    service.commitInterrupted(input.threadId, 'after first + second')
+    service.commitConversation(input.threadId, 'after first + second')
     carrying = -1
     await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes[1].connection.agent.request).not.toHaveBeenCalledWith(methods.agent.session.resume, expect.anything())

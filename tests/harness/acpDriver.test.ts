@@ -101,7 +101,7 @@ function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean;
     input: { threadId: 't', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'hi', cwd: home, headEntryId: priorHistory || null, priorHistory, signal: new AbortController().signal } as unknown as TurnInput,
     sink,
     control: { delivery: noDelivery(), heartbeat: () => {} } as unknown as TurnSpec['control'],
-    host: { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
+    host: { mcp: null } as unknown as TurnSpec['host']
   })
   return { home, harness, calls, sessionCwds, agent, notices, spec, tick: (ms: number) => { clock += ms } }
 }

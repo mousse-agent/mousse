@@ -28,8 +28,8 @@ import { sharedBotConnectProxy } from '../../../bots/sandbox/connectProxy'
 /** The slice of the provider service a turn drives. */
 export type ClaudeSubscriptionClient = Pick<
   ClaudeSubscriptionProviderService,
-  'chat' | 'commitConversation' | 'standaloneWorkspace' | 'configured'
-> & Partial<Pick<ClaudeSubscriptionProviderService, 'commitInterrupted' | 'commitFailed' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
+  'chat' | 'standaloneWorkspace' | 'configured'
+> & Partial<Pick<ClaudeSubscriptionProviderService, 'failedTurnKept' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
 
 export const CLAUDE_SUBSCRIPTION_CAPABILITIES: ProviderCapabilities = Object.freeze({
   // A person's steer is pushed at once (SDK 0.3.353): `now` while the model writes, `next` while a tool runs, which
@@ -306,19 +306,11 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
         return run()
       })
     } catch (error) {
-
-      // A stopped turn keeps its native session: the next turn resumes it (the stopped request is in it).
-      if (host.context.headEntryIdNow) {
-        const head = host.context.headEntryIdNow()
-        if (input.signal.aborted) service.commitInterrupted?.(input.threadId, head)
-        // A turn that failed leaves the same boundary: the next request continues the live process from it, and so does
-        // a turn that continues this one (`continuesFailedRequest`).
-        else if (service.commitFailed?.(input.threadId, head)) sink.sessionKept?.()
-      }
+      // The live process holds the failed turn: a turn that continues it (`continuesFailedRequest`) goes on there.
+      if (!input.signal.aborted && service.failedTurnKept?.(input.threadId)) sink.sessionKept?.()
       throw error
     }
     streams.thinking.complete()
-    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text, noReply ? { noReply: true } : undefined))
     streams.text.complete(text)
     const contextKey = `${input.llmProvider}:${input.model}`
     return {

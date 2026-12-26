@@ -39,9 +39,6 @@ export function withClosure(event: AcpToolEvent, aborted: boolean): AcpToolEvent
 /** The slice of an ACP agent's runtime a turn drives. */
 export interface AcpTurnClient {
   chat(input: AcpChatInput): Promise<string>
-  commitConversation(threadId: string, headEntryId: string | null): void
-  /** A turn that did not finish: the head cursor it left, so the next turn may resume (`AcpSessions.commitInterrupted`). */
-  commitInterrupted?(threadId: string, headEntryId: string | null): void
   /** Per-thread private working directory when a chat has no project workspace. */
   standaloneWorkspace?(threadId: string): string
   configured(): boolean
@@ -218,10 +215,6 @@ export class AcpAdapter implements ProviderAdapter {
           reportedUsage = usage
         }
       })
-    } catch (error) {
-      // A stopped or failed turn, or one a usage limit ended: record the head cursor it left.
-      if (host.context.headEntryIdNow) client.commitInterrupted?.(input.threadId, host.context.headEntryIdNow())
-      throw error
     } finally {
       acceptingContext = false
     }
@@ -249,7 +242,6 @@ export class AcpAdapter implements ProviderAdapter {
       })
       sink.usage(usage)
     }
-    client.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text))
     streams.thinking.complete()
     streams.text.complete(text)
     const contextKey = `${input.llmProvider}:${input.model}`

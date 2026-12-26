@@ -630,15 +630,7 @@ describe.skipIf(skip)('managed Codex on the wire (pinned binary, fake ChatGPT)',
       }
     }
     const workspace = join(run.dir, 'work')
-    let history = 'user: Run the command.'
-    const host: AdapterHost = {
-      tools: {},
-      context: {
-        headEntryIdAfterTurn: (text) => (history = `${history}
-assistant: ${text}`),
-        headEntryIdNow: () => history
-      }
-    }
+    const host: AdapterHost = { tools: {} }
     const kept: boolean[] = []
     const sink = { text() {}, thinking() {}, tool() {}, nativeMessages() {}, compaction() {}, retry() {}, progress() {}, usage() {}, providerRef() {}, providerMetrics() {}, lineEdits() {}, sessionKept: () => void kept.push(true) } satisfies TurnSink
     const control = { delivery: noDelivery(), heartbeat: () => {} }
@@ -652,7 +644,7 @@ assistant: ${text}`),
     expect(failed).toMatchObject({ code: 'provider_api_error', message: '400 · Bad Request', details: { status: 400 } })
     expect(kept).toEqual([true])
 
-    const result = await adapter.startTurn(input({ headEntryId: history, priorHistory: '', prompt: continuationPrompt('error 400'), continuesFailedRequest: true }), sink, control, host)
+    const result = await adapter.startTurn(input({ headEntryId: 'user: Run the command.', priorHistory: '', prompt: continuationPrompt('error 400'), continuesFailedRequest: true }), sink, control, host)
     expect(result.text).toContain('Picked up and done.')
     const requests = openai.responses()
     expect(requests).toHaveLength(3)

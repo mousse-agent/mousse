@@ -96,6 +96,7 @@ import type { SecretMasker } from '../../../secrets/secretMasking'
 import { SavedSessions } from './savedSessions'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
 import { removeClaudeSessions } from '../../sessionFiles'
+import { holdsHead, withTurnEnd, type SessionHead } from '../../sessionHead'
 import { CLAUDE_SESSION_MARKERS } from '../../../terminals/programEnvironment'
 
 /**
@@ -206,11 +207,10 @@ type LiveFlags = { model: string; effort: string | null; ultracode: boolean; fas
 const LIVE_FLAGS_SWITCH_MS = 15_000
 const sameFlags = (a: LiveFlags | undefined, b: LiveFlags): boolean =>
   a !== undefined && a.model === b.model && a.effort === b.effort && a.ultracode === b.ultracode && a.fast === b.fast
-type SavedSession = {
+type SavedSession = SessionHead & {
   sessionId: string
   cwd: string
   model?: string
-  headEntryId?: string | null
   usageBaseline?: ClaudeUsageBaseline
   /** Provider instance that owns the session; absent on sessions saved before instances existed. */
   instanceId?: string
@@ -237,7 +237,7 @@ function isSavedSession(value: object): value is SavedSession {
   const textOrNull = (field: unknown): boolean => field === null || text(field)
   const { turns, fork, usageBaseline: usage } = saved
   return typeof saved.sessionId === 'string' && typeof saved.cwd === 'string' &&
-    text(saved.model) && text(saved.instanceId) && text(saved.entrypoint) && textOrNull(saved.headEntryId) && textOrNull(saved.credentialIdentity) &&
+    text(saved.model) && text(saved.instanceId) && text(saved.entrypoint) && (saved.midTurn === undefined || saved.midTurn === true) && textOrNull(saved.headEntryId) && textOrNull(saved.credentialIdentity) &&
     (turns === undefined || (Array.isArray(turns) && turns.every((turn) => isRecord(turn) && text(turn.prompt) && textOrNull(turn.headEntryId)))) &&
     (fork === undefined || (isRecord(fork) && typeof fork.from === 'string' && typeof fork.at === 'string')) &&
     (usage === undefined || (isRecord(usage) && typeof usage.sessionId === 'string' && isRecord(usage.modelUsage) && Object.values(usage.modelUsage).every(isRecord) &&
@@ -1135,12 +1135,6 @@ function sessionUsesCredential(saved: SavedSession, identity: string | null): bo
   // Legacy sessions have no proof of which credential opened them. Opaque settings cannot prove a match either.
   return identity !== null && saved.credentialIdentity === identity
 }
-/** The session now holds up through `headEntryId`: the next turn resumes it, and an undo back to here can cut it after its latest turn. */
-function recordSessionHead(saved: SavedSession, headEntryId: string | null): void {
-  saved.headEntryId = headEntryId
-  const latest = saved.turns?.[saved.turns.length - 1]
-  if (latest) latest.headEntryId = headEntryId
-}
 /**
  * Where to resume when `headEntryId` matches what an earlier turn of the session left (an undo, an edit):
  * the session cut before the prompt of the turn after it, with the turns kept. Undefined when no
@@ -1204,9 +1198,6 @@ export class ClaudeSubscriptionProviderService {
   private readonly mcpPolicyNoted = new Set<string>()
   /** The run whose notifications commit with the conversation, by thread. */
   private readonly liveCommits = new Map<string, { live: LiveSession<TurnContext>; run: LiveRun }>()
-  private readonly readyToCommit = new Set<string>()
-  /** Threads whose last turn was stopped after the SDK had a session, by that session id (`commitInterrupted`). */
-  private readonly interruptedSessions = new Map<string, string>()
   private readonly loginSessions = new Set<LoginSession>()
   private readonly controllers = new Set<AbortController>()
   private readonly activeThreads = new Set<string>()
@@ -2970,49 +2961,26 @@ export class ClaudeSubscriptionProviderService {
     for (const query of this.queries.values()) query.close()
     this.queries.clear()
     this.closeLive()
-    this.readyToCommit.clear()
     return oneShotsStopped
   }
+  /**
+   * The thread's turn ended, finished or not, with its history at `headEntryId`. The saved session, when it holds the
+   * turn, is resumed from there, and an undo back to there can cut it after this turn. A live process a failed or
+   * stopped turn left open continues from there too, though only from there: nothing else says what it holds.
+   */
   commitConversation(threadId: string, headEntryId: string | null): void {
-    // The turn committed, so the background-task notifications it consumed are done.
+    // The turn's end is recorded, so the background-task notifications it consumed are done.
     this.commitObligations(threadId)
-    if (!this.readyToCommit.delete(threadId)) return
-    const saved = this.sessions.get(threadId)
-    if (saved) {
-      recordSessionHead(saved, headEntryId)
-      this.sessions.save(threadId)
-    }
+    if (this.failedTurnKept(threadId)) this.live.get(threadId)!.meta.expectedHeadEntryId = headEntryId
+    const saved = withTurnEnd(this.sessions.get(threadId), headEntryId)
+    if (!saved) return
+    const turns = saved.turns?.map((turn, index, all) => index === all.length - 1 ? { ...turn, headEntryId } : turn)
+    this.sessions.set(threadId, { ...saved, ...(turns ? { turns } : {}) })
   }
-  /**
-   * A stopped turn leaves its session resumable at `headEntryId`.
-   */
-  commitInterrupted(threadId: string, headEntryId: string | null): void {
-    this.liveCommits.delete(threadId)
-    this.recordBoundary(threadId, headEntryId)
-    this.recordInterruptedSession(threadId, headEntryId)
-  }
-  private recordInterruptedSession(threadId: string, headEntryId: string | null): void {
-    const sessionId = this.interruptedSessions.get(threadId)
-    this.interruptedSessions.delete(threadId)
-    const saved = this.sessions.get(threadId)
-    if (!sessionId || !saved || saved.sessionId !== sessionId) return
-    recordSessionHead(saved, headEntryId)
-    this.sessions.save(threadId)
-  }
-  /**
-   * A turn failed (not a stop) after its message reached Claude. True when the thread's live
-   * process holds the turn up to `headEntryId` so the next request can continue it in place.
-   */
-  commitFailed(threadId: string, headEntryId: string | null): boolean {
-    const kept = this.recordBoundary(threadId, headEntryId)
-    this.recordInterruptedSession(threadId, headEntryId)
-    return kept
-  }
-  private recordBoundary(threadId: string, headEntryId: string | null): boolean {
+  /** Whether the thread's live process holds a turn that failed or was stopped after its message reached Claude, so the next request can continue it in place. */
+  failedTurnKept(threadId: string): boolean {
     const live = this.live.get(threadId)
-    if (!live || live.dead || live.meta.pushedFailed !== true) return false
-    live.meta.expectedHeadEntryId = headEntryId
-    return true
+    return Boolean(live && !live.dead && live.meta.pushedFailed === true)
   }
   private commitObligations(threadId: string): void {
     const pending = this.liveCommits.get(threadId)
@@ -3874,8 +3842,6 @@ export class ClaudeSubscriptionProviderService {
       void this.reapClosed(input.threadId, target)
     }
     input.signal?.addEventListener('abort', cancel, { once: true })
-    this.readyToCommit.delete(input.threadId)
-    this.interruptedSessions.delete(input.threadId)
     // A turn that finished but was never committed still consumed its notifications.
     this.commitObligations(input.threadId)
     // What this turn leaves behind is its own: a turn that fails before pushing leaves nothing to continue from.
@@ -3920,6 +3886,7 @@ export class ClaudeSubscriptionProviderService {
       const taken = stored
       changeSaved(() => {
         delete taken.headEntryId
+        delete taken.midTurn
         try {
           this.sessions.save(input.threadId)
         } catch (error) {
@@ -3953,6 +3920,26 @@ export class ClaudeSubscriptionProviderService {
       branch ? branch.turns : saved?.sessionId === sessionId ? saved.turns ?? [] : []
     const withTurn = (sessionId: string): SessionTurn[] =>
       [...turnsBefore(sessionId), promptId ? { prompt: promptId } : {}].slice(-KEPT_TURNS)
+    /** Saves `sessionId`, which this turn runs in, as the thread's session; `holds`: it holds this turn (`SessionHead.midTurn`). */
+    const saveSession = (sessionId: string, holds: boolean, turns?: SessionTurn[]): void => {
+      const current = this.sessions.get(input.threadId)
+      // A fork's branch Claude Code made is the thread's session now, whatever became of the turn.
+      const { fork: _made, entrypoint: ranWith, midTurn: _held, ...kept }: Partial<SavedSession> = current?.sessionId === sessionId ? current : {}
+      const baseline = metrics.snapshot()
+      this.sessions.set(input.threadId, {
+        ...kept,
+        ...(turns ? { turns } : {}),
+        sessionId,
+        cwd: resolve(input.cwd),
+        // The model the turn ran on, which a compaction resumes the session with.
+        model: parseThinkingSuffixFromModelId(claudeSpeedOf(input.model).model).baseId,
+        ...(baseline?.sessionId === sessionId ? { usageBaseline: baseline } : {}),
+        instanceId,
+        ...(credentialIdentity !== undefined ? { credentialIdentity } : {}),
+        ...ranEntrypoint(ranWith),
+        ...(holds ? { midTurn: true } : {})
+      })
+    }
     /**
      * A one-shot query's steers (no live session: live queries turned off, or a bot's one-query turn, which takes its
      * owner's notes and its pack after a compaction this way; nobody else steers a bot's thread), collected and waiting
@@ -4205,8 +4192,7 @@ export class ClaudeSubscriptionProviderService {
       /**
        * A turn whose sign-in check gave no answer ends before anything reaches Claude Code, refused or stopped during the
        * retry. The saved session holds what it held: its fingerprint goes back and the next turn may continue it. Mousse
-       * keeps the message in the transcript and the adapter reports the boundary it leaves (`commitFailed`,
-       * `commitInterrupted`): the kept process, which never saw it, continues from there, as after a refused change,
+       * keeps the message in the transcript and reports the boundary it leaves (`commitConversation`): the kept process, which never saw it, continues from there, as after a refused change,
        * only when the history before it is what the process holds. An undo or an edit stays refused.
        */
       const keepUnsentBoundary = () => {
@@ -4270,7 +4256,7 @@ export class ClaudeSubscriptionProviderService {
       }
       const sameSetup = saved?.cwd === resolve(input.cwd)
       // A model change can still continue the same session (issue #359).
-      if (!fresh && saved && !saved.fork && sameSetup && headNow !== null && savedHeadEntryId === headNow) resume = saved.sessionId
+      if (!fresh && saved && !saved.fork && sameSetup && holdsHead({ headEntryId: savedHeadEntryId }, headNow)) resume = saved.sessionId
       // Issue #360: fork from a saved boundary or cut back to an earlier turn on undo or edit.
       if (saved?.fork && branching) branch = { ...saved.fork, id: saved.sessionId, turns: saved.turns ?? [], fork: true }
       else if (saved && !saved.fork && !resume && sameSetup && branching && !input.continuation && !locked) {
@@ -4398,6 +4384,7 @@ export class ClaudeSubscriptionProviderService {
         this.notifyHost(() => this.liveHost?.notice?.(input.threadId, claudeMcpPolicyText(names)))
       }
       let framed = false
+      let held = false
       const lost = new Promise<never>((_, reject) => { loseSession = reject })
       lost.catch(() => undefined)
       const observe = (message: SDKMessage, measure = true): void => {
@@ -4421,6 +4408,16 @@ export class ClaudeSubscriptionProviderService {
           if (left?.length) noteLeftOut(left)
         }
         frames.observe(message, measure)
+        // The model works on the request, so the session holds it: a turn a restart cuts off from here on is resumed.
+        if (modelBegan && !held && frames.sessionId && !input.unwritten) {
+          held = true
+          try {
+            saveSession(frames.sessionId, true, withTurn(frames.sessionId))
+          } catch (error) {
+            // The turn goes on; its end saves the session again.
+            console.warn('[claude-subscription] the session of a running turn could not be saved', { threadId: input.threadId, error: error instanceof Error ? error.message : String(error) })
+          }
+        }
       }
       /** The mode the turn's one-shot query says it runs in; a kept process keeps its own (`LiveSession.reportedMode`). */
       let oneShotMode: string | undefined
@@ -4537,8 +4534,8 @@ export class ClaudeSubscriptionProviderService {
         } catch (error) {
           // A refused change started nothing: the conversation is as it was, so the next request can resume it.
           // Mousse keeps the refused message in the transcript, so the history the next request carries has
-          // it; the adapter reports that boundary (`commitFailed`), and the process, which never saw the
-          // message, continues from there without replaying it.
+          // it; that boundary is reported (`commitConversation`), and the process, which never saw the message,
+          // continues from there without replaying it.
           if (error instanceof AppError && error.code === 'claude_background_work_blocks_change') {
             if (stored && savedHeadEntryId !== undefined) {
               stored.headEntryId = savedHeadEntryId
@@ -4846,8 +4843,7 @@ export class ClaudeSubscriptionProviderService {
       const sessionId = frames.sessionId
       if (!success || !sessionId) throw new Error('Claude Code ended before completing the turn')
       if (input.unwritten) return frames.text
-      this.sessions.set(input.threadId, { sessionId, cwd: resolve(input.cwd), model: selected.baseId, usageBaseline: metrics.snapshot(), instanceId, credentialIdentity, turns: withTurn(sessionId), ...ranEntrypoint() })
-      this.readyToCommit.add(input.threadId)
+      saveSession(sessionId, true, withTurn(sessionId))
       if (live && liveRun) this.liveCommits.set(input.threadId, { live, run: liveRun })
       input.onSession?.({ sessionId, ...(promptId ? { promptId } : {}) })
       return frames.text
@@ -4881,7 +4877,7 @@ export class ClaudeSubscriptionProviderService {
         if (!liveRun.settled) live.abandon(liveRun)
         else if (!success) live.commit(liveRun)
         // No history fingerprint was saved for a turn that did not finish. If its message reached the
-        // process, the adapter reports the history boundary it left (`commitFailed`, `commitInterrupted`),
+        // process, the history boundary it left is reported (`commitConversation`),
         // and only a request that starts from it continues on this process (see `reusableLive`).
         if (!success && liveRun.ids.size > 0) live.meta.pushedFailed = true
         liveRun.onRead = undefined
@@ -4923,35 +4919,19 @@ export class ClaudeSubscriptionProviderService {
       if (resumeLost) console.warn('[claude-subscription] Claude Code was asked to resume a session and started another one', { threadId: input.threadId })
       const report = { ...metrics.report(), ...(quota.length ? { quota } : {}), ...(resumeLost ? { resumeLost: true as const } : {}) }
       try {
-        const baseline = metrics.snapshot()
         const sessionId = frames.sessionId
         // A turn the user stopped, or that a usage limit ended, once the SDK had a session: its request is in
-        // that session, and the adapter may fingerprint it (`commitInterrupted`, `commitFailed`).
+        // that session, and the next turn resumes it. One that failed otherwise is not resumed from there.
         const stopped = !success && sessionId !== undefined && (input.signal?.aborted === true || usageLimited)
-        const savedSessionId = baseline?.sessionId ?? (stopped ? sessionId : undefined)
+        const savedSessionId = (modelBegan || stopped ? sessionId : undefined) ?? metrics.snapshot()?.sessionId
         if (savedSessionId && !input.unwritten && this.configured()) {
-          const current = this.sessions.get(input.threadId)
-          // A fork's branch Claude Code made is the thread's session now, whatever became of the turn.
-          const { fork: _made, entrypoint: _ranWith, ...kept }: Partial<SavedSession> = current?.sessionId === savedSessionId ? current : {}
           // The prompt of a turn that did not finish but reached the session is a turn of it: a later cut
           // leaves it out with the turns after it. A finished turn saved its own above.
           const reached = promptId !== undefined && (stopped || (liveRun !== undefined && liveRun.ids.size > 0))
           // A cut whose new session Claude Code never made (it ended or was stopped first) changed nothing:
           // the session saved is the one it came from, which keeps its own turns.
           const cutNotMade = branch !== undefined && savedSessionId !== branch.id
-          this.sessions.set(input.threadId, {
-            ...kept,
-            ...(success || cutNotMade ? {} : { turns: reached ? withTurn(savedSessionId) : turnsBefore(savedSessionId) }),
-            sessionId: savedSessionId,
-            cwd: resolve(input.cwd),
-            // The model the turn ran on, which a compaction resumes the session with.
-            model: parseThinkingSuffixFromModelId(claudeSpeedOf(input.model).model).baseId,
-            ...(baseline ? { usageBaseline: baseline } : {}),
-            instanceId,
-            ...(credentialIdentity !== undefined ? { credentialIdentity } : {}),
-            ...ranEntrypoint(_ranWith)
-          })
-          if (stopped) this.interruptedSessions.set(input.threadId, savedSessionId)
+          saveSession(savedSessionId, success || stopped, success || cutNotMade ? undefined : reached ? withTurn(savedSessionId) : turnsBefore(savedSessionId))
         }
       } finally {
         input.onMetrics?.(report)
@@ -5029,7 +5009,6 @@ export class ClaudeSubscriptionProviderService {
     for (const { query } of this.oneShotExits.values()) query.close()
     for (const threadId of this.live.keys()) this.questions.dismissAllForThread(threadId)
     this.closeLive()
-    this.readyToCommit.clear()
     const drain = [...this.windowsTrees].map((tree) => tree.stop())
     const results = await Promise.allSettled([...this.reaping, ...drain, oneShotsStopped])
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')

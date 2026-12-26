@@ -66,7 +66,7 @@ const turn = (threadId = 'groups', signal = new AbortController().signal) => run
   { runId: 'r', attemptId: 'a', threadId, instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'hi', unwritten: true, messages: [], cwd: join(root, 'files'), headEntryId: null, signal } as never,
   { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
   { delivery: noDelivery(), heartbeat: () => {} } as never,
-  { tools: {}, bot: { check: () => ({ ok: true }) }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+  { tools: {}, bot: { check: () => ({ ok: true }) } } as never
 )
 const prompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt'))
 const later = <T>(work: Promise<T>) => { work.catch(() => undefined); return work }

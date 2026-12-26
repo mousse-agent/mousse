@@ -171,7 +171,7 @@ describe('an undo or an edit on a Claude thread', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     abort.abort()
     await expect(stopped).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h1+stopped')
+    f.service.commitConversation('thread', 'h1+stopped')
     const [p1, p2] = f.prompts()
     expect(f.saved().turns?.map((turn) => turn.prompt)).toEqual([p1, p2])
     const end1 = writeTurn(claudeHome, SESSION, p1, null)

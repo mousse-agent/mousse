@@ -54,7 +54,6 @@ class SharedProcessAdapter implements ProviderAdapter {
       sink.text({ phase: 'start', content: '', contentIndex: 0 })
       sink.text({ phase: 'delta', content: reply, contentIndex: 0 })
       sink.text({ phase: 'complete', content: reply, contentIndex: 0 })
-      host.context.headEntryIdAfterTurn(reply)
     })
     return {
       text: reply,
@@ -191,7 +190,6 @@ describe("Cursor's one host shared by threads", () => {
     })
     const cursor = new CursorAdapter(() => ({
       chat: (input) => sessions.chat(input),
-      commitConversation: (threadId, history) => sessions.commitConversation(threadId, history),
       configured: () => true,
       interrupt: (agentId) => sessions.interrupt(agentId)
     }))

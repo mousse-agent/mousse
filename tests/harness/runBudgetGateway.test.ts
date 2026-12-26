@@ -53,7 +53,7 @@ function setup(caps: Partial<HarnessCaps> = {}) {
       input,
       sink: sink(),
       control: { delivery: noDelivery(), heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
+      host: { tools: {} },
       ...rest
     }
     await harness.startTurn(spec).result
@@ -73,7 +73,7 @@ describe('count budgets through the gateway', () => {
     const s = setup({ toolControl: 'exact' })
     const fromApp = authority('from-app')
     expect((await s.turn('run-a', { app: app(fromApp), maxTurns: 9 })).host.definition).toBe(fromApp)
-    const smuggled = await s.turn('run-b', { app: app(), maxTurns: 9, host: { tools: {}, definition: authority('from-host'), context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } } })
+    const smuggled = await s.turn('run-b', { app: app(), maxTurns: 9, host: { tools: {}, definition: authority('from-host') } })
     expect(smuggled.host.definition).toBeUndefined()
     s.harness.stop()
   })

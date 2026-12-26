@@ -308,7 +308,7 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
   async function turnOf(row: { policy: BotSandboxPolicy; proxy?: () => Promise<{ port: number }> }) {
     const dirs = folders()
     const failed: BotSandboxUnavailable[] = []
-    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
+    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), configured: () => true }
     const adapter = new ClaudeSubscriptionAdapter(() => service as never, () => null, row.proxy ?? (async () => ({ port: 4242 })))
     await adapter.startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read', 'shell'], dirs, sandboxOf(row.policy, failed)) }))
     const turn = (service.chat.mock.calls[0] as unknown as [{ locked: ClaudeBotTurn }])[0].locked
@@ -346,7 +346,7 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
   it('a bot without "Run commands" is offered no Bash and starts no proxy, whatever its sandbox', async () => {
     const dirs = folders()
     const proxy = vi.fn(async () => ({ port: 4242 }))
-    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
+    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), configured: () => true }
     const failed: BotSandboxUnavailable[] = []
     await new ClaudeSubscriptionAdapter(() => service as never, () => null, proxy).startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read'], dirs, sandboxOf(HELD_OPEN, failed)) }))
     const turn = (service.chat.mock.calls[0] as unknown as [{ locked: ClaudeBotTurn }])[0].locked
@@ -420,7 +420,7 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
     const failed: BotSandboxUnavailable[] = []
     const startError = new Error("Mousse's tools could not be attached to Claude Code, so this turn did not start. Claude Code ended before Mousse's MCP server was attached. Claude Code said: Error: sandbox required but unavailable: socat not installed sandbox.failIfUnavailable is set — refusing to start without a working sandbox.")
     const chat = vi.fn(async (_input: { locked: ClaudeBotTurn }) => 'done').mockRejectedValueOnce(startError)
-    const service = { standaloneWorkspace: () => dirs.scratch, chat, commitConversation: vi.fn(), configured: () => true }
+    const service = { standaloneWorkspace: () => dirs.scratch, chat, configured: () => true }
     const result = await new ClaudeSubscriptionAdapter(() => service as never, () => null).startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read', 'shell'], dirs, sandboxOf(HELD_BLOCKED, failed)) }))
     expect(result.text).toBe('done')
     expect(chat).toHaveBeenCalledTimes(2)
@@ -526,7 +526,7 @@ describe('Claude bot turn: launch options and grant gate', () => {
     const root = temp('claude-bot-root-')
     const scratch = temp('claude-bot-scratch-')
     const files = temp('claude-owner-files-')
-    const service = { standaloneWorkspace: () => scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
+    const service = { standaloneWorkspace: () => scratch, chat: vi.fn(async () => 'done'), configured: () => true }
     const integrations = { resolve: vi.fn(async () => ({ mcpServers: { github: {} }, warnings: [] })) }
     const owner = new ClaudeSubscriptionAdapter(() => service as never, () => integrations as never)
     const bot = createBotAuthority({ files: NO_FILE_SCOPE,
@@ -603,7 +603,6 @@ function host(extra: Record<string, unknown>) {
   return {
     tools: {},
     bridge: { mcp: null, turnToken: 't', sessionInstructions: 'Mousse instructions', turnPreamble: '', userMcp: 'native' },
-    context: { prepareNativeContext: () => undefined, recoverOverflow: () => null, headEntryIdAfterTurn: () => '' },
     ...extra
   } as never
 }

@@ -122,7 +122,7 @@ async function cursorRows(output: string): Promise<ChatMessage[]> {
     input: { threadId: 'thread', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'Open Figma', cwd: home, nativeHistory: '', signal: new AbortController().signal } as unknown as TurnInput,
     sink: { text: () => {}, thinking: () => {}, tool: (event: StreamingLlmToolEvent) => assembler.tool(event), progress: () => {}, providerRef: () => {}, usage: () => {} } as unknown as TurnSpec['sink'],
     control: { delivery: noDelivery(), heartbeat: () => {} } as unknown as TurnSpec['control'],
-    host: { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
+    host: {} as unknown as TurnSpec['host']
   }
   await (await harness.startTurn(spec)).result
   return saved()

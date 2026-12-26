@@ -585,8 +585,6 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
   const standaloneWorkspace = (threadId: string): string => ensureThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
   const client = {
     chat: (input: Parameters<AcpSessions['chat']>[0]) => sessions.chat(input),
-    commitConversation: (threadId: string, headEntryId: string | null) => sessions.commitConversation(threadId, headEntryId),
-    commitInterrupted: (threadId: string, headEntryId: string | null) => sessions.commitInterrupted(threadId, headEntryId),
     standaloneWorkspace,
     configured: () => runtime.configured(),
     interrupt: (sessionId: string | undefined) => sessions.interrupt(sessionId)
@@ -741,6 +739,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
         }
       })
     } satisfies Pick<DriverRuntime, 'oneShotTransport'> : {}),
+    commitConversation: (threadId, headEntryId) => sessions.commitConversation(threadId, headEntryId),
     forgetConversation: (threadId) => sessions.forgetConversation(threadId),
     terminate: (ref) => sessions.terminate(ref.sessionId),
     setLiveHost: (host) => {

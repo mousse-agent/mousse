@@ -2280,10 +2280,6 @@ export class OrchestratorService extends EventEmitter {
           runActive: () => this.runEngine.getActiveRun(threadId)?.runId === runId,
           resolveAppCall: (name, args) => this.mcpToolRegistry().resolveCall(name, args, { threadId, runId }),
           secretMasker: () => this.secretMaskerFor?.(threadId)
-        },
-        context: {
-          headEntryIdAfterTurn: () => null,
-          headEntryIdNow: () => null
         }
       }
       if (signal.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
@@ -5221,7 +5217,11 @@ export class OrchestratorService extends EventEmitter {
             messages.push({ id: uuidv4(), role: 'system', content: RESTART_INTERRUPTED_TEXT, timestamp, turnId: lastRun.runId, turnEnd })
           return { messages }
         })
-        for (const run of runs) engine.markRestartTranscriptWritten(run)
+        for (const run of runs) {
+          // The turn the restart cut off ends here, as a stopped one does. A message added above never reached its provider.
+          this.commitRunEnd(threadId, run.runId, run !== lastRun || movedOn || unsent.length ? null : latestModelHeadEntryId(saved.messages))
+          engine.markRestartTranscriptWritten(run)
+        }
         const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
         if (session && !session.isTurnRunning()) {
           session.messages = saved.messages
@@ -10865,6 +10865,22 @@ export class OrchestratorService extends EventEmitter {
     return null
   }
 
+  /**
+   * Where the run left its thread's history, told to the provider it ran on, so that the thread's next turn resumes the
+   * session that holds the run (`DriverRuntime.commitConversation`). Called once the run's rows are final, however it
+   * ended: at the end of its turn, or at the next boot when a restart cut it off. `null`: nothing resumes that session.
+   */
+  private commitRunEnd(threadId: string, runId: string, headEntryId: string | null): void {
+    const instanceId = this.runEngine.bindingForRun(runId)?.instanceId
+    if (!instanceId) return
+    try {
+      this.harness.commitConversation({ threadId, instanceId, headEntryId })
+    } catch (error) {
+      // The next turn starts a new session with the history in its prompt.
+      console.warn('where a turn ended could not be saved with its provider session', { threadId, runId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
   /** Publishes the durable `Attempt.providerRef` checkpoint with the finalized `headEntryId`. */
   private publishAttemptCheckpoint(runId: string, attemptId: string, messages: readonly ChatMessage[]): void {
     try {
@@ -16139,11 +16155,10 @@ export class OrchestratorService extends EventEmitter {
     subagentNotice?: SubagentNoticeItem[],
     steered?: boolean,
     origin?: AgentOrigin,
-    steerMessageId?: string,
-    explicitId?: string
+    steerMessageId?: string
   ): ChatMessage {
     const msg: ChatMessage = {
-      id: explicitId ?? uuidv4(),
+      id: uuidv4(),
       role,
       content,
       timestamp: new Date().toISOString(),
@@ -18743,7 +18758,6 @@ export class OrchestratorService extends EventEmitter {
     }
     // Context transfers prepared for this turn (provider switch, fork, merge-back).
     let preparedTransfers: Awaited<ReturnType<OrchestratorService['prepareTurnTransfers']>> = null
-    let reservedAssistantMessageId: string | undefined
     const activeAttemptId = this.runEngine.getRun(engineRunId)?.activeAttemptId ?? turnId
     const onCompaction = (phase: 'start' | 'complete' | 'unchanged' | 'failed' | 'stopped'): void => {
       if (phase === 'start') {
@@ -18768,24 +18782,10 @@ export class OrchestratorService extends EventEmitter {
     let promptMetrics: ProviderMetrics | undefined
     /** When the runtime last reported usage this turn: its last request, for runtimes that do not say when it was answered. */
     let lastUsageAt: number | undefined
-    let promptTurnCommitted = false
     const promptContextKey = `${selectedModel.llmProvider}:${selectedModel.model}`
     /** The instance the turn runs on, once resolved: the prompt cache is that instance's. */
     let promptCacheInstanceId: string | undefined
-    const resolveTurnHeadEntryId = (text: string, options?: { noReply?: boolean }): string | null => {
-      if (options?.noReply && !text.trim()) return latestModelHeadEntryId(session.messages)
-      if (this.activeAssistantMessageId) return this.activeAssistantMessageId
-      const replyOnly = stripActionBlocks(text)
-      if (this.lastCompletedAssistantMessageId && stripActionBlocks(this.lastCompletedAssistantContent) === replyOnly) {
-        return this.lastCompletedAssistantMessageId
-      }
-      if (!replyOnly.trim()) return latestModelHeadEntryId(session.messages)
-      reservedAssistantMessageId ??= uuidv4()
-      return reservedAssistantMessageId
-    }
     const commitPromptTurn = (headEntryId: string | null): void => {
-      if (promptTurnCommitted) return
-      promptTurnCommitted = true
       const { llmProvider: provider, model } = selectedModel
       const context = promptMetrics?.context
       if (context) {
@@ -19198,20 +19198,6 @@ export class OrchestratorService extends EventEmitter {
           // A runtime with its own tools hides the thread's secrets in their results before its session file keeps them.
           secretMasker: () => this.secretMaskerFor?.(session.threadId)
         },
-        // The runtime asks these from inside its turn and needs their answers: never dropped.
-        context: this.inTurn<AdapterHost['context']>(session, turn, turnId, 'context', {
-          headEntryIdAfterTurn: (text, options) => {
-            const headEntryId = resolveTurnHeadEntryId(text, options)
-            commitPromptTurn(headEntryId)
-            return headEntryId
-          },
-          headEntryIdNow: () => {
-            if (this.activeAssistantMessageId && this.transcript.openAssistantContent()?.trim()) {
-              return this.activeAssistantMessageId
-            }
-            return latestModelHeadEntryId(session.messages)
-          }
-        }, { dropLate: false })
       }
       const previous = this.runEngine.previousBinding(session.threadId, engineRunId, binding.instanceId)
       const attemptOrdinal = this.runEngine.activeAttemptOrdinal(engineRunId)
@@ -19277,9 +19263,8 @@ export class OrchestratorService extends EventEmitter {
             // The session holds the turn and its history as it is now: the continuation carries that history, a note in
             // place of the request, and nothing it handed over or attached the first time.
             const { images: _images, historyHandedOver: _handedOver, handoffUnplanned: _unplanned, ...base } = turnInput
-            const continueHead = this.activeAssistantMessageId && this.transcript.openAssistantContent()?.trim()
-              ? this.activeAssistantMessageId
-              : latestModelHeadEntryId(session.messages)
+            const continueHead = latestModelHeadEntryId(session.messages)
+            this.commitRunEnd(session.threadId, engineRunId, continueHead)
             attemptInput = {
               ...base,
               prompt: continuationPrompt(cause),
@@ -19317,8 +19302,6 @@ export class OrchestratorService extends EventEmitter {
         tokensUsed: result.totalTokensUsed,
         tokensPerSecond: result.tokensPerSecond
       }
-      // No-op when the adapter already committed through `headEntryIdAfterTurn`.
-      commitPromptTurn(resolveTurnHeadEntryId(result.text, { noReply }))
     } catch (err) {
       const normalized = normalizeAppError(err, 'orchestrator_turn_failed')
       const isAbort = turn.abort.signal.aborted || normalized.errorInfo.category === 'cancelled'
@@ -19394,10 +19377,19 @@ export class OrchestratorService extends EventEmitter {
     // it into the turn's error line instead (below), so the retries and their outcome stay one row.
     if (!providerError || usagePause) endRetries(aborted || turn.abort.signal.aborted ? 'stopped' : 'recovered')
 
+    let endCommitted = false
+    /** The turn's rows are final. */
+    const commitEnd = (): string | null => {
+      endCommitted = true
+      const headEntryId = latestModelHeadEntryId(session.messages)
+      this.commitRunEnd(session.threadId, engineRunId, headEntryId)
+      return headEntryId
+    }
     let turnSettled = false
     const settleOnce = (wasAborted: boolean, failed = false, paused = false): void => {
       if (turnSettled) return
       turnSettled = true
+      if (!endCommitted) commitEnd()
       this.settleActiveTurn(session, turn, wasAborted, opts, failed, paused)
     }
     try {
@@ -19529,6 +19521,7 @@ export class OrchestratorService extends EventEmitter {
       const outOfRoom = wall && isBotRoomAbort(turn.abort.signal.reason)
       const response: OrchestratorResponse = { message: stoppedReplyText(opts?.bot ? unshown : partial, replies.map((reply) => stripActionBlocks(reply.content)), outOfRoom), actions: [] }
       this.setTurnPhase(session.threadId, 'stopped')
+      commitEnd()
       this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
       const stoppedResult = partial && redactAppletTail(turnRows, partial)
       // The rows the turn ended on are on disk before its run is.
@@ -19615,7 +19608,7 @@ export class OrchestratorService extends EventEmitter {
         responseMetadata
       )
     } else {
-      finalMessageId = this.addMessage('assistant', finalText || 'Done.', undefined, responseMetadata, undefined, undefined, undefined, undefined, undefined, undefined, reservedAssistantMessageId).id
+      finalMessageId = this.addMessage('assistant', finalText || 'Done.', undefined, responseMetadata).id
     }
 
     // No reply row (`noReply`): an earlier turn's "Done." is not this turn's.
@@ -19738,6 +19731,7 @@ export class OrchestratorService extends EventEmitter {
       // The answer is complete: windows show the turn finished now. Its checkpoint may wait minutes for the repository's
       // lease behind another thread's. The run stays `finalizing` until the checkpoint is recorded: the thread's next
       // turn waits for it (its end snapshot is this turn's alone), and a parent's delegation publishes only with it.
+      commitPromptTurn(commitEnd())
       this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
       this.setTurnPhase(session.threadId, 'completed')
       this.markRun(engineRunId, (engine, id) => engine.markFinalizing(id))
