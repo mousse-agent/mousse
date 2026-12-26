@@ -2,20 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "finished-not-stopped",
-      "session": "pc-0db3bc-33a3d0",
-      "machine": "pc-0db3bc",
-      "branch": "finished-not-stopped",
-      "paths": [
-        "src/mms/bridge/remote/turnMarks.ts",
-        "src/mms/bridge/live/lists.ts",
-        "src/shared/bridge/liveLists.ts",
-        "src/main/ipc/registerGuiIpc.ts"
-      ],
-      "claimedAt": "2026-12-26T15:44:57.658Z",
-      "expiresAt": "2026-12-26T17:44:57.658Z"
-    },
-    {
       "task": "groups-automatic-recovery",
       "session": "pc-0db3bc-e3ab7c",
       "machine": "pc-0db3bc",
