@@ -260,6 +260,8 @@ const creationState: Rule = (v) =>
   exact({ state: (s) => s === 'pending' })(v) ||
   exact({ state: (s) => s === 'failed', errorCode })(v)
 const deviceOp = { operationId: token }
+// SHA-256 of the private server key, as the pinned client prints it.
+const fingerprint: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
 const serverInputs = {
   'groups.protect': exact({ value: privateInput }),
   'groups.connect': exact({ intent: (v) => v === 'create', locator: (v) => v === 'server_link', codeHandle: handle }),
@@ -271,15 +273,14 @@ const serverInputs = {
     exact({ ...group, action: (a) => a === 'list' }, { cursor: id, revoked: flag })(v) ||
     exact({ ...edit, action: (a) => a === 'approve', requestId: id })(v) ||
     exact({ ...edit, action: (a) => a === 'revoke', deviceId: id })(v) ||
-    exact({ ...deviceOp, action: (a) => a === 'add', group: id, memberId: id })(v)
+    exact({ ...deviceOp, action: (a) => a === 'add', group: id, memberId: id }, { server: fingerprint })(v)
 } satisfies Record<keyof GroupServerCalls, Rule>
 const serverOutputs = {
   'groups.protect': exact({ codeHandle: handle }),
   'groups.connect': exact({
     candidateId: handle,
     host,
-    // The SHA-256 of the server key, as the pinned client prints it.
-    fingerprint: (f) => typeof f === 'string' && /^[0-9a-f]{64}$/.test(f),
+    fingerprint,
     trust: (t) => t === 'verified' || t === 'mismatch',
     capabilities: (c) => Array.isArray(c) && c.length === 1 && c[0] === 'create'
   }),
@@ -297,7 +298,7 @@ const serverOutputs = {
         devices: list(exact({ deviceId: id, current: flag, revoked: flag }, { addedAt: millis }), 'deviceId', 64),
         requests: list(exact({ requestId: id, comparison: hex, expires: millis }), 'requestId', 64)
       },
-      { next: id }
+      { next: id, server: fingerprint }
     )(v) ||
     exact({ revision: count, deviceId: id })(v) ||
     revision(v) ||

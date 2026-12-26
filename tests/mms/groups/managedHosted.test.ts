@@ -644,6 +644,43 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(1)
   })
 
+  it('offers invitations on a loopback profile only once the client acknowledges the Plus keys', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'mixed-'))
+    dirs.push(home)
+    mkdirSync(join(home, 'groups'))
+    writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify({ version: 1, address: '127.0.0.1:8443' }))
+    let generation = 1
+    const child = new Child((req) => {
+      if (req.op === 'groups.list') return { result: { groups: [] } }
+      return { result: { generation } }
+    }, [...CAPS, 'groups.invite'])
+    const changed = vi.fn()
+    const groups = new GroupService('p', home, changed, () => child)
+    const path = join(home, 'groups', 'managed.json')
+    const plus = helper().transport
+    const managed = new ManagedHosted(path, plus, groups, home, async () => ({ generation: 2, issuers: [ISSUER] }))
+    expect(await managed.on()).toBe(false)
+    expect(await groups.capabilities()).not.toContain('groups.invite')
+    expect(await groups.call('groups.list', {})).not.toHaveProperty('hostedInvites')
+    generation = 2
+    expect(await managed.on()).toBe(true)
+    expect(await groups.capabilities()).toContain('groups.invite')
+    expect(changed).toHaveBeenCalledWith('list')
+    expect(await groups.call('groups.list', {})).toMatchObject({ hostedInvites: true })
+    managed.dispose()
+    await groups.close()
+
+    for (const caps of [CAPS, [...CAPS, 'groups.invite']]) {
+      const restarted = new GroupService('p', home, vi.fn(), () => new Child(() => ({ result: { groups: [] } }), caps))
+      const offline = new ManagedHosted(path, plus, restarted, home)
+      const offered = caps.includes('groups.invite')
+      expect((await restarted.capabilities()).includes('groups.invite')).toBe(offered)
+      expect(!!(await restarted.call('groups.list', {})).hostedInvites).toBe(offered)
+      offline.dispose()
+      await restarted.close()
+    }
+  })
+
   it('treats stale_generation as done and logs id_conflict without key bytes', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     let answer = 'stale_generation'

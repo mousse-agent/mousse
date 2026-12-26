@@ -98,7 +98,8 @@ export type GroupReceipt = Channel & {
 }
 export type GroupCalls = {
   // `chatUnavailable`: only hosted Groups are listed because the local chat client did not answer.
-  'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true }]
+  // Plus keys can arrive after the window asked which methods the client offers.
+  'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true; hostedInvites?: true }]
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
   'groups.open': [Channel & { after?: string; includeMeta?: true }, GroupPage]
@@ -429,6 +430,8 @@ export type GroupDevice = { deviceId: string; current: boolean; revoked: boolean
 /** A device of this member asking to be added, shown with its comparison code. */
 export type DeviceRequest = { requestId: string; comparison: string; expires: number }
 export type DeviceList = Group & {
+  /** Private server key fingerprint. Pass it unchanged to the new device. */
+  server?: string
   group: string
   memberId: string
   devices: GroupDevice[]
@@ -439,7 +442,7 @@ export type DevicesInput =
   | (Group & { action: 'list'; cursor?: string; revoked?: boolean })
   | (Edit & { action: 'approve'; requestId: string })
   | (Edit & { action: 'revoke'; deviceId: string })
-  | { action: 'add'; operationId: string; group: string; memberId: string }
+  | { action: 'add'; operationId: string; group: string; memberId: string; server?: string }
 export type DevicesResult =
   | DeviceList
   | (Revision & { deviceId: string })

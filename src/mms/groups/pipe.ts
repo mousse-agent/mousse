@@ -171,17 +171,25 @@ export function publishExclusive(path: string, data: string, write: WriteFn = wr
   }
 }
 
-/**
- * Whether this profile's own server is at a loopback or link-local address. Nobody else can reach it there, so the
- * client cannot make an invitation for it. Reads only the public `address` from `groups/profile.json`.
- */
+// Capabilities apply to the entire profile. Keep invitations available if another server can issue one.
+// The native client checks the selected Group's own address when making the invitation.
 export function groupServerLocalOnly(home: string): boolean {
-  let address: unknown
   try {
-    address = (JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8')) as { address?: unknown })?.address
+    const profile = JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8')) as {
+      address?: string
+      servers?: { address: string }[]
+      plusIssuers?: string[]
+    }
+    if (profile.plusIssuers?.length) return false
+    const addresses = (profile.servers ?? []).map((server) => server.address)
+    if (profile.address) addresses.push(profile.address)
+    return addresses.length > 0 && addresses.every(localOnly)
   } catch {
     return false
   }
+}
+
+function localOnly(address: unknown): boolean {
   if (typeof address !== 'string') return false
   // The URL parser writes any IPv4 or IPv6 spelling in one canonical form (`[0:0:0:0:0:0:0:1]` becomes `[::1]`).
   let host: string

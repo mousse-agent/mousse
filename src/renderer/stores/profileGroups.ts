@@ -1135,7 +1135,9 @@ export function profileGroups(profile: string) {
     async 'groups.list'(input) {
       const cached = first
       first = undefined
-      return cached ?? call('groups.list', input)
+      const page = cached ?? (await call('groups.list', input))
+      if (page.hostedInvites) port['groups.invite'] ??= (input) => call('groups.invite', input)
+      return page
     },
     'groups.info': (input) => call('groups.info', botLook ? { ...input, includeLook: true } : input),
     'groups.channels.info': (input) => call('groups.channels.info', input),

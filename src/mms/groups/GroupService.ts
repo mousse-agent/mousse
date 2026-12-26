@@ -219,6 +219,7 @@ class Session {
   private next = 1
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
   private stopped = false
+  offersInvites = false
   private inParts = false
   private asksInParts = false
   private finish!: () => void
@@ -258,6 +259,7 @@ class Session {
     })
     this.ready = this.exchange('hello', { version: PIPE_VERSION }, (value): value is { capabilities: GroupCapability[] } => {
       if (!hello(value)) return false
+      this.offersInvites = value.capabilities.includes('groups.invite')
       this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
       this.asksInParts = (value.capabilities as string[]).includes(REQUEST_PARTS)
       return true
@@ -691,9 +693,11 @@ export class GroupService {
   ) {}
 
   private broker?: PassBrokerFn
+  private hostedInvites?: () => boolean
   /** Who answers the child's `pass.needed` events. */
-  setPassBroker(broker: PassBrokerFn | undefined) {
+  setPassBroker(broker: PassBrokerFn | undefined, hostedInvites?: () => boolean) {
     this.broker = broker
+    this.hostedInvites = hostedInvites
   }
 
   private listFilter?: (groups: GroupSummary[]) => GroupSummary[]
@@ -836,7 +840,8 @@ export class GroupService {
       const result = await this.passing(session, method, input, requireChat, valid, guard)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       if (method === 'groups.list' && result && typeof result === 'object' && 'groups' in result) {
-        const page = result as { groups: GroupSummary[] }
+        const page = result as GroupCalls['groups.list'][1]
+        if (session.offersInvites && this.hostedInvites?.()) page.hostedInvites = true
         if (this.listFilter) page.groups = this.listFilter(page.groups)
         const groups = page.groups
         if (signal) this.listedIn.set(signal, this.era)
@@ -1290,7 +1295,9 @@ export class GroupService {
       throw error
     }
     // Invitations need an address others can reach: the client refuses them for a loopback-only server.
-    return groupServerLocalOnly(this.home) ? caps.filter((cap) => cap !== 'groups.invite') : caps
+    return groupServerLocalOnly(this.home) && !this.hostedInvites?.()
+      ? caps.filter((cap) => cap !== 'groups.invite')
+      : caps
   }
 
   /**
@@ -1308,7 +1315,9 @@ export class GroupService {
     guard?: GroupSendGuard
   ): Promise<T> {
     const renewed = { read: false, request: false }
-    let sent = input
+    // Even a device with one private server may be adding a device that knows several.
+    const deviceList = op === 'groups.devices' && (input as { action: string }).action === 'list'
+    let sent = deviceList ? { ...(input as object), includeServer: true } : input
     for (;;) {
       try {
         const { result, events } = await session.call(op, sent, requireChat, valid, guard)
@@ -1316,6 +1325,11 @@ export class GroupService {
         return result
       } catch (error) {
         if (!(error instanceof Refused)) throw error
+        // Older clients reject the extra field. Only repeat this read, never drop the server from an add.
+        if (deviceList && sent !== input && error.code === 'invalid_request') {
+          sent = input
+          continue
+        }
         const part = error.unsent ? 'read' : 'request'
         const refuse = (code: string) => (error.unsent ? new Unsent(code) : failure(code))
         const [event] = error.events

@@ -817,6 +817,39 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       error
     })
   }
+
+  // Plus can make invitations available after connection. Keep the same adapter through later lists.
+  function invitationsFor(port: GroupsAdapter | ChatPort | null): GroupsState['invitations'] {
+    const invite = port?.['groups.invite']
+    if (!invite || !port) return null
+    const profile = get().profile
+    const owner = session
+    const allowed = (view: GroupView) => {
+      const { group } = view
+      const state = get()
+      return (
+        owner === session &&
+        state.view === view &&
+        state.profile === profile &&
+        state.target?.groupId === group.groupId &&
+        !state.busy &&
+        state.online &&
+        port['groups.invite'] === invite &&
+        port.online() &&
+        offers(state, 'groups.invite', group.groupId) &&
+        canInvite(group)
+      )
+    }
+    return {
+      allowed,
+      async send(view, request) {
+        if (!allowed(view) || get().panel !== 'invite' || request.groupId !== view.group.groupId)
+          throw denied()
+        return invite.call(port, request)
+      }
+    }
+  }
+
   // Only reconcile against a complete, accepted snapshot. Refresh temporarily
   // clears the visible list even for an unchanged membership.
   function retainedInvitations(groups: GroupSummary[]) {
@@ -985,6 +1018,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         set({
           groups,
           refreshing: false,
+          invitations: get().invitations ?? invitationsFor(port),
           invitationOps: retainedInvitations(groups),
           issuedInvites: retainedIssuedInvites(groups),
           ...(partialList
@@ -1169,24 +1203,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
               online: () => port.online()
             }
           : null
-      const invite = port?.['groups.invite']
-      const allowed = (view: GroupView) => {
-        const { group } = view
-        const state = get()
-        return (
-          owner === session &&
-          state.view === view &&
-          state.profile === profile &&
-          state.target?.groupId === group.groupId &&
-          !state.busy &&
-          state.online &&
-          !!port &&
-          port['groups.invite'] === invite &&
-          port.online() &&
-          offers(state, 'groups.invite', group.groupId) &&
-          canInvite(group)
-        )
-      }
       deviceStatus = port?.['groups.commands.status']
       const canPrepare = !!port?.['groups.bots.prepare']
       // Older clients advertise register for their own bots only; the cross-member payload needs the new ops.
@@ -1376,20 +1392,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         connected: !!port,
         join,
         pendingJoin,
-        invitations: invite
-          ? {
-              allowed,
-              async send(view, request) {
-                if (
-                  !allowed(view) ||
-                  get().panel !== 'invite' ||
-                  request.groupId !== view.group.groupId
-                )
-                  throw denied()
-                return invite.call(port, request)
-              }
-            }
-          : null,
+        invitations: invitationsFor(port),
         creation,
         // An unconfirmed leave or delete survives a reconnect: only its receipt settles it.
         departure: get().departure?.stage === 'confirm' ? null : get().departure,
@@ -1648,7 +1651,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         return false
       }
       const listed = new Map(rows.map((g) => [g.groupId, g]))
-      const { groups, target } = get()
+      const { groups, target, invitations } = get()
       // One that could not be read shows what it is now, unless its row changed while this list was on its way.
       const kept = groups
         .filter((g) => {
@@ -1662,7 +1665,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           return readable && g.unreachable && before.has(g) && g.groupId !== target?.groupId ? now : g
         })
       const added = rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))
-      if (added.length || kept.length < groups.length || kept.some((g, i) => g !== groups[i])) set({ groups: [...kept, ...added] })
+      const changed = added.length || kept.length < groups.length || kept.some((g, i) => g !== groups[i])
+      const offered = invitations ?? invitationsFor(port)
+      if (changed || offered !== invitations)
+        set({ groups: changed ? [...kept, ...added] : groups, invitations: offered })
       return true
     },
     toggle(id) {
