@@ -19381,12 +19381,10 @@ export class OrchestratorService extends EventEmitter {
     if (!providerError || usagePause) endRetries(aborted || turn.abort.signal.aborted ? 'stopped' : 'recovered')
 
     let endCommitted = false
-    /** The turn's rows are final. Before its run ends: until then a restart leaves this to the next boot. */
-    const commitEnd = (): string | null => {
+    /** Once the turn's rows are on disk and before its run ends: until then, the boot after a crash does this. */
+    const commitEnd = (): void => {
       endCommitted = true
-      const headEntryId = latestModelHeadEntryId(session.messages)
-      this.commitRunEnd(session.threadId, engineRunId, headEntryId)
-      return headEntryId
+      this.commitRunEnd(session.threadId, engineRunId, latestModelHeadEntryId(session.messages))
     }
     let turnSettled = false
     const settleOnce = (wasAborted: boolean, failed = false, paused = false): void => {
@@ -19418,6 +19416,7 @@ export class OrchestratorService extends EventEmitter {
     if (providerError) {
       this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
       this.keepHandedFiles(rowsAtStart, stagedFiles)
+      await this.persistDurable()
       commitEnd()
     }
 
@@ -19526,11 +19525,11 @@ export class OrchestratorService extends EventEmitter {
       const outOfRoom = wall && isBotRoomAbort(turn.abort.signal.reason)
       const response: OrchestratorResponse = { message: stoppedReplyText(opts?.bot ? unshown : partial, replies.map((reply) => stripActionBlocks(reply.content)), outOfRoom), actions: [] }
       this.setTurnPhase(session.threadId, 'stopped')
-      commitEnd()
       this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
       const stoppedResult = partial && redactAppletTail(turnRows, partial)
       // The rows the turn ended on are on disk before its run is.
       await this.persistDurable()
+      commitEnd()
       // A shutdown leaves its run active: the next boot ends it and decides whether it carries on (SPEC §12.9). A bot's
       // dispatch still ends here, as its dispatcher settles it in this process (bots recover their own work).
       if (!restart || opts?.bot) markRunTerminal('interrupted', { interruptedBy: restart ? 'daemon_restart' : wall ? 'bot_wall' : 'user' }, stoppedResult)
@@ -19617,7 +19616,7 @@ export class OrchestratorService extends EventEmitter {
     }
 
     // No reply row (`noReply`): an earlier turn's "Done." is not this turn's.
-    if (this.appletStore && !executionFailed && !(noReply && !finalText)) {
+    if (this.appletStore && !(noReply && !finalText)) {
       const finalMessage = [...session.messages].reverse().find(message => message.role === 'assistant' && !message.kind && message.content === (finalText || 'Done.'))
       if (finalMessage) {
         finalMessage.turnId = turnId
@@ -19729,19 +19728,13 @@ export class OrchestratorService extends EventEmitter {
       ...(opts?.bot && steerUnanswered ? { steerUnanswered: true } : {}),
       ...(opts?.bot && finalMessageId ? { messageId: finalMessageId } : {})
     }
-    const endHeadEntryId = commitEnd()
-    if (executionFailed) {
-      this.setTurnPhase(session.threadId, 'failed', { error: 'LLM error' })
-      markRunTerminal('failed', { error: 'LLM error' }, resultText)
-    } else {
-      // The answer is complete: windows show the turn finished now. Its checkpoint may wait minutes for the repository's
-      // lease behind another thread's. The run stays `finalizing` until the checkpoint is recorded: the thread's next
-      // turn waits for it (its end snapshot is this turn's alone), and a parent's delegation publishes only with it.
-      commitPromptTurn(endHeadEntryId)
-      this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
-      this.setTurnPhase(session.threadId, 'completed')
-      this.markRun(engineRunId, (engine, id) => engine.markFinalizing(id))
-    }
+    // The answer is complete: windows show the turn finished now. Its checkpoint may wait minutes for the repository's
+    // lease behind another thread's. The run stays `finalizing` until the checkpoint is recorded: the thread's next
+    // turn waits for it (its end snapshot is this turn's alone), and a parent's delegation publishes only with it.
+    commitPromptTurn(latestModelHeadEntryId(session.messages))
+    this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
+    this.setTurnPhase(session.threadId, 'completed')
+    this.markRun(engineRunId, (engine, id) => engine.markFinalizing(id))
     // The reply shows complete: a message queued now waits for the turn to finish, and says so.
     this.noteQueueWait(session)
     // A subagent that edits its parent's folder: the folder as its turn ended, recorded while the run is still
@@ -19752,26 +19745,25 @@ export class OrchestratorService extends EventEmitter {
       this.sharedFolderEnded.add(engineRunId)
     }
     try {
-      await checkpointTurn(executionFailed ? 'failed' : 'completed')
+      await checkpointTurn('completed')
     } catch (error) {
       // The answer was already shown finished, and announced as finished. The run now fails with its checkpoint, so the
       // thread says why instead of reading as a turn that ended well; the failure goes on as before.
-      if (!executionFailed) {
-        const reason = error instanceof Error ? error.message : String(error)
-        this.addSystemMessage(`The answer is complete, but this turn's checkpoint could not be recorded: ${reason}`, undefined, 'warning')
-        await this.persistDurable()
-      }
+      const reason = error instanceof Error ? error.message : String(error)
+      this.addSystemMessage(`The answer is complete, but this turn's checkpoint could not be recorded: ${reason}`, undefined, 'warning')
+      await this.persistDurable()
       throw error
     }
     await this.persistDurable()
-    if (!executionFailed) markRunTerminal('completed', undefined, resultText || 'Done.')
-    if (!executionFailed && endAction && turnStartSha && checkpointCwd && !snapshotFolder && !session.sharedWorkspace && !session.primaryCheckout && session.workspace) {
+    commitEnd()
+    markRunTerminal('completed', undefined, resultText || 'Done.')
+    if (endAction && turnStartSha && checkpointCwd && !snapshotFolder && !session.sharedWorkspace && !session.primaryCheckout && session.workspace) {
       this.recordTurnHandoff(session, { runId: turnId, workspace: session.workspace })
     }
     turnBoundaryMark(session.threadId, 'completed')
     this.emit('response', response)
     this.emitTurnMessages(session, rowsAtStart)
-    settleOnce(aborted, executionFailed)
+    settleOnce(aborted)
     return response
     } finally {
       settleOnce(aborted, connectionFailed || executionFailed)

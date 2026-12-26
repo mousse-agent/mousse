@@ -62,6 +62,7 @@ describe('cutOffReplyOf', () => {
     ['the end of a long one', [said('assistant', `start ${'x'.repeat(8_000)}`, { incomplete: true }), cut], `…${'x'.repeat(8_000)}`],
     ['nothing written yet', [said('assistant', 'an older reply'), said('user', 'a story'), cut], undefined],
     ['a finished note before a tool call, which the runtime has', [said('user', 'a story'), said('assistant', 'Looking first'), cut], undefined],
+    ['the thread cleared since', [said('user', 'a story'), half, cut, said('assistant', 'Context cleared', { kind: 'context_cleared' }), said('user', 'hello')], undefined],
     ['another run', [half, said('system', RESTART_INTERRUPTED_TEXT, { turnId: 'r0' })], undefined]
   ])('%s', (_case, messages, reply) => {
     expect(cutOffReplyOf(messages, ['r1'])).toBe(reply)

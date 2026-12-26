@@ -98,11 +98,12 @@ export function cutOffActivityOf(messages: readonly ChatMessage[], runIds: reado
 
 /**
  * The reply a restart cut off on `runIds`, as far as the thread has it (its end, when it is long). Undefined when the turn
- * had written nothing since the last message.
+ * had written nothing since the last message, or the thread was cleared since.
  */
 export function cutOffReplyOf(messages: readonly ChatMessage[], runIds: readonly string[]): string | undefined {
   const end = messages.findIndex((message) => message.content === RESTART_INTERRUPTED_TEXT && message.turnId !== undefined && runIds.includes(message.turnId))
-  const last = messages.slice(0, Math.max(end, 0)).reverse().find(isModelDeliveredMessage)
+  if (end < 0 || messages.slice(end).some((message) => message.kind === 'context_cleared' && !message.hidden)) return undefined
+  const last = messages.slice(0, end).reverse().find(isModelDeliveredMessage)
   if (last?.role !== 'assistant' || !last.incomplete) return undefined
   const text = modelFacingReplyText(last).trim()
   return text.length > RESTART_NOTE_REPLY_CHARS ? `…${text.slice(-RESTART_NOTE_REPLY_CHARS)}` : text

@@ -8,7 +8,8 @@
  * - how far the provider was: its model had answered something, or nothing yet;
  * - what the boot had left to write: this run, an older one too, a message whose turn never started.
  * Rule: after every ending the provider was told exactly the head the thread's next turn starts from, or `null` when its
- * session does not hold that history; and before the run ends, so a crash between the two leaves it to the next boot.
+ * session does not hold that history; once that history is on disk and before the run ends, so a crash in between leaves
+ * it to the next boot.
  */
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -59,8 +60,8 @@ describe('the provider is told where every run ended', () => {
   const start = () => {
     const told: Array<string | null> = []
     const heads: Array<string | null | undefined> = []
-    /** The run's status when its end was told. */
-    const statuses: Array<string | undefined> = []
+    /** When the end was told: the run's status, and whether the head was on disk. */
+    const when: Array<{ status?: string; saved?: boolean }> = []
     /** As a provider's saved session: it takes one end for each turn it holds (`sessionHead.ts`). */
     let holdsTurn = false
     /** The daemon that runs: what a dead one's own turn still says goes nowhere. */
@@ -77,14 +78,20 @@ describe('the provider is told where every run ended', () => {
         if (ending === 'paused') throw usageLimitError({ provider: 'openai', resetsAt: new Date(Date.now() + 500).toISOString(), estimated: false, limitKind: 'five_hour' })
         return new Promise<string>((_resolve, reject) => input.signal.addEventListener('abort', () => reject(input.signal.reason), { once: true }))
       })
+      const startTurn = adapter.startTurn.bind(adapter)
+      adapter.startTurn = (input, sink, ...rest) => {
+        if (!ending.startsWith('finished')) sink.text({ phase: 'delta', content: 'half an', contentIndex: 0 })
+        return startTurn(input, sink, ...rest)
+      }
       return boot([adapterDriver(adapter, { runtime: { commitConversation: (threadId, head) => {
         if (pid !== running || !holdsTurn) return
         holdsTurn = false
         told.push(head)
-        statuses.push(daemons[pid]?.engine.listRuns(threadId)[0]?.status)
+        const daemon = daemons[pid]
+        when.push({ status: daemon?.engine.listRuns(threadId)[0]?.status, saved: daemon?.store.loadThreadData(threadId).messages.some((message) => message.id === head) })
       } } })])
     }
-    return { told, heads, statuses, daemon, end: (next: Ending) => { ending = next }, crash: (d: Phase6Daemon) => { running = undefined; return d.crash() } }
+    return { told, heads, when, daemon, end: (next: Ending) => { ending = next }, crash: (d: Phase6Daemon) => { running = undefined; return d.crash() } }
   }
 
   it.each<Ending>(['finished', 'finished without text', 'stopped', 'failed', 'paused', 'service stopped', 'crashed'])('%s: the head the next turn starts from', async (ending) => {
@@ -105,7 +112,7 @@ describe('the provider is told where every run ended', () => {
 
     const before = f.told.at(-1)
     expect(before).toEqual(expect.any(String))
-    if (ending !== 'crashed' && ending !== 'service stopped') expect(['running', 'stopping']).toContain(f.statuses.at(-1))
+    if (ending !== 'crashed' && ending !== 'service stopped') expect(f.when.at(-1)).toEqual({ status: expect.stringMatching(/^(running|stopping|finalizing)$/), saved: true })
     // A paused run carries on by itself.
     if (ending === 'paused') await waitFor(() => f.heads.length === 3, 'the limit to reset')
     else await d.orch.send('three', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-3' })
