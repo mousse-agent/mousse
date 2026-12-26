@@ -8,6 +8,8 @@ export const SPEECH_PROVIDERS = {
   'speech-mistral': 'Mistral',
   'speech-openai': 'OpenAI',
   'speech-openrouter': 'OpenRouter',
+  'speech-sarvam': 'Sarvam',
+  'speech-soniox': 'Soniox',
   'speech-together': 'Together AI',
   'speech-vercel': 'Vercel AI Gateway',
   'speech-xai': 'xAI'
@@ -20,5 +22,6 @@ export function isSpeechProvider(id: string): id is SpeechProviderId {
 }
 
 export function speechUse(id: SpeechProviderId): 'listen' | 'speak' | 'both' {
-  return id === 'speech-openai' ? 'listen' : id === 'speech-inworld' ? 'speak' : 'both'
+  if (id === 'speech-openai' || id === 'speech-sarvam' || id === 'speech-soniox') return 'listen'
+  return id === 'speech-inworld' ? 'speak' : 'both'
 }

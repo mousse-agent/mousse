@@ -4,6 +4,9 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { WebSocketServer } from 'ws'
+import { OpenRouterVoices } from '../src/mms/providers/voice/openRouterVoices'
+import { speechConnection, speechPlug } from '../src/mms/providers/voice/speechProviders'
 import { normalizeAppError } from '../src/shared/errors'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { loadDictationSelection } from '../src/renderer/dictation/selection'
@@ -606,6 +609,7 @@ describe('speech-only connections', () => {
     ['mistral', 'api.mistral.ai', '/v1/audio/transcriptions', '/v1/audio/speech'],
     ['openai', 'api.openai.com', '/v1/audio/transcriptions', null],
     ['openrouter', 'openrouter.ai', '/api/v1/audio/transcriptions', '/api/v1/audio/speech'],
+    ['sarvam', 'api.sarvam.ai', '/speech-to-text', null],
     ['together', 'api.together.ai', '/v1/audio/transcriptions', '/v1/audio/speech'],
     ['vercel', 'ai-gateway.vercel.sh', '/v4/ai/transcription-model', '/v4/ai/speech-model'],
     ['xai', 'api.grok.com', '/v1/stt', '/v1/tts']
@@ -624,6 +628,10 @@ describe('speech-only connections', () => {
       expect(init?.redirect).toBe('manual')
       const headers = new Headers(init?.headers)
       if (id === 'elevenlabs') expect(headers.get('xi-api-key')).toBe('fixture')
+      else if (id === 'sarvam') {
+        expect(headers.get('api-subscription-key')).toBe('fixture')
+        expect(headers.has('authorization')).toBe(false)
+      }
       else expect(headers.get('authorization')).toBe(id === 'deepgram' ? 'Token fixture' : id === 'inworld' ? 'Basic fixture' : 'Bearer fixture')
     }
     const audio = new Uint8Array([1, 2, 3])
@@ -640,10 +648,15 @@ describe('speech-only connections', () => {
           const form = init?.body as FormData
           expect(form.get(id === 'elevenlabs' ? 'model_id' : 'model')).toBe(input.modelId)
           expect(await (form.get('file') as File).bytes()).toEqual(audio)
+          if (id === 'sarvam') {
+            expect(form.get('mode')).toBe('codemix')
+            expect(form.get('language_code')).toBe('unknown')
+            return Response.json({ transcript: ' Hello నమస్తే வணக்கம் ' })
+          }
         }
         return Response.json({ text: ' Hello ' })
       })
-      expect(transcript.text).toBe('Hello')
+      expect(transcript.text).toBe(id === 'sarvam' ? 'Hello నమస్తే வணக்கம்' : 'Hello')
     }
     if (output) {
       const result = await service.synthesizeSpeech({ providerId, modelId: output.modelId, text: 'Hello' }, async (url, init) => {
@@ -662,5 +675,46 @@ describe('speech-only connections', () => {
       expect([...result.audio]).toEqual([1, 2, 3])
       expect(result.mimeType).toBe(['cartesia', 'groq'].includes(id) ? 'audio/wav' : 'audio/mpeg')
     }
+  })
+
+  it('keeps only final Soniox words across languages and refuses an interrupted transcript', async () => {
+    const id = 'speech-soniox'
+    await service.setSpeechKey(id, 'fixture')
+    const [model] = service.voiceModels([])
+    expect(model?.can.listen).toBe(true)
+    expect(model?.can.speak).toBeUndefined()
+    const connection = speechConnection(id, 'fixture', fetch)
+    expect(connection.baseUrl).toBe('wss://stt-rt.soniox.com/transcribe-websocket')
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: 2097144 })
+    onTestFinished(() => {
+      for (const client of server.clients) client.terminate()
+      server.close()
+    })
+    await new Promise<void>((resolve, reject) => server.once('listening', resolve).once('error', reject))
+    connection.baseUrl = `ws://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const plug = speechPlug(id, new OpenRouterVoices(dir))
+    const audio = new Uint8Array(2 ** 21).fill(42)
+    const listen = () => plug.listen(connection, { audio, modelId: model!.modelId, mimeType: 'audio/webm' })
+    // Hand-authored Soniox messages over a real socket. A zero-length text frame finishes the recording.
+    server.once('connection', (client, request) => {
+      const chunks: Buffer[] = []
+      client.once('message', (start) => {
+        const config = JSON.parse(start.toString())
+        if (request.headers.authorization !== 'Bearer fixture' || config.model !== 'stt-rt-v6' || config.audio_format !== 'auto') return client.close()
+        client.on('message', (frame, binary) => {
+          if (binary) return chunks.push(frame as Buffer)
+          if (frame.toString() !== '' || !Buffer.concat(chunks).equals(audio)) return client.close()
+          client.send(JSON.stringify({ tokens: [{ text: 'Hello', is_final: true }, { text: ' world', is_final: false }] }))
+          client.send(JSON.stringify({ tokens: [{ text: ' నమస్తే', is_final: true }, { text: ' வணக்கம்', is_final: true }] }))
+          client.send(JSON.stringify({ finished: true, tokens: [] }))
+        })
+      })
+    })
+    await expect(listen()).resolves.toEqual({ text: 'Hello నమస్తే வணக்கம்' })
+    server.once('connection', (client) => {
+      client.send(JSON.stringify({ tokens: [{ text: 'Partial', is_final: true }] }))
+      client.close()
+    })
+    await expect(listen()).rejects.toThrow(/disconnected/)
   })
 })

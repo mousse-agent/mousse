@@ -2,6 +2,7 @@ import { SPEECH_PROVIDERS, type SpeechProviderId } from '../../../shared/speechP
 import { LISTENS, onlineVoiceAbility, speaks, type VoiceAbility } from '../../../shared/voiceModels'
 import { openAiVoicePlug, post, recordingName } from './openAiVoicePlug'
 import type { OpenRouterVoices } from './openRouterVoices'
+import { transcribeSoniox } from './soniox'
 import type { VoiceConnection, VoicePlug } from './voicePlug'
 
 interface SpeechService {
@@ -67,6 +68,14 @@ const services: Record<SpeechProviderId, SpeechService> = {
       speak('elevenlabs/eleven-flash-v2.5', 'ElevenLabs: Eleven Flash v2.5', speaks(['george', 'bella']))
     ]
   },
+  'speech-sarvam': {
+    baseUrl: 'https://api.sarvam.ai',
+    models: [listen('saaras:v4', 'Saaras v4 · Code-mixed, up to 30s')]
+  },
+  'speech-soniox': {
+    baseUrl: 'wss://stt-rt.soniox.com/transcribe-websocket',
+    models: [listen('stt-rt-v6', 'Soniox v6')]
+  },
   'speech-together': {
     baseUrl: 'https://api.together.ai/v1',
     models: [
@@ -94,10 +103,10 @@ const services: Record<SpeechProviderId, SpeechService> = {
 export const routerBaseUrl = services['speech-openrouter'].baseUrl
 
 export function speechConnection(id: SpeechProviderId, key: string, fetch: typeof globalThis.fetch): VoiceConnection {
-  const headers: Record<string, string> = id === 'speech-elevenlabs'
-    ? { 'xi-api-key': key }
-    : { Authorization: `${id === 'speech-deepgram' ? 'Token' : 'Bearer'} ${key}` }
-  if (id === 'speech-inworld') headers.Authorization = `Basic ${key}`
+  const headers: Record<string, string> = {}
+  if (id === 'speech-elevenlabs') headers['xi-api-key'] = key
+  else if (id === 'speech-sarvam') headers['api-subscription-key'] = key
+  else headers.Authorization = `${id === 'speech-deepgram' ? 'Token' : id === 'speech-inworld' ? 'Basic' : 'Bearer'} ${key}`
   if (id === 'speech-cartesia') headers['Cartesia-Version'] = '2026-08-14'
   return { label: SPEECH_PROVIDERS[id], baseUrl: services[id].baseUrl, headers, fetch }
 }
@@ -118,6 +127,7 @@ export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices): Voic
   return {
     ...standard,
     async listen(connection, request) {
+      if (id === 'speech-soniox') return transcribeSoniox(connection, request)
       const { modelId, audio, mimeType } = request
       const type = mimeType.split(';')[0]!
       let response: Response
@@ -130,16 +140,21 @@ export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices): Voic
         const text = result.results?.channels?.[0]?.alternatives?.[0]?.transcript
         if (typeof text !== 'string') throw new Error('Deepgram returned no transcript')
         return { text: text.trim() }
-      } else if (id === 'speech-elevenlabs' || id === 'speech-xai' || id === 'speech-cartesia' || id === 'speech-mistral') {
+      } else if (id === 'speech-elevenlabs' || id === 'speech-xai' || id === 'speech-cartesia' || id === 'speech-mistral' || id === 'speech-sarvam') {
         const form = new FormData()
         form.append(id === 'speech-elevenlabs' ? 'model_id' : 'model', modelId)
         form.append('file', new Blob([audio as BlobPart], { type }), recordingName(type))
-        const path = id === 'speech-elevenlabs' ? '/speech-to-text' : id === 'speech-mistral' ? '/audio/transcriptions' : '/stt'
+        if (id === 'speech-sarvam') {
+          form.append('language_code', 'unknown')
+          form.append('mode', 'codemix')
+        }
+        const path = id === 'speech-elevenlabs' || id === 'speech-sarvam' ? '/speech-to-text' : id === 'speech-mistral' ? '/audio/transcriptions' : '/stt'
         response = await post(connection, path, 'transcription', form)
       } else return standard.listen(connection, request)
-      const result = await response.json() as { text?: string }
-      if (typeof result.text !== 'string') throw new Error(`${connection.label} returned no transcript`)
-      return { text: result.text.trim() }
+      const result = await response.json() as { text?: string; transcript?: string }
+      const text = id === 'speech-sarvam' ? result.transcript : result.text
+      if (typeof text !== 'string') throw new Error(`${connection.label} returned no transcript`)
+      return { text: text.trim() }
     },
     async speak(connection, request) {
       const { modelId, text, voice } = request
