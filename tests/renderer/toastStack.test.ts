@@ -91,6 +91,21 @@ describe('what ends a toast', () => {
     expect(request.mock.calls.filter(([method]) => method === 'net.editor.ssh.ack')).toHaveLength(1)
   })
 
+  it('a toast that arrives while the window is already in the background waits for the person to come back', async () => {
+    await press('Undo')
+    await press('Cancel')
+    expect(document.querySelector('.ui-toaster')).toBeNull()
+    await act(async () => { window.dispatchEvent(new Event('blur')) })
+    await act(async () => { showToast({ message: 'Path copied' }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(TOAST_MS * 3) })
+    expect(shown()).toEqual(['Path copied'])
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(TOAST_MS - 1) })
+    expect(shown()).toEqual(['Path copied'])
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(shown()).toEqual([])
+  })
+
   it('only the owner’s own actions reach the job and the editor settings', async () => {
     await press('Undo')
     expect(request.mock.calls.map(([method]) => method)).toContain('net.editor.ssh.disable')

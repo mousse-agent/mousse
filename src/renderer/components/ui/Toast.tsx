@@ -451,17 +451,19 @@ export function ToastHost() {
   const live = useToastStore((state) => state.toasts)
   const notices = useToastStore((state) => state.notices)
   const { rows, drop } = useToastRows(live)
+  // Here, not in the stack: the window can go to the background before the first toast arrives.
+  const windowFocused = useWindowFocused()
   if (rows.length === 0 && notices.length === 0) return null
-  return <ToastStack rows={rows} notices={notices} onGone={drop} />
+  return <ToastStack rows={rows} notices={notices} windowFocused={windowFocused} onGone={drop} />
 }
 
 /** Mounted only while there is something to show, so an idle window measures nothing and each stack starts closed. */
-function ToastStack({ rows, notices, onGone }: {
+function ToastStack({ rows, notices, windowFocused, onGone }: {
   rows: { toast: ToastEntry; leaving: boolean }[]
   notices: (ToastNoticeInput & { id: string })[]
+  windowFocused: boolean
   onGone: (id: number) => void
 }) {
-  const windowFocused = useWindowFocused()
   const [hovered, setHovered] = useState(false)
   const [focusWithin, setFocusWithin] = useState(false)
   const section = useRef<HTMLElement>(null)
