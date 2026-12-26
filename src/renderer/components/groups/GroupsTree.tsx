@@ -210,7 +210,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
             <div className="group-line" data-selected={(failed && selected) || undefined}>
               <button
                 className="group-link"
-                aria-label={'Open ' + name + (failed ? ', not created' : ', being set up')}
+                aria-label={'Open ' + name + (!failed ? ', being set up' : failed === 'unopened' ? ', not ready' : ', not set up')}
                 aria-current={(failed && selected) || undefined}
                 onClick={show}
               >
@@ -219,7 +219,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 </span>
                 <span className="chat-list-name">{name}</span>
                 {failed ? (
-                  <span className="group-off">{failed === 'unopened' ? 'Not ready' : 'Not created'}</span>
+                  <span className="group-off">{failed === 'unopened' ? 'Not ready' : 'Not set up'}</span>
                 ) : (
                   <DelayedLoader size="small" label={'Setting up ' + name} className="group-pending" />
                 )}

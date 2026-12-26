@@ -1,5 +1,5 @@
 import { Hash } from '../../lib/icons'
-import { cancelGroup, checkGroup, removeGroup, retryGroup, type PendingGroup } from '../../stores/groupCreations'
+import { cancelGroup, removeGroup, retryGroup, type PendingGroup } from '../../stores/groupCreations'
 import { useGroupsStore } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import '../../styles/groups.css'
@@ -10,6 +10,8 @@ const reasons: Record<string, string> = {
   unauthorized: 'Sign in to your Mousse ID, then try again.',
   expired: 'Setup took too long and was stopped.',
   unopened: 'Your Group was made, but it can’t be opened yet.',
+  access_denied: 'Your server doesn’t let this computer create Groups.',
+  trust_failed: 'Your server isn’t the one this computer was connected to.',
   hosted_unsupported: 'Mousse Plus Groups need a newer Mousse on this computer.',
   hosted_not_ready: 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
 }
@@ -38,8 +40,8 @@ export function PendingGroupWorkspace({ item }: { item: PendingGroup }) {
         <div className="chat-workspace-empty group-identity">
           {error ? (
             <>
-              <h2>{error === 'unopened' ? name : name + ' was not created'}</h2>
-              <p role="alert">{reasons[error] ?? 'Something went wrong while setting it up.'}</p>
+              <h2>{error === 'unopened' ? name : name + ' isn’t set up'}</h2>
+              <p role="alert" className="group-pending-reason">{reasons[error] ?? 'Something went wrong while setting it up.'}</p>
               <div className="group-pending-actions">
                 <button className="settings-btn" onClick={() => removeGroup(opId)}>
                   Remove
@@ -58,11 +60,6 @@ export function PendingGroupWorkspace({ item }: { item: PendingGroup }) {
                 <p role="status">Cancelling…</p>
               ) : (
                 slow && <p role="status">This is taking longer than usual. You can leave, it keeps going.</p>
-              )}
-              {slow && !cancelling && (
-                <button className="settings-btn" onClick={checkGroup}>
-                  Check now
-                </button>
               )}
               {slow && !cancelling && request.target === 'hosted' && (
                 <button className="settings-btn" onClick={() => void cancelGroup(opId)}>

@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { groupRetry, type GroupRetry } from '../../shared/groupRetry'
 import type { CreationResult, GroupCreateRequest, GroupSummary } from '../../shared/groups'
 import { bounded } from '../components/groups/groupReview'
 import { showToast } from '../components/ui/Toast'
@@ -20,7 +21,7 @@ export type PendingGroup = Readonly<{
    * here yet: then nothing can be told, and nothing is hidden.
    */
   known?: readonly string[]
-  /** Why it was not set up. It waits for Retry or Remove. */
+  /** Why it was not set up. It waits for Try again or Remove; only `unopened` (made, but it can't be read yet) goes on. */
   error?: string
   cancelling?: true
   /** Taking longer than usual. */
@@ -57,32 +58,29 @@ const groups = useGroupsStore.getState
 const newId = () => crypto.randomUUID().replaceAll('-', '')
 const find = (opId: string) => state().items.find((item) => item.request.opId === opId)
 
-// What can settle a creation that had no clear answer: MMS says that this profile's Groups changed (Plus prepared the
-// Group, or can be reached again), the Groups were read or connected again, or the window or the network came back.
-// Nothing is asked again by time.
-let words = 0
-const listening = new Set<() => void>()
+// The run that may settle each creation. A newer one, a removal or another account retires it.
+const runs = new Map<string, GroupRetry>()
+function retire(opId: string) {
+  const run = runs.get(opId)
+  runs.delete(opId)
+  // It waits no longer, and finds that it is over.
+  run?.wake()
+}
+const retireAll = () => [...runs.keys()].forEach(retire)
+function begin(opId: string) {
+  retire(opId)
+  const run = groupRetry()
+  runs.set(opId, run)
+  return run
+}
+/**
+ * Something was heard that can settle a creation without a clear answer: MMS says that this profile's Groups changed
+ * (Plus prepared the Group, or can be reached again), the Groups were read or connected again, or the window or the
+ * network came back.
+ */
 function word() {
-  words++
-  for (const wake of [...listening]) wake()
+  for (const run of runs.values()) run.wake()
 }
-/** True at the first word after `since`, false when none came within `limit`. */
-async function wordAfter(since: number, limit?: number): Promise<boolean> {
-  if (words !== since) return true
-  let timer: ReturnType<typeof setTimeout> | undefined
-  await new Promise<void>((resolve) => {
-    const wake = () => {
-      listening.delete(wake)
-      clearTimeout(timer)
-      resolve()
-    }
-    listening.add(wake)
-    if (limit !== undefined) timer = setTimeout(wake, limit)
-  })
-  return words !== since
-}
-/** The person asks now for a creation that takes long. */
-export const checkGroup = word
 
 // One entry per creation, so two windows never overwrite each other's. Kept until the Group is open or removed: a
 // restart goes on with the same operation, and what was typed is not lost.
@@ -151,7 +149,7 @@ function patch(opId: string, change: Partial<PendingGroup>) {
 function drop(opId: string) {
   const item = find(opId)
   if (!item) return
-  runs.delete(opId)
+  retire(opId)
   forget(item)
   useGroupCreations.setState({
     items: state().items.filter((other) => other !== item),
@@ -167,10 +165,18 @@ export const standsFor = (item: PendingGroup, group: GroupSummary) =>
   group.name === item.request.name &&
   (group.role === 'owner' || group.owned === true)
 
-// The run that may settle each creation. A newer one, a removal or another account retires it.
-const runs = new Map<string, symbol>()
 // The navigation Create started. A Group that is ready first waits for it, so it opens where the person is going.
 const opening = new Map<string, Promise<void>>()
+
+// Your own server, or its client, says no for good. Anything else it can't answer now may pass.
+const REFUSED = new Set<unknown>(['access_denied', 'trust_failed', 'id_conflict', 'limit', 'unsupported', 'update_required'])
+const PASSING = new Set<unknown>(['busy', 'unavailable'])
+const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
+/** What a request that was not answered says. Only your own server refuses this way: the profile answers for Plus. */
+function unanswered({ request }: PendingGroup, error: unknown): CreationResult {
+  const code = codeOf(error)
+  return request.target !== 'hosted' && REFUSED.has(code) ? { state: 'failed', errorCode: String(code) } : { state: 'pending' }
+}
 
 /**
  * Sends the request, or first reads what this computer saved of it. Only an answer that nothing was sent resends.
@@ -196,10 +202,11 @@ async function ask(item: PendingGroup, first: boolean, live: () => boolean): Pro
     if (answer.state === 'failed' && request.target === 'hosted' && (await status()).state === 'retry')
       return { state: 'pending' }
     return answer
-  } catch {
+  } catch (error) {
     // The answer was lost: the Group may exist, or the request never arrived and goes out again.
     const known = await status()
-    return unsent(known) ? { state: 'pending' } : known
+    if (unsent(known)) return { state: 'pending' }
+    return known.state === 'retry' ? unanswered(item, error) : known
   }
 }
 
@@ -208,34 +215,44 @@ const reachable = (item: PendingGroup | undefined) => {
   return !!item && !!creation && item.scope === shownScope && !(creation.away && item.request.target === 'hosted')
 }
 
-/** Follows one creation until it is a Group or cannot be. Uncertain answers are asked again, never shown as a task. */
+/**
+ * Follows one creation until it is a Group or cannot be. What got no clear answer is asked again with the same
+ * operation, after growing pauses, and never shown as a task.
+ */
 async function follow(opId: string, first: boolean, retrying = false) {
-  const run = Symbol()
-  runs.set(opId, run)
+  const run = begin(opId)
   const live = () => runs.get(opId) === run && reachable(find(opId))
   const slow = setTimeout(() => {
     if (live()) patch(opId, { slow: true })
   }, SLOW_MS)
+  let made: number | undefined
   try {
     for (let attempt = 0; live(); attempt++) {
-      const since = words
-      const result = await ask(find(opId)!, first && !attempt, live).catch((): CreationResult & { old?: boolean } => ({ state: 'pending' }))
+      const item = find(opId)!
+      const hosted = item.request.target === 'hosted'
+      const result = await ask(item, first && !attempt, live).catch(
+        (error): CreationResult & { old?: boolean } => unanswered(item, error)
+      )
       if (!live()) return
       if (result.state === 'created') {
-        if (await take(opId, result, live)) return
-        if (!live()) return
-        // Plus says so once it can be opened. Said nothing for this long, the person is told and can try again.
-        if (!(await wordAfter(since, SLOW_MS))) return live() ? patch(opId, { error: 'unopened' }) : undefined
-        continue
-      } else if (result.state === 'failed') {
+        const taken = await take(opId, result, live)
+        if (taken === 'taken' || !live()) return
+        made ??= Date.now()
+        // It is there but does not open for this long: the person is told, and it goes on unless that is refused.
+        if (groups().online && Date.now() - made >= SLOW_MS) {
+          if (find(opId)!.error !== 'unopened') patch(opId, { error: 'unopened' })
+          if (taken === 'refused') return
+        }
+      } else if (result.state === 'failed' && (hosted || !PASSING.has(result.errorCode))) {
         if (result.errorCode === 'cancelled') return drop(opId)
         if (result.errorCode === 'limit' || result.errorCode === 'group_limit') return refuse(opId)
-        // The failure is final and made nothing: Retry is a new operation in the same place.
-        if (retrying && result.old) return renew(opId)
+        // Plus made nothing, and the profile keeps this operation refused: Retry is a new one in the same place. Your
+        // own server may have made it all the same, so there it stays the same one.
+        if (retrying && result.old && hosted) return renew(opId)
         return patch(opId, { error: result.errorCode ?? 'failed', cancelling: undefined })
       }
       retrying = false
-      await wordAfter(since)
+      await run.wait()
     }
   } finally {
     clearTimeout(slow)
@@ -254,25 +271,32 @@ async function botOpened() {
   })
 }
 
-/** Puts the real Group in the pending one's place: open if its viewport is, otherwise only in the list. */
+/**
+ * Puts the real Group in the pending one's place: open if its viewport is, otherwise only in the list. `refused`: this
+ * computer may not read it.
+ */
 async function take(
   opId: string,
   { groupId, channelId }: { groupId: string; channelId?: string },
   live: () => boolean
-): Promise<boolean> {
+): Promise<'taken' | 'refused' | 'later'> {
   await opening.get(opId)
   // A bot is about to open in this pane: the Group must not show, or ask anything, in between.
   await botOpened()
-  if (!live()) return false
+  if (!live()) return 'later'
   // Asked when the Group is about to show: a bot can have been clicked while it was read.
   const shown = () => state().shown === opId && !useChatsStore.getState().openingBotId
+  let refused = false
   const ready = await groups()
     .openReceipt(groupId, channelId, live, undefined, shown)
-    .catch(() => false)
-  if (!live()) return false
+    .catch((error) => {
+      refused = codeOf(error) === 'access_denied' || codeOf(error) === 'trust_failed'
+      return false
+    })
+  if (!live()) return 'later'
   if (!ready) {
     // Listed already, but not readable right now: its own viewport says why and tries again.
-    if (!groups().groups.some((group) => group.groupId === groupId)) return false
+    if (!groups().groups.some((group) => group.groupId === groupId)) return refused ? 'refused' : 'later'
     if (shown()) void groups().open(groupId)
   }
   const item = find(opId)!
@@ -290,7 +314,7 @@ async function take(
   if (twice) void groups().relist()
   if (consent) useGroupCreations.setState({ consents: [...state().consents, consent] })
   else offerInvite(groupId)
-  return true
+  return 'taken'
 }
 
 /** The last place was taken meanwhile, on another device for example: nothing of the Group stays, and a toast says why. */
@@ -339,7 +363,7 @@ function renew(opId: string) {
     ...(item.host ? { host: item.host } : {}),
     ...snapshot()
   }
-  runs.delete(opId)
+  retire(opId)
   forget(item)
   save(next)
   useGroupCreations.setState({
@@ -388,28 +412,43 @@ export function retryGroup(opId: string) {
   void follow(opId, false, true)
 }
 
-/** Takes a Group that was not set up out of the list. */
+/** Takes a Group that was not set up out of the list. What was typed for it can be brought back. */
 export function removeGroup(opId: string) {
-  if (find(opId)?.error) drop(opId)
+  const item = find(opId)
+  if (!item?.error) return
+  drop(opId)
+  showToast({
+    message: `Removed “${item.request.name}”`,
+    key: `group-removed:${opId}`,
+    action: { label: 'Undo', run: () => restore(item) }
+  })
+}
+function restore(item: PendingGroup) {
+  const { opId } = item.request
+  // Kept under its own account, and shown only there.
+  save(item)
+  if (item.scope !== shownScope || find(opId)) return
+  useGroupCreations.setState({ items: [...state().items, item] })
+  void openPendingGroup(opId)
+  if (item.error === 'unopened') void follow(opId, false)
 }
 
 export async function cancelGroup(opId: string) {
   const item = find(opId)
   const { creation } = groups()
   if (!item || item.request.target !== 'hosted' || !creation || !reachable(item)) return
-  const run = Symbol()
-  runs.set(opId, run)
+  const run = begin(opId)
   patch(opId, { cancelling: true })
-  // Asked until it is answered. The create is never sent again meanwhile: it would make what was just cancelled.
+  // Asked until it is answered, after growing pauses. The create is never sent again meanwhile: it would make what was
+  // just cancelled.
   for (;;) {
-    const since = words
     // Without the helper another adapter answers, and knows nothing of this one: `sync` goes on when it is back.
     if (!reachable(find(opId))) return
     const answer = await groups().creation!.port['groups.cancel']({ operationId: opId }).catch(() => undefined)
     if (runs.get(opId) !== run) return
     if (answer?.state === 'cancelled') return drop(opId)
     if (answer?.state === 'active') break
-    await wordAfter(since)
+    await run.wait()
     if (runs.get(opId) !== run) return
   }
   // It was made first: it opens like any other.
@@ -463,14 +502,14 @@ function sync() {
   if (profile !== shownProfile) {
     shownProfile = profile
     shownScope = undefined
-    runs.clear()
+    retireAll()
     useGroupCreations.setState(empty)
   }
   // The helper is away for a moment, which says nothing about the account: everything waits.
   if (!creation) return
   if (creation.scope !== shownScope && !(creation.away && shownScope)) {
     shownScope = creation.scope
-    runs.clear()
+    retireAll()
     useGroupCreations.setState({
       ...empty,
       items: savedItems(creation.scope),
@@ -480,7 +519,8 @@ function sync() {
   for (const { request, error, cancelling } of state().items)
     if (!reachable(find(request.opId))) continue
     else if (cancelling) void cancelGroup(request.opId)
-    else if (!error) void follow(request.opId, false)
+    // Made, but it did not open yet.
+    else if (!error || error === 'unopened') void follow(request.opId, false)
   const waiting = afterSignIn
   if (waiting && !creation.away && waiting.profile === profile && creation.port.signedIn !== false) {
     afterSignIn = undefined
