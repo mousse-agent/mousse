@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "first-start-leftovers",
-      "session": "pc-0db3bc-6eb20a",
-      "machine": "pc-0db3bc",
-      "branch": "first-start-leftovers",
-      "paths": [
-        "src/mms/harness/claude/nativeInstall.ts",
-        "src/mms/harness/drivers/claudeCode.ts",
-        "src/renderer/lib/slashCommands.ts",
-        "src/renderer/components/ChatComposer.tsx",
-        "src/renderer/components/OrchestratorChat.tsx"
-      ],
-      "claimedAt": "2026-12-26T19:47:03.675Z",
-      "expiresAt": "2026-12-26T21:47:03.675Z"
-    },
-    {
       "task": "groups-automatic-recovery",
       "session": "pc-0db3bc-e3ab7c",
       "machine": "pc-0db3bc",
