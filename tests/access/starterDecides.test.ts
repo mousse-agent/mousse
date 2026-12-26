@@ -58,6 +58,9 @@ describe('the devices it came from decide', () => {
   /** The PC's first daemon is gone. */
   let stopped = false
   let calls = 0
+  /** A turn queued behind the last ones starts once those end, and must not wait then: nobody lets it go any more. */
+  let closing = false
+  const letGo = (key: string): Promise<string> => new Promise((resolve) => (closing ? resolve('Done.') : held.set(key, () => resolve('Done.'))))
 
   /** Every way an agent has to another computer, tried in its live turn. */
   async function tryEveryWay(mms: MousseMainService, threadId: string, runId: string): Promise<Asked> {
@@ -85,7 +88,7 @@ describe('the devices it came from decide', () => {
   /** The PC's agent: it hands work on when told to, waits when told to, and else tries every way to the Mac. */
   const harnessOf = (mms: () => MousseMainService) => testHarness({
     adapters: [new Listening(async ({ prompt, threadId, runId }, delegation) => {
-      if (prompt.includes('Wait.')) return new Promise<string>((resolve) => held.set(runId, () => resolve('Done.')))
+      if (prompt.includes('Wait.')) return letGo(runId)
       if (prompt.includes('Hand it on.')) {
         await delegation!.delegateTask({ prompt: 'Go.', title: 'Helper', workspace: 'shared', role: 'research' } as never, { toolCallId: 'hand-on' })
         return 'Handed on.'
@@ -114,11 +117,12 @@ describe('the devices it came from decide', () => {
     pc.mms.orchestrator.setHarness(harnessOf(() => pc.mms))
     await mac.mms.start()
     mac.mms.settings.set({ provider: PI })
-    mac.mms.orchestrator.setHarness(testHarness({ adapters: [new ScriptedPi(async ({ prompt, runId }) => (prompt.includes('Wait.') ? new Promise<string>((resolve) => held.set(`mac:${runId}`, () => resolve('Done.'))) : 'Done.'))], profileHome: mac.mms.getProfileHomeDir() }))
+    mac.mms.orchestrator.setHarness(testHarness({ adapters: [new ScriptedPi(async ({ prompt, runId }) => (prompt.includes('Wait.') ? letGo(`mac:${runId}`) : 'Done.'))], profileHome: mac.mms.getProfileHomeDir() }))
     macThread = mac.mms.threads.createThread('On the Mac').id
     macRun = (await mac.mms.orchestrator.send('Wait.', false, { threadId: macThread, source: 'gui', starter: 'local', awaitMode: 'ack' })).runId!
   }, 180_000)
   afterAll(async () => {
+    closing = true
     for (const end of held.values()) end()
     await fabric.close()
   }, 60_000)
