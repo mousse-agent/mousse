@@ -235,6 +235,11 @@ const LINK_BROKE: ReadonlySet<string> = new Set([
 /** Codes of a computer that does not let this one in, or is not paired with it any more. */
 const NO_ACCESS: ReadonlySet<string> = new Set(['computer_forbidden', 'unknown_computer'])
 
+/** Whether `error` says a recording may not go to that computer any more, so nothing sends it there again. */
+export function isFinalRefusal(error: unknown): boolean {
+  return (error instanceof RemoteSpeechError && error.stopped) || NO_ACCESS.has(codeOf(error))
+}
+
 /**
  * Sends a recording to `node` while it is made: the words so far come back as `onWords`, and `finish` gives the text.
  * It runs with `model`, or else the one this computer asks `node` for.
@@ -258,7 +263,7 @@ export function sendRecording(
       }
     },
     linkBroke: (error) => LINK_BROKE.has(codeOf(error)),
-    final: (error) => (error instanceof RemoteSpeechError && error.stopped) || NO_ACCESS.has(codeOf(error)),
+    final: isFinalRefusal,
     noAccess: (error) => NO_ACCESS.has(codeOf(error)),
     ended: (error) => new RemoteSpeechError('failed', ipcErrorMessage(error), true),
     encode: bytesToBase64

@@ -570,8 +570,11 @@ export class EngineAccess {
     this.asked.decide(node, request, yes ? 'allow' : 'not_now')
   }
 
-  /** This owner says whose `node` is, letting it in first when it was only used. */
-  async let(node: NodeId, whose: Whose | undefined): Promise<void> {
+  /**
+   * This owner says whose `node` is, letting it in first when it was only used. `ask` is called right before it is let in,
+   * and can refuse.
+   */
+  async let(node: NodeId, whose: Whose | undefined, ask?: () => void): Promise<void> {
     // A second press while the helper makes the grant waits for it.
     while (this.granting.has(node)) await this.granting.get(node)!.catch(() => undefined)
     const row = this.port.peers.serving(node)
@@ -579,6 +582,7 @@ export class EngineAccess {
     if (this.grants(row)) return whose === undefined ? undefined : this.port.place(node, whose)
     if (row.ways !== 'out' || row.source) throw new NetError('bad_request', "This device can't be let in from here.")
     if (!this.port.sessions.online(node) || !isLive(this.clients.get(node))) throw new NetError('peer_offline', 'Not connected right now.')
+    ask?.()
     await this.letIn(node, whose)
   }
 
