@@ -36,7 +36,7 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({ openMicrophone: mock
 vi.mock('../../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
 vi.mock('../../src/renderer/dictation/localEngine', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/renderer/dictation/localEngine')>()),
-  createLocalEngine: () => ({ warmLocalEngine() {}, disposeLocalEngine() {}, transcribeLocalSamples: mocks.transcribe })
+  createLocalEngine: () => ({ warmLocalEngine() {}, holdForRecording() {}, disposeLocalEngine() {}, transcribeLocalSamples: mocks.transcribe })
 }))
 vi.mock('../../src/renderer/pill/pillMeetingRuntime', async (importOriginal) => {
   mocks.runtimeLoaded()

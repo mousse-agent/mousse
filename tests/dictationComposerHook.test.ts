@@ -30,7 +30,7 @@ vi.mock('../src/renderer/dictation/transcribe', () => ({
   postProcessDictation: mocks.postProcessDictation,
   postProcessWords: (words: unknown) => words
 }))
-vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
+vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn(), holdForRecording: () => () => undefined, onlyForBegunRecordings: () => false }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationIsolateVoice: true, gone: {}, dictationNode: mocks.dictationNode }) }))
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 

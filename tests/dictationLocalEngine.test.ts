@@ -8,6 +8,9 @@ vi.mock('../src/renderer/dictation/audio', async (importOriginal) => ({
   decodeRecording
 }))
 vi.mock('../src/renderer/speechModels/pageSupport', () => ({ serveModelFiles: () => undefined }))
+vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({}))
+vi.mock('../src/renderer/dictation/liveTranscription', () => ({}))
+vi.mock('../src/renderer/dictation/providerEngine', () => ({}))
 
 type Engine = typeof import('../src/renderer/dictation/localEngine')
 
@@ -25,11 +28,14 @@ class FakeWorker extends EventTarget {
   /** Every transcribe request as sent, for its options. */
   readonly transcribes: Array<Record<string, unknown>> = []
   terminated = false
+  /** Whether the page told it to use the native engine. */
+  native = false
   constructor() {
     super()
     FakeWorker.all.push(this)
   }
-  postMessage(message: { type: string; id: number; samples?: Float32Array }): void {
+  postMessage(message: { type: string; id: number; samples?: Float32Array; native?: boolean }): void {
+    if (message.type === 'init') this.native = message.native === true
     this.sent.push(message.type)
     if (message.samples) this.samples.push(message.samples)
     if (message.type === 'transcribe') {
@@ -86,10 +92,11 @@ it('disposing a meeting worker leaves the shared dictation worker running', asyn
 })
 
 it.each([[true, 1], [false, 0]])('a Cohere worker reaches the native engine only when that is on (%s), and lets go of it when it ends', async (nativeListening, opened) => {
-  const dictation = { nativeListening, nativeOpen: vi.fn(async () => 5), nativeListen: vi.fn(async () => ({ tokens: [1] })), nativeClose: vi.fn(async () => undefined), readLocalModelFile: vi.fn() }
+  const dictation = { nativeListening, nativeOpen: vi.fn(async () => ({ id: 5 })), nativeListen: vi.fn(async () => ({ tokens: [1] })), nativeClose: vi.fn(async () => undefined), readLocalModelFile: vi.fn(), onLocalModelStatus: () => () => undefined }
   vi.stubGlobal('window', { mousse: { dictation } })
   const text = engine.transcribeLocalSamples('cohere-transcribe-2-nano', new Float32Array(SAMPLE_RATE))
   const [worker] = FakeWorker.all
+  expect(worker.native).toBe(nativeListening)
   worker.dispatchEvent(new MessageEvent('message', { data: { type: 'native-request', reqId: 1, speech: {} } }))
   await vi.waitFor(() => expect(worker.sent.filter((type) => type === 'native-response')).toHaveLength(opened))
   worker.answer(0, 'heard')
@@ -97,6 +104,51 @@ it.each([[true, 1], [false, 0]])('a Cohere worker reaches the native engine only
   engine.disposeLocalEngine()
   await vi.waitFor(() => expect(dictation.nativeClose).toHaveBeenCalledTimes(opened))
   expect(dictation.nativeOpen).toHaveBeenCalledTimes(opened)
+})
+
+it('starts no recording on a model that was deleted while loaded, lets one that had begun go on, and starts again once it is back', async () => {
+  const listeners = new Set<(status: unknown) => void>()
+  const status = (state: string, modelId = 'cohere-transcribe-2-nano') => { for (const listener of listeners) listener({ modelId, state: { status: state } }) }
+  vi.stubGlobal('window', { mousse: { dictation: { nativeListening: true, nativeOpen: async () => ({ id: 5 }), nativeClose: async () => undefined, readLocalModelFile: vi.fn(), onLocalModelStatus: (listener: (status: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener) } } } })
+  const { prepareToListen } = await import('../src/renderer/dictation/listen')
+  const cohere = { source: 'local', modelId: 'cohere-transcribe-2-nano', label: 'Cohere' } as const
+  prepareToListen(cohere)
+  const [worker] = FakeWorker.all
+  worker.finishWarm(0)
+  status('not-downloaded', 'moonshine-base')
+  prepareToListen(cohere)
+
+  status('not-downloaded')
+  expect(() => prepareToListen(cohere)).toThrow('Cohere is not downloaded')
+  const begun = engine.transcribeLocalSamples('cohere-transcribe-2-nano', new Float32Array(SAMPLE_RATE))
+  worker.answer(0, 'the last words')
+  await expect(begun).resolves.toBe('the last words')
+  expect(worker.terminated).toBe(false)
+
+  status('downloaded')
+  prepareToListen(cohere)
+  engine.disposeLocalEngine()
+  expect(listeners.size).toBe(0)
+})
+
+it.each([[true, false], [false, true]])('with the native engine on (%s), a long silence unloads the model of a running recording: %s', async (nativeListening, unloaded) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', { mousse: { dictation: { nativeListening, nativeOpen: async () => ({ id: 5 }), nativeClose: async () => undefined, readLocalModelFile: vi.fn(), onLocalModelStatus: () => () => undefined } } })
+  engine.warmLocalEngine('cohere-transcribe-2-nano')
+  const [worker] = FakeWorker.all
+  const release = engine.holdForRecording('cohere-transcribe-2-nano')
+  worker.finishWarm(0)
+  await vi.advanceTimersByTimeAsync(3 * engine.IDLE_DISPOSE_MS)
+  expect(worker.terminated).toBe(unloaded)
+  // Ended twice counts once: a finish and a cancel may both say so.
+  const other = engine.holdForRecording('cohere-transcribe-2-nano')
+  release()
+  release()
+  await vi.advanceTimersByTimeAsync(3 * engine.IDLE_DISPOSE_MS)
+  expect(worker.terminated).toBe(unloaded)
+  other()
+  await vi.advanceTimersByTimeAsync(engine.IDLE_DISPOSE_MS)
+  expect(worker.terminated).toBe(true)
 })
 
 describe('warming a model up for a phone', () => {

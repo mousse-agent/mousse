@@ -11,6 +11,7 @@ const told = vi.hoisted(() => [] as unknown[])
 vi.mock('../src/renderer/dictation/listen', () => ({ prepareToListen: vi.fn() }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({
   localEngineState: () => 'ready',
+  holdForRecording: () => () => undefined, onlyForBegunRecordings: () => false,
   transcribeLocalSamples: async (_model: string, _samples: Float32Array, names: boolean) => (told.push(names), 'ask zorblat, um, about it')
 }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({

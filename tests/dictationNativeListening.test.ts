@@ -3,12 +3,12 @@ import { MAX_LISTENERS_PER_OWNER, NativeListeners, type NativeListenersOptions }
 import type { NativeTtsOwner } from '../src/main/readAloud/NativeTtsSlots'
 import { listenFrame } from '../src/main/readAloud/voiceEngineProtocol'
 import { createCohereEngine } from '../src/renderer/dictation/cohereEngine'
-import { serveNativeListening } from '../src/renderer/dictation/nativeListening'
+import { serveNativeListening, type NativeEngine } from '../src/renderer/dictation/nativeListening'
 import { COHERE_TRANSCRIBE_2_NANO, type NativeListenRequest } from '../src/shared/dictation'
 
 const wasm = vi.hoisted(() => vi.fn(async () => 'from WebAssembly'))
 vi.mock('../src/renderer/dictation/cohereRecognizer', () => ({
-  loadCohereText: async () => ({ frontend: { bins: 2 }, tokenizer: null }),
+  parseCohereText: () => ({ frontend: { bins: 2 }, tokenizer: null }),
   cohereFeatures: (samples: Float32Array) => ({ data: new Float32Array(6), frames: 3, valid: samples.length ? 2 : 0 }),
   detokenizeCohere: (_tokenizer: unknown, ids: number[]) => `native ${ids.join(' ')}`,
   recognizeCohere: wasm
@@ -17,6 +17,7 @@ vi.mock('../src/renderer/dictation/cohereRecognizer', () => ({
 const settle = async (): Promise<void> => {
   for (let index = 0; index < 10; index++) await new Promise((resolve) => setImmediate(resolve))
 }
+const FILES = { frontend: new Uint8Array(), tokenizer: new Uint8Array() }
 const SPEECH: NativeListenRequest = { features: new Float32Array(6), bins: 2, frames: 3, valid: 2, prompt: [7], eosTokenId: 3, maxTokens: 512 }
 
 /** An engine process a test answers by hand, in the engine's frames (native/voice-engine/src/protocol.rs). */
@@ -58,14 +59,14 @@ const owner = (id = 1): Owner & NativeTtsOwner => new Owner(id) as Owner & Nativ
 
 function listeners(options: Partial<NativeListenersOptions> = {}): NativeListeners {
   FakeEngine.all = []
-  return new NativeListeners({ enabled: true, spawn: () => new FakeEngine(), model: () => COHERE_TRANSCRIBE_2_NANO, filePath: async (_id, path) => path, threads: 4, ...options })
+  return new NativeListeners({ enabled: true, spawn: () => new FakeEngine(), model: () => COHERE_TRANSCRIBE_2_NANO, filePath: async (_id, path) => path, readFile: async () => new Uint8Array([1]), threads: 4, ...options })
 }
 async function opened(native: NativeListeners, by: NativeTtsOwner): Promise<{ id: number; engine: FakeEngine }> {
   const opening = native.open(by, 'cohere')
   await settle()
   const engine = FakeEngine.all.at(-1)!
   engine.answer(1)
-  return { id: await opening, engine }
+  return { id: (await opening).id, engine }
 }
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); wasm.mockClear() })
@@ -80,7 +81,7 @@ describe('the native speech engine in main', () => {
     expect(FakeEngine.all).toHaveLength(1)
     const [engine] = FakeEngine.all
     engine.answer(1)
-    const [first, second] = [native.listen(me, await mine, SPEECH), native.listen(other, await theirs, SPEECH)]
+    const [first, second] = [native.listen(me, (await mine).id, SPEECH), native.listen(other, (await theirs).id, SPEECH)]
     await settle()
     // The second piece waits here, not in the engine.
     expect(engine.ids).toHaveLength(1)
@@ -109,7 +110,7 @@ describe('the native speech engine in main', () => {
     const native = listeners()
     const [me, other] = [owner(1), owner(2)]
     const { id, engine } = await opened(native, me)
-    const theirs = await native.open(other, 'cohere')
+    const { id: theirs } = await native.open(other, 'cohere')
     const running = native.listen(me, id, SPEECH)
     const next = native.listen(other, theirs, SPEECH)
     await settle()
@@ -132,7 +133,7 @@ describe('the native speech engine in main', () => {
     const native = listeners()
     const [me, other] = [owner(1), owner(2)]
     const { id, engine } = await opened(native, me)
-    const theirs = await native.open(other, 'cohere')
+    const { id: theirs } = await native.open(other, 'cohere')
     const waiting = [native.listen(me, id, SPEECH), native.listen(other, theirs, SPEECH)]
     await settle()
     happen(engine)
@@ -157,7 +158,7 @@ describe('the native speech engine in main', () => {
     const [me, other] = [owner(1), owner(2)]
     const { id, engine } = await opened(native, me)
     const first = native.listen(me, id, SPEECH)
-    const second = native.listen(other, await native.open(other, 'cohere'), SPEECH)
+    const second = native.listen(other, (await native.open(other, 'cohere')).id, SPEECH)
     await settle()
     vi.advanceTimersByTime(99)
     engine.answer(6, engine.ids[0], [1])
@@ -222,6 +223,26 @@ describe('the native speech engine in main', () => {
     expect(await opening).toBe(opens)
   })
 
+  it('deletes a model only once the files a window needs of it are read too, and gives them to later windows from memory', async () => {
+    let read: () => void = () => undefined
+    const reading = new Promise<void>((resolve) => { read = resolve })
+    const readFile = vi.fn(async (_id: string, path: string) => { await reading; return new TextEncoder().encode(path) })
+    const native = listeners({ readFile })
+    const opening = native.open(owner(1), 'cohere')
+    await settle()
+    FakeEngine.all[0].answer(1)
+    const remove = vi.fn(async () => undefined)
+    const deleting = native.whileUnread(COHERE_TRANSCRIBE_2_NANO.id, remove)
+    await settle()
+    expect(remove).not.toHaveBeenCalled()
+    read()
+    await deleting
+    const files = { frontend: new TextEncoder().encode('frontend.f32'), tokenizer: new TextEncoder().encode('tokenizer.json') }
+    expect(await opening).toMatchObject(files)
+    expect(await native.open(owner(2), 'cohere')).toMatchObject(files)
+    expect(readFile).toHaveBeenCalledTimes(2)
+  })
+
   it('runs one deletion at a time, also after one that failed, and then opens the model again', async () => {
     const native = listeners()
     const order: string[] = []
@@ -252,9 +273,9 @@ describe('the native speech engine in main', () => {
 })
 
 describe('dictation with the native engine', () => {
-  const engineWith = (hearNatively: Parameters<typeof createCohereEngine>[0]['hearNatively']) => {
+  const engineWith = (hear: NativeEngine['hear']) => {
     const load = vi.fn(async () => ({}) as never)
-    return { load, hear: createCohereEngine({ model: COHERE_TRANSCRIBE_2_NANO, readFile: async () => new Uint8Array(), load, hearNatively }) }
+    return { load, hear: createCohereEngine({ model: COHERE_TRANSCRIBE_2_NANO, load, engine: { files: async () => FILES, hear } }) }
   }
 
   it('loads no WebAssembly model while the native engine hears', async () => {
@@ -273,28 +294,43 @@ describe('dictation with the native engine', () => {
     expect((wasm.mock.calls as unknown[][])[0][1]).toBe(speech)
   })
 
-  it('opens one engine per worker, ends it on a failure, and leaves none when the worker ends while it loads', async () => {
+  it('says why when the engine fails after its model was deleted, and never passes for silence', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { load, hear } = engineWith(async () => { throw new Error('gone') })
+    load.mockRejectedValue(new Error('Cohere is not downloaded') as never)
+    for (let piece = 0; piece < 2; piece++) await expect(hear(new Float32Array(9))).rejects.toThrow('not downloaded')
+  })
+
+  it('opens its engine at once, ends it on a failure, and leaves none when the worker ends while it loads', async () => {
     let load!: (id: number) => void
-    const api = { nativeOpen: vi.fn(() => new Promise<number>((resolve) => { load = resolve })), nativeListen: vi.fn(async (): Promise<unknown> => ({ tokens: [1] })), nativeClose: vi.fn(async () => undefined) }
+    const api = {
+      nativeOpen: vi.fn(() => new Promise((resolve) => { load = (id) => resolve({ id, ...FILES }) })),
+      nativeListen: vi.fn(async (): Promise<unknown> => ({ tokens: [1] })),
+      nativeClose: vi.fn(async () => undefined),
+      onLocalModelStatus: () => () => undefined
+    }
     vi.stubGlobal('window', { mousse: { dictation: api } })
     const start = () => {
       const worker = Object.assign(new EventTarget(), { postMessage: vi.fn() })
-      const end = serveNativeListening(worker as unknown as Worker, 'cohere-transcribe-2-nano')
+      const { end } = serveNativeListening(worker as unknown as Worker, 'cohere-transcribe-2-nano')
       const ask = (reqId: number, speech?: NativeListenRequest) => worker.dispatchEvent(new MessageEvent('message', { data: { type: 'native-request', reqId, speech } }))
       return { worker, end, ask }
     }
     const first = start()
+    // Before the worker asks for anything: from here on main knows that the model is needed.
+    expect(api.nativeOpen).toHaveBeenCalledTimes(1)
     first.ask(1)
     first.ask(2, SPEECH)
     load(9)
     await settle()
-    expect(api.nativeOpen).toHaveBeenCalledTimes(1)
-    expect(first.worker.postMessage.mock.calls.map(([message]) => message.tokens)).toEqual([[], [1]])
+    expect(first.worker.postMessage.mock.calls.map(([message]) => message.answer)).toEqual([FILES, [1]])
     api.nativeListen.mockResolvedValueOnce({ error: 'broken' })
     first.ask(3, SPEECH)
     await settle()
     expect(first.worker.postMessage).toHaveBeenLastCalledWith({ type: 'native-response', reqId: 3, error: 'broken' })
-    expect(api.nativeClose).toHaveBeenCalledWith(9)
+    first.end()
+    await settle()
+    expect(api.nativeClose.mock.calls).toEqual([[9]])
 
     const second = start()
     second.ask(1, SPEECH)

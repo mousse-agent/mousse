@@ -37,7 +37,7 @@ vi.mock('../src/renderer/dictation/dictationStore', () => ({
 }))
 vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
-vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => 'loading', warmLocalEngine() {} }))
+vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => 'loading', warmLocalEngine() {}, holdForRecording: () => () => undefined, onlyForBegunRecordings: () => false }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../src/renderer/voice/cueClips', async (original) => ({ ...await original<object>(), playCue: mocks.playCue }))
@@ -655,6 +655,17 @@ async function playing(text = 'Here is the answer, and it goes on for a while.')
   await afterFlush()
 }
 const turned = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
+
+it('sends nothing of a turn whose words could not all be heard, says why, and hears the next one', async () => {
+  await start()
+  const lost = Promise.reject(new Error('The model is not downloaded'))
+  lost.catch(() => undefined)
+  say(lost)
+  await vi.waitFor(() => expect(session!.snapshot.error).toContain('not downloaded'))
+  expect(sentWords()).toEqual([])
+  say('And this?')
+  await vi.waitFor(() => expect(sentWords()).toEqual(['And this?']))
+})
 
 describe('what is said over a reply', () => {
   it.each(['No.', 'Yes.', 'Maria', 'And tomorrow?'])('"%s" is for the agent: the reply stops for good and the words are sent once', async (words) => {
