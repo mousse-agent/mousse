@@ -6,6 +6,7 @@ import { buildOwnedProcess } from './build-owned-process.mjs'
 import { buildPiRuntime } from './build-pi-runtime.mjs'
 import { cachedBuild } from './cached-build.mjs'
 import { asciiSourceEsbuildPlugin } from './ascii-source.mjs'
+import { groupsPreviewDefine } from './groups-preview.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const entry = resolve(root, 'src/cli/index.ts')
@@ -27,6 +28,7 @@ export function getCliBuildOptions(projectRoot = root) {
     },
     // Runtime deps stay external (resolved from node_modules).
     packages: 'external',
+    define: groupsPreviewDefine(),
     // The daemon and every command load this file: keep its text at one byte per character in V8.
     plugins: [asciiSourceEsbuildPlugin()]
   }

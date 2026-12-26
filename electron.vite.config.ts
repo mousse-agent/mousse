@@ -7,6 +7,7 @@ import { asciiSourcePlugin } from './scripts/ascii-source.mjs'
 import { compactMainPlugin } from './scripts/compact-main.mjs'
 import { esmShimPlacementPlugin } from './scripts/esm-shim-placement.mjs'
 import { buildChangelog } from './scripts/changelog.mjs'
+import { groupsPreviewDefine } from './scripts/groups-preview.mjs'
 
 const pdfjsCmapsDir = resolve(__dirname, 'node_modules/pdfjs-dist/cmaps')
 
@@ -78,6 +79,7 @@ if (!Number.isInteger(rendererPort) || rendererPort < 1024 || rendererPort > 655
 
 export default defineConfig({
   main: {
+    define: groupsPreviewDefine(),
     resolve: {
       alias: {
         'highlight.js/lib/index.js': 'highlight.js'
@@ -134,6 +136,7 @@ export default defineConfig({
     root: resolve(__dirname, 'src/renderer'),
     // The package version, which release builds stamp before building (shown in settings).
     define: {
+      ...groupsPreviewDefine(),
       __MOUSSE_VERSION__: JSON.stringify(mousseVersion),
       __MOUSSE_CHANGELOG__: JSON.stringify(mousseChangelog)
     },

@@ -354,7 +354,7 @@ describe('I03 managed MCP lifecycle', () => {
       const local = await lifecycle.create({
         name: 'same-name', scope: 'project', projectPath: project, transport: 'stdio', command: 'node'
       })
-      await expect(lifecycle.read('same-name', project)).rejects.toThrow(/ambiguous.*installation id/i)
+      await expect(lifecycle.delete('same-name', project)).rejects.toThrow(/no longer in the list/)
       await expect(lifecycle.read(global.installationId, project)).resolves.toMatchObject({
         installationId: global.installationId
       })

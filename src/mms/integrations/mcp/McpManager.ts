@@ -641,13 +641,12 @@ export class McpManager {
     return { success: true }
   }
 
-  async revokeServer(serverId: string, projectPath?: string): Promise<void> {
-    return this.owned.run('mcp-oauth-revoke', () => this.revokeServerOwned(serverId, projectPath), null)
+  /** By installation id only: once a server is deleted, its id may be the name of another one, whose sign-in stays. */
+  async revokeServer(installationId: string): Promise<void> {
+    return this.owned.run('mcp-oauth-revoke', () => this.revokeServerOwned(installationId), null)
   }
 
-  private async revokeServerOwned(serverId: string, projectPath?: string): Promise<void> {
-    const server = await this.resolveServer(serverId, projectPath)
-    const installationId = server ? mcpInstallationId(server) : serverId
+  private async revokeServerOwned(installationId: string): Promise<void> {
     const provider = this.oauthProviders.get(installationId)
     if (provider) {
       await provider.revoke()

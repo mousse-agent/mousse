@@ -183,6 +183,7 @@ import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/bots/GroupBotBridge'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import type { GroupBotPresence } from '../shared/groups'
+import { GROUPS_PREVIEW } from '../shared/groupsPreview'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
 import { GroupNotes } from './bots/memory/GroupNotes'
@@ -2022,9 +2023,10 @@ export class MmsProfileServices {
     const managedHosted = this.managedHosted
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       groupMessages.setAccount(linked ? account : null)
-      void managedHosted.onLinkChanged(gen, linked, account)
+      // Without Groups, only a sign-out is followed, once: it still takes that account's Groups off this computer.
+      if (GROUPS_PREVIEW || (!linked && managedHosted.groupsOwner() !== 'local')) void managedHosted.onLinkChanged(gen, linked, account)
     })
-    const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
+    const offGroups = GROUPS_PREVIEW ? this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard)) : () => {}
     this.platform.onDispose(() => {
       offLinkChange()
       offGroups()
@@ -4274,7 +4276,7 @@ export class MmsProfileServices {
   /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
   groupsMovedOn(node: NodeId): boolean {
     if (!this.groupsMark.shared(node)) return false
-    this.managedHosted?.heard()
+    if (GROUPS_PREVIEW) this.managedHosted?.heard()
     return true
   }
 
@@ -4339,6 +4341,8 @@ export class MmsProfileServices {
     )
     this.groupBotBridge = bridge
     store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
+    // Without Groups no bot answers in one. The bindings and the replies that wait stay as they are.
+    if (!GROUPS_PREVIEW) return
     // A hint: a window that shows the bots asks for their presence again.
     const onPresence = () =>
       this.events.emit({
