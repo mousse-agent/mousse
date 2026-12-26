@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When you give a device to somebody else who also has Full, what the person before had going from it now ends: replies, waiting messages, goals, schedules and terminals. The page says what stops before you save.
 - When you give a device to somebody else while it is recording, that recording now ends and says so. Before, it was sent again as the new person's message.
 - When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
 - When somebody else's device dictates through your computer, the names on your own Speech list are no longer used for it or shown in its text.
