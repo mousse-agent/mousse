@@ -216,6 +216,9 @@ export class NetDatabase {
     }
   }
 
+  get isClosed(): boolean {
+    return this.closed
+  }
   get inTransaction(): boolean {
     return this.depth > 0
   }

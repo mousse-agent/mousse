@@ -836,7 +836,8 @@ export class NetService {
         const { after, nodes } = change
         // An editor tunnel is shell access: it ends with the Full that opened it. This
         // comes first, and cannot throw, so nothing below it that fails can leave a tunnel standing.
-        this.tunnels?.reconcile()
+        // A handover tried again changed nobody's rights: no other device's programs are looked at for it.
+        if (!change.again) this.tunnels?.reconcile()
         const given = nodes.filter((node) => changesHands(change.before, node, after?.id))
         for (const node of given) this.tunnels?.handOver(node)
         if (change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)

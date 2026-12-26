@@ -134,6 +134,13 @@ describe('a device given to somebody else with Full', () => {
     expect(['answered', 'refused']).not.toContain(await rename(laptop, host, thread, 'Plan C', 'sams'))
     expect(desk.mms.threads.getThread(thread)?.name).toBe('Plan B')
 
+    // Nothing is held back from somebody who may only read, or nothing: nothing is said of it.
+    const sam = personHere(desk, node).id
+    await desk.dispatch('people.change', { person: sam, level: 'off' }, true)
+    expect(await waits()).toEqual([['Sam', undefined]])
+    await desk.dispatch('people.change', { person: sam, level: 'full' }, true)
+    expect(await waits()).toEqual([['Sam', true]])
+
     pause.mockRestore()
     const told = vi.spyOn(desk.mms.events, 'emit')
     peopleOf(desk.mms).resumeHandovers()

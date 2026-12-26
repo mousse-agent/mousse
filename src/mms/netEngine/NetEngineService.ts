@@ -3115,8 +3115,8 @@ export class NetEngineService implements EngineDirectoryPort {
     timer.unref?.()
     // Whose a device is, or what they may do: what it opened without the right to it ends at once.
     const release = [
-      rt.people.onChange(({ before, after, nodes }) => {
-        editor.reconcile()
+      rt.people.onChange(({ before, after, nodes, again }) => {
+        if (!again) editor.reconcile()
         for (const node of nodes) {
           if (changesHands(before, node, after?.id)) editor.handOver(node)
           if (!peers.serving(node)) continue

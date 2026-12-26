@@ -5,7 +5,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
-import { give, personHere } from '../access/people'
+import { give, letGo, personHere } from '../access/people'
 import { qualifyId } from '../../src/shared/threadRef'
 import type { LiveSubject } from '../../src/shared/bridge/live'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
@@ -39,6 +39,7 @@ describe('a device turned off and on again', () => {
       })).bot.id)
     for (const at of [0, 2, 4]) await owner.dispatch('bots.private.set', { botId: bots[at], private: true }, true)
     give(owner, node, 'full')
+    await letGo(owner, node)
     const thread = newId('rpc')
 
     // Just after a restart the two computers may move to another connection, and a call then finds none for a moment. The

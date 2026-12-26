@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import type { NodeId } from '../../../src/shared/net'
 import type { EditorEndpointPort } from '../../../src/mms/net/editor/endpoint/port'
 import { KEY_B } from '../../net/ssh/bed'
-import { give, own, personHere } from '../../access/people'
+import { give, letGo, own, personHere } from '../../access/people'
 import { eventually, Fabric, refused, step, type Computer } from './harness'
 
 // Mousse's editor settings must not read the real ssh: the check that `~/.ssh/config` can still be read always passes.
@@ -78,6 +78,7 @@ describe('phase1b.editor-app', () => {
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, computer)
     await fabric.connect(computer, ownerOnCaller)
     give(owner, callerOnOwner, level)
+    await letGo(owner, callerOnOwner)
     // The caller's editor settings, with an alias for the owner: the host keys are pinned under it.
     const prepared = await computer.dispatch('net.editor.ssh.prepare', {}, true)
     expect(prepared).toMatchObject({ ok: true })
@@ -131,8 +132,8 @@ describe('phase1b.editor-app', () => {
       owner.mms.netEngine.authorizeEngine(method, who)
     await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'forbidden' })))
     own(owner, four.onOwner)
-    // Once what the reader had going has ended.
-    await eventually(() => expect(call('routed.editor.folder')).not.toThrow())
+    await letGo(owner, four.onOwner)
+    expect(call('routed.editor.folder')).not.toThrow()
     // A grant that is not the pairing's live one is refused before any of this.
     expect(() => owner.mms.netEngine.authorizeEngine('routed.editor.folder', { ...who, grant: 'stale' })).toThrow()
   }, 120_000)
@@ -186,6 +187,7 @@ describe('phase1b.editor-app', () => {
       expect(far.killed.slice(killed)).toContain(given.onOwner)
       expect(await ends('me')).not.toHaveProperty('editors')
       // The next person's own, and what it does not end: another connection of the same person.
+      await letGo(owner, given.onOwner)
       mine = await open(given.computer, given.ownerOn)
     }
     expect(far.killed.slice(before)).not.toContain(other.onOwner)
@@ -202,6 +204,7 @@ describe('phase1b.editor-app', () => {
     people.forget([one.onOwner])
     db.database.exec(`INSERT INTO net_person(id,name,level) VALUES('${one.onOwner}','','full'); INSERT INTO net_node_person(node,person) VALUES('${one.onOwner}','${one.onOwner}')`)
     people.reread()
+    await letGo(owner, one.onOwner)
     const { tunnel } = await open(one.computer, one.ownerOn)
     const served = far.served.at(-1)!
     await owner.dispatch('people.place', { device: one.onOwner, whose: { name: 'Asha', level: 'full' } }, true)

@@ -72,7 +72,7 @@ export interface PersonDevice {
   caller?: true
   /** Its removal started and has not finished: remove it again. */
   removing?: true
-  /** It went to somebody else, and what the person before left going is still being ended: until then it may only read. */
+  /** It went to somebody else with Full, and what the person before left going is still being ended: until then it may only read. */
   waits?: true
 }
 

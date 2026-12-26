@@ -11,6 +11,8 @@ export interface AccessChange {
   /** null: nobody's any more, as after the pairing went. */
   after: Person | null
   nodes: readonly NodeId[]
+  /** The end of an earlier handover is tried again, or is over: nobody's rights changed now. */
+  again?: true
 }
 
 /** Whoever holds a device nobody was asked about yet: nothing may be done from it. */
@@ -32,6 +34,9 @@ export function handoversCutShort(profileDir: string): NodeId[] {
   return peekNetDatabase(profileDir, (database) =>
     database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(MARKS) ? marked(database) : []) ?? []
 }
+
+/** When tables that could not be read are read again. */
+const REREAD_MS = 1_000
 
 const PERSON_OF = 'SELECT p.id,p.name,p.level,p.projects FROM net_node_person n JOIN net_person p ON p.id=n.person WHERE n.node=?'
 /**
@@ -160,16 +165,25 @@ export class SqlitePeople {
     return () => this.listeners.delete(listener)
   }
 
-  /** Reads the tables again, after a write of this class or one inside another store's transaction (`onPeopleWritten`). */
-  reread(): void {
+  /** The tables could not be read after a write: until they can, whose any device is stays open, so every one waits. */
+  private unread = false
+  /**
+   * Reads the tables again, after a write inside another store's transaction (`onPeopleWritten`). A write of this class
+   * brings what it read before it was committed, so it takes effect whatever happens then.
+   */
+  reread(written?: { people: Map<string, Person>; marks: NodeId[] }): void {
     const was = this.byNode
-    this.byNode = this.read()
-    let marks: Set<NodeId> | undefined
+    let marks: Set<NodeId>
     try {
-      marks = new Set(marked(this.db.database))
-    } catch {
-      // One whose mark can't be read is held too.
+      const now = written ?? { people: this.read(), marks: marked(this.db.database) }
+      this.byNode = now.people
+      marks = new Set(now.marks)
+    } catch (error) {
+      if (!this.unread) setTimeout(() => this.readAgain(), REREAD_MS).unref?.()
+      this.unread = true
+      throw error
     }
+    this.unread = false
     const changes = new Map<string, { before: Person; after: Person | null; nodes: NodeId[] }>()
     for (const node of new Set([...was.keys(), ...this.byNode.keys()]) as Set<NodeId>) {
       const before = was.get(node) ?? nobody(node)
@@ -178,7 +192,7 @@ export class SqlitePeople {
       if (changesHands(before, node, after?.id)) {
         this.handed.set(node, this.handovers(node) + 1)
         // Before anybody hears of it: nothing new begins that the end of the old would take with it.
-        if (!marks || marks.has(node)) this.held.set(node, true)
+        if (marks.has(node)) this.held.set(node, true)
       }
       const key = `${before.id}\n${after?.id ?? ''}`
       const change = changes.get(key) ?? { before, after, nodes: [] }
@@ -186,6 +200,15 @@ export class SqlitePeople {
       changes.set(key, change)
     }
     for (const change of changes.values()) this.tell(change)
+  }
+  private readAgain(): void {
+    if (!this.unread || this.db.isClosed) return
+    this.unread = false
+    try {
+      this.reread()
+    } catch {
+      // `reread` tries once more.
+    }
   }
   private tell(change: AccessChange): void {
     for (const listener of this.listeners) {
@@ -199,7 +222,7 @@ export class SqlitePeople {
 
   /** Whether what `node` has going may still be the person before's: until that has ended, nothing of it starts, and it may only read. */
   cutShort(node: NodeId): boolean {
-    return this.held.has(node)
+    return this.unread || this.held.has(node)
   }
   /** Every device of which that is so. */
   allCutShort(): NodeId[] {
@@ -220,14 +243,20 @@ export class SqlitePeople {
       for (const handover of handovers) this.db.database.prepare(`DELETE FROM ${MARKS} WHERE handover=?`).run(handover)
     })
     const left = new Set(marked(this.db.database))
-    for (const node of this.held.keys()) if (!left.has(node)) this.held.delete(node)
+    for (const node of [...this.held.keys()]) {
+      if (left.has(node)) continue
+      this.held.delete(node)
+      // What was refused meanwhile, there and here, is asked for again.
+      const person = this.byNode.get(node)
+      if (person) this.tell({ before: person, after: person, nodes: [node], again: true })
+    }
   }
   /** Every handover that was cut short and isn't being ended now (of `only`) is told again, as from somebody who has none of the devices now. */
   resumeHandovers(only?: NodeId): void {
     for (const [node, ending] of [...this.held]) {
       if (ending || (only && node !== only)) continue
       this.held.set(node, true)
-      this.tell({ before: { id: '', name: '', level: 'full', projects: null }, after: this.byNode.get(node) ?? null, nodes: [node] })
+      this.tell({ before: { id: '', name: '', level: 'full', projects: null }, after: this.byNode.get(node) ?? null, nodes: [node], again: true })
     }
   }
 
@@ -245,7 +274,8 @@ export class SqlitePeople {
       this.db.database.exec(FORGET_EMPTY)
       const now = this.read()
       for (const [node, before] of was) markHandover(this.db, before, node as NodeId, now.get(node)?.id)
-      this.db.afterCommit(() => this.reread())
+      const marks = marked(this.db.database)
+      this.db.afterCommit(() => this.reread({ people: now, marks }))
       return result
     })
   }

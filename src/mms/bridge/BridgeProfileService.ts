@@ -145,14 +145,20 @@ export class BridgeProfileService {
       // Only a handover ends all of it: a new name or level meanwhile leaves the mark.
       const given = change.nodes.filter((node) => changesHands(change.before, node, change.after?.id))
       try {
-        const ending = rt.people.unfinished(given)
+        // What can end now does, also when the mark can't be read: only its end waits for that.
+        let ending: string[] | undefined
+        try {
+          ending = rt.people.unfinished(given)
+        } catch (error) {
+          console.warn('the mark of a handover could not be read', { nodes: given, error: error instanceof Error ? error.message : String(error) })
+        }
         let ended = await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
         if (!given.length) return
         const editors = await this.track(Promise.all([net.editorsHandedOver(given), services.netEngine?.editorsHandedOver(given) ?? true]))
         ended &&= !editors.includes(false)
         // Cut short by a stop, it stays marked, and the next start ends it.
         if (over()) return
-        if (ended) {
+        if (ended && ending) {
           rt.people.finished(ending)
           for (const node of given) if (!rt.people.cutShort(node)) retries.delete(node)
           return peopleChanged()

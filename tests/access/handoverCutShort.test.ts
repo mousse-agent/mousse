@@ -228,7 +228,8 @@ it('a mark that can’t be read is tried again like any failure, without ending 
   const timers = vi.spyOn(globalThis, 'setTimeout')
   peopleOf(mms).place([node], SAM)
   await vi.waitFor(() => expect(timers.mock.calls.filter(isRetry)).toHaveLength(1))
-  expect(mms.net.access.waits(node)).toBe(true)
+  // What was going has ended already: only the end of the wait needs the mark.
+  expect([mms.net.access.waits(node), enabled(theirs)]).toEqual([true, false])
   read.mockRestore()
   const [again] = timers.mock.calls.find(isRetry)!
   timers.mockRestore()
@@ -238,6 +239,45 @@ it('a mark that can’t be read is tried again like any failure, without ending 
   const next = job(node)
   await settled()
   expect([marks(), enabled(theirs), enabled(next)]).toEqual([0, false, true])
+}, 90_000)
+
+it('a change that is saved takes effect though nothing can be read after it, and while nobody’s device is known, all wait', async () => {
+  const people = peopleOf(mms) as unknown as { read(): Map<string, unknown>; db: { inTransaction: boolean } }
+  const theirs = job(node)
+  const read = people.read.bind(people)
+  const failing = vi.spyOn(people, 'read').mockImplementation(() => {
+    if (!people.db.inTransaction) throw new Error('busy')
+    return read()
+  })
+  peopleOf(mms).place([node], SAM)
+  expect([peopleOf(mms).personOf(node).name, mms.net.access.mayStart(node)]).toEqual(['Sam', false])
+  await vi.waitFor(() => expect([enabled(theirs), mms.net.access.waits(node)]).toEqual([false, false]))
+
+  // Written by another store, which only says so.
+  mms.net.runtime().db.database.exec("UPDATE net_person SET name='Samantha' WHERE name='Sam'")
+  expect(() => peopleOf(mms).reread()).toThrow('busy')
+  expect([mms.net.access.mayStart(node), mms.net.access.mayStart('local')]).toEqual([false, true])
+  failing.mockRestore()
+  await vi.waitFor(() => expect([peopleOf(mms).personOf(node).name, mms.net.access.mayStart(node)]).toEqual(['Samantha', true]), { timeout: 5_000 })
+}, 90_000)
+
+it('a cleanup tried again looks at no other device, and its end is told, so what was refused is asked for again', async () => {
+  const { tunnels } = mms.net as unknown as { tunnels: { reconcile(): number } }
+  const reconciled = vi.spyOn(tunnels, 'reconcile')
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const pause = vi.spyOn(mms.scheduled, 'pauseJob').mockImplementation(() => { throw new Error('disk full') })
+  job(node)
+  peopleOf(mms).place([node], SAM)
+  await settled()
+  expect(reconciled).toHaveBeenCalledTimes(1)
+  const told: unknown[] = []
+  peopleOf(mms).onChange(({ before, after, again }) => told.push([before.id === after?.id, again, mms.net.access.waits(node)]))
+  mms.net.resumeHandovers()
+  await settled()
+  pause.mockRestore()
+  mms.net.resumeHandovers()
+  await vi.waitFor(() => expect(told).toEqual([[false, true, true], [false, true, true], [true, true, false]]))
+  expect(reconciled).toHaveBeenCalledTimes(1)
 }, 90_000)
 
 it('no sweep of editor programs counts a device that waits as one without the right', async () => {

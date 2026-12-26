@@ -15,7 +15,7 @@ import type { NodeId } from '../../../src/shared/net'
 import { qualifyId } from '../../../src/shared/threadRef'
 import type { VoiceValues } from '../../../src/shared/voiceAsk'
 import { VendorAdapter, callTool } from '../../run/appToolVendorFixture'
-import { give, own } from '../../access/people'
+import { give, letGo, own } from '../../access/people'
 import { Fabric, type Computer } from './harness'
 
 /** Reads a steer at once, as a provider that takes one in the middle of its turn does. */
@@ -246,6 +246,7 @@ describe('voice tools in a voice chat held on another computer', () => {
       expect(open.values.speed).toBe(1)
     } finally {
       own(host, onHost.get(listener)!)
+      await letGo(host, onHost.get(listener)!)
       host.mms.botPrivacy.set(BOT, false)
       open.close()
     }

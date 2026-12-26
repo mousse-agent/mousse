@@ -23,4 +23,9 @@ type On = Parameters<typeof peopleOf> extends [infer Mms] ? { mms: Mms } : never
 export const give = (on: On, node: NodeId, level: Level, projects?: ProjectScope): void => letThem(peopleOf(on.mms), node, level, projects)
 /** On `on`, `node` is its owner's own. */
 export const own = (on: On, node: NodeId): void => mine(peopleOf(on.mms), node)
+/** Resolves once `node` may do all its person may: until what the person before left has ended, it may only read. */
+export async function letGo(on: On, node: NodeId): Promise<void> {
+  for (const until = Date.now() + 10_000; peopleOf(on.mms).cutShort(node); await new Promise((resolve) => setTimeout(resolve, 5)))
+    if (Date.now() > until) throw new Error('The handover of the device is not over.')
+}
 export const personHere = (on: On, node: NodeId) => peopleOf(on.mms).personOf(node)
