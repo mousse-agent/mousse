@@ -215,6 +215,27 @@ describe('a recording sent while it is made', () => {
     expect(await recording.finish()).toBe('1 2 3')
   })
 
+  it.each([['gets through', true], ['is lost as well', false]])('gives up on a link that loses every answer slowly, also when the call that says it is not new %s', async (_how, known) => {
+    recording.cancel()
+    // Each call takes a while, though less than the sender waits in all.
+    const later = () => new Promise((resolve) => setTimeout(resolve, 11_000))
+    recording = new RecordingSender({
+      call: async (method, params) => {
+        if (method === 'speech.listen') return new Promise(() => undefined)
+        await later()
+        if (known && params.at === 1) return { ok: true, bytes: 0 }
+        throw new LinkDown()
+      },
+      linkBroke: (error) => error instanceof LinkDown, final: () => false, noAccess: () => false, ended: (error) => error,
+      encode: (bytes) => Buffer.from(bytes).toString('base64')
+    }, { mimeType: 'audio/webm' }, () => undefined)
+    recording.add(new Uint8Array([1, 2, 3, 4]))
+    let failure: unknown
+    recording.finish().catch((error: unknown) => { failure = error })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(failure).toBeInstanceOf(LinkDown)
+  })
+
   it('ends with what the computer said when it refuses, and asks anew when it is finished again', async () => {
     there.state.refuse = { ok: false, code: 'no_model', error: 'Choose a model' }
     await say(1)

@@ -138,6 +138,7 @@ export class RecordingSender {
    */
   private async known(): Promise<void> {
     await Promise.all(this.giving)
+    // No sound is shorter than two bytes.
     if (!this.taken || this.length < 2) return
     this.asking ??= this.call('speech.upload', { upload: this.upload, at: 1, data: this.port.encode(this.sound.slice(1, 2)) }, {}).finally(() => { this.asking = undefined })
     await this.asking
@@ -246,9 +247,11 @@ export class RecordingSender {
     let again = false
     for (;;) {
       if (signal.aborted) throw new Error('The recording was cancelled.')
-      const started = Date.now()
+      // Only the call itself says how long the link was there, not what goes before it.
+      let started = Infinity
       try {
         if (again) await this.known()
+        started = Date.now()
         return await call()
       } catch (error) {
         if (signal.aborted || !this.port.linkBroke(error)) throw error
