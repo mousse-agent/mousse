@@ -956,6 +956,38 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(t.host.count(CALLER)).toBe(0)
   })
 
+  it('given to somebody else, serves the next person only once what the person before started has ended', async () => {
+    const fake = fakeEndpoint()
+    const ends: Array<() => void> = []
+    fake.endpoint.killDevice = () => new Promise((resolve) => ends.push(resolve))
+    const t = await bed({ host: { endpoint: fake.endpoint } })
+    t.host.handOver(CALLER)
+    const early = t.open()
+    await until(() => t.host.count(CALLER) === 1, 'the open to arrive')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(fake.served).toEqual([])
+    ends[0]!()
+    const tunnel = await early
+    expect(fake.served).toHaveLength(1)
+    tunnel.close()
+    await tunnel.closed
+
+    // Given away once more while an open waits: that open was the person before's, and the next one waits for the later end.
+    t.host.handOver(CALLER)
+    const old = rejection(t.open())
+    await until(() => t.host.count(CALLER) === 1, 'the open to arrive')
+    t.host.handOver(CALLER)
+    ends[1]!()
+    expect((await old).reason).toBe('access_lost')
+    const next = t.open()
+    await until(() => t.host.count(CALLER) === 1, 'the open to arrive')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(fake.served).toHaveLength(1)
+    ends[2]!()
+    await next
+    expect(fake.served).toHaveLength(2)
+  })
+
   it('stops what a device started after its tunnels are gone: the sweep is told who is allowed, not who is known', async () => {
     const fake = fakeEndpoint()
     let allowed: NodeId[] | undefined = [CALLER]

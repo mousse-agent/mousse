@@ -530,6 +530,8 @@ export interface EditorTunnelOptions {
 export class EditorTunnels implements SessionTunnelPort {
   private readonly tunnels = new Map<string, Entry>()
   private readonly claims = new Set<Claim>()
+  /** Devices given to somebody else whose programs are still being ended: the next connection waits for that. */
+  private readonly clearing = new Map<NodeId, Promise<void>>()
   private readonly opens = new Map<NodeId, number[]>()
   /** When each device's checks were asked: they have a limit of their own, apart from the opens. */
   private readonly checks = new Map<NodeId, number[]>()
@@ -703,6 +705,8 @@ export class EditorTunnels implements SessionTunnelPort {
     const endpoint = this.endpointInUse(node)
     try {
       if (endpoint) {
+        // Or it could reach the editor's server of the person before, or be ended along with it.
+        await this.clearing.get(node)
         // Mousse's own endpoint: no SSH server of the system, nothing to connect to or to vouch for but its key.
         try {
           keys = endpoint.hostKeys()
@@ -1118,7 +1122,12 @@ export class EditorTunnels implements SessionTunnelPort {
     for (const entry of [...this.tunnels.values()])
       if (entry.role === 'host' && entry.node === node) this.finish(entry, 'access_lost', true)
     const { endpoint } = this.options
-    if (endpoint?.available()) void endpoint.killDevice(node).catch(() => undefined)
+    if (!endpoint?.available()) return
+    const cleared = endpoint
+      .killDevice(node)
+      .catch(() => undefined)
+      .then(() => void (this.clearing.get(node) === cleared && this.clearing.delete(node)))
+    this.clearing.set(node, cleared)
   }
 
   private refusal(link: TunnelLink, kind: TunnelKind, opening = false): TunnelReason | undefined {
