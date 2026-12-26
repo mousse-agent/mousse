@@ -2,11 +2,11 @@
  * Mousse's install of Claude Code: only the release Anthropic's manifest names ever runs, and nothing is left behind.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { claudePlatform, installClaudeCode } from '../../src/mms/harness/claude/nativeInstall'
+import { claudePlatform, installClaudeCode, installedInstead } from '../../src/mms/harness/claude/nativeInstall'
 import type { InstanceEnv } from '../../src/mms/harness/env'
 
 const BINARY = 'the claude program'
@@ -70,6 +70,20 @@ describe('installing Claude Code', () => {
   it('says so when the release has nothing for this computer, or its own setup fails', async () => {
     await expect(install({ ...release(), '2.1.358/manifest.json': '{"platforms":{}}' }).done).rejects.toThrow('not available for this computer')
     await expect(install(release(), 1).done).rejects.toThrow('ended with code 1')
+  })
+
+  it('is what the entry runs from then on when another copy comes first on PATH, and changes nothing when it is found itself', () => {
+    const env = { HOME: root }
+    const broken = join(root, 'claude')
+    writeFileSync(broken, '')
+    expect(installedInstead(broken, env, 'linux')).toBeUndefined()
+    const bin = join(root, '.local', 'bin'), installed = join(bin, 'claude')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(installed, '')
+    expect(installedInstead(broken, env, 'linux')).toBe(installed)
+    expect(installedInstead(installed, env, 'linux')).toBeUndefined()
+    symlinkSync(installed, join(root, 'link'))
+    expect(installedInstead(join(root, 'link'), env, 'linux')).toBeUndefined()
   })
 
   it('names each system as the manifest does', () => {
