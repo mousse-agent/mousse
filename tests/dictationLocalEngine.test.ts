@@ -131,6 +131,23 @@ it('starts no recording on a model that was deleted while loaded, lets one that 
   expect(listeners.size).toBe(0)
 })
 
+it('tells the worker about a stopped piece only, and leaves nothing behind for the ones that were answered', async () => {
+  const stop = new AbortController()
+  const added = vi.spyOn(stop.signal, 'addEventListener')
+  const removed = vi.spyOn(stop.signal, 'removeEventListener')
+  const pieces = [1, 2, 3].map(() => engine.transcribeLocalSamples('moonshine-base', new Float32Array(SAMPLE_RATE), true, stop.signal))
+  const [worker] = FakeWorker.all
+  worker.answer(0, 'one')
+  worker.answer(1, 'two')
+  expect(await Promise.all(pieces.slice(0, 2))).toEqual(['one', 'two'])
+  expect([added.mock.calls.length, removed.mock.calls.length]).toEqual([3, 2])
+  stop.abort()
+  expect(worker.sent.filter((type) => type === 'cancel')).toHaveLength(1)
+  worker.answer(2, 'three')
+  await pieces[2]
+  engine.disposeLocalEngine()
+})
+
 it('nothing takes the model of a running recording away: no warm-up or use of another model, and no deletion here', async () => {
   vi.stubGlobal('window', { mousse: { dictation: { nativeListening: true, nativeOpen: async () => ({ id: 5 }), nativeClose: async () => undefined, readLocalModelFile: vi.fn(), onLocalModelStatus: () => () => undefined } } })
   const samples = () => new Float32Array(SAMPLE_RATE)

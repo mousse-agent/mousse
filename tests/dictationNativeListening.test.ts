@@ -374,19 +374,18 @@ describe('dictation with the native engine', () => {
     ['while the engine hears', true]
   ])('hears stopped speech with neither engine when it stops %s, and the next natively', async (_name, asked) => {
     const stop = new AbortController()
+    const told: Array<AbortSignal | undefined> = []
     const native = vi.fn(async (_speech: NativeListenRequest, signal?: AbortSignal) => {
-      if (native.mock.calls.length === 1 && asked) {
-        stop.abort()
-        // The engine may be done by then: its words are not used.
-        expect(signal?.aborted).toBe(true)
-      }
+      told.push(signal)
+      // The engine may be done by then: its words are not used.
+      if (native.mock.calls.length === 1 && asked) stop.abort()
       return [4]
     })
     const { load, hear } = engineWith(native)
     if (!asked) stop.abort()
     await expect(hear(new Float32Array(9), {}, stop.signal)).rejects.toThrow()
     expect(await hear(new Float32Array(9))).toBe('native 4')
-    expect(native).toHaveBeenCalledTimes(asked ? 2 : 1)
+    expect(told).toEqual(asked ? [stop.signal, undefined] : [undefined])
     expect(load).not.toHaveBeenCalled()
   })
 
