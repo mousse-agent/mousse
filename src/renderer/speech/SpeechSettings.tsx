@@ -1,17 +1,20 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { COHERE_LANGUAGES } from '../../shared/dictation'
 import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
 import type { MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
+import { ComputerPicker } from '../components/settings/ComputerPicker'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../components/settings/SettingsRow'
 import { Select, type SelectOption } from '../components/ui/Select'
 import { useDictationStore } from '../dictation/dictationStore'
+import { useComputers } from '../lib/computers'
 import { Loader2, Mic, Play, Stop, VolumeHigh } from '../lib/icons'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { sizeText } from '../speechModels/modelColumns'
 import { FILTER_AFTER, ModelSelect } from '../speechModels/ModelSelect'
-import { switchLanguage, useSpeechCatalogue, useVoiceChoice, type CurrentModel } from '../speechModels/speechCatalogue'
+import { speechComputers, switchLanguage, useSpeechCatalogue, useVoiceChoice, type CurrentModel } from '../speechModels/speechCatalogue'
 import { useAppStore } from '../stores/appStore'
 import { SPEECH_SPEEDS, supportsDictationLanguage, useSpeechPreferences } from './speechPreferences'
+import { TheirSpeechSettings } from './TheirSpeechSettings'
 import { VocabularySetting } from './VocabularySetting'
 import '../styles/speech.css'
 
@@ -35,7 +38,7 @@ interface SpeechSettingsProps {
   onUpdate: (patch: MousseSettingsUpdate) => Promise<unknown>
 }
 
-/** Settings, Speech: one line per setting. Which model listens and which speaks, then how talking works. */
+/** Settings, Speech: of this computer, or of another one of the person's, picked at the top. */
 export function SpeechSettings({ settings, onUpdate }: SpeechSettingsProps) {
   const profileId = useAppStore((state) => state.profileId)
   useEffect(() => {
@@ -43,6 +46,29 @@ export function SpeechSettings({ settings, onUpdate }: SpeechSettingsProps) {
     useReadAloudStore.getState().syncProfile(profileId)
     useSpeechPreferences.getState().syncProfile(profileId)
   }, [profileId])
+  return <Computers key={profileId}><OwnSpeechSettings settings={settings} onUpdate={onUpdate} /></Computers>
+}
+
+/** The computer picker, over `children` for this one. A computer that is no longer listed stays picked: its page never turns into this computer's by itself. */
+function Computers({ children }: { children: ReactNode }) {
+  const { devices } = useComputers()
+  const listed = useMemo(() => speechComputers(devices), [devices])
+  const [picked, setPicked] = useState<{ node: string; name: string } | null>(null)
+  const computer = picked && listed.find(({ node }) => node === picked.node)
+  const gone = picked && !computer ? picked : null
+  const computers = [...listed.map(({ node, name, online }) => ({ node, name, ...(online ? {} : { note: 'offline' }) })), ...(gone ? [{ ...gone, note: 'not connected' }] : [])]
+  return (
+    <>
+      <ComputerPicker value={picked?.node ?? ''} computers={computers} onChange={(node) => setPicked(listed.find((entry) => entry.node === node) ?? null)} />
+      {gone ? (
+        <SettingsGroup><SettingsRow title={<span role="status">{`${gone.name} is no longer connected. Choose another computer.`}</span>} /></SettingsGroup>
+      ) : computer ? <TheirSpeechSettings key={computer.node} computer={computer} /> : children}
+    </>
+  )
+}
+
+/** One line per setting. Which model listens and which speaks, then how talking works. */
+function OwnSpeechSettings({ settings, onUpdate }: SpeechSettingsProps) {
   return (
     <>
       <SettingsGroup>

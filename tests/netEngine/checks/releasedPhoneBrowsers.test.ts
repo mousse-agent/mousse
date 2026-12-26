@@ -31,7 +31,7 @@ describe('the Browser panels of released phones', () => {
     threadId = parseQualifiedId((created.thread ?? created).id as string)!.id
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     botId = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Keeper', description: 'keeper', clientRequestId: 'phone-browser-bot' })).bot.id
-    owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [paired.callerOnOwner] })
+    owner.mms.botPrivacy.set(botId, false)
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 

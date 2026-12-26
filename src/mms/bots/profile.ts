@@ -1,6 +1,5 @@
 import { botEyeColourOf, botEyesOf, botKindOf, botLookWords, type KnownBotLook } from '../../shared/bots/personal/look'
 import type { BotModelPick, BotModelSlots } from '../../shared/bots/personal/definition'
-import type { BotDeviceAccess } from '../../shared/bots/personal/deviceAccess'
 import type { BotAllowed } from './instructions'
 
 /**
@@ -23,7 +22,7 @@ export interface BotProfileFacts {
   image: BotModelPick | null
   custom: Array<{ name: string; description?: string }>
   /** Undefined where the devices can't be read. */
-  devices?: { here: string; access: BotDeviceAccess['mode']; reach: string[] }
+  devices?: { here: string; reach: string[] }
   /** The secrets it may use, by name and label: never a value. */
   secrets: Array<{ name: string; label?: string }>
   /** What its grant gives it now, the owner's switches applied; undefined without an approved grant. */
@@ -81,7 +80,7 @@ const whatYouCanReach: SectionBuilder = (facts) => {
   const devices = facts.devices
   const reach = !devices
     ? 'unknown now'
-    : devices.access === 'this_computer' || !devices.reach.length
+    : !devices.reach.length
       ? 'this computer only'
       : `this computer and ${devices.reach.join(', ')}`
   const mcp = facts.allowed?.off?.mcp ? 'switched off by your owner' : facts.allowed?.mcp?.length ? facts.allowed.mcp.join(', ') : 'none'

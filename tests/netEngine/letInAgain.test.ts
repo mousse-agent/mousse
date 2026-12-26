@@ -4,6 +4,7 @@
  * (`access.changed`) says when to ask again.
  */
 import { afterAll, beforeAll, expect, it } from 'vitest'
+import { letThem, peopleOf } from '../access/people'
 import { eventually, pairProfiles, type Pair } from './checks/harness'
 
 let pair: Pair
@@ -25,7 +26,9 @@ const connection = () => pair.caller.netEngine.client(pair.ownerOnCaller).connec
 
 beforeAll(async () => {
   pair = await pairProfiles({ back: false })
+  // Only a thread somebody wrote in is listed for a reader.
   thread = pair.owner.threads.createThread('Left open').id
+  pair.owner.threads.markThreadStarted(thread)
   // The window opens the thread once, here.
   await pair.dispatch('threads.focus', { threadId: pair.q(thread) })
   await pair.dispatch('thread.snapshot', { threadId: pair.q(thread) })
@@ -33,27 +36,22 @@ beforeAll(async () => {
 }, 120_000)
 afterAll(() => pair?.close(), 60_000)
 
-const letWork = (enabled: boolean) => pair.ownerLocal('netEngine.workOnThreads', { enabled })
-const letIn = (on: boolean) => pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, blocked: !on })
 
-it.each([
-  ['work on threads is turned off and on again', letWork],
-  ['the device is turned off and on again', letIn]
-] as const)('goes on by itself once %s', async (name, turn) => {
+it.each(['full', 'read'] as const)('goes on by itself once the device is Off and then %s', async (level) => {
   const before = connection()
-  await turn(false)
+  letThem(peopleOf(pair.owner), pair.callerOnOwner, 'off')
   await eventually(() => expect(listed()).toBe('not shared'))
   const from = pair.events.length
-  say(`while off, ${name}`)
+  say(`while off, ${level}`)
   await new Promise((resolve) => setTimeout(resolve, 200))
   expect(shown(from)).not.toContain('Text of')
 
-  await turn(true)
+  letThem(peopleOf(pair.owner), pair.callerOnOwner, level)
   await eventually(() => {
     expect(listed()).toBe('shared')
-    expect(shown(from)).toContain(`Text of while off, ${name}`)
+    expect(shown(from)).toContain(`Text of while off, ${level}`)
   }, 5_000)
-  say(`after, ${name}`)
-  await eventually(() => expect(shown(from)).toContain(`Text of after, ${name}`), 5_000)
+  say(`after, ${level}`)
+  await eventually(() => expect(shown(from)).toContain(`Text of after, ${level}`), 5_000)
   expect(before.isOpen()).toBe(true)
 }, 60_000)

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { commonAccess, routePriority, verifiedRoutes } from '../../src/shared/netEngine/verifiedRoutes'
+import { routePriority, verifiedRoutes } from '../../src/shared/netEngine/verifiedRoutes'
 
 const proof = { computer: 'cmp_1', name: 'AEONIX', holder: 'direct', refused: 'account', at: 1 }
 const rows = ['account', 'direct', 'other'].map(node => ({ node, name: 'AEONIX', deviceId: 'same-endpoint' }))
@@ -20,13 +20,4 @@ test('only a verified collision groups two routes, with the live route as the li
   expect(verifiedRoutes(rows, [], () => false).size).toBe(3)
   expect(verifiedRoutes(rows.slice(0, 1), [proof], () => false).has('account')).toBe(true)
   expect(verifiedRoutes(rows, [proof], () => false).has('direct')).toBe(true)
-})
-
-test('the common access summary intersects each field without changing either policy', () => {
-  const direct = Object.freeze({ blocked: false, terminal: true, editor: false, work: true,
-    maxPermissionMode: 'full', bots: 'full', agentReach: 'all' } as const)
-  const account = Object.freeze({ blocked: false, terminal: false, editor: true, work: true,
-    maxPermissionMode: 'auto', bots: 'use', agentReach: 'none' } as const)
-  expect(commonAccess([direct, account])).toEqual({ ...direct, terminal: false, maxPermissionMode: 'auto', bots: 'use', agentReach: 'none' })
-  expect(commonAccess([account, { ...direct, blocked: true }]).blocked).toBe(true)
 })

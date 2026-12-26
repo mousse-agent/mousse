@@ -20,16 +20,13 @@ function computer() {
   const host = nativeHost()
   host.pages[0]!.threadId = THREAD
   host.pages[1]!.threadId = 'thread-2'
-  const access = { view: true, use: true, shared: new Set([THREAD, 'thread-2']) }
+  const access = { view: true, shared: new Set([THREAD, 'thread-2']) }
   const listeners = new Set<() => void>()
   const views = new LegacyThreadBrowsers({
     source: () => host.source,
     admit: (_caller, threadId) => {
       if (!access.view) throw new NetError('forbidden')
       if (!access.shared.has(threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
-    },
-    mayUse: () => {
-      if (!access.use) throw new NetError('forbidden')
     },
     shared: (threadId) => access.shared.has(threadId),
     onChange: (listener) => {
@@ -52,6 +49,7 @@ function device(views: LegacyThreadBrowsers) {
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })
   new EngineHost(link.inbound, {
     gate: () => undefined,
+    allowed: () => ({ level: 'full', isMe: true }),
     caller: () => caller,
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
@@ -248,7 +246,7 @@ describe("a thread's browser on its lane", () => {
     expect(host.done).toHaveLength(2)
   })
 
-  it('ends the hold when the device may no longer use it, and the view when it may no longer watch or the thread is not shared', async () => {
+  it('ends the hold and the view when the device may no longer watch or the thread is not shared', async () => {
     const c = computer()
     const { link, as } = device(c.views)
     const view = threadView(link)
@@ -256,12 +254,9 @@ describe("a thread's browser on its lane", () => {
     view.watch()
     await vi.waitFor(() => expect(view.pictures()).toHaveLength(1))
     await c.views.hold(as, THREAD, 'v1', { op: 'take' })
-    c.access.use = false
-    c.changed()
-    expect(c.host.controls.get('tab-a')!.current.kind).toBe('idle')
-    await vi.waitFor(() => expect(view.updates().some((event) => event.holdEnded === 'expired')).toBe(true))
     c.access.shared.delete(THREAD)
     c.changed()
+    expect(c.host.controls.get('tab-a')!.current.kind).toBe('idle')
     await vi.waitFor(() => expect(view.errors().some((entry) => entry.header.reason === 'stream_unknown')).toBe(true))
     // A new watch of it is refused as gone; one of another thread at a device that may not view, as forbidden.
     const again = threadView(link)
@@ -286,7 +281,7 @@ describe("a thread's browser on its lane", () => {
     }
   })
 
-  it('carries asks to controlling callers only, resumes under the hold, and resizes only while held (Option C)', async () => {
+  it('carries asks, resumes under the hold, and resizes only while held (Option C)', async () => {
     const c = computer()
     const control = c.host.controls.observe('tab-a', 3)
     control.claim('run-1')
@@ -304,13 +299,6 @@ describe("a thread's browser on its lane", () => {
       ask: { tabId: 'tab-a', requestId: askId },
       hostAsks: [{ requestId: askId, tabId: 'tab-a', reason: 'Enter your code' }]
     })
-
-    // View-only caller sees no ask or hostAsks.
-    c.access.use = false
-    const readonly = await c.views.get(as, THREAD, 'v1')
-    expect(readonly.browser.ask).toBeUndefined()
-    expect(readonly.browser.hostAsks).toBeUndefined()
-    c.access.use = true
 
     // Take control applies phone page size; Resume clears ask and keeps hold; Release restores desktop layout and wakes run.
     const taken = await c.views.hold(as, THREAD, 'v1', { op: 'take' })

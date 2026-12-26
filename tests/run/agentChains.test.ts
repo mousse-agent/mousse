@@ -22,7 +22,7 @@ describe('the chain a run belongs to', () => {
     return fx.engine.markRunning(runId)
   }
   const dispatch = async (fx: DelegationFixture, threadId: string, key: string, source: string, extra: { actor?: AgentActor; continuationOfRunId?: string } = {}) => {
-    const sent = await fx.engine.dispatch({ kind: 'send', threadId, clientRequestId: key, source, ...extra })
+    const sent = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: key, source, ...extra })
     if (sent.status !== 'accepted') throw new Error(`${source} send rejected`)
     return sent.runId
   }
@@ -53,7 +53,7 @@ describe('the chain a run belongs to', () => {
     const child = await f.delegate(parent.runId, 'call-1')
     f.finish(child.childRunId)
     const followUp = await f.engine.dispatch({
-      kind: 'send', threadId: 'child-1', clientRequestId: 'follow-up', source: 'delegation', prompt: 'again',
+      kind: 'send', starter: 'local', threadId: 'child-1', clientRequestId: 'follow-up', source: 'delegation', prompt: 'again',
       delegation: { parentThreadId: 'parent', parentRunId: parent.runId, prompt: 'again', wake: 'always' }
     })
     expect(followUp.status).toBe('accepted')
@@ -68,7 +68,7 @@ describe('the chain a run belongs to', () => {
     const actor: AgentActor = { kind: 'agent', threadId: 'q', runId: 'run:q', toolCallId: 'mcp:t', hops: 1, chain: 'chain:run:origin' }
     const sender = started(f, await dispatch(f, 's', 'agent-send', 'mcp', { actor }))
     const note: AgentNotePayload = { kind: 'agent_note', senderThreadId: 's', senderRunId: sender.runId, senderTitle: null, senderAccess: 'agent', from: 'sibling', text: 'look at this', attention: 'needed' }
-    postNote(f.engine, 'note:1', note, 'p')
+    postNote(f.engine, 'note:1', note, 'p', 'local')
     const wake = f.reconciler.runOnce().wakes.wakes[0]
     expect(f.engine.getRun(wake)).toMatchObject({ threadId: 'p', source: 'wake', outcome: { agentChain: 'chain:run:origin' } })
   })
@@ -78,7 +78,7 @@ describe('the chain a run belongs to', () => {
     const agents = started(f, await dispatch(f, 'p', 'from-agent', 'mcp', { actor: { kind: 'agent', threadId: 'sender', runId: 'run:sender', toolCallId: 'mcp:t', hops: 3, chain: 'chain:run:origin' } }))
     f.engine.markTerminal(agents.runId, 'completed')
     f.engine.markTerminal(started(f, await dispatch(f, 'p', 'person', 'gui')).runId, 'completed')
-    const sent = await f.engine.dispatch({ kind: 'send', threadId: 'p', clientRequestId: 'continuation', source: 'provider-continuation', noticeRuns: [agents.runId] })
+    const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'p', clientRequestId: 'continuation', source: 'provider-continuation', noticeRuns: [agents.runId] })
     expect(f.engine.getRun((sent as { runId: string }).runId)?.outcome).toMatchObject({ agentHops: 3, agentChain: 'chain:run:origin' })
   })
 
@@ -93,12 +93,12 @@ describe('the chain a run belongs to', () => {
     f.engine.chains.renew(chainId)
     // Until the run is recorded, a restart finds it still held.
     expect(f.engine.chains.heldFor(chainId).map((hold) => hold.holdId)).toEqual([holdId])
-    const sent = await f.engine.dispatch({ kind: 'send', threadId: 'q', clientRequestId: 'held', source: 'mcp', chainHold: holdId })
+    const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'q', clientRequestId: 'held', source: 'mcp', chainHold: holdId })
     expect(sent.status).toBe('accepted')
     expect(f.engine.chains.getHold(holdId)?.status).toBe('continued')
     expect(f.engine.chains.get(chainId)?.used).toBe(1)
     // A second send of the same hold, under any key, is refused and records nothing.
-    const again = await f.engine.dispatch({ kind: 'send', threadId: 'q', clientRequestId: 'held-again', source: 'mcp', chainHold: holdId })
+    const again = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'q', clientRequestId: 'held-again', source: 'mcp', chainHold: holdId })
     expect(again).toMatchObject({ status: 'rejected', reason: 'hold_settled' })
     expect(f.engine.listRuns('q')).toHaveLength(1)
     expect(f.engine.chains.get(chainId)?.used).toBe(1)

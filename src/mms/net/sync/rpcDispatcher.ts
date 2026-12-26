@@ -32,6 +32,8 @@ interface OmittedResult {
   sha256: string
   bytes: number
 }
+/** What is kept of an answer whose device went to somebody else. */
+const WITHHELD: OmittedResult = { $ledger: 'omitted', sha256: '', bytes: 0 }
 const isOmittedResult = (value: unknown): value is OmittedResult =>
   typeof value === 'object' &&
   value !== null &&
@@ -49,8 +51,10 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
   private registry = new Map<string, RpcMethod>()
   private running = new Map<
     string,
-    { controller: AbortController; caller: NodeId; done: Promise<void> }
+    { controller: AbortController; caller: NodeId; done: Promise<void>; handedOver?: true }
   >()
+  /** Every call being answered, reads too. */
+  private readonly underWay = new Set<{ name: string; caller: RpcCaller; capability: NodeCapability; stop: AbortController }>()
   private lastPruneAt = Number.NEGATIVE_INFINITY
   private resultPublisher?: (
     result: unknown,
@@ -200,12 +204,35 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     const capability = method.capabilityFor?.(params) ?? method.capability
     this.authorize(name, context.caller, capability)
     method.authorize?.(params, context)
-    if (method.mutating && !method.sequenced && (!idem || idem.length > 256))
+    if (method.mutating && !method.sequenced && (idem === undefined ? !method.keyOptional : !idem || idem.length > 256))
       throw new NetError('bad_request', 'Mutations need durable idempotency.')
     // A sequenced call carries its own number: sending it with a key would suggest a ledger that is not there.
     if (method.sequenced && idem !== undefined)
       throw new NetError('bad_request', 'A sequenced call takes no idempotency key.')
     if (context.signal.aborted) throw new NetError('cancelled')
+    const stop = new AbortController()
+    const call = { name, caller: context.caller, capability, stop }
+    this.underWay.add(call)
+    try {
+      return await this.answer(method, params, idem, capability, {
+        ...context,
+        signal: AbortSignal.any([context.signal, stop.signal]),
+        // A handler that notices the stop late says nothing more until it does.
+        progress: (data) => (stop.signal.aborted ? undefined : context.progress(data))
+      })
+    } finally {
+      this.underWay.delete(call)
+    }
+  }
+  /** Runs one call that was let in, or answers it from what the ledger has of it. */
+  private async answer(
+    method: RpcMethod,
+    params: unknown,
+    idem: string | undefined,
+    capability: NodeCapability,
+    context: RpcContext
+  ): Promise<unknown> {
+    const name = method.method
     if (!method.mutating || method.sequenced) {
       const returned = await method.handle(params, context)
       this.authorize(name, context.caller, capability)
@@ -249,7 +276,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     context.signal.addEventListener('abort', abort, { once: true })
     let settle!: () => void
     const done = new Promise<void>((resolve) => (settle = resolve))
-    this.running.set(id, { controller, caller: context.caller.node, done })
+    const live: { controller: AbortController; caller: NodeId; done: Promise<void>; handedOver?: true } = { controller, caller: context.caller.node, done }
+    this.running.set(id, live)
     try {
       this.authorize(name, context.caller, capability)
       method.authorize?.(params, context)
@@ -273,9 +301,10 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       const bytes = canonicalJson(result, MAX_DISPLAY_JSON_NODES)
       const finishesOnCancel = method.finishesOnCancel
       if (controller.signal.aborted && !(typeof finishesOnCancel === 'function' ? finishesOnCancel(result) : finishesOnCancel)) {
-        this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
-          error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
-        })
+        if (!live.handedOver)
+          this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
+            error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
+          })
         throw new NetError('outcome_uncertain')
       }
       // A change that ended the caller's own access answers the call that made it (`answersOwnCut`).
@@ -292,7 +321,17 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         if (canonicalJson(result).byteLength > 63 * 1024) throw new NetError('too_large')
       }
       const settled = canonicalJson(result)
-      this.options.executions.transition(
+      const commit = (): void => {
+        for (const work of terminalEffects) {
+          const returned: unknown = work()
+          if (returned && typeof (returned as { then?: unknown }).then === 'function')
+            throw new NetError('bad_request', 'Terminal effects must be synchronous.')
+        }
+        publication?.commit()
+      }
+      // Its row is settled and withheld already (`handOver`): the call that made it is still answered, once.
+      if (live.handedOver) this.options.db.transaction(commit)
+      else this.options.executions.transition(
         id,
         'completed',
         this.options.clock.now(),
@@ -307,14 +346,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
                 } satisfies OmittedResult)
               : result
         },
-        () => {
-          for (const work of terminalEffects) {
-            const returned: unknown = work()
-            if (returned && typeof (returned as { then?: unknown }).then === 'function')
-              throw new NetError('bad_request', 'Terminal effects must be synchronous.')
-          }
-          publication?.commit()
-        }
+        commit
       )
       return result
     } catch (error) {
@@ -402,6 +434,27 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         aborted++
       }
     return aborted
+  }
+  /** Stops each call under way for `node` that it may not make any more, as `abortCaller` stops all of them. */
+  abortRefused(node: NodeId): void {
+    for (const { name, caller, capability, stop } of this.underWay) {
+      if (caller.node !== node) continue
+      try {
+        this.authorize(name, caller, capability)
+      } catch {
+        stop.abort()
+      }
+    }
+  }
+  /**
+   * `node` is somebody else's now: every call under way for it stops, and what its earlier requests were answered is
+   * given to nobody, on a retry either. The requests stay known, so none of them runs a second time. Kept in the
+   * ledger's own rows, which outlive a new grant of the pairing, and as an older build reads it too.
+   */
+  handOver(node: NodeId): void {
+    for (const { caller, stop } of this.underWay) if (caller.node === node) stop.abort()
+    for (const entry of this.running.values()) if (entry.caller === node) entry.handedOver = true
+    this.options.executions.withhold(node, WITHHELD)
   }
   private alias(
     id: RpcId,

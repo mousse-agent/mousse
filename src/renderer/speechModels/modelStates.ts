@@ -115,6 +115,14 @@ function answered(kind: PhoneSpeechKind, node: string, modelId: string, state: L
   if (offer) setComputer(kind, node, { offer: { ...offer, ...(selection === undefined ? {} : { selection }), local: offer.local.map((model) => (model.id === modelId ? { ...model, state } : model)) } })
 }
 
+/** What `node` just saved for itself, as its last answer has it from now on. */
+export function theirsNow(kind: PhoneSpeechKind, node: string, change: Partial<PhoneSpeechOptions>): void {
+  const { offer, model } = useModelStates.getState().computers[placeKey(kind, node)] ?? {}
+  if (!offer) return
+  // The voices in an answer about the model this computer asks for are that model's: what `node` uses itself says nothing about them.
+  setComputer(kind, node, { offer: { ...offer, ...change, ...(model ? { voice: offer.voice, modelVoices: offer.modelVoices } : {}) } })
+}
+
 const running = new Map<string, AbortController>()
 
 /** Downloads a model here, or on the computer `node`; resolves with how it ended, and never rejects. */

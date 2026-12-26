@@ -63,7 +63,7 @@ describe.skipIf(CHECK_ROUTE === 'ssh')('phase1b.routes-app', () => {
     const stop = approveAll(owner)
     try {
       await step('unreachable', () =>
-        caller.dispatch('netEngine.join', { ticket: invite.uri, share }, true)
+        caller.dispatch('netEngine.join', { ticket: invite.uri, share, whose: 'me' }, true)
       )
     } finally {
       stop()

@@ -1,6 +1,5 @@
 import { isIP } from 'node:net'
 import {
-  isAgentReach,
   NET_LOCAL_CAPABILITY,
   NET_LOCAL_METHODS,
   type NetLocalMethod
@@ -10,14 +9,13 @@ import {
   type EditorTunnelLocalMethod
 } from '../../shared/net/editorProxy'
 import { isId, NODE_CAPABILITIES, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
-import type { NodePolicyChange } from './store/nodePolicy'
+import { isWhose } from '../../shared/people'
 import type { DeviceNicknames } from '../bridge/deviceNicknames'
-import { isRunning, letsFinish, type Running } from '../../shared/bridge/workRunning'
+import { isRunning, type Running } from '../../shared/bridge/workRunning'
 import { isJoinVia } from '../../shared/net/via'
 import type { BridgeAccessThere } from '../../shared/net/local'
 import { validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
 import { AppError } from '../../shared/errors'
-import { isPermissionMode } from '../../shared/permissionMode'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
 import { KEYS } from '../../shared/bridge/refDeclarations'
 
@@ -27,16 +25,14 @@ export interface NetLocalService {
 
 /**
  * Where the profile answers the Bridge methods the engine shares with v1: `bridge.nodes` from the peer directory
- * (v1's rows while v1 is on, then the engine's pairings), and `bridge.policy` from the networking the device is paired
+ * (v1's rows while v1 is on, then the engine's pairings), and `bridge.revoke` from the networking the device is paired
  * over. Without it both go to NetService, as before the engine.
  */
 export interface NetBridgeRoutes {
   peers: { nodes(): Promise<unknown>; nicknameKey?(node: NodeId | 'self'): NodeId | 'self' }
   /** The names given devices on this computer only (`bridge.nickname`, `bridge.nicknames`). */
   nicknames?: Pick<DeviceNicknames, 'set' | 'view'>
-  /** `bridge.policy` for a device of either networking, with what becomes of the turns it runs here (`Running`). */
-  setPolicy(node: NodeId, change: NodePolicyChange, running?: Running): Promise<unknown>
-  /** `bridge.revoke`, the same way. */
+  /** `bridge.revoke` for a device of either networking, with what becomes of the turns it runs here (`Running`). */
   revoke(node: NodeId, running?: Running): Promise<unknown>
   engine: {
     isEngine(node: NodeId): boolean
@@ -98,13 +94,11 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'bridge.nicknames': [],
   'bridge.setCaps': ['node', 'caps'],
   'bridge.setKind': ['node', 'kind'],
-  'bridge.policy': ['node', 'blocked', 'maxPermissionMode', 'terminal', 'editor', 'agentReach', 'work', 'running'],
   'bridge.connect': ['node'],
   'bridge.disconnect': ['node'],
-  'bridge.allow': ['node'],
+  'bridge.allow': ['node', 'whose'],
   'bridge.access.there': ['node'],
   'net.update.there': ['node', 'step', 'version', 'rollout', 'job', 'runningTurns'],
-  'bridge.workOnThreads': ['enabled'],
   'bridge.editorServer': ['system']
 }
 const SSH_ID = /^[A-Za-z0-9_-]{1,64}$/u
@@ -217,7 +211,6 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       'bridge.rename',
       'bridge.setCaps',
       'bridge.setKind',
-      'bridge.policy',
       'bridge.connect',
       'bridge.disconnect',
       'bridge.allow',
@@ -233,43 +226,14 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
     throw new DomainRpcError('invalid_params', 'kind must be computer or phone')
   if (method === 'bridge.setCaps' && params.caps === undefined)
     throw new DomainRpcError('invalid_params', 'A capability list is required')
-  if (
-    method === 'bridge.workOnThreads' &&
-    params.enabled !== undefined &&
-    typeof params.enabled !== 'boolean'
-  )
-    throw new DomainRpcError('invalid_params', 'enabled must be boolean')
+  if (params.whose !== undefined && !isWhose(params.whose))
+    throw new DomainRpcError('invalid_params', 'whose must be a person, or a new one')
   if (
     method === 'bridge.editorServer' &&
     params.system !== undefined &&
     typeof params.system !== 'boolean'
   )
     throw new DomainRpcError('invalid_params', 'system must be boolean')
-  if (method === 'bridge.policy') {
-    if (
-      params.blocked === undefined &&
-      params.maxPermissionMode === undefined &&
-      params.terminal === undefined &&
-      params.editor === undefined &&
-      params.agentReach === undefined &&
-      params.work === undefined
-    )
-      throw new DomainRpcError('invalid_params', 'Choose a limit to change')
-    if (params.work !== undefined && typeof params.work !== 'boolean')
-      throw new DomainRpcError('invalid_params', 'work must be boolean')
-    if (params.blocked !== undefined && typeof params.blocked !== 'boolean')
-      throw new DomainRpcError('invalid_params', 'blocked must be boolean')
-    if (params.terminal !== undefined && typeof params.terminal !== 'boolean')
-      throw new DomainRpcError('invalid_params', 'terminal must be boolean')
-    if (params.editor !== undefined && typeof params.editor !== 'boolean')
-      throw new DomainRpcError('invalid_params', 'editor must be boolean')
-    if (params.maxPermissionMode !== undefined && !isPermissionMode(params.maxPermissionMode))
-      throw new DomainRpcError('invalid_params', 'Unknown permission mode')
-    if (params.agentReach !== undefined && !isAgentReach(params.agentReach))
-      throw new DomainRpcError('invalid_params', 'agentReach must be none, launched or all')
-    if (letsFinish(params.running as Running | undefined) && params.blocked === true)
-      throw new DomainRpcError('invalid_params', 'Blocking a device stops what it runs here')
-  }
   if (params.running !== undefined && !isRunning(params.running))
     throw new DomainRpcError('invalid_params', 'running must be ask, or the answer to it')
   if (
@@ -499,26 +463,6 @@ export function registerNetMethods(
           if (routes && method === 'bridge.revoke') {
             const { node, running } = params as { node: NodeId; running?: Running }
             return await (await routes(binding!.profileId)).revoke(node, running)
-          }
-          if (routes && method === 'bridge.policy') {
-            const { node, running, ...change } = params as { node: NodeId; running?: Running } & NodePolicyChange
-            const profile = await routes(binding!.profileId)
-            try {
-              return await profile.setPolicy(node, change, running)
-            } catch (error) {
-              // The networking words its refusals for the window (a device this computer's version can't reach).
-              if (!(error instanceof NetError)) throw error
-              const entry = NET_ERRORS[error.code]
-              throw new AppError(
-                {
-                  code: error.code,
-                  message: error.message || entry.message,
-                  ...(error.details === undefined ? {} : { details: error.details }),
-                  errorInfo: { category: entry.category, retryable: entry.retryable }
-                },
-                error
-              )
-            }
           }
           return await (await forProfile(binding!.profileId)).request(method, params)
         } catch (error) {

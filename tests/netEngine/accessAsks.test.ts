@@ -4,19 +4,19 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import type { AccessPresetId } from '../../src/shared/net/accessPresets'
+import type { AskedLevel } from '../../src/shared/people'
 import { AskedOf, Asking, requestId, type AskedStanding } from '../../src/mms/netEngine/accessAsks'
 import { engineLimits } from '../../src/mms/netEngine/limits'
 
 const NODE = 'nod_peer' as NodeId
-const LEVELS: AccessPresetId[] = ['view', 'work', 'full']
+const LEVELS: AskedLevel[] = ['read', 'full']
 type Header = { t: string; [key: string]: unknown }
 
 /** `asker` asks `owner`; each says what it has to while the line is up. */
 class Pair {
   up = true
-  /** What the owner's computer lets the asker do now: `none`, or a level. */
-  level: AccessPresetId | 'none' = 'none'
+  /** What the owner's computer lets the asker do now: `off`, or a level. */
+  level: AskedLevel | 'off' = 'off'
   standing?: AskedStanding
   readonly line: Array<{ to: 'owner' | 'asker'; header: Header }> = []
   /** The prompts the owner saw, once each. */
@@ -30,7 +30,7 @@ class Pair {
   private newAsked(): AskedOf {
     return new AskedOf({
       say: (_node, header) => this.say('asker', header),
-      standing: (_node, level) => this.standing ?? (this.level !== 'none' && LEVELS.indexOf(this.level) >= LEVELS.indexOf(level) ? 'met' : 'ask'),
+      standing: (_node, level) => this.standing ?? (this.level !== 'off' && LEVELS.indexOf(this.level) >= LEVELS.indexOf(level) ? 'met' : 'ask'),
       changed: () => this.look()
     })
   }
@@ -101,11 +101,11 @@ afterEach(() => {
 describe('one request', () => {
   it('never has the number of an earlier one, also to a computer that was signed in or paired again under a new entry', () => {
     const { asking } = pair
-    asking.ask(NODE, 'work')
+    asking.ask(NODE, 'read')
     const answered = asking.said(NODE)
     asking.receive(NODE, { t: 'access.answer', run: answered.run, n: answered.n, decision: 'allow' })
     const again = 'nod_peer_again' as NodeId
-    asking.ask(again, 'work')
+    asking.ask(again, 'read')
     // A window that set the first one aside shows this one.
     expect(requestId(asking.said(again))).not.toBe(requestId(answered))
     asking.cancel(again)
@@ -123,15 +123,15 @@ describe('one request', () => {
   })
 
   it('says no until this owner has read it, and can be made again', () => {
-    pair.asking.ask(NODE, 'work')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
     pair.answer(false)
     pair.settle()
-    expect(pair.state).toBe('declined work')
+    expect(pair.state).toBe('declined read')
     pair.asking.cancel(NODE)
     expect(pair.state).toBe('none')
     // Asked again at once, the prompt comes a little later: it is never dropped.
-    pair.asking.ask(NODE, 'work')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
     expect(pair.asked.shown()).toEqual([])
     vi.advanceTimersByTime(engineLimits().accessPromptGapMs)
@@ -140,16 +140,16 @@ describe('one request', () => {
   })
 
   it('ends on both computers when nobody answers', () => {
-    pair.asking.ask(NODE, 'work')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
     vi.advanceTimersByTime(engineLimits().accessAskMs)
     pair.settle()
-    expect(pair.state).toBe('expired work')
+    expect(pair.state).toBe('expired read')
     expect(pair.asked.shown()).toEqual([])
   })
 
   it('ends there too when it is taken back, and an Allow after that is refused', () => {
-    pair.asking.ask(NODE, 'work')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
     const [{ request }] = pair.asked.shown()
     pair.asking.cancel(NODE)
@@ -160,7 +160,7 @@ describe('one request', () => {
   })
 
   it('for another level takes the place of the one open, in the same prompt', () => {
-    pair.asking.ask(NODE, 'work')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
     pair.asking.ask(NODE, 'full')
     pair.settle()
@@ -172,7 +172,7 @@ describe('one request', () => {
 
   it('made while the two are not connected is asked once they are', () => {
     pair.cut()
-    pair.asking.ask(NODE, 'view')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
     expect(pair.asked.shown()).toEqual([])
     pair.connect()
@@ -181,19 +181,19 @@ describe('one request', () => {
   })
 
   it('whose answer was lost gets it again, and its owner is not asked twice', () => {
-    pair.asking.ask(NODE, 'view')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
     pair.answer(false)
     pair.cut()
-    expect(pair.state).toBe('waiting view')
+    expect(pair.state).toBe('waiting read')
     pair.connect()
     pair.settle()
-    expect(pair.state).toBe('declined view')
+    expect(pair.state).toBe('declined read')
     expect(pair.prompts).toHaveLength(1)
   })
 
   it('is over when its owner gives that much without the prompt', () => {
-    pair.asking.ask(NODE, 'work')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
     pair.level = 'full'
     pair.asked.reviewAll()
@@ -204,13 +204,13 @@ describe('one request', () => {
 
   it('that can never be met is answered at once; one that is too early waits; one of no device is gone', () => {
     pair.standing = 'never'
-    pair.asking.ask(NODE, 'work')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
-    expect([pair.state, pair.prompts]).toEqual(['declined work', []])
+    expect([pair.state, pair.prompts]).toEqual(['declined read', []])
     pair.standing = 'later'
-    pair.asking.ask(NODE, 'work')
+    pair.asking.ask(NODE, 'read')
     pair.settle()
-    expect([pair.state, pair.prompts]).toEqual(['waiting work', []])
+    expect([pair.state, pair.prompts]).toEqual(['waiting read', []])
     pair.standing = undefined
     pair.asked.reviewAll()
     expect(pair.asked.shown()).toHaveLength(1)
@@ -223,7 +223,7 @@ describe('one request', () => {
 describe('what is not exactly a request or an answer', () => {
   it.each([
     [{ t: 'access.asks', run: 'r', n: 1, level: 'owner' }],
-    [{ t: 'access.asks', run: 'r', n: 1, level: 'none' }],
+    [{ t: 'access.asks', run: 'r', n: 1, level: 'off' }],
     [{ t: 'access.asks', run: 'r', n: -1, level: 'full' }],
     [{ t: 'access.asks', run: 'r', n: 1.5, level: 'full' }],
     [{ t: 'access.asks', run: '', n: 1, level: 'full' }],
@@ -270,7 +270,7 @@ describe('over any line', () => {
         const [shown] = pair.asked.shown()
         const act = next(14)
         did.push(String(act))
-        if (act <= 1) pair.asking.ask(NODE, LEVELS[next(3)]!)
+        if (act <= 1) pair.asking.ask(NODE, LEVELS[next(2)]!)
         else if (act === 2) pair.asking.cancel(NODE)
         else if (act === 3) { const id = pair.answer(true); if (id) allowed.add(id) }
         else if (act === 4) { const id = pair.answer(false); if (id) declined.add(id) }

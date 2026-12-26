@@ -80,7 +80,7 @@ describe('saved keys', () => {
     service.on('runEnded', (event: ScheduledRunEnded) => ended.push(event))
     const job = store.createJob({ name: 'Bump deps', prompt: 'Open a PR that bumps deps', schedule: { kind: 'manual' }, keys: ['GITHUB_TOKEN'] })
 
-    store.triggerJob(job.id)
+    store.triggerJob(job.id, 'local')
     await service.tickNow()
     expect(prompts).toHaveLength(0)
     const record = store.getJob(job.id)!.runHistory!.at(-1)!
@@ -90,7 +90,7 @@ describe('saved keys', () => {
     expect(index.items[0]).toMatchObject({ keys: [{ name: 'GITHUB_TOKEN', stored: false }], last: { state: 'incomplete', detail: 'Add key GITHUB_TOKEN' }, attention: { kind: 'incomplete', text: 'Add key GITHUB_TOKEN', addKey: 'GITHUB_TOKEN' } })
 
     writeProfileSecret(home, 'GITHUB_TOKEN', VALUE)
-    store.triggerJob(job.id)
+    store.triggerJob(job.id, 'local')
     await service.tickNow()
     expect(prompts).toHaveLength(1)
     // The value is never in the prompt, the run's inputs, the job or its run records.

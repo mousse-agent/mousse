@@ -5,9 +5,11 @@ import { BotDefinitionStore } from '../../src/mms/bots/definitions/BotDefinition
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { botFixture, type BotFixture } from './botFixture'
 
+/** The device the bot is made from. */
+const PHONE = `nod_${'7'.repeat(26)}`
 let f: BotFixture
 let reopened: BotStore | undefined
-const input = { look: { colour: 'blue', accessory: 'crown' }, description: 'Track my spending.', clientRequestId: 'create-once' }
+const input = { look: { colour: 'blue', accessory: 'crown' }, description: 'Track my spending.', clientRequestId: 'create-once', starter: PHONE }
 beforeEach(() => { f = botFixture() })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -32,8 +34,9 @@ for (const boundary of ['before bot', 'before home', 'before turn', 'after turn'
       if (boundary === 'before bot') vi.spyOn(f.store, 'approve').mockImplementationOnce(() => { throw new Error('stopped') })
       else if (boundary === 'before home') vi.spyOn(engine, 'ensureHome').mockImplementationOnce(() => { throw new Error('stopped') })
       else {
-        const enqueue = engine.enqueueChat.bind(engine)
-        vi.spyOn(engine, 'enqueueChat').mockImplementationOnce(async (...args) => {
+        const inner = engine as unknown as { enqueue(...args: unknown[]): Promise<unknown> }
+        const enqueue = inner.enqueue.bind(engine)
+        vi.spyOn(inner, 'enqueue').mockImplementationOnce(async (...args) => {
           if (boundary === 'after turn') await enqueue(...args)
           throw new Error('stopped')
         })
@@ -53,6 +56,7 @@ for (const boundary of ['before bot', 'before home', 'before turn', 'after turn'
       const turns = reopened!.listActivations().filter((row) => row.idempotencyKey === 'create:create-once')
       expect(turns).toHaveLength(1)
       expect(turns[0]).toMatchObject({ botId: again.bot.id, lane: 'chat' })
+      expect(turns[0]!.trigger.starter, 'whoever made it started its first turn').toBe(PHONE)
       expect(turns[0]!.trigger.input).toContain('set it with set_profile')
       // A different key is a separate create, even with the same description.
       await f.bots.service.create({ ...input, clientRequestId: 'another' })

@@ -1,5 +1,5 @@
 import { NetError } from '../../shared/net'
-import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
+import type { Whose } from '../../shared/people'
 import type {
   EngineFeature,
   NetEngineAccount,
@@ -13,7 +13,7 @@ import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { shortDeviceId } from './pairing'
-import { grantRole, sharedRole } from './roles'
+import { GRANT_ROLE } from './roles'
 import { DeviceRegistry } from './store'
 
 type Json = Record<string, unknown>
@@ -57,24 +57,10 @@ const SETTING_TEXT: Record<string, string> = {
   store_failed: "This computer couldn't save that setting. Try again."
 }
 
-/** The level a grant's role gives: `owner` is Full control. */
-export function levelOfRole(role: unknown): 'view' | 'work' | 'full' | undefined {
-  if (role === 'owner') return 'full'
-  if (role === 'work') return 'work'
-  if (role === 'view') return 'view'
-  return undefined
-}
-
-/** The preset a grant's role names: Full control for `owner`, View and chat for an unknown one. */
-export const presetOfRole = (role: unknown): 'view' | 'work' | 'full' => levelOfRole(role) ?? 'view'
-
 /** What the account module asks of the rest of the daemon. */
 export interface AccountPort {
-  /**
-   * Saves the level picked for the phone `identity` before it is let in, under the id its row will take. An Allow here
-   * ends a block kept for it; one on another computer of the account (`elsewhere`) leaves it blocked as it was.
-   */
-  saveLevel(identity: string, access: AccessPresetFields, elsewhere?: boolean): void
+  /** Saves whose the phone `identity` is before it is let in, under the id its row will take. */
+  place(identity: string, whose: Whose): void
   reset?(identity: string): void
   /** Whether `identity` is a computer this one is paired with by hand. */
   paired?(identity: string): boolean
@@ -301,16 +287,16 @@ export class EngineAccount {
   }
 
   /**
-   * The owner's answer on a phone's card: `allow` lets it in at `access` (Work on threads when none is given),
-   * saving the level first under the id its row will take, as an invitation's Allow does; `not_now` leaves it
+   * The owner's answer on a phone's card: `allow` lets it in as `whose`, saving that first under the id its
+   * row will take, as an invitation's Allow does; `not_now` leaves it
    * waiting (its row can open the card again); `block` blocks it here.
    * `computers`, with `allow`: the other computers ticked under "Also allow on" (memberships), which let the phone in
-   * at the same level once the helper's approval reaches them (account trust §16); sent only to a helper that takes it.
+   * once the helper's approval reaches them (account trust §16), as nobody's: whose it is there, their owner says there; sent only to a helper that takes it.
    */
   async answer(
     request: string,
     choice: 'allow' | 'not_now' | 'block',
-    access?: AccessPresetFields,
+    whose?: Whose,
     computers?: string[]
   ): Promise<void> {
     const helper = this.require()
@@ -323,8 +309,8 @@ export class EngineAccount {
       let fields: Json
       const shared = choice === 'allow' && !!computers?.length && this.shares()
       if (choice === 'allow') {
-        if (access) this.port?.saveLevel(card.identity, access)
-        fields = { request, yes: true, ...(shared ? { role: sharedRole(access), computers } : { role: grantRole(access) }) }
+        if (whose !== undefined) this.port?.place(card.identity, whose)
+        fields = { request, yes: true, role: GRANT_ROLE, ...(shared ? { computers } : {}) }
       } else {
         fields = choice === 'block' ? { request, yes: false, deny: true } : { request, yes: false }
       }
@@ -338,7 +324,7 @@ export class EngineAccount {
           // for this helper's run, and say calmly that they still ask.
           this.sharedRefused = true
           sharedSent = false
-          await helper.request('approval.answer', { request, yes: true, role: grantRole(access) })
+          await helper.request('approval.answer', { request, yes: true, role: GRANT_ROLE })
           this.addNotice({
             id: `shared-${request}`,
             kind: 'shared_failed',
@@ -463,14 +449,13 @@ export class EngineAccount {
   }
 
   /**
-   * Another computer of the account allowed a waiting phone here (`approval.ended`, reason `allowed`, with `by`): the
-   * level its role gives is saved as a local Allow's is, its row is written, and a window says which computer it was.
+   * Another computer of the account allowed a waiting phone here (`approval.ended`, reason `allowed`, with `by`): its
+   * row is written as nobody's (what an account says never sets a person here), and a window says which computer it was.
    */
   private allowedBy(event: Json, card: NetEngineAccountApproval | undefined): void {
     const request = event.request as string
     const identity = card?.identity || identityOfRequest(request)
     if (!identity) return
-    if (typeof event.role === 'string') this.port?.saveLevel(identity, { ...accessPreset(presetOfRole(event.role)).fields }, true)
     const by = this.computers.find((computer) => computer.endpoint === event.by)?.label
     this.addNotice({
       id: `allowed-${request}`,

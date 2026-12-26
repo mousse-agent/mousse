@@ -9,7 +9,7 @@ import { Check, Workflow, Zap } from '../lib/icons'
 import { FloatingPortal, usePinnedPopover } from '../lib/floatingLayer'
 import { describePermissionMode } from '../../shared/permissionMode'
 import { permissionModeIcon } from '../lib/permissionModeIcon'
-import { PermissionModeSection, permissionChoice, type PermissionControl } from './ComposerPermissionPicker'
+import { PermissionModeSection, type PermissionControl } from './ComposerPermissionPicker'
 import '../styles/composer-run-controls.css'
 
 type Selection = { providerId: string; modelId: string; models: LlmModelOption[] }
@@ -50,6 +50,7 @@ function useRunOptions({ providerId, modelId, models }: Selection, onSelect: (pr
 
 /** A one-line row of choices (speeds): one stop for Up and Down, Left and Right inside. */
 const ROW = '.composer-run-menu-segments'
+const MENU_ITEM = '[role="menuitemradio"], [role="menuitem"]'
 
 /**
  * Arrow keys across the run settings: Up and Down move between rows (a one-line row is one stop,
@@ -59,7 +60,7 @@ const ROW = '.composer-run-menu-segments'
  * Enter and Space pick the focused item (they are buttons).
  */
 export function moveFocus(event: ReactKeyboardEvent<HTMLElement>) {
-  const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>(MENU_ITEM)]
   if (!items.length) return
   const active = document.activeElement as HTMLElement | null
   const index = active ? items.indexOf(active) : -1
@@ -98,7 +99,7 @@ export function moveFocus(event: ReactKeyboardEvent<HTMLElement>) {
 
 /** Puts focus on the chosen item of the run settings in `container` (the first item without one). */
 export function focusRunSettings(container: HTMLElement | null | undefined, focusVisible?: boolean): boolean {
-  const item = container?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]') ?? container?.querySelector<HTMLElement>('[role="menuitemradio"]')
+  const item = container?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]') ?? container?.querySelector<HTMLElement>(MENU_ITEM)
   // `focusVisible` (Chromium) keeps the focus fill off when a pointer opened the menu.
   item?.focus({ preventScroll: true, ...(focusVisible === undefined ? {} : { focusVisible }) } as FocusOptions)
   return Boolean(item)
@@ -290,10 +291,10 @@ const PERMISSION_MENU_MAX_HEIGHT = 480
 
 /**
  * The composer's permission chip: the thread's mode as an icon, left of the model button. One click
- * opens the modes just above the chip, one row each with its name and what it does. Only Full access
- * is tinted (amber). The menu keeps focus inside; Escape closes it back to the chip.
+ * opens the modes just above the chip, one row each with its name and what it does: to pick before the
+ * first message, to fork into after it. The menu keeps focus inside; Escape closes it back to the chip.
  */
-export function PermissionChip({ control, disabled = false, pending, nextTurn }: { control: PermissionControl; disabled?: boolean; pending?: string; nextTurn: boolean }) {
+export function PermissionChip({ control, disabled = false }: { control: PermissionControl; disabled?: boolean }) {
   const [menuOpen, setOpen] = useState(false)
   const open = menuOpen && !disabled
   useEffect(() => {
@@ -302,11 +303,7 @@ export function PermissionChip({ control, disabled = false, pending, nextTurn }:
   const buttonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const openedByKeyboard = useRef(false)
-  const choice = permissionChoice(control)
-  const Icon = permissionModeIcon(choice.shown)
-  const name = describePermissionMode(choice.shown)
-  // Why the mode runs or is capped differently: the agent cannot enforce it, or a limit sits below.
-  const limit = choice.reason ?? Object.values(choice.blocked)[0]
+  const Icon = permissionModeIcon(control.mode)
   // Pinned just above the chip, left edges lined up, as the model picker sits above its button.
   const style = usePinnedPopover({ open, anchorRef: buttonRef, contentRef: menuRef, maxHeight: PERMISSION_MENU_MAX_HEIGHT })
   const close = () => { setOpen(false); buttonRef.current?.focus() }
@@ -339,7 +336,7 @@ export function PermissionChip({ control, disabled = false, pending, nextTurn }:
       return
     }
     if (event.key === 'Tab') {
-      const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+      const items = [...event.currentTarget.querySelectorAll<HTMLElement>(MENU_ITEM)]
       const at = items.indexOf(document.activeElement as HTMLElement)
       event.preventDefault()
       items[(at + (event.shiftKey ? -1 : 1) + items.length) % items.length]?.focus()
@@ -347,14 +344,13 @@ export function PermissionChip({ control, disabled = false, pending, nextTurn }:
     }
     moveFocus(event)
   }
-  const label = limit ? `Permissions: ${name}. ${limit}` : `Permissions: ${name}`
-  const hint = pending ?? (disabled ? 'Sending the first message.' : nextTurn ? 'Changes apply from the next turn.' : undefined)
+  const label = `Permissions: ${describePermissionMode(control.mode)}`
+  const hint = disabled ? 'Sending the first message.' : undefined
   return <>
     <button
       ref={buttonRef}
       type="button"
       className={`composer-icon-btn composer-permission-chip${open ? ' open' : ''}`}
-      aria-busy={pending ? true : undefined}
       aria-haspopup="menu"
       aria-expanded={open}
       aria-label={label}
@@ -370,7 +366,7 @@ export function PermissionChip({ control, disabled = false, pending, nextTurn }:
       <Icon size={15} aria-hidden="true" />
     </button>
     {open ? <FloatingPortal><div ref={menuRef} style={style} className="composer-mode-menu composer-mode-menu-floating composer-run-menu composer-permission-menu" role="menu" aria-label="Permissions" onKeyDown={keys}>
-      <PermissionModeSection control={control} choice={choice} onPicked={close} />
+      <PermissionModeSection control={control} onPicked={close} />
     </div></FloatingPortal> : null}
   </>
 }

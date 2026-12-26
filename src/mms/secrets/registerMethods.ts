@@ -1,3 +1,5 @@
+import type { Starter } from '../../shared/accessByPerson'
+import { starterOfCaller } from '../protocol/threadVisibility'
 import { SecretBindingUnavailableError } from './SecretBindings'
 import { PastedKeyError, checkPastedKey, keepPastedKey, type PastedKeyHomes } from './keepPasted'
 import { isKeyName } from '../../shared/automationKeys'
@@ -22,7 +24,7 @@ export interface SecretsDomain {
   pasted?: PastedKeyHomes
   /** `/secform`: the secrets a person shares in a thread or a bot's chat. */
   shares?: {
-    share(input: { threadId: string; fields: unknown; expiry: unknown; singleUse: unknown; audience: unknown }): SecretShareView
+    share(input: { threadId: string; fields: unknown; expiry: unknown; singleUse: unknown; audience: unknown }, starter: Starter): SecretShareView
     list(threadId: string): SecretShareView[]
     revoke(threadId: string, shareId: string): SecretShareView
   }
@@ -182,7 +184,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
       // The values travel apart from the names (`values`), so a routed call's ledger never matches a retry on them.
       const fields = (params.fields as unknown[]).map((field, index) => ({ ...(field && typeof field === 'object' ? field : {}), value: (params.values as unknown[])[index] }))
       try {
-        return { share: domain.shares.share({ threadId: params.threadId as string, fields, expiry: params.expiry, singleUse: params.singleUse, audience: params.audience }) }
+        return { share: domain.shares.share({ threadId: params.threadId as string, fields, expiry: params.expiry, singleUse: params.singleUse, audience: params.audience }, starterOfCaller(context.connection)) }
       } catch (error) {
         refusal(error)
       }

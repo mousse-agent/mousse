@@ -209,18 +209,18 @@ describe('every change of ownership names the dispatch token', () => {
     expect(rowOf(f, first.item.id)).toEqual({ state: 'dispatched', dispatch_token: second.token })
   })
 
-  it('what a device sent is found in every thread, while no turn has it', () => {
+  it('what a device left is found in every thread, while no turn has it', () => {
     const f = fixture()
     const second = f.store.createThread('Second')
-    const sentFrom = { node: 'device-a' }
-    enqueue(f, 'waits', { sentFrom })
-    enqueue(f, 'from another device', { sentFrom: { node: 'device-b' } })
+    const sentFrom = { starter: `nod_${'7'.repeat(26)}` as never }
+    enqueue(f, 'waits', sentFrom)
+    enqueue(f, 'from another device', { starter: `nod_${'8'.repeat(26)}` as never })
     enqueue(f, 'the person here')
-    const held = enqueue(f, 'held by a Stop', { sentFrom })
+    const held = enqueue(f, 'held by a Stop', sentFrom)
     f.queue.hold(held.id, f.queue.dispatch(held.id)!)
-    f.queue.dispatch(enqueue(f, 'a turn has it', { sentFrom }).id)
-    f.queue.mutate(second.id, (items) => enqueueMessage(items, { threadId: second.id, content: 'in the second', sentFrom }).items)
-    expect(f.queue.waitingFrom('device-a').map((item) => [item.threadId === second.id, item.content]).sort()).toEqual([
+    f.queue.dispatch(enqueue(f, 'a turn has it', sentFrom).id)
+    f.queue.mutate(second.id, (items) => enqueueMessage(items, { threadId: second.id, content: 'in the second', ...sentFrom }).items)
+    expect(f.queue.waitingFrom([`nod_${'7'.repeat(26)}` as never]).map((item) => [item.threadId === second.id, item.content]).sort()).toEqual([
       [false, 'held by a Stop'],
       [false, 'waits'],
       [true, 'in the second']
@@ -402,7 +402,7 @@ describe('a compaction holds the queue through its run', () => {
   it('a message waits while the thread\'s active run is a compaction, and goes once it ends', async () => {
     const f = fixture()
     let finish!: () => void
-    const running = f.engine.runLocalAction({ threadId: f.thread.id, source: 'compact' }, () => new Promise<void>((resolve) => { finish = resolve }))
+    const running = f.engine.runLocalAction({ starter: 'local', threadId: f.thread.id, source: 'compact' }, () => new Promise<void>((resolve) => { finish = resolve }))
     await new Promise((resolve) => setImmediate(resolve))
     expect(f.engine.getActiveRun(f.thread.id)?.source).toBe('compact')
     const holds = (f.orch as unknown as { compactionHoldsQueue(threadId: string): boolean }).compactionHoldsQueue.bind(f.orch)
@@ -472,7 +472,7 @@ describe('a consumed message recovered at boot', () => {
 describe('a consumed message\'s run is never left queued', () => {
   it('is marked starting in the transaction that consumes the message, so a crash before the turn starts leaves no queued run', async () => {
     const f = fixture()
-    const sent = await f.engine.dispatch({ kind: 'send', threadId: f.thread.id, clientRequestId: 'consumed-run', source: 'gui', prompt: 'run me' })
+    const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: f.thread.id, clientRequestId: 'consumed-run', source: 'gui', prompt: 'run me' })
     if (sent.status !== 'accepted') throw new Error('not accepted')
     expect(f.engine.getRun(sent.runId)?.status).toBe('queued')
     enqueue(f, 'run me', { runId: sent.runId })
@@ -507,9 +507,9 @@ describe('a Stop holds the queue in its own transaction', () => {
 describe('dismissing an uncertain message', () => {
   it('cancels its queued run, gives back the notice rows it holds and cancels its workflow command, with its receipt', async () => {
     const f = fixture()
-    const sent = await f.engine.dispatch({ kind: 'send', threadId: f.thread.id, clientRequestId: 'dismissed-run', source: 'gui', prompt: '/workflow ship' })
+    const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: f.thread.id, clientRequestId: 'dismissed-run', source: 'gui', prompt: '/workflow ship' })
     if (sent.status !== 'accepted') throw new Error('not accepted')
-    const row = f.engine.inbox.append({ threadId: f.thread.id, kind: 'reconcile_notice', payload: { text: 'a notice' } })
+    const row = f.engine.inbox.append({ starter: 'local', threadId: f.thread.id, kind: 'reconcile_notice', payload: { text: 'a notice' } })
     const invocationId = randomUUID()
     const { item } = uncertain(f, '/workflow ship', { runId: sent.runId, inboxIds: [row.inboxId], workflowInvocationId: invocationId })
     f.engine.inbox.markDelivered([row.inboxId], `queue:${item.id}`)
@@ -523,7 +523,7 @@ describe('dismissing an uncertain message', () => {
 
   it('changes nothing when its side effects fail', async () => {
     const f = fixture()
-    const sent = await f.engine.dispatch({ kind: 'send', threadId: f.thread.id, clientRequestId: 'kept-run', source: 'gui', prompt: 'kept' })
+    const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: f.thread.id, clientRequestId: 'kept-run', source: 'gui', prompt: 'kept' })
     if (sent.status !== 'accepted') throw new Error('not accepted')
     const { item, token } = uncertain(f, 'kept', { runId: sent.runId })
     const cancel = f.engine.markTerminal.bind(f.engine)

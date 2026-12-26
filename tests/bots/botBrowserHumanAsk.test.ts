@@ -305,7 +305,7 @@ describe('bot browser human handoff waiting', () => {
     expect(f.store.activation(w1.workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human' })
 
     // Stop cancels the browser ask and marks its card stopped.
-    await f.bots.stopWork(botId, w1.workId)
+    await f.bots.stopWork(botId, w1.workId, 'local')
     await flush()
     expect(cancelled).toEqual([{ tabId: 'tab-stop', askId: 'ask_stop' }])
     expect(chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_stop')?.browserAsk?.status).toBe('stopped')

@@ -18,8 +18,7 @@ import { dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf } from '../../../run/appToolsFixture'
 import { cleanups, cleanupAll, linked } from './routerFixture'
@@ -28,17 +27,14 @@ import { fakeShells, type Spawned } from './terminalFixture'
 type Loose = Record<string, any>
 const TOKEN = 'tok_owner_5b4a3210fedc'
 let t: Awaited<ReturnType<typeof linked>>
-let policy: SqliteNodePolicy
 let shells: Spawned[]
 let seq = 0
 
-const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { remoteComputers: RemoteComputersPort }).remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => (t.caller.orchestrator as unknown as { computerNames: RemoteComputersPort & ComputerNames }).computerNames
 const nameOf = (): string => portOf().computers()!.find((entry) => entry.node === t.node)!.name
 
 beforeAll(async () => {
   t = await linked()
-  policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
-  policy.set(t.callerNode, { work: true, terminal: true })
   shells = fakeShells(t.owner.ptyManager, cleanups)
   // The owner's own secret store hides its keys (the orchestrator's store masker); this computer knows none of them.
   ;(t.owner.orchestrator as unknown as { storeMasker: (threadId: string) => (text: string) => string }).storeMasker = () => (text) => text.split(TOKEN).join('[secret DEPLOY_TOKEN]')
@@ -46,13 +42,12 @@ beforeAll(async () => {
 afterAll(cleanupAll)
 afterEach(() => {
   vi.restoreAllMocks()
-  policy.set(t.callerNode, { work: true, terminal: true })
 })
 
 /** A thread on the caller with a live run, and its agent's `terminal_read`. */
 async function caller(options: { localOnly?: boolean } = {}) {
   const thread = t.caller.threads.createThread(`Caller ${++seq}`, undefined, undefined, { permissionMode: 'auto', ...(options.localOnly ? { localOnly: true } : {}) } as never)
-  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
+  const sent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('caller run not accepted')
   t.caller.runEngine.markStarting(sent.runId)
   t.caller.runEngine.markRunning(sent.runId)
@@ -133,14 +128,14 @@ describe('terminal_read on a thread of another computer (#2202)', () => {
     expect(calls).not.toHaveBeenCalled()
   }, 120_000)
 
-  it('follows that computer\'s terminal switch for this device, names it offline, and asks an old one to update', async () => {
+  it('follows what that computer lets this one do, names it offline, and asks an old one to update', async () => {
     const { read } = await caller()
     const { id } = personThreadWithTerminal(['secret build output'])
-    policy.set(t.callerNode, { work: true, terminal: false })
+    t.may('read')
     const denied = await read({ threadId: id })
     expect(denied).toMatchObject({ isError: true, body: { computer: nameOf() } })
     expect(denied.text).not.toContain('secret build output')
-    policy.set(t.callerNode, { work: true, terminal: true })
+    t.may('full')
 
     const status = t.statusIs('offline')
     try {

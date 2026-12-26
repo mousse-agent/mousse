@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { Starter } from '../../shared/accessByPerson'
 import type { QueuedMessage } from '../../shared/types'
 import type { ProfileDatabase } from './db/ProfileDatabase'
 import { stableStringify } from './json'
@@ -196,11 +197,11 @@ export class MessageQueue {
       .map((row) => row.thread_id)
   }
 
-  /** The messages device `node` sent that no turn has taken, in every thread (images by file). */
-  waitingFrom(node: string): QueuedMessage[] {
+  /** The messages one of `starters` left that no turn has taken, in every thread (images by file). */
+  waitingFrom(starters: readonly Starter[]): QueuedMessage[] {
     const rows = this.db
-      .statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE state IN ('queued', 'held') AND json_extract(payload, '$.sentFrom.node') = ?`)
-      .all(node) as unknown as Row[]
+      .statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE state IN ('queued', 'held') AND json_extract(payload, '$.starter') IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(starters)) as unknown as Row[]
     return rows.flatMap((row) => this.toItem(row, false) ?? [])
   }
 

@@ -36,7 +36,7 @@ describe('thread wake-up delivery', () => {
     let fire: (() => void) | undefined
     const wakes = new ThreadWakes({
       file: join(dir, 'thread-wakes.json'),
-      post: (thread, payload, key) => { postNote(f.engine, key, payload, thread) },
+      post: (thread, payload, key) => { postNote(f.engine, key, payload, thread, 'local') },
       threadState: () => ({ state: 'deleted' }),
       pullRequestState: async () => ({ none: true }),
       threadExists: () => true,

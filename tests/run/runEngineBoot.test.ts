@@ -37,7 +37,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
   }
 
   const running = async (engine: RunEngine, threadId: string, key: string): Promise<RunRecord> => {
-    const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'gui' })
+    const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: key, source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     engine.markStarting(sent.runId)
     return engine.markRunning(sent.runId)
@@ -118,7 +118,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     it('a writer that names restartCause itself, even unset (a live refusal, no restart), is not stamped', async () => {
       const first = daemon(10)
       first.engine.noteEnding('crash')
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: 't', clientRequestId: 'refused', source: 'gui' })
+      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: 't', clientRequestId: 'refused', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       first.engine.markTerminal(sent.runId, 'cancelled', { interruptedBy: 'daemon_restart', error: 'Wait for the current turn to finish.', restartCause: undefined })
       expect(first.store.getRun(sent.runId)?.outcome?.restartCause).toBeUndefined()
@@ -180,7 +180,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     const committed = startTool(first.engine, run, 'call-2', 'bash')
     first.engine.tools.commit(committed.invocationId, '2026-10-12T00:00:01.000Z')
     // A run that was still starting when the daemon crashed is interrupted too.
-    const starting = await first.engine.dispatch({ kind: 'send', threadId: 'u', clientRequestId: 'req-2', source: 'gui' })
+    const starting = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'u', clientRequestId: 'req-2', source: 'gui' })
     if (starting.status !== 'accepted') throw new Error('send rejected')
     first.engine.markStarting(starting.runId)
 
@@ -196,7 +196,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     const first = daemon(10)
     const a = await running(first.engine, 't1', 'req-a')
     const b = await running(first.engine, 't2', 'req-b')
-    const queued = await first.engine.dispatch({ kind: 'send', threadId: 't3', clientRequestId: 'req-c', source: 'gui' })
+    const queued = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: 't3', clientRequestId: 'req-c', source: 'gui' })
     startTool(first.engine, a, 'call-a', 'write_file')
     startTool(first.engine, b, 'call-b', 'list_dir')
     const { outbox } = first.engine
@@ -243,12 +243,12 @@ describe('RunEngine boot (SPEC §12.5)', () => {
 
   it('lists a queued run whose turn.start died in the restart note (queuedRunIds)', async () => {
     const first = daemon(10)
-    const sent = await first.engine.dispatch({ kind: 'send', threadId: 't', clientRequestId: 'req-1', source: 'gui' })
+    const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: 't', clientRequestId: 'req-1', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     const send = { runId: sent.runId, threadId: 't', input: 'hello' }
     first.engine.outbox.enqueue({ threadId: 't', runId: sent.runId, kind: 'turn.start', payload: send })
     // A run that never had a turn.start (it waits on the message queue) is not stranded.
-    await first.engine.dispatch({ kind: 'send', threadId: 'u', clientRequestId: 'req-2', source: 'queue' })
+    await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'u', clientRequestId: 'req-2', source: 'queue' })
     // Crash.
 
     const second = daemon(20)
@@ -263,7 +263,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
 
   describe('a send the previous daemon had begun but not started (its turn.start claimed, its run still queued)', () => {
     const claimed = async (first: ReturnType<typeof daemon>, threadId: string, key: string, payload: Record<string, unknown> = {}) => {
-      const sent = await first.engine.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'gui' })
+      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: key, source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       first.engine.outbox.enqueue({ threadId, runId: sent.runId, kind: 'turn.start', payload: { runId: sent.runId, threadId, input: 'hello', ...payload } })
       const effect = first.engine.outbox.claimNext(first.engine.leaseOwner, '2026-10-13T00:00:00.000Z')
@@ -295,7 +295,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
       const first = daemon(10)
       const runId = await claimed(first, 't', 'req-1')
       // Left to others: a send whose turn.start was never claimed (rule 5), and a queue item's (the message queue).
-      const pending = await first.engine.dispatch({ kind: 'send', threadId: 'p', clientRequestId: 'req-p', source: 'gui' })
+      const pending = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'p', clientRequestId: 'req-p', source: 'gui' })
       if (pending.status !== 'accepted') throw new Error('send rejected')
       const item = await claimed(first, 'q', 'req-q', { queueItemId: 'item-1' })
       first.engine.outbox.enqueue({ threadId: 'p', runId: pending.runId, kind: 'turn.start', payload: { runId: pending.runId, threadId: 'p', input: 'later' } })
@@ -329,8 +329,8 @@ describe('RunEngine boot (SPEC §12.5)', () => {
 
   it('cancels a queued provider continuation whose turn.start died, and leaves queued runs of other sources alone', async () => {
     const first = daemon(10)
-    const continuation = await first.engine.dispatch({ kind: 'send', threadId: 'p', clientRequestId: 'req-next', source: 'provider-continuation' })
-    const gui = await first.engine.dispatch({ kind: 'send', threadId: 'p2', clientRequestId: 'req-gui', source: 'gui' })
+    const continuation = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'p', clientRequestId: 'req-next', source: 'provider-continuation' })
+    const gui = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'p2', clientRequestId: 'req-gui', source: 'gui' })
     if (continuation.status !== 'accepted' || gui.status !== 'accepted') throw new Error('send rejected')
     first.engine.outbox.enqueue({ threadId: 'p', runId: continuation.runId, kind: 'turn.start', payload: { runId: continuation.runId, threadId: 'p', kind: 'continuation' } })
     // Crash.

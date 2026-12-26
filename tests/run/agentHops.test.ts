@@ -18,7 +18,7 @@ describe('agent hops carried by runs that continue agent work', () => {
 
   /** A run an agent's message started on `threadId`, now running, with `hops` agent messages behind it. */
   const agentRun = async (fx: DelegationFixture, threadId: string, hops: number, id = 'a') => {
-    const sent = await fx.engine.dispatch({ kind: 'send', threadId, clientRequestId: `agent-send:${threadId}:${id}`, source: 'mcp', actor: actor(hops) })
+    const sent = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `agent-send:${threadId}:${id}`, source: 'mcp', actor: actor(hops) })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     fx.engine.markStarting(sent.runId)
     return fx.engine.markRunning(sent.runId)
@@ -44,7 +44,7 @@ describe('agent hops carried by runs that continue agent work', () => {
     const run = await agentRun(f, 't1', 3)
     const until = '2026-10-12T01:00:00.000Z'
     f.engine.pauseRun({ runId: run.runId, pause: { reason: 'usage_limit', until, estimated: false, provider: 'claude', limitKind: 'five_hour', count: 1, autoResume: true }, resumeAt: until })
-    const resumed = await f.engine.dispatch({ kind: 'send', threadId: 't1', clientRequestId: `queue:resume:${run.runId}`, source, continuationOfRunId: run.runId })
+    const resumed = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 't1', clientRequestId: `queue:resume:${run.runId}`, source, continuationOfRunId: run.runId })
     if (resumed.status !== 'accepted') throw new Error('rejected')
     expect(f.engine.getRun(resumed.runId)).toMatchObject({ outcome: { continuationOf: run.runId, resumedFromPause: source === 'resume' ? 'auto' : 'user', agentHops: 3 } })
     expect(f.engine.getRun(resumed.runId)?.outcome?.sentByAgent).toBeUndefined()

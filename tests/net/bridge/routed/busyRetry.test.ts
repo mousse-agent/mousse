@@ -31,6 +31,7 @@ function computer(busy: (params: { path?: string }) => boolean) {
   const refused: string[] = []
   new EngineHost(link.inbound, {
     gate: () => undefined,
+    allowed: () => ({ level: 'full', isMe: true }),
     check: () => undefined,
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,

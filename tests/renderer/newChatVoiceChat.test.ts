@@ -98,7 +98,7 @@ function stubBridge(): void {
       select: async () => undefined,
       get: async (id: string) => emptyThread(id),
       setWorktreeEnabled: async (id: string, worktreeEnabled: boolean) => emptyThread(id, { worktreeEnabled }),
-      applySettings: async (id: string, _setup: unknown, revision: number) => ({ ok: true, thread: emptyThread(id, { settingsRevision: revision + 1 }) })
+      applyModel: async (id: string, _model: unknown, revision: number) => ({ ok: true, thread: emptyThread(id, { settingsRevision: revision + 1 }) })
     }),
     orchestrator: section({
       isTurnActive: async () => false,

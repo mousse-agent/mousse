@@ -8,6 +8,7 @@ import { bridgeProtocolEvent } from '../../../src/main/mms/protocolEventBridge'
 import { PresentationState } from '../../../src/main/mms/PresentationState'
 import { projectEventFor } from '../../../src/mms/protocol/threadVisibility'
 import type { RemoteListsPort } from '../../../src/mms/protocol/remoteListsPort'
+import { give, own } from '../../access/people'
 import { eventually, pairProfiles, type Pair } from './harness'
 
 describe('a computer\'s project list state reaches the windows of another', () => {
@@ -39,11 +40,11 @@ describe('a computer\'s project list state reaches the windows of another', () =
     }, 30_000)
   }, 90_000)
 
-  it('turning "Let my other devices work here" off on the owner fails its lists at once as refused, with no Devices revision', async () => {
+  it('somebody turned Off on the owner has its lists fail at once as refused, with no Devices revision', async () => {
     await eventually(async () => {
       expect(await states()).toContainEqual(expect.objectContaining({ node: pair.ownerOnCaller, kind: 'ready', live: true }))
     }, 30_000)
-    await pair.ownerLocal('netEngine.workOnThreads', { enabled: false })
+    give({ mms: pair.owner }, pair.callerOnOwner, 'off')
     try {
       // The open lists stream is ended for the caller, not left waiting for a record that never comes.
       await eventually(async () => {
@@ -52,7 +53,7 @@ describe('a computer\'s project list state reaches the windows of another', () =
         expect(state?.devices).toBeUndefined()
       }, 5_000)
     } finally {
-      await pair.ownerLocal('netEngine.workOnThreads', { enabled: true })
+      own({ mms: pair.owner }, pair.callerOnOwner)
     }
   }, 60_000)
 

@@ -65,10 +65,7 @@ const DECISIONS: Record<string, string> = {
   'an approval in the composer\'s dock': 'src/renderer/components/ComposerNotice.tsx',
   'an approval in the composer (a plain question is not a decision)': 'src/renderer/components/ComposerQuestionModal.tsx',
   'a bot\'s ask in its chat': 'src/renderer/components/bots/BotAskReplies.tsx',
-  'a device asking to be let in (Allow, over any screen)': 'src/renderer/components/netEngine/AllowPrompt.tsx',
-  'an editor access request': 'src/renderer/components/EditorAskPrompt.tsx',
-  'a device or an editor asking to be let in, in Settings → Devices': 'src/renderer/components/netEngine/page/IssueList.tsx',
-  'a device asking to be let in, on its own card there': 'src/renderer/components/netEngine/page/HereCard.tsx',
+  'a device asking to be let in, on its page and over any screen': 'src/renderer/components/netEngine/page/Ask.tsx',
   'an SSH route approval': 'src/renderer/components/devices/ApproveSshRouteDialog.tsx',
   'an SSH host key to trust (every dialog that shows one)': 'src/renderer/components/devices/HostKeyConfirm.tsx',
   'trusting a repository\'s Git settings': 'src/renderer/components/ThreadsContextMenu.tsx'
@@ -84,8 +81,7 @@ const GUARDED: Record<string, string> = {
   'the Automations page (permission modes, schedules)': 'src/renderer/components/AutomationsPage.tsx',
   'the composer\'s permission mode menu': 'src/renderer/components/ComposerPermissionPicker.tsx',
   'an automation draft, also in a chat': 'src/renderer/components/automations/DraftCard.tsx',
-  'what a device can do here, one by one': 'src/renderer/components/netEngine/page/HereCard.tsx',
-  'a bot\'s About panel (what it may use, which devices reach it)': 'src/renderer/components/bots/BotAboutPanel.tsx'
+  'a bot\'s About panel (what it may use)': 'src/renderer/components/bots/BotAboutPanel.tsx'
 }
 
 /**

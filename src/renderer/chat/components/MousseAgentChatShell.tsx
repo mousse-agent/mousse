@@ -25,7 +25,7 @@ import { TurnActionsContext, type TurnActions } from './agent-elements/turn-acti
 import { TurnProgressContext, type TurnProgressState } from './agent-elements/turn-progress'
 import { SteerWaitContext, type SteerWaitContextValue } from './agent-elements/steer-hold'
 import { QueuedMessages } from '../../components/QueuedMessages'
-import { mousseToUIMessages } from '../adapters/mousseToUI'
+import { mousseToUIMessages, withSender, type TurnSenders } from '../adapters/mousseToUI'
 import { sameSteerWait } from '../../lib/queuedContent'
 import type { ThreadQueue } from '../../hooks/useThreadQueue'
 import './agent-elements/agent-ui.css'
@@ -142,6 +142,8 @@ interface MousseAgentChatShellProps {
   turnActions?: TurnActions | null
   /** The thread's queued messages, drawn after the last turn. */
   queue?: ThreadQueue
+  /** Who sent the messages another device sent, those that wait too. */
+  senders?: TurnSenders
   /** Drawn above the first turn (a side chat's fork line). */
   beforeTurns?: ReactNode
   /** When an optimistically starting turn began (e.g. a subagent's `createdAt`), before the daemon reports a turn state. */
@@ -165,6 +167,7 @@ export function MousseAgentChatShell({
   permissionRequests,
   turnActions,
   queue,
+  senders,
   beforeTurns,
   startingSince,
   enableFind = true,
@@ -198,12 +201,14 @@ export function MousseAgentChatShell({
   const subagents = useSubagents(threadId)
   const directReviews = useMemo(() => directReviewsOf(subagents), [subagents])
   const threadProvider = useThreadProviderId(threadId)
-  const queued = useMemo(() => (queue ? <QueuedMessages queue={queue} /> : null), [queue])
+  const queued = useMemo(() => (queue ? <QueuedMessages queue={queue} senders={senders} /> : null), [queue, senders])
   // The queued message taken for the turn now starting shows as that turn's prompt, above its Working row.
   const opening = queue?.opening ?? null
-  const openingPrompt = useMemo(() => (opening
-    ? mousseToUIMessages([{ id: `opening:${opening.id}`, role: 'user', content: opening.content, timestamp: opening.enqueuedAt, ...(opening.images?.length ? { images: opening.images } : {}) }])[0] ?? null
-    : null), [opening])
+  const openingSender = opening ? senders?.[opening.id] ?? senders?.[opening.runId ?? ''] : undefined
+  const openingPrompt = useMemo(() => {
+    const prompt = opening && mousseToUIMessages([{ id: `opening:${opening.id}`, role: 'user', content: opening.content, timestamp: opening.enqueuedAt, ...(opening.images?.length ? { images: opening.images } : {}) }])[0]
+    return prompt ? withSender(prompt, openingSender) : null
+  }, [opening, openingSender])
   // Continue of the stopped turn: sent once (the notice gives way while its run starts), or refused with the reason.
   const [continued, setContinued] = useState<{ turn: string; failed?: string } | null>(null)
   const continuedHere = continued && continued.turn === stoppedTurn ? continued : null

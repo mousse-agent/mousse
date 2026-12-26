@@ -1,9 +1,12 @@
 import { join } from 'node:path'
-import { accessPresetOf } from '../../shared/net/accessPresets'
+import type { Starter } from '../../shared/accessByPerson'
+import { revokePerson } from '../access/revokePerson'
+import { workExit, type WorkExit } from '../access/workExit'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
 import type { Clock, RpcCaller, RpcContext } from '../net/contracts'
 import { systemClock } from '../net/clock'
+import { isUnplaced } from '../net/store/people'
 import { dropRetiredLater } from '../net/store/retired'
 import {
   NetError,
@@ -11,29 +14,27 @@ import {
   newId,
   type NodeId
 } from '../../shared/net'
-import type { BotLevel } from '../../shared/net/local'
+import { ME } from '../../shared/accessByPerson'
 import { BridgeArtifacts } from './artifacts'
 import { remoteComputersPort } from './routed/remoteComputers'
 import { BridgeHub } from './hub'
 import { validateHubParams } from './hub/validation'
 import { MmsRemoteBackend, RemoteApi } from './remote'
-import { botTurnLimit, createBotReach, keepMakerInReach } from './remote/botReach'
+import { accountDevices, createBotReach } from './remote/botReach'
 import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotOutbox } from './routed/RemoteBotOutbox'
 import { BotCarrier } from './routed/BotCarrier'
 import { qualifyId } from '../../shared/threadRef'
 import { LegacyBotBrowsers, LegacyThreadBrowsers, type LegacyBotBrowserSource } from './remote/legacyBotBrowser'
 import type { BotReachPort } from '../protocol/botReachPort'
-import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
-import { botDeviceLimitFrom, botOfSendMethod, openRemoteBotFile, remoteBotMethods } from './remote/RemoteBots'
+import { botOfSendMethod, openRemoteBotFile, remoteBotMethods } from './remote/RemoteBots'
 import { BotStaging, stagedFileLost } from './remote/botStaging'
-import { cleanDeviceName } from '../../shared/bridge/editorAsk'
+import { voiceLearningRemoteMethods } from '../voiceLearning/methods'
 import { phoneSpeechMethods } from './remote/speech'
 import { DispatchService, mmsDispatchRuntime, type DispatchRuntime } from './dispatch'
 import { ProviderEventRelay } from './routed/providerEvents'
 import { OwnerRoutes } from './routed/OwnerRoutes'
 import { PeerDirectory } from './peers'
-import { EditorAsks } from './routed/editorAsks'
 import { ThreadRouter } from './routed/ThreadRouter'
 import { MergedLists } from './routed/mergedLists'
 import { launchRecordBot } from '../run/delegation/remoteLaunches'
@@ -49,15 +50,17 @@ import { RoutedStaging } from './routed/staging'
 import { routedNetMethod } from '../../shared/bridge/routed'
 import { isBotLiveKind, type LivePosition, type LiveSubject } from '../../shared/bridge/live'
 import type { Channel } from '../netEngine/session/transport'
+import { DeviceRegistry } from '../netEngine/store'
 import { LiveViews } from './live/LiveViews'
 import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
 import type { PtyUse } from '../terminals/PtyManager'
 import { liveSources } from './live/sources'
+import { readerSources } from './live/reader'
+import { personSees } from '../data/localOnlyThreads'
 import type { BotFileRead, HeldReplyRead, StagedWrite } from '../netEngine/session/host'
-import { DeviceRegistry } from '../netEngine/store'
 import { busyError } from '../../shared/net/busy'
-import { deviceLabelOf, deviceNameOf } from './routed/deviceName'
-import { clearDeviceRules, deviceActivityOf, messageSendersOf, validateActivityParams } from './deviceActivity'
+import { deviceNameOf } from './routed/deviceName'
+import { clearDeviceRules, deviceActivityOf, validateActivityParams } from './deviceActivity'
 import type { BridgeActivityMethod, BridgeActivityParams } from '../../shared/bridge/deviceActivity'
 import { BOT_FILE_BLOB_READS_PER_CALLER, BOT_FILE_PICTURES_VERSION } from '../../shared/bots/personal/remoteFiles'
 
@@ -78,6 +81,8 @@ export class BridgeProfileService {
   readonly botRouter: BotRouter
   /** This computer's bots' browsers as the user's phones and other computers watch and use them (`mousse.botview`). */
   readonly botViews: LegacyBotBrowsers
+  /** Drops the files `node` sent ahead of a message to a bot. */
+  private readonly dropBotFiles: (node: NodeId) => void
   /** This computer's threads' browsers as the user's other computers and phones watch and use them (`browser.view.*`). */
   readonly threadViews: LegacyThreadBrowsers
   private readonly routerStop = new AbortController()
@@ -87,9 +92,10 @@ export class BridgeProfileService {
   /** What the user's other devices follow here live. */
   private readonly views: LiveViews
   private readonly admitLiveView: (caller: RpcCaller, subject: LiveSubject) => void
-  private readonly editorAsks: EditorAsks
   private readonly staging: RoutedStaging
   private readonly clock: Clock
+  /** The one way out for the work done here. */
+  private readonly exit: WorkExit
   private readonly tasks = new Set<Promise<unknown>>()
   private readonly disposers = new Set<() => void | Promise<void>>()
   private stopped = false
@@ -108,158 +114,70 @@ export class BridgeProfileService {
     }
   ) {
     const { services, runtime: rt, net } = options
+    const { sees } = personSees(services.threads)
+    rt.access.sees = sees
     this.peers = options.peers ?? new PeerDirectory({ net, engine: () => undefined })
-    // Which of the owner's devices reach which bot here, and what they may do with it: each bot's Devices (About) and
-    // each device's access (Settings, Devices), both kept on this computer. Every path that shows a bot to another device asks it.
-    const access = services.botDeviceAccess
-    // Who last followed the bots here from each device, as the gate checked it: the feed's `grant` is that caller's check
-    // now. A device that changes keys connects again and follows them again, so the one kept is its current one.
-    const feedCallers = new Map<string, RpcCaller>()
-    const grant = (node: string): BotLevel | undefined => {
-      const caller = feedCallers.get(node)
-      if (!caller) return undefined
-      try {
-        return net.botGrant(caller)
-      } catch {
-        // Not enrolled now: the feed says nothing of it.
-        return undefined
-      }
-    }
     const reach = createBotReach({
-      access: (botId) => access.get(botId).access,
-      choices: () => access.choices(),
-      level: (node) => rt.policy.get(node as NodeId).bots,
-      owned: () => this.peers.membership(),
-      devices: () => this.peers.accountDevices()?.filter((node) => !rt.policy.isBlocked(node)),
-      grant,
+      privacy: services.botPrivacy,
+      full: (node) => rt.people.personOf(node as NodeId).level === 'full',
+      devices: () => this.peers.accountDevices(),
       changes: [
-        (listener) => access.onChange(listener),
-        (listener) => rt.policy.onChange(() => listener()),
-        (listener) => rt.connections.onChange(() => listener()),
+        (listener) => services.botPrivacy.onChange(listener),
+        (listener) => rt.people.onChange(() => listener()),
         (listener) => rt.identity.onRosterChanged(() => listener()),
         (listener) => this.peers.onChange(listener)
       ]
     })
-    /** Every pairing with the device `node` is one of: itself alone, without another. */
-    const pairingsOf = (node: string): NodeId[] => {
-      const found = services.netEngine?.devicePairings(services.netEngine.deviceKey(node as NodeId)) ?? []
-      return found.length ? found.map((pairing) => pairing.node) : [node as NodeId]
-    }
     const botReach: BotReachPort = {
       ...reach,
       isPhone: (node) => services.netEngine?.isPhone(node as NodeId) === true,
       enrolledPhone: (node) =>
-        services.netEngine?.phoneBotsPicked(node as NodeId) === true || net.recordedNodeKind(node as NodeId) === 'phone',
-      grant,
-      // A bot turn held to a device (its message, a schedule or reminder it added, the work they start) acts on threads
-      // no wider than the device may here now, and only reads them once the device no longer reaches the bot.
-      turnLimit: botTurnLimit({
-        blocked: (node) => rt.policy.isBlocked(node as NodeId),
-        present: () => this.peers.accountDevices(),
-        canReach: (botId, node) => reach.canReach(botId, node),
-        limit: (node) => rt.policy.get(node as NodeId).maxPermissionMode
-      }),
-      deviceReaches: (botId, node) => pairingsOf(node).some((pairing) => reach.canReach(botId, pairing)),
-      deviceBlocked: (node) => pairingsOf(node).every((pairing) => rt.policy.isBlocked(pairing)),
-      botsPicked: (node) => {
-        for (const pairing of pairingsOf(node)) services.netEngine?.botsPickedFor(pairing)
-      },
-      devices: async (prefer) => {
-        const view = (await this.peers.nodes()) as {
-          nodes: Array<{
-            node: NodeId
-            name?: string
-            kind?: string
-            self?: boolean
-            revoked?: boolean
-            connection?: string
-            alternateRoute?: true
-          }>
-        }
-        // Every device of the account, connected now or not: a paired computer that is only offline is still offered,
-        // so saving Devices never drops it.
-        // One entry for each device: two pairings with it share one choice.
-        const devices = new Map<string, Array<(typeof view.nodes)[number]>>()
-        for (const entry of view.nodes) {
-          if (entry.self || entry.revoked) continue
-          const key = services.netEngine?.deviceKey(entry.node) ?? entry.node
-          devices.set(key, [...(devices.get(key) ?? []), entry])
-        }
-        return [...devices.values()]
-          .map((pairings) => pairings.find((each) => each.node === prefer) ?? pairings.find((each) => !each.alternateRoute) ?? pairings[0]!)
-          .map((entry): BotDeviceChoice => ({
-            node: entry.node,
-            name: cleanDeviceName(entry.name || 'Unnamed device'),
-            kind: entry.kind === 'phone' || entry.kind === 'computer' ? entry.kind : 'unknown'
-          }))
-      }
+        (services.netEngine?.isPhone(node as NodeId) === true && rt.people.personOf(node as NodeId).id === ME) || net.recordedNodeKind(node as NodeId) === 'phone',
     }
     services.botReach = botReach
-    // A device that leaves the account leaves every bot's list of chosen devices; read once now for any that left while
-    // this computer was off. The first time the devices can be read after an update, every bot that reached every
-    // device gets the devices linked then (`snapshotBotDevices`); until then such a bot reaches this computer alone.
-    const dropRemoved = (): void => {
-      services.snapshotBotDevices?.(() => this.peers.accountDevices())
-      // A device an earlier version's switch kept from every bot: from here on the bots' own lists say so. One that
-      // reached them on another pairing keeps what it used.
-      if (access.settled())
-        for (const node of rt.policy.botsOff())
-          try {
-            if (pairingsOf(node).every((pairing) => rt.policy.get(pairing).bots === 'off')) access.leaveOut(node)
-            rt.policy.botsMoved(node)
-          } catch (error) {
-            console.warn('a device could not be taken out of the bots; it still reaches none', error instanceof Error ? error.message : String(error))
-          }
-      const present = this.peers.accountDevices()
-      if (!present) return
-      // A pairing not listed (networking off, or a pairing not serving now) is not one that was removed.
-      try {
-        access.dropDevices((node) => present.includes(node as NodeId) || DeviceRegistry.keeps(rt.db, node as NodeId))
-      } catch {
-        // The list is read again at the next change; a device that left can't call here anyway.
-      }
+    rt.access.revokePerson = async (change) => {
+      if (!this.stopped) await this.track(revokePerson({ services, closeOpen: (node, handedOver) => this.closeOpen(node, handedOver), handOver: (node) => rt.rpc.handOver(node) }, change))
     }
-    dropRemoved()
-    const offRoster = rt.identity.onRosterChanged(() => dropRemoved())
-    const offPeers = this.peers.onChange(() => dropRemoved())
+    // A device removed from the account on another computer is nobody's here from then on, so what it has going ends
+    // (`revokePerson`). A list that can't be read removes nobody. Back on the account, it is asked again whose it is.
+    const forgetRemoved = (): void => {
+      const listed = accountDevices(rt.identity)
+      const gone = listed && rt.people.nodes().filter((node) => !listed.includes(node) && !DeviceRegistry.keeps(rt.db, node))
+      if (gone?.length) rt.people.forget(gone)
+    }
+    this.disposers.add(rt.identity.onRosterChanged(forgetRemoved))
+    // One this computer heard of while no daemon ran; once the rest of the bridge is there to end what it left.
+    setImmediate(() => { if (!this.stopped) forgetRemoved() })
     // A message from a device that lost the bot, still waiting for its turn, is not delivered.
     const offWithdraw = reach.onChange(() => {
       const chat = services.personalBots?.service
       if (!chat) return
-      // A device that left the account, or is blocked here, reaches no bot whatever each bot's choice says. When the
-      // account's devices can't be read, only the two settings decide: a message is not dropped on a guess.
-      const present = this.peers.accountDevices()?.filter((node) => !rt.policy.isBlocked(node))
-      const left = (node: string): boolean => present !== undefined && !present.includes(node as NodeId)
-      void this.track(chat.withdrawQueued((botId, node) => left(node) || reach.lost(botId, node))).catch(() => undefined)
+      void this.track(chat.withdrawQueued((botId, node) => !reach.stillReaches(botId, node))).catch(() => undefined)
     })
     this.disposers.add(() => {
-      offRoster()
-      offPeers()
       offWithdraw()
       reach.close()
-      feedCallers.clear()
       if (services.botReach === botReach) services.botReach = undefined
     })
     this.clock = options.clock ?? systemClock
     this.remote = new RemoteApi(
-      new MmsRemoteBackend(services, undefined, undefined, (node) => rt.policy.get(node).maxPermissionMode, (node) => accessPresetOf(rt.policy.get(node)) === 'full'),
-      this.clock
+      new MmsRemoteBackend(services, undefined, undefined, (node) => rt.people.personOf(node).level === 'full'),
+      this.clock,
+      { services, people: rt.people }
     )
     for (const method of this.remote.methods())
       rt.rpc.register({
         ...method,
         handle: (params, context) => this.track(method.handle(params, context))
       })
-    // A phone's speech follows this computer's "Run on" choice. Only a device known to be a phone (as the bots tell
-    // phones apart) has its requests sent on; another computer, or a device this computer cannot place, is served
-    // here, so a request is sent on at most once.
-    const speechCallerIsComputer = (node: string): boolean =>
-      !services.netEngine?.isPhone(node as NodeId) && this.options.net.recordedNodeKind(node as NodeId) !== 'phone'
-    for (const method of phoneSpeechMethods(services.speechRelay, speechCallerIsComputer))
+    // The speech of a phone of mine follows this computer's "Run on" choice: its owner's work, which may leave. Another
+    // computer's, my own too, or a device's this computer cannot place, is served here, so a request is sent on at most once.
+    for (const method of phoneSpeechMethods(services.speechRelay, (node) => !(botReach.enrolledPhone?.(node) && this.exit.speechLeaves(node as NodeId)), (node) => rt.people.personOf(node as NodeId).id === ME, () => services.voiceLearning.activeTerms(), (node) => rt.people.personOf(node as NodeId).id))
       rt.rpc.register({
         ...method,
         handle: (params, context) => this.track(method.handle(params, context))
       })
+    for (const method of voiceLearningRemoteMethods(services.voiceLearning)) rt.rpc.register(method)
     // The methods another of the user's computers calls on the threads this one runs. Registered with
     // the rest of Bridge; each call is refused unless the owner's switch is on (see `NetService`).
     const staging = new RoutedStaging({
@@ -304,17 +222,9 @@ export class BridgeProfileService {
     this.threadViews = new LegacyThreadBrowsers({
       source: () => botBrowser,
       admit: (caller, threadId) => routes.admitThreadView(caller as RpcContext['caller'], threadId),
-      mayUse: (caller) => routes.mayUseThreadBrowser(caller as RpcContext['caller']),
       shared: (threadId) => routes.sharesThread(threadId),
-      // A device's access changing, or "Work on threads" going off here, ends at once what it may no longer have.
-      onChange: (listener) => {
-        const offPolicy = rt.policy.onChange(() => listener())
-        const offWork = this.options.net.onWorkOnThreads(() => listener())
-        return () => {
-          offPolicy()
-          offWork()
-        }
-      }
+      // A person's access changing ends at once what their devices may no longer have.
+      onChange: (listener) => rt.people.onChange(() => listener())
     })
     const threadViews = this.threadViews
     this.disposers.add(() => threadViews.close())
@@ -323,7 +233,8 @@ export class BridgeProfileService {
       providerEvents,
       threadBrowsers: threadViews,
       rpc: rt.rpc,
-      policy: rt.policy,
+      people: rt.people,
+      host: services.people,
       audit: rt.audit,
       clock: this.clock,
       track: (work) => this.track(work),
@@ -367,45 +278,6 @@ export class BridgeProfileService {
         }),
     })
     routes.register()
-    // Another computer asks for editor connections: a desktop notification and a prompt in the windows of this
-    // computer (none, for a computer with no window, which has the `editor.ask` row in the audit and the CLI).
-    const asks = new EditorAsks({
-      policy: rt.policy,
-      audit: rt.audit,
-      clock: this.clock,
-      name: (node) => deviceLabelOf(rt.identity, node, (other) => this.peers.nicknameOf(other)),
-      // Read again when a person answers: a device that was revoked, or lost Works on threads, is not allowed here.
-      stillAsking: async (node) => {
-        const view = (await this.peers.nodes()) as {
-          nodes: Array<{ node: NodeId; caps: string[]; revoked?: boolean }>
-        }
-        const found = view.nodes.find((entry) => entry.node === node)
-        return !!found && !found.revoked && found.caps.includes('settings')
-      },
-      // The same code as the switch in Devices: roster check, the change, and the update windows wait for.
-      allow: async (node) => {
-        await net.request('bridge.policy', { node, editor: true })
-      },
-      onAsked: ({ name }) =>
-        services.events.emit({
-          channel: 'protocol:event',
-          data: { type: 'ui.notify', data: { kind: 'remote-editor-ask', device: name } }
-        }),
-      onChanged: () =>
-        services.events.emit({
-          channel: 'protocol:event',
-          data: { type: 'ui.notify', data: { kind: 'remote-editor-asks' } }
-        })
-    })
-    asks.start()
-    // A device that is revoked, or loses Works on threads, loses its waiting ask too.
-    this.disposers.add(rt.identity.onRosterChanged(() => void asks.reconcile().catch(() => undefined)))
-    services.editorAsks = asks
-    this.editorAsks = asks
-    this.disposers.add(() => {
-      if (services.editorAsks === asks) services.editorAsks = undefined
-      asks.close()
-    })
     // The first editor connection a device opens here is shell access: a desktop notification in the windows of
     // this computer (none, for a computer with no window, which has the `editor.open` row in the audit).
     this.disposers.add(
@@ -423,17 +295,15 @@ export class BridgeProfileService {
     this.staging = staging
     this.disposers.add(() => routes.close())
     // Files another device sends a bot ahead of its message: kept apart from the bot's files folder until one takes them,
-    // and dropped once the device no longer reaches that bot (its level Off, left out of the bot's Devices, the bot gone,
-    // the device blocked here or gone from the account), as a queued message of that device is (`offWithdraw`).
+    // and dropped once the device no longer reaches that bot (its person without Full, the bot private or gone,
+    // the device gone from the account), as a queued message of that device is (`offWithdraw`).
     const botStaging = new BotStaging({ folder: join(services.getProfileHomeDir(), 'bots', 'staging'), clock: this.clock })
     const stopStagingSweep = botStaging.start()
+    this.dropBotFiles = (node) => void botStaging.dropWhere((_botId, caller) => caller === node)
     const dropLostStaging = (): void => {
-      const present = this.peers.accountDevices()
       botStaging.dropWhere(stagedFileLost({
         bots: services.personalBots?.botIds(),
-        lost: (botId, node) => reach.lost(botId, node),
-        blocked: (node) => rt.policy.isBlocked(node as NodeId),
-        ...(present ? { present } : {})
+        lost: (botId, node) => !reach.stillReaches(botId, node)
       }))
     }
     const offStagingReach = reach.onChange(dropLostStaging)
@@ -444,8 +314,7 @@ export class BridgeProfileService {
       stopStagingSweep()
       botStaging.close()
     })
-    // Watched on a stream of each view's own at Use, held at Full; a device that loses either loses its view and its
-    // hold at once, as does every device of a bot that is gone.
+    // Watched on a stream of each view's own; a device that loses the bot loses its view and its hold at once, as does every device of a bot that is gone.
     this.botViews = new LegacyBotBrowsers({
       source: () => (services.personalBots ? botBrowser : undefined),
       bot: (botId) => {
@@ -473,22 +342,9 @@ export class BridgeProfileService {
       // Each bot's applets, kept where its thread published them; read and saved only through a message of that bot.
       applets: services.applets,
       bots: () => services.personalBots?.service ?? undefined,
-      // The device's own limit here: what a bot does with threads in a turn its message started is held to it.
-      deviceLimit: botDeviceLimitFrom(rt.policy),
-      // Which bots the calling device reaches; a bot it made stays within its reach, unless a choice was saved for it.
-      // The same port bot turns use (`turnLimit`), for a computer a thread message names but that is not calling.
+      // Which bots the calling device sees.
       reach: botReach,
-      madeBy: keepMakerInReach(access, reach, (botId) => services.personalBots?.reachChanged(botId)),
-      // About's Devices row from a device at Full: the same choice this computer's own About sets.
-      devices: {
-        store: access,
-        devices: (prefer) => botReach.devices(prefer),
-        // The account's devices whether connected now or not: a choice sent from another device may name only these.
-        known: () => this.peers.accountDevices(),
-        changed: (botId) => services.personalBots?.reachChanged(botId),
-        // Make private from a device closes the bot to offered messages here (`offers: false`); a device never opens it.
-        offers: services.botOfferAccess
-      }
+      handovers: (node) => rt.people.handovers(node),
     }))
       rt.rpc.register({
         ...method,
@@ -497,7 +353,8 @@ export class BridgeProfileService {
     // What another device follows here live. It is asked before every batch whether the device may still read it, and
     // everything open is asked again the moment an access, a bot's reach or the bots themselves change.
     const views = new LiveViews({
-      source: liveSources(services, rt.policy, routes.devices),
+      source: liveSources(services, rt.people),
+      readers: readerSources(services, (node) => rt.people.personOf(node)),
       admit: async (subject, reader) => {
         if (subject.kind === 'terminal') await routes.admitTerminalView(reader, subject)
       },
@@ -513,24 +370,32 @@ export class BridgeProfileService {
     }
     services.ptyManager.on('used', terminalUsed)
     this.admitLiveView = (caller, subject) => {
-      if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(subject)
+      if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(subject, caller.node)
       const { node } = caller
-      if (subject.kind === 'bots') feedCallers.set(node, caller)
       const present = this.peers.accountDevices()
       if (present && !present.includes(node)) throw new NetError('forbidden')
-      // A bot whose Devices leave the device out answers as one that is not there.
+      // A private bot answers as one that is not there.
       if (subject.kind === 'bot' && !(services.personalBots?.botIds().includes(subject.botId!) && reach.canReach(subject.botId!, node)))
         throw new NetError('stream_unknown', 'This bot is gone.')
     }
     const recheckViews = (): void => views.recheck(false)
-    const accessChanged = (): void => views.recheck(true)
     services.personalBots?.events.on('changed', recheckViews)
     const offViews = [
-      reach.onChange(accessChanged),
-      rt.policy.onChange(accessChanged),
-      net.onWorkOnThreads(accessChanged),
-      // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
-      reach.onChange(() => routes.pages.dropAll())
+      reach.onChange(() => {
+        views.recheck(true)
+        // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
+        routes.pages.dropAll()
+      }),
+      rt.people.onChange(({ before, after, nodes }) => {
+        if (before.id !== after?.id) for (const node of nodes) services.speechRelay.handedOver(node)
+      }),
+      // Every window of this computer reads its people again, whoever changed them.
+      rt.people.onChange(() =>
+        services.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: services.profileId } }
+        })
+      )
     ]
     this.disposers.add(() => {
       for (const off of offViews) off()
@@ -601,6 +466,7 @@ export class BridgeProfileService {
       // no bot in the message keeps none in its record).
       launchedBotOf: (node, threadId) => launchRecordBot(services.runEngine.remoteLaunches.getByRemoteThread(node, threadId), (runId) => services.personalBots?.botOfRun(runId)),
       groupsMoved: (node) => services.groupsMovedOn(node),
+      waiting: (node, messages) => services.orchestrator.startedThreadMessages?.hear(node, messages),
       botRowsChanged: (rows) => {
         // After the lists took the change, so the bot reads the rows and statuses as they are now; by the bot the row
         // names, which is the launcher's bot, or the recorded one once the launcher is no longer a bot's.
@@ -624,8 +490,6 @@ export class BridgeProfileService {
       outgoing: (node) => this.router.outgoing(node),
       about: (node) => this.peers.about(node)
     })
-    services.orchestrator.setRemoteComputers(computersPort)
-    this.disposers.add(() => services.orchestrator.setRemoteComputers(undefined))
     // The Automations page lists the other computers' automations too (each stays stored and run where it is).
     const automations = new RemoteAutomations({
       client: this.router.client,
@@ -643,9 +507,9 @@ export class BridgeProfileService {
     // This computer's own threads go to the front of a group in front of the other computers' rows too.
     const floor = (projectId: string | undefined): number | undefined => this.lists.frontFloor(projectId)
     services.threads.remoteFloor = floor
-    // A device this computer blocks (or unblocks), connects or disconnects, is dropped from (or read into) the lists at
+    // A device whose person may do more or less here, or that connects or disconnects, is dropped from (or read into) the lists at
     // once, cached rows and all.
-    const offPolicy = rt.policy.onChange(() => void this.lists.reconcile())
+    const offPeople = rt.people.onChange(() => void this.lists.reconcile())
     const offConnections = rt.connections.onChange(() => void this.lists.reconcile())
     // One that is added is listed at once too.
     const offListPeers = this.peers.onChange(() => void this.lists.reconcile())
@@ -707,7 +571,7 @@ export class BridgeProfileService {
       enabled: () => this.bridgeOn(),
       clock: this.clock
     })
-    const offBotPolicy = rt.policy.onChange(() => void this.remoteBots.reconcile())
+    const offBotPeople = rt.people.onChange(() => void this.remoteBots.reconcile())
     const offBotConnections = rt.connections.onChange(() => void this.remoteBots.reconcile())
     // An engine pairing removed or released: its bots go at once.
     const offBotPeers = this.peers.onChange(() => void this.remoteBots.reconcile())
@@ -725,6 +589,7 @@ export class BridgeProfileService {
     })
     this.botRouter = new BotRouter({
       carried: (node, botId) => carrier.sent(node, botId),
+      sending: (...sent) => carrier.sending(...sent),
       client: this.router.client,
       registry: this.remoteBots,
       files: remoteBotFiles,
@@ -732,7 +597,11 @@ export class BridgeProfileService {
       localBots: () => services.personalBots?.service,
       marks: services.botMarks,
       onTransferred: () => void this.remoteBots.reconcile(),
-      blocked: (node) => rt.policy.isBlocked(node),
+      // Turned Off here. One nobody was asked about yet, as a computer that is only used from here, is not refused.
+      blocked: (node) => {
+        const person = rt.people.personOf(node)
+        return person.level === 'off' && !isUnplaced(person, node)
+      },
       offersClosed: (listener) => services.botOfferAccess.onClosed(listener),
       online: (node) => this.router.isOnline(node),
       openBrowserView: (node) => this.peers.openBrowserView(node, 'bot'),
@@ -754,14 +623,30 @@ export class BridgeProfileService {
       enabled: () => this.bridgeOn(),
       versionOf: (node) => (isId('node', node) ? this.peers.about(node as NodeId)?.version : undefined)
     })
-    services.otherComputersBots = otherBots
+    // The clients above are held nowhere else: work reaches another computer only as its starter's.
+    const exit = workExit(
+      { computers: computersPort, bots: otherBots, carry: (input) => carrier.carry(input) },
+      rt.access,
+      (node) => this.peers.name(node, 'another computer')
+    )
+    this.exit = exit
+    services.orchestrator.setRemoteComputers(computersPort, exit)
+    const botsOf = (starter: Starter) => exit.forStarter(starter).bots
+    services.otherComputersBots = botsOf
     // Replies and tags that bots of those computers keep waiting for this one, pulled here: that computer never calls
-    // this one for them, so a bot's Devices list stays the only way in (`botOutbox.ts`).
+    // this one for them, so whether a bot is private is asked on its own computer alone (`botOutbox.ts`).
     const outbox = new RemoteBotOutbox({
       registry: this.remoteBots,
       callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
       receive: (input) => services.personalBots?.receiveOutboxItem(input),
-      carrier,
+      carrier: {
+        isRoute: (node) => carrier.isRoute(node),
+        follows: (...tag) => carrier.follows(...tag),
+        carry: async (input) => {
+          const starter = await carrier.starterOf(input)
+          return exit.refusal(starter) ? undefined : exit.forStarter(starter).carry(input)
+        }
+      },
       enabled: () => this.bridgeOn()
     })
     outbox.start()
@@ -777,9 +662,10 @@ export class BridgeProfileService {
       outbox.close()
       offBotRows()
       if (services.botRouter === this.botRouter) services.botRouter = undefined
-      if (services.otherComputersBots === otherBots) services.otherComputersBots = undefined
+      if (services.otherComputersBots === botsOf) services.otherComputersBots = undefined
+      services.orchestrator.setRemoteComputers(undefined, undefined)
       if (services.deviceName === deviceName) services.deviceName = undefined
-      offBotPolicy()
+      offBotPeople()
       offBotConnections()
       offBotPeers()
       this.botRouter.close()
@@ -787,7 +673,7 @@ export class BridgeProfileService {
       this.remoteTellings.close()
     })
     this.disposers.add(() => {
-      offPolicy()
+      offPeople()
       offConnections()
       offListPeers()
       if (services.threads.remoteFloor === floor) services.threads.remoteFloor = undefined
@@ -870,16 +756,14 @@ export class BridgeProfileService {
       authority: this.artifacts,
       releaseHeld: (granted) => {
         // Engine pairings are never on the v1 roster: one that is serving keeps what it holds.
-        const keeps = granted && ((node: NodeId) => granted(node) || this.peers.serving(node))
+        const keeps = (node: NodeId): boolean => granted(node) || this.peers.serving(node)
         for (const node of new Set([...this.routes.pages.callers(), ...this.staging.callers()])) {
-          if (keeps?.(node)) continue
+          if (keeps(node)) continue
           this.routes.pages.dropCaller(node)
           this.staging.dropCaller(node)
         }
-        // The shells they opened here end with the permission that opened them: the owner's switch going off
-        // (no `granted`) or a computer losing "Works on threads" (or being revoked).
-        if (keeps) this.routes.terminals.endExcept('access_lost', keeps)
-        else this.routes.terminals.end('setting_off')
+        // The shells they opened here end with the permission that opened them.
+        this.routes.terminals.endExcept('access_lost', keeps)
         this.views.recheck(false)
       },
       session: {
@@ -902,9 +786,32 @@ export class BridgeProfileService {
   activateBridge(): void {
     if (this.activated || this.stopped || !this.bridgeOn()) return
     this.activated = true
-    // A device blocked while Bridge was off, or before a restart, is cleaned up after now.
-    this.routes.cleanUpBlockedDevices()
+    void this.endBelowFull().catch(() => undefined)
     void this.track(this.dispatch.recover())
+  }
+  /** What a person lost while Bridge was off, or a restart cut short, is taken away now. Doing it twice does no harm. */
+  async endBelowFull(): Promise<void> {
+    const { access, people } = this.options.runtime
+    for (const node of people.belowFull()) await access.revokePerson({ before: access.personOf(node), after: access.personOf(node), nodes: [node] })
+  }
+  /** What `node` has open or held here that its access no longer covers ends; all of it once the device is `handedOver`. */
+  private closeOpen(node: NodeId, handedOver: boolean): void {
+    // Its calls under way: a Git fetch, a save, a read that needs Full. What it may still ask for goes on.
+    this.options.runtime.rpc.abortRefused(node)
+    if (handedOver || this.options.runtime.people.personOf(node).level !== 'full') {
+      // A shell that was already open must not outlive the Full that opened it.
+      this.routes.terminals.end('blocked', node)
+      this.staging.dropCaller(node)
+    }
+    if (handedOver) {
+      this.dropBotFiles(node)
+      this.botViews.releaseNode(node)
+      this.threadViews.releaseNode(node)
+    }
+    // A result held for it may say what it may no longer read (a terminal's output): it asks again, checked anew.
+    this.routes.pages.dropCaller(node)
+    this.remote.dropPages(node)
+    this.views.recheck(true)
   }
   /** A computer came online or went away over the engine. */
   peersChanged(): void {
@@ -923,7 +830,7 @@ export class BridgeProfileService {
    * The bytes of a value another device sends with a message (`stage.put` on the bulk lane), checked like the call that
    * opened its send: refused before the first byte and before each one after, once that device may not make it. A
    * thread call's values pass `routed.send.open`'s access; a bot message's files pass the bot gate of `bots.send.open`
-   * (the device's bot level here, and that bot within its reach), so a device that lost the bot writes nothing more.
+   * (that the device sees that bot), so a device that lost the bot writes nothing more.
    */
   stagedWrite(
     caller: RpcCaller,
@@ -1045,6 +952,8 @@ export class BridgeProfileService {
     // Its views of the bots' and threads' browsers, and the tabs it took over.
     this.botViews.releaseNode(node)
     this.threadViews.releaseNode(node)
+    const { access } = this.options.runtime
+    void access.revokePerson({ before: access.personOf(node), after: null, nodes: [node] }).catch(() => undefined)
     this.peers.changed()
   }
 
@@ -1056,7 +965,7 @@ export class BridgeProfileService {
   activeCount(): number {
     return this.tasks.size + this.hub.activeCount()
   }
-  /** Answers the Devices screen of this computer's windows (`bridge.activity`, `bridge.clearDeviceRules`, `bridge.messageSenders`). */
+  /** Answers the Devices screen of this computer's windows (`bridge.activity`, `bridge.clearDeviceRules`). */
   activityAbout<M extends BridgeActivityMethod>(method: M, value: unknown): unknown {
     if (this.stopped) throw new NetError('cancelled')
     const params = validateActivityParams(method, value)
@@ -1066,16 +975,8 @@ export class BridgeProfileService {
       now: this.clock.now(),
       name: (node: NodeId) => this.peers.name(node, 'another computer')
     }
-    if (method === 'bridge.activity')
-      return deviceActivityOf(sources, (params as BridgeActivityParams['bridge.activity']).node)
-    if (method === 'bridge.clearDeviceRules')
-      return clearDeviceRules(sources, params as BridgeActivityParams['bridge.clearDeviceRules'])
-    if (method === 'bridge.editorAsks') return { asks: this.editorAsks.pending() }
-    if (method === 'bridge.editorAsk.answer') {
-      const answer = params as BridgeActivityParams['bridge.editorAsk.answer']
-      return this.track(this.editorAsks.answer(answer.node, answer.allow))
-    }
-    return messageSendersOf(sources, (params as BridgeActivityParams['bridge.messageSenders']).threadId)
+    if (method === 'bridge.activity') return deviceActivityOf(sources, params as BridgeActivityParams['bridge.activity'])
+    return clearDeviceRules(sources, params as BridgeActivityParams['bridge.clearDeviceRules'])
   }
   private track<T>(work: Promise<T>): Promise<T> {
     this.tasks.add(work)

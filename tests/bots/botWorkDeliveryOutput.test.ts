@@ -62,7 +62,7 @@ it.each(['empty', 'text', 'thinking', 'tool', 'result', 'throw'] as const)('N2 c
       authority: { time: { signal: new AbortController().signal }, appTools: new Set<string>(), check: () => ({ ok: true }) },
       scratch: home, skills: [], history: 'none'
     }
-    const sent = await engine.sendWithStart({ kind: 'send', threadId: thread.id, clientRequestId: 'model-output', source: 'bot' }, runId => ({ kind: 'bot', runId, threadId: thread.id, activationId: 'work', dispatchN: 2 }))
+    const sent = await engine.sendWithStart({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'model-output', source: 'bot' }, runId => ({ kind: 'bot', runId, threadId: thread.id, activationId: 'work', dispatchN: 2 }))
     if (sent.status !== 'accepted') throw new Error('run refused')
     const result = await (orch as any).runTurnOnSession(orch.getOrCreateSession(thread.id), { content: 'Continue', mode: 'agent' }, false, true, { bot, runId: sent.runId, source: 'bot' })
     await new Promise(resolve => setImmediate(resolve))

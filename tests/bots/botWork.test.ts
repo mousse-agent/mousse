@@ -58,7 +58,7 @@ describe('notes to work', () => {
     const work = await start(f, workId)
     f.bots.tools.work.note(botId, workId, 'Cordless only.')
     await finish(f, work.payload, 'completed', { text: 'Three picks, one corded.' })
-    await f.bots.service.workStop(botId, workId)
+    await f.bots.service.workStop(botId, workId, 'local')
     expect(chatOf(f, botId).some((message) => message.text === 'Three picks, one corded.')).toBe(true)
   })
 
@@ -251,7 +251,7 @@ describe('long work', () => {
     it('Stop wins: stopped work never carries on, even after Allow', async () => {
       const { workId } = await outOfRoom()
       const askId = chatOf(f, botId).at(-1)!.ask!.askId
-      expect(await f.bots.service.workStop(botId, workId)).toEqual({ stopped: true })
+      expect(await f.bots.service.workStop(botId, workId, 'local')).toEqual({ stopped: true })
       expect(f.store.activation(workId)).toMatchObject({ status: 'cancelled' })
       await f.bots.service.answer(botId, askId, 'allow')
       await flush()

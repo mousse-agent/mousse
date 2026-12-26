@@ -1,7 +1,6 @@
 /**
  * What a computer holds on the owner (its private streams, the results it waits to fetch in pages,
- * the values it staged) is let go of when it may no longer work on threads here, whichever way that
- * happens: the owner switch goes off, the grant is taken back, or the device is blocked. This runs
+ * the values it staged) is let go of when it may no longer read here. This runs
  * the real Bridge service of each computer over a real session.
  */
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -13,6 +12,7 @@ import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import type { RoutedStaging } from '../../../../src/mms/bridge/routed/staging'
 import { isRoutedPagedReply } from '../../../../src/shared/bridge/routed'
 import { newId } from '../../../../src/shared/net'
+import { letThem, mine } from '../../../access/people'
 
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {
@@ -43,8 +43,8 @@ async function linked() {
   await caller.net.request('net.protect', { passphrase: 'bridge-caller-fixture' })
   const node = target.net.runtime().identity.self()!.node
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 10000 })
-  await target.net.request('bridge.workOnThreads', { enabled: true })
   const callerNode = caller.net.runtime().identity.self()!.node
+  mine(target.net.runtime().people, callerNode)
   const inside = target.bridge as unknown as {
     routes: OwnerRoutes
     staging: RoutedStaging
@@ -88,9 +88,9 @@ async function linked() {
   return { target, caller, node, callerNode, hold, nothingHeld }
 }
 
-it('lets go of them when the computer is blocked', async () => {
+it('lets go of them when its person is turned Off', async () => {
   const { target, callerNode, hold, nothingHeld } = await linked()
   await hold()
-  await target.net.request('bridge.policy', { node: callerNode, blocked: true })
+  letThem(target.net.runtime().people, callerNode, 'off')
   nothingHeld()
 }, 120_000)

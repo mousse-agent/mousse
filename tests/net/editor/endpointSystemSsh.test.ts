@@ -38,8 +38,7 @@ afterAll(async () => {
 /** The pair of computers of this file, with the owner's switch on and no block. */
 async function bed(): Promise<DaemonBed> {
   const b = shared!
-  await b.block(false)
-  await b.allow(true)
+  await b.may('full')
   return b
 }
 async function echoServer(): Promise<number> {
@@ -332,7 +331,7 @@ describe.skipIf(!unix)('the system ssh against the endpoint', () => {
     await until(async () => (await readFile(pidFile, 'utf8').catch(() => '')).length > 0, 20_000)
     const pid = Number((await readFile(pidFile, 'utf8')).trim())
     expect(await alive(pid)).toBe(true)
-    await b.block(true)
+    await b.may('off')
     await until(async () => !(await alive(pid)), 15_000)
     const refused = await b.tool('ssh', ['mousse-owner', 'echo unreachable'])
     expect(refused.code).not.toBe(0)

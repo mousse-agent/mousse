@@ -225,6 +225,7 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       })
       const remote = new RemoteBrowsers({
         whose: 'bot',
+        computer: (node) => ({ node, name: 'fixture' }),
         open: () => link.outbound.open('mousse.botview'),
         call: (_, row, p) => row === 'bots.browser.hold'
           ? views.hold(there, 'fixture', p.viewId as string, p.request as Parameters<typeof views.hold>[3])

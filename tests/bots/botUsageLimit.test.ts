@@ -167,7 +167,7 @@ describe('work a usage limit stopped', () => {
     const until = new Date(f.clock.now + HOUR).toISOString()
     const { workId } = await work()
     await limitedOut(workId, until)
-    expect(await f.bots.service.workStop(botId, workId)).toEqual({ stopped: true })
+    expect(await f.bots.service.workStop(botId, workId, 'local')).toEqual({ stopped: true })
     f.limited.clear()
     await f.tickSchedules(new Date(Date.parse(until) + 60_000))
     expect(f.store.activation(workId)).toMatchObject({ status: 'cancelled' })

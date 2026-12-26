@@ -17,6 +17,7 @@ import { portableRepository } from '../../src/mms/bridge/dispatch'
 import type { EngineCaller } from '../../src/mms/net/contracts'
 import { canonicalJson } from '../../src/mms/net/sync/codec'
 import { parseUsageHistory } from '../../src/renderer/lib/usageHistoryDevices'
+import { letThem, peopleOf } from '../access/people'
 import { eventually, pairProfiles, type Pair } from './checks/harness'
 
 const codeOf = async (work: Promise<unknown>): Promise<unknown> =>
@@ -202,18 +203,16 @@ describe('the Hub over an engine pairing', () => {
     }
   }, 60_000)
 
-  it('allows usage history for view-only pairings and refuses blocked pairings', async () => {
-    const again = () => pair.fabric.connect(pair.callerComputer, pair.ownerOnCaller)
-    await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, work: false })
+  it('answers usage history to somebody with Full, and to nobody below that', async () => {
     try {
-      await again()
       const reply = await hub('usageHistory', { target, range: '24h', timeZone: 'UTC' })
       expect(parseUsageHistory(reply).range).toBe('24h')
-      await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, blocked: true })
-      expect(await codeOf(hub('usageHistory', { target, range: '24h', timeZone: 'UTC' }))).toBe('computer_forbidden')
+      for (const level of ['read', 'off'] as const) {
+        letThem(peopleOf(pair.owner), pair.callerOnOwner, level)
+        expect(await codeOf(hub('usageHistory', { target, range: '24h', timeZone: 'UTC' })), level).toBe('computer_forbidden')
+      }
     } finally {
-      await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, work: true, blocked: false })
-      await again()
+      letThem(peopleOf(pair.owner), pair.callerOnOwner, 'full')
     }
   }, 60_000)
 
@@ -356,18 +355,14 @@ describe('the Hub over an engine pairing', () => {
       pair.caller.netEngine.client(target).rpc('bridge.access.mine', {}, { id: newId('rpc'), deadlineMs: 10_000 })
 
     it('answers what this computer lets the pairing do', async () => {
-      expect(await ask()).toMatchObject({ v: 1, blocked: false, threads: true, work: true })
-      // Each change moves the pairing's role, which ends its connection; it connects again.
-      const again = () => pair.fabric.connect(pair.callerComputer, pair.ownerOnCaller)
-      await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, work: false })
+      expect(await ask()).toMatchObject({ v: 1, level: 'full' })
+      letThem(peopleOf(pair.owner), pair.callerOnOwner, 'read')
       try {
-        await again()
-        expect(await ask()).toMatchObject({ v: 1, threads: true, work: false })
+        expect(await ask()).toMatchObject({ v: 1, level: 'read', isMe: false })
       } finally {
-        await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, work: true })
-        await again()
+        letThem(peopleOf(pair.owner), pair.callerOnOwner, 'full')
       }
-      expect(await ask()).toMatchObject({ work: true })
+      expect(await ask()).toMatchObject({ level: 'full' })
     })
 
     it('refuses a stale grant', () => {

@@ -77,7 +77,7 @@ async function scheduled(by: 'a webhook' | 'its time'): Promise<Turn> {
 
 /** A run of thread `threadId`: `actor`'s message, or the owner's own. */
 async function threadRun(threadId: string, id: string, actor?: AgentActor): Promise<Ran> {
-  const sent = await f.runs.dispatch({ kind: 'send', threadId, clientRequestId: id, source: actor ? 'mcp' : 'gui', ...(actor ? { actor } : {}) })
+  const sent = await f.runs.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: id, source: actor ? 'mcp' : 'gui', ...(actor ? { actor } : {}) })
   if (sent.status !== 'accepted') throw new Error(sent.reason)
   f.runs.markStarting(sent.runId)
   f.runs.markRunning(sent.runId)
@@ -128,7 +128,7 @@ const WAYS: Array<[way: string, take: (turn: Turn) => Promise<Ran>, otherwise?: 
     const { activationId } = turn.payload
     const { questionIds = [] } = f.bots.tools.questions!.ask(pip, activationId, [DEFAULT_A])
     await finish(f, turn.payload, 'completed', { text: 'I asked.' })
-    await f.bots.skipQuestion(pip, questionIds[0]!)
+    await f.bots.skipQuestion(pip, questionIds[0]!, 'local')
     await flush()
     return ran(await start(f, activationId, 2))
   }],
@@ -154,7 +154,7 @@ const WAYS: Array<[way: string, take: (turn: Turn) => Promise<Ran>, otherwise?: 
     // That computer knows only what the bot's message told it (`RoutedAgentMark.webhookRooted`).
     const said = f.bots.tools.webhookRun!(turn.payload.runId) ? { webhookRooted: true as const } : {}
     await finish(f, turn.payload, 'completed', { text: 'Started a thread.' })
-    await f.bots.threadMessage(pip, threadId, { message: 'Which branch?', title: 'Fix it', requestKey: 'r1', ...said, device: { limit: 'full', node: LAPTOP } })
+    await f.bots.threadMessage(pip, threadId, { message: 'Which branch?', title: 'Fix it', requestKey: 'r1', ...said, device: { node: LAPTOP } })
     return ran(await chatTurn(pip, 'threadmsg:'))
   }],
   ['another bot it messaged', async (turn) => ran(await tellsRex(turn))],
@@ -172,7 +172,7 @@ const WAYS: Array<[way: string, take: (turn: Turn) => Promise<Ran>, otherwise?: 
     const told = await tellsRex(turn)
     const { questionIds = [] } = f.bots.tools.questions!.ask(rex, told.payload.activationId, [DEFAULT_A])
     await finish(f, told.payload, 'completed', { text: 'I asked.' })
-    await f.bots.skipQuestion(rex, questionIds[0]!)
+    await f.bots.skipQuestion(rex, questionIds[0]!, 'local')
     const limited = await chatTurn(rex, 'question:')
     await finish(f, limited.payload, 'failed', { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 3_600_000).toISOString() } })
     f.limited.clear()
@@ -202,7 +202,7 @@ describe('a bot\'s run and the owner\'s actions', () => {
   })
 
   it.each([['webhook', 'started_by_webhook'], ['bot', 'done']] as const)('a message of another computer\'s bot, sent on a %s\'s chain: %s', async (origin, outcome) => {
-    await f.bots.receiveBotMessage({ botId: rex, from: { node: LAPTOP, botId: 'far', name: 'Far', chain: 1 }, message: 'Look into it.', messageId: 'm1', device: { limit: 'full', node: LAPTOP }, origin })
+    await f.bots.receiveBotMessage({ botId: rex, from: { node: LAPTOP, botId: 'far', name: 'Far', chain: 1 }, message: 'Look into it.', messageId: 'm1', device: { node: LAPTOP }, origin })
     expect(await setsTheme(ran(await chatTurn(rex, 'botmsg:')))).toBe(outcome)
   })
 

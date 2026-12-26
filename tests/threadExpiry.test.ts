@@ -122,7 +122,7 @@ describe('thread expiry', () => {
     const root = mms.threads.createThread('Root', undefined, undefined, { started: true })
     const child = mms.threads.createThread('Mac helper', undefined, undefined, { lineage: { parentThreadId: root.id, rootThreadId: root.id, relationship: 'subagent' } })
     const engine = (mms.orchestrator as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine
-    engine.remoteExpiry.track({ childThreadId: child.id, rootThreadId: root.id, node: 'node-mac', expiresAt: null, stopsRun: false })
+    engine.remoteExpiry.track({ childThreadId: child.id, rootThreadId: root.id, node: 'node-mac', expiresAt: null, stopsRun: false, starter: 'local' })
     engine.remoteExpiry.setRemoteThread(child.id, 'far-thread-1')
     const expiresAt = new Date(Date.now() + 3_600_000).toISOString()
     await gui('threads.setExpiry', { threadId: root.id, expiresAt, stopsRun: true })

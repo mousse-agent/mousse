@@ -1454,7 +1454,7 @@ export class ToolRegistry {
     if (!homes || declared.here || turn.definition) return { args: declared.args }
     const bot = turn.bot
     if (bot && (bot.turnRefusals?.has(running.name) || bot.allows?.({ kind: 'app', tool: running.name, args: declared.args }) !== true)) return { args: declared.args }
-    return locatedThreadArgs(name, declared, caller.threadId, homes)
+    return locatedThreadArgs(name, declared, caller, homes)
   }
 
   /** `callAdmitted` once the call is its variant. */

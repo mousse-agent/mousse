@@ -17,6 +17,11 @@ import type { SpokenSentence } from './unheard'
 
 export interface StreamingSpeaker {
   append: (markdown: string, kind?: 'text' | 'tool' | 'synthetic') => void
+  /**
+   * The message being read says `markdown` now, in place of all of it given since it began here. What the voice was not
+   * given yet of the old words is dropped. False, with nothing kept, when the new ones do not begin with what it was given.
+   */
+  rewrite: (markdown: string) => boolean
   setHighlightKey?: (key: string | null) => void
   finish: () => void
   abort: () => void
@@ -190,6 +195,25 @@ function safeStreamingSlice(markdown: string): string {
     cut -= 1
   }
   return cut < markdown.length ? markdown.slice(0, cut) : markdown
+}
+
+/**
+ * Where `text` goes on after the words of `said`, however much white space is between them; -1 when it begins otherwise.
+ * An indent after a line break stays, as it can make what follows code.
+ */
+function endOfSaid(text: string, said: string): number {
+  const words = said.split(/\s+/).filter(Boolean)
+  if (!words.length) return 0
+  let at = 0
+  for (const [index, word] of words.entries()) {
+    const gap = text.slice(at).search(/\S|$/)
+    if ((index > 0 && gap === 0) || !text.startsWith(word, at + gap)) return -1
+    at += gap + word.length
+  }
+  // The last word may go on as another one ("cart", "carton"; "3", "3.5"): it must end where it did.
+  const rest = text.slice(at)
+  if (!/^(?:$|\s|[^\p{L}\p{N}\s]+(?:\s|$))/u.test(rest)) return -1
+  return at + /^(?:(?:[ \t]*\r?\n)+|[ \t]*)/.exec(rest)![0].length
 }
 
 async function* piecesFrom(stream: ReadableStream<SpeechPiece>, signal: AbortSignal): AsyncGenerator<SpeechPiece> {
@@ -448,6 +472,21 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       }
       markdown += delta
       read(delta)
+    },
+    rewrite: (next) => {
+      if (finished || session.signal.aborted) return false
+      // Nothing of the old words was said: they do not decide the language of the new ones.
+      if (!spokenAny) lockedEnglish = undefined
+      const start = endOfSaid(next, markdown.slice(0, blockStart))
+      const text = start < 0 ? '' : markdownToSpeechSentences(safeStreamingSlice(next.slice(start)), {
+        english: lockedEnglish, capabilities, previousSpokenText: lastHumanProse, listContinues
+      }).map((sentence) => sentence.text).join(' ')
+      const goesOn = start >= 0 && text.startsWith(emittedText) && endOfSaid(text, emittedText) >= 0
+      markdown = goesOn ? next : ''
+      blockStart = goesOn ? start : 0
+      parsedTo = 0
+      if (goesOn) read(next)
+      return goesOn
     },
     setHighlightKey: (nextKey) => {
       activeHighlightKey = nextKey

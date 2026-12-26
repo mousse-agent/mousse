@@ -2,7 +2,9 @@ import type { DeviceAccess } from '../../../../shared/netEngine/deviceAccess'
 import type { RemoteLink } from '../../../../shared/bridge/remoteDevices'
 import type { NetEngineDirectMiss, NetEngineStatus } from '../../../../shared/netEngine/local'
 import { lastSeenLabel } from '../../../lib/netDevices'
-import { levelName } from './accessWords'
+import { LEVEL_WORDS } from '../../../lib/people'
+import { levelThere } from '../../../lib/levelThere'
+import type { Level } from '../../../../shared/people'
 import type { DeviceView } from './deviceView'
 import { HERE, type Place } from './place'
 import type { PairWay } from '../../../../shared/netEngine/pairWays'
@@ -11,15 +13,15 @@ type Miss = NonNullable<RemoteLink['directMisses']>[number]
 
 /** Both ways of a device's access, each case as the page knows it (`deviceAccess`). */
 function accessLines({ there, here }: DeviceAccess, place: Place): string[] {
-  const said = (level: Parameters<typeof levelName>[0] | undefined) => (level ? levelName(level) : 'not known')
+  const said = (level: Level | undefined) => (level ? LEVEL_WORDS[level] : 'not known')
   return [
     ...(there
       ? [
-          `${place.start} on it: ${there.kind === 'level' ? said(there.level) : there.kind === 'reading' || there.kind === 'offline' ? `${there.kind}, last ${said(there.last)}` : there.kind === 'off' ? 'no computer works there' : there.why}` +
-            (there.ask.state === 'none' ? '' : `, asked for ${levelName(there.ask.level)}: ${there.ask.state}`)
+          `${place.start} on it: ${there.kind === 'unavailable' ? there.why : `${there.kind === 'level' ? '' : `${there.kind}, last `}${said(levelThere(there))}`}` +
+            (there.ask.state === 'none' ? '' : `, asked for ${said(there.ask.level)}: ${there.ask.state}`)
         ]
       : []),
-    `It on ${place.name}: ${said(here.level)}${here.kept ? ` (kept: ${said(here.kept)})` : ''}`
+    `It on ${place.name}: ${said(here.level)}`
   ]
 }
 
@@ -181,7 +183,7 @@ export function publicReport(view: DeviceView, page: Reporter, now: number): str
   const hide = (names: Array<string | undefined>, words: string) => {
     for (const name of names) if (name?.trim()) said.set(name.trim().toLowerCase(), words)
   }
-  if (page.place.other) hide([page.place.name], HERE.name)
+  if (page.place.node) hide([page.place.name], HERE.name)
   hide([view.name, view.realName, view.row?.name, view.row?.realName], 'the other device')
   const report = connectionReport(view, page, { addresses: false, now })
   if (!said.size) return report

@@ -74,7 +74,7 @@ async function withBot() {
 describe('round 2: the trash cancels bot work only when it is accepted', () => {
   it('replaying an old, completed trash after a restore leaves new work alone', async () => {
     const { services, bots, activation, home } = await withBot()
-    await bots.stop(activation.id)
+    await bots.stop(activation.id, 'local')
     await services.trashThread(home, 'first-trash')
     await services.restoreThread(home, 'restore')
     const next = await bots.activate({ botId: 'review-bot', input: 'new', clientRequestId: 'two' })
