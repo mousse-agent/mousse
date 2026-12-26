@@ -4941,6 +4941,7 @@ export function registerGuiIpc(
   app.on('will-quit', () => nativeListeners.dispose())
   registerHandler('dictation:nativeOpen', (event, modelId: unknown) => nativeListeners.open(event.sender, modelId))
   registerHandler('dictation:nativeListen', (event, id: unknown, request: NativeListenRequest) => nativeListeners.listen(event.sender, id, request))
+  registerHandler('dictation:nativeCancel', (event, id: unknown) => nativeListeners.cancel(event.sender, id))
   registerHandler('dictation:nativeClose', (event, id: unknown) => nativeListeners.close(event.sender, id))
   registerHandler('dictation:localModels', () => localSttModels.list())
   registerHandler('dictation:downloadLocalModel', (_e, modelId: string) => localSttModels.download(modelId))

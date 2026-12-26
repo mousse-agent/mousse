@@ -1843,6 +1843,8 @@ const api = {
     nativeOpen: (modelId: LocalSttModelId): Promise<NativeListenerOpened> => invoke('dictation:nativeOpen', modelId),
     /** The tokens of one piece of speech; rejects when the engine ended. */
     nativeListen: (id: number, request: NativeListenRequest): Promise<NativeListenResult> => invoke('dictation:nativeListen', id, request),
+    /** Stops what the engine hears for this id at once; that resolves as cancelled, and the model stays loaded. */
+    nativeCancel: (id: number): Promise<void> => invoke('dictation:nativeCancel', id),
     /** Lets go of the engine; what it was hearing for this id stops at once. */
     nativeClose: (id: number): Promise<void> => invoke('dictation:nativeClose', id),
     /** Transcript of at most PROVIDER_STT_MAX_BYTES of recorded audio, made with a provider's model. */
