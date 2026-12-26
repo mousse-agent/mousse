@@ -60,7 +60,10 @@ describe('the ways to a device, changed from another computer', () => {
     answers.mockRestore()
     // Asked again where it is done.
     give(mac, pcThere, 'read')
-    await expect(host().change(pcThere, { device: deskThere, do: 'off', way: 'tunnel' })).rejects.toMatchObject({ details: { reason: 'read_only' } })
+    const route = vi.spyOn(mac.mms.netEngine, 'chooseRoute')
+    for (const change of [{ do: 'off', way: 'tunnel' }, { do: 'use', way: 'tunnel' }, { do: 'automatic' }, { do: 'retry' }])
+      await expect(host().change(pcThere, { device: deskThere, ...change }), change.do).rejects.toMatchObject({ details: { reason: 'read_only' } })
+    expect(route).not.toHaveBeenCalled()
     expect(addresses(deskThere)).toEqual(expect.arrayContaining([TAILNET, TUNNEL]))
   }, 60_000)
 
