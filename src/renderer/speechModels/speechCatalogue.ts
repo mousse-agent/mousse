@@ -107,7 +107,7 @@ export function speechComputers(devices: readonly Device[]): SpeechComputer[] {
 
 /** A model's name, and its maker where OpenRouter writes "Maker: Name (free)"; the price column says what is free. */
 function splitMaker(providerId: string, label: string): { name: string; maker?: string } {
-  const at = providerId === 'openrouter' ? label.indexOf(': ') : -1
+  const at = ['openrouter', 'speech-openrouter', 'speech-vercel'].includes(providerId) ? label.indexOf(': ') : -1
   return at > 0 ? { name: label.slice(at + 2).replace(/ \(free\)$/, ''), maker: label.slice(0, at) } : { name: label }
 }
 

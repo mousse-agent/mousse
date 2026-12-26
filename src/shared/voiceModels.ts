@@ -1,3 +1,4 @@
+import { isSpeechProvider } from './speechProviders'
 import { PROVIDER_STT_MAX_BYTES } from './dictation'
 
 /**
@@ -156,7 +157,7 @@ export function firstChatModel<T extends { id: string; speech?: true }>(models: 
 
 /** Providers whose own list says what each model does: OpenRouter, and every address the person added. */
 export function listsItsVoiceModels(providerId: string): boolean {
-  return providerId === 'openrouter' || providerId.startsWith('local-')
+  return isSpeechProvider(providerId) || providerId === 'openrouter' || providerId.startsWith('local-')
 }
 
 const told = new Map<string, VoiceAbility>()

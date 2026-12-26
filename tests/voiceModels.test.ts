@@ -582,3 +582,73 @@ describe('a choice saved earlier', () => {
     expect(loadReadAloudSelection(PROFILE)).toBeNull()
   })
 })
+
+describe('speech-only connections', () => {
+  // Hand-authored responses for the REST formats. No provider account or network is used.
+  it.each([
+    ['cartesia', 'api.cartesia.ai', '/stt', '/tts/bytes'],
+    ['deepgram', 'api.deepgram.com', '/v1/listen', '/v1/speak'],
+    ['elevenlabs', 'api.elevenlabs.io', '/v1/speech-to-text', '/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb'],
+    ['groq', 'api.groq.com', '/openai/v1/audio/transcriptions', '/openai/v1/audio/speech'],
+    ['inworld', 'api.inworld.ai', null, '/tts/v1/voice'],
+    ['mistral', 'api.mistral.ai', '/v1/audio/transcriptions', '/v1/audio/speech'],
+    ['openai', 'api.openai.com', '/v1/audio/transcriptions', null],
+    ['openrouter', 'openrouter.ai', '/api/v1/audio/transcriptions', '/api/v1/audio/speech'],
+    ['together', 'api.together.ai', '/v1/audio/transcriptions', '/v1/audio/speech'],
+    ['vercel', 'ai-gateway.vercel.sh', '/v4/ai/transcription-model', '/v4/ai/speech-model'],
+    ['xai', 'api.grok.com', '/v1/stt', '/v1/tts']
+  ] as const)('sends only the selected audio or text to %s, with its own credentials', async (id, host, listen, speak) => {
+    const providerId = `speech-${id}`
+    if (id === 'openrouter') vi.spyOn(service, 'refreshVoices').mockResolvedValue()
+    await service.setSpeechKey(providerId, 'fixture')
+    const models = service.voiceModels([])
+    const input = models.find((model) => model.can.listen)
+    const output = models.find((model) => model.can.speak)
+    expect(Boolean(input)).toBe(Boolean(listen))
+    expect(Boolean(output)).toBe(Boolean(speak))
+    const check = (url: unknown, init: RequestInit | undefined, path: string | null) => {
+      const dest = new URL(String(url))
+      expect(dest.origin + dest.pathname).toBe(`https://${host}${path}`)
+      expect(init?.redirect).toBe('manual')
+      const headers = new Headers(init?.headers)
+      if (id === 'elevenlabs') expect(headers.get('xi-api-key')).toBe('fixture')
+      else expect(headers.get('authorization')).toBe(id === 'deepgram' ? 'Token fixture' : id === 'inworld' ? 'Basic fixture' : 'Bearer fixture')
+    }
+    const audio = new Uint8Array([1, 2, 3])
+    if (input) {
+      const transcript = await service.transcribeAudio({ providerId, modelId: input.modelId, audio, mimeType: 'audio/webm;codecs=opus' }, async (url, init) => {
+        check(url, init, listen)
+        if (id === 'vercel') {
+          expect(new Headers(init?.headers).get('ai-model-id')).toBe(input.modelId)
+          expect(JSON.parse(String(init?.body))).toEqual({ audio: 'AQID', mediaType: 'audio/webm' })
+        } else if (id === 'deepgram') {
+          expect(await (init?.body as Blob).bytes()).toEqual(audio)
+          return Response.json({ results: { channels: [{ alternatives: [{ transcript: ' Hello ' }] }] } })
+        } else {
+          const form = init?.body as FormData
+          expect(form.get(id === 'elevenlabs' ? 'model_id' : 'model')).toBe(input.modelId)
+          expect(await (form.get('file') as File).bytes()).toEqual(audio)
+        }
+        return Response.json({ text: ' Hello ' })
+      })
+      expect(transcript.text).toBe('Hello')
+    }
+    if (output) {
+      const result = await service.synthesizeSpeech({ providerId, modelId: output.modelId, text: 'Hello' }, async (url, init) => {
+        check(url, init, speak)
+        const body = JSON.parse(String(init?.body))
+        expect(body.text ?? body.input ?? body.transcript).toBe('Hello')
+        if (id === 'vercel') {
+          expect(new Headers(init?.headers).get('ai-model-id')).toBe(output.modelId)
+          expect(body.outputFormat).toBe('mp3')
+          return Response.json({ audio: 'AQID' })
+        }
+        if (id === 'inworld') return Response.json({ audioContent: 'AQID' })
+        if (id === 'mistral') return Response.json({ audio_data: 'AQID' })
+        return new Response(audio)
+      })
+      expect([...result.audio]).toEqual([1, 2, 3])
+      expect(result.mimeType).toBe(['cartesia', 'groq'].includes(id) ? 'audio/wav' : 'audio/mpeg')
+    }
+  })
+})

@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDictationStore } from '../../src/renderer/dictation/dictationStore'
 import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { useSpeechPreferences } from '../../src/renderer/speech/speechPreferences'
-import { takePendingAddProvider, takePendingSettingsRequest } from '../../src/renderer/lib/settingsNavigation'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { priceText } from '../../src/renderer/speechModels/modelColumns'
 import type { VoiceModel } from '../../src/shared/voiceModels'
@@ -315,13 +314,19 @@ describe('Browse all models', () => {
     expect(titled.filter((entry) => !entry.closest('[data-tooltip-placement]'))).toEqual([])
   })
 
-  it('opens Add provider in Settings, Providers', async () => {
+  it.each(['dictation', 'readAloud'] as const)('never carries a key typed for one %s provider to another', async (kind) => {
     await openPage()
-    await opened()
+    await opened(kind)
+    const picker = dialog()
+    const choose = (name: string) => click([...picker!.querySelectorAll('button')].find((button) => button.textContent === name))
     await click(place('Connect provider'))
-    expect(dialog()).toBeNull()
-    expect(useAppStore.getState().settingsOpen).toBe(true)
-    expect(takePendingSettingsRequest()?.section).toBe('providers')
-    expect(takePendingAddProvider()).toEqual({ andReturn: false })
+    await choose('ElevenLabs')
+    await type(search(), 'fixture-eleven-key')
+    await click(place('Connect provider'))
+    await choose('Vercel AI Gateway')
+    expect(dialog()).toBe(picker)
+    expect(search().type).toBe('password')
+    expect(search().value).toBe('')
+    expect(useAppStore.getState().settingsOpen).toBe(false)
   })
 })
