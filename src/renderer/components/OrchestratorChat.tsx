@@ -146,7 +146,7 @@ import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, nothingToForkLine, readableError, sendErrorLine } from '../lib/errorText'
 import { openConnectAi, openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
-import { dismissToastByKey, showToast, useToastObstruction } from './ui/Toast'
+import { dismissToastByKey, showToast } from './ui/Toast'
 import { failureTone } from '../lib/actionToast'
 import { isComputerUnreached } from '../../shared/bridge/computerErrors'
 import { editablePrompt, PromptUndoNotice } from './PromptUndoControls'
@@ -929,8 +929,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }
   const pendingRequestId = pendingQuestions?.requestId
   const inputAreaRef = useRef<HTMLDivElement>(null)
-  // Toasts sit above the composer: one over Stop opens under the pointer that pressed it, and a hovered toast stays.
-  useToastObstruction(inputAreaRef)
   const chatRef = useRef<HTMLDivElement>(null)
   const keysInPane = useCallback(() => {
     const focused = document.activeElement
@@ -3045,7 +3043,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const composerHeld = firstSendShown && workspacePending
   const composerSendBlocked = preparingSends.has(workspacePendingKey(profileId, activeThreadId))
     ? 'Preparing message…'
-    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : noAi ? 'Connect an AI first' : null)
+    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : null)
   // A file the message can't take is refused as it is attached, with a line naming it above the composer.
   const attachRules = useMemo(() => ({ remote: Boolean(remoteNode), onRefused: setSendError }), [remoteNode])
   const newThreadKey = `${profileId}:${activeThreadId ?? '__blank__'}`
@@ -3351,6 +3349,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               onAttachedFilesChange={setAttachedFiles}
               attachmentStatus={preparation.statuses}
               sendBlocked={composerHeld ? null : composerSendBlocked}
+              noAi={noAi && !composerHeld}
               attachRules={attachRules}
               messageLimit={MMS_PROTOCOL_MAX_TEXT_LENGTH}
               voiceMessages={composerHeld ? NO_VOICE_MESSAGES : voiceMessages}

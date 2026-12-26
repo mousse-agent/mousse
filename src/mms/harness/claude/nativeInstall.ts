@@ -1,5 +1,6 @@
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { chmod, mkdir, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { InstallProgress } from '../driver'
 import type { InstanceEnv } from '../env'
@@ -71,4 +72,16 @@ export async function installClaudeCode(options: ClaudeInstallOptions): Promise<
     // Windows keeps the file of a program that has just ended for a moment.
     await rm(staging, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => undefined)
   }
+}
+
+/**
+ * The Claude Code just installed, when `runs` (the executable an entry runs without it) is another one, such as a broken
+ * copy that comes earlier on PATH: the entry is then set to the installed one, or its Install would change nothing.
+ */
+export function installedInstead(runs: string | undefined, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string | undefined {
+  const home = (platform === 'win32' ? env.USERPROFILE : env.HOME) || homedir()
+  const installed = join(home, '.local', 'bin', platform === 'win32' ? 'claude.exe' : 'claude')
+  if (!existsSync(installed)) return undefined
+  const real = (path: string) => { try { return realpathSync(path) } catch { return path } }
+  return runs !== undefined && real(runs) === real(installed) ? undefined : installed
 }

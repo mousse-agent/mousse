@@ -484,12 +484,11 @@ describe('Set up Mousse', () => {
     const pause = vi.spyOn(video, 'pause').mockImplementation(() => {})
     const chapter = (label: string) => page()!.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
     for (const [label, from, until] of [
-      ['Create a bot', 2, 4.5],
-      ['Give Mira a role', 6.72, 10],
-      ['Choose an AI', 10, 12.5],
-      ['Review access', 12.52, 15],
-      ['Send the notes', 17.68, 20],
-      ['Check the draft', 21.04, 27]
+      ['Create a bot', 4.5, 5.5],
+      ['Give Mira a role', 10.3, 11.6],
+      ['Check the model', 13.2, 14.6],
+      ['Send the notes', 21.2, 22.4],
+      ['Check the draft', 24.2, 29.5]
     ] as const) {
       await act(async () => chapter(label).click())
       expect(video.currentTime).toBeGreaterThanOrEqual(from)
@@ -498,7 +497,7 @@ describe('Set up Mousse', () => {
       const detail = document.getElementById(chapter(label).getAttribute('aria-describedby')!)!
       expect(page()?.querySelector('.onb-caption')?.textContent).toBe(detail.textContent)
     }
-    expect(pause).toHaveBeenCalledTimes(6)
+    expect(pause).toHaveBeenCalledTimes(5)
     await act(async () => {
       video.currentTime = 0
       video.dispatchEvent(new Event('timeupdate'))

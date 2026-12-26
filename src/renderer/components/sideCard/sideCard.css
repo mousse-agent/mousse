@@ -1,7 +1,6 @@
 /* Thread side card: a floating card on the right of the full-width thread view. */
 
 .sidebar {
-  --side-card-width: 296px;
   /* The gap between the card and the conversation column. */
   --side-card-gutter: 12px;
   /* The card sits flush with the pane's top and right edges. */
