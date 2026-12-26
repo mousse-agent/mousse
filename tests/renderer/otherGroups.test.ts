@@ -8,11 +8,11 @@ const settle = () => vi.advanceTimersByTimeAsync(0)
 
 function setup() {
   let held = false
-  const watch = vi.fn(async (_id: string, _channels: string[]): Promise<unknown> => ({}))
+  const watch = vi.fn(async (_id: string, _channels: string[]): Promise<object> => ({}))
   const read = vi.fn(async (groupId: string) => ({ groupId }) as GroupInfo)
   const unwatch = vi.fn()
   const show = vi.fn()
-  const others = otherGroups({ watch, read, unwatch, show, held: () => held })
+  const others = otherGroups({ watch, note: () => {}, read, unwatch, show, held: () => held })
   return { others, watch, read, unwatch, show, hold: (now: boolean) => (held = now) }
 }
 beforeEach(() => void vi.useFakeTimers())
@@ -35,7 +35,7 @@ it('watches each listed Group but the shown one, reads each once, and asks nothi
 
 it('sends one request at a time, and none while the shown Group starts', async () => {
   const t = setup()
-  const first = Promise.withResolvers<unknown>()
+  const first = Promise.withResolvers<object>()
   t.watch.mockReturnValueOnce(first.promise)
   t.hold(true)
   t.others.follow([group('a'), group('b')], null)
