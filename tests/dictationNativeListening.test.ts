@@ -1,0 +1,258 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MAX_LISTENERS_PER_OWNER, NativeListeners, type NativeListenersOptions } from '../src/main/dictation/NativeListeners'
+import type { NativeTtsOwner } from '../src/main/readAloud/NativeTtsSlots'
+import { listenFrame, loadListenerFrame } from '../src/main/readAloud/voiceEngineProtocol'
+import { createCohereEngine } from '../src/renderer/dictation/cohereEngine'
+import { serveNativeListening } from '../src/renderer/dictation/nativeListening'
+import { COHERE_TRANSCRIBE_2_NANO, type NativeListenRequest } from '../src/shared/dictation'
+
+const wasm = vi.hoisted(() => vi.fn(async () => 'from WebAssembly'))
+vi.mock('../src/renderer/dictation/cohereRecognizer', () => ({
+  loadCohereText: async () => ({ frontend: { bins: 2 }, tokenizer: null }),
+  cohereFeatures: (samples: Float32Array) => ({ data: new Float32Array(6), frames: 3, valid: samples.length ? 2 : 0 }),
+  detokenizeCohere: (_tokenizer: unknown, ids: number[]) => `native ${ids.join(' ')}`,
+  recognizeCohere: wasm
+}))
+
+const settle = async (): Promise<void> => {
+  for (let index = 0; index < 10; index++) await new Promise((resolve) => setImmediate(resolve))
+}
+const SPEECH: NativeListenRequest = { features: new Float32Array(6), bins: 2, frames: 3, valid: 2, prompt: [7], eosTokenId: 3, maxTokens: 512 }
+
+/** An engine process a test answers by hand, in the engine's frames (native/voice-engine/src/protocol.rs). */
+class FakeEngine {
+  static all: FakeEngine[] = []
+  kinds: number[] = []
+  ids: number[] = []
+  killed = false
+  private data: (chunk: Uint8Array) => void = () => undefined
+  exit: () => void = () => undefined
+  constructor() { FakeEngine.all.push(this) }
+  write(bytes: Uint8Array): void {
+    this.kinds.push(bytes[4])
+    if (bytes[4] === 6) this.ids.push(new DataView(bytes.buffer).getUint32(5, true))
+  }
+  onData(listener: (chunk: Uint8Array) => void): void { this.data = listener }
+  onExit(listener: () => void): void { this.exit = listener }
+  kill(): void { this.killed = true }
+  answer(kind: number, id?: number, numbers: number[] = []): void {
+    const values = id === undefined ? [] : [id, ...numbers]
+    const out = new Uint8Array(5 + values.length * 4)
+    const view = new DataView(out.buffer)
+    view.setUint32(0, 1 + values.length * 4, true)
+    out[4] = kind
+    values.forEach((value, index) => view.setUint32(5 + index * 4, value, true))
+    this.data(out)
+  }
+}
+
+class Owner {
+  gone = false
+  readonly on = vi.fn((event: string, listener: (details?: unknown) => void) => { this.handlers[event] = listener })
+  readonly handlers: Record<string, (details?: unknown) => void> = {}
+  constructor(readonly id: number) {}
+  isDestroyed(): boolean { return this.gone }
+  send(): void {}
+}
+const owner = (id = 1): Owner & NativeTtsOwner => new Owner(id) as Owner & NativeTtsOwner
+
+function listeners(options: Partial<NativeListenersOptions> = {}): NativeListeners {
+  FakeEngine.all = []
+  return new NativeListeners({ enabled: true, spawn: () => new FakeEngine(), model: () => COHERE_TRANSCRIBE_2_NANO, filePath: async (_id, path) => path, threads: 4, ...options })
+}
+async function opened(native: NativeListeners, by: NativeTtsOwner): Promise<{ id: number; engine: FakeEngine }> {
+  const opening = native.open(by, 'cohere')
+  await settle()
+  const engine = FakeEngine.all.at(-1)!
+  engine.answer(1)
+  return { id: await opening, engine }
+}
+
+afterEach(() => { vi.unstubAllGlobals(); wasm.mockClear() })
+
+describe('the native speech engine in main', () => {
+  it('has one engine for all windows, and each gets its own words in turn', async () => {
+    const native = listeners()
+    const [me, other] = [owner(1), owner(2)]
+    const mine = native.open(me, 'cohere')
+    const theirs = native.open(other, 'cohere')
+    await settle()
+    expect(FakeEngine.all).toHaveLength(1)
+    const [engine] = FakeEngine.all
+    engine.answer(1)
+    const [first, second] = [native.listen(me, await mine, SPEECH), native.listen(other, await theirs, SPEECH)]
+    await settle()
+    // The second piece waits here, not in the engine.
+    expect(engine.ids).toHaveLength(1)
+    engine.answer(6, engine.ids[0], [40, 41])
+    expect(await first).toEqual({ tokens: [40, 41] })
+    // An answer that comes twice is not taken for the next piece's.
+    engine.answer(6, engine.ids[0], [1])
+    engine.answer(4, engine.ids[1])
+    expect(await second).toEqual({ error: 'The speech engine could not hear this' })
+  })
+
+  it('starts nothing unless it was turned on, and gives another window no access', async () => {
+    await expect(listeners({ enabled: false }).open(owner(), 'cohere')).rejects.toThrow('off')
+    expect(FakeEngine.all).toHaveLength(0)
+    const native = listeners()
+    const { id, engine } = await opened(native, owner(1))
+    expect(() => native.listen(owner(2), id, SPEECH)).toThrow('not open')
+    expect(() => native.close(owner(2), id)).toThrow('not open')
+    expect(engine.killed).toBe(false)
+  })
+
+  it.each([
+    ['reloads', (me: Owner) => me.handlers['did-start-navigation']({ isMainFrame: true, isSameDocument: false })],
+    ['closes', (me: Owner) => me.handlers.destroyed()]
+  ])('stops only the pieces of a window that %s, and ends with the last window', async (_name, leave) => {
+    const native = listeners()
+    const [me, other] = [owner(1), owner(2)]
+    const { id, engine } = await opened(native, me)
+    const theirs = await native.open(other, 'cohere')
+    const running = native.listen(me, id, SPEECH)
+    const queued = native.listen(me, id, SPEECH)
+    const next = native.listen(other, theirs, SPEECH)
+    await settle()
+    leave(me)
+    await expect(running).rejects.toThrow('window closed')
+    await expect(queued).rejects.toThrow('window closed')
+    expect([engine.killed, engine.kinds.at(-1)]).toEqual([false, 3])
+    // The other window's piece goes once the engine let go of the stopped one, even if that had just finished.
+    expect(engine.ids).toHaveLength(1)
+    engine.answer(6, engine.ids[0], [9])
+    engine.answer(6, engine.ids[1], [5])
+    expect(await next).toEqual({ tokens: [5] })
+    leave(other)
+    expect(engine.killed).toBe(true)
+  })
+
+  it.each([
+    ['crashes', (engine: FakeEngine) => engine.exit()],
+    ['sends rubbish', (engine: FakeEngine) => engine.answer(99)]
+  ])('tells every window when the engine %s, and starts a new one for the next', async (_name, happen) => {
+    const native = listeners()
+    const [me, other] = [owner(1), owner(2)]
+    const { id, engine } = await opened(native, me)
+    const theirs = await native.open(other, 'cohere')
+    const waiting = [native.listen(me, id, SPEECH), native.listen(other, theirs, SPEECH)]
+    await settle()
+    happen(engine)
+    for (const piece of waiting) await expect(piece).rejects.toThrow()
+    expect(engine.killed).toBe(true)
+    expect(() => native.listen(me, id, SPEECH)).toThrow('not open')
+    const again = await opened(native, me)
+    expect(again.engine).not.toBe(engine)
+    // The old engine's late exit leaves the new one alone.
+    engine.exit()
+    expect(again.engine.killed).toBe(false)
+  })
+
+  it('ends an engine that hangs, while loading and while hearing, but counts no time spent in the queue', async () => {
+    const native = listeners({ deadlineMs: 60 })
+    await expect(native.open(owner(), 'cohere')).rejects.toThrow('in time')
+    expect(FakeEngine.all[0].killed).toBe(true)
+    const me = owner()
+    const { id, engine } = await opened(native, me)
+    const first = native.listen(me, id, SPEECH)
+    const second = native.listen(me, id, SPEECH)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    engine.answer(6, engine.ids[0], [1])
+    expect(await first).toEqual({ tokens: [1] })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(engine.killed).toBe(false)
+    await expect(second).rejects.toThrow('in time')
+  })
+
+  it('deletes a model only once the engine has let go of it, and opens it for nobody meanwhile', async () => {
+    const native = listeners()
+    const { engine } = await opened(native, owner())
+    const remove = vi.fn(async () => 'deleted')
+    const deleting = native.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, remove)
+    await settle()
+    expect([engine.killed, remove.mock.calls.length]).toEqual([true, 0])
+    await expect(native.open(owner(2), 'cohere')).rejects.toThrow('being deleted')
+    engine.exit()
+    expect(await deleting).toBe('deleted')
+    await opened(native, owner(2))
+
+    // One that is still finding its files starts no process afterwards.
+    let found: () => void = () => undefined
+    const finding = listeners({ filePath: async (_id, path) => { await new Promise<void>((resolve) => { const before = found; found = () => { before(); resolve() } }); return path } })
+    const opening = expect(finding.open(owner(), 'cohere')).rejects.toThrow('deleted')
+    await finding.whileClosed(COHERE_TRANSCRIBE_2_NANO.id, remove)
+    await opening
+    found()
+    await settle()
+    found()
+    await settle()
+    expect(FakeEngine.all).toHaveLength(0)
+  })
+
+  it('refuses too many listeners, a missing engine and features of another size', async () => {
+    const native = listeners()
+    const me = owner()
+    await opened(native, me)
+    for (let count = 1; count < MAX_LISTENERS_PER_OWNER; count++) await native.open(me, 'cohere')
+    await expect(native.open(me, 'cohere')).rejects.toThrow('Too many')
+    await expect(listeners({ spawn: () => { throw new Error('not part of this build') } }).open(owner(), 'cohere')).rejects.toThrow('not part')
+    expect(() => listenFrame(1, { ...SPEECH, frames: 4 })).toThrow('another size')
+    expect(() => listenFrame(1, { ...SPEECH, prompt: [-1] })).toThrow()
+    expect(loadListenerFrame({ encoder: 'é', cacheInit: 'c', decoder: 'd', threads: 4, heads: 4, headSize: 128 })).toHaveLength(4 + 13 + 6 + 5 + 5)
+  })
+})
+
+describe('dictation with the native engine', () => {
+  const engineWith = (hearNatively: Parameters<typeof createCohereEngine>[0]['hearNatively']) => {
+    const load = vi.fn(async () => ({}) as never)
+    return { load, hear: createCohereEngine({ model: COHERE_TRANSCRIBE_2_NANO, readFile: async () => new Uint8Array(), load, hearNatively }) }
+  }
+
+  it('loads no WebAssembly model while the native engine hears', async () => {
+    const { load, hear } = engineWith(async () => [4, 2])
+    expect(await hear(new Float32Array(9))).toBe('native 4 2')
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it('hears the same speech on WebAssembly when the native engine fails, and asks it no more', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const native = vi.fn(async () => { throw new Error('gone') })
+    const { hear } = engineWith(native)
+    const speech = new Float32Array(9)
+    expect([await hear(speech), await hear(speech)]).toEqual(['from WebAssembly', 'from WebAssembly'])
+    expect(native).toHaveBeenCalledTimes(1)
+    expect((wasm.mock.calls as unknown[][])[0][1]).toBe(speech)
+  })
+
+  it('opens one engine per worker, ends it on a failure, and leaves none when the worker ends while it loads', async () => {
+    let load!: (id: number) => void
+    const api = { nativeOpen: vi.fn(() => new Promise<number>((resolve) => { load = resolve })), nativeListen: vi.fn(async (): Promise<unknown> => ({ tokens: [1] })), nativeClose: vi.fn(async () => undefined) }
+    vi.stubGlobal('window', { mousse: { dictation: api } })
+    const start = () => {
+      const worker = Object.assign(new EventTarget(), { postMessage: vi.fn() })
+      const end = serveNativeListening(worker as unknown as Worker, 'cohere-transcribe-2-nano')
+      const ask = (reqId: number, speech?: NativeListenRequest) => worker.dispatchEvent(new MessageEvent('message', { data: { type: 'native-request', reqId, speech } }))
+      return { worker, end, ask }
+    }
+    const first = start()
+    first.ask(1)
+    first.ask(2, SPEECH)
+    load(9)
+    await settle()
+    expect(api.nativeOpen).toHaveBeenCalledTimes(1)
+    expect(first.worker.postMessage.mock.calls.map(([message]) => message.tokens)).toEqual([[], [1]])
+    api.nativeListen.mockResolvedValueOnce({ error: 'broken' })
+    first.ask(3, SPEECH)
+    await settle()
+    expect(first.worker.postMessage).toHaveBeenLastCalledWith({ type: 'native-response', reqId: 3, error: 'broken' })
+    expect(api.nativeClose).toHaveBeenCalledWith(9)
+
+    const second = start()
+    second.ask(1)
+    second.end()
+    load(10)
+    await settle()
+    expect(api.nativeClose).toHaveBeenCalledWith(10)
+    expect(second.worker.postMessage).not.toHaveBeenCalled()
+  })
+})
