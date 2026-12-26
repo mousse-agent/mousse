@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
 - When you give a device to somebody else while it is recording, that recording now ends and says so. Before, it was sent again as the new person's message.
 - When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
 - When somebody else's device dictates through your computer, the names on your own Speech list are no longer used for it or shown in its text.
