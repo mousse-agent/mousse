@@ -104,7 +104,8 @@ this adapter.
   although the live connection seems to work, that connection is made again once.
 - A broken connection is tried again with growing pauses too: the client process, and the live connection to a Group.
 - Reading a channel marks it as read. While nobody can see the window it reads none, and says so (`groups.away`), so that
-  a read of it that still waits in the service is not sent either. It reads once when it shows again.
+  a read of it that still waits in the service is not sent either. It reads once when it shows again. A page says it as
+  it starts too: one that was loaded again keeps the connection on which the page before said that it was hidden.
 - A new message shows a system notification with its Group, channel, writer and first words (`GroupAlerts` in
   `src/main/notifications/groupAlerts.ts`). It follows the live updates of the windows, so there is none while no window
   is open, and none for what came before. Its text is read with `groups.history`, which marks nothing as read. There is

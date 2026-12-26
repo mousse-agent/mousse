@@ -784,6 +784,139 @@ it('holds the next read when the window hides during one, and one that was turne
     expect(open).toHaveBeenCalledTimes(reads + 4)
   }))
 
+/**
+ * What MMS knows of this window: while it takes it for hidden, it turns every read back. A page that is loaded again
+ * keeps the connection, and what the page before said on it as it went. Inputs: how the new page starts (visible,
+ * hidden, before the service can be asked), and an answer to an older word that comes late.
+ */
+function takenForHidden(client: ReturnType<typeof profileClient>) {
+  const service = { away: true, reachable: true, answer: undefined as (() => Promise<void>) | undefined }
+  const base = client.request.getMockImplementation()!
+  client.request.mockImplementation(async (method: string, input: unknown) => {
+    if (!service.reachable) throw Object.assign(new Error(), { code: 'service_connection_lost' })
+    if (method === 'groups.away') {
+      service.away = (input as { away: boolean }).away
+      await service.answer?.()
+    }
+    if (method === 'groups.open' && service.away) throw Object.assign(new Error(), { code: 'withdrawn' })
+    return base(method as never, input as never)
+  })
+  return service
+}
+const calledFor = (client: ReturnType<typeof profileClient>, method: string) => client.request.mock.calls.filter(([m]) => (m as string) === method).length
+
+it('shows the messages of every Group after the page was loaded again, although the page before said that it is hidden', () =>
+  withVisibility(async (_show, settle) => {
+    const client = profileClient(undefined, [], { watch: true })
+    takenForHidden(client)
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await settle()
+    expect(host.textContent).toContain('Notes for design')
+    await act(async () => useGroupsStore.getState().open('second'))
+    await settle()
+    expect(useGroupsStore.getState().view?.group.groupId).toBe('second')
+    expect(host.textContent).toContain('Notes for general')
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+    // Said once, and nothing more by time.
+    expect(calledFor(client, 'groups.away')).toBe(1)
+    const asked = client.request.mock.calls.length
+    await settle(24 * 3_600_000)
+    expect(client.request.mock.calls.slice(asked)).toEqual([])
+  }))
+
+it('reports a visible reload again before reading if the service missed it, then stays quiet', () =>
+  withVisibility(async (_show, settle) => {
+    const client = profileClient(undefined, [], { watch: true })
+    const service = takenForHidden(client)
+    const base = client.request.getMockImplementation()!
+    let failures = 2
+    client.request.mockImplementation(async (method: string, input: unknown) => {
+      if (method === 'groups.away' && failures-- > 0) throw Object.assign(new Error(), { code: 'unavailable' })
+      return base(method as never, input as never)
+    })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await settle(5000)
+    expect(host.textContent).toContain('Notes for design')
+    expect(service.away).toBe(false)
+    expect(calledFor(client, 'groups.away')).toBe(3)
+    const calls = client.request.mock.calls.map(([method]) => String(method))
+    expect(calls.indexOf('groups.open')).toBeGreaterThan(calls.lastIndexOf('groups.away'))
+    await settle(24 * 3_600_000)
+    expect(calledFor(client, 'groups.away')).toBe(3)
+  }))
+
+it('reads nothing in a page that starts hidden, says so, and reads once when it shows', () =>
+  withVisibility(async (show, settle) => {
+    await show(false)
+    const client = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
+    const service = takenForHidden(client)
+    service.away = false
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await client.push(message('2'))
+    await settle(24 * 3_600_000)
+    expect(service.away).toBe(true)
+    expect(client.open).not.toHaveBeenCalled()
+    await show(true)
+    await settle()
+    expect(service.away).toBe(false)
+    expect(host.textContent).toContain('Notes for design')
+    const reads = client.open.mock.calls.length
+    await settle(24 * 3_600_000)
+    expect(client.open).toHaveBeenCalledTimes(reads)
+  }))
+
+it('says that it shows once the service can be asked, when the page was loaded without it', () =>
+  withVisibility(async (_show, settle) => {
+    const client = profileClient(undefined, [], { watch: true })
+    const service = takenForHidden(client)
+    service.reachable = false
+    await mount('profile')
+    await client.connection('reconnecting')
+    await settle(60_000)
+    service.reachable = true
+    await client.connection('ready')
+    await settle()
+    await click('Expand Atlas')
+    await click('Open #design')
+    await settle()
+    expect(host.textContent).toContain('Notes for design')
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+  }))
+
+it('reads nothing when the answer that it shows comes after the window was hidden, and reads once it shows again', () =>
+  withVisibility(async (show, settle) => {
+    const client = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
+    const service = takenForHidden(client)
+    const answers: (() => void)[] = []
+    service.answer = () => new Promise((resolve) => answers.push(resolve))
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await settle()
+    // The first read waits for it.
+    expect(answers).toHaveLength(1)
+    expect(client.open).not.toHaveBeenCalled()
+    await show(false)
+    await act(async () => answers[0]())
+    await settle(3_600_000)
+    expect(calledFor(client, 'groups.open')).toBe(0)
+    await show(true)
+    await settle()
+    expect(calledFor(client, 'groups.open')).toBe(0)
+    await act(async () => { answers[1](); answers[2]() })
+    await settle()
+    expect(service.away).toBe(false)
+    expect(client.open).toHaveBeenCalled()
+    expect(host.textContent).toContain('Notes for design')
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+  }))
+
 it('asks what the client offers once, and again only when MMS says that it runs', async () => {
   vi.useFakeTimers()
   try {
