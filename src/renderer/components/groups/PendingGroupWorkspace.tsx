@@ -7,25 +7,30 @@ import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import '../../styles/groups.css'
 
-// Made, and only not to be opened here.
-const made = new Set(['unopened', 'no_access'])
 const reasons: Record<string, string> = {
   limit: 'You’ve reached your Group limit.',
   not_plus: 'Hosted Groups need Mousse Plus.',
   no_capacity: 'Mousse has no room for new Groups right now. Try again later.',
   unauthorized: 'Sign in to your Mousse ID, then try again.',
   expired: 'Setup took too long and was stopped.',
-  unopened: 'Your Group was made, but it can’t be opened yet.',
-  no_access: 'Your Group was made, but this computer isn’t allowed to open it.',
   access_denied: 'The server doesn’t let this computer create Groups.',
   trust_failed: 'The server couldn’t prove that it is the right one.',
   hosted_unsupported: 'Mousse Plus Groups need a newer Mousse on this computer.',
   hosted_not_ready: 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
 }
+/** The same once the Group was made, and only can't be opened here. */
+const madeReasons: Record<string, string> = {
+  access_denied: 'Your Group was made, but this computer isn’t allowed to open it.',
+  trust_failed: 'Your Group was made, but the server couldn’t prove that it is the right one.'
+}
+const reasonOf = ({ made, error }: PendingGroup) =>
+  made
+    ? (madeReasons[error!] ?? 'Your Group was made, but it can’t be opened yet.')
+    : (reasons[error!] ?? 'Something went wrong while setting it up.')
 
 /** Asks before a Group that was not set up goes, with what was typed for it. Every way out but Remove keeps it. */
 function RemovePendingGroup({ item, close }: { item: PendingGroup; close: () => void }) {
-  const { request, error } = item
+  const { request, made } = item
   const chosen = ['name', ...(request.projectId ? ['project'] : []), ...(request.agentIds?.length ? ['bots'] : [])]
   return createPortal(
     <Modal
@@ -54,7 +59,7 @@ function RemovePendingGroup({ item, close }: { item: PendingGroup; close: () => 
       <p>
         Keep it to try again later. Removing it also removes the{' '}
         {chosen.length > 1 ? chosen.slice(0, -1).join(', ') + ' and ' + chosen.at(-1) : chosen[0]} you chose.
-        {made.has(error!) && ' The Group itself stays.'}
+        {made && ' The Group itself stays.'}
       </p>
     </Modal>,
     document.body
@@ -63,7 +68,7 @@ function RemovePendingGroup({ item, close }: { item: PendingGroup; close: () => 
 
 /** The viewport of a Group still being set up, laid out like the Group that takes its place. */
 export function PendingGroupWorkspace({ item }: { item: PendingGroup }) {
-  const { request, error, slow, cancelling } = item
+  const { request, error, made, slow, cancelling } = item
   const { opId, name } = request
   const online = useGroupsStore((s) => s.online)
   const [removing, setRemoving] = useState(false)
@@ -88,8 +93,8 @@ export function PendingGroupWorkspace({ item }: { item: PendingGroup }) {
         <div className="chat-workspace-empty group-identity">
           {error ? (
             <>
-              <h2>{made.has(error) ? name : name + ' isn’t set up'}</h2>
-              <p role="alert" className="group-pending-reason">{reasons[error] ?? 'Something went wrong while setting it up.'}</p>
+              <h2>{made ? name : name + ' isn’t set up'}</h2>
+              <p role="alert" className="group-pending-reason">{reasonOf(item)}</p>
               <div className="group-pending-actions">
                 <button className="settings-btn" onClick={() => setRemoving(true)}>
                   Remove

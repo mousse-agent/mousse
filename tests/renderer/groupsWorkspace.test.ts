@@ -2741,9 +2741,9 @@ it('says why a Group was not created, and tries again or removes it on request',
   expect(groupRows('Extra')).toHaveLength(0)
 })
 
-it('has each step of a setup on disk at once, so a crash neither loses its operation nor brings back a removed one', async () => {
+it('asks for each step of a setup to be written to disk at once: its operation before the server is asked, and its removal', async () => {
   const port = await startCreation()
-  // What a crash leaves: Chromium writes localStorage up to a minute later, unless it is told to.
+  // What was there when a write was asked for. Without that, Chromium writes localStorage up to a minute later.
   let disk: string[] = []
   ;(window.mousse.app as { flushStorage: () => Promise<void> }).flushStorage = async () => {
     disk = Object.keys(localStorage).filter((key) => key.startsWith(`mousse-group-creation:${port.recoveryScope}:`)).map((key) => localStorage.getItem(key)!)
@@ -3095,7 +3095,7 @@ it('sends a create again that never reached the profile', async () => {
 it.each([
   ['hosted', 'access_denied', 'isn’t allowed to open it'],
   ['server', 'access_denied', 'isn’t allowed to open it'],
-  ['server', 'trust_failed', 'couldn’t prove']
+  ['server', 'trust_failed', 'Your Group was made, but the server couldn’t prove']
 ] as const)('never opens a Group a %s server answers %s for, and stops asking, also after a restart', async (mode, code, says) => {
   await startCreation()
   const { info } = unreadable(code)
@@ -3111,6 +3111,28 @@ it.each([
     expect(info).toHaveBeenCalledTimes(asked)
   })
   expect(useGroupsStore.getState().target).toBeNull()
+})
+
+it.each(['trust_failed', 'access_denied'])('still says that a Group was made when the server then answers nothing but %s', async (code) => {
+  const port = await startCreation()
+  unreadable(code)
+  await onFakeTime(async (pass) => {
+    await createOn('server')
+    // The server is asked about the operation too, and refuses that as well.
+    port['groups.status'] = async () => ({ state: 'failed', errorCode: code })
+    for (const again of [false, true]) {
+      if (again) {
+        await reconnect()
+        await click(`Open Launch, ${code === 'trust_failed' ? 'not trusted' : 'no access'}`)
+        await click('Try again')
+      }
+      await pass(60_000)
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Your Group was made')
+      await click('Remove')
+      expect(question()?.textContent).toContain('The Group itself stays')
+      await answer('Keep')
+    }
+  })
 })
 
 it.each(['cancelled', 'cancelling', 'active', 'lost'] as const)('cancels a slow create the service answers %s for', async (answer) => {

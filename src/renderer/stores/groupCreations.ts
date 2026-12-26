@@ -22,6 +22,8 @@ export type PendingGroup = Readonly<{
   known?: readonly string[]
   /** Why it was not set up. It waits for Try again or Remove; only `unopened` (made, but not readable yet) goes on. */
   error?: string
+  /** The server said that it made the Group, whatever it answers later. */
+  made?: true
   cancelling?: true
   /** Taking longer than usual. */
   slow?: true
@@ -91,7 +93,10 @@ const PREFIX = 'mousse-group-creation:'
 const keyOf = ({ scope, request }: PendingGroup) => `${PREFIX}${scope}:${request.opId}`
 const CONSENT_PREFIX = 'mousse-group-consent:'
 const consentKey = ({ scope, opId }: AgentConsent) => `${CONSENT_PREFIX}${scope}:${opId}`
-/** On disk now: after a crash, a lost operation could make a second Group, and a removed one would be back. */
+/**
+ * Asks for what changed to be written to disk without the usual delay, which can be a minute: a crash is then less likely
+ * to lose an operation or bring back a removed one. Nothing says when it is written, so it can still happen.
+ */
 const writeNow = () => void window.mousse?.app?.flushStorage?.().catch(() => {})
 function write(key: string, value: unknown) {
   try {
@@ -250,9 +255,9 @@ async function follow(opId: string, first: boolean, retrying = false) {
       if (result.state === 'created') {
         const taken = await take(opId, result, live)
         if (taken === 'taken' || !live()) return
+        if (!find(opId)!.made) patch(opId, { made: true })
         // Made, but this computer may not read it. A hosted one can be refused for a moment, until its pass is there.
-        if (taken === 'trust_failed') return fail(taken)
-        if (taken === 'access_denied' && (!hosted || lasts())) return fail('no_access')
+        if (taken === 'trust_failed' || (taken === 'access_denied' && (!hosted || lasts()))) return fail(taken)
         // Not readable for this long: the person is told, and it goes on.
         if (taken === 'later' && groups().online && lasts() && find(opId)!.error !== 'unopened') fail('unopened')
       } else if (result.state === 'failed' && (hosted || !PASSING.has(result.errorCode))) {
