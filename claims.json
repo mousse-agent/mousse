@@ -41,18 +41,6 @@
       "expiresAt": "2026-12-27T00:21:03.182Z"
     },
     {
-      "task": "groups-hosted-discovery-retry",
-      "session": "pc-0db3bc-9082cf",
-      "machine": "pc-0db3bc",
-      "branch": "groups-hosted-discovery-retry",
-      "paths": [
-        "src/mms/groups/hosted/ManagedHosted.ts",
-        "tests/mms/groups/managedHosted.test.ts"
-      ],
-      "claimedAt": "2026-12-26T21:57:05.589Z",
-      "expiresAt": "2026-12-26T23:57:05.589Z"
-    },
-    {
       "task": "groups-read-recovery",
       "session": "pc-0db3bc-0acb5d",
       "machine": "pc-0db3bc",
