@@ -46,7 +46,8 @@ export class DevicesHost {
     try {
       await this.step(caller, found, status, step, way)
     } catch (error) {
-      // A way that was not reached changed nothing. The helper's own words can name an address: only its code is told.
+      // A way that was not reached leaves the connection as it is. The helper's own words can name an address: only its
+      // code is told.
       const code = helperCode(error)
       if (code && (step === 'use' || step === 'automatic')) throw refused(code, code)
       throw code ? error : asRefusal(error)
