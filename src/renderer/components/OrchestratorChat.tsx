@@ -2118,7 +2118,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   handleReviewSendRef.current = handleReviewSend
 
   const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; requestId?: string; text?: string; onAdmitted?: () => void; onUnsent?: () => void; onThread?: (threadId: string) => void }): Promise<boolean | undefined> => {
-    if (!pane.getState().workspaceReady) return
+    // Where this computer may not write nothing goes, also what voice chat heard as it ended: the words stay a draft.
+    if (!pane.getState().workspaceReady || cannotWrite) return
     const sendKey = workspacePendingKey(profileId, activeThreadId)
     if (preparingSendsRef.current.has(sendKey)) return
     // A first message for another computer runs in a mode its rules decide. Send is held until they are read; a message

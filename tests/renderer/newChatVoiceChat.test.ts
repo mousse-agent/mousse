@@ -309,12 +309,19 @@ describe('voice chat started in a new chat', () => {
     Object.assign(window.mousse, { platformRequest: { request: (method: string) => method === 'bridge.hub.composerOptions' ? Promise.resolve(offers) : new Promise(() => undefined) } })
     await allow('full')
     await open(emptyThread('empty'))
-    await act(async () => (await app()).getState().setComposerWorkspaceDraft('empty', { node: node as never, worktreeEnabled: false }))
+    const store = await app()
+    await act(async () => store.getState().setComposerWorkspaceDraft('empty', { node: node as never, worktreeEnabled: false }))
     await settle()
     await startVoice()
+    // In the middle of a sentence.
+    audio.words = 'update the changelog'
+    await act(async () => { audio.hear!('started') })
     await allow('read')
     await settle()
     expect(button('End voice chat')).toBeNull()
     expect(claims.voiceChat()).toBeUndefined()
+    // What was said goes nowhere, and waits in the chat's draft.
+    await until(() => expect(store.getState().composerDrafts.empty).toBe('update the changelog'))
+    expect(sentTo).toEqual([])
   })
 })
