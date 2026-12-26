@@ -1,7 +1,7 @@
 import type { CoherePromptStyle } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import type { ModelFileRequest, ModelFileResponse } from '../speechModels/workerSupport'
-import type { NativeHearRequest, NativeHearResponse } from './nativeListening'
+import type { NativeHearRequest, NativeHearResponse, NativeStopRequest } from './nativeListening'
 import type { SpeechGateOutcome } from './speechGate'
 
 /**
@@ -25,6 +25,8 @@ export type LocalSttWorkerRequest =
       /** Cohere Transcribe only: keep fillers and repetitions (`verbatim`) or drop them (`clean`). */
       cohereStyle?: CoherePromptStyle
     }
+  /** Nobody wants the text of transcription `id` any more. It is still answered, with an error unless it was done. */
+  | { type: 'cancel'; id: number }
   | ModelFileResponse
   | NativeHearResponse
 
@@ -32,5 +34,6 @@ export type LocalSttWorkerRequest =
 export type LocalSttWorkerEvent =
   | ModelFileRequest
   | NativeHearRequest
+  | NativeStopRequest
   | { type: 'result'; id: number; text: string; gate?: SpeechGateOutcome }
   | { type: 'error'; id: number; message: string }

@@ -40,7 +40,7 @@ serveSttWorker(['cohere-asr'], (model, native) => {
       await recognize(warmUpAudio(model.sampleRate))
     },
     // The model takes no vocabulary; the language and style pick its prompt.
-    transcribe: async (samples, _vocabulary, { language, cohereStyle }) =>
-      recognize(samples, { language, style: cohereStyle })
+    transcribe: async (samples, _vocabulary, { language, cohereStyle, signal }) =>
+      recognize(samples, { language, style: cohereStyle }, signal)
   }
 })
