@@ -320,13 +320,16 @@ describe('phone speech jobs', () => {
       expect(sent.at(-1)).toEqual({ type: 'words', settled: 'heard', open: ' 3' })
     })
 
-    it('hears it with an online model too', async () => {
+    it.each([
+      { said: 'nothing', params: {}, voice: false },
+      { said: 'that it is voice chat', params: { voice: true }, voice: true }
+    ])('hears it with an online model too, as voice chat only when the phone says so (it says $said)', async ({ params, voice }) => {
       const listen = vi.fn(async () => hears('online'))
       const fake = fakeDeps({ listen })
       const whisper: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' }
       fake.deps.setDictationSelection(whisper)
-      expect(await runPhoneSpeechJob(job('listen', 'dictation', { mimeType: 'audio/webm' }), fake.deps, io().io)).toEqual({ ok: true, text: 'online' })
-      expect(listen).toHaveBeenCalledWith(whisper, 'audio/webm', expect.any(Function), false)
+      expect(await runPhoneSpeechJob(job('listen', 'dictation', { mimeType: 'audio/webm', ...params }), fake.deps, io().io)).toEqual({ ok: true, text: 'online' })
+      expect(listen).toHaveBeenCalledWith(whisper, 'audio/webm', expect.any(Function), false, voice)
     })
   })
 
