@@ -1,5 +1,6 @@
 import { pipeline } from '@huggingface/transformers'
 import { serveSttWorker } from './sttWorkerHost'
+import { loadedUnlessStopped } from './workerModel'
 
 type Recognizer = (
   audio: Float32Array,
@@ -29,10 +30,10 @@ serveSttWorker(['moonshine'], (model) => {
     warm: async () => {
       await load()
     },
-    transcribe: async (samples) => {
+    transcribe: async (samples, _vocabulary, { signal }) => {
       // transformers.js sets max_new_tokens to floor(seconds) * 6, which is 0 under 1 s and cuts off short phrases.
       const max_new_tokens = Math.max(6, Math.floor(samples.length / model.sampleRate) * 6)
-      const output = await (await load())(samples, { max_new_tokens })
+      const output = await (await loadedUnlessStopped(load, signal))(samples, { max_new_tokens })
       return Array.isArray(output) ? output.map((part) => part.text).join(' ') : output.text
     }
   }

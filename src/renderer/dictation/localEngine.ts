@@ -175,9 +175,17 @@ export function createLocalEngine() {
       const target = ensureWorker(model)
       const id = ++lastRequestId
       const request = message(id)
-      pending.set(id, { resolve, reject, transcribes: request.type === 'transcribe', worker: target })
+      const stop = (): void => target.worker.postMessage({ type: 'cancel', id } satisfies LocalSttWorkerRequest)
+      // A recording's signal outlives its pieces, so each takes its listener along when it is answered.
+      const settled = (): void => signal?.removeEventListener('abort', stop)
+      pending.set(id, {
+        resolve: (answer) => { settled(); resolve(answer) },
+        reject: (error) => { settled(); reject(error) },
+        transcribes: request.type === 'transcribe',
+        worker: target
+      })
       target.worker.postMessage(request, transfer)
-      signal?.addEventListener('abort', () => { if (pending.has(id)) target.worker.postMessage({ type: 'cancel', id } satisfies LocalSttWorkerRequest) }, { once: true })
+      signal?.addEventListener('abort', stop, { once: true })
     })
   }
 

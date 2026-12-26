@@ -8,6 +8,7 @@ import {
   type CohereRecognizer
 } from './cohereRecognizer'
 import type { NativeEngine } from './nativeListening'
+import { loadedUnlessStopped } from './workerModel'
 
 interface CohereEngineOptions {
   model: CohereAsrSttModel
@@ -47,6 +48,6 @@ export function createCohereEngine({ model, load, engine }: CohereEngineOptions)
         console.warn('[dictation] The native speech engine failed; using WebAssembly from here.', error)
       }
     }
-    return recognizeCohere(await load(), samples, options)
+    return recognizeCohere(await loadedUnlessStopped(load, signal), samples, options)
   }
 }
