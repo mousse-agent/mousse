@@ -84,6 +84,7 @@ beforeEach(() => {
   mentions = true
   const self = () => ({ myMemberId: me, role: me === mina ? ('owner' as const) : ('member' as const) })
   const request = async (method: string, input: never) => {
+    if (method === 'groups.away') return {}
     if (method === 'groups.capabilities') return { capabilities: mentions ? ['groups.send.mentions'] : [] }
     if (method === 'groups.list') {
       const listed = await api['groups.list'](input)
