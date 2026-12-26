@@ -29,7 +29,7 @@
       "task": "groups-desktop-routing",
       "session": "pc-0db3bc-121abf",
       "machine": "pc-0db3bc",
-      "branch": null,
+      "branch": "groups-desktop-routing",
       "paths": [
         "native/spaces-client/SPACES_COMMIT",
         "src/shared/groups.ts",
@@ -41,10 +41,15 @@
         "tests/mms/groups/realClient.test.ts",
         "tests/mms/groups/transport.test.ts",
         "docs/group-chats.md",
-        "CHANGELOG.md"
+        "CHANGELOG.md",
+        "src/mms/groups/hosted/ManagedHosted.ts",
+        "tests/mms/groups/managedHosted.test.ts",
+        "src/renderer/stores/profileGroups.ts",
+        "src/renderer/stores/groupsStore.ts",
+        "tests/renderer/chatGroupsPort.test.ts"
       ],
       "claimedAt": "2026-12-26T23:10:20.125Z",
-      "expiresAt": "2026-12-27T01:10:20.125Z"
+      "expiresAt": "2026-12-27T01:24:01.970Z"
     },
     {
       "task": "handover-ends-editor-connections",
