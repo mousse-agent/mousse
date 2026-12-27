@@ -72,6 +72,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/mms/extensions/trust.ts']
   },
   {
+    label: 'Google sign-in for extensions',
+    kind: 'contacted',
+    hosts: ['oauth2.googleapis.com'],
+    when: 'Only when you connect a Google account to an extension with your own Google key: to finish the sign-in, to check on the Extensions page that it still works, and to end it when you disconnect, replace or delete the account.',
+    sends: 'the sign-in code or token of that account. To finish or check it, also your Google key.',
+    sources: ['src/mms/extensions/extensionAccounts.ts']
+  },
+  {
     label: 'ACP agent registry',
     kind: 'contacted',
     hosts: ['cdn.agentclientprotocol.com'],
@@ -215,8 +223,8 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     kind: 'link',
     hosts: [
       'accounts.google.com', 'agentclientprotocol.com', 'antigravity.google', 'api.example.com', 'auth.x.ai', 'chatgpt.com', 'code.claude.com',
-      'dash.cloudflare.com', 'dash.mousse.work', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'name.example.com', 'plus.example.com',
-      'unavailable.invalid', 'www.apple.com', 'www.w3.org'
+      'dash.cloudflare.com', 'dash.mousse.work', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'mail.google.com', 'name.example.com', 'plus.example.com',
+      'unavailable.invalid', 'www.apple.com', 'www.googleapis.com', 'www.w3.org'
     ]
   },
   {
