@@ -1314,7 +1314,12 @@ export class GroupService {
     if (this.disposed || !unsent) throw failure()
     const input = unsent.request(id, window)
     if (!signal || this.listedIn.get(signal) !== this.era) throw failure()
-    return this.call('groups.send', input, signal, true, { still: () => unsent.still(id, window) })
+    try {
+      return await this.call('groups.send', input, signal, true, { still: () => unsent.still(id, window) })
+    } catch (error) {
+      unsent.answered(id, (error as { code?: string } | null)?.code)
+      throw error
+    }
   }
 
   /** A receipt, or a message the client matched to its send, ends the wait of the message kept here. Nothing else does. */

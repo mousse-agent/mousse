@@ -86,7 +86,9 @@ function conversation(
   /** Until MMS knows that the window shows again: it would refuse what is asked before. */
   shown: () => Promise<unknown> | undefined = () => undefined,
   /** Whether the Group's client knows a send again after a restart, so it can be kept until it is confirmed. */
-  recovers: () => boolean = () => false
+  recovers: () => boolean = () => false,
+  /** MMS holds the Groups of another account than it told, or can't tell any more: it is asked again (`identify`). */
+  askOwner: () => void = () => undefined
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
@@ -275,8 +277,13 @@ function conversation(
   const outbox = createGroupOutbox({
     online,
     send: (input, saved) => (saved ? call('groups.unsent.send', { clientMessageId: input.clientMessageId }) : call('groups.send', input)),
-    // When this fails the message is tried again after a restart instead of waiting for its owner.
-    mark: (clientMessageId, state, maybe) => void call('groups.unsent.mark', { clientMessageId, state, maybe }).catch(() => undefined),
+    mark: (clientMessageId, state, maybe) => call('groups.unsent.mark', { clientMessageId, state, maybe }),
+    unmarked: (state, error) => {
+      if (state === 'queued') return showToast({ key: 'groups.unmarked', tone: 'attention', message: 'Mousse can’t send this just now. Try again in a moment.' })
+      // Without the service it is tried again with the next list. Until then closing the window warns.
+      if (PASSING.has((error as { code?: unknown } | null)?.code)) return
+      showToast({ key: 'groups.unmarked', tone: 'attention', message: 'Mousse couldn’t save that a Group message was not sent. It may be sent by itself after a restart. Remove it if it should not be.' })
+    },
     remove: (clientMessageId) => call('groups.unsent.remove', { clientMessageId }),
     sent: (id) => {
       const { view } = state()
@@ -296,7 +303,9 @@ function conversation(
   }, parked, true)
   // The channels of the last complete list, until the connection or the account changes.
   let listedNow: ReadonlySet<string> | undefined
+  const channelsOf = (groups: GroupSummary[]) => new Set(groups.flatMap((g) => g.channels.map((c) => channelKey(g, c.channelId))))
   let taking = 0
+  let askedFor: ReadonlySet<string> | undefined
   let toldUnreadable = false
   /**
    * What was written here before and is not confirmed goes on, now that the Groups were listed: for this account, and
@@ -318,7 +327,7 @@ function conversation(
         messages.map((m) => ({ ...m, channel: JSON.stringify([m.input.groupId, m.input.channelId, m.myMemberId]) })),
         unreadable,
         known,
-        whose
+        allowed
       )
       // One was saved although its answer was lost: it is not in its box any more.
       for (const { input } of messages) for (const id of [...tried.keys()]) kept(id, input)
@@ -326,11 +335,27 @@ function conversation(
         toldUnreadable = true
         showToast({ key: 'groups.unreadable', tone: 'attention', message: 'Mousse can’t read some unsent Group messages right now. They stay on this computer.' })
       }
-    } catch {
+    } catch (error) {
       // What this window has itself still goes out, unless the connection or the account changed.
       if (turn !== taking || !online() || owner !== whose) return
+      const code = (error as { code?: string } | null)?.code
+      if (code === 'stale_revision' || code === 'unavailable') {
+        // Once for each list, so that a service which contradicts itself is not asked forever.
+        if (askedFor === allowed) return
+        askedFor = allowed
+        holdDrafts()
+        return askOwner()
+      }
     }
     outbox.listed(allowed)
+  }
+  /** Whose Groups these are is not known now: the text and the messages wait, out of reach, until it is. */
+  function holdDrafts() {
+    unsure = true
+    for (const [id, text] of store.getState().drafts) held.set(id, join(held.get(id), text))
+    store.setState({ drafts: new Map(), owner: undefined })
+    outbox.own(undefined)
+    void goOn()
   }
   // The last message of each box that is not kept yet. The same words are the same message when sent again.
   const tried = new Map<string, GroupSend>()
@@ -468,7 +493,7 @@ function conversation(
     identify(now: string | null): boolean {
       if (now === null) {
         // Once: what is written while it can't tell stays where it is being written.
-        if (!unsure) this.holdDrafts()
+        if (!unsure) holdDrafts()
         return false
       }
       const known = !unsure && owner === now
@@ -476,31 +501,30 @@ function conversation(
         this.forgetDrafts()
         tried.clear()
         store.setState({ notKept: new Map() })
-        outbox.leave(now)
+        // That was the choice of the person before.
+        unprotected = false
         switched = owner !== undefined
       }
-      const again = unsure && held.size > 0
+      // The last list was read as another account: nothing goes out by it.
+      const other = owner !== undefined && owner !== now
+      if (other) listedNow = undefined
+      const again = other || (unsure && held.size > 0)
       owner = now
+      if (!outbox.own(now))
+        showToast({ key: 'groups.nobody', tone: 'attention', message: 'A Group message may not have been sent. Mousse could not tell who was signed in when it was written.' })
       unsure = false
       store.setState({ owner })
       if (!known) void goOn()
       return again
     },
-    /** Whose Groups these are is not known now: the text waits, out of reach, until it is. */
-    holdDrafts() {
-      unsure = true
-      for (const [id, text] of store.getState().drafts) held.set(id, join(held.get(id), text))
-      store.setState({ drafts: new Map(), owner: undefined })
-    },
+    holdDrafts,
     switched: () => switched,
     /** The Group answered this account. */
     answered() {
       switched = false
     },
     reconcile(groups: GroupSummary[]) {
-      const allowed = new Set(
-        groups.flatMap((g) => g.channels.map((c) => channelKey(g, c.channelId)))
-      )
+      const allowed = channelsOf(groups)
       listedNow = allowed
       void goOn()
       const { drafts, history, liveMentions } = store.getState()
@@ -607,13 +631,16 @@ function conversation(
     hurry() {
       failing?.retry.hurry()
     },
-    /** Another window closed: what it had not sent yet goes on here. */
-    goOn: () => void goOn(),
+    /** A complete list that was read quietly. What waits goes on by it, also what a window that closed had not sent yet. */
+    relisted(groups: GroupSummary[]) {
+      listedNow = channelsOf(groups)
+      void goOn()
+    },
     /** The connection, the Group's client or the account changed: nothing goes out before the Groups are listed again. */
     interrupt() {
       listedNow = undefined
       taking++
-      outbox.interrupt()
+      outbox.interrupt(unsure || owner === undefined)
     },
     /** Whether leaving now loses a message that was sent. */
     losing: () => saving.size > 0 || outbox.sending(),
@@ -638,8 +665,9 @@ function conversation(
         ...(recovers() ? { createdAt: Date.now() } : {})
       }
       tried.set(id, input)
-      const whose = owner
-      const written = { owner: whose, groupName: group.name, channelName: channel.name }
+      const known = () => (unsure ? undefined : owner)
+      const whose = known()
+      const written = { groupName: group.name, channelName: channel.name }
       const here = () => {
         kept(id, input)
         outbox.add(id, input, written)
@@ -651,7 +679,7 @@ function conversation(
       }
       saving.add(id)
       try {
-        if (!whose || unsure) throw Object.assign(new Error(), { code: online() ? 'unavailable' : 'offline' })
+        if (!whose) throw Object.assign(new Error(), { code: online() ? 'unavailable' : 'offline' })
         const after = outbox.head(id)
         const { order } = await call('groups.unsent.save', {
           input: input as KeptGroupSend,
@@ -664,9 +692,9 @@ function conversation(
         // Someone else signed in meanwhile: it waits for its owner.
         if (owner !== whose) return
         kept(id, input)
-        outbox.add(id, input, { ...written, saved: order })
+        if (known() === whose) outbox.add(id, input, { ...written, saved: order })
       } catch (error) {
-        if (owner !== whose) return
+        if (known() !== whose) return
         const why = NOT_KEPT[(error as { code?: string } | null)?.code ?? ''] ?? 'later'
         if (why === 'unprotected' && unprotected) here()
         else say(id, why)
@@ -781,7 +809,10 @@ export function profileGroups(profile: string) {
   let olderPages = false
   let sentNames = false
   let recoverable = false
-  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, () => sentNames, parked.get(profile), beforeRead, () => recoverable)
+  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, () => sentNames, parked.get(profile), beforeRead, () => recoverable, () => {
+    ownerOwed = true
+    void rehost()
+  })
   parked.delete(profile)
   // Closing would lose a message on its way: say so once, then let the person close anyway.
   let warnedAt = 0
@@ -1113,7 +1144,6 @@ export function profileGroups(profile: string) {
     if (asked !== owed || !owed) return
     if (done) owed = 0
     if (done) {
-      chat.goOn()
       reconnectNow()
       others.wake()
     }

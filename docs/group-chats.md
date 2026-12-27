@@ -128,7 +128,8 @@ loopback address still cannot issue a link.
 - A saved message outlives the window, the app and its service. It is sent again, with its
   first ID and time, once the Groups were listed. When that takes longer than about 30
   seconds it needs **Retry**. One that was given up before stays so.
-- A message that could not be saved is held in memory for this window and profile. Closing
+- A message that could not be saved is held in memory for this window, profile and account.
+  After signing out or in as someone else it waits, unseen, until that account is back. Closing
   the window with one still on its way asks once to close again; closing then loses it.
   After a switch to another profile it waits in memory until this window is back in the
   profile. After 30 seconds it needs **Retry**.
@@ -147,21 +148,30 @@ safely (`groups.send.recoverable`). With an older client messages stay in memory
 - A file is deleted only when the message was confirmed (a receipt, or the client found its
   ID in the history it read) or its writer pressed **Remove**. Nothing expires. One account
   can have 100 waiting; the next stays in the composer.
-- `id_conflict` and `access_denied` confirm nothing. The message is kept, and after a
-  refusal the rest of its channel waits until the channel can be read again.
+- `id_conflict`, `access_denied` and other refusals confirm nothing. MMS keeps the message as
+  given up before the window hears of the refusal, so no restart sends it again: only **Retry**
+  does. After `access_denied` the rest of its channel waits until the channel can be read
+  again. When the disk does not take that a message was given up, the app says that it may be
+  sent after a restart, and closing the window asks first.
 - Only a window on this computer, in the same profile and with the same account's Groups,
   is told of a message. After signing out or in as someone else it stays on the disk,
   unmentioned, until that account is back. What was written before signing in belongs to
   the signed-out state in the same way.
 - One window at a time has a message. When it closes, another open window goes on with it.
-  A later message of a channel waits while another window is still sending an earlier one,
-  for at most 30 seconds after its last attempt.
+  The messages of a channel go out in their order, whichever window has them. A later one
+  waits until every earlier one was confirmed, given up or removed; after about 30 seconds it
+  needs **Retry** itself. Other channels do not wait. A file that does not open can't hold
+  others back, as nothing says which channel it is for.
 - A file that does not open, because the keyring is locked or the file is damaged, stays
   where it is. The app says so once and tries again whenever it lists the messages.
 - **Without an OS vault nothing is written.** That is so on Linux without a keyring, in an
   unsigned Mac build and when the service runs outside Electron. The words stay in the
   composer with a notice, and **Send anyway** sends them from memory. The app asks once per
-  window. When a write fails, or it is not known whose Groups these are, it asks each time.
+  window and account. When a write fails, or it is not known whose Groups these are, it asks
+  each time.
+- What was sent while it was not known whose Groups these are belongs to the account from
+  before if that one is back, and to nobody otherwise: the app then says that a message may not
+  have been sent. After a lost connection such a message needs **Retry**.
 
 ## Bots in a Group
 

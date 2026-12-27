@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import { join } from 'node:path'
-import type { GroupSaveUnsent, GroupUnsent, GroupUnsentList, KeptGroupSend } from '../../shared/groups'
+import { GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupSaveUnsent, type GroupUnsent, type GroupUnsentList, type KeptGroupSend } from '../../shared/groups'
 import { atomicWriteFileSync, fsyncDirectorySync } from '../data/AtomicFs'
 import { ensurePrivateDirectory } from '../data/privateAcl'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -14,8 +14,6 @@ type Saved = GroupUnsent & { v: 1; profile: string; owner: string }
 const FILE = /^([0-9a-f]{32})\.sealed$/
 /** How many messages of one account can wait. Each is one of the texts a Group takes. */
 export const UNSENT_LIMIT = 100
-/** How long an earlier message holds back the later ones of its channel after its window last did something for it. */
-const TURN_MS = 30_000
 
 const refusal = (code: string) => new DomainRpcError(code, 'Group request could not be completed')
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -33,12 +31,18 @@ const sameSend = (a: KeptGroupSend, b: KeptGroupSend) =>
  *   could be lost for all of them.
  * - Only the account it was written under is told of a message. For anyone else it stays, unmentioned.
  * - One window at a time has a message (`list` hands it over), so no other sends it, or sends it after a Remove.
+ * - The messages of a channel go out in their order, whichever window has them: one waits until every earlier one was
+ *   confirmed, given up or removed. A window gives up on its own after a while, and one that closes hands them over.
+ * - A refusal is final (`answered`): the message is `failed` from then on, and only its owner has it sent again.
  */
 export class UnsentMessages {
   private entries?: Map<string, Saved>
   /** The window (its connection) that has each message. */
   private readonly holders = new Map<string, string>()
-  private readonly active = new Map<string, number>()
+  /** Those an attempt may have delivered without an answer: also any that a run before this one left waiting. */
+  private readonly unclear = new Set<string>()
+  /** Given up, but the disk still says that they wait. */
+  private readonly unwritten = new Set<string>()
   /** Confirmed, but the system did not delete the file. */
   private readonly over = new Set<string>()
 
@@ -85,30 +89,61 @@ export class UnsentMessages {
   /** The request of a message this window may send now. */
   request(id: string, window: string): KeptGroupSend {
     const entry = this.held(id, window)
-    this.active.set(id, this.now())
+    if (entry.state !== 'queued') throw refusal('held')
     const { groupId, channelId } = entry.input
     for (const other of this.entries!.values()) {
       if (other.order >= entry.order || other.state !== 'queued' || other.owner !== entry.owner) continue
-      if (other.input.groupId !== groupId || other.input.channelId !== channelId) continue
-      // Another window has an earlier one of this channel on its way.
-      if (this.now() - (this.active.get(other.input.clientMessageId) ?? -Infinity) < TURN_MS) throw refusal('busy')
+      // Under another membership it is never sent here, so nothing waits for it.
+      if (other.input.groupId === groupId && other.input.channelId === channelId && other.myMemberId === entry.myMemberId) throw refusal('busy')
     }
     return structuredClone(entry.input)
   }
 
-  /** Whether it still is this window's to send: not removed, confirmed or left with its account meanwhile. */
+  /** Whether it still is this window's to send: not removed, given up, confirmed or left with its account meanwhile. */
   still(id: string, window: string): boolean {
     const entry = this.entries?.get(id)
-    return !!entry && this.holders.get(id) === window && this.owner() === entry.owner
+    return entry?.state === 'queued' && this.holders.get(id) === window && this.owner() === entry.owner
+  }
+
+  /**
+   * An attempt failed with this. A refusal is kept before the window hears of it: Mousse can stop at any moment, and
+   * would send the message by itself after that.
+   */
+  answered(id: string, code: string | undefined): void {
+    const entry = this.entries?.get(id)
+    // `withdrawn`: it was not sent, as it is not this window's or this account's any more.
+    if (entry?.state !== 'queued' || code === 'withdrawn') return
+    if (GROUP_SEND_PASSING.has(code)) {
+      if (!GROUP_SEND_NOT_TAKEN.has(code)) this.unclear.add(id)
+      return
+    }
+    try {
+      // A conflict does not say that no earlier attempt arrived.
+      this.giveUp(entry, code === 'id_conflict' || this.unclear.has(id))
+    } catch {
+      // It is given up here all the same. The window's own `mark` writes it again, and says when that fails too.
+    }
   }
 
   /** It was given up until its owner decides (`failed`), or its owner sends it again, now as the newest one. */
   mark(id: string, state: 'queued' | 'failed', maybe: boolean, window: string): { order: number } {
     const entry = this.held(id, window)
-    const order = state === 'queued' ? this.next() : entry.order
+    if (state === 'failed') {
+      if (entry.state !== 'failed' || (maybe && !entry.maybe) || this.unwritten.has(id)) this.giveUp(entry, maybe)
+      return { order: entry.order }
+    }
+    const order = this.next()
     this.write({ ...entry, state, maybe: maybe || entry.maybe, order })
-    this.active.set(id, this.now())
     return { order }
+  }
+
+  /** Nothing sends it from now on, also when the disk does not take that. */
+  private giveUp(entry: Saved, maybe: boolean): void {
+    const id = entry.input.clientMessageId
+    const next: Saved = { ...entry, state: 'failed', maybe: maybe || entry.maybe }
+    this.entries!.set(id, next)
+    this.unwritten.add(id)
+    this.write(next)
   }
 
   /** Its owner took it back. Once this returns it is never sent again. */
@@ -158,13 +193,13 @@ export class UnsentMessages {
 
   private hold(id: string, window: string): void {
     this.holders.set(id, window)
-    this.active.set(id, this.now())
   }
 
   private drop(id: string): void {
     this.entries?.delete(id)
     this.holders.delete(id)
-    this.active.delete(id)
+    this.unclear.delete(id)
+    this.unwritten.delete(id)
   }
 
   /** After every other, also those that can't be read now. */
@@ -189,6 +224,7 @@ export class UnsentMessages {
       throw refusal('storage_unavailable')
     }
     this.load().set(id, entry)
+    this.unwritten.delete(id)
   }
 
   private vault(): SecretCodec | undefined {
@@ -217,6 +253,7 @@ export class UnsentMessages {
     const unread = ids.filter((id) => {
       const entry = codec && this.read(codec, id)
       if (entry) entries.set(id, entry)
+      if (entry?.state === 'queued') this.unclear.add(id)
       return !entry
     })
     if (!this.entries && unread.length) console.warn('[groups] some unsent messages can not be read now', { count: unread.length })

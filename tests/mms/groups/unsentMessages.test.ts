@@ -235,20 +235,61 @@ it('gives a message to one window at a time', () => {
   expect(store.release('two')).toBe(false)
 })
 
-it('holds a later message of the channel back while another window sends an earlier one, but not for good', () => {
-  const store = kept()
+it('sends the messages of a channel in their order, whichever window has them and however long it takes', () => {
+  let store = kept()
   store.save(message(1), 'one')
   store.save(message(2), 'two')
   store.save(message(3, MINA, DESIGN), 'two')
-  expect(codeOf(() => store.request(hex(2), 'two'))).toBe('busy')
+  store.save({ ...message(4), myMemberId: hex(0xe2) }, 'two')
+  const second = () => codeOf(() => store.request(hex(2), 'two'))
+  expect(second()).toBe('busy')
+  // Another channel, and another membership in this one, wait for nothing.
   expect(store.request(hex(3), 'two')).toEqual(request(3, DESIGN))
-  now += 30_000
-  expect(store.request(hex(2), 'two')).toEqual(request(2))
-  now += 1
-  store.request(hex(1), 'one')
-  expect(codeOf(() => store.request(hex(2), 'two'))).toBe('busy')
-  store.mark(hex(1), 'failed', true, 'one')
-  expect(store.request(hex(2), 'two')).toEqual(request(2))
+  expect(store.request(hex(4), 'two')).toEqual(request(4))
+  now += 10 * 60_000
+  expect(second()).toBe('busy')
+  // Nor does a restart let it pass, before any window asked for the first.
+  store = kept()
+  store.release('one')
+  store.save(message(2), 'two')
+  expect(second()).toBe('busy')
+  // Its window closed: the other one has both now.
+  expect(ids(store, 'two').slice(0, 2)).toEqual([hex(1), hex(2)])
+  expect(store.request(hex(1), 'two')).toEqual(request(1))
+  store.mark(hex(1), 'failed', true, 'two')
+  expect(second()).toBeUndefined()
+  // Sent again it is the newest.
+  store.mark(hex(1), 'queued', true, 'two')
+  expect(second()).toBeUndefined()
+  expect(codeOf(() => store.request(hex(1), 'two'))).toBe('busy')
+  store.remove(hex(2), 'two')
+  expect(codeOf(() => store.request(hex(1), 'two'))).toBeUndefined()
+})
+
+it('sends nothing that was given up before its owner has it sent again', () => {
+  const store = kept()
+  store.save(message(1), 'w')
+  store.mark(hex(1), 'failed', false, 'w')
+  expect(codeOf(() => store.request(hex(1), 'w'))).toBe('held')
+  expect(store.still(hex(1), 'w')).toBe(false)
+  disk.full = true
+  expect(codeOf(() => store.mark(hex(1), 'queued', false, 'w'))).toBe('storage_unavailable')
+  expect(codeOf(() => store.request(hex(1), 'w'))).toBe('held')
+  disk.full = false
+  store.mark(hex(1), 'queued', false, 'w')
+  expect(store.request(hex(1), 'w')).toEqual(request(1))
+})
+
+it('gives a message up here also when the disk does not take that, and says so until it does', () => {
+  const store = kept()
+  store.save(message(1), 'w')
+  disk.full = true
+  store.answered(hex(1), 'access_denied')
+  expect(codeOf(() => store.request(hex(1), 'w'))).toBe('held')
+  expect(codeOf(() => store.mark(hex(1), 'failed', false, 'w'))).toBe('storage_unavailable')
+  disk.full = false
+  store.mark(hex(1), 'failed', false, 'w')
+  expect(kept().list(MINA, 'w').messages.map((m) => m.state)).toEqual(['failed'])
 })
 
 it('forgets a removed message only when it is gone from the disk', () => {
@@ -350,16 +391,34 @@ it.each([['before the server has it', 'request' as const], ['after the server ha
   }
 )
 
-it.each(['access_denied', 'id_conflict'] as const)('keeps a message its server answered with %s', async (code) => {
+it.each([
+  ['access_denied', false, false],
+  ['access_denied', true, true],
+  ['id_conflict', false, true]
+] as const)('holds a message its server answered with %s, also when Mousse stops before the window hears of it (an answer lost before: %s)', async (code, lost, maybe) => {
   const { server, start } = service()
-  const run = start()
-  const window = run.window('w')
+  let run = start()
+  let window = run.window('w')
   await window.list()
   await window.save(1)
+  if (lost) {
+    server.way = 'request'
+    await expect(window.send(1)).rejects.toEqual(refused('unavailable'))
+  }
   server.way = code
   await expect(window.send(1)).rejects.toEqual(refused(code))
-  expect(await window.waiting()).toEqual([request(1)])
-  expect(files()).toHaveLength(1)
+  await run.stop()
+  server.way = 'good'
+  run = start()
+  window = run.window('w')
+  await window.list()
+  const { messages } = await window.ask('groups.unsent.list', { owner: MINA })
+  expect(messages).toEqual([expect.objectContaining({ input: request(1), state: 'failed', maybe })])
+  await expect(window.send(1)).rejects.toEqual(refused('held'))
+  expect(server.has).toEqual([])
+  await window.ask('groups.unsent.mark', { clientMessageId: hex(1), state: 'queued', maybe })
+  await window.send(1)
+  expect(server.has).toEqual([request(1)])
   await run.stop()
 })
 

@@ -140,6 +140,23 @@ export type GroupUnsentCalls = {
   'groups.unsent.remove': [{ clientMessageId: string }, Record<string, never>]
 }
 export type GroupUnsentMethod = keyof GroupUnsentCalls
+/** Answers to a send that say nothing about the message itself: it is tried again. Any other one is a refusal. */
+export const GROUP_SEND_PASSING: ReadonlySet<unknown> = new Set([
+  undefined,
+  'offline',
+  'disconnected',
+  'timeout',
+  'busy',
+  'rate_limited',
+  'unavailable',
+  'uncertain',
+  'storage_unavailable',
+  'pass_required',
+  'pass_expired',
+  'pass_invalid'
+])
+/** Refused before the message was handed on: it cannot have arrived. */
+export const GROUP_SEND_NOT_TAKEN: ReadonlySet<unknown> = new Set(['busy', 'rate_limited'])
 export const GROUP_UNSENT_METHODS = [
   'groups.unsent.save',
   'groups.unsent.list',

@@ -351,13 +351,45 @@ it('holds the messages of a Group that refuses, and letting them go interrupts n
   expect(outbox.store.getState().channels.get('o')?.[0]?.state).toBe('sent')
 })
 
-it('lets go at once of what is kept for the account before, and sends it no more', async () => {
+it('sends the messages of an account for that one alone, also from an earlier window', async () => {
   online = false
-  outbox.add('c', input(1), { saved: 1, owner: 'mina' })
-  outbox.add('c', input(2), { saved: 2, owner: 'jo' })
-  outbox.leave('jo')
+  outbox.own('mina')
+  outbox.add('c', input(1))
+  outbox.own('jo')
+  outbox.add('c', input(2))
   expect(texts()).toEqual(['Message 2'])
+  // While it is not known, nobody's are shown or sent. What is written then belongs to the last one, if they are back.
+  outbox.own(undefined)
+  expect(texts()).toEqual([])
+  outbox.add('c', input(3))
   online = true
+  expect(outbox.own('jo')).toBe(true)
+  outbox.listed(new Set(['c']))
   await pass(5000)
-  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-2'])
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-2', 'id-3'])
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn }, outbox.park())
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(texts()).toEqual([])
+  expect(outbox.sending()).toBe(true)
+  expect(send).toHaveBeenCalledTimes(2)
+  outbox.own('mina')
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-2', 'id-3', 'id-1'])
+})
+
+it('gives a message written while nobody was known to no one, and does not send it again by itself', async () => {
+  deliver = async () => {
+    throw refuse('unavailable')
+  }
+  outbox.add('c', input(1))
+  await pass(0)
+  outbox.interrupt(true)
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(states()).toEqual(['failed'])
+  expect(send).toHaveBeenCalledOnce()
+  expect(outbox.own('mina')).toBe(false)
+  expect(texts()).toEqual([])
 })

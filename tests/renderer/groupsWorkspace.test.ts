@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import type { HostedGroupsState, GroupCachedPage, GroupForgotten, GroupSaveUnsent, GroupSend, GroupUnsent, GroupCalls, GroupMethod, GroupWatchEvent } from '../../src/shared/groups'
-import { GROUP_CHAT_METHODS } from '../../src/shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_SEND_PASSING } from '../../src/shared/groups'
 import { atlas } from '../fixtures/groups/atlas'
 import { enableJoin, exampleInvite } from '../fixtures/groups/join'
 import { act } from './testAct'
@@ -6010,7 +6010,7 @@ it('does not take the same words from another device for a message that never ar
 function keeper(owner: () => string = () => 'mina') {
   const entries = new Map<string, GroupUnsent & { owner: string }>()
   const calls: string[] = []
-  const state = { refuse: undefined as string | undefined, unreadable: [] as string[], stuck: false, before: async (_method: string) => {} }
+  const state = { refuse: undefined as string | undefined, unreadable: [] as string[], stuck: false, full: false, before: async (_method: string) => {} }
   let order = 0
   return {
     entries,
@@ -6039,6 +6039,7 @@ function keeper(owner: () => string = () => 'mina') {
       if (entry.owner !== owner()) throw coded('stale_revision')
       if (method === 'groups.unsent.mark') {
         const { state: next, maybe } = input as { state: 'queued' | 'failed'; maybe: boolean }
+        if (state.full) throw coded('storage_unavailable')
         entries.set(id, { ...entry, state: next, maybe, order: next === 'queued' ? ++order : entry.order })
         return { order }
       }
@@ -6047,7 +6048,12 @@ function keeper(owner: () => string = () => 'mina') {
         entries.delete(id)
         return {}
       }
-      const receipt = await send(entry.input)
+      if (entry.state !== 'queued') throw coded('held')
+      const receipt = await send(entry.input).catch((error) => {
+        // A refusal is kept before the window hears of it.
+        if (!GROUP_SEND_PASSING.has(error.code)) entries.set(id, { ...entry, state: 'failed', maybe: error.code === 'id_conflict' })
+        throw error
+      })
       entries.delete(id)
       return receipt
     }
@@ -6264,6 +6270,131 @@ it('holds back what follows a refused message until the channel can be read agai
   expect(send).toHaveBeenCalledOnce()
   expect(mms.texts()).toEqual(['First: failed', 'Second: queued'])
   open.mockImplementation(reads)
+})
+
+it.each([
+  ['without a keyring', 'unprotected', 'kim'],
+  ['without a keyring, while nobody can tell who is signed in', 'unprotected', null],
+  ['kept on this computer', undefined, 'kim']
+])('neither shows nor sends a message, %s, to another account, and gives it back to its own', async (_how, refuse, next) => {
+  let account: string | null = 'mina'
+  const mms = keeper(() => account ?? 'unknown')
+  const { all, state, send, accountChanged, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => account ?? 'mina')(), groupsOwner: account }) })
+  await openDesign()
+  await settle()
+  mms.state.refuse = refuse
+  state.way = 'request'
+  await composeMessage('Only Mina')
+  if (refuse) await click('Send anyway')
+  expect(said()).toEqual(['Only Mina: on its way'])
+  send.mockClear()
+  // The way is good again, and the same private Group is listed for whoever is here now.
+  state.way = 'good'
+  account = next
+  await accountChanged()
+  await relist()
+  await settle()
+  expect([said(), send.mock.calls, document.body.textContent!.includes('Only Mina')]).toEqual([[], [], false])
+  // Closing the window would still lose it.
+  expect(losing()).toBe(!!refuse)
+  if (next && refuse) {
+    // That the last person sent without a keyring says nothing about this one.
+    await composeMessage('From Kim')
+    expect([box(), !!find('Send anyway')]).toEqual(['From Kim', true])
+    await typeMessage('')
+  }
+  account = 'mina'
+  await accountChanged()
+  await relist()
+  await settle()
+  if (find('Open #design')) await click('Open #design')
+  await vi.waitFor(() => expect(said()).toEqual(['Only Mina: sent']))
+  expect(all.slice(3).map((m) => m.text)).toEqual(['Only Mina'])
+})
+
+it('sends nothing of the account before when the Groups are listed again before the window hears of the change', async () => {
+  let account = 'mina', told = 'mina'
+  const mms = keeper(() => account)
+  const { state, send, relist, accountChanged } = design({ keeper: mms, hosted: hostedBy(() => told) })
+  await openDesign()
+  await settle()
+  mms.state.refuse = 'unprotected'
+  state.way = 'request'
+  await composeMessage('Only Mina')
+  await click('Send anyway')
+  send.mockClear()
+  state.way = 'good'
+  account = 'kim'
+  // The Group's client restarted for Kim. This window still thinks that it is Mina's.
+  await act(async () => useGroupsStore.getState().chat!.interrupt())
+  await relist()
+  await settle()
+  expect(send).not.toHaveBeenCalled()
+  told = 'kim'
+  await accountChanged()
+  await settle()
+  expect([send.mock.calls, said()]).toEqual([[], []])
+})
+
+it.each(['its Group is gone', 'its Group goes while this window lists it', 'its Group was joined anew', 'its Group is still there'])('tries a message that only opens later by the newest list alone: %s', async (how) => {
+  const mms = keeper()
+  const { all, state, gone, send, relist } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  state.way = 'request'
+  await composeMessage('Written before')
+  const [[id, entry]] = [...mms.entries]
+  mms.entries.clear()
+  mms.state.unreadable = [id!]
+  if (how.endsWith('is gone')) gone.add('atlas')
+  if (how.endsWith('anew')) {
+    api.group.members[0].memberId = api.group.myMemberId = 'mina-again'
+    api.group.bots = []
+  }
+  await restart()
+  await relist()
+  if (how.includes('goes')) gone.add('atlas')
+  send.mockClear()
+  // The keyring opens, or the window that had it closed.
+  mms.entries.set(id!, entry!)
+  mms.state.unreadable = []
+  state.way = 'good'
+  const there = how.endsWith('there')
+  for (let n = 0; n < 2; n++) {
+    await relist()
+    await settle()
+    expect(send).toHaveBeenCalledTimes(there ? 1 : 0)
+  }
+  expect(all).toHaveLength(there ? 4 : 3)
+  expect(!!find('Unsent messages1')).toBe(!there)
+})
+
+it('says so when it can not be kept that a message was given up, and closing is no quiet way out', async () => {
+  const mms = keeper()
+  const { send, state, relist } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  mms.state.full = true
+  const works = send.getMockImplementation()!
+  send.mockRejectedValue(coded('id_conflict'))
+  await composeMessage('Refused')
+  await settle()
+  expect([said(), losing()]).toEqual([['Refused: not sent'], true])
+  expect(toasts.at(-1)).toContain('may be sent by itself after a restart')
+  // Nor is it sent again before MMS knows.
+  send.mockClear()
+  send.mockImplementation(works)
+  await click('Retry')
+  await settle()
+  expect([said(), send.mock.calls]).toEqual([['Refused: not sent'], []])
+  mms.state.full = false
+  await relist()
+  await settle()
+  expect([said(), losing()]).toEqual([['Refused: not sent'], false])
+  state.way = 'good'
+  await click('Retry')
+  await settle()
+  expect(said()).toEqual(['Refused: sent'])
 })
 
 it('lets go of a message that another window removed or confirmed', async () => {
