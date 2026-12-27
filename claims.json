@@ -122,7 +122,7 @@
         "scripts/bot-e2e.mjs"
       ],
       "claimedAt": "2026-12-26T19:14:26.363Z",
-      "expiresAt": "2026-12-26T22:17:10.682Z"
+      "expiresAt": "2026-12-27T05:51:25.359Z"
     },
     {
       "task": "speech-provider-picker",
