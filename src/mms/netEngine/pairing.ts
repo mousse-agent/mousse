@@ -2779,6 +2779,12 @@ export class EnginePairing {
           const request = String(event.request)
           // A Pair with IP request is sent again whenever its device comes or goes or it is allowed: same id.
           const direct = event.kind === 'direct'
+          // The device asks again when its connection was replaced while it waited (`askJoin`). The request from before can't
+          // be answered any more, and the helper doesn't say so.
+          if (!direct)
+            for (const [before, asked] of this.approvals)
+              if (asked.kind !== 'direct' && asked.invitation === event.invitation && asked.identity !== undefined && asked.identity === event.identity)
+                this.approvals.delete(before)
           this.approvals.set(request, {
             request,
             invitation: String(event.invitation ?? ''),

@@ -82,6 +82,56 @@ describe('private server operations (D4)', () => {
     expect(validReply('groups.devices', add, { operationId: 'n2', state: 'added', groupId })).toBe(false)
   })
 
+  it('asks which private server to use and keeps it on a device add, even when the client refuses it', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const server = 'ab'.repeat(32)
+    const input = { action: 'list', groupId, cursor: deviceId, revoked: true } as const
+    const listed = { groupId, group: 'f'.repeat(32), memberId, server, devices: [], requests: [] }
+    try {
+      const list = groups.call('groups.devices', input)
+      child.receive({ re: 1, result: { version: 2, capabilities: all } })
+      await tick()
+      child.receive({ re: 2, result: listed })
+      await expect(list).resolves.toEqual(listed)
+      expect(child.requests[1].input).toEqual({ ...input, includeServer: true })
+      const add = { action: 'add', operationId: 'n1', group: listed.group, memberId, server } as const
+      const pending = groups.call('groups.devices', add)
+      await tick()
+      expect(child.requests[2].input).toEqual(add)
+      child.receive({ re: 3, error: 'invalid_request' })
+      await expect(pending).rejects.toMatchObject({ code: 'invalid_request' })
+      expect(child.requests).toHaveLength(3)
+      for (const bad of ['https://example.com', server.toUpperCase(), server.slice(2), server + '00']) {
+        expect(validInput('groups.devices', { ...add, server: bad })).toBe(false)
+        expect(validReply('groups.devices', input, { ...listed, server: bad })).toBe(false)
+      }
+    } finally {
+      await groups.close()
+    }
+  })
+
+  it('repeats only a device list in the old format when an older client rejects the extra field', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const input = { action: 'list', groupId } as const
+    try {
+      const list = groups.call('groups.devices', input)
+      child.receive({ re: 1, result: { version: 2, capabilities: all } })
+      await tick()
+      child.receive({ re: 2, error: 'invalid_request' })
+      const listed = { groupId, group: 'f'.repeat(32), memberId, devices: [], requests: [] }
+      await Promise.all([
+        expect(list).resolves.toEqual(listed),
+        tick().then(() => child.receive({ re: 3, result: listed }))
+      ])
+      expect(child.requests[1].input).toEqual({ ...input, includeServer: true })
+      expect(child.requests[2].input).toEqual(input)
+    } finally {
+      await groups.close()
+    }
+  })
+
   it('forwards the operations the client lists and offers them to a window', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)

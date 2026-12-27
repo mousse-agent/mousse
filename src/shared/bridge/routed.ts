@@ -1719,19 +1719,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   },
   {
     methods: [
-      'groups.bots.prepare',
-      'groups.bots.register',
-      'groups.bots.approve',
       'groups.bots.remove',
-      'groups.bots.look',
-      'groups.bots.list',
-      'groups.bots.pending',
-      'groups.bots.mentions',
-      'groups.bots.reply',
-      'groups.bots.reply.status'
+      'groups.bots.pending'
     ],
     reason:
-      'Bots in a Group are run by the computer’s own bot bridge through the profile’s Groups client; windows are not offered them and other computers may not call them.'
+      'Bots in a Group are removed through the profile’s own Groups client on the computer itself; only a local connection may call them.'
   },
   {
     methods: ['quickActions.get', 'quickActions.change'],

@@ -126,6 +126,22 @@ describe('an unfinished pairing ends by itself', () => {
     for (const on of [owner, caller]) expect(on.mms.netEngine.status().devices).toHaveLength(1)
   }, 60_000)
 
+  it('asks once about a computer whose connection was replaced while it waited, and the Allow lets it in', async () => {
+    const owner = await computer(fabric, 'once-owner'),
+      caller = await computer(fabric, 'once-caller')
+    const { joining, request } = await waiting(owner, caller)
+    const approvals = () => owner.mms.netEngine.status().approvals
+    owner.fake!.replaceJoins()
+    await eventually(() => expect(approvals().at(-1)?.request).not.toBe(request.request))
+    expect(approvals()).toHaveLength(1)
+    await owner.dispatch('netEngine.approve', { request: approvals()[0]!.request, yes: true, access: { level: 'full' } }, true)
+    expect(await joining).toBe('joined')
+    await eventually(() => {
+      for (const on of [owner, caller]) expect(on.mms.netEngine.status().devices).toHaveLength(1)
+      expect(approvals()).toEqual([])
+    })
+  }, 60_000)
+
   it('ends at the time its invitation ends, with nothing pressed', async () => {
     const owner = await computer(fabric, 'time-owner'),
       caller = await computer(fabric, 'time-caller')

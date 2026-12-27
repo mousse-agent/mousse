@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Your own bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.
+- You can now remove a bot from a Group or withdraw one that waits for approval, even when bots can no longer be added there.
+- Saved Group messages that a bot can’t answer no longer fill its personal chat queue.
 - Extensions can now connect your accounts with an email and an app password, several of them. Each one is tried before it is saved, and one that stops working shows Reconnect. The next Gmail extension uses this.
 - Everything about an extension is now in the Extensions tab, in plain words: what it still needs, which bots can use it, its switch, and Uninstall. Skills & MCP lists only your own.
 - Uninstalling an extension with its settings and data now also takes it from your bots. Before, they could use it again as soon as it was reinstalled.
@@ -32,6 +35,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
 - A Group channel you were added to while disconnected now gets new messages as soon as you are back. Before, they could stay missing.
 - When a Group's server is busy or away for a moment, its messages, details and unread counts now catch up by themselves. Before, they could stay behind until something else happened.
+- One desktop profile can now open Groups from several private servers and remembers which server each Group uses.
+- Groups show their messages again after the Mousse window is reloaded. Before, every Group could say "Could not load messages" until you hid the window and came back.
 - Voice chat on your computer now also uses the names you listed under "Names to spell right".
 - Names you listed under "Names to spell right" now also work with speech models that take no list. "Tailskill" becomes Tailscale and "Open Code" becomes OpenCode.
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.
@@ -704,6 +709,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Switching tabs in Files to a file that is only shown, such as one in an old text encoding, no longer writes its text over the file you came from.
 - A file that is one very long line, such as minified JSON, no longer stalls for seconds at every key in Files.
 - A browser of another computer that you watch or control now stays open when the connection to that computer changes, for example from a relay to your home network. Before, it said the other computer was not connected, and you had to take control again.
+- A computer that you pair again no longer asks twice to be let in. Before, Allow on the first question could fail with "That request has ended."
 - Messages such as "Saved" or "could not be saved" after a download now show beside the web page in the browser panel. Before, they were hidden behind the page.
 - Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or lower what it may do there, and says who can undo it.
 - There you can also let in a device that computer only used: pick what it may do.

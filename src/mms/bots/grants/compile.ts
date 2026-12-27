@@ -6,7 +6,7 @@ import type { BotManifest, BotThreadSpec } from '../../../shared/bots/personal/d
 import { BOT_OFFER_TOOL } from '../../../shared/bots/personal/offers'
 import { BOT_APP_TOOLS, BOT_EXTENSION_PANEL_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_COMMAND_TOOL, BOT_RETIRED_APP_TOOLS, BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_ATTACH_TOOL, BOT_CARD_TOOL, BOT_FILE_TOOLS, BOT_REPORT_BUG_TOOL, BOT_GROUP_PERMISSIONS, BOT_MESSAGE_TOOLS, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_COMPUTER_REQUEST_TOOL, BOT_COMPUTER_TOOLS, BOT_IMAGE_TOOL, BOT_BROWSER_TOOLS, BOT_MCP_LIST_TOOL, BOT_PROFILE_TOOL, BOT_RUNNING_TOOL, BOT_PROFILER_CHAT_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SECRET_TOOLS, BOT_SETTINGS_TOOLS, BOT_THEME_TOOLS, BOT_VOICE_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS, BOT_OWNER_NAME_TOOL, canonicalManifest, intersectManifest, narrowManifest, BOT_SUBAGENT_APP_TOOLS, BOT_SUBAGENT_TOOLS } from '../../../shared/bots/personal/manifest'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
-import { BOT_MEMORY_TOOLS, GROUP_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
+import { BOT_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
 import { BOT_ITEM_TOOLS } from '../../../shared/bots/personal/items'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
 import type { BindPolicy, HarnessCaps, HarnessError } from '../../../shared/harness/types'
@@ -51,10 +51,9 @@ export interface BotPermissions {
   /**
    * The bot's own folders: its scratch folder and its files folder (`files`), both writable, and nothing else. A bot
    * has no folder beyond them ("use files on this computer" was removed), so `roots` and `writeRoots` are empty, and a
-   * stored grant's `workspace` adds none. `sharedOnly`: a Group turn's file tools reach neither, only the folders its
-   * owner shared (`BotAuthority.files`). Null for a bot made before files folders.
+   * stored grant's `workspace` adds none. Null for a bot made before files folders.
    */
-  workspace: { roots: string[]; access: 'read' | 'write'; writeRoots?: string[]; scratch: string; files?: string; sharedOnly?: true } | null
+  workspace: { roots: string[]; access: 'read' | 'write'; writeRoots?: string[]; scratch: string; files?: string } | null
   /** "Use the browser": `appTools` holds the browser tools, on the bot's own browser. */
   browser?: true
   /** "Use your threads": `appTools` holds the thread tools of this turn, to read (`read`) or also to start, message and stop (`all`). */
@@ -106,12 +105,6 @@ export interface CompileInput {
    * off for the bot in About (`BOT_SKILLS_SWITCH`).
    */
   allSkills?: boolean
-  /**
-   * A turn that answers a person in a chat Group (`isGroupTurnKey`): it holds only what the owner chose for that Group,
-   * of what the grant gives, and a question to its channel, whatever `botTools` says, since other people start it and everyone in the channel reads
-   * what it says.
-   */
-  inGroup?: GroupTurnTools
   /**
    * The bot tools the thread gets beside its grant (6c-2): `permission_ask` on every bot thread, and
    * `consult` on the activation thread of a bot with context threads. `memory`: the five
@@ -234,33 +227,6 @@ export function systemTempDirs(): string[] {
   return [...new Set(candidates.map(real))]
 }
 
-/** What the owner lets a bot use in one Group. `app`: whether it may call that tool of a connected app there. */
-export interface GroupTurnTools {
-  web: boolean
-  folders: boolean
-  app(pair: BotManifest['mcp'][number]): boolean
-  /** The owner's choice that lets it use its memory in that Group (`groupMemoryTools`): never a private chat's memory tools. */
-  memory?: string
-}
-
-const WEB_TOOLS: ReadonlySet<string> = new Set(['web_search', 'web_fetch'])
-export const GROUP_FOLDER_TOOLS: readonly string[] = ['files_read', 'files_list']
-
-/**
- * What a Group turn keeps of a grant (`CompileInput.inGroup`), narrowed to its thread already: the web as Mousse's own
- * tools, which every runtime has and this gate decides on, and the chosen apps' tools. Never a runtime's own tool.
- */
-export function groupTurnManifest(manifest: BotManifest, chosen: GroupTurnTools): BotManifest {
-  const { extensions: _extensions, ...rest } = frontDeskManifest(manifest)
-  return {
-    ...rest,
-    tools: [],
-    appTools: chosen.web ? rest.appTools.filter((tool) => WEB_TOOLS.has(tool)) : [],
-    mcp: manifest.mcp.filter((pair) => chosen.app(pair)),
-    skills: []
-  }
-}
-
 export function compileBotThread(input: CompileInput): CompileResult {
   const narrowed = narrowManifest(input.revision ? intersectManifest(input.revision, input.grant) : input.grant, input.thread.narrow)
   // A tool bots no longer have, still listed by a grant an older build approved, gives nothing. One it names by an old
@@ -270,9 +236,9 @@ export function compileBotThread(input: CompileInput): CompileResult {
   // but what a thread's subagent may use (the owner's threads, the profiler, subagents of its own) and
   // what its work shows and says (cards, and messages to the owner's other bots where its work sends them).
   const subagent = input.botTools?.subagent === true
-  const own = subagent || input.inGroup ? undefined : input.botTools
-  const shared = input.inGroup ? undefined : subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots, commandRun: input.botTools?.commandRun } : own
-  const manifest = input.inGroup ? groupTurnManifest(held, input.inGroup) : subagent ? subagentManifest(held) : own?.frontDesk ? frontDeskManifest(held) : held
+  const own = subagent ? undefined : input.botTools
+  const shared = subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots, commandRun: input.botTools?.commandRun } : own
+  const manifest = subagent ? subagentManifest(held) : own?.frontDesk ? frontDeskManifest(held) : held
   // Checked again here, so a grant stored before a tool was refused can never widen later.
   const refusedApp = manifest.appTools.find((tool) => !BOT_APP_TOOLS.has(tool) && !BOT_EXTENSION_PANEL_TOOLS.has(tool))
   if (refusedApp !== undefined) return unenforceable(`The Mousse tool ${refusedApp} would reach other threads, act in your name or ask you.`)
@@ -314,8 +280,8 @@ export function compileBotThread(input: CompileInput): CompileResult {
   const quickActions = own?.owner === true
   // Every skill, unless the owner switched skills off for the bot; a thread narrowed to some skills has just those.
   const narrowSkills = input.thread.narrow?.skills
-  const allSkills = input.allSkills === true && !narrowSkills && !input.inGroup
-  const skills = [...new Set([...manifest.skills, ...(input.allSkills === true && narrowSkills && !input.inGroup ? narrowSkills : [])])].sort()
+  const allSkills = input.allSkills === true && !narrowSkills
+  const skills = [...new Set([...manifest.skills, ...(input.allSkills === true && narrowSkills ? narrowSkills : [])])].sort()
   // Connected extensions (opt-in): already narrowed by the revision and the thread (`narrowManifest` only removes).
   const extensions = [...new Set(manifest.extensions ?? [])].sort()
   // Turning automations on (`automation_enable`): only a main turn that may act for the owner (`threads: 'all'`, its start
@@ -353,7 +319,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(own?.memory ? BOT_FILE_TOOLS : []),
     // What runs in its folders, on every turn (chat, work, consults and subagents alike), so it reuses a running server
     // instead of starting another: it only reads.
-    ...(input.inGroup ? [] : [BOT_RUNNING_TOOL]),
+    BOT_RUNNING_TOOL,
     ...(own?.frontDesk ? BOT_WORK_TOOLS.filter((tool) => tool !== 'watch_start' || own.watcherStart === true) : []),
     ...(own?.frontDesk ? [BOT_OWNER_NAME_TOOL] : []),
     ...(own?.viewAttachments ? [BOT_CHAT_ATTACHMENT_TOOL] : []),
@@ -368,10 +334,6 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(shared?.bots && own?.frontDesk ? [BOT_OFFER_TOOL] : []),
     // A run's turn splits its job among subagents, at any depth, on models from the same list the chat picks work's from.
     ...(shared?.subagents && !own?.frontDesk ? [...BOT_SUBAGENT_TOOLS, 'model_list'] : []),
-    ...(input.inGroup?.folders ? GROUP_FOLDER_TOOLS : []),
-    ...(input.inGroup?.memory ? GROUP_MEMORY_TOOLS : []),
-    // A question to the people of the channel (`BotEngine.askInGroup`): it reads nothing and grants nothing.
-    ...(input.inGroup ? [BOT_QUESTION_TOOL] : []),
     // The catalogue's own tools: they reach nothing themselves, and every tool called through them is held to this list.
     ...(own?.catalogue ? [BOT_CATALOGUE_TOOL, ...(own.catalogue === 'use_tool' ? [BOT_USE_TOOL] : [])] : [])
   ])].sort()
@@ -402,8 +364,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
       ...(quickActions ? { quickActions: true as const } : {}),
       ...(own?.catalogue ? { catalogue: own.catalogue } : {}),
       ...(own?.catalogue && own.promptProfile === 'compact' ? { promptProfile: 'compact' as const } : {}),
-      // A Group turn that may read the owner's folders has no files folder of its own there (`BotAuthority.files` decides).
-      workspace: files !== undefined ? { roots: [], access: 'read', writeRoots: [], scratch, files } : input.inGroup?.folders ? { roots: [], access: 'read', writeRoots: [], scratch, sharedOnly: true } : null
+      workspace: files !== undefined ? { roots: [], access: 'read', writeRoots: [], scratch, files } : null
     }
   }
 }

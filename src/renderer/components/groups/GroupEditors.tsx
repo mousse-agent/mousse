@@ -3,7 +3,7 @@ import type { BotLook } from '../../../shared/bots/personal/look'
 import { Search, X } from '../../lib/icons'
 import {
   canRemove,
-  canRemoveBot,
+  removableBots,
   type Removal,
   normalizeName,
   offers,
@@ -15,7 +15,6 @@ import { BotFace } from '../bots/face/BotFace'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { parseWireBotLook } from './groupBotLooks'
-import { useGroupBotStatus } from './groupBotPresence'
 
 export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: boolean; look?: BotLook }) {
   if (bot && look) {
@@ -108,30 +107,22 @@ function Picker({
   )
 }
 
-export function ChannelEditor({
-  view,
-  creating,
-  botLooks
-}: {
-  view: GroupView
-  creating: boolean
-  botLooks?: ReadonlyMap<string, BotLook>
-}) {
+export function ChannelEditor({ view, creating }: { view: GroupView; creating: boolean }) {
   const { group, channel } = view
   const { save, show, busy, online, error } = useGroupsStore()
-  const groupBotStatus = useGroupBotStatus()
   const [name, setName] = useState(creating ? '' : channel.name)
   const [people, setPeople] = useState(creating ? [group.myMemberId] : channel.memberIds)
   const [bots, setBots] = useState(creating ? [] : channel.botIds)
   const [confirm, setConfirm] = useState(false)
   const members = group.members.map((m) => ({ id: m.memberId, name: m.name, detail: m.role }))
+  // Bots are only taken out of a channel: one that is in it stays until it is.
   const agents = group.bots
-    .filter((b) => !b.inactive || (!creating && channel.botIds.includes(b.botId)))
+    .filter((b) => !creating && channel.botIds.includes(b.botId))
     .map((b) => ({
       id: b.botId,
       name: b.name,
-      detail: groupBotStatus(b),
-      look: botLooks?.get(b.botId) ?? parseWireBotLook(b.look),
+      detail: b.inactive ? 'Inactive' : undefined,
+      look: parseWireBotLook(b.look),
       inactive: !!b.inactive
     }))
   const removed = creating
@@ -140,6 +131,7 @@ export function ChannelEditor({
         ...members.filter((m) => channel.memberIds.includes(m.id) && !people.includes(m.id)),
         ...agents.filter((b) => channel.botIds.includes(b.id) && !bots.includes(b.id))
       ]
+  const showBots = !!agents.length
   const valid = validName(name, true)
   const disabled = busy || !online
   const submit = () => {
@@ -163,8 +155,8 @@ export function ChannelEditor({
       footer={
         <>
           <span role="status">
-            {people.length} {people.length === 1 ? 'person' : 'people'} · {bots.length}{' '}
-            {bots.length === 1 ? 'bot' : 'bots'}
+            {people.length} {people.length === 1 ? 'person' : 'people'}
+            {showBots && ` · ${bots.length} ${bots.length === 1 ? 'bot' : 'bots'}`}
           </span>
           {confirm && (
             <button className="settings-btn" onClick={() => setConfirm(false)}>
@@ -202,7 +194,7 @@ export function ChannelEditor({
             <p role="alert">Choose a name other than general, up to 120 characters.</p>
           )}
           <p>
-            Only selected people and bots can see this channel. New members can read earlier
+            Only selected people{showBots && ' and bots'} can see this channel. New members can read earlier
             messages in this channel.
           </p>
           <Picker
@@ -213,18 +205,14 @@ export function ChannelEditor({
             locked={group.myMemberId}
             disabled={disabled}
           />
-          <Picker
-            title="Bots"
-            items={agents}
-            chosen={bots}
-            onChange={setBots}
-            disabled={disabled}
-          />
-          {!!agents.length && (
-            <p>
-              Each selected bot’s runner can process channel messages. Its owner does not get
-              access.
-            </p>
+          {showBots && (
+            <Picker
+              title="Bots"
+              items={agents}
+              chosen={bots}
+              onChange={setBots}
+              disabled={disabled}
+            />
           )}
         </>
       )}
@@ -233,22 +221,15 @@ export function ChannelEditor({
   )
 }
 
-export function ManageGroup({
-  view,
-  botLooks
-}: {
-  view: GroupView
-  botLooks?: ReadonlyMap<string, BotLook>
-}) {
+export function ManageGroup({ view }: { view: GroupView }) {
   const { group } = view
   const state = useGroupsStore()
   const { busy, online, show, save, error } = state
-  const groupBotStatus = useGroupBotStatus()
   // Each section only where the connection offers its write (Rule 7).
   const canRename = offers(state, 'groups.rename', group.groupId)
   const canRetain = offers(state, 'groups.policy.set', group.groupId)
   const canModerate = offers(state, 'groups.moderate', group.groupId)
-  const canRemoveBots = offers(state, 'groups.bots', group.groupId)
+  const bots = offers(state, 'groups.bots', group.groupId) ? removableBots(group) : []
   const [name, setName] = useState(group.name)
   const [days, setDays] = useState(String(group.retentionDays))
   const [confirm, setConfirm] = useState(false)
@@ -375,21 +356,21 @@ export function ManageGroup({
               ))}
             </section>
           )}
-          {canRemoveBots && (
+          {!!bots.length && (
             <section className="group-picker">
-              <h4>Bots · {group.bots.length}</h4>
-              {group.bots.map((b) => (
+              <h4>Bots · {bots.length}</h4>
+              {bots.map((b) => (
                 <SettingsRow
                   key={b.botId}
                   className={b.inactive ? 'is-inactive' : undefined}
                   title={b.name}
-                  leading={<RosterAvatar name={b.name} bot look={botLooks?.get(b.botId) ?? parseWireBotLook(b.look)} />}
-                  description={groupBotStatus(b)}
+                  leading={<RosterAvatar name={b.name} bot look={parseWireBotLook(b.look)} />}
+                  description={b.inactive ? 'Inactive' : undefined}
                   control={
                     <Switch
                       label={b.name}
                       checked
-                      disabled={changesPending || !canRemoveBot(group, b)}
+                      disabled={changesPending}
                       onChange={() => setRemoval({ kind: 'bot.remove', botId: b.botId })}
                     />
                   }
