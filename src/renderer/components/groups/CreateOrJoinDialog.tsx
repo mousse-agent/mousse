@@ -62,6 +62,7 @@ function NetworkingPane({ on, side, go }: { on: boolean | undefined; side: Side;
  * to turn that on.
  */
 export function CreateOrJoinDialog() {
+  const connected = useGroupsStore((s) => s.connected)
   const creation = useGroupsStore((s) => s.creation)
   const join = useGroupsStore((s) => s.join)
   const requested = useGroupsStore((s) => !!s.pendingJoin)
@@ -83,8 +84,11 @@ export function CreateOrJoinDialog() {
   const leaveJoin = () => (onScreen.current === 'join' ? close() : setJoining((now) => again(now)))
 
   // Before the first sign-in there may be no chat profile to preview invitations. MMS provisions one at sign-in.
-  const setup = !join && (networkingOffered || creation?.port.signedIn === false ||
-    (side === 'join' && !joining.session && creation?.port.signedIn === true))
+  // A helper restart can briefly remove creation too. Only the empty Join pane can wait through that gap.
+  const firstJoin = side === 'join' && !joining.session
+  const awaitingHelper = firstJoin && connected && !creation && engine?.on && plusAllowed(engine)
+  const setup = !join && (networkingOffered || awaitingHelper || creation?.port.signedIn === false ||
+    (firstJoin && creation?.port.signedIn === true))
   // The side on screen ends with the connection it was opened on: another one, or none, closes the dialog.
   const expired =
     side === 'create'
@@ -123,7 +127,7 @@ export function CreateOrJoinDialog() {
       }}
     />
   )
-  const both = setup || (!!join && (!!creation || networkingOffered))
+  const both = (setup || !!join) && (!!creation || networkingOffered)
   const panel = (id: Side) => ({
     id: `group-entry-${id}-panel`,
     hidden: side !== id,
@@ -181,6 +185,10 @@ export function CreateOrJoinDialog() {
               <GroupJoinPane key={joining.round} session={join} close={leaveJoin} shown={side === 'join'} engine={engine} />
             ) : networkingOffered ? (
               side === 'join' && connection
+            ) : awaitingHelper ? (
+              <GroupPane footer={null}>
+                <p role="status">Getting Groups ready…</p>
+              </GroupPane>
             ) : (
               <StartHostedJoin signedIn={!!creation?.port.signedIn} engine={engine} />
             )}

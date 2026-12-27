@@ -51,11 +51,17 @@ function Link({ id }: { id: string }) {
   return null
 }
 
-const signals = { engine: new Set<(c: { profileId?: string }) => void>(), service: new Set<(s: string) => void>() }
+type GroupsChange = { profileId: string; reason: 'list' | 'disconnect' }
+const signals = {
+  groups: new Set<(change: GroupsChange) => void>(),
+  engine: new Set<(c: { profileId?: string }) => void>(),
+  service: new Set<(s: string) => void>()
+}
 let hosted: HostedGroupsState | 'older'
 let listReply: Record<string, unknown> = { groups: [] }
 async function mount(initial: HostedGroupsState | 'older', answer?: (method: string, input: unknown) => Promise<unknown>) {
   hosted = initial
+  signals.groups.clear()
   signals.engine.clear()
   signals.service.clear()
   const request = vi.fn(answer ?? (async (method: string) => {
@@ -69,7 +75,12 @@ async function mount(initial: HostedGroupsState | 'older', answer?: (method: str
   const bots = fakeBots()
   installPreload(bots, {
     platformRequest: { request },
-    chats: {},
+    chats: {
+      onGroupsChanged: (fn: (change: GroupsChange) => void) => {
+        signals.groups.add(fn)
+        return () => signals.groups.delete(fn)
+      }
+    },
     app: {
       onServiceConnectionChanged: (fn: (s: string) => void) => {
         signals.service.add(fn)
@@ -264,14 +275,19 @@ async function applicant(start: 'off' | 'on' | 'private' | 'blank') {
   let preparing: Promise<void> | undefined
   const code = Promise.withResolvers<void>()
   let setup: Promise<void> | undefined
+  let client: 'ready' | 'unavailable' | 'empty' = 'ready'
   let rejected = false
   if (available) await fresh.turnOn()
   await mount(state(false), async (method, input) => {
     const { operationId } = input as { operationId: string }
     if (method === 'groups.list' && start !== 'blank') return { groups: [] }
-    if (method === 'groups.hosted.state') return { ...state(available), linked: !!account, recoveryScope: account || 'out' }
+    if (method === 'groups.hosted.state')
+      return { ...state(available), linked: available && !!account, recoveryScope: (available && account) || 'out' }
     if (method === 'groups.capabilities') {
+      const reply = client
       if (account) await setup
+      if (reply === 'unavailable') throw Object.assign(new Error(), { code: 'unavailable' })
+      if (reply === 'empty') return { capabilities: [] }
       return {
         capabilities: start === 'blank' && !account ? [] :
           [...GROUP_CHAT_METHODS, ...CHAT_JOIN_METHODS, ...(start === 'private' ? GROUP_SERVER_METHODS : [])]
@@ -321,6 +337,14 @@ async function applicant(start: 'off' | 'on' | 'private' | 'blank') {
       rejected = true
       return fire('engine')
     },
+    loseHelper: () => {
+      available = false
+      return fire('engine')
+    },
+    client: (next: typeof client) => { client = next },
+    groupsChanged: (reason: GroupsChange['reason']) => act(async () => {
+      for (const fn of signals.groups) fn({ profileId: useGroupsStore.getState().profile!, reason })
+    }),
     holdSetup: (wait: Promise<void>) => { setup = wait },
     hold: (wait: Promise<void>) => { preparing = wait },
     linking: (next: string) => {
@@ -445,12 +469,58 @@ it('accepts a first sign-in code without sending an invitation', async () => {
   expect(profile.sent).toEqual([])
 })
 
-it('cannot start a second sign-in during first profile setup', async () => {
+async function firstJoin() {
   const profile = await applicant('blank')
   await press('Join a Group')
   await press('Connect to Mousse')
   await press('Continue in browser')
   await profile.linking('current')
+  return profile
+}
+
+// The first hosted connection can disappear either side of approval. No invitation exists to carry over.
+it.each(['before', 'after'])('keeps first Join open when the helper goes away %s approval', async (when) => {
+  const profile = await firstJoin()
+  const ready = Promise.withResolvers<void>()
+  if (when === 'after') {
+    profile.holdSetup(ready.promise)
+    await profile.changed('jo')
+  }
+  await profile.loseHelper()
+  await act(async () => ready.resolve())
+  expect(host.querySelector('[role="dialog"]')).toBeTruthy()
+  await profile.changed('jo')
+  expect(field('Group invitation')).toBeTruthy()
+  await reviewHosted()
+  await fire('service')
+  await press('Continue')
+  expect(field('Display name')).toBeTruthy()
+  await profile.changed('other')
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(profile.sent).toEqual([])
+})
+
+// The client can restart during discovery. Its first list may precede the failed reply or follow it.
+it.each(['disconnect', 'early list', 'later list', 'empty'] as const)(
+  'discovers the first client after sign-in when it recovers (%s)', async (when) => {
+    const profile = await firstJoin()
+    const ready = Promise.withResolvers<void>()
+    if (when === 'early list' || when === 'disconnect') profile.holdSetup(ready.promise)
+    profile.client(when === 'empty' ? 'empty' : 'unavailable')
+    await profile.changed('jo')
+    expect(field('Group invitation')).toBeNull()
+    profile.client('ready')
+    if (when === 'empty') await fire('service')
+    else await profile.groupsChanged(when === 'disconnect' ? 'disconnect' : 'list')
+    await act(async () => ready.resolve())
+    expect(field('Group invitation')).toBeTruthy()
+    await reviewHosted()
+    expect(profile.sent).toEqual([])
+  }
+)
+
+it('cannot start a second sign-in during first profile setup', async () => {
+  const profile = await firstJoin()
   const ready = Promise.withResolvers<void>()
   profile.holdSetup(ready.promise)
   await profile.changed('jo')

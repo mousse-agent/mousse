@@ -1135,7 +1135,7 @@ export function profileGroups(profile: string) {
   function onFocusSync() {
     if (pageHidden()) return
     heard()
-    if (ownerOwed) void rehost()
+    if (ownerOwed || clientOwed) void rehost()
     if (owed) void relist()
     if (!current() || !ready || !hostedState?.linked) return
     void call('groups.hosted.sync', {}).catch(() => undefined)
@@ -1453,6 +1453,8 @@ export function profileGroups(profile: string) {
   let rereading = false
   // MMS could not say whose Groups these are: it is asked once more at its next word, or when the helper changes.
   let ownerOwed = false
+  // A first sign-in can finish before the new chat client answers. Its next list can arrive under the same account.
+  let clientOwed = false
   // False once an older service shows it says nothing about the owner: then text is kept by Group, channel and
   // membership alone. Until then no answer means not known.
   let ownerTold: boolean | undefined
@@ -1491,20 +1493,32 @@ export function profileGroups(profile: string) {
       // A failed probe says nothing about the account or helper: keep the current session and list.
       if (!hosted) return
       const next = hosted.available ? hosted.recoveryScope : ''
-      if (next === hostedKey) return void (waiting && state().refresh())
+      if (next === hostedKey && !clientOwed) return void (waiting && state().refresh())
       if (state().chat === chat) {
         const changed = !!next && !!accountKey && next !== accountKey
         // With no chat profile yet MMS can provision one only after sign-in. Read the new client's
         // advertised methods before reconnecting, leaving an existing applicant and its preview intact.
-        if (changed && hosted.linked && !port.join) {
-          const offered = await call('groups.capabilities', {}).catch(() => undefined)
+        let attached = false
+        if ((changed || clientOwed) && hosted.linked && !port.join) {
+          const since = words
+          let older = false
+          const offered = await call('groups.capabilities', {}).catch((error: unknown) => {
+            older = NOT_ASKED_YET.has((error as { code?: unknown } | null)?.code)
+            return undefined
+          })
           if (again || token !== generation || !current() || state().chat !== chat) return
-          if (Array.isArray(offered?.capabilities) && offered.capabilities.length) attachCapabilities(offered.capabilities)
-        }
+          if (Array.isArray(offered?.capabilities) && offered.capabilities.length) {
+            attachCapabilities(offered.capabilities)
+            attached = true
+          }
+          // MMS also answers with an empty list while there is no provisioned client.
+          clientOwed = !attached && !older
+          if (clientOwed && since !== words) again = true
+        } else if (changed) clientOwed = false
+        if (next === hostedKey && !attached) return void (waiting && state().refresh())
         attachCreation(hosted)
-        // Only another account reads everything again. A helper that comes or goes just adds or removes creation: it
-        // restarts by itself, and that says nothing about the Groups shown.
-        if (!changed) {
+        // Reconnect for a new account or the first client. A helper restart alone says nothing about the Groups shown.
+        if (!changed && !attached) {
           useGroupsStore.setState({
             creation: port.creation
               ? { port: port.creation, scope: port.creation.recoveryScope, ...(next ? {} : { away: true as const }) }
@@ -1512,9 +1526,11 @@ export function profileGroups(profile: string) {
           })
           if (waiting) void state().refresh()
         } else {
-          chat.forgetAllHistory()
-          // Nothing written under the last account goes out before the Groups of this one are listed.
-          chat.interrupt()
+          if (changed) {
+            chat.forgetAllHistory()
+            // Nothing written under the last account goes out before the Groups of this one are listed.
+            chat.interrupt()
+          }
           // MMS clears an account that left. Here the helper may only not have read its sign-in yet.
           await state().connect(profile, port)
         }
@@ -1584,7 +1600,7 @@ export function profileGroups(profile: string) {
       if (!current() || change.profileId !== profile) return
       useGroupsStore.setState((now) => ({ words: now.words + 1 }))
       heard()
-      if (ownerOwed) void rehost()
+      if (ownerOwed || clientOwed) void rehost()
       if (change.reason === 'list') {
         opening()
         state().resumeOwed('list')
