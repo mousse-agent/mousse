@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Revoking a bot’s permissions closes old approval cards. Turning off commands clears unused one-time approvals.
 - Bot work can resume if you remove a permission just before it starts waiting.
 - Your bot can start work quietly and post the result directly in chat.
 - Your bot keeps a request open when a correction or a finding from related work still needs checking.

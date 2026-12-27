@@ -2893,7 +2893,7 @@ export class BotStore {
     return this.run("UPDATE bot_escalations SET status = 'withdrawn', answered_at = ? WHERE activation_id = ? AND status = 'open'", this.now(), activationId)
   }
 
-  /** Withdraws every open ask of a bot (it was deleted). */
+  /** Withdraws every open ask when a bot is deleted or its grant is revoked. */
   withdrawAsks(botId: string): number {
     return this.run("UPDATE bot_escalations SET status = 'withdrawn', answered_at = ? WHERE bot_id = ? AND status = 'open'", this.now(), botId)
   }

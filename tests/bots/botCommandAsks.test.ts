@@ -87,14 +87,25 @@ describe('a new bot runs commands in auto mode', () => {
     expect(continued.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
   })
 
-  it('Allow once ends with the permissions it was given under: allowed again, the bot asks again', async () => {
+  it.each(['revoke', 'commands off', 'unrelated change'])('Allow once expires only when command access ends (%s)', async (change) => {
     await heldAt('Clean up', 'm1')
     const { digest } = f.store.activeGrant(botId)!
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
-    f.bots.revoke(botId)
-    f.bots.approve(botId, digest)
+    if (change === 'revoke') {
+      f.bots.revoke(botId)
+      f.bots.approve(botId, digest)
+    } else if (change === 'commands off') {
+      const id = f.bots.service.get(botId).permissions.find(item => item.title === 'run commands')!.id
+      f.bots.service.setPermission(botId, id, false)
+      f.bots.service.setPermission(botId, id, true)
+    } else {
+      f.bots.narrowGrant(botId, manifest => ({ ...manifest, tools: manifest.tools.filter(tool => tool !== 'write') }))
+      expect(f.store.activeGrant(botId)?.digest).not.toBe(digest)
+    }
     const next = await workStarted('Clean up again', 'm2')
-    expect(next.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false, wall: { kind: 'escalated' } })
+    const result = next.prepared.authority.check(command(outside('project')))
+    if (change === 'unrelated change') expect(result).toEqual({ ok: true })
+    else expect(result).toMatchObject({ ok: false, wall: { kind: 'escalated' } })
   })
 
   it('Allow once lets through the whole command it was asked for, not another that only starts the same way', async () => {
@@ -122,5 +133,19 @@ describe('a new bot runs commands in auto mode', () => {
     await finish(f, turn.payload, 'completed', { text: 'Skipped it.' })
     expect(f.store.activation(run.id)!.status).toBe('done')
     expect(cards()).toHaveLength(1)
+  })
+
+  it('revoking after a run ends retires its unanswered command card across re-approval', async () => {
+    const run = await f.bots.activate({ botId, input: 'Tidy up', clientRequestId: 'run' })
+    const turn = await start(f, run.id)
+    expect(turn.prepared.authority.check(command(outside('project'))).ok).toBe(false)
+    await finish(f, turn.payload, 'completed', { text: 'Skipped it.' })
+    const id = f.store.openAsks(botId)[0]!.id
+    const { digest } = f.store.activeGrant(botId)!
+    f.bots.revoke(botId)
+    expect(cards()[0]?.ask).toMatchObject({ askId: id, status: 'withdrawn' })
+    f.bots.approve(botId, digest)
+    await expect(f.bots.service.answer(botId, id, 'allow_once')).rejects.toMatchObject({ code: 'ask_answered' })
+    expect(f.store.activeGrant(botId)?.digest).toBe(digest)
   })
 })

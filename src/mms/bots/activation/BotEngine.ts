@@ -1420,7 +1420,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.alone = this.createAlone()
     this.actions = this.createActions()
     // A change to what a bot's turns start with (grant, revision, pause, deletion) closes the process its chat keeps warm.
-    host.store.launchChanged = (botId) => this.releaseChatProcess(botId)
+    host.store.launchChanged = (botId) => {
+      this.releaseChatProcess(botId)
+      if (this.approvedCommands.has(botId)) this.store.db.afterCommit(() => {
+        if (!this.holdsCommands(botId)) this.approvedCommands.delete(botId)
+      })
+    }
     this.wakeEvents = new WakeDetector<BotReminderRow & { setAt: string }>({
       waiting: () => this.store.waitingEventWakes().map((wake) => ({ ...wake, setAt: wake.createdAt })),
       threadState: (wake, threadId, runId, settled) => {
@@ -2291,10 +2296,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   revoke(botId: string): boolean {
     this.entry(botId)
-    const revoked = this.store.revoke(botId)
+    // An open permission card can outlive the turn that asked. Retire it with the grant, even for finished work.
+    const { revoked, cards } = this.store.db.transaction(() => {
+      const cards = this.store.openAsks(botId)
+      this.store.withdrawAsks(botId)
+      return { revoked: this.store.revoke(botId), cards }
+    })
     this.alone.clear(botId)
-    this.approvedCommands.delete(botId)
     this.endUnderGrant(botId, 'grant_revoked', 'local')
+    for (const card of cards) this.republishAsk(card.id)
     this.changed({ botId })
     return revoked
   }
@@ -2311,12 +2321,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private endUnderGrant(botId: string, reason: string, by: Starter, keep?: string, options: { runningGoesOn?: boolean; only?: string } = {}): void {
     const waited = (row: BotActivationRow) => row.status === 'waiting_grant' || row.status === 'blocked'
+    const withdrawn = new Set<string>()
     const ended = this.store.db.transaction(() => {
       const rows = this.store.activationsIn(botId, options.runningGoesOn ? ['queued', 'waiting_grant', 'blocked'] : ['queued', 'running', 'waiting_grant', 'blocked'])
         .filter((row) => row.grantDigest !== keep && (row.status !== 'blocked' || workWaits(row)) && (options.only === undefined || row.id === options.only))
       return rows.filter((row) => {
         if (!this.store.moveActivation(row.id, [row.status], 'cancelled', { endReason: reason })) return false
-        if (waited(row)) this.store.withdrawActivationAsks(row.id)
+        if (waited(row) && this.store.withdrawActivationAsks(row.id)) withdrawn.add(row.id)
         return true
       })
     })
@@ -2324,7 +2335,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (row.status === 'running') void this.stopRun(row, by)
       else if (waited(row)) {
         // What waited had posted what it had, with its card: the card now says it is no longer needed, and a line why.
-        for (const ask of this.store.escalations({ activationId: row.id, status: 'withdrawn' })) this.republishAsk(ask.id)
+        if (withdrawn.has(row.id)) {
+          for (const ask of this.store.escalations({ activationId: row.id, status: 'withdrawn' })) this.republishAsk(ask.id)
+        }
         const after = this.store.activation(row.id) ?? { ...row, status: 'cancelled' as const }
         this.recorded(after, () => this.chat.post({
           id: `bm_${row.id}_ended`, botId, author: 'bot', kind: 'notice',
@@ -8083,6 +8096,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let stopped = false
     if (!enabled) {
       const which = namedPowerOf(permission)
+      // A switch on a permission supplied only by Allow everything leaves the grant unchanged.
+      if (implicit && which === 'shell') this.approvedCommands.delete(botId)
       // A consult runs under its main dispatch's abort: one that holds commands stops the dispatch, consults and all.
       // Full commands off: what started with it may be running a destructive command now, so it stops as for commands.
       const full = 'tool' in permission && permission.tool === FULL_COMMANDS_TOOL

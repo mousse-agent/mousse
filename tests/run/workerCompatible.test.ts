@@ -272,9 +272,12 @@ const scripted = (p: Awaited<ReturnType<typeof pilot>>) => {
   const heard = new Map<string, string[]>()
   const app = appToolRegistry(d.engine, fakeAppToolHost({ botRole: (id) => p.f.bots.roleOf(id) }).host, { bots: () => ({ host: p.f.bots.tools }) })
   // As the profile does (`MmsProfileServices`): a child's result goes to its work once it is published.
-  d.engine.on('event', (event: ThreadEvent) => {
-    if (event.type === 'delegation.status' && (event.payload as { status?: unknown }).status !== 'running') setImmediate(() => { d.engine.deliverBotResults() })
-  })
+  const engine = d.engine
+  let closed = false
+  const deliver = (event: ThreadEvent) => {
+    if (event.type === 'delegation.status' && (event.payload as { status?: unknown }).status !== 'running') setImmediate(() => { if (!closed) engine.deliverBotResults() })
+  }
+  engine.on('event', deliver)
   const start = pi.startTurn.bind(pi)
   vi.spyOn(pi, 'startTurn').mockImplementation((input, sink, ctl, host) => {
     const got: string[] = []
@@ -303,6 +306,8 @@ const scripted = (p: Awaited<ReturnType<typeof pilot>>) => {
     child: (workId: string) => turn(() => d.engine.delegations.listForRootActivation(workId).at(-1)?.childRunId),
     /** Ends every turn still held and the bots, so a test that failed midway leaves the daemon free to stop. */
     close: () => {
+      closed = true
+      engine.off('event', deliver)
       for (const { say } of live.values()) say('')
       p.f.close()
     }
@@ -387,7 +392,8 @@ it('a grant revoked while the child works ends both, and neither its late result
     expect(await ended(b.workId)).toMatchObject({ status: 'cancelled', endReason: 'grant_revoked' })
 
     // Its card can't give back what the owner took.
-    await expect(f.bots.answerAsk(botId, card.id, 'allow')).rejects.toMatchObject({ code: 'bot_approval_required' })
+    expect(f.store.escalation(card.id)?.status).toBe('withdrawn')
+    await expect(f.bots.answerAsk(botId, card.id, 'allow')).rejects.toMatchObject({ code: 'ask_answered' })
     expect(f.store.activeGrant(botId)).toBeUndefined()
 
     // The owner allows the very same permissions again and asks for the next thing.
@@ -401,8 +407,9 @@ it('a grant revoked while the child works ends both, and neither its late result
     running.say('X9 is sold out, I think.\n[ASK_COMPLETE]')
     await waitFor(() => d.engine.getRun(helper.runId)!.status === 'interrupted' && d.engine.getRun(running.runId)!.status === 'interrupted', 'the old turns to end')
     await flush()
-    // The old card, answered now, is the owner's word on the bot's permissions: it brings nothing of the ended work back.
-    await f.bots.answerAsk(botId, card.id, 'allow')
+    // Re-approval cannot make a card from the previous grant actionable again.
+    await expect(f.bots.answerAsk(botId, card.id, 'allow')).rejects.toMatchObject({ code: 'ask_answered' })
+    expect(f.store.activeGrant(botId)?.digest).toBe(digest)
     await flush()
 
     expect(next.heard).toEqual([])
