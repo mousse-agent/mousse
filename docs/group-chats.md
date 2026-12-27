@@ -180,12 +180,44 @@ safely (`groups.send.recoverable`). With an older client messages stay in memory
   before if that one is back, also after a switch of profile, and to nobody otherwise: the app then
   says that a message may not have been sent. After a lost connection such a message needs **Retry**.
 
+## Group settings
+
+In Chats, use **…** next to a Group for invitations, channels, people, bots and settings. Select the Group name
+to collapse or expand its channels. The gear in any channel opens **Group settings**. Close settings with Escape
+to return to the channel and its draft. Messages that arrive while settings cover the conversation stay unread.
+
+**People & requests** shows who belongs to the Group and any requests you can approve. Compare the code with
+the person asking to join before approving. **Permissions** covers invitations and channel creation. **Advanced**
+includes devices, ownership, leaving and deletion where available. Your role and the server determine which
+actions you can use. For settings specific to one channel, open **Channel info**.
+
 ## Bots in a Group
 
-Your own bots answer in no Group, in either build. The controls that added a bot, gave it memory or tools there, or let
-people mention it are gone, and so is what ran them. The service refuses the old requests by name and by shape, also from
-a window or another program of an earlier version ([#4247](https://github.com/mousse-agent/mousse/issues/4247)). Bots made
-for Groups come later ([the plan](plans/groups-where-teams-work.md)).
+1. Open the channel on the desktop that will run the bot. Choose **Channel info** and **Add bot**.
+   In a private channel you need permission to manage it. Bots cannot post where only admins can post.
+2. Give it a name, choose a model and optionally add instructions. Leave out anything private.
+   Choose who can ask it, including yourself. Save and wait for **Ready**.
+3. Type `@` and pick the bot from the list. Type the question and send it. A typed or pasted name alone
+   is ordinary text. If two bots have the same name, check the owner before choosing.
+4. To change who can ask or to pause replies, open **Channel info** on the same computer, profile and
+   account. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
+
+Everyone in the channel can read the answer. The selected model runs on the bot owner’s account. It receives
+the bot’s instructions and the single message that addressed it, without tools, personal memory, files, private
+conversations or channel history. The picker lists channel bots. Only the computer running a bot knows who
+can ask it. A bot can appear in #general even when set up for a different channel. It answers only in its own
+channel and only for the people its owner chose.
+
+The desktop checks access before asking the model and before posting. A bot needs secure storage on its
+computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
+The bot can catch up on mentions made while Mousse was closed. Saving new settings or resuming starts
+from the latest message and skips older unanswered mentions. If a pause cannot be saved, retry it before
+quitting or the bot may run again at startup.
+
+### Earlier personal bots
+
+Personal bots can no longer be added to Groups. Creating a Group bot starts fresh. No earlier permission,
+pending reply or personal session carries over.
 
 What a bot said in a Group before stays readable: its messages with its name, picture and owner, whom a message named,
 and its questions with their choices and what became of them (`src/shared/groupQuestions.ts`). A question can't be
@@ -196,10 +228,10 @@ A bot that is still in a Group can be taken out:
 - **Group settings > Bots** (owners and admins for any, a member for their own bots) removes one from
   the Group and all its channels. Owners and admins can also **Withdraw** a bot that waits for approval. Both need a
   client that offers `groups.bots.remove`, and that reads a lost answer back (`groups.commands.status`).
-- **Channel info > Manage access** takes a bot out of one channel. None can be added: the service checks that an edit
-  names only bots that are in the channel (`groups.channels.update`), and a new channel gets none.
+- **Channel info > Manage access** can take a bot out of a private channel. Adding a bot requires the separate
+  setup step. A new channel starts with no bots.
 
-### What was saved for them
+### What was saved for earlier personal bots
 
 Nothing here is started again, posted or deleted by Mousse, whichever build runs.
 
