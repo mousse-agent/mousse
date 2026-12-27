@@ -83,6 +83,9 @@ export type Item = {
   wordsBy?: string
 }
 
+/** Only verified, unconsumed confirmations bound to this Group and slip.
+ * Pass receivers are the target owner, operators and Group owner. For actions the
+ * input digest commits to the exact content and external recipients; receivers is empty. */
 export type Confirmation = {
   by: string
   request: string
@@ -98,6 +101,8 @@ export type Confirmation = {
   sourceVersion: string
   expires: number
 }
+/** Question is a commitment to the original message identity, asker, bytes and revision.
+ * A Today repeat must carry that original question, never a replacement prompt. */
 export type Approval = {
   group: string
   request: string
@@ -131,8 +136,9 @@ export type Step = { id: string; previous: string } & (
   { kind: 'steer'; by: string } | ({ kind: 'pass'; to: string } & Use)
 )
 export type PolicyRequest = {
-  /** The verifier checks every signature, signer, predecessor commitment, schedule,
-   * operation binding and replay index before attesting this exact chain. */
+  /** The local verifier checks every signature (including Next proofs), signer,
+   * predecessor commitment, schedule, operation binding and replay index for this exact
+   * request. Never accept this flag from the sender. Publication must recheck atomically. */
   verified: boolean
   slip: { id: string; group: string; asker: string; bot: string; place: string; question: string }
   steps: readonly Step[]

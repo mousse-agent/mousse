@@ -11,6 +11,7 @@ import {
   audience,
   botById,
   grantFor,
+  hasAuthority,
   holdsRight,
   listed,
   member,
@@ -34,13 +35,14 @@ function answerRight(state: PolicyState, bot: string, kind: 'answer' | 'private_
 /** Called before a read, a model call, an effect and publication. 'new private' is a
  * routing instruction: discard public output and establish that audience first. */
 export function decide(state: PolicyState, request: PolicyRequest, next: Next): Decision {
-  if (state.current !== true || !member(state, state.groupOwner)) return hold()
+  if (!hasAuthority(state)) return hold()
   const { slip, steps } = request
   if (request.verified !== true || !slip.id || !slip.question || slip.group !== state.group)
     return refused()
   const place = unique(state.places, (p) => p.id === slip.place)
   const bot = botById(state, slip.bot)
   if (!place || !bot || bot.paused !== false || !place.bots.includes(bot.id)) return refused()
+  if (!Number.isSafeInteger(place.version) || place.version < 0) return hold()
   const present = audience(state, place)
   if (!present) return hold()
   if (!present.includes(slip.asker)) return refused()
@@ -107,13 +109,11 @@ export function decide(state: PolicyState, request: PolicyRequest, next: Next): 
     place.kind !== 'open' ||
     items.some((item) => item.readers !== 'everyone') ||
     sources.some((r) => !r.to.includes('everyone'))
-  const machines = new Set<string>()
-  const visited = new Set<string>()
   let current = bot
   const start = operators(state, current)
   if (!start) return hold()
-  for (const stay of start) machines.add(stay)
-  visited.add(current.id)
+  const machines = new Set(start)
+  const visited = new Set([current.id])
   let received: Extract<Step, { kind: 'pass' }> | undefined
   const passes = steps.filter((step) => step.kind === 'pass')
   if (passes.length > 2) return refused()
@@ -217,7 +217,7 @@ export function decide(state: PolicyState, request: PolicyRequest, next: Next): 
       const resourceOwner = spec.confirmWith
       if (resourceOwner !== undefined) {
         if (
-          !member(state, resourceOwner) ||
+          !present.includes(resourceOwner) ||
           !canRead(state, sources, resourceOwner) ||
           items.some((item) => !listed(state, item.readers, resourceOwner))
         )
@@ -339,7 +339,7 @@ export function draftNotice(
 export function canSeeActivity(state: PolicyState, botId: string, stay: string): boolean {
   const bot = botById(state, botId)
   return (
-    state.current === true &&
+    hasAuthority(state) &&
     !!member(state, stay) &&
     !!bot &&
     (bot.owner ?? state.groupOwner) === stay
@@ -356,7 +356,7 @@ type Change = {
 
 export function canChangePolicy(state: PolicyState, change: Change): boolean {
   const actor = member(state, change.by)
-  if (state.current !== true || !actor || change.via !== 'app' || change.signedPress !== true)
+  if (!hasAuthority(state) || !actor || change.via !== 'app' || change.signedPress !== true)
     return false
   const admin = actor.stay === state.groupOwner || actor.admin === true
   if (change.what === 'roles') return admin

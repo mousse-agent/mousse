@@ -45,6 +45,16 @@ export function member(state: PolicyState, stay: string) {
   return unique(state.members, (m) => !!stay && m.stay === stay)
 }
 
+export function hasAuthority(state: PolicyState): boolean {
+  return (
+    state.current === true &&
+    !!state.group &&
+    !!state.rightsVersion &&
+    !!state.sourceVersion &&
+    !!member(state, state.groupOwner)
+  )
+}
+
 export function botById(state: PolicyState, id: string) {
   return unique(state.bots, (b) => !!id && b.id === id)
 }
@@ -58,6 +68,10 @@ export function grantFor(state: PolicyState, bot: string, ability: string) {
     !right ||
     !source ||
     source.paused !== false ||
+    !Number.isSafeInteger(right.version) ||
+    right.version < 0 ||
+    !Number.isSafeInteger(spec.version) ||
+    spec.version < 0 ||
     right.abilityVersion !== spec.version ||
     !unique(state.rights, (r) => r.id === right.id) ||
     !right.id ||
@@ -77,8 +91,7 @@ export function holdsRight(state: PolicyState, right: Right, stay: string): bool
   const current = grantFor(state, right.bot, right.ability)
   const person = member(state, stay)
   if (
-    state.current !== true ||
-    !member(state, state.groupOwner) ||
+    !hasAuthority(state) ||
     !current ||
     !person ||
     current.right.id !== right.id ||

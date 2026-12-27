@@ -663,3 +663,54 @@ it('A derived Group note cannot lose its conversation or launder it into a diffe
   expect(() => deriveItem(note, [message])).toThrow()
   expect(() => deriveItem({ ...note, place: 'lobby' }, [message])).toThrow()
 })
+
+it('Incomplete or ambiguous authority never authorizes a read. A refreshed grant restores it', () => {
+  for (const change of [{ rightsVersion: '' }, { sourceVersion: '' }, { groupOwner: '' }]) {
+    const incomplete = { ...state, ...change }
+    expect(decide(incomplete, request(), use('prices'))).toEqual({ do: 'hold' })
+    expect(holdsRight(incomplete, prices, 'Priya')).toBe(false)
+  }
+  expect(decide({ ...state, rights: [...state.rights, prices] }, request(), use('prices'))).toEqual(
+    denied
+  )
+  const upgraded = {
+    ...state,
+    abilities: state.abilities.map((a) => (a.id === 'prices' ? { ...a, version: 2 } : a))
+  }
+  expect(decide(upgraded, request(), use('prices'))).toEqual(denied)
+  const restored = {
+    ...upgraded,
+    rights: replace({ ...prices, version: 2, abilityVersion: 2 }).rights
+  }
+  expect(decide(restored, request(), use('prices'))).toEqual(privateAnswer)
+  expect(holdsRight(restored, prices, 'Priya')).toBe(false)
+})
+
+it('A private channel cannot show a confirmation to an outside resource owner', () => {
+  const leo = request('Leo', 'Team', 'room')
+  function actionFor(owner: string) {
+    return decide(
+      {
+        ...state,
+        abilities: state.abilities.map((a) =>
+          a.id === 'deploy' ? { ...a, confirmWith: owner } : a
+        )
+      },
+      leo,
+      act
+    )
+  }
+  expect(actionFor('Priya')).toEqual({ do: 'ask', what: 'action', approver: 'Priya' })
+  expect(actionFor('Kim')).toEqual(denied)
+})
+
+it('An opted-in structured action still requires its own authorization after a signed handoff', () => {
+  const toTeam: Next = { ...pass, ability: 'deploy', to: 'Team', input: 'release' }
+  const step: Step = { ...hop, ability: 'deploy', to: 'Team', input: 'release' }
+  const q = { ...via, steps: [step] }
+  expect(decide(state, via, toTeam).do).toBe('go')
+  expect(decide(state, q, act)).toEqual({ do: 'ask', what: 'action', approver: 'Priya' })
+  const approvedAction: Next = { ...act, confirmed: [{ ...yes, by: 'Priya', step: 'hop' }] }
+  expect(decide(state, q, approvedAction).do).toBe('go')
+  expect(decide({ ...state, roles: [finance] }, q, approvedAction)).toEqual(denied)
+})
