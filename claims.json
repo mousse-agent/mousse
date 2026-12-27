@@ -39,6 +39,26 @@
       "expiresAt": "2026-12-26T07:59:19.677Z"
     },
     {
+      "task": "issue-4253-groups-chat",
+      "session": "pc-0db3bc-ac46f5",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4253-groups-chat",
+      "paths": [
+        "src/renderer/components/groups/GroupConversation.tsx",
+        "src/renderer/components/groups/GroupsTree.tsx",
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/components/bots/messageGroups.ts",
+        "src/renderer/components/bots/BotBubbleParts.tsx",
+        "src/renderer/components/chats",
+        "src/renderer/styles/groups.css",
+        "tests/fixtures/groups",
+        "tests/renderer/groupsWorkspace.test.ts",
+        "tests/renderer/botChatView.test.ts"
+      ],
+      "claimedAt": "2026-12-27T03:19:24.321Z",
+      "expiresAt": "2026-12-27T05:19:24.321Z"
+    },
+    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
