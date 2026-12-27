@@ -42,6 +42,8 @@
  *   reuse for that bot alone. The work spans name the requested and actual worker, even when admission fell back.
  * - The service is started for the run and stopped after it, unless `--keep-running`. The home stays; delete it yourself.
  * - `--idle-watch <seconds>` watches after everything ended and counts the turns that start then, with no new message.
+ * - `waiting_on_owner` means a new question or approval stayed open when activity stopped. `waitsOnOwner` includes
+ *   older cards too. The script never answers them.
  * - The report has the bot's words and file names, with sign-in values and home paths taken out. Prompts, file contents and
  *   the service's credentials are never copied into it, but the bot can quote what it was told: read it before sharing.
  * - Cost. `usage.costUsd` is what this scenario cost, or `null` when any part of it has no price of its own; `usage.cost` then
@@ -257,7 +259,9 @@ const busy = (bot) => Boolean(bot.chat || bot.botMessageChat || bot.watchers?.le
 export async function drive(client, botId, messages, { timeoutMs = 900_000, pollMs = 250, quietMs = 3000, unansweredMs = 30_000, idleWatchMs = 0, receipts } = {}) {
   /** When each chat row was first seen here, by its id, with the row as last read. */
   const rows = new Map()
-  const before = new Set((await client.request('bots.chat.list', { botId, limit: 100 })).messages.map((message) => message.id))
+  const initial = await client.request('bots.chat.list', { botId, limit: 100 })
+  const before = new Set(initial.messages.map((message) => message.id))
+  const alreadyOpen = new Set(initial.open?.map((message) => message.id))
   const startedAt = Date.now()
   const until = startedAt + timeoutMs
   const saved = new Map()
@@ -331,14 +335,21 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
   let quietSince
   let outcome
   let waitsOnOwner = 0
+  let newQuestion = false
   const poll = async () => {
     try {
-      const [{ messages: list, open }, { summary }] = await Promise.all([client.request('bots.chat.list', { botId, limit: 100 }), client.request('bots.get', { botId })])
+      const [{ messages: list, open = [] }, { summary }] = await Promise.all([client.request('bots.chat.list', { botId, limit: 100 }), client.request('bots.get', { botId })])
       const now = Date.now()
       maxPollGapMs = Math.max(maxPollGapMs, now - polledAt)
       polledAt = now
       for (const row of list) if (!before.has(row.id)) rows.set(row.id, { row, seenAt: rows.get(row.id)?.seenAt ?? now })
-      waitsOnOwner = open?.length ?? 0
+      waitsOnOwner = open.length
+      newQuestion = open.some((message) => !alreadyOpen.has(message.id))
+      // Older services show permission waits as running. Only discount the exact work still held at its card.
+      if (receipts && open.some((card) => summary.work?.some((item) => item.status === 'running' && card.activationId === item.id))) {
+        const held = new Set(receipts().activations.filter((one) => one.held && open.some((card) => card.activationId === one.id)).map((one) => one.id))
+        return { ...summary, work: summary.work.filter((item) => item.status !== 'running' || !held.has(item.id)) }
+      }
       return summary
     } catch {
       failedPolls += 1
@@ -354,7 +365,8 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
     else if (summary) quietSince = undefined
     const quiet = quietSince === undefined ? 0 : now - quietSince
     const unanswered = sends.some(({ send }) => send.error || !answersTo(send, rows).length)
-    if (quiet >= quietMs && !unanswered) outcome = 'answered'
+    if (quiet >= quietMs && newQuestion) outcome = 'waiting_on_owner'
+    else if (quiet >= quietMs && !unanswered) outcome = 'answered'
     else if (quiet >= unansweredMs || (quiet >= quietMs && sends.every(({ send }) => send.error || answersTo(send, rows).length))) outcome = 'quiet_with_unanswered'
     else if (now >= until) outcome = 'timed_out'
     else await sleep(pollMs)
@@ -368,17 +380,11 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
   return { sends: sends.map((entry) => entry.send), rows, startedAt, endedAt, outcome, waitsOnOwner, maxPollGapMs, failedPolls, idleWatchedMs: outcome !== 'timed_out' && idleWatchMs ? Date.now() - endedAt : null }
 }
 
-/** A handoff chip alone shows as a reaction. Count the report when it arrives. */
-function hasReplyContent(row) {
-  return row.text?.trim() || row.attachments?.length || row.applets?.length || row.cards?.length ||
-    row.question || row.questions?.length || row.ask || row.browserAsk || row.action
-}
-
 /** The bot's rows that answer `send`: they quote it, or come from the turn that took it. */
 function answersTo(send, rows) {
   const turn = rows.get(send.serverId)?.row.activationId
-  return [...rows.values()].filter(({ row, seenAt }) => row.author === 'bot' && ['text', 'run_report'].includes(row.kind) &&
-    !row.systemLine && hasReplyContent(row) && send.submittedAt !== null && (time(row.at) ?? seenAt) >= send.submittedAt &&
+  return [...rows.values()].filter(({ row, seenAt }) => row.author === 'bot' && givesAnswer(row) && !asksOwner(row) &&
+    send.submittedAt !== null && (time(row.at) ?? seenAt) >= send.submittedAt &&
     send.serverId !== null && (row.replyTo?.id === send.serverId || (turn !== undefined && row.activationId === turn)))
 }
 
@@ -393,7 +399,7 @@ export function receiptsOf(profileDir, botId) {
     return {
       activations: bots.rows('bot_activations', 'bot_id = ?', botId).map((row) => {
         const { kind, from, replyTo } = object(row.trigger_json)
-        return { id: row.id, ended: ENDED.has(row.status), key: row.idempotency_key, ...(kind === 'work' ? { from, replyTo } : {}), work: kind === 'work' }
+        return { id: row.id, ended: ENDED.has(row.status), held: row.status === 'waiting_grant', key: row.idempotency_key, ...(kind === 'work' ? { from, replyTo } : {}), work: kind === 'work' }
       }),
       launches: bots.rows('bot_owner_ask_launches', 'bot_id = ?', botId).map((row) => ({ message: messageOf.get(row.ask_id), kind: row.kind, state: row.state, work: row.work_id })),
       jobs: bots.rows('bot_jobs', 'bot_id = ?', botId).map((row) => ({ id: row.id, message: messageOf.get(row.owner_ask_id), from: row.activation_id, ended: row.ended_at !== null }))
@@ -626,6 +632,7 @@ function costOf({ bots, runs, botId, run, activations, jobs, spans, before, miss
   let others = 0
   const ledger = bots.rows('bot_spend_reservations')
   for (const row of all) {
+    if (mine.has(row.id) && row.status === 'waiting_grant') gap(`${row.id} is waiting for permission`, row.lane)
     if (missingChildren.has(row.id)) gap(`${row.id} has a subagent without a matching run start`, row.lane)
     const own = (list) => list.filter((span) => span.activationId === row.id && span.kind !== 'thread')
     const now = own(spans)
@@ -660,6 +667,7 @@ function costOf({ bots, runs, botId, run, activations, jobs, spans, before, miss
   if (journal.some((row) => row.kind === 'tool_call' && `${row.text} ${row.json}`.includes('make_image'))) gap('a picture was made, and what that cost is not kept')
   if (!ran.chat && !ran.run) gap('no turn ran')
   if (run.outcome === 'timed_out') gap('the scenario timed out, so its work may not be over')
+  if (run.outcome === 'waiting_on_owner') gap('the scenario is waiting for its owner')
   if (bots.incomplete || runs.incomplete) {
     gap('a database or table needed to check the cost is missing')
     partial.add('chat')

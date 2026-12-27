@@ -417,7 +417,7 @@ describe('scripts/bot-concurrency.mjs', () => {
     if (dependent) expect(run.sends[2]!.submittedAt).toBeNull()
   })
 
-  it('counts a file reply but leaves a handoff with just an activity chip unanswered', async () => {
+  it('counts a file reply but leaves an activity chip or permission card unanswered', async () => {
     const list: Array<Record<string, unknown>> = []
     const request = async (method: string, params: { text?: string }) => {
       if (method === 'bots.get') return { summary: {} }
@@ -425,13 +425,43 @@ describe('scripts/bot-concurrency.mjs', () => {
       const message = { id: 'owner', author: 'owner', kind: 'text', activationId: 'turn', text: params.text }
       list.push(message, { id: 'chip', author: 'bot', kind: 'text', activationId: 'turn', text: '', chips: [{ icon: 'think', text: 'started', highlight: 'Fares' }] })
       list.push({ id: 'status', author: 'bot', kind: 'text', activationId: 'turn', text: 'Started.', systemLine: true })
+      if (params.text === 'card') list.push({ id: 'card', author: 'bot', kind: 'text', activationId: 'turn', text: 'Allow?', ask: { status: 'open' } })
       if (params.text === 'file') list.push({ id: 'file', author: 'bot', kind: 'run_report', replyTo: { id: message.id }, text: '', attachments: [{ name: 'fares.csv' }] })
       return { message }
     }
-    for (const text of ['chip', 'file']) {
+    for (const text of ['chip', 'card', 'file']) {
       list.length = 0
       const run = await drive({ request }, BOT, [{ id: 'ask', atMs: 0, text }], { pollMs: 1, quietMs: 5, unansweredMs: 20 })
       expect(run.outcome).toBe(text === 'file' ? 'answered' : 'quiet_with_unanswered')
+    }
+  })
+
+  // A current or older approval alongside another job. Older services show both as running.
+  it.each(['new', 'old', 'resolved'] as const)('waits for other work with an approval (%s)', async state => {
+    vi.useFakeTimers()
+    try {
+      const start = Date.now()
+      const card = { id: 'permission', author: 'bot', kind: 'text', activationId: 'held', text: 'Allow?', ask: { status: 'open' } }
+      const message = { id: 'm', author: 'owner', kind: 'text', activationId: 'chat' }
+      const list: unknown[] = state === 'old' ? [card] : []
+      const request = async (method: string) => {
+        const elapsed = Date.now() - start
+        if (method === 'bots.get') return { summary: { work: [
+          { id: 'held', status: 'running' }, ...(elapsed < 5000 ? [{ id: 'other', status: 'running' }] : [])
+        ] } }
+        if (method === 'bots.chat.list') return { messages: [...list], open: list.includes(card) && !(state === 'resolved' && elapsed >= 5000) ? [card] : [] }
+        list.push(message, { id: 'reply', author: 'bot', kind: 'text', activationId: 'chat', text: 'On it.' })
+        if (state !== 'old') list.push(card)
+        return { message }
+      }
+      const receipts = () => ({ activations: [{ id: 'held', held: state !== 'resolved' || Date.now() - start < 5000 }] })
+      const pending = drive({ request }, BOT, [{ id: 'm', atMs: 0, text: 'Check dates' }], { receipts, timeoutMs: 15_000 })
+      await vi.advanceTimersByTimeAsync(16_000)
+      const run = await pending
+      expect(run.outcome).toBe(state === 'new' ? 'waiting_on_owner' : state === 'old' ? 'answered' : 'timed_out')
+      expect(run.endedAt - start).toBeGreaterThanOrEqual(5000)
+    } finally {
+      vi.useRealTimers()
     }
   })
 
@@ -523,6 +553,7 @@ describe('scripts/bot-concurrency.mjs', () => {
     it.each<[string, (l: Ledger) => void, { costUsd: number | null; knownUsd?: number; chatUsd?: number | null; workUsd?: number | null; why?: string }]>([
       ['one priced chat turn', () => {}, { costUsd: 0.1, chatUsd: 0.1, workUsd: null }],
       ['chat and its work, each priced', (l) => { l.work('w', 3); l.turn('w', 3, 4, [0.2]) }, { costUsd: 0.3, chatUsd: 0.1, workUsd: 0.2 }],
+      ['a priced turn held for permission', (l) => { l.work('w', 3); l.turn('w', 3, 4, [0.2]); l.store.moveActivation('w', ['done'], 'waiting_grant') }, { costUsd: null, knownUsd: 0.3, why: 'permission' }],
       ['a priced chat, unpriced work', (l) => { l.work('w', 3); l.turn('w', 3, 4, [null]) }, { costUsd: null, knownUsd: 0.1, chatUsd: 0.1, workUsd: null, why: 'gave no price' }],
       ['a retry with no price after a priced turn', (l) => { l.work('w', 3); l.turn('w', 3, 4, [0.2]); l.turn('w', 5, 6, [null]) }, { costUsd: null, knownUsd: 0.3, chatUsd: 0.1, workUsd: null, why: '2 times' }],
       ['one turn with a priced and an unpriced report', (l) => { l.work('w', 3); l.turn('w', 3, 4, [0.2, null]) }, { costUsd: null, knownUsd: 0.3, chatUsd: 0.1, why: '2 times' }],
