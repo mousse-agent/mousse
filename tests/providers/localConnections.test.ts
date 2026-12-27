@@ -601,7 +601,7 @@ describe('local model servers', () => {
       expect((await turn('high')).cap).toBe(32768)
     })
 
-    // The desktop's own windows get these facts as plain JSON, which drops an undefined field; a phone's reply is refused.
+    // A model that does not say how it thinks has that field undefined; a phone's reply leaves it out.
     it.each<[string, Record<string, Route>]>([
       ['a server that lists only names', { '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model' }] }) }],
       ['LM Studio with no thinking settings', lmStudio()],
