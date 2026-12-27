@@ -1,5 +1,8 @@
 // The entry Electron starts for the bench: the built app (`out/main/index.js`), unchanged, on a computer with no
 // display. Its background service starts through this same entry, as the app's own would.
+import dns from 'node:dns'
+import { syncBuiltinESMExports } from 'node:module'
+import { isIP } from 'node:net'
 import { app, dialog, safeStorage, Tray, webContents } from 'electron'
 
 // A headless run has no notification area and no place for a native dialog: Electron would end when GTK draws one.
@@ -17,8 +20,19 @@ if (process.env.MOUSSE_NET_HELPER) safeStorage.setUsePlainTextEncryption(true)
 app.disableHardwareAcceleration()
 app.commandLine.appendSwitch('disable-gpu')
 app.commandLine.appendSwitch('force-prefers-reduced-motion')
-// Chromium asks its maker's servers for this and that. A run needs nothing beyond this computer.
+// A run needs nothing beyond this computer, so no name of the internet leads anywhere: not for Chromium, which asks its
+// maker's servers for this and that, and not for the app and its service, which look for new versions of agents.
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1')
+const here = (host) => !host || host === 'localhost' || isIP(host) !== 0
+const nowhere = (host) => Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: host })
+const { lookup } = dns
+const { lookup: promised } = dns.promises
+dns.lookup = (host, ...rest) => (here(host) ? lookup(host, ...rest) : process.nextTick(rest.at(-1), nowhere(host)))
+dns.promises.lookup = async (host, ...rest) => {
+  if (!here(host)) throw nowhere(host)
+  return promised(host, ...rest)
+}
+syncBuiltinESMExports()
 
 // The bench uses the window through DevTools commands. They come over the pipe that only the parent process has, so no
 // port is opened that anybody else on this computer could use.

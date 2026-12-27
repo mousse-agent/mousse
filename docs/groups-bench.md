@@ -68,7 +68,7 @@ A managed server must prove itself with a certificate. The phone app's Groups co
 
 It answers only the sign-in, the account, and what Groups need: list them, reserve one, say where one is and give a pass. Passes last two minutes. Everything else (relays, the device directory, mail, change events) gets "not found". It has no plan limits beyond fixed numbers, never renews the server's lease, does not stop or move a server, and holds everything in memory. So a run says that the apps and the server work with passes, not that Mousse Plus gives the right ones.
 
-The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. A run has no system keyring, so the app keeps its made-up keys as plain files in the run's folder. The phone and the desktop window find no name of the internet during the run, and the desktop's networking helper is told only the stand-in's address. So a run does not reach the real Mousse Plus.
+The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. A run has no system keyring, so the app keeps its made-up keys as plain files in the run's folder. The phone finds no name of the internet during the run, and the desktop's networking helper is told only the stand-in's address. So a run does not reach the real Mousse Plus.
 
 ## Prepare
 
@@ -113,7 +113,7 @@ If no check notices the fault, the run fails and says that.
 
 ## What it leaves alone
 
-Every run has its own temporary folder, server, keys, ports, Mousse home and emulator. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display.
+Every run has its own temporary folder, server, keys, ports, Mousse home and emulator. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display. It finds no name of the internet either, so it asks nobody for new versions. The emulator's own Android does go online.
 
 - **The emulator** starts read-only, so nothing is written to your AVD.
 - **Commands to it** (installing, tapping, taking pictures) go through an adb server of the run's own, on a socket in the run's folder. That server looks for no device on USB, in the network or among other emulators. It knows only the one emulator the bench tells it of, after checking that the bench's own child is what listens on that port and that it answers with the run's name. The connection is never made again to anything else. So a command that is already on its way reaches this emulator or nothing, also when everybody's adb server starts anew and numbers its devices again, when the run's own ends, or when another emulator takes the port. The same check runs before every command, and a lost connection fails the run.
