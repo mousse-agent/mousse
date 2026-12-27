@@ -102,7 +102,11 @@ it('stays when the turn\'s next command deletes or rewrites it, here, on another
   const [gone, rewritten, last, bare] = [file('gone.png'), file('rewritten.png'), file('last.png'), file('bare.png')]
   await turn([
     { say: `${show(gone)} and <img src="${rewritten}">` },
-    { run: () => { rmSync(gone); writeFileSync(rewritten, png('another')) } },
+    { run: async () => {
+      await vi.waitFor(() => expect(replies()[0]?.shownPictures).toHaveLength(2), 10_000)
+      rmSync(gone)
+      writeFileSync(rewritten, png('another'))
+    } },
     { say: show(last) }
   ], show(bare))
   for (const path of [last, bare]) rmSync(path)
@@ -113,7 +117,8 @@ it('stays when the turn\'s next command deletes or rewrites it, here, on another
   }
   // On disk with the turn, so a service that starts again reads the same.
   const saved = await mms.threads.readMessage(id, replies()[0]!.id)
-  expect(saved?.shownPictures?.map((picture) => picture.name)).toEqual(['gone.png', 'rewritten.png'])
+  // Both are copied at the same time, so either may be noted first.
+  expect(saved?.shownPictures?.map((picture) => picture.name).sort()).toEqual(['gone.png', 'rewritten.png'])
 }, 60_000)
 
 it('is read from another computer only while that has Full here', async () => {
