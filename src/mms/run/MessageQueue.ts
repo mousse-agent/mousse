@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Starter } from '../../shared/access'
 import type { QueuedMessage } from '../../shared/types'
 import type { ProfileDatabase } from './db/ProfileDatabase'
+import { isResumeSource } from './delegation/sources'
 import { stableStringify } from './json'
 import { heldByStop, normalizeQueuedMessages, QueueConflictError, sortQueue } from '../queue/ThreadMessageQueue'
 import {
@@ -24,8 +25,8 @@ import {
  *  - `consumed`: the provider read it. The transcript write it owes thread.db is in `consumed`; once that write
  *    commits the row is deleted. Committed here first, so a crash in between is finished, never repeated.
  *  - `held`: a Stop held it before delivery; it waits for a person (edit, send now, delete).
- *  - `uncertain`: dispatched or provider-owned when the daemon stopped, or a cancel nobody confirmed: whether the
- *    provider read it is unknown. Never sent again on its own; a person resends or dismisses it.
+ *  - `uncertain`: dispatched or provider-owned when the daemon stopped (`recoverInFlight`), or a cancel nobody
+ *    confirmed: whether the provider read it is unknown. Never sent again on its own; a person resends or dismisses it.
  *
  * Every change of ownership after `queued` names the row's `dispatch_token` (`WHERE message_id = ? AND
  * dispatch_token = ?`): a callback from an earlier attempt changes nothing.
@@ -507,13 +508,16 @@ export class MessageQueue {
 
   /**
    * Boot: every row a crashed daemon left `dispatched` or `provider_owned` becomes `uncertain` (its outcome is
-   * unknown: it is neither sent again nor dropped). Returns their ids.
+   * unknown: it is neither sent again nor dropped), except a pause's continue message still `dispatched`: its turn
+   * consumes it before a provider sees it, and no screen shows it for a person to resend, so it is queued again.
+   * Returns the ids of the uncertain ones.
    */
   recoverInFlight(): string[] {
     return this.db.transaction(() => {
       const rows = this.db.statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE state IN ('dispatched','provider_owned') ORDER BY created_at`).all() as unknown as Row[]
       const marked: string[] = []
       for (const row of rows) {
+        if (row.state === 'dispatched' && isResumeSource(this.toItem(row, false)?.source) && this.requeue(row.message_id, row.dispatch_token!)) continue
         if (this.transition(row, 'uncertain', row.dispatch_token, undefined, ['dispatched', 'provider_owned'])) marked.push(row.message_id)
       }
       return marked

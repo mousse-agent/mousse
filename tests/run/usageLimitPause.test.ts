@@ -1,10 +1,11 @@
 /**
  * A usage limit pauses the run and continues it when the limit resets (docs/run-engine/SPEC.md §5, §16.4):
  * a real `OrchestratorService`, Run Engine and effect worker over a temporary profile, with scripted
- * adapters in place of providers. The reset is a moment ahead on the real clock; a restart is a second
- * daemon over the same profile home.
+ * adapters in place of providers. The reset is far ahead, so a slow machine never reaches it before a test has looked at
+ * the pause; `reachReset` makes the timer due, and one test waits for a real one. A restart is a second daemon over the
+ * same profile home, which recovers as the profile does (`restart`).
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -23,8 +24,8 @@ import { CLAUDE, PI, ScriptedAdapter, claudeAdapter, phase6Daemon, piAdapter, wa
 
 vi.setConfig({ testTimeout: 30_000 })
 
-/** How far ahead the scripted limit resets: long enough to look at the pause, short enough to wait for. */
-const RESET_MS = 700
+/** How far ahead the scripted limit resets: longer than any test runs. */
+const RESET_MS = 60_000
 
 const resetIn = (ms = RESET_MS): string => new Date(Date.now() + ms).toISOString()
 const limit = (over: { provider?: string; ms?: number; limitKind?: string; resetsAt?: string } = {}): AppError =>
@@ -73,10 +74,26 @@ describe('a usage limit pauses the run', () => {
       return `reply: ${input.prompt}`
     })
 
-  const boot = (home: string, adapters: ScriptedAdapter[], options: { pid?: number; runs?: Partial<RunSettings>; fault?: (point: string) => void } = {}): Phase6Daemon => {
-    const daemon = phase6Daemon(home, adapters, { pid: options.pid ?? 1, runs: { resumeAfterUsageLimit: true, ...options.runs }, ...(options.fault ? { fault: options.fault } : {}) })
+  const boot = (home: string, adapters: ScriptedAdapter[], options: { pid?: number; runs?: Partial<RunSettings>; fault?: (point: string) => void; orchestratorBoot?: boolean } = {}): Phase6Daemon => {
+    const daemon = phase6Daemon(home, adapters, { pid: options.pid ?? 1, runs: { resumeAfterUsageLimit: true, ...options.runs }, ...(options.fault ? { fault: options.fault } : {}), ...(options.orchestratorBoot ? { orchestratorBoot: true } : {}) })
     daemons.push(daemon)
     return daemon
+  }
+
+  /** The next daemon over `home`, recovering as the profile's start does: the run engine and the queue, then the queues' drain. */
+  const restart = (home: string, adapters: ScriptedAdapter[]): Phase6Daemon => {
+    const daemon = boot(home, adapters, { pid: 2, orchestratorBoot: true })
+    daemon.orch.scheduleStartupQueueRecovery()
+    return daemon
+  }
+
+  /** The limit resets now: the paused run's timer is due. */
+  const reachReset = (d: Phase6Daemon, runId: string): void => {
+    const due = d.engine.store.db
+      .statement(`UPDATE effects SET available_at = ? WHERE run_id = ? AND kind = 'run.resume' AND status = 'pending'`)
+      .run(new Date().toISOString(), runId)
+    expect(Number(due.changes)).toBe(1)
+    d.worker.notify()
   }
 
   const deferred = () => {
@@ -144,10 +161,12 @@ describe('a usage limit pauses the run', () => {
 
   describe('at the reset time', () => {
     it('continues once, as a new run that opens with the note, and a second timer fire changes nothing', async () => {
-      const pi = scripted([{ fail: () => limit() }])
+      // A real reset a moment ahead: the timer fires by itself. Whether the pause was still there to see is not asked.
+      const pi = scripted([{ fail: () => limit({ ms: 700 }) }])
       const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-      expect(pi.turns).toHaveLength(1)
+      const thread = d.store.createThread('Limited')
+      d.orch.setThreadModelOverride(thread.id, PI)
+      const run = { runId: (await d.orch.send('Do the work', false, { starter: 'local', threadId: thread.id, clientRequestId: 'first' })).runId! }
 
       await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
 
@@ -176,7 +195,7 @@ describe('a usage limit pauses the run', () => {
 
   describe('Resume now', () => {
     it('replaces the waiting timer: one item and one run, however often it is pressed', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
 
@@ -195,7 +214,7 @@ describe('a usage limit pauses the run', () => {
 
   describe('Stop and Cancel while paused', () => {
     it('a Stop ends the pause and its timer; nothing continues', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 2_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
 
@@ -251,7 +270,7 @@ describe('a usage limit pauses the run', () => {
       d.orch.send(text, false, { starter: 'local', threadId, clientRequestId: id, source: 'gui' })
 
     it('a person\'s message joins the queue: the pause and its timer stay, and nothing new runs', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
 
@@ -270,7 +289,7 @@ describe('a usage limit pauses the run', () => {
     })
 
     it('the same message sent again stays held: one queue item, not in the transcript, the thread still paused', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
       const first = await personSends(d, thread.id, 'try another way', 'person-1')
@@ -287,7 +306,7 @@ describe('a usage limit pauses the run', () => {
     })
 
     it('a pause that ends between the message being admitted and queued does not leave it waiting', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
 
@@ -301,7 +320,7 @@ describe('a usage limit pauses the run', () => {
 
     it('a restart keeps the held messages: the continue turn runs first, then they are sent', async () => {
       const home = newHome()
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const first = boot(home, [pi], { pid: 1 })
       const { thread, run } = await paused(first, pi)
       const held = await personSends(first, thread.id, 'try another way', 'person-1')
@@ -324,7 +343,7 @@ describe('a usage limit pauses the run', () => {
     })
 
     it('Resume now continues the run first, then sends the queued messages in order', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
       await personSends(d, thread.id, 'try another way', 'person-1')
@@ -343,7 +362,7 @@ describe('a usage limit pauses the run', () => {
 
     it('a subagent resumed with a message held: its current run is the continuation, and its task ends by its result, not as an interruption', async () => {
       const gate = deferred()
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }, { gate: gate.promise }])
+      const pi = scripted([{ fail: () => limit() }, { gate: gate.promise }])
       const d = boot(newHome(), [pi])
       const parent = d.store.createThread('Parent')
       const child = d.store.createThread('Child', undefined, undefined, { lineage: { parentThreadId: parent.id, rootThreadId: parent.id, relationship: 'subagent' } })
@@ -378,7 +397,7 @@ describe('a usage limit pauses the run', () => {
 
     it('a scheduled run admitted before the pause waits: starting it neither ends the pause nor runs beside it', async () => {
       const gate = deferred()
-      const pi = scripted([{ gate: gate.promise, fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ gate: gate.promise, fail: () => limit() }])
       const d = boot(newHome(), [pi])
       const thread = d.store.createThread('Busy')
       d.orch.setThreadModelOverride(thread.id, PI)
@@ -397,7 +416,7 @@ describe('a usage limit pauses the run', () => {
 
   describe('nothing runs beside the pause', () => {
     it('work started on the thread\'s behalf is refused while paused, and the pause stays', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
 
@@ -411,7 +430,7 @@ describe('a usage limit pauses the run', () => {
     })
 
     it('a row that arrives while paused wakes nothing, and the continue turn carries it once', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
       const reconciler = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: new ToolInvocations(d.engine.store), now: () => new Date().toISOString(), capabilitiesFor: () => PI_TEST_CAPABILITIES })
@@ -433,7 +452,7 @@ describe('a usage limit pauses the run', () => {
 
     it('a steer the live turn never read waits behind the continue turn instead of starting beside the pause', async () => {
       const gate = deferred()
-      const pi = scripted([{ gate: gate.promise, fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ gate: gate.promise, fail: () => limit() }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
       const thread = d.store.createThread('Steered')
       d.orch.setThreadModelOverride(thread.id, PI)
@@ -489,19 +508,55 @@ describe('a usage limit pauses the run', () => {
 
     it.each(['resume.afterPrepare', 'resume.afterItem', 'resume.afterRows'])('%s: a restart, with no client retry', async (point) => {
       const home = newHome()
-      const pi = scripted([{ fail: () => limit({ ms: 1500 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const { state, fault } = crashOnce(point)
-      const { d: first, thread } = await pausedWithRow(home, pi, fault)
+      const { d: first, thread, run } = await pausedWithRow(home, pi, fault)
+      reachReset(first, run.runId)
       await waitFor(() => state.fired, 'the crash')
+      // The effect may already run again here, up to the continue turn's setup: the queue then has the item.
       await first.crash()
 
-      const second = boot(home, [pi], { pid: 2 })
+      const second = restart(home, [pi])
       await waitFor(() => runsOf(second, thread.id).length === 2 && settled(second, thread.id), 'the continuation to finish')
       expectOneContinuation(second, pi, thread.id)
     })
 
+    // After the drain claimed the item, before its turn consumed it: the run is still paused, or the continuation is queued.
+    it.each([
+      { step: 'before the continuation is admitted', at: 'admitResumeItem', status: 'paused', notice: 'acknowledged' },
+      // The notice went with the dead start: it is pending again, for a turn of its own (rule 4).
+      { step: 'as its turn takes the message', at: 'acceptTurnUserInput', status: 'interrupted', notice: 'pending' }
+    ])('killed with the item claimed, $step: the restart continues once', async ({ at, status, notice }) => {
+      const home = newHome()
+      const pi = scripted([{ fail: () => limit() }])
+      const { d: first, thread, run } = await pausedWithRow(home, pi, () => undefined)
+      // What is on the disk at that moment is all a killed process leaves: the next daemon starts on that.
+      const atKill = `${home}-at-kill`
+      homes.push(atKill)
+      vi.spyOn(first.orch as any, at).mockImplementation(() => {
+        if (!existsSync(atKill)) cpSync(home, atKill, { recursive: true })
+        throw new Error('killed')
+      })
+      reachReset(first, run.runId)
+      await waitFor(() => existsSync(atKill), 'the kill')
+      await first.crash()
+      rmSync(home, { recursive: true, force: true })
+      cpSync(atKill, home, { recursive: true })
+
+      const second = restart(home, [pi])
+      expect(second.engine.getRun(run.runId)!.status).toBe(status)
+      // Nobody is shown this message, so it never waits for a person's Resend.
+      expect(queueOf(second, thread.id).map((item) => item.state)).toEqual(['pending'])
+      await waitFor(() => runsOf(second, thread.id).length === 2 && settled(second, thread.id), 'the continuation to finish')
+      expect(runsOf(second, thread.id)[1]).toMatchObject({ status: 'completed', source: 'resume' })
+      expect(pi.turns).toHaveLength(2)
+      expect(pi.turns[1].prompt).toContain(CONTINUE_TEXT)
+      expect(queueOf(second, thread.id)).toEqual([])
+      expect(second.engine.inbox.listForThread(thread.id)[0]).toMatchObject({ status: notice })
+    })
+
     it('a crash between the continuation\'s admission and its turn.start: the queue re-drains the item, one run', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
       const { thread, run } = await paused(d, pi)
       const enqueue = d.engine.outbox.enqueue.bind(d.engine.outbox)
@@ -534,7 +589,7 @@ describe('a usage limit pauses the run', () => {
 
   describe('superseded between the first step and the item', () => {
     it.each(['cancel', 'user_message'] as const)('%s lands between the first step and the item: the item is retired without reaching the provider and no row stays owned', async (endedBy) => {
-      const pi = scripted([{ fail: () => limit({ ms: 1000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       let target: { d: Phase6Daemon; runId: string } | undefined
       let landed = false
       const d = boot(newHome(), [pi], {
@@ -548,6 +603,7 @@ describe('a usage limit pauses the run', () => {
       const { thread, run } = await paused(d, pi)
       target = { d, runId: run.runId }
       d.engine.inbox.append({ starter: 'local', inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
+      reachReset(d, run.runId)
 
       await waitFor(() => landed && queueOf(d, thread.id).length === 0 && effectsOf(d, run.runId, 'run.resume').every((effect) => effect.status === 'succeeded'), 'the item to be retired')
 
@@ -561,7 +617,7 @@ describe('a usage limit pauses the run', () => {
 
   describe('the continuation', () => {
     it('keeps the chat mode of the run it continues, and runs in its thread\'s permission mode', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
       const thread = d.store.createThread('Planning')
       d.orch.setThreadModelOverride(thread.id, PI)
@@ -583,12 +639,13 @@ describe('a usage limit pauses the run', () => {
   describe('stale items, unreadable pauses and the race with settling', () => {
     it('a continue item already on disk is not run more than a day after the reset: startup recovery retires it, Resume now still continues', async () => {
       const home = newHome()
-      const pi = scripted([{ fail: () => limit({ ms: 1500 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       // The timer's executor writes the item (with its rows, in one transaction), and the daemon dies before it drains.
       const first = boot(home, [pi], { pid: 1 })
       vi.spyOn(first.orch as any, 'scheduleQueueDrain').mockImplementation(() => undefined)
       const { thread, run } = await paused(first, pi)
       first.engine.inbox.append({ starter: 'local', inboxId: rowId(thread.id), threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
+      reachReset(first, run.runId)
       await waitFor(() => queueOf(first, thread.id).length === 1, 'the item to be on disk')
       await first.crash()
 
@@ -612,7 +669,7 @@ describe('a usage limit pauses the run', () => {
     })
 
     it('a pause that cannot be read holds the queue instead of letting it drain', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
       const { thread, run } = await paused(d, pi)
       d.orch.enqueueForThread(thread.id, 'queued before', { starter: 'local', source: 'gui' })
@@ -629,7 +686,7 @@ describe('a usage limit pauses the run', () => {
     })
 
     it('a limit that ends the turn while the paused turn is still settling is continued without any other trigger', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
+      const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
       const thread = d.store.createThread('Settling')
       d.orch.setThreadModelOverride(thread.id, PI)
