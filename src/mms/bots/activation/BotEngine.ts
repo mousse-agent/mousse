@@ -7766,7 +7766,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!result.changed && !result.needsGrant) return
     // Its chat's warm process was started with what it is offered: the next chat turn starts afresh.
     this.releaseChatProcess(botId)
-    this.store.db.transaction(() => this.chat.post({ id: `bm_permission_${randomUUID()}`, botId, author: 'bot', kind: 'notice', text: connected ? `I can use the ${extensionId} extension now.` : `I can't use the ${extensionId} extension for now.` }))
+    // No chat line: the switch shows it, and an uninstall and a reinstall would each leave one in every bot's chat.
     this.changed({ botId })
   }
 

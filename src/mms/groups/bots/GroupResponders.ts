@@ -21,6 +21,9 @@ export interface GroupRespondersDeps {
 type Bot = Kept & { botId: string }
 type Access = { info: GroupInfo; channel: ChannelInfo }
 
+/** A posted answer that another bot of the same person may follow up, and the person whose mention it answered. */
+type Handed = { from: Run; memberId: string; messageId: string; answer: string }
+
 /** One bot with one version of its settings. A save or pause replaces it, and nothing of the old one goes on. */
 type Run = {
   kept: Bot
@@ -42,6 +45,9 @@ type Run = {
   failed: boolean
   trouble?: 'connecting' | 'unavailable'
   asking?: { memberId: string; stop: AbortController }
+  /** The follow-up this bot writes now, beside its own answers, and those after it. Never kept on disk. */
+  following?: { handed: Handed; stop: AbortController }
+  handed: Handed[]
   turn?: Promise<void>
   again: boolean
   timer?: NodeJS.Timeout
@@ -61,6 +67,9 @@ class NoModel extends Error {}
 const RETRY_MS = 3_000
 const LONGEST_RETRY_MS = 5 * 60_000
 const ANSWER_MS = 5 * 60_000
+const FOLLOW_UP_MS = 2 * 60_000
+/** Answers that wait for one bot to follow up. Any more are passed over. */
+const HANDED = 3
 /** Once more after Mousse stopped during an answer, and then no more. */
 const ASKS = 2
 const TRIES = 5
@@ -73,8 +82,8 @@ const UNREADABLE = new Set<unknown>(['storage_unavailable', 'unprotected'])
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const operation = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 /** What a save asks for. Its revision only says when. */
-const requestOf = ({ groupId, channelId, memberId, account, botId, name, instructions, instanceId, model, allowed }: ResponderChange) =>
-  operation(groupId, channelId, memberId, account, botId ?? '', name, instructions, instanceId, model, ...[...allowed].sort())
+const requestOf = ({ groupId, channelId, memberId, account, botId, name, instructions, instanceId, model, allowed, everyone, followUp }: ResponderChange) =>
+  operation(groupId, channelId, memberId, account, botId ?? '', name, instructions, instanceId, model, ...[...allowed].sort(), ...(everyone ? ['everyone'] : []), ...(followUp ? [`follow-up:${followUp}`] : []))
 const savedBy = (kept: Kept | undefined, opId: string) => kept?.saves.find((one) => one.opId === opId)
 /** All that made the bot, and the latest of the others. */
 const recent = (saves: SavedAs[]) => {
@@ -85,6 +94,13 @@ const isAt = (kept: ResponderPlace, place: ResponderPlace) =>
   kept.groupId === place.groupId && kept.channelId === place.channelId && kept.memberId === place.memberId
 const mayAsk = ({ info, channel }: Access, memberId: string) =>
   !channel.adminsOnly && channel.memberIds.includes(memberId) && info.members.some((member) => member.memberId === memberId)
+
+/** Whom the owner lets ask. Whether they are in the channel now is `mayAsk`. */
+const letsAsk = ({ allowed, everyone }: Kept, memberId: string) => !!everyone || allowed.includes(memberId)
+
+/** What the model is told of one bot. */
+const settingsOf = ({ name, instructions, instanceId, model, allowed, everyone }: Kept): ResponderSettings =>
+  ({ name, instructions, instanceId, model, allowed: [...allowed], ...(everyone ? { everyone } : {}) })
 
 /** The answer as a Group takes it: cut at a whole character when it is too long. */
 function fitted(answer: string): string {
@@ -113,6 +129,9 @@ function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
  *   What came while this computer was away is.
  * - An answer is kept before it is posted, and posted under one operation. After a lost reply or a restart the client
  *   finds it by that and does not post it twice.
+ * - A bot can hand its posted answers to one other bot its owner chose here (`followUp`). That one may post one message
+ *   more. It gets the answer alone, and only for a person both bots answer. This is tried once, kept nowhere, and never
+ *   holds up an answer to a person. A follow-up is not a mention and is not handed on, so no two bots go on together.
  */
 export class GroupResponders {
   /** By bot ID, for `account`. */
@@ -190,7 +209,7 @@ export class GroupResponders {
     if (info.myMemberId !== at.memberId) throw refusal('access_denied')
     for (const run of known) if (this.current(run) && !info.bots.some((bot) => bot.botId === run.kept.botId)) this.forget(run)
     const bots = [...this.runs.values()].filter((run) => isAt(run.kept, at)).map((run): Responder => {
-      const { botId, name, instructions, instanceId, model, allowed } = run.kept
+      const { botId, name, instructions, instanceId, model, allowed, everyone, followUp } = run.kept
       return {
         botId,
         name,
@@ -198,6 +217,9 @@ export class GroupResponders {
         instanceId,
         model,
         allowed: allowed.filter((id) => channel.memberIds.includes(id)),
+        ...(everyone ? { everyone } : {}),
+        // One that is gone reads as none, so the next save drops it.
+        ...(followUp && this.follower(run, info) ? { followUp } : {}),
         state: this.stateOf(run)
       }
     })
@@ -281,6 +303,7 @@ export class GroupResponders {
     if (channel.adminsOnly || !channel.memberIds.includes(change.memberId)) throw refusal('access_denied')
     if (!change.allowed.every((id) => mayAsk({ info, channel }, id))) throw refusal('invalid_params')
     if (!channel.isGeneral && !channel.canManage && !(made && channel.botIds.includes(made.kept.botId))) throw refusal('access_denied')
+    if (change.followUp && (change.followUp === made?.kept.botId || !this.follower({ kept: change }, info))) throw refusal('invalid_params')
     // Paused or replaced while the Group was read.
     if (made && !this.current(made)) throw refusal('stale_revision')
 
@@ -295,9 +318,13 @@ export class GroupResponders {
     await this.join(change, botId, still)
     // Paused, changed again, removed or signed out meanwhile.
     if (!still() || this.runs.get(botId) !== run) throw refusal('stale_revision')
-    const { instructions, instanceId, model, allowed } = change
+    const { instructions, instanceId, model, allowed, everyone, followUp } = change
     const saves = savedBy(run.kept, opId) ? run.kept.saves : recent([...run.kept.saves, asked])
     const next: Bot = { ...run.kept, instructions, instanceId, model, allowed, saves, enabled: true }
+    if (everyone) next.everyone = true
+    else delete next.everyone
+    if (followUp) next.followUp = followUp
+    else delete next.followUp
     delete next.unfinished
     delete next.cursor
     delete next.pending
@@ -429,6 +456,7 @@ export class GroupResponders {
       listening: false,
       closed: false,
       failed: false,
+      handed: [],
       again: false,
       wait: RETRY_MS,
       begun,
@@ -441,6 +469,7 @@ export class GroupResponders {
 
   private retire(run: Run): void {
     run.over.abort()
+    run.handed = []
     clearTimeout(run.timer)
     this.deps.groups.unwatch(run.kept.groupId, run.connection)
     run.begin()
@@ -573,13 +602,17 @@ export class GroupResponders {
       case 'revision':
         run.seen++
         void this.recheck(run)
+        void this.recheckFollowUp(run)
         void this.kick(run)
         return
       case 'ended':
         run.seen++
         run.watching = false
         run.trouble ??= 'connecting'
-        if (event.error === 'access_denied') run.asking?.stop.abort()
+        if (event.error === 'access_denied') {
+          run.asking?.stop.abort()
+          run.following?.stop.abort()
+        }
         this.later(run)
     }
   }
@@ -602,7 +635,6 @@ export class GroupResponders {
 
   /** Reads whether the owner and the bot still have their place there. */
   private async access(run: Run): Promise<Access> {
-    const { botId, memberId } = run.kept
     this.mustLive(run)
     const { seen } = run
     let found: Access
@@ -612,14 +644,18 @@ export class GroupResponders {
       throw codeOf(error) === 'access_denied' ? new Lost() : error
     }
     this.mustLive(run)
-    const { info, channel } = found
+    this.placed(run, found)
+    run.closed = found.channel.adminsOnly
+    run.checked = seen
+    return found
+  }
+
+  /** Throws when the owner or the bot has no place there any more. */
+  private placed({ kept: { botId, memberId } }: Run, { info, channel }: Access): void {
     if (info.myMemberId !== memberId) throw new Lost()
     const bot = info.bots.find((one) => one.botId === botId)
     if (!bot || bot.ownerMemberId !== memberId) throw new Gone()
     if (bot.inactive || !channel.memberIds.includes(memberId) || !(channel.isGeneral || channel.botIds.includes(botId))) throw new Lost()
-    run.closed = channel.adminsOnly
-    run.checked = seen
-    return found
   }
 
   /** The `seen` at which that person may be answered, or undefined when they may not. */
@@ -627,7 +663,7 @@ export class GroupResponders {
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const { seen } = run
       const access = await this.access(run)
-      if (run.seen === seen) return run.kept.allowed.includes(memberId) && mayAsk(access, memberId) ? seen : undefined
+      if (run.seen === seen) return letsAsk(run.kept, memberId) && mayAsk(access, memberId) ? seen : undefined
     }
     throw refusal('unavailable')
   }
@@ -660,21 +696,20 @@ export class GroupResponders {
   private async answer(run: Run, mention: Mention): Promise<boolean> {
     this.mustLive(run)
     const { cursor, messageId, memberId, text } = mention
-    const { pending, channelId, allowed, name, instructions, instanceId, model } = run.kept
+    const { pending, channelId } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
-    if (mention.channelId !== channelId || !allowed.includes(memberId) || !isGroupMessageText(text) || asks >= ASKS) return false
+    if (mention.channelId !== channelId || !letsAsk(run.kept, memberId) || !isGroupMessageText(text) || asks >= ASKS) return false
     if ((await this.permitted(run, memberId)) === undefined) return false
-    if (!this.offered({ instanceId, model })) throw new NoModel()
+    if (!this.offered(run.kept)) throw new NoModel()
     const current = { cursor, messageId, memberId, asks: asks + 1 }
     this.commit(run, { pending: current })
 
-    const settings: ResponderSettings = { name, instructions, instanceId, model, allowed: [...allowed] }
     const stop = new AbortController()
     const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(ANSWER_MS)])
     run.asking = { memberId, stop }
     let reply = ''
     try {
-      reply = fitted(await untilStopped((async () => this.deps.models.reply(settings, text, signal))(), signal))
+      reply = fitted(await untilStopped((async () => this.deps.models.reply(settingsOf(run.kept), text, signal))(), signal))
     } catch (error) {
       this.mustLive(run)
       if (!stop.signal.aborted) console.warn('[groups] a bot could not answer', { code: codeOf(error) ?? (error as Error)?.name })
@@ -687,17 +722,22 @@ export class GroupResponders {
       return true
     }
     this.commit(run, { pending: { ...current, reply } })
-    await this.post(run)
+    // Not for an answer that had to be posted again later, or after a restart: it may have been there for a while.
+    if (await this.post(run)) this.handOver({ from: run, memberId, messageId, answer: reply })
     return true
   }
 
-  /** Posts the answer that is kept, once whoever asked is checked again. */
-  private async post(run: Run): Promise<void> {
+  /** Posts the answer that is kept, once whoever asked is checked again. False when it was dropped instead. */
+  private async post(run: Run): Promise<boolean> {
     const { groupId, channelId, botId, pending } = run.kept
     const { cursor, messageId, memberId, reply } = pending!
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const seen = await this.permitted(run, memberId)
-      if (seen === undefined) return this.commit(run, { cursor, pending: undefined })
+      if (seen === undefined) {
+        this.commit(run, { cursor, pending: undefined })
+        return false
+      }
+      let done = true
       try {
         posted(
           await this.deps.groups.managed(
@@ -712,10 +752,95 @@ export class GroupResponders {
         if (code === 'withdrawn' && this.alive(run)) continue
         if (!REFUSED.has(code)) throw error
         run.failed = true
+        done = false
         console.warn('[groups] a bot answer was refused', { code })
       }
-      return this.commit(run, { cursor, pending: undefined })
+      this.commit(run, { cursor, pending: undefined })
+      return done
     }
     throw refusal('unavailable')
+  }
+
+  // ---------- following up ----------
+
+  /** The bot chosen to follow this one up: another one of the same person, run here, in this channel. */
+  private follower({ kept }: { kept: ResponderPlace & Pick<Kept, 'account' | 'followUp'> & { botId?: string } }, info?: GroupInfo): Run | undefined {
+    const to = kept.followUp ? this.runs.get(kept.followUp) : undefined
+    if (!to || to.kept.botId === kept.botId || to.kept.account !== kept.account || !isAt(to.kept, kept)) return undefined
+    return !info || info.bots.some((bot) => bot.botId === to.kept.botId && bot.ownerMemberId === kept.memberId) ? to : undefined
+  }
+
+  /** Called only with an answer to a person. It never waits, so the bot that answered goes on. */
+  private handOver(handed: Handed): void {
+    const to = this.follower(handed.from)
+    if (!to || !this.alive(to) || to.handed.length >= HANDED) return
+    to.handed.push(handed)
+    if (!to.following) void this.followUps(to)
+  }
+
+  /** One at a time. Whatever goes wrong, the follow-up is left out: it is never tried again. */
+  private async followUps(to: Run): Promise<void> {
+    for (let handed = to.handed.shift(); handed; handed = to.handed.shift()) {
+      const stop = new AbortController()
+      to.following = { handed, stop }
+      try {
+        await this.followUp(to, handed, stop)
+      } catch (error) {
+        if (codeOf(error) !== 'withdrawn') console.warn('[groups] a bot could not follow up', { code: codeOf(error) ?? (error as Error)?.name })
+      }
+    }
+    to.following = undefined
+  }
+
+  private async followUp(to: Run, handed: Handed, stop: AbortController): Promise<void> {
+    const { from, messageId, answer } = handed
+    if (!(await this.bothLet(to, handed)) || !to.listening || !to.watching || !this.offered(to.kept)) return
+    const signal = AbortSignal.any([from.over.signal, to.over.signal, stop.signal, AbortSignal.timeout(FOLLOW_UP_MS)])
+    const text = `Another Group bot, “${from.kept.name}”, just posted the answer below. Add one short follow-up in its language.\n\n${answer}`
+    const reply = fitted(await untilStopped((async () => this.deps.models.reply(settingsOf(to.kept), text, signal))(), signal))
+    if (!isGroupMessageText(reply)) return
+    const { groupId, channelId, botId } = to.kept
+    for (let attempt = 0; attempt < TRIES; attempt++) {
+      const still = await this.bothLet(to, handed)
+      if (!still) return
+      try {
+        posted(
+          await this.deps.groups.managed(
+            'groups.bots.reply',
+            { groupId, botId, opId: operation('follow-up', from.kept.botId, botId, messageId), channelId, text: reply },
+            { still: () => !stop.signal.aborted && still() }
+          )
+        )
+        return
+      } catch (error) {
+        // Not written: something changed just before, so it is checked again.
+        if (codeOf(error) !== 'withdrawn') throw error
+      }
+    }
+  }
+
+  /** Whether both bots still have their place and answer that person, and how to tell that nothing changed since. */
+  private async bothLet(to: Run, { from, memberId }: Handed): Promise<(() => boolean) | undefined> {
+    for (let attempt = 0; attempt < TRIES; attempt++) {
+      const seen = [from.seen, to.seen]
+      const still = () => this.alive(from) && this.alive(to) && from.seen === seen[0] && to.seen === seen[1]
+      this.mustLive(from)
+      const access = await this.access(to)
+      this.mustLive(from)
+      this.placed(from, access)
+      if (still()) return [from, to].every(({ kept }) => letsAsk(kept, memberId)) && mayAsk(access, memberId) ? still : undefined
+    }
+    return undefined
+  }
+
+  /** Stops the model when the person or either bot lost their place meanwhile. */
+  private async recheckFollowUp(to: Run): Promise<void> {
+    const { following } = to
+    if (!following) return
+    try {
+      if (!(await this.bothLet(to, following.handed))) following.stop.abort()
+    } catch (error) {
+      if (error instanceof Lost || error instanceof Gone) following.stop.abort()
+    }
   }
 }

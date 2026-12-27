@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState, type ComponentProps } from 'react'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { Search, X } from '../../lib/icons'
 import { useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
@@ -24,11 +24,25 @@ export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: 
   )
 }
 
-export function SearchField({ title, query, onQuery }: { title: 'People' | 'Bots'; query: string; onQuery: (query: string) => void }) {
+export function SearchField({
+  title,
+  query,
+  onQuery,
+  input
+}: {
+  title: 'People' | 'Bots'
+  query: string
+  onQuery: (query: string) => void
+  /** What a list that is worked from this field adds to it. */
+  input?: Omit<ComponentProps<'input'>, 'ref' | 'value' | 'onChange'>
+}) {
+  const field = useRef<HTMLInputElement>(null)
   return (
     <div className="group-search">
       <Search size={14} />
       <input
+        {...input}
+        ref={field}
         aria-label={'Search ' + title}
         placeholder={'Search ' + title.toLowerCase()}
         value={query}
@@ -39,7 +53,10 @@ export function SearchField({ title, query, onQuery }: { title: 'People' | 'Bots
           className="settings-icon-btn"
           title="Clear"
           aria-label={'Clear ' + title + ' search'}
-          onClick={() => onQuery('')}
+          onClick={() => {
+            onQuery('')
+            field.current?.focus()
+          }}
         >
           <X size={14} />
         </button>
@@ -48,25 +65,21 @@ export function SearchField({ title, query, onQuery }: { title: 'People' | 'Bots
   )
 }
 
-type Choice = { id: string; name: string; detail?: string; /** Tells two of one name apart. */ mark?: string; look?: BotLook; inactive?: boolean }
+type Choice = { id: string; name: string; detail?: string; look?: BotLook; inactive?: boolean }
 
 export function Picker({
   title,
-  heading = title,
   items,
   chosen,
   onChange,
   locked,
-  max = Infinity,
   disabled
 }: {
   title: 'People' | 'Bots'
-  heading?: string
   items: Choice[]
   chosen: string[]
   onChange: (ids: string[]) => void
   locked?: string
-  max?: number
   disabled: boolean
 }) {
   const [query, setQuery] = useState('')
@@ -76,7 +89,7 @@ export function Picker({
   return (
     <section className="group-picker">
       <h4>
-        {heading}
+        {title}
         <small>
           {chosen.length} of {items.length}
         </small>
@@ -84,17 +97,17 @@ export function Picker({
       {items.length > 1 && (
         <SearchField title={title} query={query} onQuery={setQuery} />
       )}
-      {filtered.map(({ id, name, detail, mark, look, inactive }) => (
+      {filtered.map(({ id, name, detail, look, inactive }) => (
         <SettingsRow
           key={id}
           className={inactive ? 'is-inactive' : undefined}
           title={name + (id === locked ? ' (you)' : '')}
           leading={<RosterAvatar name={name} bot={title === 'Bots'} look={look} />}
-          description={mark ? <span className="group-mark">ID {mark}</span> : detail}
+          description={detail}
           control={
             <Switch
-              label={mark ? `${name}, ID ${mark}` : name}
-              disabled={disabled || id === locked || (chosen.length >= max && !chosen.includes(id))}
+              label={name}
+              disabled={disabled || id === locked}
               checked={chosen.includes(id)}
               onChange={(include) =>
                 onChange(include ? [...chosen, id] : chosen.filter((current) => current !== id))

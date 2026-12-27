@@ -6,6 +6,10 @@ export type ResponderSettings = ResponderModel & {
   instructions: string
   /** Member IDs, including the owner. Nobody else can cause a model request. */
   allowed: string[]
+  /** Everyone in the bot's channel, also who joins it later. `allowed` is then only the owner. */
+  everyone?: true
+  /** Another bot this person runs in the same channel. It gets this bot's posted answers, and may follow each up once. */
+  followUp?: string
 }
 export type Responder = ResponderSettings & {
   botId: string

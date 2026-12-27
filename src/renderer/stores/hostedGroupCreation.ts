@@ -12,8 +12,15 @@ type Call = <M extends HostedGroupMethod>(
   input: HostedGroupCalls[M][0]
 ) => Promise<HostedGroupCalls[M][1]>
 
-// The dialog bounds each call at 10 seconds: a sign-in that finishes later is picked up by the next click.
+// Create waits briefly for the helper. Join follows its own invitation through the account change.
 const SIGN_IN_WAIT_MS = 8000
+
+export interface HostedAdapter extends GroupCreationAdapter {
+  'groups.confirm': (
+    input: Parameters<GroupCreationAdapter['groups.confirm']>[0],
+    joining?: () => boolean
+  ) => Promise<Prepared>
+}
 
 export type HostedCreationOptions = {
   signIn?: () => Promise<void>
@@ -31,7 +38,7 @@ export function hostedCreation(
   state: HostedGroupsState,
   call: Call,
   options: HostedCreationOptions = {}
-): GroupCreationAdapter {
+): HostedAdapter {
   const {
     signIn = startPlusSignIn,
     submitCode = (code: string) =>
@@ -80,17 +87,19 @@ export function hostedCreation(
     'groups.prepare': (input) => call('groups.hosted.prepare', input),
     'groups.connect': () =>
       Promise.reject(Object.assign(new Error('Private servers are not available yet'), { code: 'unsupported' })),
-    async 'groups.confirm'(input) {
+    async 'groups.confirm'(input, joining) {
       if (input.decision !== 'sign_in') return { state: 'failed', errorCode: 'unsupported' }
+      const code = input.codeHandle && inputs.get(input.codeHandle)
+      if (input.codeHandle) inputs.delete(input.codeHandle)
       const before = await prepare()
       if (before.state !== 'sign_in') return before
+      // Back, closing the dialog or changing profiles during prepare must not launch a sign-in.
+      if (joining && !joining()) return { state: 'failed', errorCode: 'closed' }
       if (input.codeHandle) {
-        const code = inputs.get(input.codeHandle)
-        inputs.delete(input.codeHandle)
         if (!code) return { state: 'failed', errorCode: 'invalid_request' }
         await submitCode(code)
       } else await signIn()
-      return waitForSignIn()
+      return joining ? before : waitForSignIn()
     },
     'groups.cancel': (input) => call('groups.hosted.cancel', input),
     'groups.create': (input) => call('groups.hosted.create', input),

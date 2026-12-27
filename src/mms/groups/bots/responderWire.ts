@@ -37,11 +37,22 @@ const people: Rule = (v) => Array.isArray(v) && v.length >= 1 && v.length <= 100
 
 const place: Fields = { groupId: id, channelId: id, memberId: id }
 const settings: Fields = { name, instructions, instanceId: route, model: route, allowed: people }
+const everyone: Rule = (v) => v === true
+/** Everyone, or the people on the list: never both, so the list can't look like a limit that is not there. */
+const oneRule = (value: unknown) => {
+  const { everyone, allowed, memberId } = value as ResponderChange
+  return !everyone || (allowed.length === 1 && allowed[0] === memberId)
+}
+/** No bot follows itself up. */
+const notItself = (value: unknown) => {
+  const { botId, followUp } = value as ResponderChange
+  return followUp === undefined || followUp !== botId
+}
 export const validPlace = (value: unknown): value is ResponderPlace => shape(value, place)
 export const validPause = (value: unknown): value is ResponderPlace & { botId: string; account: string } =>
   shape(value, { ...place, botId: id, account: owner })
 export const validChange = (value: unknown): value is ResponderChange =>
-  shape(value, { ...place, ...settings, opId: token, expectedRevision: count, account: owner }, { botId: id })
+  shape(value, { ...place, ...settings, opId: token, expectedRevision: count, account: owner }, { botId: id, everyone, followUp: id }) && oneRule(value) && notItself(value)
 
 /**
  * A save this bot came from or was changed by, and the digest of what it asked. Repeated, it changes nothing.
@@ -73,8 +84,8 @@ export const validKept = (value: unknown): value is Kept =>
   shape(
     value,
     { ...place, ...settings, opId: token, expectedRevision: count, account: owner, v: (v) => v === 1, profile: (v) => typeof v === 'string', enabled: (v) => typeof v === 'boolean', saves: (v) => Array.isArray(v) && v.length >= 1 && v.every(savedAs) },
-    { botId: id, unfinished: (v) => v === true, cursor: count, pending }
-  )
+    { botId: id, everyone, followUp: id, unfinished: (v) => v === true, cursor: count, pending }
+  ) && oneRule(value) && notItself(value)
 
 const strict = <T>(value: unknown, valid: boolean): T => {
   if (!valid) throw refusal('unavailable')
