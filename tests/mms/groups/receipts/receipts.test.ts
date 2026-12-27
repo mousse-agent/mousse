@@ -1,0 +1,188 @@
+import { expect, it, vi } from 'vitest'
+import {
+  receiptHandlers,
+  type ReceiptAccess,
+  type ReceiptStore,
+  type VerifiedOwnerReceipt
+} from '../../../../src/mms/groups/receipts'
+import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
+
+const hex = (n: number) => n.toString(16).padStart(32, '0')
+const groupId = hex(1)
+const botId = hex(2)
+const askerId = hex(3)
+const place = hex(4)
+const query = { groupId, botId }
+const now = 1_800_000_000_000
+const day = 86_400_000
+
+function entry(position: number, fields: Partial<VerifiedOwnerReceipt> = {}): VerifiedOwnerReceipt {
+  return {
+    id: 'private-record-' + position, at: now - 100 + position, position,
+    botId, botOwner: 'sam', groupOwner: 'ana', place, readers: ['ana', 'sam', 'pat'],
+    visibility: 'conversation', askerId,
+    receipt: {
+      group: groupId, requestId: 'private-request', step: 'private-step', asker: 'pat',
+      botIds: [botId], audienceVersion: 4, rightsVersion: 'older', sourceVersion: 'private-source',
+      ability: 'free_busy', result: 'read'
+    },
+    ...fields
+  }
+}
+
+function setup(viewer = 'sam', rows = [entry(1)]) {
+  const access: ReceiptAccess = {
+    profileId: 'profile', viewer, epoch: 'access-1', groupOwnerSince: 1, botOwnerSince: 1,
+    state: {
+      current: true, now, group: groupId, groupOwner: 'ana', rightsVersion: 'r1', sourceVersion: 's1',
+      members: ['ana', 'sam', 'pat', 'kim'].map((stay, i) => ({ stay, memberId: hex(i + 1) })),
+      places: [{ id: place, kind: 'private', members: ['pat'], bots: [botId], version: 5 }],
+      bots: [{ id: botId, owner: 'sam', operators: ['sam'], paused: false }],
+      roles: [], abilities: [], rights: []
+    }
+  }
+  const records = vi.fn<ReceiptStore['records']>(async () => rows)
+  const current = vi.fn<ReceiptStore['current']>(async () => access)
+  const store = { current, records }
+  const list = receiptHandlers('profile', store)['groups.receipts.list']
+  return { access, rows, current, records, store, list }
+}
+
+it('projects only the display fields, preserving the bot chain without passing through private identifiers', async () => {
+  const row = entry(8)
+  row.receipt.botIds = [hex(5), botId]
+  Object.assign(row, { draft: 'private words', preview: 'hidden preview' })
+  Object.assign(row.receipt, { title: 'secret', input: { text: 'secret' } })
+  const { list } = setup('sam', [row])
+  const result = await list(query)
+  expect(result).toEqual({ receipts: [{
+    id: expect.stringMatching(/^[a-f0-9]{32}$/), at: now - 92, askerId, botIds: [hex(5), botId],
+    ability: 'free_busy', result: 'read'
+  }] })
+  result.receipts[0].botIds.pop()
+  expect(row.receipt.botIds).toEqual([hex(5), botId])
+  expect((await list(query)).receipts[0].id).toBe(result.receipts[0].id)
+})
+
+it('refuses another reader before opening the stream, even an admin or an operator', async () => {
+  const { access, list, records } = setup('kim')
+  access.state.members[3].admin = true
+  access.state.bots[0].operators = ['kim']
+  await expect(list(query)).rejects.toMatchObject({ code: 'not_available' })
+  expect(records).not.toHaveBeenCalled()
+})
+
+it('requires both original and current conversation access and checks each ownership tenure', async () => {
+  const rows = [entry(5), entry(4, { readers: ['pat'] }), entry(3, { place: hex(9) }), entry(2), entry(1)]
+  const { access, list } = setup('ana', rows)
+  access.groupOwnerSince = 3
+  expect((await list(query)).receipts.map(r => r.at)).toEqual([now - 95])
+  access.viewer = 'sam'
+  access.botOwnerSince = 2
+  expect((await list(query)).receipts.map(r => r.at)).toEqual([now - 95, now - 98])
+  access.state.places[0].bots = []
+  expect(await list(query)).toEqual({ receipts: [] })
+})
+
+it('keeps drafts and rejected proposals with the bot owner and distinguishes approved publication', async () => {
+  const rows = [entry(3, { visibility: 'owner_only' }), entry(2), entry(1)]
+  for (const row of rows) row.receipt.ability = 'private_answers'
+  rows[0].receipt.result = 'refused'
+  rows[2].receipt.result = 'sent_with_ok'
+  const { list, access } = setup('ana', rows)
+  expect((await list(query)).receipts.map(r => r.result)).toEqual(['sent_with_ok'])
+  access.viewer = 'sam'
+  expect((await list(query)).receipts.map(r => r.result)).toEqual(['refused', 'read', 'sent_with_ok'])
+})
+
+it('omits expired and future entries, malformed fields and unrelated signed records', async () => {
+  const rows = Array.from({ length: 10 }, (_, i) => entry(10 - i))
+  rows[0].at = now + 1
+  rows[1].at = now - 90 * day
+  rows[2].receipt.group = hex(7)
+  rows[3].botId = hex(6)
+  rows[4].receipt.botIds = [hex(9)]
+  rows[5].receipt.ability = 'secret meeting'
+  rows[6].receipt.audienceVersion = 10
+  rows[7].receipt.botIds = [botId, botId]
+  rows[8].askerId = 'private notes'
+  rows[9].at = now - 90 * day + 1
+  const { list } = setup('sam', rows)
+  expect((await list(query)).receipts.map(r => r.at)).toEqual([now - 90 * day + 1])
+})
+
+it('holds on unconfirmed state, lost replies, stale snapshots and clock rollback, then recovers', async () => {
+  const { access, list, current, records } = setup()
+  access.state.current = false
+  await expect(list(query)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(records).not.toHaveBeenCalled()
+  access.state.current = true
+  records.mockRejectedValueOnce(new DomainRpcError('internal', 'secret error'))
+  await expect(list(query)).rejects.toMatchObject({ code: 'cannot_check', message: 'Cannot check who may read this.' })
+  records.mockImplementationOnce(async () => {
+    access.epoch = 'access-2'
+    return [entry(1)]
+  })
+  await expect(list(query)).rejects.toMatchObject({ code: 'cannot_check' })
+  current.mockResolvedValueOnce({ ...access, state: { ...access.state, now: now + 1 } })
+  await expect(list(query)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect((await list(query)).receipts).toHaveLength(1)
+})
+
+it('drops an outstanding read on revocation or cancellation', async () => {
+  const { list, access, records } = setup()
+  records.mockImplementationOnce(async () => {
+    access.state.bots[0].owner = 'kim'
+    return [entry(2)]
+  })
+  await expect(list(query)).rejects.toMatchObject({ code: 'not_available' })
+  access.state.bots[0].owner = 'sam'
+  const controller = new AbortController()
+  records.mockImplementationOnce(async () => {
+    controller.abort()
+    return [entry(2)]
+  })
+  await expect(list(query, controller.signal)).rejects.toMatchObject({ code: 'cannot_check' })
+})
+
+it('pages only visible entries, without a hidden tail or a gap after a concurrent insert', async () => {
+  const rows = Array.from({ length: 50 }, (_, i) => entry(60 - i))
+  rows.push(entry(10, { visibility: 'owner_only' }))
+  const { list, store } = setup('ana', rows)
+  const first = await list(query)
+  expect(first.receipts).toHaveLength(50)
+  expect(first).not.toHaveProperty('next')
+  rows.push(entry(9))
+  const page = await list(query)
+  expect(page.receipts).toEqual(first.receipts)
+  expect(page.next).toMatch(/^[a-f0-9]{64}$/)
+  rows.unshift(entry(61))
+  const next = await receiptHandlers('profile', store)['groups.receipts.list']({ ...query, cursor: page.next })
+  expect(next.receipts.map(r => r.at)).toEqual([now - 91])
+  expect(next).not.toHaveProperty('next')
+})
+
+it('rejects malformed, altered, stale, cross-profile and cross-bot cursors', async () => {
+  const rows = Array.from({ length: 51 }, (_, i) => entry(60 - i))
+  const { list, access, store, records } = setup('sam', rows)
+  await expect(list({ ...query, cursor: '../other' })).rejects.toMatchObject({ code: 'not_available' })
+  expect(records).not.toHaveBeenCalled()
+  const { next } = await list(query)
+  expect(next).toBeTruthy()
+  const page = { ...query, cursor: next }
+  await expect(list({ ...query, cursor: next + '0' })).rejects.toMatchObject({ code: 'not_available' })
+  access.profileId = 'other'
+  await expect(receiptHandlers('other', store)['groups.receipts.list'](page)).rejects.toMatchObject({ code: 'not_available' })
+  access.profileId = 'profile'
+  access.epoch = 'new'
+  await expect(list(page)).rejects.toMatchObject({ code: 'not_available' })
+  access.epoch = 'access-1'
+  const other = hex(12)
+  access.state.bots[0].id = other
+  access.state.places[0].bots = [other]
+  for (const row of rows) {
+    row.botId = other
+    row.receipt.botIds = [other]
+  }
+  await expect(list({ ...page, botId: other })).rejects.toMatchObject({ code: 'not_available' })
+})
