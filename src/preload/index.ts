@@ -305,7 +305,7 @@ export interface ExtensionsApi {
   list(): Promise<ExtensionListResponse>
   catalog(request?: ExtensionCatalogListRequest): Promise<ExtensionCatalogListResponse>
   media(request: ExtensionMediaRequest): Promise<ExtensionMediaResponse>
-  syncCatalog(request?: { registryId?: string }): Promise<unknown>
+  syncCatalog(request?: { registryId?: string; due?: boolean }): Promise<unknown>
   inspectLocal(request: { path: string }): Promise<unknown>
   install(request: ExtensionInstallRequest): Promise<ExtensionMutationResponse>
   update(request: ExtensionUpdateRequest): Promise<ExtensionMutationResponse>

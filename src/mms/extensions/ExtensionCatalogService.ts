@@ -54,6 +54,18 @@ export const EXTENSION_ICON_MAX_BYTES = 256 * 1024
 /** Largest preview screenshot cached (raster only). */
 export const EXTENSION_SCREENSHOT_MAX_BYTES = 1536 * 1024
 const PAGE_SIZE = 50
+/** A catalog checked longer ago than this is worth checking again when someone opens the Extensions tab. */
+export const EXTENSION_CATALOG_FRESH_MS = 60 * 60 * 1000
+/** How long after start the first check on the timer comes, and how often after that. */
+export const EXTENSION_CATALOG_FIRST_CHECK_MS = 60 * 1000
+export const EXTENSION_CATALOG_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
+/**
+ * Longest a source may take to hand over its catalog: a host that only trickles bytes would hold that sync, and all who
+ * join it, for good. Under the time a client waits for an answer (`MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS`).
+ */
+export const EXTENSION_CATALOG_SYNC_MAX_MS = 45 * 1000
+/** Longest one icon may take, so one that is stuck doesn't keep the next from loading. */
+export const EXTENSION_ICON_MAX_MS = 15 * 1000
 
 export type ExtensionCatalogErrorCode =
   | 'registry_not_found'
@@ -128,8 +140,8 @@ export interface ExtensionCatalogServiceOptions {
   officialRegistry?: ExtensionRegistryConfig
   /** Environment read for `MOUSSE_OFFICIAL_EXTENSION_REGISTRY_PUBLIC_KEY` (default `process.env`). */
   env?: NodeJS.ProcessEnv
-  /** Runs after a registry synced (the installer applies revocations to installed extensions here). */
-  onSynced?: (registryIds: string[]) => Promise<void>
+  /** Runs as soon as a registry's catalog is accepted (the installer applies its revocations here), and again once new icons are in. */
+  onSynced?: () => Promise<void>
 }
 
 /** Most redirects one registry, icon or package fetch follows. */
@@ -299,12 +311,18 @@ export class ExtensionCatalogService {
   private readonly arch: string
   private readonly mousseVersion: string
   private readonly official: ExtensionRegistryConfig
-  private readonly onSynced?: (registryIds: string[]) => Promise<void>
+  private readonly onSynced?: () => Promise<void>
   private readonly cache = new Map<string, CachedCatalog | null>()
+  /** registryId → its sync under way, which a second caller joins instead of fetching the same files again. */
+  private readonly syncing = new Map<string, Promise<CachedCatalog>>()
   private readonly iconIndexes = new Map<string, Record<string, string>>()
   private readonly screenshotIndexes = new Map<string, Record<string, string>>()
   /** registryId → tail of its accept chain (sync, accept, remove of one registry never interleave). */
   private readonly registryLocks = new Map<string, Promise<unknown>>()
+  /** registryId → tail of its icon downloads, one round after another so no icon is fetched twice. */
+  private readonly iconRounds = new Map<string, Promise<unknown>>()
+  /** Ends what runs by itself (`keepFresh`, the icons). */
+  private readonly ended = new AbortController()
   /** registryId → tail of its icon index writes. */
   private readonly iconLocks = new Map<string, Promise<unknown>>()
   /** registryId → tail of its screenshot index writes. */
@@ -464,24 +482,64 @@ export class ExtensionCatalogService {
   }
 
   /**
-   * Fetches, verifies and caches the catalogs of one registry or every enabled one. A registry that fails keeps its
-   * previous cache; others still sync.
+   * Fetches, verifies and caches the catalogs of one registry or every enabled one, all at once so a slow one holds up
+   * no other. A registry that fails keeps its previous cache. Icons follow after the answer.
    */
   async sync(registryId?: string, signal?: AbortSignal): Promise<CatalogSyncResult[]> {
-    const registries = registryId ? [await this.getRegistry(registryId)] : (await this.listRegistries()).filter((row) => row.enabled)
-    const results: CatalogSyncResult[] = []
-    for (const registry of registries) {
+    return this.syncEach(registryId ? [await this.getRegistry(registryId)] : (await this.listRegistries()).filter((row) => row.enabled), signal)
+  }
+
+  /**
+   * The check nobody asked for (the timer, the Extensions tab opening): only the enabled registries last checked over
+   * an hour ago, never, or whose catalog expired. A failure is left out while the kept catalog still works.
+   */
+  async syncDue(signal?: AbortSignal): Promise<CatalogSyncResult[]> {
+    const now = this.now()
+    const due: ExtensionRegistryConfig[] = []
+    for (const registry of await this.listRegistries()) {
+      if (!registry.enabled) continue
+      const cached = await this.getCached(registry.id)
+      const age = cached ? now.getTime() - Date.parse(cached.verifiedAt) : Infinity
+      // A clock set back makes a negative age: check then too.
+      if (!cached || isCatalogExpired(cached.expiresAt, now) || !(age >= 0 && age < EXTENSION_CATALOG_FRESH_MS)) due.push(registry)
+    }
+    const results = await this.syncEach(due, signal)
+    const usable = new Set((await this.allCached()).filter(({ cached }) => !isCatalogExpired(cached.expiresAt, now)).map(({ registry }) => registry.id))
+    return results.filter((result) => result.ok || !usable.has(result.registryId))
+  }
+
+  /** Runs `syncDue` a little after start and every few hours from then on. Returns the stop, which also ends what is under way, icons included. */
+  keepFresh(): () => void {
+    const check = (): void => { void this.syncDue(this.ended.signal).catch(() => undefined) }
+    let every: NodeJS.Timeout | undefined
+    const first = setTimeout(() => {
+      check()
+      every = setInterval(check, EXTENSION_CATALOG_CHECK_EVERY_MS)
+      every.unref()
+    }, EXTENSION_CATALOG_FIRST_CHECK_MS)
+    first.unref()
+    return () => {
+      this.ended.abort()
+      clearTimeout(first)
+      clearInterval(every)
+    }
+  }
+
+  private syncEach(registries: readonly ExtensionRegistryConfig[], signal?: AbortSignal): Promise<CatalogSyncResult[]> {
+    return Promise.all(registries.map(async (registry): Promise<CatalogSyncResult> => {
+      let running = this.syncing.get(registry.id)
+      if (!running) {
+        running = this.syncOne(registry, signal).finally(() => this.syncing.delete(registry.id))
+        this.syncing.set(registry.id, running)
+      }
       try {
-        const cached = await this.syncOne(registry, signal)
-        results.push({ registryId: registry.id, ok: true, stale: isCatalogExpired(cached.expiresAt, this.now()), catalogVersion: cached.lastSeenCatalogVersion })
+        const cached = await running
+        return { registryId: registry.id, ok: true, stale: isCatalogExpired(cached.expiresAt, this.now()), catalogVersion: cached.lastSeenCatalogVersion }
       } catch (error) {
         const code = (error as { code?: string }).code ?? 'sync_failed'
-        results.push({ registryId: registry.id, ok: false, error: { code, message: error instanceof Error ? error.message : String(error) } })
+        return { registryId: registry.id, ok: false, error: { code, message: error instanceof Error ? error.message : String(error) } }
       }
-    }
-    const synced = results.filter((result) => result.ok).map((result) => result.registryId)
-    if (synced.length && this.onSynced) await this.onSynced(synced)
-    return results
+    }))
   }
 
   /** Verifies raw catalog bytes and their signature for `registry` and persists them. Exposed for tests and sideloads. */
@@ -526,7 +584,8 @@ export class ExtensionCatalogService {
     return next
   }
 
-  private async syncOne(registry: ExtensionRegistryConfig, signal?: AbortSignal): Promise<CachedCatalog> {
+  private async syncOne(registry: ExtensionRegistryConfig, stop?: AbortSignal): Promise<CachedCatalog> {
+    const signal = within(EXTENSION_CATALOG_SYNC_MAX_MS, stop)
     const catalogUrl = assertHttpsUrl(registry.catalogUrl)
     const signatureUrl = registry.signatureUrl ?? new URL('registry.sig.json', catalogUrl).toString()
     const [catalog, signature] = await Promise.all([
@@ -535,8 +594,11 @@ export class ExtensionCatalogService {
     ])
     // The network stays outside the lock; the watermark read → verify → write is serialized per registry.
     const cached = await this.acceptCatalog(registry, catalog.bytes, signature.bytes)
+    await this.onSynced?.()
     // Outside the registry lock: icons never touch the catalog's trust state.
-    await this.cacheIcons(registry.id, signal).catch(() => undefined)
+    void chainLock(this.iconRounds, registry.id, async () => {
+      if (await this.cacheIcons(registry.id, this.ended.signal) && !this.ended.signal.aborted) await this.onSynced?.()
+    }).catch(() => undefined)
     return cached
   }
 
@@ -553,10 +615,11 @@ export class ExtensionCatalogService {
   /**
    * Caches every listing icon not cached yet (bounded, safe types only); failures leave that icon out. Only the icon
    * index is written, merged under its own lock, so a slow download cannot undo a newer catalog or another icon.
+   * Returns whether any was new.
    */
-  async cacheIcons(registryId: string, signal?: AbortSignal): Promise<void> {
+  async cacheIcons(registryId: string, signal?: AbortSignal): Promise<boolean> {
     const cached = await this.getCached(registryId)
-    if (!cached) return
+    if (!cached) return false
     const known = await this.readIconIndex(registryId)
     const fetched: Record<string, string> = {}
     for (const entry of cached.catalog.extensions) {
@@ -564,7 +627,7 @@ export class ExtensionCatalogService {
       const file = await this.cacheIcon(entry.iconUrl, signal).catch(() => undefined)
       if (file) fetched[entry.iconUrl] = file
     }
-    if (Object.keys(fetched).length === 0) return
+    if (Object.keys(fetched).length === 0) return false
     await this.withIconLock(registryId, async () => {
       this.iconIndexes.delete(registryId)
       const icons = { ...(await this.readIconIndex(registryId)), ...fetched }
@@ -572,12 +635,13 @@ export class ExtensionCatalogService {
       await writeJsonAtomic(this.iconIndexPath(registryId), { schemaVersion: 1, icons } satisfies IconIndex)
       this.iconIndexes.set(registryId, icons)
     })
+    return true
   }
 
   /** Downloads one icon into `catalog-cache/icons/<sha256>.<ext>`; returns the file name. */
   async cacheIcon(url: string, signal?: AbortSignal): Promise<string> {
     assertHttpsUrl(url)
-    const fetched = await this.fetchBytes(url, { maxBytes: EXTENSION_ICON_MAX_BYTES, signal })
+    const fetched = await this.fetchBytes(url, { maxBytes: EXTENSION_ICON_MAX_BYTES, signal: within(EXTENSION_ICON_MAX_MS, signal) })
     const type = (fetched.contentType ?? '').split(';')[0]!.trim().toLowerCase()
     const ext = ICON_TYPES[type]
     if (!ext) throw new ExtensionCatalogError('catalog_invalid', `Icon type '${type}' is not allowed.`)
@@ -797,6 +861,12 @@ function chainLock<T>(locks: Map<string, Promise<unknown>>, key: string, fn: () 
     if (locks.get(key) === tail) locks.delete(key)
   })
   return run
+}
+
+/** Aborts after `ms`, or when `stop` does. */
+function within(ms: number, stop?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout(ms)
+  return stop ? AbortSignal.any([stop, deadline]) : deadline
 }
 
 function hostOf(url: string): string {

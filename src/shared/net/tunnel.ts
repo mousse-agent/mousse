@@ -119,10 +119,14 @@ export const TUNNEL_CREDIT_STEP_BYTES = 64 * 1024
 /** Public host keys one computer vouches for in `tunnel.opened`. */
 export const TUNNEL_HOST_KEYS_MAX = 8
 
-/** Tunnels one device may have open on a computer at once, as for terminals. */
-export const EDITOR_TUNNELS_PER_NODE = 4
+/**
+ * Tunnels one device may have open on a computer at once. Cursor, and VS Code on Windows, open one for each window, so
+ * this is the number of windows. Each is a stream of the connection, which has 64 places: with as many for the browser
+ * (`LOOPBACK_CLIENT_TUNNELS_PER_NODE`), half are left for threads, terminals and calls.
+ */
+export const EDITOR_TUNNELS_PER_NODE = 16
 /** Tunnels a computer carries for all devices together. */
-export const EDITOR_TUNNELS_MAX = 16
+export const EDITOR_TUNNELS_MAX = 64
 /** Opens one device may attempt in a minute; more are refused `rate_limited`. */
 export const EDITOR_OPENS_PER_MINUTE = 30
 /**

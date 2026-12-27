@@ -59,7 +59,7 @@ it('quotes exact openable names and escapes separators, quotes and line breaks i
     expect(entries).toHaveLength(names.length + 1)
   }
 })
-it('leaves sandbox stubs and node_modules out so they never crowd out saved files, and still lists a real package.json and an empty note', async () => {
+it('leaves sandbox stubs, node_modules and copies of shown pictures out so they never crowd out saved files, and still lists a real package.json and an empty note', async () => {
   const fx = fixture()
   // What Claude Code's Linux sandbox leaves in the files folder: empty stubs of masked names, newer than anything the
   // bot saved, more than the twelve listed slots.
@@ -75,6 +75,8 @@ it('leaves sandbox stubs and node_modules out so they never crowd out saved file
   fx.file('node_modules/.bin/tsc', 21)
   fx.file('node_modules/left-pad/index.js', 21)
   fx.file('tools/node_modules/chalk/package.json', 21)
+  // The copy of a picture the chat shows.
+  fx.file('shown-files/0a1b2c3d/chart.png', 21)
   // The bot's own files: an older note, a real package.json, and an empty note (not a masked name).
   fx.file('plans/trip.md', 2)
   fx.file('app/package.json', 4)

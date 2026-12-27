@@ -472,6 +472,9 @@ const effectiveAuthoritySchema: AnySchema = {
 }
 
 const dateTime = { type: 'string', pattern: ISO_DATE_TIME_PATTERN.source }
+/** Most characters, or rows, of what a listing says on its extension's page. */
+export const EXTENSION_LISTING_LIMITS = { description: 4000, features: 8, featureTitle: 60, featureDetail: 200, examples: 6, example: 200, notes: 600 } as const
+
 const catalogSchema: AnySchema = {
   type: 'object',
   additionalProperties: false,
@@ -526,6 +529,23 @@ const catalogSchema: AnySchema = {
           },
           homepageUrl: text(2048),
           license: text(128),
+          description: text(EXTENSION_LISTING_LIMITS.description),
+          features: {
+            type: 'array',
+            maxItems: EXTENSION_LISTING_LIMITS.features,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['title'],
+              properties: {
+                title: text(EXTENSION_LISTING_LIMITS.featureTitle),
+                detail: text(EXTENSION_LISTING_LIMITS.featureDetail),
+                // Any name in this shape, so an icon added later doesn't turn the whole catalog away here.
+                icon: { type: 'string', maxLength: 32, pattern: '^[a-z][a-z0-9-]*$' }
+              }
+            }
+          },
+          examples: { type: 'array', maxItems: EXTENSION_LISTING_LIMITS.examples, items: text(EXTENSION_LISTING_LIMITS.example) },
           versions: {
             type: 'array',
             minItems: 1,
@@ -539,6 +559,7 @@ const catalogSchema: AnySchema = {
                 publishedAt: dateTime,
                 engines: { type: 'object', additionalProperties: false, required: ['mousse'], properties: { mousse: text(256) } },
                 yanked: { type: 'boolean' },
+                notes: text(EXTENSION_LISTING_LIMITS.notes),
                 targets: {
                   type: 'array',
                   minItems: 1,

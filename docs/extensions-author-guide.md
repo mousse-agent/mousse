@@ -514,9 +514,27 @@ mousse-extensions/
   "categories": ["Media"],
   "iconUrl": "https://acme.video/icon.png",
   "homepageUrl": "https://acme.video/studio",
-  "license": "Proprietary"
+  "license": "Proprietary",
+  "description": "Edit videos by asking for what you want.\n\nThe timeline stays open beside the chat, so you can watch each cut land.",
+  "features": [
+    { "icon": "search", "title": "Find the moment", "detail": "Search hours of footage by what is said or shown." }
+  ],
+  "examples": ["Cut the pauses from my last recording"]
 }
 ```
+
+`description`, `features` and `examples` fill the extension's page in Mousse, always as plain text (no Markdown or HTML);
+what you leave out is left off the page:
+
+| Field         | Rules |
+| ------------- | ----- |
+| `summary`     | One line under the name, at most 500 characters. |
+| `description` | At most 4000 characters. An empty line starts a new paragraph. |
+| `features`    | At most 8, shown under **What it can do**: `{ title, detail?, icon? }`, 60 characters for `title` and 200 for `detail`. `icon` is one of `mail`, `mail-search`, `search`, `write`, `send`, `tag`, `calendar`, `clock`, `file`, `folder`, `image`, `chat`, `people`, `bell`, `check`, `chart`, `globe`, `lock`, `download`, `code`. |
+| `examples`    | At most 6 things to ask for, 200 characters each, shown under **Try asking**. |
+| `screenshots` | At most 6 of `{ url, alt? }`: PNG, JPEG or WebP, at most 1.5 MB each. |
+
+A Mousse version older than these fields refuses the whole catalog, so add them only once people have a version that knows them.
 
 **`extensions/acme-video.studio/releases.json`**: append a release for each version, with one artifact per target:
 
@@ -526,6 +544,7 @@ mousse-extensions/
     "version": "1.4.0",
     "publishedAt": "2026-11-20T00:00:00.000Z",
     "engines": { "mousse": ">=0.2.1" },
+    "notes": "Export to 4K, and faster previews.",
     "targets": [
       {
         "target": "darwin-arm64",
@@ -539,6 +558,8 @@ mousse-extensions/
 ]
 ```
 
+- `notes` is optional: what is new, in at most 600 characters of plain text. People see it beside **Update** and on the
+  extension's page.
 - `size` is the exact byte count of the archive and `sha256` its lower-case hex digest
   (`shasum -a 256 file.mousse-ext` or `sha256sum`). Mousse refuses a download that differs in either.
 - Generate `effectiveAuthority` with Mousse's own validator, so it is exactly what Mousse will derive:

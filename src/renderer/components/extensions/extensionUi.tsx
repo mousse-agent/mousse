@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState } from 'react'
 import type {
   EffectiveAuthority,
   EffectiveAuthorityDiff,
@@ -8,11 +8,11 @@ import type {
   ExtensionSummary,
   ExtensionTrustTier
 } from '../../../shared/extensions/types'
-import { CircleCheck, Settings } from '../../lib/icons'
+import { BadgeCheck, CircleArrowUp, Settings } from '../../lib/icons'
 import { useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { RowMenu } from '../integrations/RowMenu'
-import { MoreDetails, SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
+import { MoreDetails, Switch } from '../settings/SettingsRow'
 import { Puzzle } from './extensionIcons'
 
 export const TRUST_LABELS: Record<ExtensionTrustTier, string> = {
@@ -26,16 +26,16 @@ export const TRUST_LABELS: Record<ExtensionTrustTier, string> = {
 export function TrustBadge({ tier }: { tier: ExtensionTrustTier }) {
   return <span className={`extension-trust extension-trust-${tier}`} data-trust={tier}>
     {TRUST_LABELS[tier]}
-    {tier === 'official' && <CircleCheck className="extension-trust-check" size={12} strokeWidth={2} aria-hidden="true" />}
+    {tier === 'official' && <BadgeCheck className="extension-trust-check" size={13} aria-hidden="true" />}
   </span>
 }
 
 /** The extension's validated logo (`data:` URL from MMS), falling back to the Mousse puzzle glyph. */
-export function ExtensionLogo({ src, size = 'sm', name }: { src?: string; size?: 'sm' | 'lg'; name?: string }) {
+export function ExtensionLogo({ src, size = 'sm', name }: { src?: string; size?: 'sm' | 'lg' | 'xl'; name?: string }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => setFailed(false), [src])
   const showImage = Boolean(src && src.startsWith('data:image/') && !failed)
-  const glyphSize = size === 'lg' ? 20 : 16
+  const glyphSize = { sm: 18, lg: 20, xl: 36 }[size]
   return <span className={`extension-glyph extension-logo-${size}${showImage ? ' has-logo' : ''}`} data-has-logo={showImage ? 'true' : 'false'}>
     {showImage
       ? <img src={src} alt={name ? `${name} logo` : ''} className="extension-logo-img" draggable={false} onError={() => setFailed(true)} />
@@ -43,12 +43,12 @@ export function ExtensionLogo({ src, size = 'sm', name }: { src?: string; size?:
   </span>
 }
 
-/** "Made by Mousse ✓": who made it, and who vouches for that. */
-export function MadeBy({ publisher, tier }: { publisher: string; tier: ExtensionTrustTier }) {
-  return <span className="extension-detail-meta" data-trust={tier}>
-    Made by {publisher}{' '}
+/** "Mousse ✓" or "Acme · Verified": who made it, and who vouches for that. */
+export function Maker({ publisher, tier }: { publisher: string; tier: ExtensionTrustTier }) {
+  return <span className="extension-maker" data-trust={tier}>
+    {publisher}{' '}
     {tier === 'official'
-      ? <CircleCheck className="extension-trust-check" size={13} strokeWidth={2} aria-label="Official" />
+      ? <BadgeCheck className="extension-trust-check" size={14} aria-label="Official" />
       : `· ${tier === 'local' ? 'From a file' : TRUST_LABELS[tier]}`}
   </span>
 }
@@ -157,17 +157,6 @@ export function AuthorityText({ line: { text, commands = [] } }: { line: Authori
   </>
 }
 
-/** Details: what it does on this computer and its version, folded and in plain words. */
-export function ExtensionDetails({ authority, version, children }: { authority: EffectiveAuthority; version?: string; children?: ReactNode }) {
-  return <SettingsAdvanced label="Details">
-    <SettingsGroup>
-      {describeAuthority(authority).map((line) => <SettingsRow key={line.key} data-authority={line.key} title={<AuthorityText line={line} />} />)}
-      {version && <SettingsRow title="Version" control={version} />}
-    </SettingsGroup>
-    {children}
-  </SettingsAdvanced>
-}
-
 /** At most this many faces, then one "+N". */
 const FACES_SHOWN = 3
 
@@ -191,11 +180,21 @@ export function useExtensionBots() {
   return bots
 }
 
+/** The version an installed extension can move to, with what is new in it. */
+export function updateOf({ record, availableUpdate }: ExtensionSummary): { version: string; notes?: string } | undefined {
+  if (record.status === 'revoked') return undefined
+  const version = record.pendingUpdate?.version ?? availableUpdate?.version
+  if (!version) return undefined
+  return { version, ...(availableUpdate?.version === version && availableUpdate.notes ? { notes: availableUpdate.notes } : {}) }
+}
+
 /** What the page can do with an installed extension, wherever it is listed. */
 export interface ExtensionActions {
-  /** The extension a change is running on. */
-  pending: string | null
+  /** The extensions a change is running on. */
+  pending: ReadonlySet<string>
   open: (extensionId: string) => void
+  /** Opens it at its settings. */
+  openSettings: (extensionId: string) => void
   toggle: (summary: ExtensionSummary, enabled: boolean) => void
   /** Updates it, or shows what an update asks for first. */
   update: (summary: ExtensionSummary) => void
@@ -203,30 +202,42 @@ export interface ExtensionActions {
   uninstall: (summary: ExtensionSummary) => void
 }
 
+/** Update, where there is one: an icon and its word in a list, the lit button on its own page (`page`). */
+export function ExtensionUpdateButton({ summary, actions, page = false }: { summary: ExtensionSummary; actions: ExtensionActions; page?: boolean }) {
+  const { record } = summary
+  const next = updateOf(summary)
+  if (!next) return null
+  return <button type="button" className={page ? 'extension-primary' : 'extension-quiet-btn'} data-action="update" title={`Update to ${next.version}`}
+    aria-label={`Update ${record.manifest.name}`} disabled={actions.pending.has(record.extensionId)} onClick={() => actions.update(summary)}>
+    <CircleArrowUp size={page ? 16 : 15} aria-hidden="true" /><span>Update</span>
+  </button>
+}
+
 /** ⋯ of an installed extension. Going back a version is offered on its own page (`page`). */
 export function ExtensionMenu({ summary, actions, page = false }: { summary: ExtensionSummary; actions: ExtensionActions; page?: boolean }) {
-  const { record, availableUpdate } = summary
-  const next = record.status === 'revoked' ? undefined : record.status === 'update-pending-approval' ? record.pendingUpdate?.version : availableUpdate?.version
-  return <RowMenu label={`More actions for ${record.manifest.name}`} disabled={actions.pending === record.extensionId} items={[
-    ...(next ? [{ label: `Update to ${next}`, action: 'update', onSelect: () => actions.update(summary) }] : []),
+  const { record } = summary
+  return <RowMenu label={`More actions for ${record.manifest.name}`} iconSize={17} disabled={actions.pending.has(record.extensionId)} items={[
     ...(page && record.rollback ? [{ label: `Go back to ${record.rollback.version}`, action: 'rollback', onSelect: () => actions.rollback(summary) }] : []),
     { label: 'Uninstall', action: 'uninstall', danger: true, onSelect: () => actions.uninstall(summary) }
   ]} />
 }
 
-/** The gear and ⋯ of an installed extension, in both lists. */
+/** Update, the gear and ⋯ of an installed extension, in both lists. */
 export function ExtensionRowControls({ summary, actions }: { summary: ExtensionSummary; actions: ExtensionActions }) {
   const { record } = summary
   return <>
-    <button type="button" className="settings-icon-btn" data-action="open-extension" title="Settings" aria-label={`${record.manifest.name} settings`}
-      onClick={() => actions.open(record.extensionId)}><Settings size={14} aria-hidden="true" /></button>
-    <ExtensionMenu summary={summary} actions={actions} />
+    <ExtensionUpdateButton summary={summary} actions={actions} />
+    <span className="extension-row-icons">
+      <button type="button" className="settings-icon-btn" data-action="open-settings" title="Settings" aria-label={`${record.manifest.name} settings`}
+        onClick={() => actions.openSettings(record.extensionId)}><Settings size={16} aria-hidden="true" /></button>
+      <ExtensionMenu summary={summary} actions={actions} />
+    </span>
   </>
 }
 
 export function ExtensionSwitch({ summary, actions }: { summary: ExtensionSummary; actions: ExtensionActions }) {
   const { record } = summary
-  return <Switch checked={record.status !== 'disabled' && record.status !== 'revoked'} label={record.manifest.name} disabled={actions.pending === record.extensionId || record.status === 'revoked'}
+  return <Switch checked={record.status !== 'disabled' && record.status !== 'revoked'} label={record.manifest.name} disabled={actions.pending.has(record.extensionId) || record.status === 'revoked'}
     onChange={(next) => actions.toggle(summary, next)} />
 }
 
