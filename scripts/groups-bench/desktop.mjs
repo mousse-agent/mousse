@@ -258,13 +258,13 @@ export class Desktop {
 
   /** Lets somebody in who asked with the invite link, if the app shows the same code as they see. */
   async letIn(name, comparison) {
-    await this.click('Channel info')
-    await this.click('Group info')
+    await this.click('Group settings')
+    await this.click('People & requests')
     const shown = await until(`the desktop shows that ${name} asks to join`, 30_000, async () => (await this.js(`document.querySelector('.group-request-code')?.textContent`)) || undefined)
     if (shown.replace(/^Code|\s/g, '') !== comparison) throw new Failed('the desktop shows another code than the one who asks to join')
     await this.click('Approve ' + name)
     await until(`the desktop has let ${name} in`, 30_000, async () => ((await this.has('Approve ' + name)) ? undefined : true))
-    await this.click('Close Group info')
+    await this.click('Close Group settings')
   }
 
   async write(channel, text) {

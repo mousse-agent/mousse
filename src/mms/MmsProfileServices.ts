@@ -177,6 +177,8 @@ import { NetEngineService } from './netEngine/NetEngineService'
 import { fullDevices } from './netEngine/fullDevices'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
+import { GroupResponders } from './groups/bots/GroupResponders'
+import { responderModels } from './groups/bots/responderModel'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -464,6 +466,7 @@ export class MmsProfileServices {
   readonly deviceNicknames: DeviceNicknames
   private updateRolloutsInstance?: UpdateRollouts
   readonly groups: GroupService
+  readonly groupResponders: GroupResponders
   /** What an earlier version kept of its Group bots' replies (`savedReplies.ts`). */
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
@@ -1988,6 +1991,7 @@ export class MmsProfileServices {
     )
     const spacesTransport = engineSpacesTransport(this.netEngine)
     this.groups = new GroupService(this.profileId, this.homeDir, (reason) => {
+      if (reason === 'list' && this.started && !this.requests.stopping) this.groupResponders.wake()
       this.events.emit({
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
@@ -2028,9 +2032,27 @@ export class MmsProfileServices {
       () => this.groupsMark.moved()
     )
     const managedHosted = this.managedHosted
+    // A remembered owner is enough to hold an unsent draft, but starting a public reply also
+    // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
+    this.groupResponders = new GroupResponders({
+      root: join(this.homeDir, 'groups', 'responders'),
+      profileId: this.profileId,
+      groups: this.groups,
+      models: responderModels(harness),
+      owner: () => {
+        if (this.requests.stopping) return undefined
+        const owner = managedHosted.groupsOwner()
+        const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
+        return current === owner ? owner : undefined
+      }
+    })
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
+      this.groupResponders.stop()
       groupMessages.setAccount(linked ? account : null)
-      void managedHosted.onLinkChanged(gen, linked, account)
+      void managedHosted.onLinkChanged(gen, linked, account).then(() => {
+        if (this.started && !this.requests.stopping && this.netEngine.plus.generation() === gen)
+          this.groupResponders.start()
+      }).catch(() => console.warn('[groups] bot replies paused after an account change'))
     })
     const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
@@ -3355,6 +3377,7 @@ export class MmsProfileServices {
     // Ends open and late window speech waits now, even when Net never started and so never closes
     // the relay.
     this.speechRelay.shutdown()
+    this.groupResponders?.stop()
     this.voiceLearning.stop()
     this.browserHostInstance?.shutdown()
     this.mcpManager.beginShutdown()
@@ -4057,6 +4080,7 @@ export class MmsProfileServices {
     await this.requests.run('profile-start', () => this.startOwned())
     this.requests.assertAccepting()
     this.started = true
+    this.groupResponders.start()
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.
     this.threadExpiry.start()
@@ -4303,6 +4327,7 @@ export class MmsProfileServices {
 
   /** This profile deleted or left that Group. */
   groupLeft(groupId: string): void {
+    this.groupResponders.left(groupId)
     this.managedHosted?.left(groupId)
   }
 

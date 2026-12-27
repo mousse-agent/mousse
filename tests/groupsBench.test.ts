@@ -4,7 +4,7 @@
 // more once it was cut short. That runs here against a made-up adb and emulator, never a real device. The apps, the
 // server and a failing run are the bench's own job, not this file's.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { generateKeyPairSync, randomBytes } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createSecureServer } from 'node:https'
 import { createServer, type AddressInfo } from 'node:net'
@@ -1587,9 +1587,13 @@ describe('the stand-in for Mousse Plus', () => {
 
   /** A managed server as far as its parent sees it. */
   function node() {
-    const state = { on: true, begun: false, members: new Map<string, string>() }
+    const state = { on: true, begun: false, members: new Map<string, string>(), bots: new Map<string, Buffer>() }
     return {
       state, nodeId: Buffer.alloc(32, 1), boot: Buffer.alloc(16, 1), port: 4000, key: '04' + '00'.repeat(64),
+      ask: async () => of({
+        5: [...state.members].map(([person, role]) => of({ 1: bytes(person), 2: role })),
+        6: [...state.bots].map(([hash, owner]) => of({ 1: bytes(hash), 2: owner }))
+      }),
       running: () => state.on, initialized: async () => state.begun, members: async () => state.members, assign: async () => {}, stage: async () => {}
     }
   }
@@ -1741,7 +1745,7 @@ describe('the stand-in for Mousse Plus', () => {
       const fields = of({ 1: randomBytes(16), 2: space, 3: key, 4: purpose, 5: creation })
       return decodeCbor(decodeCbor((await plus.resolve(from, fields)).get(4)).get(1))
     }
-    return { plus, server, mina, jo, pass, otherKey }
+    return { plus, server, mina, jo, pass, otherKey, space }
   }
 
   it('gives a pass only to who may have it', async () => {
@@ -1763,6 +1767,33 @@ describe('the stand-in for Mousse Plus', () => {
     server.state.on = false
     await expect(pass(mina, 'open')).rejects.toThrow('no_capacity')
     expect(plus.passes.map(({ to, over, purpose }) => [to, over, purpose])).toEqual([['desktop app', 'bench', 'initialize'], ['phone app', 'bench', 'join'], ['phone app', 'bench', 'open']])
+  })
+
+  it('signs a bot pass only for its current owner in an active Space', async () => {
+    const { plus, server, mina, jo, pass, space } = await group()
+    const key = newKey().public
+    const hash = createHash('sha256').update(key).digest()
+    const need = { purpose: 'bot', spaceId: space.toString('hex'), botPublicKey: key.toString('hex'), botKeyHash: hash.toString('hex') }
+    const renew = plus.passFor(jo)
+    await expect(plus.passFor(mina)(need)).rejects.toThrow('conflict')
+    server.state.begun = true
+    const person = (await pass(jo, 'join')).get(7)
+    server.state.members.set(person.toString('hex'), 'member')
+    server.state.bots.set(need.botKeyHash, person)
+    await expect(plus.passFor(mina)(need)).rejects.toThrow('not_found')
+    await expect(renew({ ...need, botKeyHash: '0'.repeat(64) })).rejects.toThrow('invalid')
+    const supplied = await renew(need)
+    expect(supplied).toMatchObject({ purpose: 'bot', botKeyHash: need.botKeyHash })
+    const envelope = decodeCbor(bytes(supplied.pass))
+    expect(signedBy(plus.issuer.public, envelope.get(1), envelope.get(2))).toBe(true)
+    const record = decodeCbor(envelope.get(1))
+    expect([7, 8, 9, 19].map((field) => record.get(field))).toEqual([person, hash, 'bot', hash])
+    expect(record.has(15) || record.has(18)).toBe(false)
+    server.state.members.clear()
+    await expect(renew(need)).rejects.toThrow('not_found')
+    server.state.members.set(person.toString('hex'), 'member')
+    server.state.bots.clear()
+    await expect(renew(need)).rejects.toThrow('not_found')
   })
 
   it('gives passes for the start of the server that is on, and for the one before only as a fault', async () => {

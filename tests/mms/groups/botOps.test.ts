@@ -205,11 +205,8 @@ describe('a window or caller of an earlier version', () => {
     await groups.close()
   })
 
-  it('names no bot in a message, and gives no new channel one', async () => {
+  it('gives no new channel a bot', async () => {
     const { groups, domains, asked } = surface()
-    const post = { groupId, channelId, text: 'hey', clientMessageId: messageId, mentions: [botId] }
-    await expect(domains.dispatch(local, 'groups.send', post)).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(groups.call('groups.send', post)).rejects.toMatchObject({ code: expect.stringMatching(/invalid/) })
     const channel = { groupId, opId: 'c1', expectedRevision: '5', name: 'design', memberIds: [memberId], botIds: [botId] }
     await expect(domains.dispatch(local, 'groups.channels.create', channel)).rejects.toMatchObject({ code: 'invalid_params' })
     expect(asked()).toEqual([])

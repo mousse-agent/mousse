@@ -10,7 +10,7 @@ import type {
   HostedSyncResult
 } from '../../../shared/groups'
 import { groupRetry, type GroupRetry } from '../../../shared/groupRetry'
-import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
+import type { DevicePassNeeded, GroupSendGuard, GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
 import { groupProfileHasIssuers, groupProfileProvisioned, groupServerLocalOnly, provisionHostedProfile } from '../pipe'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
@@ -212,7 +212,7 @@ export class ManagedHosted {
       } catch {
         return false
       }
-    })
+    }, () => this.currentGen())
     child.setListFilter((groups) => this.offered(groups))
     child.setGate(() => this.settle())
   }
@@ -1101,7 +1101,7 @@ export class ManagedHosted {
     for (const event of events) await this.supply(event)
   }
 
-  private deviceFor(event: PassNeeded): {
+  private deviceFor(event: DevicePassNeeded): {
     spaceId: string
     devicePublicKey: string
     opId?: string
@@ -1119,6 +1119,24 @@ export class ManagedHosted {
   }
 
   private async supply(event: PassNeeded): Promise<void> {
+    if (event.purpose === 'bot') {
+      const { spaceId, botPublicKey, botKeyHash, generation } = event
+      const key = bytes(botPublicKey)
+      if (!p256(key) || createHash('sha256').update(key).digest('hex') !== botKeyHash)
+        throw new SpacesTransportError('invalid')
+      // A renewal can wait both for Plus and in the child's write queue. Check again at the write itself.
+      const owner = this.groupsOwner()
+      const still = () =>
+        !!owner &&
+        !this.disposed &&
+        this.currentGen() === generation &&
+        this.transport.linked() &&
+        this.transport.account() === owner &&
+        this.groupsOwner() === owner
+      if (!still()) throw new SpacesTransportError('stale_generation')
+      const pass = await this.resolve(spaceId, botPublicKey, 'bot')
+      return this.supplyPass(generation, { spaceId, purpose: 'bot', botKeyHash, ...pass }, { still })
+    }
     const gen = this.currentGen()
     if (event.purpose === 'open' && event.groupId && event.spaceId) this.spaces.set(event.groupId, event.spaceId)
     if (event.devicePublicKey) return this.supplyMember(event, gen)
@@ -1141,26 +1159,7 @@ export class ManagedHosted {
       purpose,
       purpose === 'initialize' ? opId : undefined
     )
-    this.assertLinkGen(gen)
-    const supply = () =>
-      this.call('groups.pass.supply', {
-        spaceId,
-        purpose,
-        origin: pass.origin,
-        serverKey: pass.serverKey,
-        pass: pass.pass,
-        expires: pass.expires,
-        ...(purpose === 'initialize' ? { creationOpId: opId } : {})
-      })
-    try {
-      await supply()
-    } catch (error) {
-      // The child may pin older issuer keys: refresh them once, then supply again.
-      if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers()))
-        throw error
-      this.assertLinkGen(gen)
-      await supply()
-    }
+    return this.supplyPass(gen, { spaceId, purpose, ...pass, ...(purpose === 'initialize' ? { creationOpId: opId } : {}) })
   }
 
   /**
@@ -1168,7 +1167,7 @@ export class ManagedHosted {
    * binds the invitation; an open pass for a joining operation proves an approval whose reply was lost. Plus and the
    * node decide whether that key may join or open; the child checks the pass against its journaled operation.
    */
-  private async supplyMember(event: PassNeeded, gen: number): Promise<void> {
+  private async supplyMember(event: DevicePassNeeded, gen: number): Promise<void> {
     const { spaceId, devicePublicKey, joinOpId, inviteId } = event
     let purpose = event.purpose
     if (!spaceId || !devicePublicKey || (purpose !== 'open' && purpose !== 'join'))
@@ -1185,24 +1184,26 @@ export class ManagedHosted {
       purpose = 'open'
       pass = await this.resolve(spaceId, devicePublicKey, 'open')
     }
-    this.assertLinkGen(gen)
-    const supply = () =>
-      this.call('groups.pass.supply', {
-        spaceId,
-        purpose,
-        ...(joinOpId ? { joinOpId } : {}),
-        origin: pass.origin,
-        serverKey: pass.serverKey,
-        pass: pass.pass,
-        expires: pass.expires
-      })
-    try {
-      await supply()
-    } catch (error) {
-      if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers())) throw error
+    return this.supplyPass(gen, { spaceId, purpose, ...pass, ...(joinOpId ? { joinOpId } : {}) })
+  }
+
+  private async supplyPass(gen: number, input: Record<string, unknown>, guard?: GroupSendGuard): Promise<void> {
+    const check = () => {
       this.assertLinkGen(gen)
-      await supply()
+      if (guard && !guard.still()) throw new SpacesTransportError('stale_generation')
     }
+    check()
+    try {
+      await this.child.managed('groups.pass.supply', input, guard)
+    } catch (error) {
+      // The child may pin older issuer keys. Refresh them once, then supply again.
+      check()
+      if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers())) throw error
+      check()
+      await this.child.managed('groups.pass.supply', input, guard)
+    }
+    // A successful supply lets GroupService retry the original request.
+    check()
   }
 
   /** Saved before the request goes out: it can be approved after a restart, and Plus then lists the Group. */
@@ -1223,11 +1224,11 @@ export class ManagedHosted {
     }
   }
 
-  /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device key. */
+  /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device or bot key. */
   private async resolve(
     spaceId: string,
     devicePublicKey: string,
-    purpose: 'open' | 'initialize' | 'join',
+    purpose: PassNeeded['purpose'],
     creationOpId?: string,
     /** `join` only: the invitation the pass binds. */
     inviteId?: string

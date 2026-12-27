@@ -58,6 +58,8 @@ describe('admit', () => {
     ['its own local thread, model not loaded', 'thread_title', LOCAL(false), entry({ decision: { route: { id: 'pi:direct', facts: PI_LOCAL_FACTS } } }), 'local_unloaded'],
     ['a local thread whose entry is gone', 'thread_title', LOCAL(true), undefined, 'unknown_entry'],
     ['a local thread whose entry is no longer local', 'thread_title', LOCAL(true), entry(), 'not_local'],
+    ['a Group reply on a checked agent that can still call tools', 'group_reply', MODEL, entry(), 'refused'],
+    ['a Group reply with one isolated text request', 'group_reply', MODEL, entry({ decision: { route: { id: 'pi:direct', facts: PI_DIRECT_FACTS } } }), 'plan'],
     ['a generic ACP agent, checked', 'thread_title', MODEL, entry(), 'plan']
   ]
   it.each(rows)('%s', (_name, op, binding, value, expected) => {

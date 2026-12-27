@@ -284,9 +284,6 @@
 :is(.group-details, .group-picker) .settings-item.is-inactive {
   opacity: 0.65;
 }
-.group-details .group-retention-value {
-  text-transform: none;
-}
 .group-dialog [role='alert'],
 .group-workspace [role='alert'] {
   color: var(--danger);
@@ -526,7 +523,8 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
 }
 
 /* Join requests waiting for an owner or admin: a quiet count on the Group row, two buttons on each request. */
-.group-requests-count { display: inline-flex; align-items: center; gap: 2px; color: var(--text-secondary); }
+.group-requests-count { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 6px; font-weight: 600; color: var(--text-secondary); border-radius: var(--ui-control-radius); }
+.group-requests-count:hover { color: var(--text-primary); }
 .group-request-actions { display: inline-flex; gap: 4px; }
 .group-request-approve { color: var(--accent); }
 .group-request-code { white-space: nowrap; font-variant-numeric: tabular-nums; }
