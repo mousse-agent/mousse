@@ -54,7 +54,7 @@
         "src/renderer/styles/groups.css"
       ],
       "claimedAt": "2026-12-27T03:50:07.899Z",
-      "expiresAt": "2026-12-27T05:50:07.899Z"
+      "expiresAt": "2026-12-27T06:53:13.542Z"
     },
     {
       "task": "mcp-delete-bot-made",
@@ -109,19 +109,6 @@
       ],
       "claimedAt": "2026-12-26T20:22:40.737Z",
       "expiresAt": "2026-12-27T04:22:40.737Z"
-    },
-    {
-      "task": "stopped-recording-not-resent",
-      "session": "pc-edd4ed-2f8228",
-      "machine": "pc-edd4ed",
-      "branch": "stopped-recording-not-resent",
-      "paths": [
-        "src/shared/recordingSender.ts",
-        "src/mms/speech/SpeechRelay.ts",
-        "src/renderer/speech/remoteSpeechClient.ts"
-      ],
-      "claimedAt": "2026-12-26T02:52:40.035Z",
-      "expiresAt": "2026-12-26T04:52:40.035Z"
     }
   ]
 }
