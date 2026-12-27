@@ -89,6 +89,33 @@ describe("promises in the bot's own replies", () => {
 
   const reply = (fx: MemoryFixture, activationId: string, text: string) => fx.message({ botId: 'ada', id: `bm_${activationId}_d1`, author: 'bot', text, activationId })
 
+  it.each(['settled', 'forgotten'])('a possible separate promise survives interruption and leaves after it is %s', async (end) => {
+    const { fx, packs, turn, settle } = setup()
+    const source = owner(fx, 'o1', 'Check the summer timetable.', 'a1')
+    await turn('a1')
+    saved(saveBotItem(fx.store, 'ada', { ...chat('a1'), ownerAsk: 'ask1', source, text: 'Check the summer timetable' }))
+    const words = "I'll check the summer timetable exceptions next."
+    const seq = reply(fx, 'a1', words)
+    await settle('a1')
+    const line = `Possible separate promise beside i1 in your reply j${seq}`
+    // The notices lane gets no review. A chat that stops before settling leaves it for the next one.
+    expect(await packs.chatPreamble({ botId: 'ada', activationId: 'notice' })).not.toContain(line)
+    owner(fx, 'o2', 'Thanks.', 'a2')
+    expect((await turn('a2')).text).toContain(line)
+    await packs.afterDispatch({ botId: 'ada', activationId: 'a2', dispatchId: 'a2:1', lane: 'chat', memoryLane: 'chat', threadId: 'home', endedBy: 'stopped' })
+    expect(JSON.stringify(fx.store.getState('ada', 'promise_checks'))).not.toContain('timetable')
+    if (end === 'forgotten') {
+      expect(fx.store.forget('ada', { refs: [`j${seq}`], by: 'owner_ui' })).not.toHaveProperty('error')
+      expect(fx.store.getState('ada', 'promise_checks')).toBeUndefined()
+    }
+    owner(fx, 'o3', 'How is it going?', 'a3')
+    const pack = await packs.chatPreamble({ botId: 'ada', activationId: 'a3' })
+    if (end === 'forgotten') expect(pack).not.toContain('exceptions')
+    else expect(pack).toContain(line)
+    await settle('a3')
+    expect(fx.store.getState('ada', 'promise_checks')).toBeUndefined()
+  })
+
   it.each(['with chat epochs', 'without them (Pi, ACP)'])('reads a reply posted while nothing read it before the next turn shows the list, %s', async (runtime) => {
     const { fx, packs, turn } = setup()
     const pack = async (activationId: string) => runtime === 'with chat epochs' ? (await turn(activationId)).text : packs.chatPreamble({ botId: 'ada', activationId })

@@ -70,6 +70,7 @@ function isTransientMemoryStateKey(key: string): boolean {
     key.startsWith(JOB_BINDING_KEY) ||
     key.startsWith('draft:') ||
     key.startsWith(WAITING_FILES_KEY) ||
+    key === 'promise_checks' ||
     key.startsWith('reply_copy:') ||
     key.startsWith('progress_pending:') ||
     key.startsWith('wish_over_cap_carried:') ||

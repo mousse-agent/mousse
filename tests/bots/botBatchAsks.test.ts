@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import type { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItems } from '../../src/mms/bots/memory/items'
 import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
@@ -42,7 +41,7 @@ const tools = ({ payload, prepared }: Turn) => {
   const app = appToolRegistry(f.runs, fakeAppToolHost({ botRole: () => 'home' }).host, {
     bots: () => ({ host: f.bots.tools, models: { pickable: async () => [] } }),
     botMemory: { memory, activationOf: f.bots.tools.activationOf, ownerAsks: f.bots.tools.ownerAsks }
-  } as never)
+  })
   app.turns.register(appTurn({ threadId: payload.threadId, runId: payload.runId, bot: prepared.authority }))
   return async (name: string, args: Record<string, unknown>) => {
     const result = await app.registry.call(name, args, app.request({ threadId: payload.threadId, runId: payload.runId, toolCallId: `mcp:${randomUUID()}` }))
@@ -130,7 +129,8 @@ describe('several requests in one message', () => {
     const run = await start(f, (await work(call, asks[0]!.ask, LABELS)).runId)
     await finish(f, run.payload, 'completed', { text: 'Fixed.\n[ASK_COMPLETE]' })
     expect(await saveAsks(call, LABELS, DOCS)).toEqual(asks)
-    expect(await saveAsks(call, LABELS)).toEqual(asks)
+    expect(await saveAsks(call, LABELS)).toEqual([asks[0]])
+    expect(await saveAsks(call, DOCS)).toEqual([asks[1]])
     f.runs.markTerminal(turn.payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
     await restart()
     const again = tools(await start(f, turn.payload.activationId, 2))
@@ -153,6 +153,10 @@ describe('several requests in one message', () => {
     const asks = await saveAsks(call, 'Add a test', 'Add a test')
     expect(new Set(asks.map((ask) => ask.ask)).size).toBe(2)
     expect(await saveAsks(call, 'Add a test', 'Add a test')).toEqual(asks)
+    const partial = await call('asks_save', { asks: ['Add a test'] })
+    expect(partial.isError).toBe(true)
+    for (const { ask } of asks) expect(partial.text).toContain(ask)
+    expect(listed()).toHaveLength(2)
   })
 
   it('a message that joins the turn adds its request, and the ones saved before stay as they are', async () => {
@@ -210,9 +214,21 @@ describe('a new promise beside work the same turn handed off', () => {
       .toEqual([["I'll write the release notes next.", 'todo'], ['Stop labels on the city map', 'building']])
   })
 
-  // A known gap: half the promise's words are in the title of the work handed off, and nothing on record says that they are
-  // two pieces of work (docs/bot-memory.md, "Promises in the bot's own replies").
-  it.fails('is listed when its words are close to that work', async () => {
-    expect(await promised("The labels are under way. I'll add a stop search to the city map next.")).toHaveLength(2)
+  it('flags an uncertain match once for the owner chat, without creating another job or item', async () => {
+    const reply = "The labels are under way. I'll add a stop search to the city map next."
+    expect(await promised(reply)).toHaveLength(1)
+    const [item] = botItems(memory, botId)
+    const next = await chat('Thanks.')
+    expect(next.turn.prepared.preamble).toContain(`Possible separate promise beside ${item!.id}`)
+    expect(next.turn.prepared.preamble).toContain("I'll add a stop search to the city map next.")
+    expect(listed()).toHaveLength(1)
+    await finish(f, next.turn.payload, 'completed', { text: 'Sure.' })
+    await flush()
+    expect((await chat('Any news?')).turn.prepared.preamble).not.toContain('Possible separate promise')
+  })
+
+  it('a promise already covered by the handoff needs no review', async () => {
+    expect(await promised("I'll fix the stop labels on the city map.")).toHaveLength(1)
+    expect((await chat('Thanks.')).turn.prepared.preamble).not.toContain('Possible separate promise')
   })
 })

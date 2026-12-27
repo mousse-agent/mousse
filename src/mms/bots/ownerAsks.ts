@@ -140,14 +140,11 @@ export class OwnerAsks {
   constructor(private readonly store: BotStore) {}
 
   /**
-   * Saves the asks of the owner's message, one item each. A line with exactly the words of an ask saved before is that
-   * ask, also one Mousse saved from its work or one of another message the turn holds. A closed ask of another message
-   * may be wanted again, so its line is refused.
-   * With every ask an earlier call saved for the message among the lines, the rest are its other asks and are added.
-   * Otherwise a new line may be another ask or one of those in other words. Nothing says which, so nothing is saved or
-   * given back in its place: work for one ask would run, and close, another. `once`: the message (a tap) has one ask.
+   * A repeated line keeps its ID. Add new lines only when every earlier explicit ask for this message is accounted
+   * for. Otherwise a reworded retry could silently start work under the wrong ID. A tap authorizes just its one ask.
    */
-  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore, once = false) {
+  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore,
+    options: { tap?: true; read?: readonly string[] } = {}) {
     const source = this.store.get(
       `SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND ${OWNER_SOURCE} AND redacted_at IS NULL`,
       botId, `bm:${messageId}`
@@ -156,7 +153,7 @@ export class OwnerAsks {
     return this.store.db.transaction(() => {
       const known = this.store.all(
         `SELECT ask_id, item_id, message_id FROM bot_owner_asks WHERE bot_id = ? AND (message_id = ?
-         OR message_id IN (SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'owner')) ORDER BY rowid`, botId, messageId, activationId
+         OR message_id IN (SELECT value FROM json_each(?))) ORDER BY rowid`, botId, messageId, JSON.stringify(options.read ?? [])
       ).map((row) => {
         const ask = String(row.ask_id)
         const item = botItem(memory, botId, String(row.item_id))
@@ -164,28 +161,37 @@ export class OwnerAsks {
       })
       const previous = known.filter((entry) => entry.own)
       const saved = ({ ask, item, text }: { ask: string; item: string; text?: string }) => ({ ask, item, text })
-      if (once && previous.length) return previous.map(saved)
-      if (!texts.length && !previous.length) throw new Error('Give at least one ask.')
-      const labels = texts.map((text) => text.trim().replace(/\s+/g, ' '))
+      if ((options.tap || !texts.length) && previous.length) return previous.map(saved)
+      if (!texts.length) throw new Error('Give at least one ask.')
+      const hide = memory.hiding(botId)
+      const labels = texts.map((text) => {
+        const label = text.trim().replace(/\s+/g, ' ')
+        if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error(`Give each ask one non-empty line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (got ${label.length}).`)
+        return label
+      })
       // Each saved ask is taken by one line, the message's own first: two lines with the same words are two asks.
       const left = [...previous, ...known.filter((entry) => !entry.own).sort((a, b) => Number(a.closed) - Number(b.closed))]
       const found = labels.map((label) => {
-        const words = memory.hideSecrets(botId, label)
-        const at = left.findIndex((entry) => entry.text === words)
+        const masked = hide(label)
+        const at = left.findIndex((entry) => entry.text === masked)
         return at < 0 ? undefined : left.splice(at, 1)[0]
       })
-      const others = left.filter((entry) => entry.own)
-      if (others.length && found.includes(undefined))
+      // Equal labels may identify separate requests. A partial replay cannot select one by position.
+      const ambiguous = found.find((entry) => entry && left.some((other) => other.text === entry.text))
+      if (ambiguous) {
+        const ids = known.filter((entry) => entry.text === ambiguous.text).map((entry) => entry.ask)
+        throw new Error(`Nothing was saved. Several requests have the same words (${ids.join(', ')}). Use the intended ask ID or repeat all matching lines.`)
+      }
+      if (left.some((entry) => entry.own) && found.includes(undefined))
         throw new Error(`Nothing was saved. This message already has these saved asks: ${previous.map((entry) => `${entry.ask} "${entry.text ?? 'removed'}"`).join(', ')}. For one of them in other words, use its ask. To add another ask, save again with those lines exactly as they are here and the new one.`)
       const closed = found.find((entry) => entry?.closed)
       if (closed) throw new Error(`Nothing was saved. "${closed.text}" is saved ask ${closed.ask} of an earlier message here, and it is closed. Leave it out, or if your owner asks for it again, say what is new in its line.`)
       let next = this.nextOrdinal(botId, messageId)
-      return [...labels.map((label, index) => {
+      return labels.map((label, index) => {
         const same = found[index]
         if (same) return saved(same)
-        if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error(`Give each ask one non-empty line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (got ${label.length}).`)
         return this.insertAsk(botId, messageId, next++, activationId, `ask_${randomUUID()}`, label, source, memory)
-      }), ...others.map(saved)]
+      })
     })
   }
 

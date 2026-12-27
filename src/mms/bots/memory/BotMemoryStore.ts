@@ -1,6 +1,7 @@
 import { BOT_MESSAGE_ROW_PREFIX } from '../../../shared/bots/personal/botMessages'
 import { heldCalls } from '../actions/lifecycle'
 import { requestJournalRows } from './requestFrames'
+import { discardPromiseChecks } from './items'
 import { endSessionsInTx } from './sessionGeneration'
 import { createHash } from 'node:crypto'
 import type { ProfileDatabase } from '../../run/db/ProfileDatabase'
@@ -1325,6 +1326,7 @@ export class BotMemoryStore {
         changed = evidence.length > cleared.size && before !== redactedSeqs.size + removedItems.size
       } while (changed)
       for (const id of removedItems) this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?", botId, `review:*:${id}`)
+      discardPromiseChecks(this, botId, ({ seq, item }) => redactedSeqs.has(seq) || cutSeqs.has(seq) || removedItems.has(item))
       if (removedItems.size) this.notifyItemsChanged(botId)
       this.cutWork(botId, named, evidence.filter((row) => cleared.has(row.seq)))
       this.dropForgotten(botId, new Set([...redactedSeqs, ...cutSeqs]), { holds: matches, redact })

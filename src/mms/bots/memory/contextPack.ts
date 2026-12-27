@@ -32,7 +32,7 @@ import { createHash } from 'node:crypto'
 import { BOT_CHAT_FOLD_TAIL_TOKENS, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from './contextBudget'
 import { BOT_PACK_JOB_CHANGES, BOT_PACK_JOBS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, capReport, jobStateWords, ledgerLine, type BotJob } from '../../../shared/bots/personal/jobs'
 import { BOT_ITEMS_PACK_TOKENS, ITEMS_CHANGES_HEADING, itemLine, itemThreads, itemsBlock, itemsCountLine, openItems, shortItemLine, type BotItem } from '../../../shared/bots/personal/items'
-import { addUntrackedAsks, botItems, botItemsRev, linkHandoffs, trackReplyPromises } from './items'
+import { addUntrackedAsks, botItems, botItemsRev, discardPromiseChecks, linkHandoffs, promiseChecks, trackReplyPromises } from './items'
 import { OWNER_NAME_QUESTION_MARKER } from '../../../shared/ownerAddress'
 import { threadLink } from '../../../shared/threadLink'
 
@@ -742,7 +742,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
         store.pruneState(botId, CHANGELOG_CARRIED_KEY, 16)
       })
     }
-    return { extra: [...reactions.lines, ...wishes], told }
+    const checks = promiseChecks(store, botId, activationId).map(({ item, seq, text }) =>
+      `Possible separate promise beside ${item} in your reply j${seq}: "${excerpt(text, 200)}"`)
+    return { extra: [...reactions.lines, ...wishes, ...checks], told }
   }
 
   /**
@@ -1313,7 +1315,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       await options.journal.syncThread({ botId: e.botId, threadId: e.threadId, lane: e.lane, activationId: e.activationId })
       guarded(() => {
         // A standing wish the turn never saved is kept before the window moves past it.
-        if (e.lane === 'chat' && e.memoryLane === 'chat' && !e.consult && e.endedBy === 'settled') saveMissedWishes(store, e.botId, e.activationId)
+        if (e.lane === 'chat' && e.memoryLane === 'chat' && !e.consult && e.endedBy === 'settled') {
+          saveMissedWishes(store, e.botId, e.activationId)
+          discardPromiseChecks(store, e.botId, (entry) => entry.carried === e.activationId)
+        }
         // The turn settled (not a consult of it): the reactions its pack carried are told.
         if (e.lane === 'chat' && e.endedBy === 'settled' && !e.consult) {
           const wishes = store.getState<number>(e.botId, `${WISH_OVER_CAP_CARRIED_KEY}${e.activationId}`)

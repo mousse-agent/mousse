@@ -5,7 +5,7 @@ import {
   itemStages, itemThreads, openItems, parseItemRef, parseJournalRef, type BotItem, type BotItemBy, type BotItemState
 } from '../../../shared/bots/personal/items'
 import type { BotJob } from '../../../shared/bots/personal/jobs'
-import { namesPromise, promiseParts, replyPromises } from '../../../shared/bots/personal/promises'
+import { namesPromise, promiseParts, replyPromises, workWords, MAX_PROMISES_PER_REPLY } from '../../../shared/bots/personal/promises'
 import { threadLink } from '../../../shared/threadLink'
 import type { BotMemoryStore } from './BotMemoryStore'
 import { completionHold, prepareEvidence, type EvidenceRefs, type ItemEvidence } from './itemEvidence'
@@ -301,6 +301,49 @@ export function addUntrackedAsks(store: BotMemoryStore, botId: string, threads: 
   return added
 }
 
+// A partial match can be a paraphrase or a separate commitment. Keep references only. The next owner chat sees
+// the original sentence beside the item, without starting a job or creating a second item on a guess.
+interface PromiseCheck { seq: number; index: number; item: string; carried?: string }
+const PROMISE_CHECKS = 'promise_checks'
+
+function keepPromiseChecks(store: BotMemoryStore, botId: string, checks: PromiseCheck[]): void {
+  store.write(() => {
+    if (checks.length) store.setState(botId, PROMISE_CHECKS, checks)
+    else store.deleteState(botId, PROMISE_CHECKS)
+  })
+}
+
+/** Drop only references whose reply or item went away, or whose receiving turn settled. */
+export function discardPromiseChecks(store: BotMemoryStore, botId: string, discard: (entry: PromiseCheck) => boolean): void {
+  const pending = store.getState<PromiseCheck[]>(botId, PROMISE_CHECKS)
+  if (!Array.isArray(pending)) return
+  const keep = pending.filter((entry) => !discard(entry))
+  if (keep.length !== pending.length) keepPromiseChecks(store, botId, keep)
+}
+
+export function promiseChecks(store: BotMemoryStore, botId: string, activationId: string) {
+  const pending = store.getState<PromiseCheck[]>(botId, PROMISE_CHECKS)
+  if (!Array.isArray(pending) || !pending.length) return []
+  const owner = store.db.statement("SELECT 1 FROM bot_journal WHERE bot_id = ? AND activation_id = ? AND kind = 'owner_msg' AND redacted_at IS NULL LIMIT 1")
+  if (!owner.get(botId, activationId)) return []
+  const shown: Array<{ item: string; seq: number; text: string }> = []
+  const keep = pending.filter((check) => {
+    if (shown.length >= MAX_PROMISES_PER_REPLY) return true
+    const row = store.journalRow(botId, check.seq)
+    if (!row || row.redactedAt || row.external || row.who !== 'bot' || row.lane !== 'chat') return false
+    if (row.activationId === activationId) return true
+    const item = botItem(store, botId, check.item)
+    if (!item?.ownerAsk || item.state === 'dropped') return false
+    const text = replyPromises(row.text, MAX_BOT_ITEM_TEXT_CHARS)[check.index]?.text
+    if (!text || !guardMemoryText(text).ok) return false
+    shown.push({ item: item.id, seq: row.seq, text: store.hideSecrets(botId, text) })
+    check.carried = activationId
+    return true
+  })
+  if (shown.length || keep.length !== pending.length) keepPromiseChecks(store, botId, keep)
+  return shown
+}
+
 /** How far the bot's replies were read for promises: the journal seq of the last one read. */
 export const PROMISES_READ_KEY = 'promises_read'
 /** Replies read in one pass; a longer backlog (a daemon that was down) is read on the next. */
@@ -344,14 +387,36 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
     if ((store.getState<number>(botId, PROMISES_READ_KEY) ?? 0) !== read) return
     for (const reply of replies) {
       const handed = reply.activationId ? input.namedBy?.(reply.activationId) ?? [] : []
-      for (const promise of replyPromises(reply.text, MAX_BOT_ITEM_TEXT_CHARS)) {
+      for (const [index, promise] of replyPromises(reply.text, MAX_BOT_ITEM_TEXT_CHARS).entries()) {
         // Open items, and those closed since the reply; a closed item's note tracks nothing.
         const items = botItems(store, botId).filter((item) => !item.closedAt || item.closedAt > reply.at)
         const ownTurn = (item: BotItem) => !item.closedAt && Boolean(reply.activationId) && item.activationId === reply.activationId
         // Each piece of work the promise holds needs a name of its own; two items may name its two pieces.
-        const named = (part: string) => items.some((item) => namesPromise(item.closedAt ? item.text : `${item.text} ${item.note ?? ''}`, part, ownTurn(item))) ||
+        const words = (item: BotItem) => item.closedAt ? item.text : `${item.text} ${item.note ?? ''}`
+        const parts = promiseParts(promise.text)
+        const named = (part: string) => items.some((item) => namesPromise(words(item), part, ownTurn(item))) ||
           handed.some((text) => namesPromise(text, part))
-        if (promiseParts(promise.text).every(named)) continue
+        if (parts.every(named)) {
+          // Only compare against requests saved from this chat turn. Titles in a different turn aren't a link.
+          if (!reply.activationId) continue
+          const sources = new Set(store.db.statement("SELECT seq FROM bot_journal WHERE bot_id = ? AND activation_id = ? AND kind = 'owner_msg' AND redacted_at IS NULL")
+            .all(botId, reply.activationId).map((row) => row.seq))
+          const sameTurn = items.filter((item) => item.ownerAsk && sources.has(item.source))
+          for (const part of parts) {
+            const match = sameTurn.find((item) => namesPromise(words(item), part, ownTurn(item)))
+            if (!match) continue
+            const wanted = [...workWords(part)]
+            const covers = (text: string) => {
+              const have = workWords(text)
+              return wanted.every((word) => have.has(word))
+            }
+            if (handed.some(covers) || items.some((item) => covers(words(item)))) continue
+            const pending = store.getState<PromiseCheck[]>(botId, PROMISE_CHECKS) ?? []
+            store.setState(botId, PROMISE_CHECKS, [...pending, { seq: reply.seq, index, item: match.id }])
+            break
+          }
+          continue
+        }
         const result = saveBotItem(store, botId, { text: promise.text, state: promise.started ? 'building' : 'todo', source: reply.seq, lane: 'run', by: 'promise' })
         if ('item' in result && result.added) added++
       }
