@@ -30,7 +30,7 @@ import type {
   TransferOfferResult,
   TransferStatusInput
 } from '../../shared/groups'
-import { forgetPermissions, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
+import { forgetAccount, forgetPermissions, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
@@ -531,6 +531,7 @@ function conversation(
       }
       const known = !unsure && owner === now
       if (owner !== now) {
+        forgetAccount()
         this.forgetDrafts()
         tried.clear()
         store.setState({ notKept: new Map() })

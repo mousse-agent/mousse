@@ -186,6 +186,44 @@ it('starts one conversation when the answer is lost and it is sent again', async
   expect(service.held.size).toBe(before + 1)
 })
 
+it('never calls a private message unsent when the service could not tell', async () => {
+  await start('priya')
+  await until(() => expect(button('Open')).toBeTruthy())
+  await press('Open')
+  await until(() => expect(box('Reply privately')).toBeTruthy())
+  const before = service.held.get('p-prices')!.messages.length
+  // It was written, and only then could the service not confirm it.
+  service.fail.set('groups.private.send', { code: 'cannot_check', lost: true })
+  await type('Reply privately', 'Once only')
+  await enter('Reply privately')
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+  expect(text()).not.toContain('Not sent')
+  await act(() => vi.waitFor(() => expect(sent('groups.private.send')).toHaveLength(2), 3000))
+  const [first, second] = sent('groups.private.send')
+  expect(second).toEqual(first)
+  expect(service.held.get('p-prices')!.messages).toHaveLength(before + 1)
+})
+
+it('gives the words back when the connection is lost on the way, and sends them again as the same message', async () => {
+  await start('priya')
+  await until(() => expect(button('Open')).toBeTruthy())
+  await press('Open')
+  await until(() => expect(box('Reply privately')).toBeTruthy())
+  const before = service.held.get('p-prices')!.messages.length
+  service.fail.set('groups.private.send', { code: 'service_connection_lost', lost: true })
+  await type('Reply privately', 'Do not lose this')
+  await enter('Reply privately')
+  await act(async () => resetPermissions())
+  await until(() => expect(box('Reply privately')?.value).toBe('Do not lose this'))
+  await until(() => expect(text()).toContain('You, Ledger and Ana (Group owner) can read this'))
+  await enter('Reply privately')
+  await until(() => expect(sent('groups.private.send')).toHaveLength(2))
+  const [first, second] = sent('groups.private.send')
+  expect(second).toEqual(first)
+  expect(service.held.get('p-prices')!.messages).toHaveLength(before + 1)
+  expect(open).toEqual([])
+})
+
 it('forgets a private conversation and what was on its way there with the account', async () => {
   await start('priya')
   await until(() => expect(button('Open')).toBeTruthy())
@@ -198,9 +236,11 @@ it('forgets a private conversation and what was on its way there with the accoun
   // Somebody else is signed in now, and the service gives them nothing of it.
   for (const entry of service.held.values()) entry.members = []
   service.requests.length = 0
-  await act(async () => resetPermissions())
+  const { chat } = useGroupsStore.getState()
+  await act(async () => void chat!.identify('somebody-else'))
   await until(() => expect(text()).not.toContain('3.60 a unit.'))
-  expect(text()).not.toContain('Not for the next person')
+  expect(document.body.innerHTML).not.toContain('Not for the next person')
+  expect([...chat!.store.getState().drafts.values()].map((d) => JSON.stringify(d)).join()).not.toContain('Not for the next person')
   await act(() => new Promise((resolve) => setTimeout(resolve, 1100)))
   expect(sent('groups.private.send')).toHaveLength(1)
 })

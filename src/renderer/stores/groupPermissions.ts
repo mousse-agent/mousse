@@ -54,16 +54,22 @@ const unavailable = () => Object.assign(new Error(), { code: 'unavailable' })
 
 /** Connects this window to a profile's service, or to none. Everything read through another one is gone. */
 export function linkPermissions(call: PermissionCall | undefined, offered: readonly string[] = []) {
+  if (!call) forgetAccount()
   link = call
   const known = new Set<string>(GROUP_PERMISSION_METHODS)
   set({ offered: new Set(call ? offered.filter((m) => known.has(m)) : []) })
   resetPermissions()
 }
 
+/** Somebody else is signed in, or this profile was left: nothing the person before wrote or opened is anybody's now. */
+export function forgetAccount() {
+  for (const listener of listeners) listener({ account: true })
+}
+
 /** The account or the connection changed: what was read may be somebody else's, or old. */
 export function resetPermissions() {
   era++
-  for (const listener of listeners) listener()
+  for (const listener of listeners) listener({})
   unanswered.clear()
   set({ entries: new Map() })
   // What is on screen asks as whoever this is now.
@@ -74,7 +80,7 @@ export function resetPermissions() {
 export function forgetPermissions(groupId?: string, channelId?: string) {
   if (groupId === undefined) return resetPermissions()
   const gone = (e: Pick<Entry, 'input'>) => e.input.groupId === groupId && (channelId === undefined || e.input.channelId === undefined || e.input.channelId === channelId)
-  for (const listener of listeners) listener(groupId)
+  for (const listener of listeners) listener({ groupId })
   const entries = new Map(get().entries)
   for (const [key, entry] of entries) {
     // Cards are of every Group: what is left of them is read again.
@@ -98,9 +104,10 @@ const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod
 /** Words that were read stay while the service can't be reached. Who may read them does not: that is asked again. */
 const KEPT = new Set<GroupPermissionMethod>(['groups.private.list', 'groups.private.open', 'groups.approvals.list'])
 
-const listeners = new Set<(groupId?: string) => void>()
-/** What was read of a Group (of all without one) may not be shown any more. */
-export function onPermissionsForgotten(listener: (groupId?: string) => void) {
+type Forgotten = { groupId?: string; account?: true }
+const listeners = new Set<(what: Forgotten) => void>()
+/** What was read of a Group (of all without one) may not be shown any more. `account`: the person before is gone too. */
+export function onPermissionsForgotten(listener: (what: Forgotten) => void) {
   listeners.add(listener)
 }
 
@@ -223,8 +230,11 @@ export async function changePermissions<M extends GroupPermissionMethod>(
     return { refused: code! }
   }
 }
-const SETTLED = new Set(['readers_changed', 'not_available', 'approval_void', 'expired', 'not_found', 'update_required', 'cannot_check'])
-/** The service said what became of it. Anything else (a timeout, a lost connection) leaves it unknown. */
+const SETTLED = new Set(['readers_changed', 'not_available', 'approval_void', 'expired', 'not_found', 'update_required'])
+/**
+ * The service said what became of it. Anything else (a timeout, a lost connection) leaves it unknown, and so does
+ * `cannot_check`: the service also says it of a change that went through and could then not be confirmed.
+ */
 export const isRefusal = (code: string | undefined) => settled(code) || SETTLED.has(code ?? '')
 
 /** Shows what a change answered with, at once: the word that it changed may come later. */

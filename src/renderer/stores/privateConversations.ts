@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import type { GroupReceipt } from '../../shared/groups'
-import type { GroupAudience, PrivateConversation, PrivateWith } from '../../shared/groupPermissions'
+import type { GroupAudience, GroupPermissionCalls, PrivateConversation, PrivateWith } from '../../shared/groupPermissions'
 import { afterSave, draftText, joinDrafts, selectedIds, channelBots, type GroupDraft, type GroupEdit } from '../components/groups/groupMentions'
 import type { Outgoing } from './groupOutbox'
 import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged } from './groupPermissions'
@@ -23,11 +23,13 @@ type State = {
 export const usePrivate = create<State>(() => ({ changed: new Map() }))
 export const openPrivate = (at: PrivateAt | undefined) => usePrivate.setState({ at })
 
+type Input<M extends keyof GroupPermissionCalls> = GroupPermissionCalls[M][0]
 const RETRY_MS = [1000, 2000, 4000]
 const messageId = () => crypto.randomUUID().replaceAll('-', '')
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
+type Message = Input<'groups.private.send'>
 type OnItsWay = Outgoing & { audience: GroupAudience; draft: GroupDraft; send(): Promise<GroupReceipt>; back(): void }
 const outgoing = createStore(() => ({
   channels: new Map<string, readonly OnItsWay[]>(),
@@ -45,15 +47,28 @@ const change = (key: string, id: string, next: Partial<OnItsWay>) =>
   put(key, list(key).map((m) => (m.input.clientMessageId === id ? { ...m, ...next } : m)))
 const drop = (key: string, id: string) => put(key, list(key).filter((m) => m.input.clientMessageId !== id))
 
-/** Another account, or access lost: nothing written before goes out, or is shown. */
-onPermissionsForgotten((groupId) => {
+/** The last message of each box whose fate is not known. Written again unchanged it is that same message, not a second. */
+const tried = new Map<string, { same: string; message: Message }>()
+
+/**
+ * Another connection or account, or access lost: nothing on its way goes on by itself. The words go back to their box,
+ * where every draft of an account that left, or of a Group that is gone, is taken away or kept out of reach.
+ */
+onPermissionsForgotten(({ groupId, account }) => {
   const about = (key: string) => groupId === undefined || JSON.parse(key)[0] === groupId
+  const lost = [...outgoing.getState().channels].filter(([key]) => about(key)).flatMap(([, messages]) => messages)
   outgoing.setState((s) => ({
     channels: new Map([...s.channels].filter(([key]) => !about(key))),
     written: groupId === undefined ? new Map() : s.written
   }))
+  if (account) {
+    tried.clear()
+    starting.clear()
+    return usePrivate.setState({ at: undefined, changed: new Map() })
+  }
+  for (const message of lost.reverse()) if (message.state !== 'sent') message.back()
   usePrivate.setState((s) => ({
-    at: s.at && about(JSON.stringify([s.at.groupId])) ? undefined : s.at,
+    at: groupId !== undefined && s.at?.groupId === groupId ? undefined : s.at,
     changed: new Map([...s.changed].filter(([key]) => !about(key)))
   }))
 })
@@ -78,6 +93,7 @@ async function deliver(key: string, message: OnItsWay) {
   for (let attempt = 0; still(); attempt++) {
     try {
       const { messageId, sequence } = await message.send()
+      if (tried.get(key)?.message.clientMessageId === id) tried.delete(key)
       if (!still()) return
       outgoing.setState((s) => ({ written: new Map(s.written).set(messageId, message.input) }))
       change(key, id, { state: 'sent', messageId, sequence, maybe: false })
@@ -88,6 +104,7 @@ async function deliver(key: string, message: OnItsWay) {
       // Nothing went out: the words go back to their box, to be sent or kept.
       if (code === 'readers_changed') {
         drop(key, id)
+        tried.delete(key)
         message.back()
         usePrivate.setState((s) => ({ changed: new Map(s.changed).set(key, { before: message.audience }) }))
         return permissionsChanged({ groupId: message.input.groupId, what: 'audience' })
@@ -118,8 +135,16 @@ export function privateChat(chat: ProfileChat, conversationId: string) {
       const draft = chat.store.getState().drafts.get(id) ?? text
       if (draftText(draft) !== text) return
       const { groupId } = view.group
-      const input = { groupId, channelId: view.channel.channelId, clientMessageId: messageId(), text, mentions: picked(view, draft) }
-      const { channelId: _, groupId: __, ...message } = input
+      const mentions = picked(view, draft)
+      const same = JSON.stringify([text, mentions])
+      const before = tried.get(id)
+      // With the readers it was first written for: the service knows a message by all of it.
+      const message =
+        before?.same === same && !list(id).some((m) => m.input.clientMessageId === before.message.clientMessageId)
+          ? before.message
+          : { groupId, conversationId, clientMessageId: messageId(), text, mentions, audienceVersion: audience.version }
+      tried.set(id, { same, message })
+      const input = { groupId, channelId: view.channel.channelId, clientMessageId: message.clientMessageId, text, mentions }
       chat.setDraft(id, '')
       usePrivate.setState((s) => ({ changed: new Map([...s.changed].filter(([k]) => k !== id)) }))
       put(id, [
@@ -131,7 +156,7 @@ export function privateChat(chat: ProfileChat, conversationId: string) {
           order: Date.now(),
           audience,
           draft,
-          send: () => permissionCall('groups.private.send', { groupId, conversationId, ...message, audienceVersion: audience.version }),
+          send: () => permissionCall('groups.private.send', message),
           back: () => {
             const now = chat.store.getState().drafts.get(id)
             chat.setDraft(id, now ? joinDrafts(draft, now) : draft)
@@ -153,7 +178,10 @@ export function privateChat(chat: ProfileChat, conversationId: string) {
         void run(at)
       },
       async remove(at: string, id: string) {
-        if (list(at).some((m) => m.input.clientMessageId === id && m.state === 'failed')) drop(at, id)
+        if (list(at).some((m) => m.input.clientMessageId === id && m.state === 'failed')) {
+          drop(at, id)
+          if (tried.get(at)?.message.clientMessageId === id) tried.delete(at)
+        }
         return true
       }
     }
@@ -162,7 +190,7 @@ export function privateChat(chat: ProfileChat, conversationId: string) {
 export type PrivateChat = ReturnType<typeof privateChat>
 
 /** The first message of a new one, by its box: sent again unchanged it is the same one, so it is never started twice. */
-const starting = new Map<string, { same: string; clientMessageId: string }>()
+const starting = new Map<string, { same: string; input: Input<'groups.private.start'> }>()
 export type Started = { conversation: PrivateConversation } | { changed: true } | { refused: string } | { unknown: true }
 
 /**
@@ -183,10 +211,10 @@ export async function startPrivate(
   const what = { groupId, channelId, ...to, text: draftText(draft), mentions: picked(view, draft), ...(under ? { under } : {}) }
   const same = JSON.stringify(what)
   const before = starting.get(id)
-  const clientMessageId = before?.same === same ? before.clientMessageId : messageId()
-  starting.set(id, { same, clientMessageId })
+  const input = before?.same === same ? before.input : { ...what, clientMessageId: messageId(), audienceVersion: audience.version }
+  starting.set(id, { same, input })
   try {
-    const { conversation } = await permissionCall('groups.private.start', { ...what, clientMessageId, audienceVersion: audience.version })
+    const { conversation } = await permissionCall('groups.private.start', input)
     starting.delete(id)
     // What was written meanwhile stays, still behind the lock.
     const now = chat.store.getState().drafts.get(id)
