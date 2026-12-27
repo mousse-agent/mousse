@@ -176,6 +176,8 @@ export type ApprovalCard = Channel & {
   approvalId: string
   conversationId?: string
   botId: string
+  /** For the list of what waits, which is shown without the Group being open. */
+  botName?: string
   /** The question, its asker and its place. */
   messageId: string
   askerId: string
