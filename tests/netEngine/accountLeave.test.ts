@@ -27,7 +27,7 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
   const letIn = (on: Computer) => fabric.network.grantsAt(on.endpoint).map(({ caller }) => caller)
   const asked = (on: Computer) => on.fake!.requests.filter(({ op }) => op === LEAVE).length
   const remove = (on: Computer, node: string) => on.dispatch('netEngine.remove', { node }, true)
-  const opens = (from: Computer, on: Computer) => from.dispatch('projects.open', { node: nodeOf(from, on), path: fabric.folder() })
+  const opens = (from: Computer, node: string) => from.dispatch('projects.open', { node, path: fabric.folder() })
 
   /** Both computers are on the Mousse ID, paired by hand before that or not. */
   async function linked(name: string, byHand: boolean) {
@@ -86,7 +86,7 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     expect(stored(desk, node)).toEqual({ ...before, name: expect.any(String) })
     expect(letIn(desk)).toContain(attic.endpoint)
     await eventually(() => expect(attic.mms.netEngine.online(nodeOf(attic, desk))).toBe(true))
-    expect(await opens(attic, desk)).toBeTruthy()
+    expect(await opens(attic, nodeOf(attic, desk))).toBeTruthy()
     // The next start has nothing to go on with.
     await fabric.restartEngine(desk)
     accounts.at(-1)!.answers()
@@ -99,12 +99,12 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     ['also paired by hand', true]
   ])('goes on until the server has answered, also when it takes the computer off later than that, %s', async (_, byHand) => {
     const { desk, attic } = await linked(byHand ? 'late-both' : 'late-only', byHand)
-    const node = nodeOf(desk, attic)
+    const node = nodeOf(desk, attic), deskThere = nodeOf(attic, desk)
     give(desk, node, 'full')
     desk.fake!.answer(LEAVE, () => ({ error: 'unreachable', reason: 'no answer in time' }))
     await remove(desk, node)
     expect(device(desk, node)?.state).toBe('removing')
-    await expect(opens(attic, desk)).rejects.toBeDefined()
+    await expect(opens(attic, deskThere)).rejects.toBeDefined()
 
     fabric.network.takeOff(desk.fake!, attic.endpoint)
     await sleep(300)
@@ -120,9 +120,12 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     await remove(desk, node)
     await eventually(() => expect(listed(desk)).toEqual([]))
     account.signIn(attic)
-    await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ state: 'connected', source: 'account' }))
+    // Each has a row of its own for the other.
+    await eventually(() => {
+      for (const [on, other] of [[desk, attic], [attic, desk]] as const) expect(rowFor(on, other)).toMatchObject({ state: 'connected', source: 'account' })
+    })
     expect(modeHere(desk, nodeOf(desk, attic) as never)).toMatchObject({ level: 'off' })
-    await expect(opens(attic, desk)).rejects.toBeDefined()
+    await expect(opens(attic, nodeOf(attic, desk))).rejects.toBeDefined()
   })
 
   it.each([
@@ -130,7 +133,7 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     ['right after the server took it off', 'yes']
   ])('ends what was paired by hand at the next start when this computer stops %s', async (_, answered) => {
     const { desk, attic, account } = await linked(`cut-${answered}`, true)
-    const node = nodeOf(desk, attic)
+    const node = nodeOf(desk, attic), deskThere = nodeOf(attic, desk)
     if (answered === 'yes') {
       const hit = crashOnce(desk, 'left-account')
       void remove(desk, node).catch(() => undefined)
@@ -146,7 +149,7 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     await fabric.restartEngine(desk)
     // What was paired by hand is over before the server is reached.
     await eventually(() => expect(letIn(desk)).not.toContain(attic.endpoint))
-    await expect(opens(attic, desk)).rejects.toBeDefined()
+    await expect(opens(attic, deskThere)).rejects.toBeDefined()
     account.answers()
     fabric.network.listUnread.delete(desk.endpoint)
     await eventually(() => expect(fabric.network.takenOff).toContain(attic.endpoint))
