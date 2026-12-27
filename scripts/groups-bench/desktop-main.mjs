@@ -1,6 +1,6 @@
 // The entry Electron starts for the bench: the built app (`out/main/index.js`), unchanged, on a computer with no
-// display. The app starts its own background service through this same entry.
-import { app, dialog, Tray } from 'electron'
+// display. Its background service starts through this same entry, as the app's own would.
+import { app, dialog, Tray, webContents } from 'electron'
 
 // A headless run has no notification area and no place for a native dialog: Electron would end when GTK draws one.
 Tray.prototype.setToolTip = () => {
@@ -14,4 +14,20 @@ for (const name of ['showErrorBox', 'showMessageBox', 'showMessageBoxSync'])
 app.disableHardwareAcceleration()
 app.commandLine.appendSwitch('disable-gpu')
 app.commandLine.appendSwitch('force-prefers-reduced-motion')
+
+// The bench uses the window through DevTools commands. They come over the pipe that only the parent process has, so no
+// port is opened that anybody else on this computer could use.
+if (process.send)
+  process.on('message', async ({ id, method, params }) => {
+    const reply = (answer) => process.connected && process.send({ id, ...answer })
+    try {
+      const page = webContents.getAllWebContents().find((one) => one.getType() === 'window' && one.getURL().endsWith('/renderer/index.html'))
+      if (!page) throw new Error('the window is not open yet')
+      if (!page.debugger.isAttached()) page.debugger.attach('1.3')
+      reply({ result: await page.debugger.sendCommand(method, params) })
+    } catch (error) {
+      reply({ error: error.message })
+    }
+  })
+
 await import('../../out/main/index.js')

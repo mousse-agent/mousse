@@ -61,32 +61,40 @@ export class Phone {
   }
 
   /**
-   * Throws unless the emulator behind this name is the one this run started. adb's name for an emulator is only its
-   * port, which the next emulator may take. So this run's own child must still run, must itself be what listens there,
-   * and must answer with this run's name, before every single command.
+   * adb's connection (transport) to the emulator behind this name, once that is known to be the one this run started.
+   * The name is only a port, which the next emulator may take. So this run's own child must still run, must itself be
+   * what listens there, and must answer with this run's name, before every single command.
    */
   async mine(serial) {
     const { child, running } = this.process
     const port = Number(serial.slice(9))
     if (!running()) throw new Failed("this run's emulator has ended")
     if (!this.tools.listens(child.pid, [port, port + 1])) throw new Error(`this run's emulator does not listen on port ${port}`)
+    const transport = (await this.listed()).get(serial)
+    if (!transport) throw new Error(`adb does not list ${serial}`)
     const id = (await this.tools.run(this.adbPath, ['-s', serial, 'emu', 'avd', 'id'], { env: this.env, timeout: 5000 })).split('\n')[0].trim()
     if (id !== this.id) throw new Failed(`${serial} is not this run's emulator`)
     if (!running()) throw new Failed("this run's emulator has ended")
+    return transport
   }
 
-  /** One command on this run's own emulator, and on no other. */
+  /**
+   * One command on this run's own emulator, and on no other. It goes to the connection, not to the name: adb gives a
+   * successor under the same name another connection, so one that comes between the check and the command gets nothing.
+   */
   async adb(args, options) {
-    if (!this.serial) throw new Error('this run has no emulator')
-    await this.mine(this.serial)
-    return this.tools.run(this.adbPath, ['-s', this.serial, ...args], { env: this.env, ...options })
+    if (!this.transport) throw new Error('this run has no emulator')
+    if ((await this.mine(this.serial)) !== this.transport) throw new Failed("adb lost its connection to this run's emulator")
+    return this.tools.run(this.adbPath, ['-t', this.transport, ...args], { env: this.env, ...options })
   }
   shell(command, options) {
     return this.adb(['shell', command], options)
   }
 
+  /** Every emulator adb knows, with its connection's number. */
   async listed() {
-    return (await this.tools.run(this.adbPath, ['devices'], { env: this.env })).match(/^emulator-\d+/gm) ?? []
+    const rows = await this.tools.run(this.adbPath, ['devices', '-l'], { env: this.env })
+    return new Map([...rows.matchAll(/^(emulator-\d+)\s.*?(?:transport_id:(\d+))?$/gm)].map(([, serial, transport]) => [serial, transport]))
   }
 
   /**
@@ -97,7 +105,7 @@ export class Phone {
     const done = await this.tools.turn()
     try {
       const others = await this.listed()
-      if (others.length >= MOST) throw new Missing(`${others.length} emulators already run on this computer; at most ${MOST} may. Wait for one to end`)
+      if (others.size >= MOST) throw new Missing(`${others.size} emulators already run on this computer; at most ${MOST} may. Wait for one to end`)
       const serial = await this.freeSerial(others)
       this.process = this.tools.own(
         join(this.sdk, 'emulator/emulator'),
@@ -109,10 +117,10 @@ export class Phone {
       const now = await until('adb lists the emulator', 90_000, async () => {
         if (!this.process.running()) throw new Failed('the emulator ended while starting')
         const all = await this.listed()
-        return all.includes(serial) ? all : undefined
+        return all.has(serial) ? all : undefined
       }, this.tools.every)
       // Something other than a bench started one meanwhile. This run's own makes room.
-      if (now.length > MOST) throw new Missing(`${now.length} emulators run on this computer; at most ${MOST} may. Wait for one to end`)
+      if (now.size > MOST) throw new Missing(`${now.size} emulators run on this computer; at most ${MOST} may. Wait for one to end`)
       return serial
     } finally {
       await done()
@@ -121,15 +129,18 @@ export class Phone {
 
   async freeSerial(taken) {
     for (let port = 5600; port < 5680; port += 2)
-      if (!taken.includes('emulator-' + port) && (await this.tools.portFree(port)) && (await this.tools.portFree(port + 1))) return 'emulator-' + port
+      if (!taken.has('emulator-' + port) && (await this.tools.portFree(port)) && (await this.tools.portFree(port + 1))) return 'emulator-' + port
     throw new Missing('no free port for an emulator')
   }
 
   async start() {
-    const serial = await this.launch()
-    await until('the emulator answers', 60_000, async () => (await this.mine(serial), true), this.tools.every)
-    this.serial = serial
-    await until('Android starts', 240_000, async () => (await this.shell('getprop sys.boot_completed', { timeout: 5000 })).trim() === '1' || undefined, this.tools.every)
+    this.serial = await this.launch()
+    // The connection it has once Android is up is the one every command uses from then on.
+    this.transport = await until('Android starts', 240_000, async () => {
+      const transport = await this.mine(this.serial)
+      const up = await this.tools.run(this.adbPath, ['-t', transport, 'shell', 'getprop sys.boot_completed'], { env: this.env, timeout: 5000 })
+      return up.trim() === '1' ? transport : undefined
+    }, this.tools.every)
     for (const scale of ['window_animation_scale', 'transition_animation_scale', 'animator_duration_scale']) await this.shell(`settings put global ${scale} 0`)
     // A slow computer makes Android's own screens late; its "isn't responding" question must not cover the app.
     await this.shell('settings put global hide_error_dialogs 1; settings put secure show_ime_with_hard_keyboard 0; svc power stayon true; wm dismiss-keyguard')

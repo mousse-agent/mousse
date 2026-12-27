@@ -2,11 +2,11 @@
 // chat shows out.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { Failed, own, plainEnv, run, sleep, until, within } from './lib.mjs'
+import { Failed, own, plainEnv, until, within } from './lib.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const electron = join(root, 'node_modules/electron/dist/electron')
-const cli = join(root, 'out/cli/index.js')
+const entry = join(root, 'scripts/groups-bench/desktop-main.mjs')
 
 // What the open chat shows, read from the page. Only rows a person can see count. A row names its sender when it starts
 // a run of theirs; `sender` is carried over the rest of the run, as a reader does. `waiting`: it shows the clock of a
@@ -28,8 +28,7 @@ const TRANSCRIPT = `(() => {
 
 export class Desktop {
   /** `home`: the run's own folder for this app. Nothing of the person's own Mousse is read or written. */
-  constructor({ home, log, tools = { run } }) {
-    this.tools = tools
+  constructor({ home, log }) {
     this.home = home
     this.data = join(home, 'mousse')
     this.log = log
@@ -48,15 +47,23 @@ export class Desktop {
     }
   }
 
-  /** One start and stop of the app's service makes its profile. Gives the folder its Groups live in. */
-  async makeProfile() {
+  /**
+   * The app's background service, started with the program and entry the app itself would use. The app starts it
+   * detached, where nobody could account for one that is cut off before it has said it is there. Here it is the bench's
+   * own child from its first moment on, and the app finds it running.
+   */
+  async startService() {
     let said = ''
-    // In the foreground, so it is the bench's own child from its first moment on.
-    this.service = own(process.execPath, [cli, 'service', 'run', '--home', this.data], { env: this.env, log: (text) => ((said += text), this.log(text)) })
+    this.service = own(electron, [entry, '--cli', '--ozone-platform=headless', 'service', 'run', '--home', this.data], { cwd: root, env: { ...this.env, MOUSSE_CLI: '1' }, log: (text) => ((said += text), this.log(text)) })
     await until('the desktop service starts', 45_000, () => {
       if (said.includes('MMS running')) return true
       if (!this.service.running()) throw new Failed('the desktop service ended while starting')
     })
+  }
+
+  /** One start and stop of the app's service makes its profile. Gives the folder its Groups live in. */
+  async makeProfile() {
+    await this.startService()
     await this.service.stop(10_000)
     const file = join(this.data, 'installation.json')
     if (!existsSync(file)) throw new Failed('the desktop service made no profile')
@@ -65,46 +72,37 @@ export class Desktop {
   }
 
   async start() {
-    let said = ''
-    this.app = own(
-      electron,
-      [join(root, 'scripts/groups-bench/desktop-main.mjs'), '--ozone-platform=headless', '--ozone-override-screen-size=1280,860', '--password-store=basic', '--remote-debugging-port=0'],
-      { cwd: root, env: this.env, log: (text) => ((said += text), this.log(text)) }
-    )
-    const port = await until('the desktop app starts', 45_000, () => {
-      if (!this.app.running()) throw new Failed('the desktop app ended while starting')
-      return /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(said)?.[1]
-    })
-    const page = await until('the desktop window opens', 45_000, async () => {
-      const pages = await (await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(2000) })).json()
-      return pages.find((target) => target.type === 'page' && target.url.endsWith('/renderer/index.html'))
-    })
-    this.socket = new WebSocket(page.webSocketDebuggerUrl)
+    await this.startService()
     this.waiting = new Map()
     this.next = 0
-    this.socket.onmessage = ({ data }) => {
-      const reply = JSON.parse(data)
+    this.app = own(electron, [entry, '--ozone-platform=headless', '--ozone-override-screen-size=1280,860', '--password-store=basic'], {
+      cwd: root,
+      // The app's own switch for a service that somebody else runs: it connects to that one and never starts another.
+      env: { ...this.env, MOUSSE_DEV_MANAGED_DAEMON: '1' },
+      log: this.log,
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc']
+    })
+    this.app.child.on('message', (reply) => {
       this.waiting.get(reply.id)?.(reply)
       this.waiting.delete(reply.id)
-    }
-    const open = new Promise((done, fail) => {
-      this.socket.onopen = () => done(true)
-      this.socket.onerror = () => fail(new Failed('the desktop window did not answer'))
     })
-    if (!(await within(open, 15_000))) throw new Failed('the desktop window did not answer')
+    await until('the desktop window shows the app', 60_000, async () => {
+      if (!this.app.running()) throw new Failed('the desktop app ended while starting')
+      return (await this.js(`!!document.querySelector('#root')?.children.length`)) || undefined
+    })
     await this.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
-    await until('the desktop window shows the app', 45_000, async () => (await this.js(`!!document.querySelector('#root')?.children.length`)) || undefined)
   }
 
+  /** One DevTools command to the window, through the pipe between the bench and its child (desktop-main.mjs). */
   async send(method, params = {}) {
-    if (this.socket?.readyState !== WebSocket.OPEN) throw new Error('the desktop window is not open')
+    if (!this.app?.child.connected) throw new Error('the desktop window is not open')
     const id = ++this.next
     const answer = new Promise((done) => this.waiting.set(id, done))
-    this.socket.send(JSON.stringify({ id, method, params }))
+    this.app.child.send({ id, method, params }, () => {})
     const reply = await within(answer, 15_000)
     this.waiting.delete(id)
     if (!reply) throw new Error(`the desktop window did not answer ${method}`)
-    if (reply.error) throw new Error(`${method}: ${reply.error.message}`)
+    if (reply.error) throw new Error(`${method}: ${reply.error}`)
     return reply.result
   }
 
@@ -173,28 +171,12 @@ export class Desktop {
     writeFileSync(path, Buffer.from(data, 'base64'))
   }
 
+  /** The app first, which would miss its service. */
   async stop() {
-    this.socket?.close()
-    await this.service?.stop(10_000)
-    if (!this.app) return
-    await this.app.stop(10_000)
-    // The app leaves its service running on purpose, as it does for a person who closes the window. It is the only one
-    // that can hold this run's own home, and its command line asks that one to stop. An app cut off while it started
-    // may have a service that is not there to ask yet, so "not running" is asked twice.
-    if (!(await this.stopService())) {
-      await sleep(3000)
-      await this.stopService()
-    }
-  }
-
-  /** Whether there was a service to stop in this run's home. Fails when there is one and it does not stop. */
-  async stopService() {
     try {
-      await this.tools.run(process.execPath, [cli, 'service', 'stop', '--home', this.data], { env: this.env, timeout: 45_000 })
-      return true
-    } catch (error) {
-      if (error.message.includes('MMS is not running.')) return false
-      throw error
+      await this.app?.stop(10_000)
+    } finally {
+      await this.service?.stop(10_000)
     }
   }
 }

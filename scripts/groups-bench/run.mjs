@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, relative } from 'node:path'
-import { needSpace, preparedBuilds, revision, root, work } from './builds.mjs'
+import { needSpace, preparedBuilds, revision, root, withBuilds, work } from './builds.mjs'
 import { Desktop } from './desktop.mjs'
 import { addDevice, NativeDevice } from './device.mjs'
 import { checkCancelled, Failed, Missing, plainEnv, run as call } from './lib.mjs'
@@ -38,12 +38,17 @@ async function prerequisites({ avd }) {
   return { ...builds, sdk, avd: avd ?? avds[0] }
 }
 
-export async function runBench({ fault, avd }) {
-  if (fault && !FAULTS[fault]) throw new Missing(`--fault takes ${Object.keys(FAULTS).join(' or ')}`)
+export function runBench({ fault, avd }) {
+  if (fault !== undefined && !Object.hasOwn(FAULTS, fault)) throw new Missing(`--fault takes ${Object.keys(FAULTS).join(' or ')}`)
+  // From before the builds are checked until everything that uses them is gone.
+  return withBuilds('use', () => bench({ fault, avd }))
+}
+
+async function bench({ fault, avd }) {
   const needs = await prerequisites({ avd })
   const id = randomBytes(3).toString('hex')
   const started = new Date()
-  const bench = await revision(root)
+  const tested = { bench: await revision(root), ...needs.builds }
   // From here on Ctrl+C ends the run in order, with a report.
   const ending = new AbortController()
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => ending.abort(new Failed('interrupted')))
@@ -57,7 +62,7 @@ export async function runBench({ fault, avd }) {
   const report = {
     version: 1, run: id, result: 'failed', fault: fault ?? null, started: started.toISOString(), seconds: 0,
     problem: null, messages: null,
-    tested: { bench, ...needs.builds }, android: { avd: needs.avd, version: null },
+    tested, android: { avd: needs.avd, version: null },
     people: { Mina: ['desktop app', 'second device: native client, no app'], Jo: ['Android debug app'] },
     steps: [], record: [], cleanedUp: false
   }

@@ -22,8 +22,8 @@ async function main(argv) {
   }
   const { values, positionals } = options
   if (values.help) return console.log(USAGE)
-  const taken = { prepare: ['phone', 'only'], run: ['fault', 'avd'] }[positionals[0]]
-  if (!taken || positionals.length > 1 || Object.keys(values).some((name) => !taken.includes(name))) throw new Missing(USAGE)
+  const taken = new Map([['prepare', ['phone', 'only']], ['run', ['fault', 'avd']]]).get(positionals[0])
+  if (!taken || positionals.length > 1 || Object.entries(values).some(([name, value]) => !taken.includes(name) || !value)) throw new Missing(USAGE)
   if (process.platform !== 'linux' || process.arch !== 'x64') throw new Missing('the bench runs on Linux on x86-64 only')
   if (positionals[0] === 'prepare') {
     const { PARTS, prepare } = await import('./groups-bench/builds.mjs')

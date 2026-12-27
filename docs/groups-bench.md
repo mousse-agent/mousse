@@ -82,16 +82,20 @@ If no check notices the fault, the run fails and says that.
 
 Every run has its own temporary folder, server, keys, ports, Mousse home and emulator. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display.
 
-- **The emulator** starts read-only, so nothing is written to your AVD. adb knows an emulator only by its port, which another one may take later. So before every command the bench checks that its own emulator still runs, that this very process is what listens on the port, and that it answers with the run's name. If not, no command goes out: nothing is installed, tapped, photographed or stopped.
+- **The emulator** starts read-only, so nothing is written to your AVD. adb knows an emulator only by its port, which another one may take later. So before every command the bench checks that its own emulator still runs, that this very process is what listens on the port, and that it answers with the run's name. If not, no command goes out: nothing is installed, tapped, photographed or stopped. The command then goes to adb's connection to that emulator, not to its name, so another one that takes the port at that very moment gets nothing either. If adb loses the connection, the run fails.
 - **At most three emulators** run, everyone's counted. Benches that start together take turns to count and start. If another tool starts one at the same moment, the bench ends its own again.
-- **At the end**, also after a failure, Ctrl+C or 12 minutes, the run first stops its own work, so nothing more is installed or started. Then it ends the programs it started, each as its own child with the helpers in its process group, and asks the background service in its own Mousse home to stop. It never looks for programs by name or folder, so a shell or log viewer you have open there stays. Every part has a time limit. If something does not end, the run fails, the report names it, and the folder stays for you to look at.
+- **The desktop app's service** is started by the bench, with the program and entry the app itself would use, and the app is told to use a running one (`MOUSSE_DEV_MANAGED_DAEMON`). The app would start it detached, and one cut off while it starts could not be found again.
+- **The window** takes the bench's clicks and keys over a pipe between the two processes. No debugging port is opened that something else on this computer could use.
+- **The builds** cannot be prepared while a run of this checkout uses them, and a run does not start while they are being prepared: the second ends with status 2. Several runs may share them. Other checkouts are not affected.
+- **At the end**, also after a failure, Ctrl+C or 12 minutes, the run first stops its own work, so nothing more is installed or started. Then it ends the programs it started, each as its own child with the helpers in its process group. It never looks for programs by name or folder, so a shell or log viewer you have open there stays. Every part has a time limit. If something does not end, the run fails, the report names it, and the folder stays for you to look at.
 
-If the bench itself is killed (`kill -9`), the server, the app and the emulator end with it, but its folder `groups-bench-<run>-…` stays in the temporary folder with the emulator's throwaway layer (some hundred MB), and the service the desktop app started may still run in it.
+If the bench itself is killed (`kill -9`), the server, the app with its service and the emulator end with it, but its folder `groups-bench-<run>-…` stays in the temporary folder with the emulator's throwaway layer (some hundred MB).
 
 ## What it does not show
 
 - **The phone has no live updates on a private server yet.** The bench opens the channel again to see what is new, as a person has to.
 - The Group and its people are made with the server's command line, not in the apps. Neither app can invite someone to a server on loopback.
+- The app finds its background service running. That it can start the service itself is not shown.
 - The second device proves the server and the client library, not what an app shows.
 - Debug and unpackaged builds, one emulator, one computer. Nothing here says how it behaves on a real phone or network, on iOS, macOS or Windows, or how fast it is.
 - The managed (Plus) server, an interrupted send, a lost answer, several Groups at once and load are the next steps of [#4262](https://github.com/mousse-agent/mousse/issues/4262).

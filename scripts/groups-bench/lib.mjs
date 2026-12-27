@@ -5,6 +5,7 @@ import { execFile, spawn } from 'node:child_process'
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { promisify } from 'node:util'
+import { groupAlive } from '../../src/mms/bots/supervisor/processScope.ts'
 
 /** Something this computer needs first. The run did not happen: exit status 2. */
 export class Missing extends Error {}
@@ -99,9 +100,10 @@ export function own(program, args, { log, stdio = ['ignore', 'pipe', 'pipe'], ..
   for (const stream of [child.stdout, child.stderr]) if (log) stream?.on('data', (data) => log(String(data)))
   const ended = new Promise((resolve) => child.once('close', resolve))
   const running = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null
-  // Whether anything of the group is left. While something is, the kernel gives its number to nobody else; once nothing
-  // is, `gone` stays true and the number is never used again.
+  // While anything of the group is left, even a dead helper nobody has collected, the kernel gives its number to nobody
+  // else. Once nothing is, `gone` stays true and the number is never used again.
   let gone = child.pid === undefined
+  let watch
   const signal = (name) => {
     if (gone) return
     try {
@@ -109,30 +111,38 @@ export function own(program, args, { log, stdio = ['ignore', 'pipe', 'pipe'], ..
     } catch (error) {
       if (error.code === 'ESRCH') gone = true
     }
+    if (gone) clearInterval(watch)
   }
-  const allGone = gone || new Promise((resolve) => {
-    const look = () => {
-      signal(0)
-      if (gone) resolve(true)
-      else setTimeout(look, 50)
-    }
-    child.once('exit', (code, by) => {
-      log?.(`\nended: ${by ?? 'status ' + code}\n`)
-      look()
-    })
+  child.once('exit', (code, by) => {
+    log?.(`\nended: ${by ?? 'status ' + code}\n`)
+    signal(0)
+    if (!gone) watch = setInterval(signal, 50, 0).unref()
   })
+  /** Whether everything of the group has ended within `ms`. A dead helper that nobody has collected has ended. */
+  const allEnded = async (ms) => {
+    for (const end = Date.now() + ms; ; await sleep(50)) {
+      if (gone || (!running() && !(await groupAlive(child.pid)))) return true
+      if (Date.now() >= end) return false
+    }
+  }
+  let stopping
   return {
     child,
     ended,
     running,
     /** Asks it to end and gives it and its helpers `ms`, then ends what is left of them. Fails if something still runs. */
     stop: (ms = 5000) =>
-      uncut(async () => {
-        if (running()) child.kill('SIGTERM')
-        if (await within(allGone, ms)) return
-        signal('SIGKILL')
-        if (!(await within(allGone, 5000))) throw new Failed(`${program.split('/').at(-1)} did not end`)
-      })
+      (stopping ??= uncut(async () => {
+        try {
+          if (running()) child.kill('SIGTERM')
+          if (await allEnded(ms)) return
+          signal('SIGKILL')
+          if (!(await allEnded(5000))) throw new Failed(`${program.split('/').at(-1)} did not end`)
+        } finally {
+          // Nothing looks at the number any more, so nothing may signal it either: `stop` runs once.
+          clearInterval(watch)
+        }
+      }))
   }
 }
 
@@ -170,6 +180,18 @@ export const turn = (name, ms) =>
     checkCancelled()
     throw new Missing(error.message)
   })
+
+/**
+ * Holds `file` until the function it gives is called. Any number can hold it `shared`, or one alone. When that is not
+ * possible now, it is `Missing` with `busy`. The kernel frees it when the bench ends, however that is.
+ */
+export async function hold(file, { shared, busy }) {
+  const holder = own('/usr/bin/flock', ['--no-fork', '--nonblock', shared ? '--shared' : '--exclusive', file, '/bin/sh', '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] })
+  const held = new Promise((resolve) => holder.child.stdout.once('data', () => resolve(true)))
+  if (await within(Promise.race([held, holder.ended]), 10_000) === true) return () => holder.stop()
+  await holder.stop()
+  throw new Missing(holder.child.exitCode === 1 ? busy : 'flock and setpriv (util-linux) are needed')
+}
 
 /** Whether nothing listens on a loopback port. */
 export const portFree = (port) =>

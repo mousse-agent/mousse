@@ -4,8 +4,8 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { Failed, Missing, run } from './lib.mjs'
+import { dirname, join, resolve } from 'node:path'
+import { Failed, hold, Missing, run } from './lib.mjs'
 import { findSdk } from './phone.mjs'
 
 export const root = resolve(import.meta.dirname, '../..')
@@ -68,6 +68,20 @@ export function disagreeing(builds, pinned) {
   )
 }
 
+/**
+ * Runs `act` while the builds of this checkout stay as they are (`use`, any number at once) or belong to it alone
+ * (`change`). Another checkout has its own.
+ */
+export async function withBuilds(how, act, file = join(work, 'builds.lock')) {
+  mkdirSync(dirname(file), { recursive: true })
+  const release = await hold(file, { shared: how === 'use', busy: how === 'use' ? 'the builds are being prepared; run again when that is done' : 'a bench of this checkout is using the builds; prepare again when it is done' })
+  try {
+    return await act()
+  } finally {
+    await release()
+  }
+}
+
 const read = () => (existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : {})
 
 /** The prepared builds and where they are. Throws `Missing` with everything that has to be prepared first. */
@@ -87,7 +101,9 @@ export function needSpace(path, gigabytes) {
 }
 
 /** Builds the named parts one after the other, each with its log, and writes down what they came from. */
-export async function prepare({ parts, phone: given }) {
+export const prepare = (options) => withBuilds('change', () => build(options))
+
+async function build({ parts, phone: given }) {
   needSpace(root, 20)
   needSpace(tmpdir(), 8)
   const phone = given && resolve(given)
@@ -115,8 +131,10 @@ export async function prepare({ parts, phone: given }) {
     process.stdout.write(`${part} ... `)
     const log = join(folder, part + '.log')
     writeFileSync(log, '')
-    const source = await make[part]({ env, phone, log })
-    writeFileSync(manifest, JSON.stringify({ ...read(), [part]: { ...source, sha256: hashOf(files[part]) } }, null, 2) + '\n')
+    const note = (build) => writeFileSync(manifest, JSON.stringify({ ...read(), [part]: build }, null, 2) + '\n')
+    // Not prepared until it is done: a build cut off halfway may still be writing.
+    note(undefined)
+    note({ ...(await make[part]({ env, phone, log })), sha256: hashOf(files[part]) })
     console.log(`${Math.round((Date.now() - started) / 1000)} s`)
   }
 }
