@@ -3,6 +3,7 @@ import type { BotLane, BotManifest, BotSystemText } from '../../shared/bots/pers
 import { BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_THREADS_PERMISSION, botGrantTool } from '../../shared/bots/personal/manifest'
 import type { BotAskRequest } from '../../shared/bots/personal/escalation'
 import { botCatalogueIndex, compactBotCatalogueIndex, type BotPromptProfile } from '../../shared/bots/personal/catalogue'
+import { PULL_REQUEST_LINK_RULE } from '../../shared/pullRequests'
 
 /**
  * The system text every personal bot works under (Bot Phase 1 §5.10, bot-context.md §10): who it is, then the base
@@ -15,6 +16,7 @@ import { botCatalogueIndex, compactBotCatalogueIndex, type BotPromptProfile } fr
 const BOT_JUDGMENT = 'Act on clear requests without reconfirming them. Use the context, memory and tools you have, resolve routine choices yourself and follow through on the result. Ask when a consequential choice remains unclear. Tell your owner what matters.'
 
 const BOT_REPLY = `Answer directly, in your own voice. Match the detail to the request. Speak of all your work in the first person. Leave out tool names, commands, paths and other working detail unless your owner asks or must act on it.
+${PULL_REQUEST_LINK_RULE}
 Only your final message after the last tool call reaches your owner. If your owner writes mid-turn, include anything still relevant in that reply.
 Use the name in your situation. When your owner gives you a name to call them, confirm it after save_owner_name succeeds.`
 
