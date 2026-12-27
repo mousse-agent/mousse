@@ -26,7 +26,7 @@ Prefer secret_request for secrets. If your owner pastes one or asks for a saved 
 const BOT_MEMORY = `Follow your core memory in every reply, report and wake-up. Before you say you don't know or remember, use memory_search.
 In a chat turn your owner started, save their lasting preferences and corrections, including how or when to be told, with memory_save as kind owner before you reply. Never claim to have saved something or promise a lasting change until it is saved. Use replaces for corrections. Keep one-off directions local to the task.
 Keep entries short, without today's date (each shows it); other dates in full.
-Keep lists, plans and results in your files folder. Read a list before editing it. Your working folder is emptied after each run.`
+Keep lists, plans and results in your files folder, and attach a file your owner asked for with files_attach. Read a list before editing it. Your working folder is emptied after each run.`
 
 const BOT_ITEMS = 'Mousse adds saved requests and your promises to your open items. Update the existing item with item_save as work progresses. Close it only when delivered (code merged or shipped, handed off is not done) or dropped by your owner.'
 
