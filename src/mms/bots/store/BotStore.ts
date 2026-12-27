@@ -1087,6 +1087,9 @@ export interface BotDispatchRow {
   prompt: {
     /** Work whose idle private conversation this first dispatch took over. */
     continuedFrom?: string
+    continuedRun?: string
+    /** Access, instructions and model at the start of this private turn. Absent on older turns. */
+    workerScope?: string
     text: string
     /** Stored updates are told only after model output or a completed dispatch. */
     workTold?: 'pending' | 'output' | 'completed'
@@ -1960,6 +1963,32 @@ export class BotStore {
   /** The bot's activations recorded on a work thread that have not ended: at most its holder. */
   unfinishedWorkOn(botId: string, threadId: string): string[] {
     return this.all("SELECT id FROM bot_activations WHERE bot_id = ? AND status NOT IN ('done', 'failed', 'cancelled') AND thread_id = ?", botId, threadId).map((row) => String(row.id))
+  }
+
+  /** The pilot only takes over work whose side effects and continuations are known to be settled. */
+  workerSettled(id: string): boolean {
+    return !this.unknownCalls(id).length && !this.unreadWorkNotes(id).length && !this.unreadWorkWaits(id).length &&
+      !this.get(`SELECT 1 FROM bot_activations a WHERE a.id = ? AND (
+        EXISTS (SELECT 1 FROM bot_dispatches WHERE activation_id = a.id AND
+          (kind = 'consult' OR ended_at IS NULL OR settled_by IS NULL OR run_id IS NULL OR (child_group IS NOT NULL AND exit_at IS NULL)))
+        OR EXISTS (SELECT 1 FROM bot_spend_reservations WHERE activation_id = a.id AND settled_at IS NULL)
+        OR EXISTS (SELECT 1 FROM bot_overlays WHERE activation_id = a.id)
+        OR EXISTS (SELECT 1 FROM bot_actions WHERE activation_id = a.id AND status IN ('open','approved','running','uncertain'))
+        OR EXISTS (SELECT 1 FROM bot_escalations WHERE activation_id = a.id AND status IN ('open','allowed_once'))
+        OR EXISTS (SELECT 1 FROM bot_questions WHERE activation_id = a.id AND (status = 'open' OR (status IN ('answered','defaulted') AND read_at IS NULL)))
+        OR EXISTS (SELECT 1 FROM bot_reminders WHERE work_id = a.id AND status = 'waiting')
+        OR EXISTS (SELECT 1 FROM bot_subagent_runs WHERE activation_id = a.id)
+        OR EXISTS (SELECT 1 FROM bot_jobs WHERE activation_id = a.id AND ended_at IS NULL)
+        OR EXISTS (SELECT 1 FROM bot_owner_ask_launches WHERE (activation_id = a.id OR work_id = a.id) AND state IN ('reserved','uncertain'))
+        OR EXISTS (SELECT 1 FROM bot_activations child WHERE child.bot_id = a.bot_id AND child.lane = 'run'
+          AND child.status NOT IN ('done','failed','cancelled') AND json_extract(child.trigger_json, '$.from') = a.id)
+      )`, id)
+  }
+
+  /** In the transaction that records the successor and its first dispatch. Never rewrite a dispatch's run binding. */
+  claimWorker(botId: string, threadId: string, previous: string, next: string): boolean {
+    return this.run(`UPDATE bot_threads SET activation_id = ? WHERE thread_id = ? AND bot_id = ?
+      AND role = 'activation' AND activation_id = ?`, next, threadId, botId, previous) === 1
   }
 
   /** The bot's notices thread (`NOTICES_THREAD_KEY`), once its first notice turn made it. */

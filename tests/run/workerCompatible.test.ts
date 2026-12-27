@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { BotTurnPayload, PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import { botFixture, createBot, start, flush } from '../bots/botFixture'
+import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
 import { starterManifest } from '../../src/mms/bots/chat/projection'
 import { botManifestDigest, compileBotThread } from '../../src/mms/bots/grants/compile'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
@@ -59,7 +61,7 @@ const prepared = (payload: BotTurnPayload): PreparedBotTurn => {
 }
 
 const boot = () => {
-  pi = piAdapter(() => 'The cordless one.')
+  pi = piAdapter(() => 'The cordless one.\n[ASK_COMPLETE]')
   claude = claudeAdapter(() => 'Another answer.')
   const runtime = { identity: async () => account, subjectUnsure: (subject: string) => subject === 'guess', signOut: async () => {}, notSignedIn: () => notSignedIn }
   const caps = { botControl: 'exact', toolControl: 'exact', budgets: 'hard', spendLimits: 'reserved', runtime } as const
@@ -116,6 +118,65 @@ afterEach(async () => {
   else process.env.MOUSSE_HOME = previousHome
   rmSync(home, { recursive: true, force: true })
   vi.restoreAllMocks()
+})
+
+it('admits and runs a second saved ask through the bot, journal, orchestrator and gateway together', async () => {
+  const f = botFixture()
+  try {
+    f.host.threads.ensureExecutionThread = (key, name, project, ownership) => d.store.ensureExecutionThread(key, name, project, ownership, { botOwned: true })
+    const { memory, journal, pack } = createProfileBotMemory({
+      memory: { db: f.store.db, clock: () => f.clock.now, log: () => {} },
+      activations: f.store,
+      journal: {
+        asksFirstEnabled: () => true, readThread: id => d.store.loadThreadData(id),
+        transcriptStamp: id => d.store.transcriptStamp(id), listThreads: () => []
+      }
+    })
+    f.host.ownerAskMemory = memory
+    await f.bots.reconcileOnStartup()
+    const { botId } = await createBot(f, { reply: 'Hi.' })
+    f.host.workerPilot = botId
+    const { message } = await f.bots.service.chatSend({ botId, text: 'Compare drills and check the top choice.', clientRequestId: 'drills' })
+    const from = message.activationId!
+    const { payload } = await start(f, from)
+    memory.append({ botId, activationId: from, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:' + message.id, text: message.text })
+    const asks = f.bots.tools.ownerAsks!
+    const [first, second] = asks.save(botId, from, ['Compare drills.', 'Check the top choice.'], memory)
+    f.candidates[0] = SELECTION
+    f.host.runs = () => d.engine
+    f.host.journal = journal
+    f.host.context = pack
+    f.host.workerIdle = input => d.orch.workerIdle(input)
+    f.host.workerCompatible = input => d.orch.workerCompatible(input)
+    Object.assign(pi, { threadQuiet: () => true })
+    d.orch.setBotThreads(f.bots)
+    d.engine.setBotPort(f.bots)
+    d.orch.setBotDispatcher(f.bots)
+    const launch = async (ask: string, brief: string, worker?: string) => {
+      const request = { title: brief, brief, ...(worker ? { worker } : {}) }
+      const receipt = asks.reserve(botId, from, payload.threadId, { kind: 'work', destination: 'bot', ask, payload: request })!
+      const result = await f.bots.tools.work.start(botId, from, { ...request, key: receipt.key })
+      asks.settle(botId, from, receipt, { workId: result.workId })
+      const dispatch = f.store.lastMainDispatch(result.workId)!
+      d.orch.notifyEffects()
+      await waitFor(() => f.store.activation(result.workId)?.status !== 'running', brief)
+      await flush()
+      expect(d.engine.getRun(dispatch.runId!)?.outcome?.error).toBeUndefined()
+      expect(f.store.activation(result.workId)?.status).toBe('done')
+      return { ...result, dispatch }
+    }
+    const a = await launch(first!.ask, 'Compare drills.')
+    const { threadId, runId } = a.dispatch
+    await waitFor(() => d.orch.workerIdle({ botId, threadId, homeThreadId: payload.threadId, runId: runId! }), 'idle after A')
+    expect(journal.workerCaptured?.({ botId, threadId, activationId: a.workId })).toMatchObject({ runId })
+    const b = await launch(second!.ask, 'Check the top choice.', a.workId)
+    expect(b.worker).toBe(a.workId)
+    expect(b.dispatch.threadId).toBe(threadId)
+    expect(pi.turns[1]?.priorHistory).toContain('The cordless one.')
+    expect(pi.turns[1]?.cwd).not.toBe(pi.turns[0]?.cwd)
+  } finally {
+    f.close()
+  }
 })
 
 it('new work goes on in the thread on the same proven account, with its history and a scratch folder of its own', async () => {

@@ -6,7 +6,7 @@ import { botItem, saveBotItem } from '../../src/mms/bots/memory/items'
 import { decideReview, pendingReviews } from '../../src/mms/bots/memory/itemReviews'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { compactDeclaration } from '../../src/mms/run/mcp/appTools/botCompactSchemas'
-import { botFixture, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
+import { botFixture, createBot, finish, flush, payloadOf, runDispatch, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -24,12 +24,12 @@ beforeEach(async () => {
 })
 afterEach(() => f.close())
 
-async function chat() {
+async function chat(...more: string[]) {
   const { message } = await f.bots.service.chatSend({ botId, text: 'Compare vacuums; use my named model when asked.', clientRequestId: randomUUID() })
   const activationId = message.activationId!
   memory.append({ botId, activationId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:' + message.id, text: message.text })
-  const [first, second] = f.bots.tools.ownerAsks!.save(botId, activationId, [request.brief, 'Do a second comparison.'], memory)
-  return { message, ...(await start(f, activationId)), ask: first!.ask, otherAsk: second!.ask, item: first!.item, otherItem: second!.item }
+  const [first, second, third] = f.bots.tools.ownerAsks!.save(botId, activationId, [request.brief, 'Do a second comparison.', ...more], memory)
+  return { message, ...(await start(f, activationId)), ask: first!.ask, thirdAsk: third?.ask, otherAsk: second!.ask, item: first!.item, otherItem: second!.item }
 }
 
 function caller(turn: Awaited<ReturnType<typeof start>> & { ask?: string }, ask = turn.ask) {
@@ -126,6 +126,151 @@ describe('bot work through thread_create in the production registry', () => {
     const next = await start(f, turn.message.activationId!, dispatch.n)
     expect((await caller(next, turn.ask)()).runId).toBe(retry.runId)
     expect(f.store.listActivations(botId).filter((row) => row.trigger.kind === 'work')).toHaveLength(2)
+  })
+})
+
+describe('private worker admission', () => {
+  async function available(...more: string[]) {
+    f.host.workerPilot = botId
+    f.host.workerIdle = () => true
+    f.host.workerCompatible = () => true
+    f.host.journal!.workerCaptured = ({ threadId, activationId }) => {
+      const last = f.store.lastMainDispatch(activationId)
+      return last?.runId ? { threadId, activationId, runId: last.runId, n: last.n } : undefined
+    }
+    const turn = await chat(...more)
+    const call = caller(turn)
+    const prior = (await call()).workId
+    const a = await start(f, prior)
+    f.store.markReadOutside(prior)
+    await finish(f, a.payload, 'completed', { text: 'The Miele wins.\n[ASK_COMPLETE]' })
+    expect(botItem(memory, botId, turn.item)?.state).toBe('done')
+    const next = { ...request, ask: turn.otherAsk, worker: prior }
+    return { turn, call, prior, a, next }
+  }
+
+  it('hands off history once, preserving separate runs, scratch, outside provenance and replay', async () => {
+    const { call, prior, a, next } = await available()
+    const second = await call(next)
+    expect(second.worker).toBe(prior)
+    expect(second.workId).not.toBe(prior)
+    const b = await start(f, second.workId)
+    expect(b.payload.threadId).toBe(a.payload.threadId)
+    expect(b.payload.runId).not.toBe(a.payload.runId)
+    expect(b.prepared.history).toBe('thread')
+    expect(b.prepared.beforeBind!()).toHaveProperty('policy')
+    expect(a.prepared.beforeBind!()).toHaveProperty('refused')
+    expect(await f.bots.stopBotWork(a.payload, 'local')).toBe('changed')
+    expect(f.bots.noteBotWork(a.payload, 'Earlier job only.', {})).toBe('changed')
+    expect(f.store.activation(second.workId)?.status).toBe('running')
+    expect(f.store.pendingWorkNotes(second.workId)).toEqual([])
+    expect(b.prepared.workerPredecessorRunId).toBe(a.payload.runId)
+    expect(b.prepared.scratch).not.toBe(a.prepared.scratch)
+    expect(f.store.activation(second.workId)?.readOutside).toBe(true)
+    expect(f.store.dispatchByRun(a.payload.runId)?.activationId).toBe(prior)
+    expect(f.store.workThread(a.payload.threadId)?.activationId).toBe(second.workId)
+    expect(await call({ ...next, worker: 'fresh' })).toMatchObject({ workId: second.workId, worker: prior, replayed: true })
+  })
+
+  it('admits one of two competing asks and never changes either binding on replay', async () => {
+    const { turn, call, prior, a, next } = await available('Compare the warranty terms.')
+    const inputs = [next, { ...next, ask: turn.thirdAsk!, brief: 'Check the warranties.' }]
+    const results = await Promise.all(inputs.map((args) => call(args)))
+    expect(results.map((result) => result.worker).sort()).toEqual([prior, 'fresh'].sort())
+    const threads = results.map((result) => f.store.activation(result.workId)!.threadId)
+    expect(new Set(threads).size).toBe(2)
+    expect(threads).toContain(a.payload.threadId)
+    for (const [i, result] of results.entries()) {
+      const worker = await start(f, result.workId)
+      expect(worker.prepared.history).toBe(result.worker === prior ? 'thread' : 'none')
+      await finish(f, worker.payload, 'completed', { text: 'Comparison done.\n[ASK_COMPLETE]' })
+      expect(f.store.workThread(threads[i]!)?.activationId).toBe(result.workId)
+    }
+    f.runs.markTerminal(turn.payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
+    f.bots.close()
+    f.bots = new BotEngine(f.host)
+    await f.bots.reconcileOnStartup()
+    await flush()
+    const dispatch = f.store.lastMainDispatch(turn.payload.activationId)!
+    const replay = caller(await start(f, turn.payload.activationId, dispatch.n))
+    for (const [i, result] of results.entries()) {
+      expect(await replay(inputs[i])).toMatchObject({ workId: result.workId, worker: result.worker, replayed: true })
+      expect(f.store.activation(result.workId)?.threadId).toBe(threads[i])
+    }
+  })
+
+  it.each(['fresh', 'capturing', 'busy', 'account', 'forget', 'sandbox', 'unsettled', 'missing report', 'changed model'])('isolates the request when reuse is unsafe or unwanted (%s)', async (why) => {
+    const { call, prior, a, next } = await available()
+    if (why === 'fresh') next.worker = 'fresh'
+    if (why === 'capturing') f.host.journal!.workerCaptured = () => undefined
+    if (why === 'busy') f.host.workerIdle = () => false
+    if (why === 'account') f.host.workerCompatible = () => false
+    if (why === 'forget') f.store.db.transaction(() => f.store.endSessions(botId))
+    if (why === 'sandbox') f.store.run('UPDATE bot_sandbox SET revision = revision + 1 WHERE bot_id = ?', botId)
+    if (why === 'unsettled') f.store.run('UPDATE bot_dispatches SET child_group = 42, exit_at = NULL WHERE activation_id = ?', prior)
+    if (why === 'missing report') f.store.run('DELETE FROM bot_messages WHERE id = ?', `bm_${prior}_d1`)
+    if (why === 'changed model') f.candidates[0] = { ...pick, model: 'another/model' }
+    const second = await call(next)
+    expect(second.worker).toBe('fresh')
+    const b = await start(f, second.workId)
+    expect(b.payload.threadId).not.toBe(a.payload.threadId)
+    expect(b.prepared.history).toBe('none')
+    expect(f.store.workThread(a.payload.threadId)?.activationId).toBe(prior)
+  })
+
+  it('clears the predecessor if a Forget arrives after the claim but before the first start', async () => {
+    const { call, prior, next } = await available()
+    const second = await call(next)
+    expect(second.worker).toBe(prior)
+    const payload = payloadOf(f, second.workId)
+    f.store.db.transaction(() => f.store.endSessions(botId))
+    expect(f.bots.prepare(payload)).toMatchObject({ code: 'bot_session_ended' })
+    f.runs.markTerminal(payload.runId, 'cancelled', { error: 'bot_session_ended' })
+    f.bots.settle(payload, {})
+    await flush()
+    const b = await start(f, second.workId, 2)
+    expect(b.prepared.history).toBe('cleared')
+    expect(b.prepared.workerPredecessorRunId).toBeUndefined()
+    expect(f.cleared).toContain(b.payload.threadId)
+  })
+
+  it('offers the prior worker to a later owner message and checks availability again before admission', async () => {
+    const { turn, prior } = await available()
+    await finish(f, turn.payload, 'completed', { text: 'Done.' })
+    const preamble = vi.spyOn(f.host.context!, 'chatPreamble')
+    const later = await chat()
+    expect(preamble.mock.calls.at(-1)?.[0].work?.workers).toEqual([{ workId: prior, title: request.title }])
+    f.host.workerIdle = () => false
+    expect((await caller(later)({ ...request, worker: prior })).worker).toBe('fresh')
+  })
+
+  it('retains the original predecessor across another turn of the new request', async () => {
+    const { call, next, a } = await available()
+    const second = await call(next)
+    const b = await start(f, second.workId)
+    await finish(f, b.payload, 'failed', { outcome: { error: '[provider_turn_cap] Claude Code reached the most steps one turn may take.' } })
+    const again = await start(f, second.workId, 2)
+    expect(again.prepared.history).toBe('thread')
+    expect(again.prepared.workerPredecessorRunId).toBe(a.payload.runId)
+  })
+
+  it('rolls back a claim when the new dispatch cannot be journaled', async () => {
+    const { call, next, a, prior } = await available()
+    const held = vi.spyOn(f.store, 'claimWorker')
+    f.journalFails.append = true
+    await call(next)
+    expect(held).toHaveReturnedWith(true)
+    expect(f.store.workThread(a.payload.threadId)?.activationId).toBe(prior)
+    expect(f.store.workerRuns(botId, a.payload.threadId)?.map(run => run.activationId)).toEqual([prior])
+  })
+
+  it('rechecks local access during provider setup', async () => {
+    const { call, next } = await available()
+    const second = await call(next)
+    const b = await start(f, second.workId)
+    expect(b.prepared.beforeBind!()).toHaveProperty('policy')
+    f.store.run('UPDATE bot_sandbox SET revision = revision + 1 WHERE bot_id = ?', botId)
+    expect(b.prepared.beforeBind!()).toHaveProperty('refused')
   })
 })
 

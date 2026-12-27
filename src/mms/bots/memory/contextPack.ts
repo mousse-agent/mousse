@@ -548,10 +548,18 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       ...jobs.map((job) => entry(job.id, job.title, `${threadLink(job.threadId)}${job.ownerAsk ? `, ask ${job.ownerAsk}` : ''}`, jobStateWords(job.state),
         { at: job.updatedAt, waits: job.state === 'needs_input', also: job.request }))
     ], work)
-    if (!entries.length) return { text: 'Your work now: nothing running.', shown: new Set() }
+    // Only unused space goes to previous work. Never shorten a live entry to make a worker fit.
+    const withWorkers = (text: string): string => {
+      for (const worker of work?.workers ?? []) {
+        const next = `${text} Idle worker ${worker.workId} ("${excerpt(worker.title, 40)}").`
+        if (estimateTokens(next) <= budget) text = next
+      }
+      return text
+    }
+    if (!entries.length) return { text: withWorkers('Your work now: nothing running.'), shown: new Set() }
     const list = (lines: readonly string[], more = ''): string => `Your work now: ${lines.join('; ')}${more}.`
     const every = list(entries.map((one) => one.full))
-    if (estimateTokens(every) <= budget) return { text: every, shown: new Set(jobs.map((job) => job.id)) }
+    if (estimateTokens(every) <= budget) return { text: withWorkers(every), shown: new Set(jobs.map((job) => job.id)) }
     const where = [...(own.length ? ['thread_list with scope "bot_work"'] : []), ...(jobs.length ? ['thread_list'] : [])].join(' and ')
     let count = entries.length
     const text = () => list(entries.slice(0, count).map((one) => one.short), count < entries.length ? `; and ${entries.length - count} more (${where})` : '')
@@ -598,7 +606,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const pending = lines.slice(0, before).reduce((sum, fact) => sum + estimateTokens(fact.text) + 1, 0)
     const room = Math.max(WORK_VIEW_LEAST_TOKENS, Math.min(WORK_VIEW_TOKENS, BOT_CHAT_PACK_BUDGET.situation - pending))
     const view = chat ? workView(facts.work ?? [], work, room, (at) => agoLabel(at, now)) : undefined
-    const live = Boolean(facts.work?.length || work?.jobs.length)
+    const live = Boolean(facts.work?.length || work?.jobs.length || work?.workers?.length)
     // The custom slots' line and `extra` (the reactions) are bounded on their own: a full situation never pushes them out.
     const kept = withinBudget(lines.map((fact) => fact.text), BOT_CHAT_PACK_BUDGET.situation - (view ? estimateTokens(view.text) + 1 : 0)).length
     // Told on every turn while there is some: the owner's words may be about work that has not changed for many turns.

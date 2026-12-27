@@ -433,6 +433,8 @@ export type BotDispatchEnd = 'settled' | 'wall' | 'reload' | 'stopped' | 'failed
  * decides what a view too long for its budget shows first: nothing here targets or permits an action.
  */
 export interface BotChatWork {
+  /** Idle private workers offered only in the pilot owner's chat. */
+  workers?: readonly { workId: string; title: string }[]
   /** The bot's jobs on threads that still work or wait for a person. */
   jobs: readonly BotJob[]
   /** The work and jobs whose own message the owner replies to, by id. */

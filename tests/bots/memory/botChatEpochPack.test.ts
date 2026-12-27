@@ -184,6 +184,14 @@ describe('the work that goes on, on every private chat turn', () => {
     expect(estimateTokens(text.slice(text.indexOf('Situation:'), text.indexOf('</bot_memory>')))).toBeLessThanOrEqual(BOT_CHAT_PACK_BUDGET.situation)
   })
 
+  it('shows an idle worker with its full id only when the live list has room', () => {
+    const workers = [{ workId: act(22), title: 'Old quote' }]
+    const { packs } = setup()
+    const text = packs.chatWorkNow({ botId: 'ada', activationId: 'a1', work: pointed({ workers }) })
+    expect(line(text)).toContain(`Idle worker ${act(22)} ("Old quote")`)
+    expect(line(crowd({ workers }))).toBe(line(crowd()))
+  })
+
   it('a long list leaves room for what waits on the owner, and never says a fact it had no room for is gone', async () => {
     const question = '"Garden plan" waits for the owner\'s answer to your question "Hedge or fence?" [q_1].'
     expect(crowd({}, { questions: [question] })).toContain(question)

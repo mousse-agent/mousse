@@ -3376,11 +3376,95 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
 
+  /** The grant digest alone misses local file access, prompt edits and the owner's switches. */
+  private workerScope(row: BotActivationRow, definition: BotDefinition, selection: ProviderSelection): string | undefined {
+    if (this.host.workerPilot !== row.botId || row.provenance !== 'work' || row.trigger.kind !== 'work' ||
+        !row.trigger.managedAsk || row.trigger.starter === 'unknown' || row.modelOverride || row.trigger.slot) return undefined
+    const origin = this.store.activation(row.trigger.from)
+    const grant = this.store.activeGrant(row.botId)
+    if (!origin || origin.botId !== row.botId || !this.canChooseWorker(origin) || !grant || grant.digest !== row.grantDigest) return undefined
+    const defaults = this.defaultsOff(row.botId)
+    const grantId = this.store.get('SELECT grant_id FROM bot_grants WHERE bot_id = ? AND revoked_at IS NULL ORDER BY grant_id DESC LIMIT 1', row.botId)?.grant_id
+    return createHash('sha256').update(JSON.stringify([
+      row.botId, row.trigger.starter, row.revision, this.wordsNow(definition), grant.digest, grantId,
+      this.effectiveManifest(row, definition.permissions, grant.manifest), this.switchedOff(row.botId), defaults, [...defaults.servers].sort(),
+      this.store.fileAccess(row.botId), this.sandboxSetting(row.botId), this.filesFolder(row.botId),
+      selection.instanceId, selection.model, selection.effort, this.promptProfileOf(selection.instanceId)
+    ])).digest('hex')
+  }
+
+  private workerItem(row: BotActivationRow) {
+    const ask = row.trigger.kind === 'work' && row.trigger.managedAsk
+    if (!ask || !this.host.ownerAskMemory || this.ownerAsks.homeOf(ask) !== row.botId || this.ownerAsks.assignee(ask) !== row.botId) return
+    const key = this.ownerAsks.currentAttempt(ask)
+    if (!key || row.idempotencyKey !== `work:${key}`) return
+    const itemId = this.ownerAsks.item(row.botId, ask)
+    return itemId ? botItem(this.host.ownerAskMemory, row.botId, itemId) : undefined
+  }
+
+  /** A suggestion in the owner's work list confers no authority. Repeat all these checks in the claim transaction. */
+  private availableWorker(prior: BotActivationRow, homeThreadId: string, scope: string, selection: ProviderSelection) {
+    if (!prior.threadId || prior.status !== 'done' || !prior.endedAt || !prior.result || !readAskComplete(prior.result).complete) return
+    const { botId, threadId, id } = prior
+    const item = this.workerItem(prior)
+    if (item?.state !== 'done' || item.held) return
+    if (this.store.workThread(threadId)?.activationId !== id || this.store.unfinishedWorkOn(botId, threadId).length ||
+        this.live.has(id) || this.heldReport(prior) || !this.store.workerSettled(id) || this.watchers.list(botId).length ||
+        this.runner.bots().includes(botId) || this.store.openJobsOn(threadId).length) return
+    const last = this.store.lastMainDispatch(id)
+    const session = this.store.workerSession(botId, threadId)
+    if (!last?.runId || last.threadId !== threadId || last.outcome !== 'completed' || session?.activationId !== id || session.n !== last.n ||
+        !last.session || this.store.sessionEnded(botId, last.session) || this.pendingReplies.has(`${id}:${last.n}`) ||
+        !this.store.message(`bm_${id}_d${last.n}`)) return
+    const runs = this.host.runs()
+    if (!runs || runs.delegations.listForRootActivation(id).length) return
+    for (const dispatch of this.store.dispatches(id)) {
+      const run = dispatch.runId && runs.getRun(dispatch.runId)
+      if (!run || run.threadId !== threadId || run.status !== 'completed' || dispatch.prompt.workerScope !== scope ||
+          dispatch.policyDigest !== prior.grantDigest || this.receiptRun(dispatch.clientRequestId) !== run.runId ||
+          runs.tools.listForRun(run.runId).some(call => call.status === 'started' || call.status === 'outcome_unknown')) return
+    }
+    const capture = this.host.journal?.workerCaptured?.({ botId, threadId, activationId: id })
+    if (!capture || capture.activationId !== id || capture.threadId !== threadId || capture.n !== last.n || capture.runId !== last.runId ||
+        !this.host.workerIdle?.({ botId, threadId, homeThreadId, runId: last.runId }) ||
+        !this.host.workerCompatible?.({ threadId, runId: last.runId, selection })) return
+    return { threadId, prompt: { continuedFrom: id, continuedRun: last.runId, workerScope: scope } }
+  }
+
+  /** Transfer the exact holder inside the writer transaction that inserts the new start. */
+  private claimWorker(row: BotActivationRow, definition: BotDefinition, homeThreadId: string, selection: ProviderSelection) {
+    const { botId, trigger } = row
+    if (trigger.kind !== 'work' || !trigger.worker || !trigger.managedAsk) return
+    const prior = this.store.activation(trigger.worker)
+    if (!prior || prior.botId !== botId || prior.trigger.kind !== 'work' || prior.trigger.managedAsk === trigger.managedAsk ||
+        prior.grantDigest !== row.grantDigest || prior.revision !== row.revision || prior.trigger.starter !== trigger.starter) return
+    const item = this.workerItem(row)
+    const scope = this.workerScope(row, definition, selection)
+    if (!item || item.closedAt || !scope) return
+    const available = this.availableWorker(prior, homeThreadId, scope, selection)
+    if (!available || !this.store.claimWorker(botId, available.threadId, prior.id, row.id)) return
+    if (this.hasReadOutside(prior)) this.store.markReadOutside(row.id)
+    return available
+  }
+
+  private recentWorkers(row: BotActivationRow) {
+    if (!this.canChooseWorker(row) || !row.threadId) return []
+    const definition = this.host.definitions.revision(row.botId, row.revision)
+    if (!definition) return []
+    const home = row.threadId
+    return this.listWork(row.botId).recent.flatMap(({ workId, title }) => {
+      const prior = this.store.activation(workId)
+      if (!prior?.selection || prior.trigger.starter !== row.trigger.starter || prior.revision !== row.revision) return []
+      const scope = this.workerScope(prior, definition, prior.selection)
+      return scope && this.availableWorker(prior, home, scope, prior.selection) ? [{ workId, title }] : []
+    })
+  }
+
   /**
    * The activation's thread and scratch folder, its model and context pack, then its first
    * dispatch: the intent in `bots.db` first, then the run, receipt and `turn.start` in one run-DB
    * transaction. The owner's chat turns run on the bot's home thread, the notices' on its notices thread (`ChatSide`); a
-   * run gets a thread of its own.
+   * run gets a private thread, optionally continuing an eligible worker in the pilot.
    */
   private async startActivation(row: BotActivationRow): Promise<void> {
     try {
@@ -3390,11 +3474,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       let threadId = home
       if (row.lane === 'chat' && chatSideOf(row) === 'notices')
         threadId = this.ensureNotices(row.botId, definition.name, home)
-      if (row.lane === 'run') {
+      const candidate = row.trigger.kind === 'work' && row.trigger.worker && row.trigger.worker !== 'fresh' && this.host.workerPilot === row.botId
+      const grant = candidate && this.store.activeGrant(row.botId)
+      // Only a requested handoff needs the model before the dispatch exists. No claim spans this await.
+      let resolved = grant ? await this.resolveModel(row, definition, grant.manifest, turnModelOf(definition.main, row)) : undefined
+      if (candidate) {
+        const current = this.store.activation(row.id)
+        if (current?.status !== 'running' || this.store.dispatch(row.id, 1)) return
+        if (current.revision !== row.revision || current.grantDigest !== row.grantDigest || current.reloadPending) resolved = undefined
+        row = current
+      }
+      const fresh = () => {
         const title = `${definition.name}: ${summarise(row.trigger.input)}`.slice(0, 120)
         const thread = this.ensureBotThread(`bot:${row.botId}:act:${row.id}`, title, undefined, { parentTaskId: home })
         this.putThread({ threadId: thread.id, botId: row.botId, role: 'activation', key: definition.main.key, activationId: row.id })
-        threadId = thread.id
+        return thread.id
       }
       const own = join(this.store.directory, 'scratch', row.id)
       let scratch = this.scratchFor(row)
@@ -3406,8 +3500,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       mkdirSync(join(scratch, 'tmp'), { recursive: true, mode: 0o700 })
       mkdirSync(this.filesFolder(row.botId), { recursive: true, mode: 0o700 })
       const clientRequestId = `${row.id}:d1`
-      const still = this.recorded(row, () => {
-        if (!this.store.moveActivation(row.id, ['running'], 'running', { threadId, scratch })) return false
+      const recordStart = (continued?: Pick<BotDispatchRow['prompt'], 'continuedFrom' | 'continuedRun' | 'workerScope'>) => {
+        if (!this.store.moveActivation(row.id, ['running'], 'running', { threadId, scratch })) {
+          if (continued) throw new Error('The worker claim lost its destination.')
+          return false
+        }
         if (!this.store.dispatch(row.id, 1)) {
           // A run's request ends with what its last message is for: the report (bot-context.md §5.2). Work that waited
           // takes what the owner added meanwhile.
@@ -3425,7 +3522,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           // Work on a saved owner request says in its report whether it is all done (`postReply` closes the request).
           const managed = row.trigger.kind === 'work' && row.trigger.managedAsk ? `\n\n${ASK_COMPLETE_REPORT_LINE}` : ''
           const text = row.lane === 'run' ? `${row.trigger.input}${late}${notes ? `\n\n${notes.text}` : ''}\n\n${BOT_RUN_REPORT_LINE}${managed}` : `${batch?.input ?? this.turnInput(row)}${notes ? `\n\n${notes.text}` : ''}`
-          this.store.insertDispatch({ activationId: row.id, n: 1, kind: 'start', clientRequestId, threadId, prompt: { text, ...(notes && row.trigger.kind === 'work' ? { workDelivery: { answers: [], notes: notes.ids } } : {}), ...(batch?.merged.length ? { merged: batch.merged } : {}) }, policyDigest: row.grantDigest })
+          this.store.insertDispatch({ activationId: row.id, n: 1, kind: 'start', clientRequestId, threadId, prompt: { text, ...continued, ...(notes && row.trigger.kind === 'work' ? { workDelivery: { answers: [], notes: notes.ids } } : {}), ...(batch?.merged.length ? { merged: batch.merged } : {}) }, policyDigest: row.grantDigest })
           if (row.lane === 'run') this.journalInTx({
             botId: row.botId, kind: 'run_start', lane: 'run', activationId: row.id, threadId, sourceKey: `act:${row.id}:start`, who: 'mousse',
             text: row.trigger.input,
@@ -3433,13 +3530,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           })
         }
         return true
-      })
+      }
+      const selection = resolved && 'selection' in resolved ? resolved.selection : undefined
+      const shared = selection ? this.recorded(row, () => {
+        const claimed = this.claimWorker(row, definition, home, selection)
+        if (!claimed) return false
+        threadId = claimed.threadId
+        return recordStart(claimed.prompt)
+      }) : false
+      let still = shared
+      if (shared === false) {
+        if (row.lane === 'run') threadId = fresh()
+        still = this.recorded(row, () => recordStart())
+      }
       // Stopped (or its grant ended, or its journal failed) while its threads were made: no dispatch, no folder left.
       if (!still) {
         rmSync(scratch, { recursive: true, force: true })
         return
       }
-      await this.sendDispatch(this.store.activation(row.id)!, this.store.dispatch(row.id, 1)!)
+      await this.sendDispatch(this.store.activation(row.id)!, this.store.dispatch(row.id, 1)!, resolved)
     } catch (error) {
       const reason = error instanceof BotEngineError ? error.code : 'bot_start_failed'
       console.warn('bot activation could not start', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
@@ -3526,7 +3635,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * again after a usage limit or a reload), and its context pack. A problem
    * ends the activation with a stuck error in plain words.
    */
-  private async ready(row: BotActivationRow, dispatch: BotDispatchRow): Promise<boolean> {
+  private async ready(row: BotActivationRow, dispatch: BotDispatchRow, initial?: BotModelResolution): Promise<boolean> {
     // A consult uses its live main dispatch's model.
     if (dispatch.kind === 'consult') return true
     const definition = this.host.definitions.revision(row.botId, row.revision)
@@ -3544,7 +3653,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         this.usagePause(row, limit.until, limit.instanceId, turn)
         return false
       }
-      const resolved = await this.resolveModel(row, definition, grant.manifest, turn)
+      const resolved = initial ?? await this.resolveModel(row, definition, grant.manifest, turn)
       if ('problem' in resolved) {
         this.modelProblem(row, resolved, turn)
         return false
@@ -4338,7 +4447,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Work goes on in its thread's conversation only when that is proven to hold nothing forgotten since. Otherwise it
     // starts a new one, and is given what it was asked again from the records left (`workBrief`).
     const conversation = row.lane === 'run' ? this.store.workerSession(row.botId, dispatch.threadId) : undefined
-    const anew = row.lane === 'run' && dispatch.kind === 'continue' && !conversation && this.store.dispatches(row.id).some((earlier) => earlier.kind !== 'consult' && earlier.startedAt !== null)
+    const start = dispatch.kind === 'start' ? dispatch : this.store.dispatch(row.id, 1)
+    const scope = this.workerScope(row, definition, selection)
+    const shared = row.lane === 'run' && start?.prompt.continuedFrom && !this.store.sessionEnded(row.botId, start.session) ? start.prompt : undefined
+    const workerPredecessorRunId = shared?.continuedRun
+    // The orchestrator checks the account excluding this turn, whose binding does not exist until after beforeBind.
+    if (shared && (!workerPredecessorRunId || !scope || scope !== shared.workerScope || !conversation ||
+        (conversation.activationId !== row.id && (conversation.activationId !== shared.continuedFrom ||
+          this.store.dispatch(conversation.activationId, conversation.n)?.runId !== workerPredecessorRunId))))
+      return this.block(row, 'bot_worker_changed', 'The earlier worker’s conversation is no longer available for this request.')
+    // A Forget can end the inherited conversation before this work has started even one turn.
+    const anew = row.lane === 'run' && dispatch.kind === 'continue' && !conversation && this.store.mayHoldSession(row.botId, dispatch.threadId)
     if (anew) {
       try {
         if (!this.host.clearContext) throw new Error('the work\'s context cannot be cleared here')
@@ -4356,6 +4475,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         startedAt, remainingMs, remainingMs, startedAt, payload.runId, row.id, dispatch.n
       )
       if (changed) {
+        if (scope) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.workerScope', ?) WHERE activation_id = ? AND n = ?", scope, row.id, dispatch.n)
         if (row.lane === 'run') this.store.bindWorkerSession(row.botId, dispatch.session ?? this.store.sessionStamp(row.botId), { threadId: dispatch.threadId, activationId: row.id, n: dispatch.n, at: startedAt })
         this.store.run('UPDATE bot_counters SET active_ms = active_ms + ? WHERE activation_id = ?', remainingMs, row.id)
         // Carried/read is distinct from confirmed: late answers, Forget and compaction keep master's gates.
@@ -4453,7 +4573,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const preamble = preambleWith(pack) || undefined
     // The conversation the turn goes on in may be gone (the runtime's session lost, or replaced because what the owner
     // allows changed): the new one gets the whole pack, never only what was new.
-    const first = dispatch.kind === 'start' ? undefined : this.store.dispatch(row.id, 1)?.startedAt
+    const first = dispatch.kind === 'start' ? undefined : start?.startedAt
     // Never the thread's words from before its conversation was started anew.
     const began = first && row.lane === 'run' ? Math.max(first, conversation?.at ?? startedAt) : first
     const replaceChat = epoch && !cleared ? this.host.context?.chatReplaced : undefined
@@ -4470,7 +4590,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const meteredPreamble = [preamble, spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n') || undefined
     // What the turn costs and carries, kept with the dispatch (`bot_turn_usage`): measurements only.
     const meter = startTurnMeter({
-      row, n: dispatch.n, fresh: dispatch.kind === 'start' && (cleared || row.lane !== 'chat'), contextGen: epoch?.id ?? row.id, prompt,
+      row, n: dispatch.n, fresh: dispatch.kind === 'start' && !shared && (cleared || row.lane !== 'chat'), contextGen: epoch?.id ?? row.id, prompt,
       ...(told.instructions ? { instructions: told.instructions } : {}), ...(meteredPreamble ? { preamble: meteredPreamble } : {})
     }, {
       store: this.store, now: () => this.now(), ...(this.host.toolList ? { tools: () => this.host.toolList!(payload.threadId, payload.runId, selection.instanceId) } : {}),
@@ -4515,11 +4635,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       runtimeCounters: accounting.runtimeCounters,
       scratch,
       skills: compiled.permissions.skills,
-      history: anew ? 'cleared' : dispatch.kind === 'start' ? (cleared ? 'cleared' : epoch ? 'thread' : 'none') : 'thread',
+      history: anew || cleared ? 'cleared' : dispatch.kind === 'start' && !epoch && !shared ? 'none' : 'thread',
+      ...(workerPredecessorRunId ? { workerPredecessorRunId } : {}),
       lane: row.lane,
       // Its runtime is set up (that awaits) before it binds: something forgotten meanwhile still stops it.
       ...(row.lane === 'run' ? { beforeBind: () => {
         if (this.store.sessionEnded(row.botId, dispatch.session)) return refuse(SESSION_ENDED, SESSION_ENDED_TEXT)
+        if (shared && this.workerScope(row, definition, selection) !== scope)
+          return refuse('bot_worker_changed', 'The earlier worker’s access changed.')
         if (!this.holdsWorkerTurn(row, dispatch.n)) return refuse('bot_dispatch_unknown', 'This run no longer owns the work thread.')
         return { policy: compiled.policy }
       } } : {}),
@@ -4750,7 +4873,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private chatWork(row: BotActivationRow): BotChatWork {
     const jobs = this.store.openJobsOf(row.botId)
     const active = this.standingWork(row.botId)
-    if (!jobs.length && !active.length) return { jobs, replyTo: [], related: [], words: '', touched: {} }
+    const workers = this.recentWorkers(row)
+    if (!jobs.length && !active.length) return { jobs, workers, replyTo: [], related: [], words: '', touched: {} }
     const messages = this.store.all("SELECT text, reply_to FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' ORDER BY seq DESC", row.botId, row.id)
     const sources = messages.flatMap((message) => {
       const target = message.reply_to ? this.store.message(String(message.reply_to)) : undefined
@@ -4765,7 +4889,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       row.botId, ...active.map((work) => work.id)
     ) : []
     return {
-      jobs,
+      jobs, workers,
       replyTo: sources.map((id) => /^job:([^:]+)/.exec(this.store.activation(id)?.idempotencyKey ?? '')?.[1] ?? id),
       related: turns.filter((turn) => turn.from && roots.has(this.jobRoot(turn.from, memo))).map((turn) => turn.id),
       words: messages.map((message) => String(message.text)).join('\n'),
@@ -9294,9 +9418,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Sends a written dispatch: first its activation's model and context pack (`ready`), then its
    * run, receipt and `turn.start` in one run-DB transaction.
    */
-  private async sendDispatch(row: BotActivationRow, dispatch: BotDispatchRow): Promise<void> {
+  private async sendDispatch(row: BotActivationRow, dispatch: BotDispatchRow, initial?: BotModelResolution): Promise<void> {
     try {
-      if (!(await this.ready(row, dispatch))) return
+      if (!(await this.ready(row, dispatch, initial))) return
       const current = this.store.activation(row.id) ?? row
       // While the internet monitor finds the internet gone the dispatch is not sent: the activation waits, charged
       // nothing, and sends it once the monitor has it back. No turn checks the internet itself. A consult runs inside its
