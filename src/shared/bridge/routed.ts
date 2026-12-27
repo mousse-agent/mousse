@@ -1724,11 +1724,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: [
       'groups.bots.remove',
-      'groups.bots.list',
       'groups.bots.pending'
     ],
     reason:
-      'Bots in a Group are listed and removed through the profile’s own Groups client on the computer itself; only a local connection may call them.'
+      'Bots in a Group are removed through the profile’s own Groups client on the computer itself; only a local connection may call them.'
   },
   {
     methods: ['quickActions.get', 'quickActions.change'],

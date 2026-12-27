@@ -17,7 +17,7 @@ import type { VoiceLearningMethod } from './voiceLearning'
 import type { RolloutMethod } from './updateRollout'
 import type { PeopleMethod } from './people'
 
-export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.away' | 'groups.cached' | keyof import('./groups').GroupOwnBotCalls | HostedGroupMethod | WorkflowRunMethod
+export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.away' | 'groups.cached' | keyof import('./groups').GroupBotNotesCalls | HostedGroupMethod | WorkflowRunMethod
   | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeListsMethod | SpeechHostMethod | SpeechRemoteMethod
   | BotsPersonalV2Method | BotsElsewhereMethod | (typeof import('./bots/personal/remoteBrowser').REMOTE_THREAD_BROWSER_METHODS)[number] | BotMarkMethod | BotOfferMethod | BotGrantMethod
   | AutomationsMethod

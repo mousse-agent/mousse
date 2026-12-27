@@ -196,24 +196,19 @@ export const GROUP_EDIT_METHODS = [
   'groups.delete'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
 /**
- * What is left of members' own bots in a Group: reading which there are, and taking one or a waiting one out (mousse-spaces
+ * What is left of members' own bots in a Group: taking one or a waiting one out (mousse-spaces
  * #59 and #60, private server only). None can be added, and none answers.
  */
 export type GroupBotCalls = {
   'groups.bots.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
-  /** The bots this profile's client holds the key of. */
-  'groups.bots.list': [Group, Group & { bots: { botId: string; name: string }[] }]
   'groups.bots.pending': [Group, Group & { bots: { botId: string; name: string; ownerMemberId: string }[] }]
 }
 export const GROUP_BOT_METHODS = [
   'groups.bots.remove',
-  'groups.bots.list',
   'groups.bots.pending'
 ] as const satisfies readonly (keyof GroupBotCalls)[]
-/** MMS profile methods for the owner's own bots (local windows only). */
-export type GroupOwnBotCalls = {
-  /** Remove one of your own bots (one this profile runs). Moderators use `groups.bots.remove`. */
-  'groups.bots.own.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
+/** MMS profile methods for what this computer's bots noted in a Group (local windows only). */
+export type GroupBotNotesCalls = {
   /**
    * What this computer's bots noted of that Group while they answered there, for the account signed in now: how many
    * notes each keeps (null: they can't be read now, and can still be deleted). Without `account` it is not known whose
@@ -223,11 +218,10 @@ export type GroupOwnBotCalls = {
   /** Delete one bot's notes of that Group, of the `account` they were listed for: refused once another is signed in. */
   'groups.bots.notes.clear': [Group & { mousseBotId: string; account: string }, Record<string, never>]
 }
-export const GROUP_OWN_BOT_METHODS = [
-  'groups.bots.own.remove',
+export const GROUP_BOT_NOTES_METHODS = [
   'groups.bots.notes',
   'groups.bots.notes.clear'
-] as const satisfies readonly (keyof GroupOwnBotCalls)[]
+] as const satisfies readonly (keyof GroupBotNotesCalls)[]
 /**
  * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2). MMS
  * keeps the client's watch and sends its changes only to the local windows that asked for them.

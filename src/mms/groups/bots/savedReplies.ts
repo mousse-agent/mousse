@@ -50,8 +50,7 @@ export interface PendingGroupReply {
 }
 
 /**
- * Words that held something forgotten, or may have. The mark holds none itself, and stays when they are lost: the bot is
- * never given them again from the channel, but `NOT_KEPT`. A follow-up question takes over what led to it as `asked`.
+ * Words that held something forgotten, or may have. The mark holds none itself, and stays when they are lost.
  */
 export type Gone = 'question' | 'asked' | 'answer'
 
@@ -146,21 +145,19 @@ export interface GroupBotBridgeStore {
 }
 
 /** How much is kept of what a question was asked for, in characters. */
-export const ASKED_CHARS = 4000
+const ASKED_CHARS = 4000
 /** Takes what is forgotten out of a text. */
-export type Cut = (text: string) => string
-export const cutQuestion = <T extends GroupQuestion>(asks: T, cut: Cut): T => ({
+type Cut = (text: string) => string
+const cutQuestion = <T extends GroupQuestion>(asks: T, cut: Cut): T => ({
   ...asks,
   question: cut(asks.question),
   choices: asks.choices.map(({ label, detail }) => ({ label: cut(label), ...(detail === undefined ? {} : { detail: cut(detail) }) }))
 })
-/** What the bot is told instead of words that are `Gone` and lost. */
-export const NOT_KEPT = '(not kept any more)'
 /**
  * What a state keeps of that bot, without what its owner had it forget. Words that can't be read now may hold it, so they
  * are given up: a waiting post is made again from the bot's record.
  */
-export function without(state: GroupBotBridgeState, mousseBotId: string, cut: Cut): GroupBotBridgeState {
+function without(state: GroupBotBridgeState, mousseBotId: string, cut: Cut): GroupBotBridgeState {
   // Looked for in the words themselves, never in how they are written down.
   const holds = (value: unknown): boolean => (typeof value === 'string' ? cut(value) !== value : typeof value === 'object' && value !== null && Object.values(value).some(holds))
   const marked = (before: Gone[] | undefined, found: Gone[]) => [...new Set([...(before ?? []), ...found])]
@@ -196,7 +193,7 @@ export function without(state: GroupBotBridgeState, mousseBotId: string, cut: Cu
     ...(state.answered ? { answered: state.answered.map(answered) } : {})
   }
 }
-export const key = (binding: GroupBotPlace) => `${binding.groupId}-${binding.botId}`
+const key = (binding: GroupBotPlace) => `${binding.groupId}-${binding.botId}`
 const keptAs = (name: string): GroupBotPlace => ({ groupId: name.slice(0, name.indexOf('-')), botId: name.slice(name.indexOf('-') + 1) })
 const empty = (): GroupBotBridgeState => ({ handled: [], pending: [] })
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code

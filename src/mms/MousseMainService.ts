@@ -1,7 +1,7 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
 import { LargeReplies } from './groups/largeReplies'
-import { registerOwnGroupBots, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
+import { registerGroupBotNotes, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
 import { homedir } from 'os'
 import { join } from 'path'
 import { MousseConfigStore } from './config/MousseConfigStore'
@@ -322,9 +322,9 @@ export class MousseMainService extends MmsProfileServices {
       async (profileId) => (await profile(profileId)).hostedGroups
     )
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
-    registerOwnGroupBots(this.domains, async (profileId) => {
+    registerGroupBotNotes(this.domains, async (profileId) => {
       const services = await profile(profileId)
-      return { groups: services.groups, localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }
+      return { localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }
     }, largeGroupReplies)
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.

@@ -23,7 +23,7 @@ import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, Subagent
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
-import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_OWN_BOT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
@@ -321,7 +321,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
   ...GROUP_TRANSFER_METHODS,
-  ...GROUP_OWN_BOT_METHODS,
+  ...GROUP_BOT_NOTES_METHODS,
   'groups.capabilities',
   // Bots in Group info; MMS still checks what the child advertised (Rule 7).
   'groups.bots.pending',

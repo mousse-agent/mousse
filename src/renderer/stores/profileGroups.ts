@@ -545,8 +545,6 @@ export type ChatPort = Pick<
     transfer?: TransferPort
     // Only what the client advertised in its hello (Rule 7). The rest stays absent.
     edits: ReadonlySet<ChatEdit>
-    /** The client can remove a member's own bot, and says what became of a removal whose answer was lost. */
-    botOps?: boolean
   }
 
 /** The Group client or the service can't answer now. Any other failure of `groups.capabilities` or `groups.hosted.state` is an older service's. */
@@ -1113,7 +1111,6 @@ export function profileGroups(profile: string) {
     // Removing a bot affects other people: only where a lost answer can be read back.
     if (!has('groups.commands.status')) edits.delete('groups.bots')
     port.edits = edits
-    port.botOps = ['groups.bots.remove', 'groups.commands.status'].every(has)
     messageMeta = has('groups.messages.meta')
     olderPages = has('groups.history')
     for (const method of CHAT_EDIT_METHODS)

@@ -216,12 +216,10 @@ const editOutputs = {
 // Members' own bots: read, and taken out.
 const botInputs = {
   'groups.bots.remove': exact({ ...edit, botId: id }),
-  'groups.bots.list': exact(group),
   'groups.bots.pending': exact(group)
 } satisfies Record<keyof GroupBotCalls, Rule>
 const botOutputs = {
   'groups.bots.remove': revision,
-  'groups.bots.list': exact({ ...group, bots: list(exact({ botId: id, name }), 'botId', ANY) }),
   'groups.bots.pending': exact({ ...group, bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', ANY) })
 } satisfies Record<keyof GroupBotCalls, Rule>
 

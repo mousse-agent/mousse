@@ -1,7 +1,7 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
 import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
-import type { GroupCachedInput, GroupCalls, GroupCapabilities, GroupMethod, GroupOwnBotCalls, GroupWatchInput, HostedGroupMethod } from '../../shared/groups'
+import type { GroupCachedInput, GroupCalls, GroupCapabilities, GroupMethod, GroupBotNotesCalls, GroupWatchInput, HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupSendGuard, GroupService } from './GroupService'
@@ -34,7 +34,6 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.join.status': 'none',
   'groups.join.cancel': 'none',
   'groups.bots.remove': 'none',
-  'groups.bots.list': { result: { text: ['bots[].name'] } },
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
   // Private server (D4). The setup link and code go only to the client, and only `groups.protect` carries them.
   'groups.protect': 'none',
@@ -346,13 +345,12 @@ export function registerGroupWatch(
 const hex32 = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
 
 /**
- * The owner's own bots in a Group (issue #4247): one is taken out, and what this computer's bots noted there is deleted.
- * None is added, and none answers. Local windows only.
+ * What this computer's bots noted of a Group while they answered there (issue #4247), for their owner to delete. Local
+ * windows only; it needs neither the Group client nor its server.
  */
-export function registerOwnGroupBots(
+export function registerGroupBotNotes(
   domains: DomainHandlerRegistry,
   resolve: (profileId: string) => Promise<{
-    groups: Pick<GroupService, 'call'>
     localBot: (mousseBotId: string) => boolean
     /** The notes of the account signed in now (`GroupNotes`); undefined while that is not known. */
     notes: () => { account: string; bots: (groupId: string) => string[]; count: (mousseBotId: string, groupId: string) => number; clear: (mousseBotId: string, groupId: string) => void } | undefined
@@ -370,23 +368,7 @@ export function registerOwnGroupBots(
     }
   }
   const common = { refs: 'none' as const, scope: 'profile' as const, capability: CHAT_CAPABILITY, requiredCapabilities: [CHAT_CAPABILITY] }
-  domains.register<GroupCalls['groups.bots.remove'][0]>({
-    ...common,
-    method: 'groups.bots.own.remove',
-    validate(params) {
-      if (!validInput('groups.bots.remove', params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
-      return structuredClone(params)
-    },
-    async handle(context, params, binding) {
-      const { groups } = await local(context, binding?.profileId)
-      // Only a bot this profile runs: the server would let a moderator remove anyone's.
-      const runs = await groups.call('groups.bots.list', { groupId: params.groupId })
-      if (!runs.bots.some((b) => b.botId === params.botId))
-        throw new DomainRpcError('access_denied', 'Only a bot of your own')
-      return groups.call('groups.bots.remove', params)
-    }
-  })
-  domains.register<GroupOwnBotCalls['groups.bots.notes'][0]>({
+  domains.register<GroupBotNotesCalls['groups.bots.notes'][0]>({
     ...common,
     method: 'groups.bots.notes',
     validate(params) {
@@ -410,7 +392,7 @@ export function registerOwnGroupBots(
       return large.answer(context.connection, { account: kept.account, bots: bots.filter((bot) => bot.notes !== 0) })
     }
   })
-  domains.register<GroupOwnBotCalls['groups.bots.notes.clear'][0]>({
+  domains.register<GroupBotNotesCalls['groups.bots.notes.clear'][0]>({
     ...common,
     method: 'groups.bots.notes.clear',
     validate(params) {

@@ -31,14 +31,11 @@ import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGui
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { WindowRoles } from '../src/main/windows/windowRoles'
-import { BotBindings } from '../src/mms/groups/bots/bindings'
 import { GroupService } from '../src/mms/groups/GroupService'
 import { LargeReplies } from '../src/mms/groups/largeReplies'
-import { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
-import type { GroupBotBindingRecord } from '../src/shared/groups'
 
 const webContents = Object.assign(new EventEmitter(), { id: 43, isDestroyed: () => false, send: () => undefined })
 const win = Object.assign(new EventEmitter(), { isDestroyed: () => false, isFocused: () => false, isMinimized: () => false, webContents })
@@ -86,12 +83,13 @@ afterAll(async () => {
 describe('who a channel is for, in a very large Group', () => {
   it('reaches the chat Group client whole, and no other request may be that long', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const call = vi.spyOn(GroupService.prototype, 'call').mockResolvedValue({ revision: '2' } as never)
     const memberIds = Array.from({ length: 60_000 }, (_, n) => id('a', n))
     const botIds = Array.from({ length: 5_000 }, (_, n) => id('b', n))
+    // Those bots are in the channel already: the service reads that first, since none may be added.
+    const call = vi.spyOn(GroupService.prototype, 'call').mockImplementation((async (method: string) => method === 'groups.channels.info' ? { botIds } : { revision: '2' }) as never)
     const save = { groupId, channelId, opId: 'save', expectedRevision: '1', name: 'Everyone', memberIds, botIds }
     expect(await ask('groups.channels.update', save)).toEqual({ ok: true, value: { revision: '2' } })
-    expect(call.mock.calls[0]!.slice(0, 2)).toEqual(['groups.channels.update', save])
+    expect(call.mock.lastCall!.slice(0, 2)).toEqual(['groups.channels.update', save])
     call.mockClear()
     // Asked past main's own check, the service still refuses.
     const long = gui.runWithSender(webContents as never, () => gui.request('groups.send', { groupId, channelId, clientId: 'one', text: 'x'.repeat(600_000) }))
@@ -113,37 +111,11 @@ describe('lists larger than one answer of the service (32 MiB)', () => {
     expect(call).toHaveBeenCalledTimes(1)
   }, 60_000)
 
-  it('gives the window every bot here and everyone who may mention each', async () => {
-    const allowed = Array.from({ length: 10_000 }, (_, n) => id('a', n))
-    const bindings = Array.from({ length: 100 }, (_, n) => ({ groupId, botId: id('b', n), mousseBotId: `bot-${n}`, allowed }))
-    const list = vi.spyOn(BotBindings.prototype, 'list').mockReturnValue(bindings)
-    const answer = await ask('groups.bots.bindings.list', {})
-    expect(answer.ok).toBe(true)
-    expect(isDeepStrictEqual((answer.value as { bindings: unknown }).bindings, bindings)).toBe(true)
-    list.mockRestore()
-  }, 60_000)
-
   it('is refused, never cut, for an app that cannot join parts', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     vi.spyOn(GroupService.prototype, 'call').mockResolvedValue(info(people(200_000, 'x'.repeat(100))) as never)
     vi.spyOn(LargeReplies.prototype, 'answer').mockImplementation((_connection, result) => result)
     expect(await ask('groups.info', { groupId })).toMatchObject({ ok: false, error: { code: 'response_too_large' } })
-  }, 60_000)
-
-  it('says a change of who may mention a bot was saved, however many they are', async () => {
-    const allowed = Array.from({ length: 1_000_000 }, (_, n) => id('a', n))
-    const binding = { groupId, botId: id('b', 1), mousseBotId: 'bot-1', allowed }
-    vi.spyOn(MmsProfileServices.prototype, 'isLocalBot').mockReturnValue(true)
-    vi.spyOn(GroupService.prototype, 'call').mockResolvedValue({ groupId, bots: [{ botId: binding.botId, name: 'Helper' }] } as never)
-    let saved: GroupBotBindingRecord[] = [binding]
-    vi.spyOn(BotBindings.prototype, 'list').mockImplementation(() => saved)
-    vi.spyOn(BotBindings.prototype, 'set').mockImplementation((next) => void (saved = [next]))
-    const set = await ask('groups.bots.bindings.set', binding)
-    expect(set.ok).toBe(true)
-    expect(isDeepStrictEqual(set.value, { binding })).toBe(true)
-    const tools = await ask('groups.bots.bindings.tools.set', { groupId, botId: binding.botId, mousseBotId: 'bot-1', on: ['web'], off: [] })
-    expect(tools.ok).toBe(true)
-    expect(isDeepStrictEqual(tools.value, { binding: { ...binding, tools: ['web'] } })).toBe(true)
   }, 60_000)
 
   it('gives nothing when a part cannot be read, and the next try is whole', async () => {

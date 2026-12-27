@@ -229,7 +229,7 @@ export function ManageGroup({ view }: { view: GroupView }) {
   const canRename = offers(state, 'groups.rename', group.groupId)
   const canRetain = offers(state, 'groups.policy.set', group.groupId)
   const canModerate = offers(state, 'groups.moderate', group.groupId)
-  const bots = offers(state, 'groups.bots', group.groupId) ? removableBots(group, state.botOps) : []
+  const bots = offers(state, 'groups.bots', group.groupId) ? removableBots(group) : []
   const [name, setName] = useState(group.name)
   const [days, setDays] = useState(String(group.retentionDays))
   const [confirm, setConfirm] = useState(false)

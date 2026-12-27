@@ -67,8 +67,6 @@ const changeMethods: Record<Change['kind'], EditMethod> = {
 /** Whether this connection offers an edit. `null`: a full adapter that offers every edit. */
 export const allows = (edits: ReadonlySet<string> | null, method: EditMethod) =>
   !edits || edits.has(method)
-/** A frozen removal of one of your bots in a Group (`GroupBots`). */
-export type GroupBotRemoval = { opId: string; botId: string; name: string }
 export function offers(
   state: { edits: ReadonlySet<string> | null; groups: readonly GroupSummary[] },
   method: EditMethod | 'groups.invite',
@@ -97,27 +95,19 @@ export const canCreate = (group: GroupSummary) =>
 export function canRemoveBot(group: GroupInfo, bot: GroupInfo['bots'][number]) {
   return group.role === 'owner' || group.role === 'admin' || bot.ownerMemberId === group.myMemberId
 }
-/**
- * The bots this person may remove in Manage Group. With `botOps`, "Your bots here" removes their own. An inactive one
- * has no access left, and the server refuses to remove it.
- */
-export const removableBots = (group: GroupInfo, botOps: boolean) =>
-  group.bots.filter(
-    (bot) =>
-      !bot.inactive &&
-      canRemoveBot(group, bot) &&
-      !(botOps && bot.ownerMemberId === group.myMemberId)
-  )
+/** The bots this person may remove. An inactive one has no access left, and the server refuses to remove it. */
+export const removableBots = (group: GroupInfo) =>
+  group.bots.filter((bot) => !bot.inactive && canRemoveBot(group, bot))
 /** Whether Manage Group holds anything this person may do. */
 export function canManageGroup(
-  state: Parameters<typeof offers>[0] & { botOps: boolean },
+  state: Parameters<typeof offers>[0],
   group: GroupInfo
 ) {
   return MANAGE_METHODS.some(
     (method) =>
       offers(state, method, group.groupId) &&
       (method === 'groups.bots'
-        ? removableBots(group, state.botOps).length > 0
+        ? removableBots(group).length > 0
         : group.role !== 'member')
   )
 }
@@ -523,12 +513,6 @@ export interface GroupsState {
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
   transferAccept(view: GroupView, transferId: string): Promise<TransferAcceptResult>
   forgetTransfer(groupId: string): void
-  /**
-   * Removing one of your bots from a Group, frozen with its opId until it has an answer (Rule 4): it outlives the Group
-   * info panel, so reopening still says "Can't confirm yet" and reads it back, never sending it again.
-   */
-  botRemovals: ReadonlyMap<string, GroupBotRemoval>
-  setBotRemoval(groupId: string, removal: GroupBotRemoval | null): void
   /** The unsettled offer frozen for a Group, so a lost reply is read back by status, never resent (Rule 4). */
   frozenTransfer(groupId: string): { opId: string; successorMemberId: string } | undefined
   /** Sets the devices call and the receipt lookup its writes are read back with. */
@@ -554,8 +538,6 @@ export interface GroupsState {
   chat: ProfileChat | null
   // The edits a chat Group client advertised; `null` for a full adapter (Rule 7).
   edits: ReadonlySet<string> | null
-  /** The chat Group client can remove a member's own bots (Rule 7). */
-  botOps: boolean
   connected: boolean
   online: boolean
   groups: GroupSummary[]
@@ -602,7 +584,6 @@ const initial = {
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
   issuedInvites: new Map<string, readonly IssuedInvite[]>(),
-  botRemovals: new Map<string, GroupBotRemoval>(),
   departure: null,
   requests: new Map<string, JoinRequests>(),
   approvals: false,
@@ -616,7 +597,6 @@ const initial = {
   creation: null,
   chat: null,
   edits: null,
-  botOps: false,
   connected: false,
   online: false,
   groups: [],
@@ -1274,11 +1254,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         ...initial,
         target,
         pendingBots,
-        // Frozen removals outlive a reconnect: only another profile clears them (Rule 4).
-        botRemovals: get().botRemovals,
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
-        botOps: !!(port && 'chat' in port && port.botOps),
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
         devices: port && 'chat' in port ? (port['groups.devices'] ?? null) : null,
         transfer: port && 'chat' in port ? (port.transfer ?? null) : null,
@@ -1842,12 +1819,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         if (settled(codeOf(error)) && transferAccepts.get(key) === request) transferAccepts.delete(key)
         throw error
       }
-    },
-    setBotRemoval(groupId, removal) {
-      const botRemovals = new Map(get().botRemovals)
-      if (removal) botRemovals.set(groupId, removal)
-      else botRemovals.delete(groupId)
-      set({ botRemovals })
     },
     frozenTransfer(groupId) {
       for (const req of transferOffers.values())

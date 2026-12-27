@@ -15,7 +15,7 @@ import {
 import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
-import { atlas, savedAgents } from './atlas'
+import { atlas } from './atlas'
 import { enableJoin, exampleInvite } from './join'
 
 const params = new URLSearchParams(location.search)
@@ -23,7 +23,6 @@ const mode = params.get('view') ?? 'channel'
 document.documentElement.dataset.theme = params.get('theme') ?? 'dark'
 const api = atlas()
 api.other.name = 'Studio'
-if (mode === 'bots') for (const bot of api.group.bots) bot.online = false
 api.online = () => mode !== 'offline' && mode !== 'join-offline'
 const joining = [
   'join',
@@ -53,12 +52,9 @@ Object.assign(window, {
   mousse: {
     platformRequest: {
       async request(method: string) {
-        if (method === 'groups.bots.bindings.list' && mode === 'bots')
-          return { bindings: [], presence: [{ groupId: 'atlas', botId: 'notes', online: params.get('online') !== '0' }] }
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
         if (method === 'bots.marks.list') return { marks: {} }
-        if (method === 'agentDefinitions.list') return mode === 'zero' || mode === 'invite-created' ? [] : savedAgents
         throw new Error('Unavailable in this layout preview')
       }
     }
@@ -73,7 +69,6 @@ const panels: Record<string, Panel> = {
   access: 'access',
   offline: 'channel',
   requests: 'group',
-  bots: 'group',
   'invite-settings': 'group'
 }
 useChatsStore.getState().activate('preview')
@@ -93,7 +88,6 @@ const creating = [
   'full',
   'refused',
   'latency',
-  'consent',
   'invite-created'
 ].includes(mode)
 const inviting = [
@@ -124,11 +118,7 @@ if (inviting) {
 }
 if (creating) {
   const creation = api.enableCreation()
-  // Both sides, as the services offer them today: none can add agents yet.
-  if (mode === 'new-group' || mode === 'join-side') {
-    enableJoin(api)
-    delete creation.addsAgents
-  }
+  if (mode === 'new-group' || mode === 'join-side') enableJoin(api)
   const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
   if (mode === 'signin') creation.signedIn = false
   if (mode === 'pending' || mode === 'pending-slow') creation['groups.create'] = () => new Promise(() => {})
@@ -154,8 +144,6 @@ await useGroupsStore.getState().connect('preview', api)
 await useChatsStore
   .getState()
   .openGroup('atlas', mode === 'general' ? 'general' : 'design', panels[mode] ?? null)
-// As the server reports bots: none online. Notes is answered here (&online=0: its connection is lost).
-if (mode === 'bots') useGroupsStore.setState({ botOps: true })
 if (mode === 'collapsed') useGroupsStore.getState().toggle('atlas')
 
 createRoot(document.getElementById('root')!).render(
@@ -201,10 +189,6 @@ if (creating || inviting || joining) {
     await type('Group name', 'atlas-launch')
     await click('.group-creation [aria-label="Project"]')
     await click('[role="option"][data-value="project"]')
-    if (!mode.startsWith('pending') && !['failed', 'remove'].includes(mode) && mode !== 'refused') {
-      await click('.group-creation [aria-label="Pip"]')
-      await click('.group-creation [aria-label="Scout"]')
-    }
     if (['server', 'review', 'connected'].includes(mode)) {
       await click('.group-selfhost')
       if (mode !== 'server') {
@@ -213,7 +197,7 @@ if (creating || inviting || joining) {
         if (mode === 'connected') await click(primary)
       }
     }
-    if (['signin', 'pending', 'pending-slow', 'failed', 'remove', 'refused', 'consent'].includes(mode)) await click(primary)
+    if (['signin', 'pending', 'pending-slow', 'failed', 'remove', 'refused'].includes(mode)) await click(primary)
     if (mode === 'remove') await click('.group-pending-actions .settings-btn')
   }
   if (inviting) {

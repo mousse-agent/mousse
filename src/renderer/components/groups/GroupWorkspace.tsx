@@ -16,7 +16,7 @@ import { GroupTransfer } from './GroupTransfer'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
 import { GroupPendingBots } from './GroupPendingBots'
-import { GroupBots } from './GroupBots'
+import { GroupBotNotes } from './GroupBotNotes'
 import { parseWireBotLook } from './groupBotLooks'
 import '../../styles/groups.css'
 
@@ -281,7 +281,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
       {whole && <JoinRequests view={view} />}
       {whole && <GroupTransfer view={view} />}
       {whole && <GroupDevices view={view} />}
-      {whole && <GroupBots view={view} online={online} onChanged={state.reread} />}
+      {whole && <GroupBotNotes groupId={group.groupId} />}
       <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
           <SettingsRow

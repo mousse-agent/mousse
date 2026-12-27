@@ -543,22 +543,11 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   align-items: center;
   gap: var(--space-8, 8px);
 }
-.group-bot-notice,
 .group-bot-alert {
   margin: 0;
   padding: var(--space-12, 12px) 0;
   font-size: var(--settings-fs-small, 12.5px);
   line-height: 1.5;
-  color: var(--text-secondary);
-}
-.group-bot-notice {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-8, 8px);
-  border-top: 1px solid var(--ui-line);
-}
-.group-bot-alert {
   color: var(--danger);
   border-top: 1px solid var(--ui-line);
 }
