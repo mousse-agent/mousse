@@ -97,6 +97,18 @@
       "expiresAt": "2026-12-27T21:46:23.401Z"
     },
     {
+      "task": "groups-owner-approvals",
+      "session": "pc-edd4ed-aa7bce",
+      "machine": "pc-edd4ed",
+      "branch": "groups-owner-approvals",
+      "paths": [
+        "src/mms/groups/approvals",
+        "tests/mms/groups/groupApprovals.test.ts"
+      ],
+      "claimedAt": "2026-12-27T22:15:22.554Z",
+      "expiresAt": "2026-12-28T00:15:22.554Z"
+    },
+    {
       "task": "groups-permissions-abilities",
       "session": "pc-edd4ed-9944ac",
       "machine": "pc-edd4ed",
