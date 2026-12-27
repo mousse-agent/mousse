@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GroupResponders, type GroupRespondersDeps } from '../../../src/mms/groups/bots/GroupResponders'
+import { GroupRights, type VerifiedRightsLog } from '../../../src/mms/groups/permissions/rights'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import type { ResponderChange, ResponderSettings } from '../../../src/shared/groupResponders'
 import type { GroupWatchEvent } from '../../../src/shared/groups'
@@ -147,9 +148,10 @@ let think: (text: string, signal: AbortSignal) => Promise<string>
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
-const open = () => {
+const open = (rights?: GroupRespondersDeps['rights']) => {
   const responders = new GroupResponders({
     groups: group.service,
+    rights,
     root,
     profileId: 'p1',
     owner: () => account,
@@ -391,6 +393,166 @@ it.each(['split roster', 'older than the watch'])('holds a mention until access 
   group.mention(botId, ME, 'current')
   await settled()
   expect(group.texts()).toEqual(['answer to current'])
+})
+
+// A verified Group: Ann can ask through Design. Local settings are deliberately different.
+// Exercise lost proof, live removal, leave/rejoin, a delayed proof, restored work and a failed publication.
+function enrolled() {
+  let version = 1
+  let current = true
+  let grant = 'grant-1'
+  let stays = ['ann']
+  let available = true
+  const answers = new Map<string, string>()
+  const log: VerifiedRightsLog = {
+    read: async () => { throw Error() },
+    append: async () => { throw Error() },
+    question: async q => ({
+      state: {
+        groupId: GROUP, version, current, head: String(version), myStay: 'me',
+        members: [{ memberId: ME, stay: 'me', role: 'owner' }, { memberId: ANN, stay: 'ann', role: 'member' }],
+        roles: [{ roleId: 'design', name: 'Design', stays }],
+        bots: [{ botId: q.botId, about: '', abilityVersion: 1, to: [{ role: 'design' }] }]
+      },
+      grant, valid: true, askerStay: q.memberId === ME ? 'me' : 'ann',
+      channelStays: ['me', 'ann'], paused: false, botPresent: true
+    }),
+    publish: async ({ opId, head, text }, still) => {
+      if (!available) throw no('unavailable')
+      if (!still() || head !== String(version)) throw no('withdrawn')
+      answers.set(opId, text)
+      return { messageId: hex(9001), sequence: '1' }
+    }
+  }
+  const service = new GroupRights(log)
+  return {
+    log, answers, rights: () => service,
+    offline: () => { available = false },
+    online: () => { available = true },
+    fresh: (yes: boolean) => { current = yes },
+    change: (allow: boolean) => {
+      grant = 'grant-' + ++version
+      stays = allow ? ['ann'] : []
+      group.tell({ groupId: GROUP, reason: 'permissions', what: 'roles' })
+    }
+  }
+}
+
+it('uses the role instead of the local list, and denies even the Group owner without a grant', async () => {
+  const log = enrolled()
+  const { botId } = await open(log.rights).save(change({ allowed: [ME] }))
+  group.mention(botId, ME, 'no')
+  group.mention(botId, ANN, 'yes')
+  await settled()
+  expect(requests.map(r => r.text)).toEqual(['yes'])
+  expect([...log.answers.values()]).toEqual(['answer to yes'])
+  expect(group.texts()).toEqual([])
+})
+
+it('holds an unconfirmed mention, then discards a delayed authorization after role removal', async () => {
+  const log = enrolled()
+  log.fresh(false)
+  const responders = open(log.rights)
+  const { botId } = await responders.save(change())
+  group.mention(botId, ANN, 'wait')
+  await settled()
+  expect(requests).toHaveLength(0)
+  log.fresh(true)
+  const original = log.log.question
+  let release = () => {}
+  log.log.question = async (...args) => {
+    const proof = await original(...args)
+    log.log.question = original
+    await new Promise<void>(resolve => { release = resolve })
+    return proof
+  }
+  responders.wake()
+  await settled()
+  log.change(false)
+  release()
+  await settled()
+  expect(requests).toHaveLength(0)
+  log.change(true)
+  group.mention(botId, ANN, 'now')
+  await settled()
+  expect([...log.answers.values()]).toEqual(['answer to now'])
+})
+
+it('ends work on role removal even if the same person is added back before the model returns', async () => {
+  const log = enrolled()
+  const { botId } = await open(log.rights).save(change())
+  let finish = (_s: string) => {}
+  think = () => new Promise(resolve => { finish = resolve })
+  group.mention(botId, ANN, 'old')
+  await settled()
+  log.change(false)
+  log.change(true)
+  await settled()
+  expect(requests[0].signal.aborted).toBe(true)
+  finish('late')
+  await settled()
+  expect(log.answers.size).toBe(0)
+  expect(group.texts()).toEqual([])
+})
+
+it('checks the grant again after a change at publication, without retrying under a new grant', async () => {
+  const log = enrolled()
+  const publish = log.log.publish
+  log.log.publish = async (answer, still) => {
+    log.log.publish = publish
+    log.change(false)
+    log.change(true)
+    return publish(answer, still)
+  }
+  const { botId } = await open(log.rights).save(change())
+  group.mention(botId, ANN, 'lost grant')
+  await settled()
+  group.mention(botId, ANN, 'new grant')
+  await settled()
+  expect(requests).toHaveLength(2)
+  expect([...log.answers.values()]).toEqual(['answer to new grant'])
+  expect(group.texts()).toEqual([])
+})
+
+it('does not restart an interrupted model under a replacement grant', async () => {
+  const log = enrolled()
+  const responders = open(log.rights)
+  const { botId } = await responders.save(change())
+  think = () => new Promise(() => {})
+  group.mention(botId, ANN, 'interrupted')
+  await settled()
+  responders.stop()
+  log.change(false)
+  log.change(true)
+  think = async text => text
+  open(log.rights)
+  await settled()
+  group.mention(botId, ANN, 'after')
+  await settled()
+  expect(requests.map(r => r.text)).toEqual(['interrupted', 'after'])
+  expect([...log.answers.values()]).toEqual(['after'])
+})
+
+it.each(['same grant', 'new grant', 'missing client'])('rechecks a saved answer after restart with %s', async when => {
+  const log = enrolled()
+  log.offline()
+  const responders = open(log.rights)
+  const { botId } = await responders.save(change())
+  group.mention(botId, ANN, 'before')
+  await settled()
+  expect(requests).toHaveLength(1)
+  expect(log.answers.size).toBe(0)
+  responders.stop()
+  log.online()
+  if (when === 'new grant') {
+    log.change(false)
+    log.change(true)
+  }
+  open(when === 'missing client' ? undefined : log.rights)
+  await settled()
+  expect(group.texts()).toEqual([])
+  expect([...log.answers.values()]).toEqual(when === 'same grant' ? ['answer to before'] : [])
+  expect(requests).toHaveLength(1)
 })
 
 it('checks again when a change arrives just before the answer is written, and posts nothing under another account', async () => {
