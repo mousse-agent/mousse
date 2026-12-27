@@ -1,43 +1,17 @@
 // What the server holds, read from its database file without the server or any client: the rows of the channel, each
 // message decoded from the bytes its author signed and checked against that author's key.
-import { createHash, createPublicKey, verify } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { decodeCbor, signedBy } from './cbor.mjs'
 
-/** The part of CBOR a signed record uses: whole numbers, bytes, text, lists and maps with number keys. */
-export function decodeCbor(bytes) {
-  let at = 0
-  const take = (length) => {
-    if (at + length > bytes.length) throw new Error('a record ends too soon')
-    return bytes.subarray(at, (at += length))
-  }
-  const value = () => {
-    const [first] = take(1)
-    const kind = first >> 5
-    const small = first & 31
-    if (small > 27) throw new Error('a record has an unknown length')
-    const n = small < 24 ? small : Number(BigInt('0x' + Buffer.from(take(2 ** (small - 24))).toString('hex')))
-    if (kind === 0) return n
-    if (kind === 2) return Buffer.from(take(n))
-    if (kind === 3) return new TextDecoder('utf-8', { fatal: true }).decode(take(n))
-    if (kind === 4) return Array.from({ length: n }, value)
-    if (kind === 5) return new Map(Array.from({ length: n }, () => [value(), value()]))
-    throw new Error('a record has an unknown value')
-  }
-  const result = value()
-  if (at !== bytes.length) throw new Error('a record has more after its end')
-  return result
-}
-
-const P256 = Buffer.from('3059301306072a8648ce3d020106082a8648ce3d030107034200', 'hex')
 /** The message in one signed envelope. Throws unless its author's key signed exactly these bytes. */
 export function openMessage(signed) {
   const envelope = decodeCbor(signed)
   const record = envelope.get(1)
   const m = decodeCbor(record)
   if (m.get(1) !== 'mousse-spaces-message-v1') throw new Error('a stored row is not a message')
-  const key = createPublicKey({ key: Buffer.concat([P256, m.get(7)]), format: 'der', type: 'spki' })
-  if (!verify('sha256', record, { key, dsaEncoding: 'ieee-p1363' }, envelope.get(2))) throw new Error('a stored message is not signed by its author')
+  if (!signedBy(m.get(7), record, envelope.get(2))) throw new Error('a stored message is not signed by its author')
   const hex = (n) => m.get(n).toString('hex')
   return { group: hex(3), channel: hex(4), id: hex(5), member: hex(6), device: hex(7), text: m.get(10), digest: createHash('sha256').update(record).digest('hex') }
 }
@@ -49,6 +23,16 @@ export function readDevices(data, group) {
   const db = open(data, group)
   try {
     return db.prepare('SELECT hex(pub) AS pub FROM devices WHERE NOT revoked').all().map((row) => row.pub.toLowerCase())
+  } finally {
+    db.close()
+  }
+}
+
+/** The ID of the channel every Group has. */
+export function readGeneral(data, group) {
+  const db = open(data, group)
+  try {
+    return db.prepare('SELECT hex(id) AS id FROM channels WHERE is_general').get().id.toLowerCase()
   } finally {
     db.close()
   }

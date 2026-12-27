@@ -146,24 +146,46 @@ export function own(program, args, { log, stdio = ['ignore', 'pipe', 'pipe'], ..
   }
 }
 
+/** The kernel's IPv4 sockets on loopback: `{ from, to, state, name }`, the ports as numbers and `name` as an open file says it. */
+const loopback = () =>
+  readFileSync('/proc/net/tcp', 'utf8').trim().split('\n').slice(1).flatMap((row) => {
+    const [, local, remote, state, , , , , , inode] = row.trim().split(/\s+/)
+    return local.startsWith('0100007F:') ? [{ from: parseInt(local.slice(9), 16), to: parseInt(remote.slice(9), 16), state, name: `socket:[${inode}]` }] : []
+  })
+
+/** What a folder or link of a process says, or nothing when it has ended or closed it meanwhile. */
+const still = (look, nothing) => {
+  try {
+    return look()
+  } catch (error) {
+    if (['ENOENT', 'ESRCH', 'EACCES'].includes(error.code)) return nothing
+    throw error
+  }
+}
+const openFiles = (pid) => new Set(still(() => readdirSync(`/proc/${pid}/fd`), []).map((fd) => still(() => readlinkSync(`/proc/${pid}/fd/${fd}`), '')))
+
 /** Whether the process `pid`, a child of the bench, is the one that listens on all these loopback ports. */
 export function listens(pid, ports) {
-  const sockets = new Map()
-  for (const row of readFileSync('/proc/net/tcp', 'utf8').trim().split('\n').slice(1)) {
-    const [, local, , state, , , , , , inode] = row.trim().split(/\s+/)
-    if (state === '0A' && local.startsWith('0100007F:')) sockets.set(parseInt(local.slice(9), 16), `socket:[${inode}]`)
+  const open = openFiles(pid)
+  const mine = loopback().filter(({ state, name }) => state === '0A' && open.has(name))
+  return ports.every((port) => mine.some(({ from }) => from === port))
+}
+
+/**
+ * The programs that are connected to a loopback port over IPv4 at this moment, among `pid`, a child of the bench, and
+ * what it started. A connection that came and went before is not seen.
+ */
+export function connected(pid, port) {
+  const there = loopback().filter(({ state, to }) => state === '01' && to === port)
+  const programs = []
+  const look = (one) => {
+    const open = openFiles(one)
+    if (there.some(({ name }) => open.has(name))) programs.push(still(() => readlinkSync(`/proc/${one}/exe`), 'ended').split('/').at(-1))
+    for (const thread of still(() => readdirSync(`/proc/${one}/task`), []))
+      for (const child of still(() => readFileSync(`/proc/${one}/task/${thread}/children`, 'utf8'), '').trim().split(' ')) if (child) look(child)
   }
-  const open = new Set(
-    readdirSync(`/proc/${pid}/fd`).map((fd) => {
-      try {
-        return readlinkSync(`/proc/${pid}/fd/${fd}`)
-      } catch {
-        // Closed meanwhile.
-        return ''
-      }
-    })
-  )
-  return ports.every((port) => open.has(sockets.get(port)))
+  look(pid)
+  return programs.sort()
 }
 
 /** Tells the adb server at `socket` of the emulator whose adb port this is, as an emulator does itself when it starts. */

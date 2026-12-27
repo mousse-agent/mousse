@@ -4,17 +4,22 @@
 // more once it was cut short. That runs here against a made-up adb and emulator, never a real device. The apps, the
 // server and a failing run are the bench's own job, not this file's.
 import { spawnSync } from 'node:child_process'
+import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { disagreeing, withBuilds } from '../scripts/groups-bench/builds.mjs'
-import { cancellable, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
-import { Phone, readChat, readScreen } from '../scripts/groups-bench/phone.mjs'
+import { cargo, disagreeing, withBuilds } from '../scripts/groups-bench/builds.mjs'
+import { decodeCbor, encodeCbor, signedBy, signRecord } from '../scripts/groups-bench/cbor.mjs'
+import { Desktop } from '../scripts/groups-bench/desktop.mjs'
+import { NativeDevice } from '../scripts/groups-bench/device.mjs'
+import { cancellable, connected, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
+import { namesCut, Phone, readChat, readScreen } from '../scripts/groups-bench/phone.mjs'
+import { makeIssuer, Plus, signPass } from '../scripts/groups-bench/plus.mjs'
 import { differences, readRecord } from '../scripts/groups-bench/record.mjs'
-import { redact } from '../scripts/groups-bench/run.mjs'
+import { checkPaths, pathsOf, redact } from '../scripts/groups-bench/run.mjs'
 import { Server } from '../scripts/groups-bench/server.mjs'
 import { outcome, session } from '../scripts/groups-bench/session.mjs'
 
@@ -169,7 +174,9 @@ function computer({ others = 0, listedAfter = 0, booted = true, owned = true, id
     return adb
   }
   const mine = (device: Device) => device.id.startsWith('groups-bench-')
-  const world = { shared: adbServer(true), privates: new Map<string, Adb>(), before: (_command: string) => {} }
+  const world = { shared: adbServer(true), privates: new Map<string, Adb>(), before: (_command: string) => {},
+    /** What `uiautomator` says is on the screen. */
+    screen: () => '<node class="android.widget.Button" text="Send" enabled="true" bounds="[0,0][9,9]">' }
   /** An emulator comes, in the place of one that had its name, and tells the shared server. */
   const appear = (serial: string, id: string) => {
     leave(serial)
@@ -252,7 +259,7 @@ function computer({ others = 0, listedAfter = 0, booted = true, owned = true, id
       if (command.includes('boot_completed')) return booted ? '1\n' : '\n'
       if (command.startsWith('shell pm list packages')) return 'package:' + command.split(' ').at(-1)
       if (command.includes('MakeKey')) return 'publicKey=04' + 'ab'.repeat(64)
-      if (command.startsWith('exec-out uiautomator')) return '<node class="android.widget.Button" text="Send" enabled="true" bounds="[0,0][9,9]">'
+      if (command.startsWith('exec-out uiautomator')) return world.screen()
       return ''
     }
   }
@@ -266,7 +273,105 @@ function computer({ others = 0, listedAfter = 0, booted = true, owned = true, id
   }
 }
 /** Every kind of command a run gives its phone. */
-const useOf = (phone: Phone) => [() => phone.picture('/nowhere/picture.png'), () => phone.crashes(), () => phone.closeApp(), () => phone.install({ app: 'a.apk', keys: 'k.apk' }), () => phone.disconnect()]
+const useOf = (phone: Phone) => [() => phone.picture('/nowhere/picture.png'), () => phone.crashes(), () => phone.closeApp(), () => phone.install('a.apk'), () => phone.disconnect(), () => phone.reach(4000), () => phone.makeKey('k.apk'), () => phone.cutNames()]
+
+describe('a Group the phone app does not open', () => {
+  const SPACE = 'e012c8e33634a47190a3b5597087e6da'
+  const [UNNAMED, OWN, OTHER] = ['Group info for Unnamed Group', ...['e012c8', '00c2e6'].map((id) => `Group info for Group ${id}, not reachable right now: Not reachable`)]
+  const refused = (name: string, code = 'invalid_request') => `${name} can’t be opened. Something went wrong (${code}). Try again. If this stays, update the app.`
+  const list = (...rows: string[]) => ['Groups', 'Search Groups', ...rows, 'Groups', 'Add a Group']
+  const sheet = (row: string, words: string) => [...list(row), 'Group info', 'Close', words]
+
+  /**
+   * The real `refusedGroup` on this run's own made-up emulator, by a made-up clock. `app` is what the screen shows after
+   * so many looks and touches; a name that starts with "off:" cannot be touched. Gives the code and everything touched.
+   */
+  async function look(app: (looks: number, touched: string[]) => string[]) {
+    const at = computer()
+    const mine = at.phone()
+    await mine.start()
+    const touched: string[] = []
+    let looks = 0
+    let shown: string[] = []
+    at.world.screen = () => {
+      shown = app(++looks, touched)
+      return shown.map((name, y) => `<node class="android.widget.Button" text="${name.replace('off:', '')}" enabled="${!name.startsWith('off:')}" bounds="[0,${y * 10}][8,${y * 10 + 8}]">`).join('')
+    }
+    at.world.before = (command) => {
+      const y = /^shell input tap \d+ (\d+)$/.exec(command)?.[1]
+      if (y) touched.push(shown[(Number(y) - 4) / 10])
+    }
+    vi.useFakeTimers()
+    onTestFinished(() => void vi.useRealTimers())
+    const code = mine.refusedGroup(SPACE).catch((error: Error) => error)
+    await vi.advanceTimersByTimeAsync(100_000)
+    expect(at.strayed).toEqual([])
+    return { code: await code, touched }
+  }
+
+  it.each<[string, string[], string]>([
+    ['by the name it has once it was tried', [OWN], 'Group e012c8'],
+    ['as long as it has no name', [UNNAMED], 'Unnamed Group'],
+    // The list is read again just after the first look.
+    ['when it gets that name between two looks', [UNNAMED, OWN], 'Group e012c8']
+  ])('is touched %s', async (_, rows, name) => {
+    const { code, touched } = await look((looks, touched) => (touched.length && looks > 2 ? sheet(rows.at(-1)!, refused(name)) : list(rows[Math.min(looks, rows.length) - 1])))
+    expect(code).toBe('invalid_request')
+    expect(touched).toHaveLength(1)
+    expect(rows).toContain(touched[0])
+  })
+
+  it('is found behind what is new in the app and on another tab', async () => {
+    const { code, touched } = await look((_, touched) => {
+      if (!touched.includes('Close')) return ['Threads', 'Groups', "What's new in Mousse", 'Close']
+      if (!touched.includes('Groups')) return ['Threads', 'Groups']
+      return touched.includes(OWN) ? sheet(OWN, refused('Group e012c8')) : list(OWN)
+    })
+    expect([code, touched]).toEqual(['invalid_request', ['Close', 'Groups', OWN]])
+  })
+
+  it('is not touched again while it is open and says nothing yet, also when its name changes behind it', async () => {
+    const { code, touched } = await look((looks, touched) => {
+      if (!touched.length) return list(UNNAMED)
+      return looks < 60 ? sheet(looks < 30 ? UNNAMED : OWN, 'Loading') : sheet(OWN, refused('Group e012c8'))
+    })
+    expect([code, touched]).toEqual(['invalid_request', [UNNAMED]])
+  })
+
+  it('is touched again when nothing came of it', async () => {
+    const { code, touched } = await look((_, touched) => (touched.length < 2 ? list(OWN) : sheet(OWN, refused('Group e012c8'))))
+    expect([code, touched]).toEqual(['invalid_request', [OWN, OWN]])
+  })
+
+  it.each<[string, string[]]>([
+    ['another Group', [OTHER]],
+    ['one of two without a name', [UNNAMED, UNNAMED]],
+    ['a row that cannot be touched', ['off:' + OWN]],
+    ['an open Group', ['Group info for Tide bench']]
+  ])('is not %s', async (_, rows) => {
+    const { code, touched } = await look(() => list(...rows))
+    expect(code).toBeInstanceOf(Failed)
+    expect(touched).toEqual([])
+  })
+
+  it.each([
+    ['another Group', refused('Group 00c2e6')],
+    ['no code', 'Group e012c8 can’t be opened right now. The server does not answer right now.'],
+    ['no Group', 'Something went wrong (invalid_request).']
+  ])('has not answered with words that name %s', async (_, words) => {
+    const { code, touched } = await look((_, touched) => (touched.length ? sheet(OWN, words) : list(OWN)))
+    expect(code).toBeInstanceOf(Failed)
+    expect(touched).toEqual([OWN])
+  })
+})
+
+it('the phone looks no name up once every network has the DNS server that is not there', () => {
+  // Shortened from `dumpsys connectivity --short` on Android 15.
+  const network = (id: number, dns: string) => `  NetworkAgentInfo{network{${id}}  lp{{InterfaceName: eth0 DnsAddresses: [ /10.0.2.3 ] ${dns}Domains: null MTU: 1500 ]}}}`
+  const cut = 'UsePrivateDns: true PrivateDnsServerName: nowhere.invalid '
+  expect(namesCut([network(100, cut), network(101, cut)].join('\n'))).toBe(true)
+  for (const said of ['', network(100, ''), [network(100, cut), network(101, '')].join('\n'), network(100, 'UsePrivateDns: true PrivateDnsServerName: dns.example ')]) expect(namesCut(said)).toBe(false)
+})
 
 describe("the run's own emulator", () => {
   it('is used once it is known to be its own', async () => {
@@ -310,8 +415,8 @@ describe("the run's own emulator", () => {
 
   // The moment that no check before a command can cover: it has been checked and is on its way.
   const commands: [string, (phone: Phone) => Promise<unknown>][] = [
-    ['uninstall com.ryspa.mousse.client', (phone) => phone.install({ app: 'a.apk', keys: 'k.apk' })],
-    ['install a.apk', (phone) => phone.install({ app: 'a.apk', keys: 'k.apk' })],
+    ['uninstall com.ryspa.mousse.client', (phone) => phone.install('a.apk')],
+    ['install a.apk', (phone) => phone.install('a.apk')],
     ['shell settings put global window_animation_scale 0', (phone) => phone.start()],
     ['shell input tap 4 4', (phone) => phone.tap('Send')],
     ['shell am force-stop com.ryspa.mousse.client', (phone) => phone.closeApp()],
@@ -388,6 +493,22 @@ it.runIf(onLinux)('a port belongs to the process that listens on it', async () =
   expect(listens(other.child.pid!, [port])).toBe(false)
 })
 
+it.runIf(onLinux)('a connection belongs to the program that has it, also one that a program of the bench started', async () => {
+  const server = createServer().listen(0, '127.0.0.1')
+  onTestFinished(() => void server.close())
+  await vi.waitFor(() => expect(server.listening).toBe(true))
+  const { port } = server.address() as AddressInfo
+  const come = new Promise<void>((resolve) => server.once('connection', (socket) => (socket.on('error', () => {}), resolve())))
+  const script = `require('node:net').connect(${port}, '127.0.0.1')`
+  // The shell waits for the one that connects.
+  const one = start('/bin/sh', ['-c', `"$0" -e "${script}"; true`, process.execPath])
+  const other = start('/bin/sleep', ['60'])
+  await come
+  expect(connected(one.child.pid, port)).toEqual(['node'])
+  expect(connected(other.child.pid, port)).toEqual([])
+  expect(connected(one.child.pid, 1)).toEqual([])
+})
+
 describe('a run that is cut short', () => {
   const soon = { longest: 10_000, cleanUp: {} }
   let folder: string
@@ -405,7 +526,7 @@ describe('a run that is cut short', () => {
       work: async () => {
         setTimeout(() => ending.abort(new Failed('interrupted')), 30)
         await mine.start()
-        await mine.install({ app: 'a.apk', keys: 'k.apk' })
+        await mine.install('a.apk')
       },
       cleanUp: { 'the emulator': () => ((commands = world.asked.length), mine.stop()) }
     })
@@ -564,16 +685,18 @@ describe('the command line', () => {
   const bench = (...args: string[]) =>
     spawnSync(process.execPath, [resolve('scripts/groups-bench.mjs'), ...args], { encoding: 'utf8', timeout: 15_000, env: { ...process.env, ANDROID_HOME: join(tmpdir(), 'no-such-sdk') } })
 
-  it.each([[[]], [['constructor']], [['toString']], [['']], [['run', 'run']], [['run', '--fault', '']], [['run', '--fault=']], [['run', '--avd', '']], [['prepare', '--phone', '']], [['prepare', '--only', '']], [['run', '--only', 'keys']]])('says how it is used for %j', (args) => {
+  it.each([[[]], [['constructor']], [['toString']], [['']], [['run', 'run']], [['run', '--fault', '']], [['run', '--fault=']], [['run', '--avd', '']], [['prepare', '--phone', '']], [['prepare', '--only', '']], [['run', '--only', 'keys']], [['prepare', '--managed']]])('says how it is used for %j', (args) => {
     const { status, stderr } = bench(...args)
     expect(stderr).toMatch(/^Usage:/)
     expect(status).toBe(2)
   })
 
   it.runIf(onLinux).each([
-    [['run', '--fault', 'constructor'], '--fault takes phone-cut-off or lost-history'],
-    [['run', '--fault', 'lost-history '], '--fault takes phone-cut-off or lost-history'],
-    [['prepare', '--only', 'constructor'], '--only takes desktop, server, phone, keys']
+    [['run', '--fault', 'constructor'], '--fault takes phone-cut-off or lost-history on a private server'],
+    [['run', '--fault', 'lost-history '], '--fault takes phone-cut-off or lost-history on a private server'],
+    [['run', '--fault', 'old-passes'], '--fault takes phone-cut-off or lost-history on a private server'],
+    [['run', '--managed', '--fault', 'phone-cut-off'], '--fault takes lost-history or old-passes on a managed server'],
+    [['prepare', '--only', 'constructor'], '--only takes desktop, server, phone, keys, managed']
   ])('refuses %j', (args, problem) => {
     const { status, stderr } = bench(...args)
     expect([status, stderr.trim()]).toEqual([2, problem])
@@ -602,10 +725,336 @@ describe('the result', () => {
   })
 })
 
+it.runIf(onLinux).each([[undefined], ['x86_64-unknown-linux-gnu'], ['aarch64-unknown-linux-gnu']])('a program built with CARGO_BUILD_TARGET=%s is the one that was just built', async (preset) => {
+  const folder = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+  // A made-up cargo that puts what it builds where the real one does: under the target, if any is named to it.
+  writeFileSync(join(folder, 'cargo'), `#!/bin/sh
+target=$CARGO_BUILD_TARGET
+while [ $# -gt 0 ]; do case $1 in --target) target=$2;; --target-dir) into=$2;; -p) name=$2;; esac; shift; done
+mkdir -p "$into/$target/debug" && echo new > "$into/$target/debug/$name"
+`)
+  chmodSync(join(folder, 'cargo'), 0o700)
+  mkdirSync(join(folder, 'built/debug'), { recursive: true })
+  writeFileSync(join(folder, 'built/debug/helper'), 'old\n')
+  const env = { PATH: folder + ':/usr/bin:/bin', ...(preset && { CARGO_BUILD_TARGET: preset }) }
+  const built = await cargo('helper', { source: folder, folder: join(folder, 'built'), env, log: join(folder, 'log') })
+  expect(readFileSync(built, 'utf8')).toBe('new\n')
+})
+
 it('builds of different protocol commits do not run together', () => {
   const pinned = { spaces: 'a'.repeat(64), net: 'b'.repeat(40) }
   const same = { sources: pinned }
   expect(disagreeing({ desktop: same, server: same, phone: same }, pinned)).toEqual([])
   const builds = { desktop: same, server: { sources: { ...pinned, spaces: 'c'.repeat(64) } }, phone: {} }
   expect(disagreeing(builds, pinned).join('\n')).toMatch(/^server has mousse-spaces cccccccccccc, not aaaaaaaaaaaa\nphone has mousse-spaces of an unknown commit/)
+  // Only a managed run brings its own builds, and then they count too.
+  expect(disagreeing({ desktop: same, server: same, phone: same, managed: {} }, pinned).join('\n')).toMatch(/^managed has mousse-spaces of an unknown commit/)
+})
+
+describe('the stand-in for Mousse Plus', () => {
+  const bytes = (hex: string) => Buffer.from(hex, 'hex')
+  const of = (fields: Record<number, unknown>) => new Map(Object.entries(fields).map(([key, value]) => [Number(key), value]))
+
+  it('writes a pass as the Spaces server and clients read it', () => {
+    // `valid_open` of mousse-spaces spec/vectors/pass-v1.json at 3275ee5.
+    const record =
+      'b001756d6f757373652d7370616365732d706173732d763102482bad0fd610d99eae03500101010101010101010101010101010104505a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0558204e4e'
+      + '4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e060107582070707070707070707070707070707070707070707070707070707070707070700858207272358925'
+      + '75dc68a1db851287f453e58b458acd43bfae6dd57aaf295e9fb64409646f70656e0a1b000001a3185c50000b1b000001a3185e24c00c6466756c6c0da3011832021a4000000003000e0110'
+      + '5820e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e01150b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0'
+    const issuer = { ...makeIssuer(), id: bytes('2bad0fd610d99eae') }
+    const envelope = decodeCbor(signPass({
+      issuer, limits: { members: 50, bytes: 2 ** 30, historyDays: 0 }, passId: Buffer.alloc(16, 0x01), space: Buffer.alloc(16, 0x5a), nodeId: Buffer.alloc(32, 0x4e), epoch: 1,
+      personRef: Buffer.alloc(32, 0x70), purpose: 'open', issuedAt: 1_800_000_000_000, expires: 1_800_000_120_000, endpointRef: Buffer.alloc(32, 0xe0), boot: Buffer.alloc(16, 0xb0),
+      deviceKey: bytes('0451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1')
+    }))
+    expect(envelope.get(1).toString('hex')).toBe(record)
+    expect(signedBy(issuer.public, envelope.get(1), envelope.get(2))).toBe(true)
+    expect(signedBy(makeIssuer().public, envelope.get(1), envelope.get(2))).toBe(false)
+    // Its readers take the keys in rising order only.
+    expect(encodeCbor(new Map([[2, 5], [1, 6]])).toString('hex')).toBe('a201060205')
+  })
+
+  /** A managed server as far as its parent sees it. */
+  function node() {
+    const state = { on: true, begun: false, members: new Map<string, string>() }
+    return {
+      state, nodeId: Buffer.alloc(32, 1), boot: Buffer.alloc(16, 1), port: 4000, key: '04' + '00'.repeat(64),
+      running: () => state.on, initialized: async () => state.begun, members: async () => state.members, assign: async () => {}, stage: async () => {}
+    }
+  }
+  async function parent() {
+    const plus = new Plus({ people: ['Mina', 'Jo'] })
+    const server = node()
+    await plus.start(server)
+    onTestFinished(() => plus.stop())
+    /** One request of an app: the status and the answer. */
+    async function ask(path: string, body?: Buffer, token?: string) {
+      const answer = await fetch(plus.url + path, { method: body ? 'POST' : 'GET', body: body && new Uint8Array(body), headers: { 'mousse-plus-api': '1.0', ...(token && { authorization: 'Bearer ' + token }) } })
+      return { status: answer.status, said: decodeCbor(Buffer.from(await answer.arrayBuffer())) }
+    }
+    return { plus, server, ask }
+  }
+
+  const newKey = () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    return { privateKey, public: publicKey.export({ type: 'spki', format: 'der' }).subarray(-65) }
+  }
+
+  it('lets in the device whose code was approved, by its own key, and nobody else', async () => {
+    const { plus, ask } = await parent()
+    const [mine, other] = [newKey(), newKey()]
+    const { said: link } = await ask('/v1/link/start', encodeCbor(of({ 1: mine.public })))
+    const poll = (key = mine) => ask('/v1/link/poll', signRecord(of({ 1: 'mousse-plus-link-v1', 2: link.get(1) }), key.privateKey))
+    expect((await poll()).said.get(1)).toBe(0)
+    expect(() => plus.approve({ person: 'Mina', device: 'desktop app', code: 'AAAA-AAAA' })).toThrow(Failed)
+    plus.approve({ person: 'Mina', device: 'desktop app', code: link.get(2) })
+    expect((await poll(other)).status).toBe(401)
+    const endpoint = (await poll()).said.get(2)
+    const token = (audience: string, key = mine) => ask('/v1/token', signRecord(of({ 1: 'mousse-plus-token-v1', 2: endpoint, 3: audience }), key.privateKey))
+    expect((await token('https://api.mousse.work')).status).toBe(400)
+    expect((await token(plus.url, other)).status).toBe(401)
+    const bearer = (await token(plus.url)).said.get(1)
+    expect((await ask('/v1/account', undefined, bearer)).status).toBe(200)
+    expect((await ask('/v1/account', undefined, 'another')).status).toBe(401)
+    expect((await ask('/v1/relays', undefined, bearer)).status).toBe(404)
+    // What nobody signed in for is nobody's request.
+    expect(plus.requests).toEqual([{ from: 'desktop app', path: '/v1/account' }, { from: 'desktop app', path: '/v1/relays' }])
+  })
+
+  describe('the sign-in of the desktop app', () => {
+    /** The real `makeHostedGroup` in a window whose app waits for `link`. Its controls do nothing. */
+    async function signIn(link: (plus: { url: string }, start: () => Promise<string>) => Promise<object | undefined>) {
+      const { plus, ask } = await parent()
+      const start = async () => (await ask('/v1/link/start', encodeCbor(of({ 1: newKey().public })))).said.get(2)
+      const home = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+      onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+      const desktop = new Desktop({ home, log: () => {}, managed: { client: 'client', helper: 'helper' } })
+      desktop.env.MOUSSE_NET_PLUS_URL = plus.url
+      const status = { on: true, plus: { link: await link(plus, start) } }
+      const window = { mousse: { platformRequest: { request: async (method: string) => (method === 'netEngine.status' ? status : undefined) } } }
+      Object.assign(desktop, { click: async () => {}, fill: async () => {}, field: async () => 'an invite link', js: (expression: string) => new Function('window', 'return ' + expression)(window) })
+      const making = desktop.makeHostedGroup('Tide bench', (code: string) => plus.approve({ person: 'Mina', device: 'desktop app', code }))
+      const approved = () => [...plus.links.values()].filter((one) => one.endpoint).map(({ code, endpoint }) => [code, endpoint.name])
+      return { plus, making, approved }
+    }
+
+    it('is the one approved, whichever others wait', async () => {
+      let mine = ''
+      const { making, approved } = await signIn(async (plus, start) => {
+        await start()
+        mine = await start()
+        await start()
+        return { userCode: mine, verifyUrl: plus.url + '/link' }
+      })
+      expect(await making).toBe('an invite link')
+      expect(approved()).toEqual([[mine, 'desktop app']])
+    })
+
+    it.each<[string, Parameters<typeof signIn>[0], string]>([
+      ['the stand-in does not know its code', async (plus, start) => (await start(), { userCode: 'BBBBBBBB', verifyUrl: plus.url + '/link' }), 'no sign-ins wait'],
+      ['it waits for one somewhere else', async (_, start) => ({ userCode: await start(), verifyUrl: 'http://127.0.0.1:1/link' }), 'not at the Plus stand-in'],
+      ['it has no code', async (plus, start) => (await start(), { userCode: '', verifyUrl: plus.url + '/link' }), 'not at the Plus stand-in']
+    ])('is approved for nobody when %s', async (_, link, problem) => {
+      const { making, approved } = await signIn(link)
+      await expect(making).rejects.toThrow(problem)
+      expect(approved()).toEqual([])
+    })
+
+    it('is approved for nobody when it does not wait, or two wait with one code', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      onTestFinished(() => void vi.useRealTimers())
+      const { plus, making, approved } = await signIn(async (_, start) => (await start(), undefined))
+      const failed = expect(making).rejects.toThrow('the desktop app waits for its sign-in: not within 30 s')
+      await vi.advanceTimersByTimeAsync(31_000)
+      await failed
+      const [[id, one]] = plus.links
+      plus.links.set(id + 'another', { ...one })
+      expect(() => plus.approve({ person: 'Mina', device: 'desktop app', code: one.code })).toThrow('2 sign-ins wait')
+      expect(approved()).toEqual([])
+    })
+  })
+
+  describe('a Group that is reserved', () => {
+    /** Asks for the place of one Group, over and over the same. `fails`: the call of the server that fails once. */
+    async function reserving(fails?: 'assign' | 'stage') {
+      const { plus, server } = await parent()
+      const calls: string[] = []
+      let go = () => {}
+      const held = new Promise<void>((resolve) => (go = resolve))
+      for (const name of ['assign', 'stage'] as const)
+        server[name] = async () => {
+          calls.push(name)
+          await held
+          if (name === fails && calls.filter((one) => one === name).length === 1) throw new Error('a controlled failure')
+        }
+      const mina = plus.device({ person: 'Mina', device: 'desktop app' })
+      const [creation, deviceKey] = [randomBytes(16), Buffer.alloc(65, 4)]
+      const listed = async () => (await plus.list(mina, new Map())).get(1).length
+      return { calls, go, listed, reserve: () => plus.reserve(mina, of({ 1: creation, 2: deviceKey })) }
+    }
+
+    it('is prepared once and then the same for everyone who asks, also at the same time', async () => {
+      const { calls, go, listed, reserve } = await reserving()
+      const answered = vi.fn()
+      const both = [reserve(), reserve()].map((one) => one.then((answer) => (answered(), answer)))
+      await sleep(20)
+      expect([answered.mock.calls.length, await listed()]).toEqual([0, 0])
+      go()
+      const answers = [...(await Promise.all(both)), await reserve()]
+      expect(new Set(answers.map((answer) => answer.get(1).toString('hex'))).size).toBe(1)
+      expect(answers.map((answer) => answer.get(2))).toEqual(['reserved', 'reserved', 'reserved'])
+      expect([calls, await listed()]).toEqual([['assign', 'stage'], 1])
+    })
+
+    it.each(['assign', 'stage'] as const)('is never said to be there once its "%s" has failed', async (fails) => {
+      const { go, listed, reserve } = await reserving(fails)
+      const both = Promise.allSettled([reserve(), reserve()])
+      go()
+      expect((await both).map(({ status }) => status)).toEqual(['rejected', 'rejected'])
+      await expect(reserve()).rejects.toThrow('a controlled failure')
+      expect(await listed()).toBe(0)
+    })
+  })
+
+  /** Mina's Group, made with her first device and not begun yet. */
+  async function group() {
+    const { plus, server } = await parent()
+    const mina = plus.device({ person: 'Mina', device: 'desktop app' })
+    const jo = plus.device({ person: 'Jo', device: 'phone app' })
+    const [creation, deviceKey, otherKey] = [randomBytes(16), Buffer.alloc(65, 4), Buffer.alloc(65, 5)]
+    const space = (await plus.reserve(mina, of({ 1: creation, 2: deviceKey }))).get(1)
+    const pass = async (from: typeof mina, purpose: string, key = deviceKey) => {
+      const fields = of({ 1: randomBytes(16), 2: space, 3: key, 4: purpose, 5: creation })
+      return decodeCbor(decodeCbor((await plus.resolve(from, fields)).get(4)).get(1))
+    }
+    return { plus, server, mina, jo, pass, otherKey }
+  }
+
+  it('gives a pass only to who may have it', async () => {
+    const { plus, server, mina, jo, pass, otherKey } = await group()
+    await expect(pass(mina, 'open')).rejects.toThrow('conflict')
+    await expect(pass(mina, 'initialize', otherKey)).rejects.toThrow('not_found')
+    await expect(pass(jo, 'initialize')).rejects.toThrow('not_found')
+    expect((await pass(mina, 'initialize')).get(9)).toBe('initialize')
+    server.state.begun = true
+    await expect(pass(mina, 'initialize')).rejects.toThrow('conflict')
+    await expect(pass(jo, 'open')).rejects.toThrow('not_found')
+    expect((await plus.list(jo, new Map())).get(1)).toEqual([])
+    // Jo is let in, and the server says so by the reference in the pass Jo asked with.
+    const asked = await pass(jo, 'join', otherKey)
+    server.state.members.set(asked.get(7).toString('hex'), 'member')
+    await expect(pass(jo, 'join', otherKey)).rejects.toThrow('conflict')
+    expect((await pass(jo, 'open', otherKey)).get(7)).toEqual(asked.get(7))
+    expect((await plus.list(jo, new Map())).get(1)).toHaveLength(1)
+    server.state.on = false
+    await expect(pass(mina, 'open')).rejects.toThrow('no_capacity')
+    expect(plus.passes.map(({ to, over, purpose }) => [to, over, purpose])).toEqual([['desktop app', 'bench', 'initialize'], ['phone app', 'bench', 'join'], ['phone app', 'bench', 'open']])
+  })
+
+  it('gives passes for the start of the server that is on, and for the one before only as a fault', async () => {
+    const { plus, server, mina, pass } = await group()
+    server.state.begun = true
+    const [first, second] = [server.boot, Buffer.alloc(16, 2)]
+    server.boot = second
+    expect((await pass(mina, 'open')).get(17)).toEqual(second)
+    server.boot = first
+    plus.keepBoot()
+    server.boot = second
+    expect((await pass(mina, 'open')).get(17)).toEqual(first)
+  })
+
+  it('is the only Plus the desktop app of a managed run can go to', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    const desktop = new Desktop({ home, log: () => {}, managed: { client: 'client', helper: 'helper' } })
+    await expect(desktop.start()).rejects.toThrow('not told of the Plus stand-in')
+  })
+})
+
+describe('the way each app went on the managed server', () => {
+  const [DESKTOP, PHONE, JO] = ['04aa', '04bb', '04cc']
+  /** A run as it should be: what the stand-in counted, whose devices the server knows and who signed there. */
+  const run = () => ({
+    plus: {
+      endpoints: new Map(['desktop app', 'phone app', "Jo's native client"].map((name) => [name, { name }])),
+      requests: [{ from: 'desktop app', path: '/v1/spaces/list' }, { from: 'desktop app', path: '/v1/spaces/list' }],
+      passes: [
+        { to: 'desktop app', over: 'http', purpose: 'initialize', deviceKey: DESKTOP, boot: '1' },
+        { to: 'desktop app', over: 'http', purpose: 'open', deviceKey: DESKTOP, boot: '2' },
+        { to: 'phone app', over: 'http', purpose: 'open', deviceKey: PHONE, boot: '1' },
+        { to: "Jo's native client", over: 'bench', purpose: 'open', deviceKey: JO, boot: '1' }
+      ]
+    },
+    members: [DESKTOP, JO],
+    record: [{ device: DESKTOP }, { device: JO }]
+  })
+
+  it('is counted from what arrived', () => {
+    const paths = pathsOf(run())
+    expect(paths).toMatchObject([
+      { device: 'desktop app', requestsToPlus: { '/v1/spaces/list': 2 }, passes: { 'initialize, asked for by the app': 1, 'open, asked for by the app': 1 }, serverStartsWithPass: 2, deviceInGroup: true, messagesSigned: 1 },
+      { device: 'phone app', deviceInGroup: false, messagesSigned: 0 },
+      { device: "Jo's native client", passes: { 'open, asked for by the bench': 1 }, deviceInGroup: true, messagesSigned: 1 }
+    ])
+    expect(() => checkPaths(paths)).not.toThrow()
+  })
+
+  it.each<[string, (at: ReturnType<typeof run>) => unknown, string]>([
+    ['the desktop app had a pass from the bench', (at) => (at.plus.passes[1].over = 'bench'), 'the desktop app did not make the Group'],
+    ['the desktop app did not make the Group', (at) => (at.plus.passes[0].purpose = 'open'), 'the desktop app did not make the Group'],
+    ['the desktop app got no pass after the restart', (at) => (at.plus.passes[1].boot = '1'), 'no pass for the second start'],
+    ['another key signed for the desktop app', (at) => (at.record[0].device = '04dd'), 'no message in the server is signed by the key of the desktop app'],
+    ['the phone app asked for nothing', (at) => at.plus.passes.splice(2, 1), 'the phone app asked for no pass'],
+    ['the phone app is in the Group', (at) => at.members.push(PHONE), 'the phone app was on the managed server']
+  ])('is wrong when %s', (_, change, problem) => {
+    const at = run()
+    change(at)
+    expect(() => checkPaths(pathsOf(at))).toThrow(problem)
+  })
+})
+
+describe.runIf(onLinux)('a native client that needs a pass', () => {
+  /** A made-up client: it asks for a pass until it got `needed` of them. */
+  function client(needed: number, passFor?: (need: { purpose: string }) => Promise<object>) {
+    const folder = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+    const binary = join(folder, 'client')
+    writeFileSync(binary, `#!${process.execPath}
+let held = Buffer.alloc(0), passes = 0
+const say = (reply) => { const body = Buffer.from(' ' + JSON.stringify(reply)); const head = Buffer.alloc(4); head.writeUInt32BE(body.length); process.stdout.write(Buffer.concat([head, body])) }
+process.stdin.on('data', (data) => {
+  held = Buffer.concat([held, data])
+  while (held.length >= 4 && held.length >= 4 + held.readUInt32BE()) {
+    const end = 4 + held.readUInt32BE()
+    const { id, op, input } = JSON.parse(held.subarray(5, end))
+    held = held.subarray(end)
+    if (op === 'groups.pass.supply') passes += input.pass === 'good'
+    if (op !== 'groups.list' || passes >= ${needed}) say({ re: id, result: { op } })
+    else { say({ ev: 'pass.needed', purpose: 'open' }); say({ re: id, error: 'pass_required' }) }
+  }
+})
+`)
+    chmodSync(binary, 0o700)
+    const device = new NativeDevice({ binary, folder, passFor })
+    onTestFinished(async () => {
+      await device.stop()
+      rmSync(folder, { recursive: true, force: true })
+    })
+    return device
+  }
+
+  it('gets it and is asked again', async () => {
+    const asked: string[] = []
+    const device = client(2, async ({ purpose }) => (asked.push(purpose), { pass: 'good' }))
+    expect(await device.request('groups.list', {})).toEqual({ op: 'groups.list' })
+    expect(asked).toEqual(['open', 'open'])
+  })
+
+  it.each([
+    ['nobody gives it one', undefined],
+    ['none of them is good', async () => ({ pass: 'bad' })]
+  ])('says so when %s', async (_, passFor) => {
+    await expect(client(1, passFor).request('groups.list', {})).rejects.toMatchObject({ code: 'pass_required' })
+  })
 })
