@@ -26,6 +26,7 @@ import { extractAppletParts } from '../../../shared/applets'
 import { pullRequestWakeEvent, threadWakeEvent, type WakePullRequestState, type WakeThreadState } from '../wakeSources'
 import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
 import type { BotMemoryStore } from '../memory/BotMemoryStore'
+import { consumeReviews, reviewOffers, reviewText, type ReviewOffer } from '../memory/itemReviews'
 import { botItem, botItems } from '../memory/items'
 import { OwnerAsks, ownerAskBindingsOf, ownerAskLaunchKey, type OwnerAskBinding, type OwnerAskLaunch, type OwnerAskOperation, type OwnerAskTarget } from '../ownerAsks'
 import { OwnerReplies } from '../ownerReplies'
@@ -909,7 +910,9 @@ interface LiveDispatch {
    * What the turn took (`BotTurnSteer.take`) and has not read yet, by token: the notes, the compaction it re-gives for,
    * and the subagents whose end it tells (by thread).
    */
-  steering: Map<string, { ids: number[]; regiveFor?: number; subagents?: string[]; notices?: string[] }>
+  steering: Map<string, { ids: number[]; reviews?: ReviewOffer[]; regiveFor?: number; subagents?: string[]; notices?: string[] }>
+  /** Reviews offered in the preamble or accepted by the runtime. */
+  reviews: ReviewOffer[]
   steerSeq: number
   /** Compactions of the turn's context the runtime reported, and the last one whose pack and brief the model read. */
   compactions: number
@@ -4290,8 +4293,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const spendScope = Object.keys(spendLimited).length ? this.wallingSpend(new BotSpendScope(this.store, row.id, payload.runId), row.id, dispatch.n) : null
     const accounting = this.runtimeAccounting(counterScope, spendScope)
     const startedMono = this.monotonic()
+    const reviews = this.reviewsFor(row)
     this.live.set(row.id, {
-      controller, timer, startedMono, startedAt, checkpointMono: startedMono, n: dispatch.n, ...(dispatch.session ? { session: dispatch.session } : {}), deadline, counters: counterScope, spend: spendScope, dispatchId: dispatch.clientRequestId,
+      reviews, controller, timer, startedMono, startedAt, checkpointMono: startedMono, n: dispatch.n, ...(dispatch.session ? { session: dispatch.session } : {}), deadline, counters: counterScope, spend: spendScope, dispatchId: dispatch.clientRequestId,
       lastProgressMono: startedMono, workedMono: startedMono, needsInternet: this.needsInternet(row), steering: new Map(), steerSeq: 0, compactions: 0, regiven: 0,
       powers: powersOf(compiled.permissions), consultPowers: new Map(),
       held: effective, subagentStarts: new Map(), subagentsRead: new Set(),
@@ -4344,7 +4348,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // edited the chat text, which then stands as they wrote it.
     const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_STARTS.has(row.provenance) && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
     // A spoken turn's read-aloud instruction is the orchestrator's to add (`spoken` below), as on every spoken turn.
-    const preambleWith = (memory: string | undefined): string => [memory, readOnlyThreads, ifNeeded].filter(Boolean).join('\n\n')
+    const preambleWith = (memory: string | undefined): string => [memory, readOnlyThreads, ifNeeded, reviewText(reviews)].filter(Boolean).join('\n\n')
     const preamble = preambleWith(pack) || undefined
     // The conversation the turn goes on in may be gone (the runtime's session lost, or replaced because what the owner
     // allows changed): the new one gets the whole pack, never only what was new.
@@ -4457,7 +4461,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const next = live ? this.steerNext(row, live) : undefined
         if (!live || !next) return undefined
         const token = `${row.id}:d${n}:s${++live.steerSeq}`
-        live.steering.set(token, { ids: next.ids, ...(next.regiveFor !== undefined ? { regiveFor: next.regiveFor } : {}), ...(next.subagents?.length ? { subagents: next.subagents } : {}), ...(next.notices?.length ? { notices: next.notices } : {}) })
+        live.steering.set(token, { ids: next.ids, reviews: next.reviews, ...(next.regiveFor !== undefined ? { regiveFor: next.regiveFor } : {}), ...(next.subagents?.length ? { subagents: next.subagents } : {}), ...(next.notices?.length ? { notices: next.notices } : {}) })
         if (next.notices?.length) {
           const offered = this.offeredNotices.get(row.id) ?? new Set<string>()
           for (const id of next.notices) offered.add(id)
@@ -4475,6 +4479,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const taken = live?.steering.get(token)
         if (!live || !taken) return
         live.steering.delete(token)
+        if (taken.reviews) live.reviews.push(...taken.reviews)
         if (taken.regiveFor !== undefined) live.regiven = Math.max(live.regiven, taken.regiveFor)
         // The work took in that these subagents ended: told once its turn settles (`subagentsRead`), not again before.
         for (const childRunId of taken.subagents ?? []) live.subagentsRead.add(childRunId)
@@ -4581,7 +4586,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * for a notice turn the notices that came while it ran (`noticesToSteer`). Notes and notices wait for the dispatch's
    * end with under 30 seconds of its window left, as they did before.
    */
-  private steerNext(row: BotActivationRow, live: LiveDispatch): { text: string; ids: number[]; regiveFor?: number; subagents?: string[]; notices?: string[]; spoken?: true } | undefined {
+  private steerNext(row: BotActivationRow, live: LiveDispatch): { text: string; reviews?: ReviewOffer[]; ids: number[]; regiveFor?: number; subagents?: string[]; notices?: string[]; spoken?: true } | undefined {
     const outstanding = [...live.steering.values()]
     const taken = new Set(outstanding.flatMap((entry) => entry.ids))
     const regive = live.compactions > live.regiven && !outstanding.some((entry) => entry.regiveFor !== undefined) ? this.regiveText(row) : undefined
@@ -4595,13 +4600,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const own = row.lane === 'run' ? new Set(this.subagentRecords(row.id, null).map((record) => record.threadId)) : undefined
     const ended = own ? this.untoldSubagents(row.id).filter((entry) => !told.has(entry.childRunId) && own.has(entry.threadId)) : []
     const notices = live.deadline - this.now() >= 2 * ACTIVE_TIME_CHUNK_MS ? this.noticesToSteer(row) : undefined
-    if (!regive && !notes.length && !ended.length && !notices) return undefined
+    const offered = new Set([...live.reviews, ...outstanding.flatMap((entry) => entry.reviews ?? [])].map((review) => review.key))
+    const reviews = row.lane === 'run' && live.deadline - this.now() >= 2 * ACTIVE_TIME_CHUNK_MS
+      ? this.reviewsFor(row).filter((review) => !review.match && !offered.has(review.key)) : []
+    if (!regive && !notes.length && !ended.length && !notices && !reviews.length) return undefined
     const noteText = row.lane === 'chat' ? chatSteerText(notes.map((note) => note.text)) : noteSteerText(notes.map((note) => ({ text: note.text, fromOwner: !botAuthoredNote(note.fromMessage) })))
     // The owner's words may be about any work that goes on now, beside their quote and never in it. A pack given again
     // here (`regiveText`) holds it already.
     const work = notes.length && !regive ? this.chatWorkNow(row) : ''
-    const parts = [...(regive ? [regive] : []), ...(notes.length ? [noteText] : []), ...(work ? [work] : []), ...ended.map(subagentNoticeText), ...(notices ? [notices.text] : [])]
-    return { text: parts.join('\n\n'), ids: notes.map((note) => note.id), ...(regive ? { regiveFor: live.compactions } : {}), ...(ended.length ? { subagents: ended.map((entry) => entry.childRunId) } : {}), ...(notices ? { notices: notices.ids } : {}), ...(row.lane === 'chat' && this.notesSpoken(notes) ? { spoken: true as const } : {}) }
+    const parts = [...(regive ? [regive] : []), ...(notes.length ? [noteText] : []), ...(work ? [work] : []), ...ended.map(subagentNoticeText), ...(notices ? [notices.text] : []), ...(reviews.length ? [reviewText(reviews)] : [])]
+    return { ...(reviews.length ? { reviews } : {}), text: parts.join('\n\n'), ids: notes.map((note) => note.id), ...(regive ? { regiveFor: live.compactions } : {}), ...(ended.length ? { subagents: ended.map((entry) => entry.childRunId) } : {}), ...(notices ? { notices: notices.ids } : {}), ...(row.lane === 'chat' && this.notesSpoken(notes) ? { spoken: true as const } : {}) }
   }
 
   /**
@@ -4658,6 +4666,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       words: messages.map((message) => String(message.text)).join('\n'),
       touched: Object.fromEntries(touched.map((note) => [String(note.activation_id), String(note.at)]))
     }
+  }
+
+  /** Only a private worker or the owner's own chat takes a review. No review starts another turn here. */
+  private reviewsFor(row: BotActivationRow): ReviewOffer[] {
+    const store = this.host.ownerAskMemory
+    if (!store || isGroupTurn(row)) return []
+    if (row.lane === 'chat') return row.provenance === 'owner_message' && !this.ownerBotOf(row) && ownerChatTurn(row)
+      ? reviewOffers(store, row.botId) : []
+    const ask = row.trigger.kind === 'work' && row.trigger.managedAsk
+    return ask ? reviewOffers(store, row.botId, { ask, id: row.id }) : []
   }
 
   /** The work that goes on as chat turn `row` reads it now, whose pack was built earlier; empty when it can't be read. */
@@ -10469,7 +10487,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         )
         if (changed) this.store.run('UPDATE bot_counters SET active_ms = active_ms + ? WHERE activation_id = ?', used - dispatch.prepaidMs, row.id)
       }
-      this.store.run('UPDATE bot_dispatches SET ended_at = ?, outcome = ?, run_id = COALESCE(run_id, ?) WHERE activation_id = ? AND n = ? AND ended_at IS NULL', this.store.now(), run.status, run.runId, row.id, dispatch.n)
+      const committed = this.store.run('UPDATE bot_dispatches SET ended_at = ?, outcome = ?, run_id = COALESCE(run_id, ?) WHERE activation_id = ? AND n = ? AND ended_at IS NULL', this.store.now(), run.status, run.runId, row.id, dispatch.n)
+      if (committed && live?.reviews.some((review) => review.read) && run.status === 'completed' && !outcome.unanswered &&
+          !sessionEnded && row.status === 'running' && this.host.ownerAskMemory && this.grantHolds(row))
+        consumeReviews(this.host.ownerAskMemory, row.botId, live.reviews, this.reviewsFor(row))
     })
     // Ending the main dispatch stops its consults; the activation moves on when they have ended.
     this.stopConsults(row, dispatch.n)
@@ -13349,6 +13370,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (job.botId === botId && job.ownerAsk && this.ownerAsks.remoteRunMatches(botId, job.ownerAsk, threadId, runId))
           this.stepJob(job, { status, title: job.title, runId, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
       }
+    },
+    reviewsChanged: () => this.store.db.afterCommit(() => this.steerChanged()),
+    reviewRead: (botId, from, runId, ref) => {
+      const live = this.live.get(from)
+      if (!live?.reviews.length || live.controller.signal.aborted || this.liveMain(from)?.parentRunId !== runId ||
+          this.store.activation(from)?.botId !== botId || this.store.sessionEnded(botId, live.session)) return
+      for (const offer of live.reviews) if (!offer.match && offer.finding === ref) offer.read = true
     },
     evidence: (botId, from, runId, item) => {
       const row = this.store.activation(from)

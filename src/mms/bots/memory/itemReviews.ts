@@ -208,3 +208,69 @@ export function decideReview(store: BotMemoryStore, botId: string, id: string, a
     return { finding: `j${seq}`, items: targets }
   })
 }
+
+/** A dispatch holds references only. A finding's text goes through memory_read, including its outside-data checks. */
+export interface ReviewOffer {
+  key: string
+  finding: string
+  item: string
+  revision: number
+  attempt?: string
+  match: boolean
+  done: boolean
+  read?: true
+}
+
+/** A live private worker takes its own reviews. The owner's chat gets the rest, including delivered work. */
+export function reviewOffers(store: BotMemoryStore, botId: string, worker?: { ask: string; id: string }): ReviewOffer[] {
+  const offers: ReviewOffer[] = []
+  const target = worker && store.db.statement('SELECT item_id FROM bot_owner_asks WHERE bot_id = ? AND ask_id = ?').get(botId, worker.ask)?.item_id
+  if (worker && !target) return []
+  const pending = store.db.statement(`SELECT key FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?
+    AND json_extract(value, '$.v') = 1 AND json_extract(value, '$.status') = 'pending' ORDER BY rowid`).all(botId, target ? `review:*:${target}` : 'review:*')
+  for (const row of pending) {
+    const key = String(row.key)
+    const parts = /^review:(\d+):(i\d+)$/.exec(key)
+    if (!parts) continue
+    const item = botItem(store, botId, parts[2]!)
+    if (!item?.ownerAsk || (worker && worker.ask !== item.ownerAsk) || notReviewable(store, botId, item)) continue
+    const attempt = store.db.statement(`SELECT request_key, work_id, state FROM bot_owner_ask_launches
+      WHERE bot_id = ? AND ask_id = ? AND state <> 'refused' AND json_extract(payload_json, '$."$op"') IS NULL
+      ORDER BY attempt DESC LIMIT 1`).get(botId, item.ownerAsk)
+    if (attempt?.state === 'reserved' || attempt?.state === 'uncertain') continue
+    if (worker) {
+      if (attempt?.state !== 'launched' || attempt.work_id !== worker.id) continue
+    } else if (attempt?.work_id && store.db.statement(`SELECT 1 FROM bot_activations WHERE bot_id = ? AND id = ?
+      AND status NOT IN ('done', 'failed', 'cancelled')`).get(botId, String(attempt.work_id))) continue
+    const finding = store.journalRow(botId, Number(parts[1]))
+    if (!finding || finding.redactedAt || !finding.sourceKey.startsWith('evidence:') || finding.json?.op !== 'found'
+      || finding.json.v !== 1 || finding.json.audience !== 'owner') continue
+    const match = finding.json.item === item.id
+    if (!match) {
+      const decision = store.getState<Review>(botId, `review:${finding.seq}:${finding.json.item}`)
+      const review = store.getState<Review>(botId, key)
+      if (decision?.v !== 1 || decision.status !== 'consumed' || !decision.targets?.includes(`${item.id}@${review?.rev}`)) continue
+    }
+    offers.push({ key, finding: `j${finding.seq}`, item: item.id, revision: item.rev, match, done: item.state === 'done',
+      ...(attempt ? { attempt: String(attempt.request_key) } : {}) })
+    if (offers.length === MAX_REVIEW_TARGETS) break
+  }
+  return offers
+}
+
+export function reviewText(offers: readonly ReviewOffer[]): string {
+  if (!offers.length) return ''
+  return ['[Mousse] Open each finding with memory_read and check the item with item_list (state all). Check its impact within the existing request. No new permission is granted.',
+    ...offers.map(({ item, revision, finding, match, done }) => match
+      ? `Decide what ${finding} affects for ${item}@${revision} with item_list and item_save.`
+      : `Recheck ${item}@${revision} against ${finding}.${done ? ' Already delivered. Flag material changes only, leaving the original closed.' : ''}`)].join('\n')
+}
+
+/** Called inside the transaction that ends the receiving dispatch. The origin needs its own explicit decision. */
+export function consumeReviews(store: BotMemoryStore, botId: string, received: readonly ReviewOffer[], current: readonly ReviewOffer[]): void {
+  for (const offer of received) {
+    if (!offer.read || offer.match || !current.some((now) => now.key === offer.key && now.revision === offer.revision && now.attempt === offer.attempt)) continue
+    const review = store.getState<Review>(botId, offer.key)
+    if (review?.v === 1 && review.status === 'pending') store.setState(botId, offer.key, { ...review, status: 'consumed' })
+  }
+}

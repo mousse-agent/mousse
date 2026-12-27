@@ -186,6 +186,7 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
       if (recording && !binding) return refused('invalid_arguments', 'Evidence needs an open ask assigned to this turn.')
       if (affects) {
         const decided = decideReview(store, activation.botId, id!, binding!.ask, affects as { finding: string; items: string[] })
+        if (!('error' in decided) && decided.items.length) host.ownerAsks?.reviewsChanged?.()
         return 'error' in decided ? refused('invalid_arguments', decided.error) : json({ affects: decided })
       }
       const result = saveBotItem(store, activation.botId, {
