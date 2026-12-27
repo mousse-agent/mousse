@@ -1190,9 +1190,10 @@ export class BotMemoryStore {
         redactedSeqs.add(row.seq)
       }
       // Rows that hold `text`: the same words inside another row (the owner's message in the thread's
-      // prompt row, with its attached files or a run's report line). Short texts like "yes" are not copies.
+      // prompt row, with its attached files or a run's report line). Short texts like "yes" are not copies, and what a
+      // digest repeats is cut out of it or written again (`dropForgotten`).
       const copiesOf = (text: string, except?: number): BotJournalRow[] => text.trim().length < MIN_COPY_CHARS ? []
-        : this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq <> ? AND redacted_at IS NULL AND kind <> 'redaction' AND instr(text, ?) > 0`, botId, except ?? 0, text.trim())
+        : this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq <> ? AND redacted_at IS NULL AND kind <> 'redaction' AND source_key NOT GLOB '${CHAT_DIGEST_KEY}*' AND instr(text, ?) > 0`, botId, except ?? 0, text.trim())
           .map(journalRowOf)
       // The cited rows and their copies first: a memory citing any of them goes too.
       const cited = new Set(seqs)
@@ -1468,26 +1469,30 @@ export class BotMemoryStore {
    */
   private dropForgotten(botId: string, redacted: ReadonlySet<number>, forgotten: { rows: ReadonlySet<number>; holds: (text: string) => boolean; redact: (row: BotJournalRow) => void }): void {
     let summary = this.getState<ChatSummaryState>(botId, 'chat_summary')
+    // The words may run over several lines of a digest.
+    const holds = (text: string) => forgotten.holds(text.replace(/\s+/g, ' '))
+    const again = new Set<number | undefined>()
+    const listed = new Set(summary?.digests?.map((digest) => digest.seq))
     if (summary?.digests?.length) {
       const result = staleDigests(summary, {
         forgotten: forgotten.rows,
         fingerprintOf: (digest) => chatFingerprint(this.digestRows(botId, digest)),
-        holdsForgotten: forgotten.holds,
+        holdsForgotten: holds,
         rowsOf: (digest) => this.digestRows(botId, digest)
       }, this.zone(), this.now())
-      // Their copies in the journal, which search reads: also of digests the summary holds no more.
-      const again = new Set(result.stale.map((digest) => digest.seq))
-      for (const row of this.all('SELECT * FROM bot_journal WHERE bot_id = ? AND source_key GLOB ? AND redacted_at IS NULL', botId, `${CHAT_DIGEST_KEY}*`).map(journalRowOf)) {
-        const { fromSeq, throughSeq } = (row.json ?? {}) as { fromSeq?: number; throughSeq?: number }
-        const read = [...forgotten.rows].some((seq) => seq >= (fromSeq ?? Infinity) && seq <= (throughSeq ?? 0))
-        const text = withoutForgottenConstraints(row.text, row.seq, forgotten.rows)
-        if (again.has(row.seq) || read || forgotten.holds(text)) forgotten.redact(row)
-        else if (text !== row.text) this.run('UPDATE bot_journal SET text = ? WHERE seq = ?', text, row.seq)
-      }
+      for (const digest of result.stale) again.add(digest.seq)
       if (result.state !== summary) {
         this.setState(botId, 'chat_summary', result.state)
         summary = result.state
       }
+    }
+    // Their copies in the journal, which search reads: also of digests the summary holds no more.
+    for (const row of this.all('SELECT * FROM bot_journal WHERE bot_id = ? AND source_key GLOB ? AND redacted_at IS NULL', botId, `${CHAT_DIGEST_KEY}*`).map(journalRowOf)) {
+      const { fromSeq = row.seq, throughSeq = row.seq } = (row.json ?? {}) as { fromSeq?: number; throughSeq?: number }
+      const read = !listed.has(row.seq) && [...forgotten.rows].some((seq) => seq >= fromSeq && seq <= throughSeq)
+      const text = withoutForgottenConstraints(row.text, throughSeq, forgotten.rows)
+      if (again.has(row.seq) || read || holds(text)) forgotten.redact(row)
+      else if (text !== row.text) this.run('UPDATE bot_journal SET text = ? WHERE seq = ?', text, row.seq)
     }
     const sources = summary?.sources
     // A line of unknown source (a summary from before sources were kept) may come from any folded row.

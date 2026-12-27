@@ -241,6 +241,31 @@ describe('the standing constraints in force', () => {
     for (const query of ['Park Row', 'locker green']) expect(fx.store.search('ada', { query })[0]).toMatchObject({ kind: 'chat digest' })
   })
 
+  it('keeps the rest of a digest in the search when only its constraints repeat the forgotten words', async () => {
+    const { fx, fold, summary } = chat()
+    const { first } = await fold('- none')
+    await fold(`- ${fx.store.journalRow('ada', first)!.text} (j${first}).\n- Speak softly.`, '- The locker is green (FIRST).')
+    fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
+    expect(summary()!.digests!.map((digest) => digest.stale)).toEqual([true, undefined])
+    expect(fx.store.search('ada', { query: 'locker green' })[0]).toMatchObject({ kind: 'chat digest' })
+  })
+
+  it('a rule that cites nothing stays in the search when what is forgotten came after its digest, though it was written again since', async () => {
+    const { fx, calls, fold, turn, settle } = chat()
+    const { first } = await fold('- none')
+    fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
+    await turn('w1')
+    await calls.at(-1)!.answer(answer('Again', { constraint: 'Speak softly.' }))
+    await settle('w1')
+    const found = () => fx.store.search('ada', { query: 'softly' }).map((hit) => hit.kind)
+    expect(found()).toEqual(['chat digest'])
+    const digest = fx.store.journal('ada').at(-1)!
+    const after = fx.store.db.statement("SELECT seq FROM bot_journal WHERE bot_id = 'ada' AND kind = 'redaction'").get()!.seq as number
+    expect(after).toBeLessThan(digest.seq)
+    fx.store.forget('ada', { refs: [`j${after}`], by: 'owner_ui' })
+    expect(found()).toEqual(['chat digest'])
+  })
+
   it('a digest written again from constraints a second forget takes back meanwhile is not kept', async () => {
     const { fx, calls, fold, turn, settle, summary } = chat()
     const one = await fold('- none')

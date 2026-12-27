@@ -550,7 +550,7 @@ describe('personal bot transfer engine', () => {
       for (const seq of [missing, removed, neighbour]) src.memory.setState(botId, `review:${seq}:${pricing.item}`, { v: 1, rev: 1, status: 'pending' })
       src.memory.setState(botId, 'progress:nightly', { text: 'Read up to page 9', seq: missing })
       src.memory.setState(botId, 'chat_summary', { v: 1, throughSeq: missing, lines: ['kept', 'lost'], sources: [neighbour, missing],
-        digests: [{ id: 'd1', fromSeq: neighbour, throughSeq: missing, seq: missing, unread: `j${missing}, j${neighbour}, j${neighbour}–j${missing}`, fingerprint: 'x', headline: 'Rivals', text: 'Digest', firstAt: '2026-11-07T09:00:00.000Z', lastAt: '2026-11-07T09:00:00.000Z' }] })
+        digests: [{ id: 'd1', fromSeq: neighbour, throughSeq: missing, seq: missing, unread: `j${missing}, j${neighbour}, j${neighbour}–j${missing}`, fingerprint: 'x', headline: 'Rivals', text: `Digest (j${neighbour}, j${missing})`, firstAt: '2026-11-07T09:00:00.000Z', lastAt: '2026-11-07T09:00:00.000Z' }] })
       await transferDirect(src.fixture, dst.fixture, botId, 'trf_missingrefs001')
 
       const [first, second, newer] = ['One rival has a free plan.', 'Prices end in nine.', 'Plans are yearly.'].map((text) => rowOf(dst.memory, text))
@@ -575,13 +575,35 @@ describe('personal bot transfer engine', () => {
       expect(dst.memory.getState(botId, 'progress:nightly')).toEqual({ text: 'Read up to page 9' })
       const summary = dst.memory.getState<{ throughSeq: number; sources: number[]; digests: Array<Record<string, unknown>> }>(botId, 'chat_summary')!
       expect(summary).toMatchObject({ throughSeq: last.seq, sources: [last.seq, 0] })
-      expect(summary.digests[0]).toMatchObject({ fromSeq: last.seq, throughSeq: last.seq, unread: `j${last.seq}, j${last.seq}–j${last.seq}` })
+      expect(summary.digests[0]).toMatchObject({ fromSeq: last.seq, throughSeq: last.seq, unread: `j${last.seq}, j${last.seq}–j${last.seq}`, text: `Digest (j${last.seq}, j0)` })
       expect(summary.digests[0]).not.toHaveProperty('seq')
       dst.memory.forget(botId, { refs: [`j${first!.seq}`], by: 'chat' })
       expect(rowOf(dst.memory, 'Neighbouring row').redactedAt).toBeFalsy()
       expect(rowOf(dst.memory, 'Prices end in nine.').redactedAt).toBeFalsy()
       expect(reviews(dst.memory).map(([key]) => key)).toEqual([`review:${second!.seq}:${pricing.item}`])
     })
+  })
+
+  it('its digests cite the same messages there, so a Forget there reaches the rules they carried on', async () => {
+    const [source, target] = [makeProfile(), makeProfile()]
+    // Rows of another bot there: the numbers of this one's change.
+    const other = await createBot(target.fixture, { name: 'Other' })
+    for (let n = 0; n < 5; n++) target.memory.append({ botId: other.botId, kind: 'notice', who: 'bot', sourceKey: `other${n}`, text: `Other ${n}` })
+    const { botId } = await createBot(source.fixture)
+    const add = (sourceKey: string, text: string, json?: Record<string, unknown>) => source.memory.append({ botId, kind: 'notice', lane: 'chat', who: 'bot', sourceKey, text, ...(json ? { json } : {}) })!
+    const [rule, kept] = [add('m1', 'Please phone me after twelve only'), add('m2', 'Please sign as Ada')]
+    const chatted = add('m3', 'The locker is green')
+    const text = `Standing constraints:\n- Ring in the afternoon (j${rule}).\n- Sign as Ada (j${kept}).\nDecisions:\n- none\nOpen threads:\n- none\nFinished work:\n- none\nKey facts:\n- The locker is green (j${chatted}).`
+    add('digest:d2:x', `My digest\nHeadline: Lockers\n${text}`, { op: 'digest', id: 'd2', fromSeq: chatted, throughSeq: chatted })
+    await transferDirect(source.fixture, target.fixture, botId, 'trf_digestrefs0001')
+    const row = (words: string) => target.memory.journal(botId).find((entry) => entry.text.includes(words))!
+    const [there, digest] = [row('Please phone me'), row('My digest')]
+    expect(there.seq).not.toBe(rule)
+    expect(digest.text).toContain(`Ring in the afternoon (j${there.seq}).`)
+    expect(digest.json).toMatchObject({ fromSeq: row('The locker is green').seq, throughSeq: row('The locker is green').seq })
+    target.memory.forget(botId, { refs: [`j${there.seq}`], by: 'chat' })
+    expect(target.memory.search(botId, { query: 'afternoon' })).toEqual([])
+    expect(target.memory.search(botId, { query: 'sign Ada' }).map((hit) => hit.kind)).toContain('chat digest')
   })
 
   it("its conversations stay behind: none is bound where it goes, and one it left can't be gone on in when it comes back", async () => {

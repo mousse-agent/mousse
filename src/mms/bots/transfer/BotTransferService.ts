@@ -58,6 +58,7 @@ import type { BotPrivacyStore } from '../definitions/BotSwitchStore'
 import { GROUP_WORDS_PREFIX, JOB_BINDING_KEY, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
 import { ownerAskOperationOf } from '../ownerAsks'
+import { CHAT_DIGEST_KEY } from '../memory/chatSummary'
 import { endSessionsInTx, SESSION_GENERATION_KEY, WAITING_FILES_KEY, WORKER_SESSION_KEY } from '../memory/sessionGeneration'
 
 /** Transient memory state keys tied to source threads, runtime processes, or in-flight activations. */
@@ -294,6 +295,18 @@ function remapUnread(unread: string, seqMap: Map<number, number>, sortedOld: num
   }).join(', ') || undefined
 }
 
+/** A digest's words with the rows it cites (`(j12, j15)`) by their numbers here: a forget reads them. */
+function remapCitations(text: string, seqMap: ReadonlyMap<number, number>): string {
+  return text.replace(/\bj(\d+)\b/g, (_ref, seq: string) => `j${seqMap.get(Number(seq)) ?? 0}`)
+}
+
+/** What a digest's row in the journal says it read, by the numbers here. */
+function remapDigestJson(raw: string | null, seqMap: Map<number, number>, sortedOld: number[]): string | null {
+  const range = JSON.parse(raw ?? '{}') as { fromSeq?: number; throughSeq?: number }
+  if (range.fromSeq === undefined || range.throughSeq === undefined) return raw
+  return JSON.stringify({ ...range, fromSeq: remapSeq(range.fromSeq, seqMap, sortedOld), throughSeq: remapThroughSeq(range.throughSeq, seqMap, sortedOld) })
+}
+
 function remapMemoryStateValue(key: string, rawValue: string, seqMap: Map<number, number>, sortedOld: number[]): string {
   // How far the bot's replies were read for promises (`trackReplyPromises`): a row number of the old journal, so a mark
   // kept as it was would skip the new computer's replies, or read old ones again.
@@ -319,11 +332,13 @@ function remapMemoryStateValue(key: string, rawValue: string, seqMap: Map<number
         out.sources = summary.sources.map((s) => (typeof s === 'number' && s > 0 ? seqMap.get(s) ?? 0 : s))
       }
       if (Array.isArray(summary.digests)) {
+        if (typeof summary.text === 'string') out.text = remapCitations(summary.text, seqMap)
         out.digests = summary.digests.map((d) => {
           if (!d || typeof d !== 'object') return d
           const digest = d as Record<string, unknown>
           return {
             ...digest,
+            ...(typeof digest.text === 'string' ? { text: remapCitations(digest.text, seqMap) } : {}),
             ...(typeof digest.fromSeq === 'number' ? { fromSeq: remapSeq(digest.fromSeq, seqMap, sortedOld) } : {}),
             ...(typeof digest.throughSeq === 'number' ? { throughSeq: remapThroughSeq(digest.throughSeq, seqMap, sortedOld) } : {}),
             // The digest's own row, which a forget redacts: that row or none.
@@ -1261,6 +1276,7 @@ export class BotTransferService {
         const sortedOldJournal: number[] = []
         const findingSeqMap = new Map<number, number>()
         for (const row of bundle.journal) {
+          const digest = row.sourceKey.startsWith(CHAT_DIGEST_KEY) && !row.redactedAt
           store.run(
             `INSERT INTO bot_journal(bot_id, at, kind, lane, activation_id, thread_id, source_key, who, external, text, keys, json, redacted_at)
              VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1273,9 +1289,9 @@ export class BotTransferService {
             row.sourceKey,
             row.who,
             row.external,
-            row.text,
+            digest ? remapCitations(row.text, journalSeqMap) : row.text,
             row.keys,
-            isEvidenceRow(row) ? remapEvidenceJson(row.json, journalSeqMap) : row.json,
+            isEvidenceRow(row) ? remapEvidenceJson(row.json, journalSeqMap) : digest ? remapDigestJson(row.json, journalSeqMap, sortedOldJournal) : row.json,
             row.redactedAt
           )
           const inserted = store.get('SELECT last_insert_rowid() AS seq')
