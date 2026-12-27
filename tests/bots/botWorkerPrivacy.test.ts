@@ -15,6 +15,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../../src/shared/types'
 import { createBotMemoryAdmin } from '../../src/mms/bots/memory/admin'
+import { saveBotItem } from '../../src/mms/bots/memory/items'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botThreadsForCatchUp } from '../../src/mms/bots/memory/capture'
 import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
@@ -160,6 +161,28 @@ describe('work that is running when something is forgotten', () => {
     await finish(f, next.payload, 'completed', { text: 'Found it.' })
     expect(everythingShown()).toContain('Found it.')
     expect(journal()).not.toContain(PHRASE)
+  })
+
+  it.each([PHRASE, 'Cobalt heron'])('removes a derived claim from the next work brief after a crash (%s)', async (claim) => {
+    const memory = real().memory
+    const source = memory.append({ botId, sourceKey: 'observation', kind: 'tool_result', who: 'tool', text: 'A bird was seen by the water.' })!
+    const item = saveBotItem(memory, botId, { lane: 'chat', ownerAsk: 'observation-ask', text: 'Identify the bird' })
+    if ('error' in item) throw new Error(item.reason)
+    const saved = saveBotItem(memory, botId, { lane: 'chat', activationId: 'observer', id: item.item.id,
+      evidence: { ask: 'observation-ask', outside: true, found: { claim, source: `j${source}` } } })
+    if ('error' in saved) throw new Error(saved.reason)
+    const ref = saved.evidence!.found!
+    const id = await work(`${BRIEF}. Check ${ref} (${claim}) on the route.`)
+    const first = await begin(id)
+    expect(held(first.payload.threadId)).toContain(claim)
+    const other = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now })
+    expect(other.forget(botId, { refs: [`j${source}`], by: 'owner_ui' })).not.toHaveProperty('error')
+    expect(other.getState(botId, `review:${ref.slice(1)}:${item.item.id}`)).toBeUndefined()
+    await f.restart({ crashed: true })
+    const next = await begin(id, 2)
+    expect(held(next.payload.threadId)).toContain(BRIEF)
+    expect(held(next.payload.threadId)).not.toContain(claim)
+    expect(journal()).not.toContain(claim)
   })
 
   it('a call it makes before the cut reaches it is refused by its stamp alone', async () => {

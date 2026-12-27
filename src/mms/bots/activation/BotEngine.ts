@@ -13098,7 +13098,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const row = this.store.activation(from)
       const live = this.live.get(from)
       if (!row || row.botId !== botId || row.status !== 'running' || isGroupTurn(row) || !live || live.controller.signal.aborted
-        || this.liveMain(from)?.parentRunId !== runId || !this.grantHolds(row)) return undefined
+        || this.liveMain(from)?.parentRunId !== runId || this.store.sessionEnded(botId, live.session) || !this.grantHolds(row)) return undefined
       const ask = this.ownerAsks.askForItem(botId, item)
       if (!ask || this.ownerAsks.assignee(ask) !== botId) return undefined
       const attempt = this.ownerAsks.currentAttempt(ask)

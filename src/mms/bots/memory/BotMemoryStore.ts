@@ -1317,7 +1317,7 @@ export class BotMemoryStore {
       } while (changed)
       for (const id of removedItems) this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?", botId, `review:*:${id}`)
       if (removedItems.size) this.notifyItemsChanged(botId)
-      this.cutWork(botId, named)
+      this.cutWork(botId, named, evidence.filter((row) => cleared.has(row.seq)))
       this.dropForgotten(botId, new Set([...redactedSeqs, ...cutSeqs]), { holds: matches, redact })
       for (const seq of cutSeqs) if (!redactedSeqs.has(seq)) redacted.push(`j${seq}`)
       const memIds = [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
@@ -1340,10 +1340,16 @@ export class BotMemoryStore {
    * What work that has not ended was asked is given to it again once its conversation is gone, so the forgotten words
    * leave its request, its prompts and its notes too. The rest of each stays: the work goes on with it.
    */
-  private cutWork(botId: string, forgotten: readonly string[]): void {
-    const words = [...new Set(forgotten.map((text) => text.trim()).filter((text) => text.length >= MIN_COPY_CHARS))].sort((a, b) => b.length - a.length)
-    if (!words.length || !this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_activations'")) return
-    const cut = (text: string) => words.reduce((left, word) => left.split(word).join('[removed at your request]'), text)
+  private cutWork(botId: string, forgotten: readonly string[], claims: readonly BotJournalRow[]): void {
+    const phrases = [...forgotten, ...claims.map((row) => row.text)]
+    const words = [...new Set(phrases.map((text) => text.trim()).filter((text) => text.length >= MIN_COPY_CHARS))].sort((a, b) => b.length - a.length)
+    const short = new Map(claims.filter((row) => row.text && row.text.length < MIN_COPY_CHARS).map((row) => [row.seq, row.text]))
+    if ((!words.length && !short.size) || !this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_activations'")) return
+    const cut = (text: string) => {
+      // A short claim needs its citation. A common word alone could change unrelated work.
+      const cited = short.size ? [...text.matchAll(/\bj(\d+)\b/g)].flatMap((match) => short.get(Number(match[1])) ?? []) : []
+      return [...words, ...cited].reduce((left, word) => left.split(word).join('[removed at your request]'), text)
+    }
     // What ended work found is listed to the bot again as well.
     for (const row of this.all("SELECT id, result FROM bot_activations WHERE bot_id = ? AND lane = 'run' AND result <> ''", botId)) {
       const left = cut(row.result as string)
