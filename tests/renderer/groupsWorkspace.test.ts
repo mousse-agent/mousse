@@ -6509,7 +6509,7 @@ it('keeps the text for a Group that a list lacks while it opens a refused one, a
 })
 
 /** The same, on a service that says whose Groups these are and can be signed in to anew. */
-async function openRefusedAs(owner: string) {
+async function signedInAndRefused(owner: string) {
   const account = { owner, scope: 'one' }
   const client = profileClient(undefined, [], {
     watch: true,
@@ -6524,7 +6524,7 @@ async function openRefusedAs(owner: string) {
 }
 
 it('opens a refused Group under its own row when the same account signs in again', async () => {
-  const { server, state, ids, signIn } = await openRefusedAs('mina')
+  const { server, state, ids, signIn } = await signedInAndRefused('mina')
   Object.assign(server, { lists: 'joined', refuses: false })
   await signIn('mina')
   expect(ids()).toEqual(['atlas', 'other', 'second'])
@@ -6534,7 +6534,7 @@ it('opens a refused Group under its own row when the same account signs in again
 })
 
 it.each(['is still refused', 'cannot be listed'])('keeps a refused Group open when the same account signs in again and it %s, and opens it later', async (what) => {
-  const { server, relist, state, ids, signIn } = await openRefusedAs('mina')
+  const { server, relist, state, ids, signIn } = await signedInAndRefused('mina')
   server.down = what === 'cannot be listed'
   await signIn('mina')
   expect(state().target?.groupId).toBe('found')
@@ -6550,7 +6550,7 @@ it.each(['is still refused', 'cannot be listed'])('keeps a refused Group open wh
 })
 
 it.each(['joined', 'only discovered'])('carries no text of a refused Group to another account, for which it is listed as %s, and shows nothing until it answers', async (what) => {
-  const { server, asked, refresh, state, signIn } = await openRefusedAs('mina')
+  const { server, asked, refresh, state, signIn } = await signedInAndRefused('mina')
   if (what === 'joined') server.lists = 'joined'
   asked.mockClear()
   // Listed for the new account, but its server has not let it in yet.
