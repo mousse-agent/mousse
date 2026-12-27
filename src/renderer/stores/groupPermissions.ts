@@ -42,6 +42,11 @@ let era = 0
 const shown = new Map<string, number>()
 /** The newest question for each entry: an older answer is not shown over a newer one. */
 const asks = new Map<string, number>()
+/** Being asked now, by its question: the client takes few requests at a time, so one is enough for all places. */
+const underway = new Map<string, number>()
+/** Tried again after a failure that can pass: how often it failed in a row, and what waits. */
+const retries = new Map<string, { failures: number; timer?: ReturnType<typeof setTimeout> }>()
+const RETRY_MS = [2000, 5000, 15_000, 30_000, 60_000]
 /** Changes whose answer never came, by what they change. The same change sent again keeps its `opId`. */
 const unanswered = new Map<string, { opId: string; same: string }>()
 let count = 0
@@ -69,6 +74,9 @@ export function forgetAccount() {
 /** The account or the connection changed: what was read may be somebody else's, or old. */
 export function resetPermissions() {
   era++
+  underway.clear()
+  for (const { timer } of retries.values()) clearTimeout(timer)
+  retries.clear()
   for (const listener of listeners) listener({})
   unanswered.clear()
   set({ entries: new Map() })
@@ -87,6 +95,7 @@ export function forgetPermissions(groupId?: string, channelId?: string) {
     if (!gone(entry) && entry.method !== 'groups.approvals.list') continue
     entries.delete(key)
     asks.set(key, ++count)
+    underway.delete(key)
   }
   set({ entries })
   // If it was only for a moment, the answer says so. If not, it is a refusal.
@@ -131,6 +140,7 @@ function refreshPermissions(about: (entry: Pick<Entry, 'method' | 'input'>) => b
     if (about(entry) && !shown.has(key)) {
       entries.delete(key)
       asks.set(key, ++count)
+      underway.delete(key)
     }
   set({ entries })
   readShown(about)
@@ -143,22 +153,39 @@ function readShown(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
   }
 }
 
+function drop(key: string) {
+  retries.delete(key)
+  const entries = new Map(get().entries)
+  entries.delete(key)
+  set({ entries })
+}
 async function read(key: string, { method, input }: Pick<Entry, 'method' | 'input'>) {
   if (!link || !get().offered.has(method)) return
   const ask = ++count
   const since = era
   asks.set(key, ask)
+  underway.set(key, ask)
+  clearTimeout(retries.get(key)?.timer)
   const current = () => since === era && asks.get(key) === ask
   const put = (next: PermissionRead<GroupPermissionMethod>) => set((s) => ({ entries: new Map(s.entries).set(key, { method, input, ...next }) }))
   try {
     const value = await link(method, input as never)
-    if (current()) put({ value })
+    if (!current()) return
+    retries.delete(key)
+    put({ value })
   } catch (error) {
     if (!current()) return
     const failed = codeOf(error) ?? 'unavailable'
     // What was read before is not shown as if it still held: who can read may just have changed.
     const value = KEPT.has(method) && !isRefusal(failed) ? get().entries.get(key)?.value : undefined
     put({ value, failed })
+    if (isRefusal(failed)) return void retries.delete(key)
+    const failures = (retries.get(key)?.failures ?? 0) + 1
+    // Nothing is asked for what nobody sees: it is when it is shown again.
+    const again = () => (shown.has(key) ? void read(key, { method, input }) : drop(key))
+    retries.set(key, { failures, timer: setTimeout(again, RETRY_MS[Math.min(failures, RETRY_MS.length) - 1]) })
+  } finally {
+    if (underway.get(key) === ask) underway.delete(key)
   }
 }
 
@@ -175,7 +202,7 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
   useEffect(() => {
     if (!key) return
     shown.set(key, (shown.get(key) ?? 0) + 1)
-    if (!get().entries.has(key)) ask()
+    if (!get().entries.has(key) && !underway.has(key)) ask()
     return () => {
       const left = shown.get(key)! - 1
       if (left) shown.set(key, left)
