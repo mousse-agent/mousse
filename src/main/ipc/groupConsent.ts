@@ -1,0 +1,74 @@
+import { execFile } from 'node:child_process'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { dialog, systemPreferences, type BrowserWindow } from 'electron'
+
+const run = promisify(execFile)
+
+// Desktop Windows Hello must be parented to the requesting HWND. The two interface IDs are from
+// UserConsentVerifierInterop.h and windows.security.credentials.ui.h (IAsyncOperation<UserConsentVerificationResult>).
+// Only the native window handle crosses this boundary. Never include the question or user-supplied text.
+const hello = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$verifier = [Windows.Security.Credentials.UI.UserConsentVerifier,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
+$availability = [Windows.Security.Credentials.UI.UserConsentVerifierAvailability,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
+$result = [Windows.Security.Credentials.UI.UserConsentVerificationResult,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+  $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1'
+} | Select-Object -First 1
+$state = $asTask.MakeGenericMethod($availability).Invoke($null, @($verifier::CheckAvailabilityAsync())).GetAwaiter().GetResult()
+if ($state -in 'DeviceNotPresent','NotConfiguredForUser') { 'absent'; return }
+if ($state -ne 'Available') { 'denied'; return }
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("39E050C3-4E74-441A-8DC0-B81104DF949C"), InterfaceType(ComInterfaceType.InterfaceIsIInspectable)]
+interface IConsent {
+  [return: MarshalAs(UnmanagedType.IInspectable)]
+  object Request(IntPtr window, [MarshalAs(UnmanagedType.HString)] string message, ref Guid iid);
+}
+public static class Consent {
+  public static object Request(object factory, long window) {
+    var iid = new Guid("fd596ffd-2318-558f-9dbe-d21df43764a5");
+    return ((IConsent)factory).Request(new IntPtr(window), "Confirm this Group change in Mousse", ref iid);
+  }
+}
+'@
+$factory = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeMarshal]::GetActivationFactory($verifier)
+$op = [Consent]::Request($factory, [long]$env:MOUSSE_CONSENT_HWND)
+$asTask.MakeGenericMethod($result).Invoke($null, @($op)).GetAwaiter().GetResult().ToString()
+`
+
+const pending = new WeakSet<BrowserWindow>()
+
+/** Never retry a refused, failed or timed-out OS check with a weaker prompt. */
+export async function confirmGroupChange(window: BrowserWindow): Promise<boolean> {
+  if (pending.has(window)) return false
+  pending.add(window)
+  try {
+    if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
+      await systemPreferences.promptTouchID('confirm this Group change in Mousse')
+      return true
+    }
+    if (process.platform === 'win32') {
+      const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      const { stdout } = await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', hello], {
+        env: { ...process.env, MOUSSE_CONSENT_HWND: window.getNativeWindowHandle().readBigUInt64LE().toString() },
+        windowsHide: true, timeout: 60_000, maxBuffer: 4096
+      })
+      if (stdout.trim() !== 'absent') return stdout.trim() === 'Verified'
+    }
+    if (window.isDestroyed() || !window.isFocused()) return false
+    const answer = await dialog.showMessageBox(window, {
+      type: 'question', message: 'Confirm this Group change in Mousse?',
+      buttons: ['Cancel', 'Confirm'], cancelId: 0, defaultId: 0, noLink: true
+    })
+    return answer.response === 1
+  } catch {
+    return false
+  } finally {
+    pending.delete(window)
+  }
+}
