@@ -168,7 +168,6 @@ export function atlas() {
       recoveryScope: crypto.randomUUID(),
       displayName: 'Mina',
       servers: true,
-      addsAgents: true,
       protectInput: () => crypto.randomUUID(),
       'groups.prepare': async () => ({ state: 'ready' }),
       'groups.connect': async () => ({
@@ -181,16 +180,6 @@ export function atlas() {
       'groups.confirm': async (input) => {
         if (input.decision === 'connect') return { state: 'ready', serverHandle: 'atlas-server' }
         if (input.decision === 'sign_in') creation.signedIn = true
-        if (input.decision === 'add_agents') {
-          const op = operations.get(input.operationId)!
-          op.group.bots = (op.request.agentIds ?? []).map((botId) => ({
-            botId,
-            name: botId,
-            online: true,
-            ownerMemberId: 'mina'
-          }))
-          op.group.revision = '2'
-        }
         return { state: 'ready' }
       },
       'groups.cancel': async () => ({ state: 'cancelled' }),
@@ -245,6 +234,3 @@ export function atlas() {
     changed: () => notify.forEach((fn) => fn())
   })
 }
-
-/** Saved agents, as `agentDefinitions.list` answers them: each draft was renamed after it was published. */
-export const savedAgents = ['Pip', 'Scout', 'Olive'].map((name) => ({ id: name, name: `${name} draft`, publishedName: name, enabled: true, publishedRevision: '1' }))

@@ -12,7 +12,7 @@ import type {
 import { groupRetry, type GroupRetry } from '../../../shared/groupRetry'
 import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
-import { groupProfileHasIssuers, groupProfileProvisioned, provisionHostedProfile } from '../pipe'
+import { groupProfileHasIssuers, groupProfileProvisioned, groupServerLocalOnly, provisionHostedProfile } from '../pipe'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
 import {
   SpacesTransportError,
@@ -206,7 +206,13 @@ export class ManagedHosted {
     /** This device made, joined, left or deleted a hosted Group. */
     private readonly moved?: () => void
   ) {
-    child.setPassBroker((events) => this.supplyAll(events))
+    child.setPassBroker((events) => this.supplyAll(events), () => {
+      try {
+        return this.load().issuerGeneration !== undefined && this.issuersReady()
+      } catch {
+        return false
+      }
+    })
     child.setListFilter((groups) => this.offered(groups))
     child.setGate(() => this.settle())
   }
@@ -565,10 +571,10 @@ export class ManagedHosted {
           )
         if (code !== 'stale_generation') return this.retryLater()
       }
-      const next: Journal = { ...this.load(), issuerGeneration: current.generation }
-      mkdirSync(dirname(this.path), { recursive: true })
-      atomicWriteFileSync(this.path, JSON.stringify(next))
-      this.journal = next
+      const journal = this.load()
+      this.write({ ...journal, issuerGeneration: current.generation })
+      // A window that connected before Plus signed in saw only local servers and no invitation method.
+      if (this.home && groupServerLocalOnly(this.home) && this.issuersReady()) this.child.relist()
     }
     this.schedule(current.expires)
     return pushed
@@ -1104,36 +1110,6 @@ export class ManagedHosted {
   private async supply(event: PassNeeded): Promise<void> {
     const gen = this.currentGen()
     if (event.purpose === 'open' && event.groupId && event.spaceId) this.spaces.set(event.groupId, event.spaceId)
-    if (event.purpose === 'bot') {
-      const { spaceId, botKeyHash, botPublicKey } = event
-      if (!spaceId || !botKeyHash || !botPublicKey) throw new SpacesTransportError('invalid')
-      const actualHash = createHash('sha256').update(bytes(botPublicKey)).digest('hex')
-      if (actualHash !== botKeyHash) throw new SpacesTransportError('invalid')
-      const pass = await this.resolve(spaceId, botPublicKey, 'bot')
-      this.assertLinkGen(gen)
-      const supply = () =>
-        this.call('groups.pass.supply', {
-          spaceId,
-          purpose: 'bot',
-          botKeyHash,
-          origin: pass.origin,
-          serverKey: pass.serverKey,
-          pass: pass.pass,
-          expires: pass.expires
-        })
-      try {
-        await supply()
-      } catch (error) {
-        if (
-          (error as { code?: unknown })?.code !== 'pass_invalid' ||
-          !(await this.refreshIssuers())
-        )
-          throw error
-        this.assertLinkGen(gen)
-        await supply()
-      }
-      return
-    }
     if (event.devicePublicKey) return this.supplyMember(event, gen)
     if (event.purpose === 'join') throw new SpacesTransportError('invalid')
     const { spaceId, devicePublicKey, opId } = this.deviceFor(event)
@@ -1236,11 +1212,11 @@ export class ManagedHosted {
     }
   }
 
-  /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device (or bot) key. */
+  /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device key. */
   private async resolve(
     spaceId: string,
     devicePublicKey: string,
-    purpose: 'open' | 'initialize' | 'bot' | 'join',
+    purpose: 'open' | 'initialize' | 'join',
     creationOpId?: string,
     /** `join` only: the invitation the pass binds. */
     inviteId?: string

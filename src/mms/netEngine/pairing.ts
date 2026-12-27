@@ -2625,6 +2625,7 @@ export class EnginePairing {
   async recover(): Promise<void> {
     const { peers } = this.port
     const helper = this.port.helper()
+    const waiting = peers.pendingInvitations()
     for (const row of peers.inState('removing')) await this.endAgain(row.localId)
     // A ceremony's replace a stop cut short: the old pairing's grant goes by id and its row is pruned.
     for (const row of peers.inState('replaced')) await this.endAgain(row.localId)
@@ -2643,10 +2644,11 @@ export class EnginePairing {
     for (const row of peers.inState('connected')) if (row.stoppedUsing) await this.use(row)
     this.tellOwed()
     // Invitations end with the helper run that made them: once every owed row is written, no reserved id is waiting
-    // for one. While a row may still be owed, its reserved id and level stay for the next try.
+    // for one. While a row may still be owed, its reserved id and level stay for the next try. One made since this began
+    // is in use now: its device may be let in at this moment.
     if (reconciled)
       try {
-        peers.clearPendingAccess()
+        peers.clearPendingAccess(waiting)
       } catch {
         // Cleared at the next start.
       }

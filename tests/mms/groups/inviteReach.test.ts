@@ -29,11 +29,11 @@ const homes: string[] = []
 afterEach(() => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
-async function offered(address: string) {
+async function offered(address?: string, servers?: string[], plusIssuers?: string[]) {
   const home = mkdtempSync(join(tmpdir(), 'reach-'))
   homes.push(home)
   mkdirSync(join(home, 'groups'))
-  writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify({ version: 1, address }))
+  writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify({ version: 1, address, servers: servers?.map((address) => ({ address })), plusIssuers }))
   const groups = new GroupService('p', home, vi.fn(), () => new Child())
   try {
     return await groups.capabilities()
@@ -51,6 +51,12 @@ describe('invitations need an address others can reach', () => {
       expect(caps).toContain('groups.pending.list')
     }
   )
+
+  it('keeps invitations available if another server is reachable', async () => {
+    expect(await offered('127.0.0.1:8463', ['192.168.1.12:8443'])).toContain('groups.invite')
+    expect(await offered('127.0.0.1:8463', [], ['issuer'])).toContain('groups.invite')
+    expect(await offered(undefined, ['127.0.0.1:8463', '[::1]:8443'])).not.toContain('groups.invite')
+  })
 
   it('are offered for a server others can reach', async () => {
     expect(await offered('192.168.1.12:8443')).toContain('groups.invite')

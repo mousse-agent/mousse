@@ -29,27 +29,15 @@ export type PendingGroup = Readonly<{
   slow?: true
 }>
 
-/** The Group exists and its agents wait for a separate yes: nobody is added before that. */
-export type AgentConsent = Readonly<{
-  /** The account it was asked under. */
-  scope: string
-  opId: string
-  groupId: string
-  agentIds: readonly string[]
-  busy?: true
-  error?: string
-}>
-
 type State = {
   items: readonly PendingGroup[]
   /** The one whose viewport is open. */
   shown: string | null
-  consents: readonly AgentConsent[]
   /** Counts refusals for a used-up Group limit: what was read of the limit before is old. */
   refusals: number
 }
 
-const empty: State = { items: [], shown: null, consents: [], refusals: 0 }
+const empty: State = { items: [], shown: null, refusals: 0 }
 export const useGroupCreations = create<State>(() => empty)
 
 const SLOW_MS = 20_000
@@ -91,8 +79,6 @@ function word() {
 // restart goes on with the same operation, and what was typed is not lost.
 const PREFIX = 'mousse-group-creation:'
 const keyOf = ({ scope, request }: PendingGroup) => `${PREFIX}${scope}:${request.opId}`
-const CONSENT_PREFIX = 'mousse-group-consent:'
-const consentKey = ({ scope, opId }: AgentConsent) => `${CONSENT_PREFIX}${scope}:${opId}`
 /**
  * Asks for what changed to be written to disk without the usual delay, which can be a minute: a crash is then less likely
  * to lose an operation or bring back a removed one. Nothing says when it is written, so it can still happen.
@@ -142,12 +128,6 @@ const savedItems = (scope: string) =>
   kept<PendingGroup>(`${PREFIX}${scope}:`, (item) => item.scope === scope && item.request?.opId && item.request.name).sort(
     (a, b) => a.at - b.at
   )
-const savedConsents = (scope: string) =>
-  kept<AgentConsent>(
-    `${CONSENT_PREFIX}${scope}:`,
-    (consent) => consent.scope === scope && consent.opId && consent.groupId && Array.isArray(consent.agentIds)
-  )
-
 function patch(opId: string, change: Partial<PendingGroup>) {
   useGroupCreations.setState({
     items: state().items.map((item) => {
@@ -325,17 +305,12 @@ async function take(
   const { scope, request } = item
   // A discovery can have listed it as a Group of another device, under an id of its own: the list says which stays.
   const twice = groups().groups.some((group) => group.discovered && group.groupId !== groupId && standsFor(item, group))
-  const agentIds = groups().creation?.port.addsAgents ? request.agentIds : undefined
-  const consent: AgentConsent | undefined = agentIds?.length ? { scope, opId, groupId, agentIds } : undefined
-  // Saved before the creation is forgotten: a restart in between still asks.
-  if (consent) write(consentKey(consent), consent)
   drop(opId)
   // Another one of the same name is still being set up: this Group is not that one.
   for (const { request: other, known } of state().items)
     if (known) patch(other.opId, { known: [...known, groupId] })
   if (twice) void groups().relist()
-  if (consent) useGroupCreations.setState({ consents: [...state().consents, consent] })
-  else offerInvite(groupId)
+  offerInvite(groupId)
   return 'taken'
 }
 
@@ -454,38 +429,6 @@ export async function cancelGroup(opId: string) {
   void follow(opId, false)
 }
 
-function endConsent(consent: AgentConsent) {
-  const { opId, groupId } = consent
-  erase(consentKey(consent))
-  useGroupCreations.setState({ consents: state().consents.filter((other) => other.opId !== opId) })
-  offerInvite(groupId)
-}
-export function declineAgents(consent: AgentConsent) {
-  if (!consent.busy) endConsent(consent)
-}
-export async function addAgents(consent: AgentConsent) {
-  const { creation } = groups()
-  const { opId } = consent
-  const waiting = () => state().consents.find((other) => other.opId === opId)
-  if (!creation || !waiting() || waiting()!.busy) return
-  const mark = (change: Partial<AgentConsent>) =>
-    useGroupCreations.setState({
-      consents: state().consents.map((other) => (other.opId === opId ? { ...other, ...change } : other))
-    })
-  // Decided: never asked again after a restart, even one before the answer is here.
-  erase(consentKey(consent))
-  mark({ busy: true, error: undefined })
-  const result = await bounded(
-    creation.port['groups.confirm']({ operationId: opId, decision: 'add_agents' })
-  ).catch(() => undefined)
-  if (!waiting()) return
-  if (result?.state !== 'ready')
-    return mark({ busy: undefined, error: 'Your Group is ready. Could not add agents.' })
-  // The agents are in. A slow refresh must not ask for them again.
-  await bounded(groups().refresh()).catch(() => undefined)
-  if (waiting()) endConsent(consent)
-}
-
 // What the person asked to create before signing in: it starts once their account is here, even when that replaces the
 // dialog first.
 let afterSignIn: { profile: string | null; request: GroupCreateRequest } | undefined
@@ -510,8 +453,7 @@ function sync() {
     retireAll()
     useGroupCreations.setState({
       ...empty,
-      items: savedItems(creation.scope),
-      consents: savedConsents(creation.scope)
+      items: savedItems(creation.scope)
     })
   }
   for (const { request, error, cancelling } of state().items)
@@ -551,8 +493,5 @@ if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key, 
   if (newValue !== null) return
   const item = state().items.find((other) => keyOf(other) === key)
   if (item?.error) drop(item.request.opId)
-  // Answered in the other window.
-  const answered = state().consents.find((other) => consentKey(other) === key && !other.busy && !other.error)
-  if (answered) useGroupCreations.setState({ consents: state().consents.filter((other) => other !== answered) })
 })
 sync()

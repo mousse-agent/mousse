@@ -8,12 +8,9 @@ import {
   validName
 } from '../../stores/groupsStore'
 import { useGroupCreations } from '../../stores/groupCreations'
-import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Select } from '../ui/Select'
-import { RosterAvatar } from './GroupEditors'
 import { GroupFact, GroupPane } from './GroupPane'
 import { useGroupCreation } from './useGroupCreation'
-import type { AgentDefinitionSummary } from '../../../shared/agents/types'
 import '../../styles/groups.css'
 
 const titles = {
@@ -21,22 +18,6 @@ const titles = {
   link: 'Connect your server',
   review: 'Confirm your server',
   signIn: 'Sign in to create your Group'
-}
-
-/** This computer's published agents, under the names they were published with, read once as the dialog opens. */
-export function useSavedAgents(): { id: string; name: string; available: boolean }[] {
-  const [agents, setAgents] = useState<AgentDefinitionSummary[]>([])
-  useEffect(() => {
-    let current = true
-    void window.mousse.platformRequest
-      .request<AgentDefinitionSummary[]>('agentDefinitions.list', { archived: false })
-      .then((list) => { if (current) setAgents(list) })
-      .catch(() => {})
-    return () => { current = false }
-  }, [])
-  return agents
-    .flatMap((a) => (a.publishedName ? [{ id: a.id, name: a.publishedName, available: a.enabled }] : []))
-    .sort((a, b) => a.name.localeCompare(b.name))
 }
 
 /** The Create side of the Create or join dialog. */
@@ -52,7 +33,6 @@ export function GroupCreationPane({
 }) {
   const flow = useGroupCreation(session, close)
   const { step, busy, server, candidate, input, codeInput, error } = flow
-  const agents = useSavedAgents()
   const projects = useLocalProjects()
   const online = useGroupsStore((s) => s.online)
   const [usage, setUsage] = useState<{used: number; limit: number}>()
@@ -71,7 +51,6 @@ export function GroupCreationPane({
   }, [shown])
   const [name, setName] = useState('')
   const [projectId, setProject] = useState('')
-  const [selected, setSelected] = useState<string[]>([])
   const nameField = useRef<HTMLInputElement>(null)
   const firstAction = useRef<HTMLButtonElement>(null)
   const previous = useRef(step)
@@ -83,12 +62,7 @@ export function GroupCreationPane({
     [input]
   )
   const valid = validName(name, false)
-  // Only where they can be added afterwards: never on your own server, whose client has no consent step for them.
-  const localAgents = server || !session.port.addsAgents ? [] : agents
-  const available = (id: string) => localAgents.some((a) => a.id === id && a.available)
-  const choicesValid =
-    // Agents are not offered on your own server, so a choice made before picking it does not count there.
-    (!projectId || projects.some((p) => p.id === projectId)) && (!!server || selected.every(available))
+  const choicesValid = !projectId || projects.some((p) => p.id === projectId)
   const disabled = busy || !online
 
   useEffect(() => {
@@ -111,8 +85,7 @@ export function GroupCreationPane({
     if (disabled || full || !choicesValid) return
     flow.create({
       name: normalizeName(name),
-      ...(projectId ? { projectId } : {}),
-      ...(selected.length && !server ? { agentIds: selected } : {})
+      ...(projectId ? { projectId } : {})
     })
   }
   const action = (label: string, click: () => void, blocked = disabled) => (
@@ -145,7 +118,7 @@ export function GroupCreationPane({
       <>
         {!server && usage && <p>{usage.used} of {usage.limit} hosted Groups used</p>}
         <GroupFact icon={Hash}>
-          Everyone in this Group joins <strong>#general</strong> automatically, including bots.
+          Everyone in this Group joins <strong>#general</strong> automatically.
         </GroupFact>
         <GroupFact icon={Server}>
           Messages are stored on {server ? server.host : 'Mousse servers'}. Operators can read them.
@@ -227,41 +200,10 @@ export function GroupCreationPane({
               ]}
             />
           </div>
-          {!!localAgents.length && (
-            <section className="group-picker">
-              <h4>
-                Bots{' '}
-                <small>
-                  {selected.length} of {localAgents.length}
-                </small>
-              </h4>
-              {localAgents.map((a) => (
-                <SettingsRow
-                  key={a.id}
-                  title={a.name}
-                  leading={<RosterAvatar name={a.name} bot />}
-                  description={a.available ? undefined : 'Unavailable'}
-                  control={
-                    <Switch
-                      checked={selected.includes(a.id)}
-                      label={a.name}
-                      disabled={busy || (!a.available && !selected.includes(a.id))}
-                      onChange={(on) =>
-                        setSelected(on ? [...selected, a.id] : selected.filter((i) => i !== a.id))
-                      }
-                    />
-                  }
-                />
-              ))}
-            </section>
-          )}
           {!choicesValid && (
             <button
               className="settings-btn"
-              onClick={() => {
-                setProject('')
-                setSelected([])
-              }}
+              onClick={() => setProject('')}
             >
               Clear unavailable choices
             </button>

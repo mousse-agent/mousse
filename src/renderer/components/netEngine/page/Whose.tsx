@@ -139,7 +139,7 @@ const KNOWN_SHOWN = 6
 
 /**
  * "Whose is it?", the one question wherever a device is let in or moved: mine, somebody's this computer knows, or
- * somebody's new, with a level. `current`: whose it is already, which is no answer.
+ * somebody's new, with a level. `current`: whose it is already, which changes nothing.
  */
 export function WhoseQuestion({
   value,
@@ -170,7 +170,10 @@ export function WhoseQuestion({
           <Segmented<NonNullable<WhoseDraft['side']> | ''>
             ariaLabelledBy={label}
             value={value.side ?? ''}
-            options={[...(current === ME ? [] : [{ value: 'mine' as const, label: 'Mine' }]), { value: 'theirs' as const, label: 'Someone else’s' }]}
+            options={[
+              { value: 'mine', label: 'Mine' },
+              { value: 'theirs', label: 'Someone else’s' }
+            ]}
             disabled={disabled}
             onChange={(side) => side && onChange({ ...value, side })}
           />

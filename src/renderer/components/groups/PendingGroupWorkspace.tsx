@@ -31,7 +31,7 @@ const reasonOf = ({ made, error }: PendingGroup) =>
 /** Asks before a Group that was not set up goes, with what was typed for it. Every way out but Remove keeps it. */
 function RemovePendingGroup({ item, close }: { item: PendingGroup; close: () => void }) {
   const { request, made } = item
-  const chosen = ['name', ...(request.projectId ? ['project'] : []), ...(request.agentIds?.length ? ['bots'] : [])]
+  const chosen = ['name', ...(request.projectId ? ['project'] : [])]
   return createPortal(
     <Modal
       open
