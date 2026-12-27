@@ -39,6 +39,21 @@
       "expiresAt": "2026-12-27T02:28:08.475Z"
     },
     {
+      "task": "groups-saved-replies",
+      "session": "pc-0db3bc-4fd1f1",
+      "machine": "pc-0db3bc",
+      "branch": "groups-saved-replies",
+      "paths": [
+        "src/mms/groups/bots/GroupBotBridge.ts",
+        "src/mms/groups/bots/savedReplies.ts",
+        "src/mms/MmsProfileServices.ts",
+        "tests/mms/groups/groupWordsProfile.test.ts",
+        "tests/mms/groups/botBridge.test.ts"
+      ],
+      "claimedAt": "2026-12-27T00:38:26.040Z",
+      "expiresAt": "2026-12-27T02:38:26.040Z"
+    },
+    {
       "task": "handover-ends-editor-connections",
       "session": "pc-edd4ed-7f7fe4",
       "machine": "pc-edd4ed",
