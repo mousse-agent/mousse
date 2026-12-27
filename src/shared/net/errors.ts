@@ -229,7 +229,7 @@ export const shownBytes = (bytes: number): string =>
 
 /** The words for a disk refusal of a sent file, rebuilt from the free space it names. */
 export const stageNoRoomText = (freeBytes: number): string =>
-  `The computer has ${shownBytes(freeBytes)} free, which isn't enough for this. Free up some space there and send it again.`
+  `The computer has ${shownBytes(freeBytes)} free, which isn't enough for this. Free up some space there and try again.`
 
 /**
  * What a refusal of a file sent to a bot carries across (`details`): which one, and the number it names. Only these

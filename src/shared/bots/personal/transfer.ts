@@ -29,14 +29,23 @@ export const BOT_TRANSFER_CHUNK_BYTES = 32 * 1024
 /** Maximum size of the serialized JSON transfer bundle (32 MiB). */
 export const BOT_TRANSFER_MAX_BUNDLE_BYTES = 32 * 1024 * 1024
 
-/** Maximum size of one file in the bot's files folder during transfer (50 MiB, matching chat attachments). */
-export const BOT_TRANSFER_MAX_FILE_BYTES = 50 * 1024 * 1024
+/**
+ * Chunks of a move on their way at once. Each takes one of a connection's 16 places for bots, so most stay free for the
+ * chats. The target takes a chunk of a file this far ahead of what it holds in order.
+ */
+export const BOT_TRANSFER_PARTS_IN_FLIGHT = 4
 
 /** Maximum number of files in the bot's files folder transferred at once. */
 export const BOT_TRANSFER_MAX_FILES = 2_000
 
 /** How long a prepared export or staged import stays held before expiring automatically (10 minutes). */
 export const BOT_TRANSFER_TTL_MS = 10 * 60_000
+
+/**
+ * How long a computer may take to get a bot ready to move, or to take it in once everything has arrived: both read
+ * every file whole for its SHA-256, which for many gigabytes takes minutes.
+ */
+export const BOT_TRANSFER_STEP_DEADLINE_MS = 60 * 60_000
 
 const TRANSFER_ID = /^trf_[A-Za-z0-9_-]{8,96}$/
 
@@ -370,6 +379,19 @@ export interface BotTransferBundle {
   sandbox?: Pick<BotSandboxSetting, 'sandbox' | 'network' | 'servers'>
 }
 
+/** One chunk of a move as the target takes it (`importStage`). */
+export interface BotTransferPart {
+  kind: 'bundle' | 'file'
+  /** The file's place in the bot's files folder; none for the bundle. */
+  path?: string
+  /** Of the whole bundle or file. */
+  size: number
+  offset: number
+  dataB64: string
+  /** With the bundle: the bytes of all the files that follow, so the target knows at once whether it has room. */
+  filesBytes?: number
+}
+
 /** Result of preparing a bot for export on the source computer. */
 export interface BotTransferPrepared {
   transferId: string
@@ -379,6 +401,15 @@ export interface BotTransferPrepared {
   files: BotTransferFileEntry[]
   /** It is private here, and stays so on the computer it moves to. */
   private?: true
+}
+
+/** Every chunk of a move, in order: the bundle's, then each file's. An empty file is one empty chunk. */
+export function* botTransferParts({ bundleSize, files }: Pick<BotTransferPrepared, 'bundleSize' | 'files'>): Generator<Omit<BotTransferPart, 'dataB64'>, undefined> {
+  const filesBytes = files.reduce((sum, file) => sum + file.size, 0)
+  const whole = [{ kind: 'bundle' as const, size: bundleSize, filesBytes }, ...files.map(({ path, size }) => ({ kind: 'file' as const, path, size }))]
+  for (const one of whole) {
+    for (let offset = 0; offset === 0 || offset < one.size; offset += BOT_TRANSFER_CHUNK_BYTES) yield { ...one, offset }
+  }
 }
 
 /** One chunk read from a prepared export (either the JSON bundle or a file in the bot's files folder). */

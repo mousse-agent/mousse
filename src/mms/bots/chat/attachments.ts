@@ -66,7 +66,7 @@ async function place(file: BotChatFile, path: string, freeBytes: (folder: string
 }
 
 /** Bytes free on the disk of `folder`; undefined when unreadable. */
-function diskFree(folder: string): number | undefined {
+export function diskFree(folder: string): number | undefined {
   try {
     const disk = statfsSync(folder)
     return disk.bavail * disk.bsize

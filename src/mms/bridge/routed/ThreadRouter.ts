@@ -273,10 +273,10 @@ export class ThreadRouter implements ThreadRouterPort {
   ): Promise<{ result: unknown } | undefined> {
     // `threads.focus` is the router's own method: the handler calls `focus` below. Reordering is an overlay
     // this computer keeps for itself: the handler places the rows of other computers among its own.
-    // `bots.focus`, `bots.remote.file`, `bots.remote.files` and the applet calls are the bot router's (`BotRouter.focus`,
+    // `bots.focus`, `bots.transfer`, `bots.remote.file`, `bots.remote.files` and the applet calls are the bot router's (`BotRouter.focus`, `BotRouter.transfer`,
     // `BotRouter.file`, `BotRouter.folder`, `BotRouter.applet`, `BotRouter.appletSave`); an applet's state is its own words, never ids to route. So are an
     // offered message's Send and state (`BotRouter.offerSend`, `offerState`), which this computer answers alone.
-    if (method === 'threads.focus' || method === 'threads.remote.browserView' || method === 'threads.remote.browserControl' || method === 'bots.focus' || method === 'bots.remote.file' || method === 'bots.remote.files' || method === 'bots.remote.browserView' || method === 'bots.remote.browserControl' || method === 'bots.remote.webPicture' || method === 'bots.remote.applet' || method === 'bots.remote.appletState' || method === 'bots.remote.offerSend' || method === 'bots.remote.offerState' || method === 'bots.remote.grantOpen' || method === 'bots.remote.grantEnd' || method === 'bots.remote.grantState' || !isRecord(params)) return undefined
+    if (method === 'threads.focus' || method === 'threads.remote.browserView' || method === 'threads.remote.browserControl' || method === 'bots.focus' || method === 'bots.transfer' || method === 'bots.remote.file' || method === 'bots.remote.files' || method === 'bots.remote.browserView' || method === 'bots.remote.browserControl' || method === 'bots.remote.webPicture' || method === 'bots.remote.applet' || method === 'bots.remote.appletState' || method === 'bots.remote.offerSend' || method === 'bots.remote.offerState' || method === 'bots.remote.grantOpen' || method === 'bots.remote.grantEnd' || method === 'bots.remote.grantState' || !isRecord(params)) return undefined
     // A CLI that names a qualified id is still refused below; a window's drag is the handler's to place.
     if ((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
       return undefined

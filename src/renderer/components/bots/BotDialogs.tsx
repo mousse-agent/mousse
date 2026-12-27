@@ -164,8 +164,13 @@ function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget
           const wasActive = useChatsStore.getState().activeBotId === bot.id
           void useBotsStore.getState().transfer(bot.id, selected.id).then((result) => {
             if (!result) return
-            if (wasActive) void useChatsStore.getState().openBot(result.bot.id)
-            if (result.warnings?.length) useBotsStore.getState().addNote(result.bot.id, result.warnings.join(' '), true)
+            // One that isn't listed here any more (a private bot) closes its chat; a warning is about the copy left here.
+            const listed = useBotsStore.getState().bots.some((entry) => entry.id === result.bot.id)
+            if (wasActive) {
+              if (listed) void useChatsStore.getState().openBot(result.bot.id)
+              else useChatsStore.setState({ activeBotId: null, botThread: null })
+            }
+            if (result.warnings?.length) useBotsStore.getState().addNote(listed ? result.bot.id : bot.id, result.warnings.join(' '), true)
             if (result.modelsNeedPick) {
               useBotsStore.getState().addNote(result.bot.id, `Moved to ${destinationLabel}. Pick a model in About → Runs on to continue here.`)
             }

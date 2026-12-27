@@ -8,8 +8,8 @@
  * - BotRouter orchestration across local->remote, remote->local, remote->remote, mid-transfer offline rollback,
  *   marks migration, and allComputers() visibility states.
  */
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -24,7 +24,7 @@ import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClien
 import { remoteBotMethods, type RemoteBotMethod } from '../../src/mms/bridge/remote/RemoteBots'
 import { BOT_FULL_TRUST_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
-import { BOT_TRANSFER_TTL_MS, type BotTransferImportResult } from '../../src/shared/bots/personal/transfer'
+import { BOT_TRANSFER_CHUNK_BYTES, BOT_TRANSFER_TTL_MS, botTransferParts, type BotTransferImportResult, type BotTransferPart } from '../../src/shared/bots/personal/transfer'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { qualifyId } from '../../src/shared/threadRef'
@@ -88,41 +88,17 @@ async function transferDirect(source: BotFixture, target: BotFixture, botId: str
  */
 async function stageTo(source: BotFixture, target: BotFixture, botId: string, transferId: string, rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown>) {
   let prepared = await source.bots.service.transferPrepare(botId, transferId, 'local')
-  // Stream bundle in chunks
-  let offset = 0
-  const parts: Buffer[] = []
-  for (;;) {
-    const chunk = source.bots.service.transferRead(botId, transferId, 'bundle', undefined, offset)
-    if (rewrite) parts.push(Buffer.from(chunk.dataB64, 'base64'))
-    else target.bots.service.transferImportStage(transferId, {
-      kind: 'bundle',
-      size: prepared.bundleSize,
-      offset: chunk.offset,
-      dataB64: chunk.dataB64
-    })
-    if (chunk.done) break
-    offset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
-  }
+  const read = (part: { kind: 'bundle' | 'file'; path?: string; offset: number }) => source.bots.service.transferRead(botId, transferId, part.kind, part.path, part.offset).dataB64
+  let bundle: Buffer | undefined
   if (rewrite) {
-    const bytes = Buffer.from(JSON.stringify(rewrite(JSON.parse(Buffer.concat(parts).toString('utf8')) as Record<string, unknown>)), 'utf8')
-    target.bots.service.transferImportStage(transferId, { kind: 'bundle', size: bytes.length, offset: 0, dataB64: bytes.toString('base64') })
-    prepared = { ...prepared, bundleSize: bytes.length, bundleSha256: createHash('sha256').update(bytes).digest('hex') }
+    const parts = [...botTransferParts(prepared)].filter((part) => part.kind === 'bundle')
+    const written = Buffer.concat(parts.map((part) => Buffer.from(read(part), 'base64'))).toString('utf8')
+    bundle = Buffer.from(JSON.stringify(rewrite(JSON.parse(written) as Record<string, unknown>)), 'utf8')
+    prepared = { ...prepared, bundleSize: bundle.length, bundleSha256: createHash('sha256').update(bundle).digest('hex') }
   }
-  // Stream every file in chunks
-  for (const file of prepared.files) {
-    let fileOffset = 0
-    for (;;) {
-      const chunk = source.bots.service.transferRead(botId, transferId, 'file', file.path, fileOffset)
-      target.bots.service.transferImportStage(transferId, {
-        kind: 'file',
-        path: file.path,
-        size: file.size,
-        offset: chunk.offset,
-        dataB64: chunk.dataB64
-      })
-      if (chunk.done) break
-      fileOffset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
-    }
+  for (const part of botTransferParts(prepared)) {
+    const dataB64 = bundle && part.kind === 'bundle' ? bundle.subarray(part.offset, part.offset + BOT_TRANSFER_CHUNK_BYTES).toString('base64') : read(part)
+    target.bots.service.transferImportStage(transferId, { ...part, dataB64 })
   }
   return prepared
 }
@@ -504,7 +480,7 @@ describe('personal bot transfer engine', () => {
     const t1 = 'trf_corruptsha01'
     const prep1 = await src.fixture.bots.service.transferPrepare(botId, t1, 'local')
     const chunk1 = src.fixture.bots.service.transferRead(botId, t1, 'bundle', undefined, 0)
-    dst.fixture.bots.service.transferImportStage(t1, { kind: 'bundle', size: prep1.bundleSize, offset: 0, dataB64: chunk1.dataB64 })
+    dst.fixture.bots.service.transferImportStage(t1, { kind: 'bundle', size: prep1.bundleSize, filesBytes: 0, offset: 0, dataB64: chunk1.dataB64 })
     await expect(
       dst.fixture.bots.service.transferImportCommit(t1, {
         bundleSize: prep1.bundleSize,
@@ -541,6 +517,46 @@ describe('personal bot transfer engine', () => {
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     // The lock is released, so the owner can move it again.
     await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_orphanedretry02', 'local')).resolves.toMatchObject({ botId })
+  })
+
+  it('takes a file larger than 50 MB, its chunks a little out of order and some twice, and keeps nothing staged', async () => {
+    const [src, dst] = [makeProfile(), makeProfile()]
+    const { botId } = await createBot(src.fixture, { name: 'Film Bot', reply: 'Hi' })
+    mkdirSync(src.fixture.bots.filesFolder(botId), { recursive: true })
+    const film = randomBytes(51 * 1024 * 1024 + 5)
+    writeFileSync(join(src.fixture.bots.filesFolder(botId), 'film.mp4'), film)
+    const id = 'trf_largefile01'
+    const prepared = await src.fixture.bots.service.transferPrepare(botId, id, 'local')
+    const take = (part: Omit<BotTransferPart, 'dataB64'>) =>
+      dst.fixture.bots.service.transferImportStage(id, { ...part, dataB64: src.fixture.bots.service.transferRead(botId, id, part.kind, part.path, part.offset).dataB64 })
+    const parts = [...botTransferParts(prepared)]
+    const bundle = parts.filter((part) => part.kind === 'bundle')
+    const file = parts.filter((part) => part.path === 'film.mp4')
+    for (const part of bundle) take(part)
+    // One far ahead of the rest is refused: a caller can't make the disk here hold a file of holes.
+    expect(() => take(file.at(-1)!)).toThrow('out of order')
+    for (let at = 0; at < file.length; at += 4) for (const part of file.slice(at, at + 4).reverse()) take(part)
+    take(file[7]!)
+    for (const part of parts.filter((other) => other.kind === 'file' && other.path !== 'film.mp4')) take(part)
+    await dst.fixture.bots.service.transferImportCommit(id, { bundleSize: prepared.bundleSize, bundleSha256: prepared.bundleSha256, fileCount: prepared.files.length })
+    expect(readFileSync(join(dst.fixture.bots.filesFolder(botId), 'film.mp4')).equals(film)).toBe(true)
+    expect(readdirSync(join(dst.fixture.profile, 'bots', 'transfer-staging'))).toEqual([])
+  })
+
+  it('a computer without room for the files refuses the move before they are sent, counting the other moves under way', async () => {
+    const [src, dst] = [makeProfile(), makeProfile()]
+    const { botId } = await createBot(src.fixture, { name: 'Film Bot', reply: 'Hi' })
+    const GB = 1024 ** 3
+    ;(dst.fixture.bots.transfer as unknown as { freeBytes: () => number }).freeBytes = () => 10 * GB
+    const { bundleSize } = await src.fixture.bots.service.transferPrepare(botId, 'trf_noroom0001', 'local')
+    const { dataB64 } = src.fixture.bots.service.transferRead(botId, 'trf_noroom0001', 'bundle', undefined, 0)
+    const open = (id: string, filesBytes: number) => dst.fixture.bots.service.transferImportStage(id, { kind: 'bundle', size: bundleSize, offset: 0, dataB64, filesBytes })
+    expect(() => open('trf_noroom0002', 9 * GB)).toThrow("The computer has 10 GB free, which isn't enough for this. Free up some space there and try again.")
+    open('trf_noroom0003', 5 * GB)
+    expect(() => open('trf_noroom0004', 5 * GB)).toThrow('10 GB free')
+    // It can't send more than it said.
+    expect(() => dst.fixture.bots.service.transferImportStage('trf_noroom0003', { kind: 'file', path: 'a.bin', size: 6 * GB, offset: 0, dataB64: Buffer.alloc(BOT_TRANSFER_CHUNK_BYTES).toString('base64') })).toThrow('exceeds')
+    expect(readdirSync(join(dst.fixture.profile, 'bots', 'transfer-staging'))).toEqual(['trf_noroom0003'])
   })
 
   it('refuses to move a files folder that is a link, or a file whose path is too long, and leaves the bot as it was', async () => {
@@ -617,7 +633,7 @@ describe('BotRouter.transfer orchestration', () => {
           if (!onlineNodes.has(node)) throw new DomainRpcError('computer_offline', 'Computer is offline.')
           // The source's removal reaches this computer's feed before finalize answers: the feed drops the old ref's marks.
           if (method === 'bots.transfer.finalize' && params.action === 'commit') marks.dropBots(node, [params.botId as string])
-          if (failNextImportOn === node && method === 'bots.transfer.import' && params.op === 'stage') {
+          if (failNextImportOn === node && method === 'bots.transfer.part') {
             failNextImportOn = null
             throw new DomainRpcError('computer_offline', 'Connection dropped mid-transfer.')
           }
@@ -710,6 +726,42 @@ describe('BotRouter.transfer orchestration', () => {
     })
     await expect(router.transfer(guiCtx, botId, NODE_B)).rejects.toMatchObject({ code: 'computer_offline' })
     await expect(router.transfer(guiCtx, botId, 'this_computer')).rejects.toMatchObject({ code: 'invalid_params' })
+    router.close()
+  })
+
+  it('moves a private bot with a file over 50 MB to another computer, a few chunks at a time and none kept as a request', async () => {
+    const [local, peerB] = [makeProfile(), makeProfile()]
+    const rpcB = makePeerRpc(peerB)
+    const calls: Array<{ method: string; write: boolean }> = []
+    let [flying, most] = [0, 0]
+    const router = new BotRouter({
+      client: {
+        callBot: async (_node: NodeId, method: string, params: Record<string, unknown>, { write }: { write: boolean }) => {
+          calls.push({ method, write })
+          most = Math.max(most, ++flying)
+          await new Promise((resolve) => setImmediate(resolve))
+          try {
+            return await rpcB(method, params, SELF)
+          } finally {
+            flying -= 1
+          }
+        }
+      },
+      registry: { row: () => undefined, rows: () => [], onChange: () => () => {}, computers: () => [], reaches: () => true, chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] } },
+      localBots: () => local.fixture.bots.service,
+      online: () => true, name: () => 'Laptop', self: () => SELF, enabled: () => true, emit: () => {}
+    } as unknown as ConstructorParameters<typeof BotRouter>[0])
+    const { botId } = await createBot(local.fixture, { name: 'Film Bot', reply: 'Hi' })
+    local.privacy.set(botId, true)
+    mkdirSync(local.fixture.bots.filesFolder(botId), { recursive: true })
+    const film = randomBytes(51 * 1024 * 1024)
+    writeFileSync(join(local.fixture.bots.filesFolder(botId), 'film.mp4'), film)
+
+    await router.transfer(guiCtx, botId, NODE_B)
+    expect(readFileSync(join(peerB.fixture.bots.filesFolder(botId), 'film.mp4')).equals(film)).toBe(true)
+    expect(peerB.privacy.private(botId)).toBe(true)
+    expect(most).toBe(4)
+    expect(calls.filter(({ write }) => write).map(({ method }) => method)).toEqual(['bots.transfer.import'])
     router.close()
   })
 
