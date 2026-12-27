@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
 - Your bot can handle separate requests in one project thread and stop or report on each one independently.
 - Forget History and Reset now hide old titles and reports from your bot’s recent work list.
 - Personal bots can read long messages to the end and keep track of gaps in chat summaries.

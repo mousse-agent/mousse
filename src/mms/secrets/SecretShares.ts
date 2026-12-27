@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isKeyName } from '../../shared/automationKeys'
 import { secretValueProblem } from '../../shared/secretRequests'
@@ -16,7 +15,7 @@ import {
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { ensurePrivateDirectory } from '../data/privateAcl'
 import { SecretRequestError } from './SecretRequests'
-import type { SecretVault } from './SecretVault'
+import { strictSecretFile, type SecretVault } from './SecretVault'
 
 /** One form's record in `secrets/shares.json`: names and times, never a value. */
 interface ShareRecord {
@@ -83,6 +82,9 @@ export class SecretShares extends EventEmitter {
     const expiresAt = secformExpiresAt(expiry, now)
     const shareId = randomUUID()
     const vault = this.options.vault
+    // Read before anything is stored, and strictly: it is replaced below, with these records in it.
+    vault.openForWrite()
+    const records = this.prune(recordsFrom(strictSecretFile(this.path)), vault.sharedNames())
     const names: string[] = []
     try {
       for (const field of fields) {
@@ -111,7 +113,7 @@ export class SecretShares extends EventEmitter {
       ...(singleUse ? { singleUse: true as const } : {})
     }
     try {
-      this.write({ ...this.prune(this.read()), [shareId]: record })
+      this.write({ ...records, [shareId]: record })
     } catch (error) {
       // No record, no way to revoke them: the values go too, so a share that failed leaves nothing usable behind.
       this.takeBack(names, error)
@@ -130,10 +132,13 @@ export class SecretShares extends EventEmitter {
 
   /** Revoke: every secret of the form still kept is deleted now. */
   revoke(threadId: string, shareId: string): SecretShareView {
+    this.options.vault.openForWrite()
     const records = this.read()
     const record = records[shareId]
     if (!record || (record.threadId !== threadId && record.usableIn !== threadId)) throw new SecretRequestError('not_found', 'These secrets are no longer listed.')
-    for (const name of record.names) if (this.options.vault.shareOf(name) === shareId) this.options.vault.delete(name)
+    // Read strictly: a form is never called revoked while its secrets are still there.
+    const shared = this.options.vault.sharedNames()
+    for (const name of record.names) if (shared.get(name) === shareId) this.options.vault.delete(name)
     const next = record.revokedAt ? record : { ...record, revokedAt: new Date(this.now()).toISOString() }
     this.write({ ...records, [shareId]: next })
     this.changed(next)
@@ -179,10 +184,10 @@ export class SecretShares extends EventEmitter {
    * Revoked when taken back on the chip; expired when its time passed or every single-use secret was used; revoked as
    * well when the secrets were deleted some other way (Settings → Secrets).
    */
-  private stateOf(shareId: string, record: ShareRecord): SecretShareState {
+  private stateOf(shareId: string, record: ShareRecord, shareOf = (name: string) => this.options.vault.shareOf(name)): SecretShareState {
     if (record.revokedAt) return 'revoked'
     if (record.expiresAt && Date.parse(record.expiresAt) <= this.now()) return 'expired'
-    const kept = record.names.filter((name) => this.options.vault.shareOf(name) === shareId)
+    const kept = record.names.filter((name) => shareOf(name) === shareId)
     if (kept.length) return 'saved'
     return record.usedUp?.length ? 'expired' : 'revoked'
   }
@@ -220,12 +225,12 @@ export class SecretShares extends EventEmitter {
     return home.threadId
   }
 
-  /** Ended forms older than a month are forgotten. */
-  private prune(records: Record<string, ShareRecord>): Record<string, ShareRecord> {
+  /** Ended forms older than a month are forgotten. `shared`: the form of each secret still kept, read strictly. */
+  private prune(records: Record<string, ShareRecord>, shared: ReadonlyMap<string, string>): Record<string, ShareRecord> {
     const now = this.now()
     const out: Record<string, ShareRecord> = {}
     for (const [shareId, record] of Object.entries(records)) {
-      const ended = this.stateOf(shareId, record) !== 'saved'
+      const ended = this.stateOf(shareId, record, (name) => shared.get(name)) !== 'saved'
       if (ended && now - Date.parse(record.createdAt) > ENDED_RECORD_KEEP_MS) continue
       out[shareId] = record
     }
@@ -233,27 +238,8 @@ export class SecretShares extends EventEmitter {
   }
 
   private read(): Record<string, ShareRecord> {
-    if (!existsSync(this.path)) return {}
     try {
-      const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-      const out: Record<string, ShareRecord> = {}
-      for (const [shareId, raw] of Object.entries(parsed as Record<string, unknown>)) {
-        const entry = (raw && typeof raw === 'object' ? raw : {}) as Partial<ShareRecord>
-        if (typeof entry.threadId !== 'string' || typeof entry.usableIn !== 'string' || typeof entry.createdAt !== 'string' || !Array.isArray(entry.names)) continue
-        out[shareId] = {
-          threadId: entry.threadId,
-          usableIn: entry.usableIn,
-          ...(typeof entry.botId === 'string' ? { botId: entry.botId } : {}),
-          names: entry.names.filter(isKeyName),
-          createdAt: entry.createdAt,
-          ...(typeof entry.expiresAt === 'string' ? { expiresAt: entry.expiresAt } : {}),
-          ...(entry.singleUse === true ? { singleUse: true as const } : {}),
-          ...(typeof entry.revokedAt === 'string' ? { revokedAt: entry.revokedAt } : {}),
-          ...(Array.isArray(entry.usedUp) ? { usedUp: entry.usedUp.filter(isKeyName) } : {})
-        }
-      }
-      return out
+      return recordsFrom(strictSecretFile(this.path))
     } catch {
       return {}
     }
@@ -281,4 +267,25 @@ export class SecretShares extends EventEmitter {
     ensurePrivateDirectory(join(this.options.profileRoot, 'secrets'))
     atomicWriteJsonSync(this.path, records, { mode: 0o600 })
   }
+}
+
+/** The forms `shares.json` holds; an entry that is not one is left out. */
+function recordsFrom(parsed: Record<string, unknown>): Record<string, ShareRecord> {
+  const out: Record<string, ShareRecord> = {}
+  for (const [shareId, raw] of Object.entries(parsed)) {
+    const entry = (raw && typeof raw === 'object' ? raw : {}) as Partial<ShareRecord>
+    if (typeof entry.threadId !== 'string' || typeof entry.usableIn !== 'string' || typeof entry.createdAt !== 'string' || !Array.isArray(entry.names)) continue
+    out[shareId] = {
+      threadId: entry.threadId,
+      usableIn: entry.usableIn,
+      ...(typeof entry.botId === 'string' ? { botId: entry.botId } : {}),
+      names: entry.names.filter(isKeyName),
+      createdAt: entry.createdAt,
+      ...(typeof entry.expiresAt === 'string' ? { expiresAt: entry.expiresAt } : {}),
+      ...(entry.singleUse === true ? { singleUse: true as const } : {}),
+      ...(typeof entry.revokedAt === 'string' ? { revokedAt: entry.revokedAt } : {}),
+      ...(Array.isArray(entry.usedUp) ? { usedUp: entry.usedUp.filter(isKeyName) } : {})
+    }
+  }
+  return out
 }

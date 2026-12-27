@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync, mkdirSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveSecretBinding } from '../../src/mms/secrets/secretBinding'
+import { SecretBindings } from '../../src/mms/secrets/SecretBindings'
 import { SecretVault } from '../../src/mms/secrets/SecretVault'
 import { SecretRequests, secretOutcomeText } from '../../src/mms/secrets/SecretRequests'
 import { createProfileSecretAdapter, deleteProfileSecret } from '../../src/mms/profiles/secrets'
@@ -255,10 +256,8 @@ it.each(['old delete', 'failed write'] as const)('does not inherit a binding aft
     vault.store('KEY', VALUE, {threadId:'bot', keep:'saved', binding})
     new OldMetaReader({profileRoot:home, threadAlive:()=>true}).delete('KEY')
   } else {
-    mkdirSync(join(home,'secrets'), {recursive:true})
-    writeFileSync(join(home,'secrets/refs.json'), '{')
-    expect(()=>vault.store('KEY',VALUE,{threadId:'bot',keep:'saved',binding})).toThrow()
-    writeFileSync(join(home,'secrets/refs.json'), '{}')
+    // The binding is written before the value: a value that then fails to be written leaves it on its own.
+    new SecretBindings(home).set('KEY', binding)
   }
   expect(vault.has('KEY')).toBe(true)
   expect(vault.freeName('KEY')).toBe('KEY_2')
