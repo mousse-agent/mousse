@@ -1,4 +1,5 @@
 import { mcpDelegationInstructions } from '../delegation/guidance'
+import { PULL_REQUEST_LINK_RULE } from '../../../shared/pullRequests'
 import { THREAD_TAG_GUIDANCE } from '../../../shared/threadLink'
 import { SUBAGENT_OMITTED_UI_TOOLS } from './appTools/authority'
 
@@ -29,6 +30,7 @@ export const BROWSER_BULLET = '- Browser: browser_open loads an address and show
 export const APPLETS_BULLET = '- Applets: publish an HTML/CSS/JS applet with publish_applet rather than a mousse-applet fence when the tool is usable, optionally checking it first with preview_applet; revise one with publish_applet edits, reading its stored source with read_applet.'
 export const FILES_ATTACH_BULLET = '- Files: attach only files the user requested or primary deliverables with files_attach, once, in final form, so they open from your reply on any device. Keep workspace source references as links, and skip intermediate, incidental, or unchanged duplicate files. For a child\'s files, the parent decides what to share.'
 export const IMAGES_BULLET = '- Images: to show an image file of this computer (PNG, JPEG, GIF or WebP) in your reply, write ![what it shows](its full path); it shows from any folder.'
+export const PULL_REQUEST_LINKS_BULLET = `- ${PULL_REQUEST_LINK_RULE}`
 export const SKILLS_BULLET = '- Skills: skill_list shows the Skills the user enabled and skill_load loads one; a skill the user invoked explicitly (/name) is already in the turn\'s instructions.'
 export const RUNNING_COMMANDS_BULLET = '- Running commands: the turn\'s "Running now" note lists what already runs for your folder (quick actions, commands in Mousse\'s terminals, background commands of this or another thread, servers), with what started each and its local address. Check Running now before launching a dev server or other long-running command, refresh with running_list when needed, and call terminal_read only for terminal questions or ambiguity. Reuse a running server and its address instead of starting a second copy, and restart it only when the user asks or when it has to (it stopped answering, or a change needs a restart it does not do by itself).'
 export const THEMES_BULLET = '- Themes: when the user asks to change how Mousse looks ("dark mode", "make it look like X"), read theme_read (themes, tokens, stable selectors), then theme_set to switch themes or save a user theme and switch to it. To undo, theme_set { restore: true } puts back the theme from before agents changed it.'
@@ -90,6 +92,7 @@ export function appToolGuidance(options?: { subagent?: boolean }): string[] {
     ...(!omit('publish_applet') ? [APPLETS_BULLET] : []),
     FILES_ATTACH_BULLET,
     IMAGES_BULLET,
+    PULL_REQUEST_LINKS_BULLET,
     SKILLS_BULLET,
     RUNNING_COMMANDS_BULLET,
     ...(!omit('theme_read') ? [THEMES_BULLET] : []),

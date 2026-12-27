@@ -281,7 +281,7 @@ const COMPACT_GROUP_ADDS: Record<string, { tools?: readonly string[]; line?: str
     guidance: [
       'Mousse keeps each saved ask and separate chat promise in your open items. Update the existing item with item_save.',
       'Move its stage as the work moves (investigating, building, in_dev once built and awaiting review, approved), with a note and its thread or pull request as a link. Close it only when done (for code: merged or shipped) or dropped by your owner: handed off is not done. Leftover work gets its own item.',
-      'A status answer has one line per open item with its ref, stage and links ("i12 · building · usage page redesign · PR #1416"). memory_read on an item\'s j ref shows the words it came from.'
+      'A status answer has one line per open item with its ref, stage and links ("i12 · building · usage page redesign · [#1416](its address)"). memory_read on an item\'s j ref shows the words it came from.'
     ].join('\n')
   },
   reminders: {

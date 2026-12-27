@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agents and bots now link every pull request they mention, so you can open it from the reply.
 - When Mousse restarts or crashes while a bot or agent is replying, it now goes on in the same conversation. Before, it started a new one and could lose track of what it was doing.
 - Your own bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.
 - You can now remove a bot from a Group or withdraw one that waits for approval, even when bots can no longer be added there.
@@ -25,6 +26,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a server's answer gets lost, setting up or cancelling a Group now finishes by itself. Mousse also asks before it removes a Group that could not be set up.
 - A Group you make on another device now appears automatically even if the first attempt to load your Groups fails.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
+- A computer that another one added over SSH no longer tries to call it back every second, only to be refused.
 - When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.

@@ -2307,7 +2307,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (row.state !== 'connected' && row.state !== 'awaiting_pairback')
       await started.pairing.advance(node)
     // A computer only let in is dialled by nothing here: it connects when it uses this one.
-    if (row.deviceKind || row.ways === 'in') return
+    if (directionOf(row) === 'in') return
     // Check again on a pairing cut off for its version: the helper's own dial, at once, even while a session from
     // before the refusal is still up (and with no connection the other computer dialled standing in for it).
     if (this.cutOff(node) && this.helper && row.state !== 'consented') {
@@ -3426,7 +3426,7 @@ export class NetEngineService implements EngineDirectoryPort {
           // A joiner's connection waits until `join` answered and `joined` is written (§5.1 step 4).
           if (!row || row.state === 'consented' || (grant !== undefined && grant !== row.grant)) return undefined
           // A computer only let in is not used from here: no client of it rides its connections.
-          const unused = !!row.deviceKind || row.ways === 'in'
+          const unused = directionOf(row) === 'in'
           return {
             node: row.localId,
             grant: row.grant,

@@ -3,6 +3,9 @@
  * no hosting service: a `CodeHost` implementation fills them in.
  */
 
+/** Told to every agent, thread and bot alike: a bare number can't be opened, and doesn't say which repository it is in. */
+export const PULL_REQUEST_LINK_RULE = 'Link every pull request you mention in a reply or report: [#123](its full https address), never a bare number.'
+
 export type PullRequestCheckState = 'passing' | 'failing' | 'pending' | 'none'
 
 export interface GitPullRequestInfo {
