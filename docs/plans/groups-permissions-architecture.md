@@ -56,7 +56,7 @@ Every conversation names its audience at the top. A closed lock never means "onl
 | Channel open to the Group | Everyone in the Group, and people who join later |
 | Private channel | Its members, the Group owner, and the owner of each personal bot in it, and people added later |
 | Private conversation | Who started it, whom they chose, the Group owner, and the owner of each bot in it |
-| Request from one bot to another | The person who asked, both bots' owners and the Group owner |
+| Request from one bot to another | The person who asked, both bots' owners, those who run the bots' computers, and the Group owner |
 | Approval card | **Only the bot's owner.** Not the Group owner, unless they are the same person |
 
 - **The Group owner reads all conversations in the Group,** including those between two members. Admins don't get this. A person who wants a talk without the Group owner has it outside the Group.
@@ -170,7 +170,7 @@ type Decision =
 | **Draft** from private notes | The asker holds the right to ask for one, asked this bot directly, and nobody else steered: go, in a separate session |
 | **Send** without private notes | The place and readers are checked again as for a read: go |
 | **Send** from private notes | The bot's owner is the only possible reader: go. An approval that matches exactly: go. Otherwise: ask the owner |
-| **Pass on** to another bot | The ability is one that bots can ask for. Refuse if the session has read something restricted that the other bot's owner may not read. From a channel open to the Group: go. From anywhere else: ask the asker to confirm the exact input and which bot gets it. The confirmation goes with the step, and the other bot's computer refuses without it |
+| **Pass on** to another bot | The ability is one that bots can ask for. Its receivers are the other bot's owner, everyone who runs its computer, and the Group owner. Refuse if the session has read something restricted that any receiver may not read, checked as for a read. Refuse if it has read a private channel that any receiver isn't in. Otherwise, from a channel open to the Group: go. From anywhere else: ask the asker to confirm the exact input, the bot and its receivers. The confirmation goes with the step, and the other bot's computer refuses without it |
 | **Act** | See [section 6](#6-abilities-tools-and-actions). Go, ask for a confirmation, or refuse. A confirmation counts only for the same input, and never in place of a missing right |
 
 **The check comes before the read.** An open answer never contains something restricted that was filtered out later. If the work asks for a restricted source, Mousse moves the work to the private conversation first. What the model wrote so far for the channel is dropped.
@@ -291,7 +291,7 @@ Leo's bot helps Priya and needs to know when Sam is free. It can ask Sam's bot, 
 | Yes | No | Refused. Priya can ask Sam's bot herself |
 | No | Yes | Refused. Leo's right isn't Priya's |
 
-- **Sam sees the request,** as his bot is part of it. He doesn't get the rest of Priya's conversation with Leo's bot. If that conversation isn't open to the whole Group, Priya first sees exactly what would go to Sam and confirms. Without her signed confirmation Sam's computer refuses. She can't confirm away somebody else's restriction: if the work has read Finance's prices and Sam may not, nothing is passed on.
+- **Sam sees the request,** as his bot is part of it. He doesn't get the rest of Priya's conversation with Leo's bot. If that conversation isn't open to the whole Group, Priya first sees exactly what would go out and who would read it, and confirms. Without her signed confirmation Sam's computer refuses. She can't confirm away somebody else's restriction: if the work has read Finance's prices and Sam may not, nothing is passed on. The same goes for whoever runs the other bot's computer, also when the other bot is a Group bot.
 - **Leo's own request to his own bot** is simply Leo asking. He and his bots count as one.
 - **Actions work the same way.** Every person on the way needs the acting right.
 - **The record** names Priya, Leo's bot and Sam's bot. "Sam's bot did it" is never the whole story.
@@ -305,7 +305,7 @@ These texts are fixed. The model can't write or change them, and gets only "not 
 | No right, no such ability, or somebody on the way has no right | Asker | Scout can't help with that here. | **Ask Sam**, which writes to him as a person |
 | Right exists, but another reader here has none | Asker | Scout can't answer that with everyone in this conversation. | **Ask in a new private conversation** |
 | Restricted answer to an open question | Asker | Scout answered privately. | **Open** |
-| Private question would go to another bot | Asker | Scout wants to ask Sam's bot this. Sam will see it. | **Ask** or **Don't ask**, with the exact input shown |
+| Private question would go to another bot | Asker | Scout wants to ask Sam's bot this. These people will see it: Sam, Ana. | **Ask** or **Don't ask**, with the exact input shown |
 | Private draft | Asker | Waiting for Sam. | **Cancel** |
 | Draft ended in any way without an answer | Asker | Scout has no answer to share. | Ask Sam |
 | Rights or readers can't be confirmed | Asker | Can't check who may read this right now. Your question is saved. | Nothing. It is checked again |
@@ -414,6 +414,7 @@ These are paper exercises with made-up people and rights. They test the rules an
 | 26 | Priya asks a shared bot privately on a quiet day. Kim opens the bot's page | **No number, no activity** | "62% left" becomes "60% left" | Usage shows only to those who look after the bot | A bot that has used up its plan shows it was busy |
 | 27 | Priya privately asks Leo's bot, which wants Sam's free times. All have the right | **Priya confirms** the dates and that Sam will see them. Then it is asked | Sam learns of a private question | Passing on is a decision of its own | Sam knows that Priya asked |
 | 28 | A right covers calendars A and B. Priya has a result from B. Sam narrows the right to A | **The bot can't use the old result** | The right still exists, so the result passes | Facts keep the resource they came from | Priya can still read the old answer |
+| 29 | Priya's work has read a Finance date. She confirms passing it to a Group bot on a computer that Kim runs | **Refused.** Kim may not read Finance | Only the bot's owner is checked, and a Group bot has none | Those who run the receiving computer are receivers | Priya can ask a bot that runs elsewhere |
 
 **What these runs ruled out.** Filtering the answer after the model wrote it fails runs 1 and 5. Putting restricted answers into private channels fails run 13. Letting Today cover "the same information" fails runs 8 and 9, because only a model could judge it. Showing "done" in the channel, as the base plan does for every request, fails run 1. One long session for each conversation fails runs 19 and 20.
 
@@ -436,7 +437,7 @@ This compares the design with what is merged on `master` at [`e13ba48479`](https
 | Existing memory | Firm. All private | No readers noted. Group notes of earlier bots are sealed and unused | Tests for the sealed notes |
 | Bots asking bots | Good | One follow-up between two bots of the same person, without tools | That follow-up |
 | Security and trust | **Open.** Needs encryption, confirmed state and an outside review | Messages are signed. The end-to-end encryption of the base plan isn't merged | Early experiments only, base plan section 11.6 |
-| Building and checking | Good. Stages below | None of it | A throwaway model of sections 5 to 8 gave the expected result in 120 made-up cases. It isn't product evidence |
+| Building and checking | Good. Stages below | None of it | A throwaway model of sections 5 to 8 gave the expected result in 128 made-up cases. It isn't product evidence |
 
 ### Stages
 
@@ -452,7 +453,7 @@ Each stage is small enough for one or a few pull requests, and leaves the app wo
 | 6 | **Personal bots join,** with their text for the Group and no private memory | 5 | A known phrase in private memory and instructions never reaches the model. Runs 6, 14, 21, 22 and 24 pass |
 | 7 | **Approval card** with Allow Once and Reject | 6 | The sent bytes equal the card. Runs 7 and 12 pass on two computers |
 | 8 | **Allow for Today** | 7 | Runs 8 and 9 pass, also across midnight, a restart and a clock change |
-| 9 | **Actions,** then **bots asking bots,** then **other tools,** each on its own | 7 | Runs 3, 4, 10, 11, 16, 23, 25 and 27 pass with real processes |
+| 9 | **Actions,** then **bots asking bots,** then **other tools,** each on its own | 7 | Runs 3, 4, 10, 11, 16, 23, 25, 27 and 29 pass with real processes |
 
 Stage 1 comes first because it helps today and can't open anything. If the work stops after stage 5, Group bots still have safe roles and private answers.
 
