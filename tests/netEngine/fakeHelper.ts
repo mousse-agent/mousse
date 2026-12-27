@@ -1012,7 +1012,7 @@ export class FakeHelper {
   /** Approvals waiting for this host's app: the joiner and how to answer its join. */
   private readonly approvals = new Map<
     string,
-    { invitation: string; joiner: FakeHelper; answer(fields: Record<string, unknown>): void }
+    { invitation: string; joiner: FakeHelper; answer(fields: Record<string, unknown>): void; stale?: true }
   >()
   private nextRequest = 1
   /** Frames the app sent for a handle that was not open. */
@@ -1093,6 +1093,18 @@ export class FakeHelper {
   resume(): void {
     this.paused = undefined
     this.event({ ev: 'net.resumed' })
+  }
+
+  /**
+   * The connections the joins here wait on are replaced: each join fails `path_replaced`. As the helper does, nothing
+   * tells this host's app, and an answer to such a request is refused `stale`.
+   */
+  replaceJoins(): void {
+    for (const waiting of this.approvals.values()) {
+      if (waiting.stale) continue
+      waiting.stale = true
+      waiting.answer({ error: 'path_replaced', reason: 'connection closed: closed here (path_replaced)' })
+    }
   }
 
   /** @internal A joiner asks this host's app to approve it; `answer` ends the join. */
@@ -2272,6 +2284,8 @@ export class FakeHelper {
           )
             return reply({ error: 'bad_request', reason: 'role' })
           this.approvals.delete(String(message.request))
+          if (waiting.stale && message.yes === true)
+            return reply({ error: 'stale', reason: "the device's connection is no longer waiting for an answer" })
           if (message.yes !== true) {
             // As `host.decline`: the invitation ends with the refusal, and its other requests with it.
             for (const [uri, open] of this.network.invitations)

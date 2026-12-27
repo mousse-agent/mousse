@@ -233,7 +233,7 @@ describe('profile child transport', () => {
     // Two-unit characters at every offset, so some piece would end inside one.
     const input = {
       groupId: send.groupId, opId: 'save', expectedRevision: '1', name: '😀'.repeat(60),
-      memberIds: Array.from({ length: 60_000 }, (_, n) => id(n)), botIds: Array.from({ length: 5000 }, (_, n) => id(n))
+      memberIds: Array.from({ length: 65_000 }, (_, n) => id(n)), botIds: []
     }
     // More than the network helper's own frame takes as well (1 MiB).
     expect(JSON.stringify(input).length).toBeGreaterThan(2 * 1024 * 1024)
@@ -278,7 +278,7 @@ describe('profile child transport', () => {
     await vi.waitFor(() => expect(child.requests).toHaveLength(2))
     child.receive(frame({ re: 2, result: page }))
     await expect(before).resolves.toEqual(page)
-    await expect(large).rejects.toMatchObject({ code: 'limit', unsent: true })
+    await expect(large).rejects.toMatchObject({ code: 'limit' })
     await vi.waitFor(() => expect(child.requests).toHaveLength(3))
     child.receive(frame({ re: 4, result: page }))
     await expect(after).resolves.toEqual(page)
@@ -462,26 +462,5 @@ describe('profile child transport', () => {
     child.receive(frame({ re: retryReq.id, result: page }))
     await expect(Promise.all(calls)).resolves.toHaveLength(8)
     await groups.close()
-  })
-  it('refuses non-empty mentions unless the client advertises groups.send.mentions', async () => {
-    const mentionId = '1'.repeat(32)
-    const withMentions: GroupSend = { ...send, mentions: [mentionId] }
-    const without = setup()
-    const denied = without.groups.call('groups.send', withMentions)
-    without.child.receive(hello)
-    await expect(denied).rejects.toMatchObject({ code: 'unsupported' })
-    expect(without.child.requests).toHaveLength(1)
-    await without.groups.close()
-
-    const supported = setup()
-    const sent = supported.groups.call('groups.send', withMentions)
-    supported.child.receive(
-      frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send', 'groups.send.mentions'] } })
-    )
-    await Promise.resolve()
-    expect(supported.child.requests.slice(1)).toEqual([{ id: 2, op: 'groups.send', input: withMentions }])
-    supported.child.receive(frame({ re: 2, result: receipt }))
-    await expect(sent).resolves.toEqual(receipt)
-    await supported.groups.close()
   })
 })

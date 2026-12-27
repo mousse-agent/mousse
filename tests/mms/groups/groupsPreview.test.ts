@@ -1,6 +1,6 @@
 /**
  * What a real profile does for Groups by itself, in a build with them and in one without (`GROUPS_PREVIEW`): the profile
- * has a chat profile and a bot bound to a Group bot, and is signed in to Plus. Watched where it leaves the service: the
+ * has a chat profile and a bot that an earlier version bound to a Group bot, and is signed in to Plus. Watched where it leaves the service: the
  * chat client's requests, and the Plus routes asked of the networking helper.
  *
  * Inputs without Groups: a start with a bound bot, a sign-in, Plus saying that Groups changed, another computer saying
@@ -107,12 +107,12 @@ it('asks nothing of a Group or of Plus in a build without Groups, and leaves wha
   expect(readFileSync(join(home, 'groups', 'bot-bindings.json'), 'utf8')).toBe(BINDINGS)
 }, 60_000)
 
-it('answers for its bots and lists the Groups of the account in a build with Groups', async () => {
+it('lists the Groups of the account in a build with Groups, answers for no bot, and leaves what was bound', async () => {
   const profile = start(true)
-  await settled()
-  expect(client.asked).toContain('groups.bots.mentions')
   await everything(profile)
   expect(profile.plus).toContain('plus.spaces probe')
+  expect(client.asked.filter((op) => op.startsWith('groups.bots.'))).toEqual([])
+  expect(readFileSync(join(home, 'groups', 'bot-bindings.json'), 'utf8')).toBe(BINDINGS)
 }, 60_000)
 
 it('still takes the Groups of an account off this computer when it signs out of a build without Groups', async () => {

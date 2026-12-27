@@ -891,6 +891,11 @@ describe('long replies', () => {
 
   it('a long reply that arrives while the chat is open starts expanded, keeps a fold you chose, and folds when you come back', async () => {
     const measure = tallLongMessages()
+    // The service saves a message before it announces it, so a chat read again has it.
+    const arrives = async (row: BotChatMessage) => {
+      fake.chats.inbox = [...fake.chats.inbox!, row]
+      await act(async () => fake.emit.message('inbox', row))
+    }
     fake.chats.inbox = [message(1, { text: 'Long answer from before' }), message(2, { author: 'owner', text: 'And now?' })]
     fake.bots = [inbox, summary('garden', { name: 'Garden' })]
     await act(async () => useChatsStore.getState().activate('p1'))
@@ -898,12 +903,12 @@ describe('long replies', () => {
     await act(async () => useChatsStore.getState().openBot('inbox'))
     await measure()
     expect(expanded('m1')).toBe('false')
-    await act(async () => fake.emit.message('inbox', message(3, { text: 'Long answer just now' })))
+    await arrives(message(3, { text: 'Long answer just now' }))
     await measure()
     expect(expanded('m3')).toBe('true')
     // Folded by hand, it stays folded as more arrives.
     await click(transcript().querySelector('[data-turn-key="m3"] .bot-message-fold-toggle'))
-    await act(async () => fake.emit.message('inbox', message(4, { text: 'Long second answer' })))
+    await arrives(message(4, { text: 'Long second answer' }))
     await measure()
     expect([expanded('m3'), expanded('m4')]).toEqual(['false', 'true'])
     // Away and back, every long reply is folded.

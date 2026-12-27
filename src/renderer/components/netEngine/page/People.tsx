@@ -68,8 +68,7 @@ export function PeopleList({ people, ...list }: ListProps & { people: readonly P
                 const open = !!opened && 'person' in opened && opened.person === person.id
                 const name = isMe(person.id) ? place.mine : person.name
                 const words = levelWords(person, view?.tickable ?? [])
-                // On another computer's page a person's part is what can be changed there, or read: which projects.
-                const opens = !place.node || (!isMe(person.id) && (view?.mayChange || person.level === 'read'))
+                const did = isMe(person.id) ? `What ${place.node && place.mine !== 'Mine' ? 'its owner’s' : 'your'} devices did ${place.at}` : `${name}: level, projects and what they did ${place.at}`
                 const who = (
                   <span>
                     <b>{name}</b>
@@ -79,27 +78,23 @@ export function PeopleList({ people, ...list }: ListProps & { people: readonly P
                 return (
                   <li key={person.id} className={person.level === 'off' ? 'off' : undefined}>
                     <div className="pp-row">
-                      {opens ? (
-                        <button
-                          type="button"
-                          className="pp-who"
-                          aria-expanded={open}
-                          title={open ? undefined : place.node ? `${name}: level and projects` : isMe(person.id) ? 'What your devices did here' : `${name}: level, projects and what they did here`}
-                          onClick={() => onOpen(open ? undefined : { person: person.id })}
-                        >
-                          {who}
-                          <ChevronDown size={13} aria-hidden="true" />
-                        </button>
-                      ) : (
-                        <span className="pp-who">{who}</span>
-                      )}
+                      <button
+                        type="button"
+                        className="pp-who"
+                        aria-expanded={open}
+                        title={open ? undefined : did}
+                        onClick={() => onOpen(open ? undefined : { person: person.id })}
+                      >
+                        {who}
+                        <ChevronDown size={13} aria-hidden="true" />
+                      </button>
                       <div className="dp-pills">
                         {person.devices.map((device) => (
                           <DevicePill key={device.device} device={device} {...list} />
                         ))}
                       </div>
                     </div>
-                    {open && opens && <PersonPanel key={person.id} person={person} />}
+                    {open && <PersonPanel key={person.id} person={person} />}
                   </li>
                 )
               })}

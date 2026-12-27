@@ -1,5 +1,6 @@
 /**
- * A bot's notes of a Group on disk: only as the OS vault encrypted them, for one account, bot and Group.
+ * What a bot noted of a Group while it answered there, on disk: only as the OS vault encrypted it, for one account, bot
+ * and Group. Nothing adds to it now; its owner can still count and delete it.
  *
  * Vaults: this user's; none; one that says it protects and does not answer (a locked keyring); one without a key of its
  * own (`basic_text`, plain node); another user's. Files: none, sealed, damaged, copied from another place, and the first
@@ -41,6 +42,11 @@ const put = (path: string, data: string | Buffer) => {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, data)
 }
+/** The notes as an earlier version kept them: in the first form, encrypted by a start. */
+function keep(place: GroupNotesPlace, ...notesOf: string[]) {
+  put(file(place, 'notes.json'), JSON.stringify({ v: 1, next: notesOf.length + 1, notes: notesOf.map((text, n) => ({ id: `g${n + 1}`, text, at: '2026-12-22T10:00:00.000Z' })) }))
+  notes().list(place)
+}
 const texts = (place = here, codec?: SecretCodec) => notes(codec).list(place).map((note) => note.text)
 /** Files below the notes' folder that hold the text, in any of the forms it could be written in. */
 function readable(folder = join(home, 'bots')): string[] {
@@ -52,12 +58,6 @@ function readable(folder = join(home, 'bots')): string[] {
     return ['utf8', 'utf16le', 'base64'].some((form) => bytes.includes(form === 'base64' ? Buffer.from(TEXT).toString('base64').slice(0, 24) : Buffer.from(TEXT, form as BufferEncoding))) ? [name] : []
   })
 }
-const unprotected: [string, () => SecretCodec][] = [
-  ['no vault', () => ({ canEncrypt: () => false, encrypt: () => null, decrypt: () => null })],
-  ['a vault with a password everyone knows', () => ({ ...osVault(), osProtected: () => false })],
-  ['a vault that cannot be asked', () => ({ ...osVault(), osProtected: () => { throw new Error('gone') } })]
-]
-
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'group-notes-')))
   state = {}
@@ -66,20 +66,25 @@ beforeEach(() => {
 afterEach(() => rmSync(home, { recursive: true, force: true }))
 
 describe('notes of a Group', () => {
-  it('are on disk only encrypted, after each change, and open again after a restart', () => {
-    const first = notes().save(here, TEXT)
+  it('are on disk only encrypted, and open again after a restart', () => {
+    keep(here, TEXT, 'Kept.')
     expect(readable()).toEqual([])
-    notes().save(here, `${TEXT} From Friday 8 January 2027.`, 'g1')
-    notes().save(here, 'Kept.')
-    notes().forget(here, 'g3')
-    expect(readable()).toEqual([])
-    expect(first).toHaveProperty('note')
-    expect(texts()).toEqual([`${TEXT} From Friday 8 January 2027.`])
+    expect(texts()).toEqual([TEXT, 'Kept.'])
     expect(readdirSync(dirname(file(here)))).toEqual(['notes.sealed'])
   })
 
+  it('are found by the account and Group they are of, also when they can’t be read', () => {
+    expect(notes().bots(here.account, here.groupId)).toEqual([])
+    for (const place of [here, ...others]) keep(place, TEXT)
+    state.answers = false
+    expect(notes().bots(here.account, here.groupId).sort()).toEqual(['bot-1', 'bot-2'])
+    expect(notes().bots(hex('2'), here.groupId)).toEqual(['bot-1'])
+    expect(notes().bots(here.account, hex('b'))).toEqual(['bot-1'])
+    for (const [account, groupId] of [['..', here.groupId], [here.account, '../..'], [hex('9'), here.groupId]]) expect(notes().bots(account!, groupId!)).toEqual([])
+  })
+
   it('do not open in the place of another Group, bot or account, nor for another user', () => {
-    notes().save(here, TEXT)
+    keep(here, TEXT)
     for (const place of others) {
       expect(texts(place)).toEqual([])
       put(file(place), readFileSync(file(here)))
@@ -88,28 +93,14 @@ describe('notes of a Group', () => {
     expect(() => texts(here, osVault())).toThrow('do not open')
   })
 
-  it.each(unprotected)('are neither kept nor written in any form with %s', (_name, codec) => {
-    const there = notes(codec())
-    expect(there.protects()).toBe(false)
-    expect(there.save(here, TEXT)).toHaveProperty('refused')
-    expect(there.list(here)).toEqual([])
-    expect(existsSync(join(home, 'bots'))).toBe(false)
-  })
-
   it.each([
     ['is locked', () => void (state.answers = false)],
     ['is gone', () => void (state.protects = false)]
   ])('stay as they are while the vault %s, and are back with it', (_how, lose) => {
-    notes().save(here, TEXT)
+    keep(here, TEXT)
     const before = readFileSync(file(here))
     lose()
     expect(() => notes().list(here)).toThrow()
-    try {
-      expect(notes().save(here, 'Written over?')).toHaveProperty('refused')
-    } catch (error) {
-      expect(String(error)).not.toContain('Porto')
-    }
-    expect(() => notes().forget(here, 'g1')).toThrow()
     notes().convert()
     expect(readFileSync(file(here)).equals(before)).toBe(true)
     state.answers = state.protects = true
@@ -117,11 +108,10 @@ describe('notes of a Group', () => {
   })
 
   it('stay as they are when damaged, and say nothing of what they hold', () => {
-    notes().save(here, TEXT)
+    keep(here, TEXT)
     const cut = readFileSync(file(here)).subarray(0, -5)
     writeFileSync(file(here), cut)
     expect(() => notes().list(here)).toThrow()
-    expect(() => notes().save(here, 'Written over?')).toThrow()
     expect(readFileSync(file(here)).equals(cut)).toBe(true)
     writeFileSync(file(here), vault.encrypt(`${TEXT} not JSON`)!)
     let said = ''
@@ -146,23 +136,11 @@ describe('notes of a Group', () => {
     const left = vault.encrypt(JSON.stringify(holds(`${here.botId}/${here.account}/${here.groupId}`)))!
     put(file(here), left)
     expect(() => notes().list(here)).toThrow('Unreadable')
-    expect(() => notes().save(here, 'Written over?')).toThrow('Unreadable')
     expect(readFileSync(file(here)).equals(left)).toBe(true)
   })
 
-  it('are not replaced by what a failing vault makes of a change', () => {
-    notes().save(here, TEXT)
-    const before = readFileSync(file(here))
-    const real = vault.encrypt.bind(vault)
-    vault.encrypt = (plain) => real(plain.replace(TEXT, 'Wrong.'))
-    expect(() => notes().save(here, 'More.')).toThrow('read back')
-    vault.encrypt = () => Buffer.from('v10 nothing it can open again')
-    expect(() => notes().save(here, 'More.')).toThrow('read back')
-    expect(readFileSync(file(here)).equals(before)).toBe(true)
-  })
-
   it('are deleted by their owner without a vault, and with the bot, and nothing else is', () => {
-    for (const place of [here, ...others]) notes().save(place, TEXT)
+    for (const place of [here, ...others]) keep(place, TEXT)
     state.protects = false
     notes().clear(here)
     expect(existsSync(dirname(file(here)))).toBe(false)
@@ -181,8 +159,6 @@ describe('notes an earlier form left readable', () => {
     notes().convert()
     expect(readable()).toEqual([])
     expect([here, ...others].map((place) => texts(place))).toEqual([[TEXT], [TEXT], [TEXT], [TEXT]])
-    // Numbered on from where they were.
-    expect(notes().save(here, 'Next.')).toMatchObject({ note: { id: 'g3' } })
   })
 
   it('are encrypted at their first use too, when the start could not', () => {
@@ -197,7 +173,6 @@ describe('notes an earlier form left readable', () => {
     state.protects = false
     expect(() => notes().convert()).toThrow()
     expect(() => notes().list(here)).toThrow()
-    expect(notes().save(here, 'More.')).toHaveProperty('refused')
     expect(readFileSync(file(here, 'notes.json'), 'utf8')).toBe(plainForm)
     expect(existsSync(file(here))).toBe(false)
     state.protects = true
@@ -224,21 +199,18 @@ describe('notes an earlier form left readable', () => {
     notes().convert()
     expect(readable()).toEqual([])
     expect(() => notes().list(here)).toThrow('Unreadable')
-    expect(() => notes().save(here, 'Written over?')).toThrow()
     expect(vault.decrypt(readFileSync(file(here)))).toContain('Porto')
     warn.mockRestore()
   })
 
   it('are added to the encrypted ones when both are there, and none is lost', () => {
-    notes().save(here, 'Kept.')
-    notes().save(here, 'Also kept.')
+    keep(here, 'Kept.', 'Also kept.')
     put(file(here, 'notes.json'), plainForm)
     notes().convert()
     expect(readable()).toEqual([])
     expect(existsSync(file(here, 'notes.json'))).toBe(false)
     // Both had a g2: the added one is numbered on.
     expect(notes().list(here).map(({ id, text }) => [id, text])).toEqual([['g1', 'Kept.'], ['g2', 'Also kept.'], ['g3', TEXT]])
-    expect(notes().save(here, 'Next.')).toMatchObject({ note: { id: 'g4' } })
     // The same file again, as after a stop just before it was removed: nothing twice.
     const before = readFileSync(file(here))
     put(file(here, 'notes.json'), plainForm)
@@ -247,14 +219,12 @@ describe('notes an earlier form left readable', () => {
     expect(readFileSync(file(here)).equals(before)).toBe(true)
   })
 
-  it('damaged beside good ones are kept encrypted, whichever of the two is damaged, and through later changes', () => {
+  it('damaged beside good ones are kept encrypted, whichever of the two is damaged', () => {
     const cut = plainForm.slice(0, -10)
-    notes().save(here, 'Kept.')
+    keep(here, 'Kept.')
     put(file(here, 'notes.json'), cut)
     notes().convert()
-    notes().save(here, 'Later.')
-    notes().forget(here, 'g1')
-    expect(texts()).toEqual(['Later.'])
+    expect(texts()).toEqual(['Kept.'])
     expect(vault.decrypt(readFileSync(file(here)))).toContain('Porto')
 
     const other = others[2]!
@@ -268,7 +238,7 @@ describe('notes an earlier form left readable', () => {
   })
 
   it('stay while the encrypted ones beside them do not open', () => {
-    notes().save(here, 'Kept.')
+    keep(here, 'Kept.')
     put(file(here, 'notes.json'), plainForm)
     state.answers = false
     expect(() => notes().convert()).toThrow()
@@ -279,7 +249,7 @@ describe('notes an earlier form left readable', () => {
   })
 
   it('stay, as do the encrypted ones, when the write fails', () => {
-    notes().save(here, 'Kept.')
+    keep(here, 'Kept.')
     put(file(here, 'notes.json'), plainForm)
     const before = readFileSync(file(here))
     vi.mocked(atomicWriteFileSync).mockImplementationOnce(() => { throw new Error('disk full') })
@@ -290,7 +260,7 @@ describe('notes an earlier form left readable', () => {
   })
 
   it('stay, as do the encrypted ones, when what would be written holds less', () => {
-    notes().save(here, 'Kept.')
+    keep(here, 'Kept.')
     put(file(here, 'notes.json'), plainForm)
     const before = readFileSync(file(here))
     const real = vault.encrypt.bind(vault)

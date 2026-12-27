@@ -175,7 +175,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     startGroup(request, server?.host)
   }
 
-  function create(choices: Pick<GroupCreateRequest, 'name' | 'agentIds' | 'projectId'>) {
+  function create(choices: Pick<GroupCreateRequest, 'name' | 'projectId'>) {
     // A second press can come before the dialog is gone.
     if (submitted.current || running.current || groups().creation !== session) return
     const request: GroupCreateRequest = {
