@@ -308,3 +308,19 @@ it('does not use an owner tap to release another source, even on an edited card'
   await service.decide({ approvalId: next.approvalId, digest: next.digest, decision: 'once', opId: 'new' })
   expect([...sent.values()].map(d => d.context.sourceVersion)).toEqual(['without'])
 })
+
+it('a stale reader list cannot qualify for the Once departure exception', async () => {
+  const { service, open, context, sent } = setup()
+  context.audience.version = 4
+  const tap = await open()
+  context.stays.pop()
+  context.audience.readers.pop()
+  for (const version of [3, 4]) {
+    context.audience.version = version
+    await expect(service.decide({ ...tap, decision: 'once' })).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+  expect(sent.size).toBe(0)
+  context.audience.version = 5
+  await service.decide({ ...tap, decision: 'once' })
+  expect(sent.size).toBe(1)
+})

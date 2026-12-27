@@ -16,6 +16,13 @@ type Change = NonNullable<ApprovalCard['changed']>[number]
 
 function changes(before: DraftContext, after: DraftContext, once: boolean): Change[] {
   const result: Change[] = []
+  // A subset alone cannot prove a departure. A restored or late snapshot from
+  // before someone joined is a subset too. Versions are local to a place.
+  if (before.conversationId === after.conversationId) {
+    if (after.audience.version < before.audience.version || after.lastAddition < before.lastAddition) fail()
+    if (after.audience.version === before.audience.version &&
+      (after.stays.length !== before.stays.length || after.stays.some(stay => !before.stays.includes(stay)))) fail()
+  }
   if (before.questionVersion !== after.questionVersion || before.question !== after.question) result.push('question')
   if (before.rightsVersion !== after.rightsVersion || before.canToday !== after.canToday) result.push('rights')
   if (before.sourceVersion !== after.sourceVersion || before.release !== after.release) result.push('source')
@@ -69,7 +76,7 @@ export class GroupApprovals {
       !Number.isSafeInteger(c.started) || c.started > this.stream.time() ||
       !c.questionVersion || !c.rightsVersion || !c.sourceVersion || !visible(c.question) ||
       audience.unconfirmed || !Number.isSafeInteger(audience.version) || !Number.isSafeInteger(c.lastAddition) ||
-      c.lastAddition > audience.version || audience.readers.length !== stays.length ||
+      c.lastAddition < 0 || c.lastAddition > audience.version || audience.readers.length !== stays.length ||
       readers.size !== stays.length || new Set(stays).size !== stays.length || stays.some(s => !s) ||
       !readers.has(c.askerId) || !readers.has(c.ownerId) || !audience.bots.some(b => b.botId === c.botId) ||
       !['approval', 'owner_only', 'others_source'].includes(c.release)) fail()
