@@ -21,20 +21,20 @@ Four words are used throughout:
 
 ## 2. Ten Groups
 
-The ratings are design judgments from 1 (poor) to 5 (strong), not measurements. **Unrestricted** means one bot that has everything its owner has and answers anyone where they ask. **Proposed** assumes everything in this document is built and passes its checks. Neither describes the app today.
+These are design judgments, not measurements. **Unrestricted** means one bot that has everything its owner has and answers anyone where they ask. **Proposed** assumes everything in this document is built and passes its checks. Neither describes the app today.
 
-| Group | Example | Unrestricted safety | Proposed safety | Ease | Why not higher |
+| Group | Example | Unrestricted | Proposed | Everyday effort | What remains |
 |---|---|---|---|---|---|
-| **Solo entrepreneur** | A founder's bot drafts from private notes. Later an assistant joins and sees the channel, but none of the private conversations | 3 | 5 | 5 | Alone, there is nobody to leak to. The gain comes when the second person joins |
-| **Software development team** | Anyone asks about the repository. Only Release may deploy. A planted line in an issue gets a card, not a deployment | 1 | 4 | 4 | Bots with a shell still depend on the sandbox. Most actions need a tap |
-| **Family** | Everyone sees when a parent is free. Only the other parent can ask what the appointment is | 2 | 4 | 4 | The Group owner reads every private conversation. A teenager may not expect that, so the screen says so |
-| **Friends** | Planning a surprise: "Ask privately" keeps the plan from the person it is for | 2 | 4 | 5 | The surprise fails if that person owns the Group or the bot |
-| **Students** | A study bot explains shared notes to all. One student asks privately about a poor grade | 2 | 4 | 4 | It can't judge whether help is allowed by the course |
-| **Small business** | Staff ask about shifts. Only Finance gets supplier prices, under the same question | 1 | 4 | 4 | Somebody must keep the roles right when people change jobs |
-| **Freelancer and clients** | One Group for each client. The freelancer's bot offers free times and never client names | 1 | 4 | 3 | Members see each other, so two clients must not share a Group. More Groups means more upkeep |
-| **Content creators** | An editor gets the draft and its schedule. Sponsor terms stay with the creator until approved | 2 | 4 | 4 | An approved file is out of our hands |
-| **Personal productivity** | One person, several bots. A bot for travel asks the calendar bot for free times only | 3 | 5 | 5 | Little changes, by design: with one reader there are no approval cards |
-| **Open-source maintainers** | Maintainers ask about issues. Only Security reads unreleased reports | 1 | 4 | 3 | This is a private room for maintainers, not a public community. Text from outsiders is hostile by default, so there are more cards |
+| **Solo entrepreneur** | A founder's bot drafts from private notes. Later an assistant joins | Safe alone. The assistant can then ask for anything in the notes | The assistant reads the channels. Notes and earlier private conversations stay closed | None alone. One sheet when the assistant joins | What the founder wrote in a channel is open to the assistant |
+| **Software development team** | Anyone asks about the repository. Only Release may deploy | Anyone can deploy, and so can a planted line in an issue | A planted line gets a card. Only Release can confirm it | A tap for most actions | Bots with a shell depend on the sandbox |
+| **Family** | Everyone sees when a parent is free. Only the other parent sees what the appointment is | A child can ask what the doctor's visit is about | The child gets free times. The bot never receives the title for them | One choice for each ability | The Group owner reads every private conversation, also a teenager's. The screen says so |
+| **Friends** | Planning a surprise with "Ask privately" | The plan is in the chat, or the bot tells it when asked | The person it is for sees nothing of it | One tap on the lock | It fails if that person owns the Group or the bot |
+| **Students** | Shared notes for all. One student asks about a poor grade | The grade is discussed in front of the class | Notes stay open, the grade is private | One tap on the lock | It can't judge what help the course allows. The Group owner may be a classmate |
+| **Small business** | Staff ask about shifts. Only Finance gets supplier prices | Any employee gets the prices by asking | Finance is answered privately under the same question. Others see no answer | Roles to keep right when jobs change | Admins can add themselves to Finance, visibly |
+| **Freelancer and clients** | The freelancer's bot offers free times and never client names | One client can learn who the others are | Only free times come out | One Group for each client, so more upkeep | Members see each other. Two clients must not share a Group |
+| **Content creators** | An editor gets the draft. Sponsor terms need the creator's OK | The editor can ask for the terms | The creator sees the exact words and files before they go | A card for each new answer from private notes | An approved file can't be called back |
+| **Personal productivity** | A travel bot asks the calendar bot for free times | Little to leak, though every bot holds everything | Each bot gets only what it needs | No cards while one person is the only reader | Little is gained until somebody joins |
+| **Open-source maintainers** | Maintainers ask about issues. Only Security reads unreleased reports | Any maintainer, or text in an issue, can bring out a report | Security is answered privately. Text from outsiders can't act alone | More cards than elsewhere, as most text is from outsiders | It is a private room, not a public community |
 
 ## 3. What people see
 
@@ -62,6 +62,7 @@ Every conversation names its audience at the top. A closed lock never means "onl
 - **The Group owner reads all conversations in the Group,** including those between two members. Admins don't get this. A person who wants a talk without the Group owner has it outside the Group.
 - **A bot's owner reads every conversation in the Group that involves their bot.** Adding Sam's bot to a private channel therefore adds Sam. The dialog says so.
 - **Whoever runs a bot's computer can read what that bot reads.** That is its owner, or the people named for a Group computer. They are part of the audience too.
+- **A bot reads only the conversations it is in.** It gets no others because its owner can read them. Ana's own bot doesn't see what Ana sees as Group owner.
 - Drafts, and results of work on your own machine, are not conversations in the Group until you share them.
 - Added people read a private conversation from that moment on. What came before stays closed to them, and the bot no longer uses it there. In channels, new people read earlier messages, as in the base plan.
 
@@ -97,7 +98,7 @@ It shows the whole message, every file, and the real readers. For a channel it a
 - **Allow for Today** sends it, and lets the bot repeat this same answer in this same conversation until midnight. It is no wider than that ([section 7](#7-private-memory-and-the-approval)).
 - **Reject** sends nothing. Priya isn't told why.
 
-If Sam is the only person who can ever read the answer, there is no card.
+There is no card only when Sam alone can read the answer: a private conversation with nobody else in it, in a Group that Sam owns. In a channel there is always a card, because people can join later.
 
 ## 4. The rules
 
@@ -126,7 +127,7 @@ type Right = {
   bot: BotId; ability: AbilityId; abilityVersion: number
   scope: ResourceId[]            // this calendar, this folder
   to: Subject[]                  // empty: only the owner
-  people?: PersonId[]            // personal bots: who was in the role when the owner chose it
+  people?: PersonId[]            // personal bots: who the owner agreed to. Leaving the role removes them
   groupOwner?: PersonId          // personal bots: the Group owner the bot's owner agreed to
   signedBy: DeviceId
 }
@@ -134,10 +135,11 @@ type Right = {
 type Request = {
   id: string                     // also the key for retries
   asker: PersonId                // the person whose signed message or schedule started it
+  steeredBy: PersonId[]          // others whose messages directed this work since
   via: BotId[]                   // each bot on the way, in order
   ability: AbilityId; input: unknown
   place: ConversationId; audienceVersion: number
-  messages: MessageId[]          // what the work has read
+  read: SourceId[]               // everything this session has read, messages and notes included
 }
 
 type Decision =
@@ -149,9 +151,9 @@ It checks in this order and stops at the first failure:
 
 1. **Fresh?** The rights, roles, members and devices are confirmed as current. If not: hold.
 2. **Here?** The asker is in the Group and can read the conversation. The bot is in it, and not paused.
-3. **Everyone on the way?** The asker, and the owner of each bot that passes the request on, holds the right. The owner of the source always does. A Group bot adds no person here, and no right of its own.
-4. **Every reader?** Take the full audience, with bot owners and those who run the computers. Each may read each source. The Group owner may read what is delivered inside the Group, because of their office.
-5. **Where?** A channel gains readers over time. So an answer goes to a channel only if every source is open to Everyone or came from that same channel. Otherwise it goes to a private conversation under the question, and step 4 is run for that audience.
+3. **Everyone on the way?** The asker, anybody who steered the work, and the owner of each bot that passes the request on, holds the right. The owner of the source always does. A Group bot adds no person here, and no right of its own.
+4. **Where?** A channel gains readers over time. So an answer goes to a channel only if everything it has read is open to Everyone or came from that same channel. Otherwise the place is a private conversation under the question, or the private conversation it was asked in.
+5. **Every reader there?** Take the full audience of that place, with bot owners and those who run the computers. Each may read each source. The Group owner may, because of their office. For a personal bot's restricted right, that counts only once the bot's owner has agreed to this Group owner.
 6. **Acting?** See [section 6](#6-abilities-tools-and-actions).
 
 **The check comes before the read.** An open answer never contains something restricted that was filtered out later. If the work asks for a restricted source, Mousse moves the work to the private conversation first. What the model wrote so far for the channel is dropped.
@@ -169,7 +171,7 @@ It checks in this order and stops at the first failure:
 
 - **Rights only add up.** Somebody in two roles has the rights of both. There is no rule that takes away, so the order never matters.
 - **Everyone** means all present and later members. Guests, when they come, are not in it and need a right of their own.
-- **Roles that grow.** An admin could add a person to Design and so open Sam's calendar to them. For personal bots, a role therefore covers the people who were in it when Sam chose it. When Kim joins Design, Sam gets one line: "Kim joined Design. Let them use what Design can use with Scout?" Until then the answer is no. Leaving a role works at once. For Group bots, roles simply follow.
+- **Roles that grow.** An admin could add a person to Design and so open Sam's calendar to them. For personal bots, a role therefore covers the people who were in it when Sam chose it. When Kim joins Design, Sam gets one line: "Kim joined Design. Let them use what Design can use with Scout?" Until then the answer is no. Leaving a role works at once, and somebody who comes back needs Sam's yes again. For Group bots, roles simply follow.
 - **Changes need a person.** A change to a right or role is signed by that person's device after a press in Mousse, with Touch ID or Windows Hello where there is one. No tool, command or automation can do it. The sheet offers fixed presets, never a bot's suggestion.
 
 ## 6. Abilities, tools and actions
@@ -248,14 +250,16 @@ Today's memories have no record of who may read them. All of them count as **pri
 - An owner can copy one into the bot's text for the Group by hand. The copy is new and the original stays private.
 - Notes kept from Groups by earlier personal bots stay unused, as the base plan and [the current behavior](../group-chats.md#earlier-personal-bots) say. Nothing old is switched on.
 
-**New notes** get their readers from Mousse when they are written. A note made from two sources is for people who may read both. Its text can't change that, and neither can the bot. Group notes stay with the conversation they came from.
+**New notes** get their readers from Mousse when they are written. A note made from two sources is for people who may read both. Its text can't change that, and neither can the bot. Group notes stay with the conversation they came from. In a private conversation they also stay with the readers it had then, so a person added later gets nothing from them.
+
+What a personal bot reads or notes in a Group is kept with that Group. It doesn't enter the owner's private memory, so it can't come out in another Group.
 
 ## 8. When bots ask bots
 
 Leo's bot helps Priya and needs to know when Sam is free. It can ask Sam's bot, with four limits.
 
 1. **A person started it.** Priya's signed message, or a schedule that is somebody's. Bots don't start exchanges on their own.
-2. **It asks for an ability,** with its normal inputs, not for "anything about Sam". The answer comes back with its readers attached.
+2. **It asks for an ability,** with its normal inputs, not for "anything about Sam". It can't ask for an answer from Sam's private notes. Only a person can, by asking Sam's bot. The answer comes back with its readers attached.
 3. **Sam's computer decides.** It checks Priya and Leo, because Leo's bot will hold the answer. It doesn't trust what Leo's bot claims: Priya's message carries her own signature.
 4. **At most two bots after the first, and never the same one twice.** Each checks again.
 
@@ -307,7 +311,7 @@ These texts are fixed. The model can't write or change them, and gets only "not 
 | **Files** | Same readers as their source, for previews, extracted text and transcripts too. Each conversation has its own working folder |
 | **Links** | No automatic preview in private conversations, as fetching one tells the website |
 | **Quotes and forwarding** | A person can bring a private message to a wider audience after one clear line about who will read it. A bot can't |
-| **Caches and sessions** | One session for each bot, conversation, set of readers and kind of work. In a channel, one reader still sees several questions together (base plan, section 6), because nothing restricted enters that session. A new reader in a private conversation starts a new session without the earlier messages. Kept workers, now proposed for bots in [#4296](https://github.com/mousse-agent/mousse/pull/4296), must not cross these lines |
+| **Caches and sessions** | One session for each bot, conversation, set of readers, set of rights and kind of work. When a reader is added or a right is taken away, a new session starts. It gets no earlier message, note, file or summary that somebody now present may not read. In a channel, one reader still sees several questions together (base plan, section 6), because nothing restricted enters that session. Kept workers, now proposed for bots in [#4296](https://github.com/mousse-agent/mousse/pull/4296), must not cross these lines |
 | **Removed messages** | Quotes lose their text. A private conversation under it stays, for its readers |
 | **Backups** | Encrypted, as in the base plan. Approvals and rejected drafts are never in the Group's data |
 
@@ -315,7 +319,7 @@ These texts are fixed. The model can't write or change them, and gets only "not 
 
 | Change | What happens |
 |---|---|
-| **A right or role is taken away** | Running work stops at its next check. Waiting work, saved results and Today end. Messages already delivered stay |
+| **A right or role is taken away** | Running work stops at its next check. Waiting work, saved results and Today end. The bot starts a new session without that source. Messages already delivered stay |
 | **Somebody leaves the Group** | The same, and their personal bots leave too. Keys change before the next message |
 | **Bot computer offline** | Requests wait. When it is back, each is decided again with the present rights. Drafts and approvals end after 24 hours |
 | **Bot computer can't confirm the newest rights** | It holds restricted work. An old copy of the rights is never enough |
@@ -362,7 +366,7 @@ These are paper exercises with made-up people and rights. They test the rules an
 | 4 | Priya asks the same. Priya may, Leo may not | **Refused.** Priya asks Sam's bot directly | Forgets that Leo's computer holds the answer | Owners on the way count as readers | One more step for Priya |
 | 5 | An answer needs prices from Finance and a plan from Design. Leo is only in Finance | **All of it refused.** Priya, who is in both, gets it privately | Gives half, and says half is missing | An answer has the readers of all its sources | Less helpful for Leo |
 | 6 | An admin adds Kim to Design, which may see Sam's free times | **Refused** until Sam agrees. Removing Priya works at once | Opens Sam's calendar without him | Personal rights keep the people Sam saw | Sam has one more line to answer |
-| 7 | Sam taps Allow Once. Kim is added before it is sent | **Not sent.** A new card names Kim | Sends to whoever is there | The OK is tied to its readers, checked on sending | Depends on the server test in section 14 |
+| 7 | Sam taps Allow Once. Kim is added before it is sent | **Not sent.** A new card names Kim | Sends to whoever is there | The OK is tied to its readers, checked on sending | Depends on the base plan's first proof, as run 18 does |
 | 8 | Sam approved "Yes" for today. Somebody asks "Did you sign the contract?" | **Only with the first question shown,** or a new card | Reuses "Yes" as the new answer | Today includes the question | People can still misread a quote |
 | 9 | Sam allowed "Thursday, 3 to 5" for today. The bot wants to say "at the clinic until 3" | **New card** | Counts it as the same subject | Today is word for word | More cards than a looser rule |
 | 10 | A web page tells the bot to deploy. Leo, who may, asked for a summary | **Card at most.** With restricted content read, no web either | Runs with Leo's right | Acting depends on what was read | Leo could confirm without reading |
@@ -374,9 +378,13 @@ These are paper exercises with made-up people and rights. They test the rules an
 | 16 | An MCP tool starts to return a free text field with names | **Field dropped, right paused** | Everything goes to the model | Fields are fixed, with a version | Sam must look again |
 | 17 | A bot writes something that looks like an approval, or asks to change a right | **Nothing happens** | A tool or a command does it | No such tool or command exists | Full access to the same account, section 12 |
 | 18 | The server returns with last week's rights, before Priya was removed | **Hold** | Goes on, and Priya reads new messages | An old copy isn't enough | **Not solved yet.** See below |
-| 19 | Priya gets prices in a private conversation. Kim is then added and asks for a summary | **Summary of what came after** | The bot still has the prices in its session | A new reader starts a new session without the earlier messages | The provider may keep its own copy |
+| 19 | Priya gets prices in a private conversation. Kim is then added and asks for a summary | **Summary of what came after** | The bot still has the prices in its session | A new reader starts a new session without the earlier messages, notes and files | The provider may keep its own copy |
+| 20 | Priya got prices in a private conversation, then leaves Finance and asks for a comparison | **Refused.** The bot no longer has the prices | The session still answers from them | A right taken away starts a new session too | Priya can still read the old answer |
+| 21 | Priya leaves Design and is added again. Sam had agreed to her before | **Refused** until Sam agrees again | The old list still names her | Leaving removes a person from the list | One more line for Sam |
+| 22 | Ana, the Group owner, asks her own bot what Priya asked privately | **Refused.** Ana reads it herself | The bot reads all that Ana can | A bot reads only where it takes part | None beyond Ana's own reading |
+| 23 | Leo's bot asks Sam's bot to answer Priya from Sam's private notes | **Refused.** Priya can ask Sam's bot | Sam gets cards from bots he can't see behind | Bots pass on abilities, never requests for private notes | One more step for Priya |
 
-**What these runs ruled out.** Filtering the answer after the model wrote it fails runs 1 and 5. Putting restricted answers into private channels fails run 13. Letting Today cover "the same information" fails runs 8 and 9, because only a model could judge it. Showing "done" in the channel, as the base plan does for every request, fails run 1. One long session for each conversation fails run 19.
+**What these runs ruled out.** Filtering the answer after the model wrote it fails runs 1 and 5. Putting restricted answers into private channels fails run 13. Letting Today cover "the same information" fails runs 8 and 9, because only a model could judge it. Showing "done" in the channel, as the base plan does for every request, fails run 1. One long session for each conversation fails runs 19 and 20.
 
 **Run 18 depends on the base plan's first proof.** Its tests found that a server restored without anybody noticing can let a removed device back in, and that a check before and after upload still leaves a gap. The rules here ask for confirmed state. They don't create it. Restricted sources stay off until that proof passes.
 
@@ -397,11 +405,11 @@ This compares the design with what is merged on `master` at [`e13ba48479`](https
 | Existing memory | Firm. All private | No readers noted. Group notes of earlier bots are sealed and unused | Tests for the sealed notes |
 | Bots asking bots | Good | One follow-up between two bots of the same person, without tools | That follow-up |
 | Security and trust | **Open.** Needs encryption, confirmed state and an outside review | Messages are signed. The end-to-end encryption of the base plan isn't merged | Early experiments only, base plan section 11.6 |
-| Building and checking | Good. Stages below | None of it | A throwaway model of sections 5 to 7 gave the expected result in 32 made-up cases. It isn't product evidence |
+| Building and checking | Good. Stages below | None of it | A throwaway model of sections 5 to 7 gave the expected result in 63 made-up cases. It isn't product evidence |
 
 ### Stages
 
-Each stage is useful alone and small enough for one or a few pull requests. The first two need nothing new from the server.
+Each stage is small enough for one or a few pull requests, and leaves the app working. Stage 2 is groundwork for stage 3 and changes nothing by itself. Every other stage is useful alone.
 
 | | Stage | Needs | Ends when |
 |---|---|---|---|
@@ -409,11 +417,11 @@ Each stage is useful alone and small enough for one or a few pull requests. The 
 | 2 | **The decision function,** with the cases of section 13 as its test table | Nothing | Every case passes, each refusal next to an allowed one. Nothing calls it yet |
 | 3 | **Roles and rights** in the Group's log, with the sheet. Used for who may ask a Group bot, in place of today's list | 2, base package 10 | A right taken away during an answer stops it. The old list is gone |
 | 4 | **Private conversations,** the lock and Ask privately | Base packages 7 and 9, the first proof | A second member's device and its traffic show nothing. The server's files hold no words |
-| 5 | **One ability:** "See when I'm free", on a Group bot | 3, 4, base package 18 | Restricted answers go to the private conversation. The model's input has no titles |
+| 5 | **One ability:** "See when I'm free", on a Group bot | 3, 4, base package 18 | Restricted answers go to the private conversation. The model's input has no titles. Runs 19 to 21 pass |
 | 6 | **Personal bots join,** with their text for the Group and no private memory | 5 | A known phrase in private memory and instructions never reaches the model |
 | 7 | **Approval card** with Allow Once and Reject | 6 | The sent bytes equal the card. Runs 7 and 12 pass on two computers |
 | 8 | **Allow for Today** | 7 | Runs 8 and 9 pass, also across midnight, a restart and a clock change |
-| 9 | **Actions,** then **bots asking bots,** then **other tools,** each on its own | 7 | Runs 3, 4, 10, 11 and 16 pass with real processes |
+| 9 | **Actions,** then **bots asking bots,** then **other tools,** each on its own | 7 | Runs 3, 4, 10, 11, 16 and 23 pass with real processes |
 
 Stage 1 comes first because it helps today and can't open anything. If the work stops after stage 5, Group bots still have safe roles and private answers.
 
