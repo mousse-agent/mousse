@@ -79,7 +79,7 @@ Two more things are asked of the apps, from [the Groups plan](plans/groups-where
 
 | Requirement | At the pinned commits |
 |---|---|
-| A message is on the screen once, also while its answer is lost | **Not met by either app** ([#4267](https://github.com/mousse-agent/mousse/issues/4267)). It is there as delivered, and once more as "May not have been sent": on the desktop once it has given up, on the phone once the channel is opened again |
+| A message appears once even when its answer is lost | The desktop showed one row in the managed scenario with a native peer. The phone showed two rows on reopening in the last two-app run ([#4267](https://github.com/mousse-agent/mousse/issues/4267)). Check both builds together after updating the phone |
 | A message that has not reached the server is still there after the app has ended, and is sent then | **Not met by either app** ([#4268](https://github.com/mousse-agent/mousse/issues/4268)). Both keep it in memory alone |
 
 **So `run --sends` fails with these apps, with or without `--managed`, and should until both are fixed.** Such a miss does not end the run. It goes on to the end, so that one run shows them all, and then fails with status 1. `unmet` in the report has each one with its app, message and issue, and the last lines on the console say the same.
