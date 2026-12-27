@@ -21,6 +21,7 @@ export type GroupSummary = {
   discovered?: true
   /** Why the Group cannot be read right now (a code). From the client it then has no more than its last known name. */
   unreachable?: string
+  /** The Space of a hosted Group: the same on its own row and on a discovered one. */
   spaceId?: string
   /** On a discovered row, when this device joined that Space: the id of the Group. Its server refuses this device for now. */
   joinedId?: string

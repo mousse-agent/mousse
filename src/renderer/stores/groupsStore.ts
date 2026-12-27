@@ -249,8 +249,18 @@ export const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
   ...(hosted ? { hosted } : {})
 })
 
+/** Finds the own row of a Group that is listed as discovered: the client does that while its server refuses this device. */
+function ownRows(groups: GroupSummary[]) {
+  const own = new Map<string | undefined, GroupSummary>()
+  for (const g of groups) if (!g.discovered) own.set(g.groupId, g).set(g.spaceId ?? g.groupId, g)
+  return (row: GroupSummary) => (row.discovered ? (own.get(row.joinedId) ?? own.get(row.spaceId)) : undefined)
+}
+
 /** Each Group once: one whose own row is in the list is not shown again as discovered. */
-const once = (groups: GroupSummary[]) => groups.filter((g) => !g.joinedId || !groups.some((own) => own.groupId === g.joinedId))
+function once(groups: GroupSummary[]) {
+  const ownRow = ownRows(groups)
+  return groups.filter((g) => !ownRow(g))
+}
 
 function checkSummary(group: GroupSummary) {
   if (group.discovered || group.unreachable) {
@@ -963,6 +973,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       return view?.group.groupId === at.groupId && view.channel.channelId === at.channelId ? view : null
     }
     let groups = get().groups
+    const opened = groups.find((g) => g.discovered && g.groupId === target?.groupId)
     let unanswered: { error: unknown; row: GroupSummary } | undefined
     if (list) {
       try {
@@ -1029,6 +1040,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     if (unanswered) return failedRead(unanswered.error, false)
     const { groupId, channelId } = target
     const group = groups.find((g) => g.groupId === groupId)
+    // One opened before it could be read opens under its own row once that is listed. Until then it is tried again.
+    const row = opened && (ownRows(groups)(opened) ?? group)
+    if (row) return get().open(row.groupId)
     if (list && group?.unreachable) return failedRead({ code: group.unreachable }, false)
     const selected = group?.channels.find((c) => c.channelId === channelId)
     const channel = selected ?? group?.channels.find((c) => c.isGeneral)
@@ -1537,11 +1551,16 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           const readable = now && !now.unreachable && !now.discovered
           return readable && g.unreachable && before.has(g) && g.groupId !== target?.groupId ? now : g
         })
-      const added = rows.filter((g) => !groups.some((known) => known.groupId === g.groupId) && !kept.some((own) => own.groupId === g.joinedId))
-      const changed = added.length || kept.length < groups.length || kept.some((g, i) => g !== groups[i])
+      const next = once([...kept, ...rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))])
+      // The one that is open can be read now: a full read opens it, and brings back what was being written there.
+      if (kept.some((g) => g.discovered && g.groupId === target?.groupId && !next.includes(g))) {
+        void get().refresh()
+        return true
+      }
+      const changed = next.length !== groups.length || next.some((g, i) => g !== groups[i])
       const offered = invitations ?? invitationsFor(port)
       if (changed || offered !== invitations)
-        set({ groups: changed ? [...kept, ...added] : groups, invitations: offered })
+        set({ groups: changed ? next : groups, invitations: offered })
       return true
     },
     toggle(id) {
@@ -1632,6 +1651,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           if (!general) throw new Error()
           await load(null, true, false)
           if (owner !== session || nav !== navigation) return
+          // Let in, but refused again before it was listed: that passes, so it can be tried again.
+          if (!get().groups.some((g) => g.groupId === info.groupId)) throw Object.assign(new Error(), { code: 'pass_required' })
           set({ busy: false })
           await get().open(info.groupId, general.channelId, panel)
         } catch (error) {

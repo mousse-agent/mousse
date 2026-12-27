@@ -2703,16 +2703,17 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, []], [3, 1]])) })
     }
     const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
-    const rows = async () => (await groups.call('groups.list', {})).groups.map((g) => [g.groupId, g.joinedId])
-    const readable = [[GROUP, undefined], [newId, undefined]]
-    const unknown = [[refusedId, undefined], [newId, undefined]]
+    const rows = async () => (await groups.call('groups.list', {})).groups.map((g) => [g.groupId, g.spaceId, g.joinedId])
+    const other = [newId, 'f'.repeat(32), undefined]
+    const readable = [[GROUP, SPACE, undefined], other]
+    const unknown = [[refusedId, SPACE, undefined], other]
     await managed.onLinkChanged(gen, true, 'account-a')
     for (const ends of ['left', 'another account']) {
       refused = false
       await rows()
       expect(await rows()).toEqual(readable)
       refused = true
-      expect(await rows()).toEqual([[refusedId, GROUP], [newId, undefined]])
+      expect(await rows()).toEqual([[refusedId, SPACE, GROUP], other])
       if (ends === 'left') managed.left(GROUP)
       else await managed.onLinkChanged(++gen, true, 'account-b')
       expect(await rows()).toEqual(unknown)

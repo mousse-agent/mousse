@@ -6297,6 +6297,131 @@ it('keeps one row for the open Group when it answers after a list that still had
   expect(host.textContent).toContain('Notes for design')
 })
 
+/** One Group is open, with text for the other, which its server then refuses: it is listed as discovered, and clicked. */
+async function openRefused(joinedId?: string) {
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await act(async () => void (await useGroupsStore.getState().open('second', 'general')))
+  await settle()
+  await typeMessage('For the second one')
+  await click('Open #design')
+  await settle()
+  const [list, info] = [api['groups.list'].bind(api), api['groups.info'].bind(api)]
+  const row = (groupId: string, space: string, more: object) =>
+    ({ groupId, spaceId: space.repeat(32), name: 'Atlas', discovered: true, owned: true, epoch: 0, channels: [], ...more }) as never
+  const server = { lists: 'refused' as 'refused' | 'joined' | 'both', refuses: true, partial: false, down: false }
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => {
+    if (server.down) throw coded('unavailable')
+    const found = row('found', 'b', joinedId ? { joinedId } : {})
+    return {
+      groups: [
+        ...(await list(input)).groups.flatMap((g) => {
+          if (g.groupId !== 'second') return [g]
+          const own = { ...g, spaceId: 'b'.repeat(32) }
+          return server.lists === 'refused' ? [found] : server.lists === 'joined' ? [own] : [found, own]
+        }),
+        // Another Group with that name, which this device never joined.
+        row('other', 'c', {})
+      ],
+      ...(server.partial ? { chatUnavailable: true as const } : {})
+    }
+  })
+  const asked = vi.spyOn(api, 'groups.info').mockImplementation(async (input) => {
+    if (server.refuses && ['found', 'second'].includes(input.groupId)) throw coded('access_denied')
+    return info({ groupId: input.groupId === 'found' ? 'second' : input.groupId })
+  })
+  const refresh = async () => {
+    await act(async () => void (await useGroupsStore.getState().refresh()))
+    await settle()
+  }
+  const relist = async () => {
+    await client.relist()
+    await settle()
+  }
+  const state = () => useGroupsStore.getState()
+  const ids = () => state().groups.map((g) => g.groupId).sort()
+  await refresh()
+  expect(ids()).toEqual(['atlas', 'found', 'other'])
+  await act(async () => void (await state().open('found')))
+  await settle()
+  expect(state().target?.groupId).toBe('found')
+  expect(host.textContent).not.toContain('Notes for')
+  return { client, server, asked, refresh, relist, state, ids }
+}
+
+it.each([
+  ['a new list', 'joined', 'second'],
+  ['a new list', 'joined', undefined],
+  ['a new list', 'both', 'second'],
+  ['a full read', 'joined', 'second'],
+  ['a full read', 'joined', undefined],
+  ['a full read', 'both', undefined],
+  ['a full read of only some of the Groups', 'joined', 'second']
+] as const)('opens a refused Group under its own row, and shows it once, when %s has it %s again (joined as %s)', async (how, lists, joinedId) => {
+  const { server, refresh, relist, state, ids } = await openRefused(joinedId)
+  Object.assign(server, { lists, refuses: false, partial: how.includes('some') })
+  await (how === 'a new list' ? relist() : refresh())
+  expect(ids()).toEqual(['atlas', 'other', 'second'])
+  expect(host.querySelectorAll('.groups-tree section')).toHaveLength(3)
+  expect(state().target).toEqual({ groupId: 'second', channelId: 'general' })
+  expect(state().channelError).toBeNull()
+  expect(host.textContent).toContain('Notes for general')
+  // A list that was read in part gives no text back; the next one does.
+  if (server.partial) {
+    server.partial = false
+    await refresh()
+  }
+  expect(document.body.querySelector('textarea')?.value).toBe('For the second one')
+  await relist()
+  expect(ids()).toEqual(['atlas', 'other', 'second'])
+})
+
+it('shows nothing of a refused Group that is listed again until it answers, and keeps it open', async () => {
+  const { server, refresh, relist, state, ids } = await openRefused('second')
+  // Still refused: a full read tries it again and leaves it open.
+  await refresh()
+  expect(state().target?.groupId).toBe('found')
+  expect(state().channelError).not.toBeNull()
+  server.lists = 'joined'
+  await relist()
+  expect(ids()).toEqual(['atlas', 'other', 'second'])
+  expect(state().target).toEqual({ groupId: 'second', channelId: 'general' })
+  expect(state().view).toBeNull()
+  expect(host.textContent).toContain('Could not confirm access')
+  expect(host.textContent).not.toContain('Notes for')
+  server.refuses = false
+  await click('Retry')
+  await settle()
+  expect(host.textContent).toContain('Notes for general')
+})
+
+it('stays where the person went when a refused Group they had opened is listed again', async () => {
+  const { server, relist, state, ids } = await openRefused('second')
+  await act(async () => void (await state().open('atlas', 'design')))
+  await settle()
+  const { view } = state()
+  Object.assign(server, { lists: 'joined', refuses: false })
+  await relist()
+  expect(ids()).toEqual(['atlas', 'other', 'second'])
+  expect(state().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+  expect(state().view).toBe(view)
+})
+
+it('says so when a refused Group answers but the list after it still has it refused, and opens it when tried again', async () => {
+  const { server, state } = await openRefused('second')
+  server.refuses = false
+  await act(async () => void (await state().open('found')))
+  await settle()
+  expect(state().target?.groupId).toBe('found')
+  expect(host.querySelector('[aria-busy="true"]')).toBeNull()
+  expect(host.textContent).toContain('Could not confirm access')
+  server.lists = 'joined'
+  await click('Retry')
+  await settle()
+  expect(state().target).toEqual({ groupId: 'second', channelId: 'general' })
+  expect(host.textContent).toContain('Notes for general')
+})
+
 it('does not bring back a Group whose access ended while an older list was on its way', async () => {
   const client = profileClient(undefined, [], { watch: true })
   await openDesign()

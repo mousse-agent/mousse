@@ -300,11 +300,15 @@ export class ManagedHosted {
     })
     // After the caller has noted which of these are only discovered.
     if (this.unjoined.size) queueMicrotask(() => void this.joinListed())
+    // The windows tell by this that a joined Group and the discovered row it is refused under are the same.
+    const joined = new Map([...this.spaces].map(([groupId, space]) => [space, groupId]))
     return shown.map((group) => {
-      const joinedId = group.discovered && [...this.spaces].reverse().find(([, space]) => space === group.spaceId)?.[0]
+      const spaceId = group.spaceId ?? this.spaces.get(group.groupId)
+      const joinedId = group.discovered && spaceId ? joined.get(spaceId) : undefined
       return {
         ...group,
         ...(this.unnamed(group) ? { name: UNREAD_GROUP_NAME } : {}),
+        ...(spaceId ? { spaceId } : {}),
         ...(joinedId ? { joinedId } : {})
       }
     })
