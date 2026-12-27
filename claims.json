@@ -33,6 +33,20 @@
       "expiresAt": "2026-12-27T12:34:32.128Z"
     },
     {
+      "task": "groups-load-bench",
+      "session": "pc-0db3bc-495fad",
+      "machine": "pc-0db3bc",
+      "branch": "groups-load-bench",
+      "paths": [
+        "scripts/groups-bench.mjs",
+        "scripts/groups-bench",
+        "tests/groupsBench.test.ts",
+        "docs/groups-bench.md"
+      ],
+      "claimedAt": "2026-12-27T11:57:50.493Z",
+      "expiresAt": "2026-12-27T14:57:50.493Z"
+    },
+    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
