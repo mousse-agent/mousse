@@ -362,6 +362,30 @@ it.each<[string, (responders: GroupResponders, botId: string) => unknown]>([
   expect(group.texts()).toEqual([])
 })
 
+it.each(['split roster', 'older than the watch'])('holds a mention until access is current (%s)', async (when) => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  if (when === 'split roster') {
+    group.after = (op) => {
+      if (op === 'groups.info') {
+        group.revision++
+        group.members.delete(ANN)
+        group.after = () => undefined
+      }
+    }
+  } else {
+    group.tell({ groupId: GROUP, reason: 'revision', revision: String(group.revision + 1) })
+  }
+  group.mention(botId, ANN, 'old')
+  await settled()
+  expect(requests).toHaveLength(0)
+  group.members.delete(ANN)
+  group.changed()
+  group.mention(botId, ME, 'current')
+  await settled()
+  expect(group.texts()).toEqual(['answer to current'])
+})
+
 it('checks again when a change arrives just before the answer is written, and posts nothing under another account', async () => {
   const responders = open()
   const { botId } = await responders.save(change())

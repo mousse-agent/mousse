@@ -32,6 +32,8 @@ type Run = {
   over: AbortController
   /** Grows with each word that can change who may do what. An answer checked before it is checked again. */
   seen: number
+  /** Never use a roster older than one the bot has already seen. */
+  revision: bigint
   /** The `seen` its access was last read at. */
   checked?: number
   watching: boolean
@@ -451,6 +453,7 @@ export class GroupResponders {
       connection: `group-responder:${++this.connections}`,
       over: new AbortController(),
       seen: 0,
+      revision: 0n,
       watching: false,
       covered: false,
       listening: false,
@@ -576,7 +579,8 @@ export class GroupResponders {
     const { groupId, channelId } = run.kept
     run.watching = true
     try {
-      const { notLive } = await this.deps.groups.watch({ groupId, channelIds: [channelId] }, run.connection, (event) => this.heard(run, event), run.over.signal)
+      const { notLive, revision } = await this.deps.groups.watch({ groupId, channelIds: [channelId] }, run.connection, (event) => this.heard(run, event), run.over.signal)
+      if (revision && BigInt(revision) > run.revision) run.revision = BigInt(revision)
       run.covered = !notLive?.channelIds.includes(channelId)
     } catch (error) {
       run.watching = false
@@ -600,6 +604,7 @@ export class GroupResponders {
         void this.kick(run)
         return
       case 'revision':
+        if (BigInt(event.revision) > run.revision) run.revision = BigInt(event.revision)
         run.seen++
         void this.recheck(run)
         void this.recheckFollowUp(run)
@@ -644,6 +649,9 @@ export class GroupResponders {
       throw codeOf(error) === 'access_denied' ? new Lost() : error
     }
     this.mustLive(run)
+    const revision = BigInt(found.info.revision)
+    if (revision > run.revision) run.revision = revision
+    if (revision < run.revision || found.info.revision !== found.channel.revision) throw refusal('cannot_check')
     this.placed(run, found)
     run.closed = found.channel.adminsOnly
     run.checked = seen
@@ -827,6 +835,7 @@ export class GroupResponders {
       this.mustLive(from)
       const access = await this.access(to)
       this.mustLive(from)
+      if (BigInt(access.info.revision) < from.revision) throw refusal('cannot_check')
       this.placed(from, access)
       if (still()) return [from, to].every(({ kept }) => letsAsk(kept, memberId)) && mayAsk(access, memberId) ? still : undefined
     }
