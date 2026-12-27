@@ -650,6 +650,8 @@ export class GroupResponders {
     }
     this.mustLive(run)
     const revision = BigInt(found.info.revision)
+    const channelRevision = BigInt(found.channel.revision)
+    if (channelRevision > run.revision) run.revision = channelRevision
     if (revision > run.revision) run.revision = revision
     if (revision < run.revision || found.info.revision !== found.channel.revision) throw refusal('cannot_check')
     this.placed(run, found)

@@ -379,6 +379,13 @@ it.each(['split roster', 'older than the watch'])('holds a mention until access 
   group.mention(botId, ANN, 'old')
   await settled()
   expect(requests).toHaveLength(0)
+  if (when === 'split roster') {
+    group.members.set(ANN, 'Ann')
+    group.revision--
+    responders.wake()
+    await settled()
+    expect(requests).toHaveLength(0)
+  }
   group.members.delete(ANN)
   group.changed()
   group.mention(botId, ME, 'current')
