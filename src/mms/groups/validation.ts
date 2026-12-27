@@ -1,3 +1,4 @@
+import type { ResponderCalls } from '../../shared/groupResponders'
 import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
 import {
   isGroupMessageText as text,
@@ -644,4 +645,27 @@ export const hostedMethods = Object.keys(hostedInputs) as HostedGroupMethod[]
 
 export function validHostedInput(method: HostedGroupMethod, value: unknown): boolean {
   return Object.hasOwn(hostedInputs, method) && hostedInputs[method](value)
+}
+
+const responderPlace = { ...channel, memberId: id }
+const account: Rule = (v) => v === 'local' || id(v)
+const modelPart: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 512 && !/[\p{Cc}\p{Cs}]/u.test(v)
+const responderInputs = {
+  'groups.responders.list': exact(responderPlace),
+  'groups.responders.pause': exact({ ...responderPlace, account, botId: id }),
+  'groups.responders.save': exact({
+    ...responderPlace, account, name, opId: id, expectedRevision: count,
+    instanceId: modelPart, model: modelPart,
+    instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
+    allowed: list(id, undefined, 100)
+  }, { botId: id })
+} satisfies Record<keyof ResponderCalls, Rule>
+
+export function validResponderInput<M extends keyof ResponderCalls>(
+  method: M, value: unknown
+): value is ResponderCalls[M][0] {
+  if (!responderInputs[method](value)) return false
+  if (method !== 'groups.responders.save') return true
+  const { allowed, memberId } = value as ResponderCalls['groups.responders.save'][0]
+  return Array.from(allowed).every(id) && allowed.includes(memberId)
 }

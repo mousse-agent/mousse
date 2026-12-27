@@ -1,0 +1,61 @@
+import { CHAT_CAPABILITY } from '../../../shared/chats'
+import type { ResponderCalls } from '../../../shared/groupResponders'
+import { DomainRpcError, type DomainHandlerRegistry } from '../../protocol/domainRegistry'
+import { validResponderInput } from '../validation'
+import { LargeReplies } from '../largeReplies'
+
+type Methods = {
+  [M in keyof ResponderCalls]: (params: ResponderCalls[M][0]) => Promise<ResponderCalls[M][1]>
+}
+type ResponderService = {
+  list: Methods['groups.responders.list']
+  save: Methods['groups.responders.save']
+  pause: Methods['groups.responders.pause']
+}
+
+/** The local window can configure a bot. It cannot read the feed or author a reply. */
+export function registerResponders(
+  domains: DomainHandlerRegistry,
+  resolve: (profileId: string) => Promise<ResponderService>,
+  large = new LargeReplies()
+) {
+  function register<M extends keyof ResponderCalls>(
+    method: M,
+    call: (service: ResponderService, params: ResponderCalls[M][0]) => Promise<ResponderCalls[M][1]>
+  ) {
+    domains.register<ResponderCalls[M][0]>({
+      method,
+      scope: 'profile',
+      capability: CHAT_CAPABILITY,
+      requiredCapabilities: [CHAT_CAPABILITY],
+      refs: method === 'groups.responders.save'
+        ? { params: { text: ['name', 'instructions'] } }
+        : method === 'groups.responders.list'
+          ? { result: { text: ['bots[].name', 'bots[].instructions'] } }
+          : 'none',
+      validate(params) {
+        if (!validResponderInput(method, params))
+          throw new DomainRpcError('invalid_params', 'Invalid Group bot settings.')
+        return structuredClone(params)
+      },
+      async handle(context, params, binding) {
+        const c = context.connection
+        if (!binding || c?.clientType !== 'gui' || c.bridgeCaller || context.routedAgent)
+          throw new DomainRpcError('access_denied', 'A local window is required.')
+        const check = () => {
+          if (c.lifetime?.aborted || c.binding?.profileId !== binding.profileId || c.binding.epoch !== binding.epoch)
+            throw new DomainRpcError('unavailable', 'Window changed.')
+        }
+        check()
+        const service = await resolve(binding.profileId)
+        check()
+        const result = await call(service, params)
+        check()
+        return large.answer(c, result)
+      }
+    })
+  }
+  register('groups.responders.list', (service, params) => service.list(params))
+  register('groups.responders.save', (service, params) => service.save(params))
+  register('groups.responders.pause', (service, params) => service.pause(params))
+}
