@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
-import { GROUP_CACHED, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
+import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCachedInput,
   GroupCachedReply,
@@ -30,7 +30,7 @@ import type {
   TransferOfferResult,
   TransferStatusInput
 } from '../../shared/groups'
-import { forgetPermissions, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
+import { forgetPermissions, goesFirst, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
@@ -105,6 +105,8 @@ function conversation(
     notKept: new Map<string, NotKept>(),
     /** Whose Groups these are, while that is known. */
     owner: undefined as string | undefined,
+    /** The channel whose messages its server gave last. */
+    read: undefined as string | undefined,
     revision: 0,
     // Live updates of the open Group: `reconnecting` after its watch failed or ended unexpectedly.
     // `full`: the client already watches as many Groups as it can.
@@ -627,6 +629,7 @@ function conversation(
       failing?.retry.stop()
       try {
         await this.readNew(view, latest)
+        if (current(view) && store.getState().read !== id) store.setState({ read: id })
       } catch (error) {
         if (!current(view)) throw error
         const retry = failing?.retry ?? readRetry(invalidate)
@@ -768,6 +771,9 @@ export type ChatPort = Pick<
     edits: ReadonlySet<ChatEdit>
   }
 
+/** What takes a place at the Groups client, and is needed before anything is said about it. */
+const FIRST: ReadonlySet<string> = new Set([...GROUP_CHAT_METHODS, 'groups.history'])
+
 /** The Group client or the service can't answer now. Any other failure of `groups.capabilities` or `groups.hosted.state` is an older service's. */
 /** How a service from before a method answers it. */
 const NOT_ASKED_YET = new Set<unknown>(['method_not_found', 'method_not_available', 'unknown_method', 'unsupported'])
@@ -805,8 +811,8 @@ export function profileGroups(profile: string) {
   ): Promise<Calls[M][1]> {
     const token = generation
     if (!current() || !ready) throw offline()
-    const result = await window.mousse.platformRequest
-      .request<Calls[M][1]>(method, input)
+    const request = window.mousse.platformRequest.request<Calls[M][1]>(method, input)
+    const result = await (FIRST.has(method) ? goesFirst(request) : request)
       .catch((error: unknown) => {
         const code = (error as { code?: string })?.code
         if (

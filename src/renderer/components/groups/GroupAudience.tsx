@@ -45,10 +45,12 @@ export function useChannelAudience(view: GroupView): GroupAudience | undefined {
   const chat = useGroupsStore((s) => s.chat)
   // The Group's server is away: somebody can be added meanwhile, and no word of it comes.
   const away = useSyncExternalStore(chat?.store.subscribe ?? never, () => chat?.store.getState().live === 'reconnecting')
-  const offered = useOffered(group.groupId)('groups.audience')
+  // The messages come first: until those of this channel are there, nobody is asked who can read them.
+  const ready = useSyncExternalStore(chat?.store.subscribe ?? never, () => !chat || chat.store.getState().read === chat.key(view))
+  const offered = useOffered(group.groupId, ready)('groups.audience')
   const asks = useGroupPermissions((s) => s.offered.has('groups.audience') && s.offered.has('groups.features'))
-  const { value: features } = useGroupRead('groups.features', { groupId: group.groupId })
-  const { value } = useGroupRead('groups.audience', offered ? { groupId: group.groupId, channelId: channel.channelId } : undefined)
+  const { value: features } = useGroupRead('groups.features', { groupId: group.groupId }, ready)
+  const { value } = useGroupRead('groups.audience', offered ? { groupId: group.groupId, channelId: channel.channelId } : undefined, ready)
   if (!online || away) return undefined
   // Whether this Group's service can tell is not known yet.
   if (asks && !features) return undefined

@@ -55,6 +55,24 @@ const forgetRetry = (key: string) => {
 const unanswered = new Map<string, { opId: string; same: string }>()
 let count = 0
 
+/**
+ * What this window can't do without: its Groups, their details and their messages. The Groups client takes few requests
+ * at a time, and one it refuses has every window read again. So nothing here takes a place while one of those is on its way.
+ */
+let ahead = 0
+let quiet: (() => void)[] = []
+export function goesFirst<T>(request: Promise<T>): Promise<T> {
+  ahead++
+  const over = () => {
+    if (--ahead) return
+    const waited = quiet
+    quiet = []
+    for (const go of waited) go()
+  }
+  request.then(over, over)
+  return request
+}
+
 export const permissionCall: PermissionCall = (method, input) => {
   if (!link || !get().offered.has(method)) return Promise.reject(unavailable())
   return link(method, input)
@@ -120,8 +138,10 @@ export function permissionsChanged({ groupId, what }: Pick<GroupPermissionEvent,
  */
 export function permissionsMissed(groupId: string, away = false) {
   const about = (e: Pick<Entry, 'input'>) => e.input.groupId === undefined || e.input.groupId === groupId
-  if (away) set((s) => ({ entries: new Map([...s.entries].filter(([, e]) => !about(e) || KEPT.has(e.method))) }))
-  refreshPermissions(about)
+  // Who can read is not said again before it was asked again. What works in a Group does not change with its people.
+  const old = (e: Entry) => about(e) && (away ? !KEPT.has(e.method) : e.method === 'groups.audience')
+  set((s) => ({ entries: new Map([...s.entries].filter(([, e]) => !old(e))) }))
+  refreshPermissions((e) => about(e) && (away || e.method !== 'groups.features'))
 }
 function refreshPermissions(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
   letGo((entry, key) => about(entry) && !shown.has(key))
@@ -160,6 +180,8 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
   const current = () => since === era && asks.get(key) === ask
   const put = (next: PermissionRead<GroupPermissionMethod>) => set((s) => ({ entries: new Map(s.entries).set(key, { method, input, ...next }) }))
   try {
+    while (ahead) await new Promise<void>((resolve) => quiet.push(resolve))
+    if (!current()) return
     const value = await link(method, input as never)
     if (!current()) return
     forgetRetry(key)
@@ -180,8 +202,8 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
   }
 }
 
-/** A read that stays current while it is shown. Without an `input`, or where it is not offered, it is empty. */
-export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: Input<M> | undefined): PermissionRead<M> & { reload(): void } {
+/** A read that stays current while it is shown. Without an `input`, or where it is not offered, it is empty. `when`: not asked for before. */
+export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: Input<M> | undefined, when = true): PermissionRead<M> & { reload(): void } {
   const offered = useGroupPermissions((s) => s.offered.has(method))
   const key = input && offered ? keyOf(method, input) : ''
   const entry = useGroupPermissions((s) => (key ? s.entries.get(key) : undefined)) as PermissionRead<M> | undefined
@@ -193,13 +215,13 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
   useEffect(() => {
     if (!key) return
     shown.set(key, (shown.get(key) ?? 0) + 1)
-    if (!get().entries.has(key) && !underway.has(key)) ask()
+    if (when && !get().entries.has(key) && !underway.has(key)) ask()
     return () => {
       const left = shown.get(key)! - 1
       if (left) shown.set(key, left)
       else shown.delete(key)
     }
-  }, [key, ask])
+  }, [key, ask, when])
   return { value: entry?.value, failed: entry?.failed, reload: ask }
 }
 
@@ -207,9 +229,9 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
  * What works in this Group now. A service that does not say it for each Group is trusted only with telling who can read
  * a channel: nothing private is ever offered on a guess.
  */
-export function useOffered(groupId: string | undefined): (method: GroupPermissionMethod) => boolean {
+export function useOffered(groupId: string | undefined, when = true): (method: GroupPermissionMethod) => boolean {
   const offered = useGroupPermissions((s) => s.offered)
-  const { value } = useGroupRead('groups.features', groupId === undefined ? undefined : { groupId })
+  const { value } = useGroupRead('groups.features', groupId === undefined ? undefined : { groupId }, when)
   return useCallback(
     (method) => {
       if (!offered.has(method)) return false

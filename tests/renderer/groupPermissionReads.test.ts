@@ -99,7 +99,7 @@ it('takes a refusal of access as the answer, and asks nothing for places nobody 
     await pass(10 * 60_000)
     expect(asked).toHaveLength(1)
     refuses = 'busy'
-    await act(async () => permissions.permissionsMissed('atlas'))
+    await act(async () => permissions.permissionsMissed('atlas', true))
     await places(0)
     await pass(10 * 60_000)
     expect(asked).toHaveLength(2)
@@ -113,6 +113,32 @@ it('takes a refusal of access as the answer, and asks nothing for places nobody 
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('lets what the window needs first go first: its Groups, their details and messages', async () => {
+  const messages = Promise.withResolvers<void>()
+  const details = Promise.withResolvers<void>()
+  void permissions.goesFirst(messages.promise)
+  void permissions.goesFirst(details.promise).catch(() => {})
+  await places(3)
+  expect(asked).toHaveLength(0)
+  await act(async () => messages.resolve())
+  expect(asked).toHaveLength(0)
+  // One that failed is over too.
+  await act(async () => details.reject(new Error()))
+  expect(asked).toHaveLength(1)
+})
+
+it('asks nothing that waited once it is old, or nobody looks any more', async () => {
+  const messages = Promise.withResolvers<void>()
+  void permissions.goesFirst(messages.promise)
+  await places(1)
+  await act(async () => permissions.permissionsMissed('atlas', true))
+  await act(async () => permissions.resetPermissions())
+  await act(async () => messages.resolve())
+  expect(asked).toHaveLength(1)
+  await asked[0](['groups.audience'])
+  expect(host.textContent).toBe('yes')
 })
 
 it('never shares an answer between channels or Groups', async () => {
