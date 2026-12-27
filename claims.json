@@ -108,6 +108,20 @@
       "expiresAt": "2026-12-28T00:14:25.153Z"
     },
     {
+      "task": "groups-permissions-decision",
+      "session": "pc-edd4ed-4ea46f",
+      "machine": "pc-edd4ed",
+      "branch": "groups-permissions-decision",
+      "paths": [
+        "src/mms/groups/permissions/decision.ts",
+        "src/mms/groups/permissions/policyTypes.ts",
+        "src/mms/groups/permissions/provenance.ts",
+        "tests/mms/groups/permissionDecision.test.ts"
+      ],
+      "claimedAt": "2026-12-27T22:14:33.893Z",
+      "expiresAt": "2026-12-28T00:14:33.893Z"
+    },
+    {
       "task": "new-chat-at-once",
       "session": "pc-0db3bc-ce3b87",
       "machine": "pc-0db3bc",
