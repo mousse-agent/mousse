@@ -16,6 +16,18 @@
  * `atMs` counts from the first send. `replyTo` names an earlier message, and waits for that one to be saved (never for an
  * answer). `lateMs` in the report is how far a send slipped.
  *
+ * To reply to what the bot said, use `replyToAnswer` instead. That message alone waits for the bot's answer to the earlier
+ * one it names, then quotes it. Its `atMs` is the earliest it goes; every other message keeps its own time:
+ *
+ *     { "id": "mockups", "atMs": 0,   "text": "Sketch two invented logos ..." },
+ *     { "id": "rivers",  "atMs": 400, "text": "Unrelated: name two made-up rivers." },
+ *     { "id": "pick",    "atMs": 500, "text": "Use the other one.", "replyToAnswer": "mockups" }
+ *
+ * The answer is read from the service's receipts, never guessed: the report of the work or thread that message started,
+ * else the one reply of its turn. Hand-off lines, notices, errors, questions and approvals are not answers. With no
+ * answer, or more than one, the message is not sent and its `error` says why. `target` in the report names the reply by
+ * id, and nothing is sent after `--timeout`. So ask for one outcome in a message you will reply to the answer of.
+ *
  * A baseline. Run the same scenario, model, effort and instance on another checkout with a home of its own, then compare
  * the two reports. `conditions` must match apart from `commit` and `dirty`:
  *
@@ -99,12 +111,13 @@ export function readScenario(raw) {
   const seen = new Set()
   let last = 0
   for (const message of scenario.messages) {
-    const unknown = Object.keys(message).find((key) => !['id', 'atMs', 'text', 'replyTo'].includes(key))
+    const unknown = Object.keys(message).find((key) => !['id', 'atMs', 'text', 'replyTo', 'replyToAnswer'].includes(key))
     if (unknown) bad(`unknown field "${unknown}"`)
     if (typeof message.id !== 'string' || !message.id || seen.has(message.id)) bad('each message needs an id of its own')
     if (typeof message.text !== 'string' || !message.text.trim()) bad(`${message.id} needs text`)
     if (!Number.isFinite(message.atMs) || message.atMs < last) bad(`${message.id} needs atMs, in order from 0`)
-    if (message.replyTo !== undefined && !seen.has(message.replyTo)) bad(`${message.id} replies to a message that is not before it`)
+    if (message.replyTo !== undefined && message.replyToAnswer !== undefined) bad(`${message.id} takes replyTo or replyToAnswer, not both`)
+    for (const target of [message.replyTo, message.replyToAnswer]) if (target !== undefined && !seen.has(target)) bad(`${message.id} replies to a message that is not before it`)
     seen.add(message.id)
     last = message.atMs
   }
@@ -232,27 +245,41 @@ const busy = (bot) => Boolean(bot.chat || bot.botMessageChat || bot.watchers?.le
 // --- the run ------------------------------------------------------------------------------------------------
 
 /**
- * Sends every message at its time and watches the chat until all is answered and quiet. No send waits for an answer, or
- * for another send unless it replies to that one. Times are wall clock (ms), as the service's own records are.
+ * Sends every message at its time and watches the chat until all is answered and quiet. A send waits for an answer only
+ * with `replyToAnswer`, and for another send only when it replies to that one. `receipts` reads the service's records
+ * (`receiptsOf`). Times are wall clock (ms), as the service's own records are.
  */
-export async function drive(client, botId, messages, { timeoutMs = 900_000, pollMs = 250, quietMs = 3000, unansweredMs = 30_000, idleWatchMs = 0 } = {}) {
+export async function drive(client, botId, messages, { timeoutMs = 900_000, pollMs = 250, quietMs = 3000, unansweredMs = 30_000, idleWatchMs = 0, receipts } = {}) {
   /** When each chat row was first seen here, by its id, with the row as last read. */
   const rows = new Map()
   const before = new Set((await client.request('bots.chat.list', { botId, limit: 100 })).messages.map((message) => message.id))
   const startedAt = Date.now()
   const until = startedAt + timeoutMs
   const saved = new Map()
+  /** The sends that wait for an answer of the bot's, until `settle` finds it or says why there is none. */
+  const waiting = new Set()
+  const answerTo = (send, id) => new Promise((found, fail) => {
+    waiting.add({ send, to: sends.find((entry) => entry.send.id === id).send, found, fail, settledAt: null })
+  })
   const sends = messages.map((message, index) => {
     const send = { ...message, submittedAt: null, ackedAt: null, serverId: null, error: null }
     const done = (async () => {
       await sleep(Math.max(0, Math.min(until, startedAt + message.atMs) - Date.now()))
       const target = message.replyTo === undefined ? undefined : await saved.get(message.replyTo)
       if (message.replyTo !== undefined && !target) throw new Error('the message it replies to was not saved')
-      if (Date.now() >= until || message.atMs >= timeoutMs) throw new Error('send timed out')
+      const inTime = () => { if (Date.now() >= until || message.atMs >= timeoutMs) throw new Error('send timed out') }
+      if (message.replyToAnswer !== undefined) {
+        if (!await saved.get(message.replyToAnswer)) throw new Error('the message whose answer it waits for was not saved')
+        inTime()
+        send.target = await answerTo(send, message.replyToAnswer)
+      }
+      inTime()
+      const replyTo = send.target?.replyId ?? target
       send.submittedAt = Date.now()
-      const { message: row } = await client.request('bots.chat.send', { botId, text: message.text, clientRequestId: `bot-concurrency-${startedAt}-${index}`, ...(target ? { replyTo: target } : {}) })
+      const { message: row } = await client.request('bots.chat.send', { botId, text: message.text, clientRequestId: `bot-concurrency-${startedAt}-${index}`, ...(replyTo ? { replyTo } : {}) })
       send.ackedAt = Date.now()
       send.serverId = row.id
+      if (send.target && row.replyTo?.id !== replyTo) send.error = 'the service saved it without its link to the answer'
       return row.id
     })().catch((error) => { send.error = error.message; return undefined })
     saved.set(message.id, done)
@@ -260,6 +287,36 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
   })
   const allSent = { yes: false }
   void Promise.all(sends.map((entry) => entry.done)).then(() => { allSent.yes = true })
+
+  let idleSince
+  /** Gives each waiting send its answer, or says why it has none. One left waiting at the deadline is never sent. */
+  const settle = (summary, now) => {
+    if (!waiting.size) return
+    const end = (one, done) => { waiting.delete(one); done() }
+    // Set here as well: the run can end before the send's own promise says it.
+    const drop = (one, why) => end(one, () => { one.send.error = why; one.fail(new Error(why)) })
+    if (now >= until) {
+      for (const one of [...waiting]) drop(one, `no answer to ${one.to.id} before the deadline${one.why ? `: ${one.why}` : ''}`)
+      return
+    }
+    if (!summary) return
+    idleSince = busy(summary) ? undefined : idleSince ?? now
+    // A message still to come at its own time can set the bot going again.
+    const toCome = sends.some(({ send }) => send.submittedAt === null && send.error === null && ![...waiting].some((one) => one.send === send))
+    const known = receipts?.()
+    for (const one of [...waiting]) {
+      const answer = known ? answerOf(one.to, rows, known) : { why: 'the records of this build cannot be read', ambiguous: true }
+      if (answer.row) {
+        end(one, () => one.found({ replyId: answer.row.id, kind: answer.row.kind, turn: answer.row.activationId ?? null, link: answer.link, foundAt: now }))
+        continue
+      }
+      one.why = answer.why
+      one.settledAt = answer.settled ? one.settledAt ?? now : null
+      const over = (since) => since !== null && since !== undefined && now - since >= unansweredMs
+      if (answer.ambiguous) drop(one, `which reply answers ${one.to.id} is not clear: ${answer.why}`)
+      else if (over(one.settledAt) || (!toCome && over(idleSince))) drop(one, `no answer to ${one.to.id}: ${answer.why}`)
+    }
+  }
 
   let polledAt = Date.now()
   let maxPollGapMs = 0
@@ -285,6 +342,7 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
     const sentBefore = allSent.yes
     const summary = await poll()
     const now = Date.now()
+    settle(summary, now)
     if (summary && sentBefore && !busy(summary)) quietSince ??= now
     else if (summary) quietSince = undefined
     const quiet = quietSince === undefined ? 0 : now - quietSince
@@ -294,6 +352,7 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
     else if (now >= until) outcome = 'timed_out'
     else await sleep(pollMs)
   }
+  for (const { send } of sends) if (send.submittedAt === null) send.error ??= 'send timed out'
   const endedAt = Date.now()
   if (outcome !== 'timed_out' && idleWatchMs) for (const idleUntil = endedAt + idleWatchMs; Date.now() < idleUntil;) {
     await sleep(Math.min(1000, Math.max(0, idleUntil - Date.now())))
@@ -314,6 +373,70 @@ function answersTo(send, rows) {
   return [...rows.values()].filter(({ row, seenAt }) => row.author === 'bot' && ['text', 'run_report'].includes(row.kind) &&
     hasReplyContent(row) && send.submittedAt !== null && (time(row.at) ?? seenAt) >= send.submittedAt &&
     send.serverId !== null && (row.replyTo?.id === send.serverId || (turn !== undefined && row.activationId === turn)))
+}
+
+const ENDED = new Set(['done', 'failed', 'cancelled'])
+const object = (text) => { try { return JSON.parse(text) ?? {} } catch { return {} } }
+
+/** What the service recorded of the bot's turns, the work and threads they started, and for which message. */
+export function receiptsOf(profileDir, botId) {
+  const bots = reader(join(profileDir, 'bots', 'bots.db'), [])
+  try {
+    const messageOf = new Map(bots.rows('bot_owner_asks', 'bot_id = ?', botId).map((ask) => [ask.ask_id, ask.message_id]))
+    return {
+      activations: bots.rows('bot_activations', 'bot_id = ?', botId).map((row) => {
+        const { kind, from, replyTo } = object(row.trigger_json)
+        return { id: row.id, ended: ENDED.has(row.status), key: row.idempotency_key, ...(kind === 'work' ? { from, replyTo } : {}), work: kind === 'work' }
+      }),
+      launches: bots.rows('bot_owner_ask_launches', 'bot_id = ?', botId).map((row) => ({ message: messageOf.get(row.ask_id), kind: row.kind, state: row.state, work: row.work_id })),
+      jobs: bots.rows('bot_jobs', 'bot_id = ?', botId).map((row) => ({ id: row.id, message: messageOf.get(row.owner_ask_id), from: row.activation_id, ended: row.ended_at !== null }))
+    }
+  } finally {
+    bots.close()
+  }
+}
+
+/** Words or files the bot gave, and nothing that asks its owner: a reply to a question would answer it. */
+const givesAnswer = (row) => ['text', 'run_report'].includes(row.kind) && !row.systemLine &&
+  Boolean(row.text?.trim() || row.attachments?.length || row.applets?.length || row.cards?.length)
+const asksOwner = (row) => Boolean(row.question || row.questions?.length || row.ask || row.action || row.browserAsk)
+
+/**
+ * The one row that answers `send`, by its quote and the receipts: `{ row, link }`. Else `{ why }`, with `ambiguous` when
+ * waiting cannot make it clear and `settled` when all that could answer it has ended.
+ */
+export function answerOf(send, rows, { activations, launches, jobs }) {
+  const all = [...rows.values()]
+  const turn = rows.get(send.serverId)?.row.activationId
+  const own = activations.find((one) => one.id === turn)
+  if (!own?.ended) return { why: 'its turn has not ended' }
+  const shared = all.some(({ row }) => row.author === 'owner' && row.id !== send.serverId && row.activationId === turn)
+  // Work and threads that the turn started and that name no message can be this one's only when the turn is.
+  const started = [
+    ...activations.filter((one) => one.work).map((one) => ({ ...one, message: launches.find((launch) => launch.work === one.id)?.message ?? one.replyTo })),
+    ...jobs
+  ].filter((one) => one.message === send.serverId || (one.message === undefined && one.from === turn))
+  if (shared && started.some((one) => one.message === undefined)) return { ambiguous: true, why: 'its turn took other messages too, and started work that names none of them' }
+  const pending = launches.some((one) => one.message === send.serverId && (['reserved', 'uncertain'].includes(one.state) ||
+    (one.state === 'launched' && (one.kind === 'work' ? !started.some((work) => work.id === one.work) : !jobs.some((job) => job.message === send.serverId)))))
+  // A thread's result is told by a turn of its notice.
+  const tellers = activations.filter((one) => started.some((from) => from.id === one.id || one.key?.startsWith(`job:${from.id}:`)))
+  if (pending || [...started, ...tellers].some((one) => !one.ended)) return { why: 'the work it started has not ended' }
+
+  const linked = all.flatMap(({ row, seenAt }) => {
+    if (row.author !== 'bot' || (time(row.at) ?? seenAt) < send.submittedAt) return []
+    if (tellers.some((one) => one.id === row.activationId)) return [{ row, link: 'work' }]
+    // The turn's own line only hands off when it started work.
+    if (row.activationId === turn && started.length) return []
+    if (row.replyTo?.id === send.serverId) return [{ row, link: 'quote' }]
+    return row.activationId === turn && !row.replyTo && !shared ? [{ row, link: 'turn' }] : []
+  })
+  const answers = linked.filter(({ row }) => givesAnswer(row) && !asksOwner(row))
+  if (answers.length === 1) return answers[0]
+  if (answers.length) return { ambiguous: true, why: `${answers.length} replies answer it` }
+  if (linked.some(({ row }) => asksOwner(row))) return { settled: true, why: 'the bot asked something, and this script never answers' }
+  if (linked.length) return { settled: true, why: 'the bot gave only a status or an error' }
+  return { settled: true, why: shared ? 'its turn took other messages too, and no reply quotes this one' : 'the bot said nothing to it' }
 }
 
 // --- what it measured ---------------------------------------------------------------------------------------
@@ -420,11 +543,12 @@ export function measure({ profileDir, botId, run, conditions, clean, filesBefore
     const messages = run.sends.map((send, index) => {
       const turn = run.rows.get(send.serverId)?.row.activationId ?? null
       return {
-        id: send.id, atMs: send.atMs, submittedMs: at(send.submittedAt), lateMs: send.submittedAt === null ? null : at(send.submittedAt) - send.atMs,
+        id: send.id, atMs: send.atMs, submittedMs: at(send.submittedAt), lateMs: send.submittedAt === null ? null : at(send.submittedAt) - Math.max(send.atMs, at(send.target?.foundAt) ?? 0),
         savedAfterMs: send.ackedAt === null ? null : send.ackedAt - send.submittedAt, error: send.error && clean(send.error),
         // How many earlier messages still had no reply when this one went out: 0 throughout means nothing was concurrent.
         unansweredBefore: send.submittedAt === null ? null : run.sends.slice(0, index).filter((earlier, n) => earlier.submittedAt !== null && !(answers[n][0] <= send.submittedAt)).length,
         firstReplyMs: answers[index].length ? answers[index][0] - send.submittedAt : null, lastReplyMs: answers[index].length ? answers[index].at(-1) - send.submittedAt : null,
+        ...(send.replyToAnswer === undefined ? {} : { target: { answerTo: send.replyToAnswer, replyId: send.target?.replyId ?? null, kind: send.target?.kind ?? null, turn: send.target?.turn ?? null, link: send.target?.link ?? null, foundMs: at(send.target?.foundAt) } }),
         binding: {
           messageId: send.serverId, turn, sharesTurnWith: turn ? run.sends.filter((other) => other !== send && run.rows.get(other.serverId)?.row.activationId === turn).map((other) => other.id) : [],
           joinedRunningTurn: notes.some((note) => note.from_message === send.serverId),
@@ -527,7 +651,7 @@ async function main() {
     const conditions = { ...commitOf(repo), scenario: scenario.sha256, instance: slots.talk?.instanceId ?? null, model: slots.talk?.model ?? null, effort: slots.talk?.effort ?? null, workModel: slots.work?.model ?? null, continuedBot: Boolean(values.bot), workerPilot: Boolean(pilotCli), platform: process.platform }
     const filesBefore = filesOf(join(client.profileDir, 'bots', 'files', botId))
     console.error(`bot ${botId}: sending ${scenario.messages.length} messages`)
-    const run = await drive(client, botId, scenario.messages, limits)
+    const run = await drive(client, botId, scenario.messages, { ...limits, receipts: () => receiptsOf(client.profileDir, botId) })
     const report = { ...measure({ profileDir: client.profileDir, botId, run, conditions, clean, filesBefore }), botId }
     const text = `${JSON.stringify(report, null, 2)}\n`
     if (values.out) writeFileSync(values.out, text, { mode: 0o600 })

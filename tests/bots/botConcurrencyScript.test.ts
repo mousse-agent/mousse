@@ -3,6 +3,9 @@
  * together. Shown on the real service, its real connection and its real databases; only the model is scripted. The
  * script's model holds its first answer until every message is saved, so a runner that waited for answers never ends.
  *
+ * A message with `replyToAnswer` alone waits, and quotes the bot's real answer: never a hand-off line, a question or a
+ * reply that could be another message's, and never after the deadline.
+ *
  * Also here, because a mistake in them is silent and costly: which homes it refuses, how overlap is counted, and that a
  * message nobody answered is reported.
  */
@@ -10,7 +13,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { claimHome, cleaner, connect, drive, measure, overlaps, readScenario, serviceEnv } from '../../scripts/bot-concurrency.mjs'
+import { answerOf, claimHome, cleaner, connect, drive, measure, overlaps, readScenario, receiptsOf, serviceEnv } from '../../scripts/bot-concurrency.mjs'
 import { loadLocalMmsClient } from '../../scripts/load-local-mms-client.mjs'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import type { BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
@@ -164,6 +167,135 @@ describe('scripts/bot-concurrency.mjs', () => {
     // The later messages' turn told no tokens: it is named, not counted as 0.
     expect(report.spans.map((span) => span.usage)).toContain(null)
     expect(report.unavailable.map((entry) => entry.metric)).toContain('usage')
+  })
+
+  it('replies to the answer itself, the work report and not its hand-off line, while other messages go at their time', async () => {
+    const riversSaved = deferred()
+    let store: BotStore | undefined
+    const prompts: string[] = []
+    const world = await service(async (prompt, mcp) => {
+      prompts.push(prompt)
+      if (prompt.includes('Draw two invented logos.')) {
+        // The answer comes only once the unrelated message was sent.
+        await riversSaved.reached
+        return 'Logo A is round, logo B is square.'
+      }
+      if (prompt.includes('Use the other one.')) return 'Then it is logo B.'
+      if (prompt.includes('Make it blue.')) return 'Logo B is blue.'
+      if (prompt.includes('Sketch the logos.') && prompts.length === 1) {
+        const saved = JSON.parse((await callTool(mcp, 'asks_save', { asks: ['Sketch the logos.'] })).text!) as { asks: Array<{ ask: string }> }
+        await callTool(mcp, 'thread_create', { kind: 'subagent', ask: saved.asks[0]!.ask, title: 'Logos', brief: 'Draw two invented logos.' })
+        return 'I am on the logos.'
+      }
+      riversSaved.release()
+      return 'The Ooze and the Trickle.'
+    })
+    store = world.store
+    const { messages } = readScenario(JSON.stringify({ synthetic: true, messages: [
+      { id: 'logos', atMs: 0, text: 'Sketch the logos.' },
+      { id: 'pick', atMs: 0, text: 'Use the other one.', replyToAnswer: 'logos' },
+      { id: 'late', atMs: 0, text: 'Make it blue.', replyToAnswer: 'pick' },
+      { id: 'rivers', atMs: 300, text: 'Name two made-up rivers.' }
+    ] }))
+    const run = await drive(world.client, BOT, messages, { timeoutMs: 15_000, pollMs: 20, quietMs: 200, receipts: () => receiptsOf(world.client.profileDir, BOT) })
+    const report = measure({ profileDir: world.client.profileDir, botId: BOT, run, conditions: {}, clean: cleaner({ home: world.home, env: {} }) })
+
+    expect(report.messages.map((message) => message.error)).toEqual([null, null, null, null])
+    expect(report.outcome).toBe('answered')
+    // What the service kept: each follow-up quotes the words the bot really answered with.
+    const quoted = store.all(`SELECT m.text, q.text AS quote, q.id FROM bot_messages m JOIN bot_messages q ON q.id = m.reply_to WHERE m.bot_id = ? AND m.author = 'owner' ORDER BY m.seq`, BOT) as Array<{ text: string; quote: string; id: string }>
+    expect(quoted.map((row) => [row.text, row.quote])).toEqual([['Use the other one.', 'Logo A is round, logo B is square.'], ['Make it blue.', 'Then it is logo B.']])
+    const [, pick, late, rivers] = report.messages
+    expect(pick!.target).toMatchObject({ answerTo: 'logos', replyId: quoted[0]!.id, kind: 'run_report', link: 'work' })
+    expect(late!.target).toMatchObject({ answerTo: 'pick', replyId: quoted[1]!.id, kind: 'text' })
+    // The report names the reply that was targeted, never its words.
+    expect(JSON.stringify(report.messages)).not.toMatch(/round|square|logo B/)
+    // The unrelated message did not wait: the answer the others needed came after it.
+    expect(rivers!.submittedMs).toBeLessThan(pick!.submittedMs!)
+    expect(rivers!.target).toBeUndefined()
+  })
+
+  describe('which reply answers a message', () => {
+    // Inputs: what the turn started (nothing, work, a thread), whether it is over, who else is in the turn, the kind of
+    // row, and how the row names the message. The message is `m`, taken by turn `t`.
+    const row = (id: string, more: Record<string, unknown> = {}) => ({ id, author: 'bot', kind: 'text', text: 'Words.', activationId: 't', replyTo: { id: 'm' }, ...more })
+    const other = { id: 'n', author: 'owner', kind: 'text', text: 'Other.', activationId: 't' }
+    const turn = { id: 't', ended: true, work: false }
+    const work = (id: string, more: Record<string, unknown> = {}) => ({ id, ended: true, work: true, from: 't', replyTo: 'm', ...more })
+    const report = (id: string, by: string) => row(id, { kind: 'run_report', activationId: by })
+    const cases: Array<[name: string, rows: unknown[], receipts: { activations?: unknown[]; launches?: unknown[]; jobs?: unknown[] }, expected: string | { why: string; ambiguous?: true }]> = [
+      ['the reply of its turn', [row('a')], {}, 'a'],
+      ['an unquoted reply of a turn of its own', [row('a', { replyTo: undefined })], {}, 'a'],
+      ['a file with no words', [row('a', { text: '', attachments: [{ name: 'x' }] })], {}, 'a'],
+      ['its quote, in a turn that took another message', [other, row('a')], {}, 'a'],
+      ['another message is quoted', [other, row('a', { replyTo: { id: 'n' } })], {}, { why: 'no reply quotes this one' }],
+      ['nothing is quoted in a shared turn', [other, row('a', { replyTo: undefined })], {}, { why: 'no reply quotes this one' }],
+      ['two replies', [row('a'), row('b')], {}, { why: '2 replies', ambiguous: true }],
+      ['the turn still runs', [row('a')], { activations: [{ ...turn, ended: false }] }, { why: 'its turn has not ended' }],
+      ['a notice', [row('a', { kind: 'notice' })], {}, { why: 'only a status or an error' }],
+      ['an error', [row('a', { kind: 'error' })], {}, { why: 'only a status or an error' }],
+      ['a chip with no words', [row('a', { text: '', chips: [{ text: 'started' }] })], {}, { why: 'only a status or an error' }],
+      ['a question', [row('a', { question: { status: 'open' } })], {}, { why: 'asked something' }],
+      ['an approval', [row('a', { ask: { status: 'open' } })], {}, { why: 'asked something' }],
+      ['a reply from before it was sent', [row('a', { at: new Date(1).toISOString() })], {}, { why: 'said nothing' }],
+      ['the report of its work', [row('line'), report('a', 'w')], { activations: [turn, work('w')] }, 'a'],
+      ['only the hand-off line, with the work running', [row('line')], { activations: [turn, work('w', { ended: false })] }, { why: 'work it started has not ended' }],
+      ['only the hand-off line, with the work over', [row('line')], { activations: [turn, work('w')] }, { why: 'said nothing' }],
+      ['reports of two works', [report('a', 'w'), report('b', 'x')], { activations: [turn, work('w'), work('x')] }, { why: '2 replies', ambiguous: true }],
+      ['work of the other message in its turn', [other, row('a'), { ...report('b', 'w'), replyTo: { id: 'n' } }], { activations: [turn, work('w', { replyTo: 'n' })] }, 'a'],
+      ['work of a shared turn that names no message', [other, report('a', 'w')], { activations: [turn, work('w', { replyTo: undefined })] }, { why: 'names none of them', ambiguous: true }],
+      ['a launch whose work is not there yet', [row('line')], { launches: [{ message: 'm', kind: 'work', state: 'reserved' }] }, { why: 'has not ended' }],
+      ['a thread still working', [row('line')], { jobs: [{ id: 'j', message: 'm', from: 't', ended: false }] }, { why: 'has not ended' }],
+      ['the turn that tells a thread\'s result', [row('line'), row('a', { activationId: 'told', replyTo: undefined })], { activations: [turn, { id: 'told', ended: true, work: false, key: 'job:j:told' }], jobs: [{ id: 'j', message: 'm', from: 't', ended: true }] }, 'a']
+    ]
+    it.each(cases)('%s', (_name, list, receipts, expected) => {
+      const rows = new Map([{ id: 'm', author: 'owner', kind: 'text', activationId: 't' }, ...list as Array<{ id: string }>].map((one) => [one.id, { row: one, seenAt: 200 }]))
+      const answer = answerOf({ serverId: 'm', submittedAt: 100 }, rows, { activations: [turn], launches: [], jobs: [], ...receipts })
+      if (typeof expected === 'string') expect(answer.row?.id).toBe(expected)
+      else {
+        expect(answer.row).toBeUndefined()
+        expect(answer.why).toContain(expected.why)
+        expect(Boolean(answer.ambiguous)).toBe(Boolean(expected.ambiguous))
+      }
+    })
+  })
+
+  it.each([
+    ['the deadline comes first', { ended: false, timeoutMs: 5000 }, 'before the deadline: its turn has not ended', 5000],
+    ['the turn ended with an error', { ended: true, timeoutMs: 60_000 }, 'only a status or an error', 60_000]
+  ] as const)('never sends a reply to an answer that did not come: %s', async (_name, { ended, timeoutMs }, why) => {
+    const sent: Array<[string, number]> = []
+    const list: Array<Record<string, unknown>> = []
+    vi.useFakeTimers()
+    try {
+      const startedAt = Date.now()
+      const request = async (method: string, params: { text: string }) => {
+        if (method === 'bots.get') return { summary: { chat: ended ? undefined : {} } }
+        if (method === 'bots.chat.list') return { messages: [...list] }
+        sent.push([params.text, Date.now() - startedAt])
+        const message = { id: params.text, author: 'owner', kind: 'text', activationId: `turn-${params.text}` }
+        list.push(message, { id: `${params.text}-reply`, author: 'bot', kind: params.text === 'ask' ? 'error' : 'text', text: 'Words.', activationId: message.activationId, replyTo: { id: params.text } })
+        return { message }
+      }
+      const receipts = () => ({ activations: [{ id: 'turn-ask', ended, work: false }], launches: [], jobs: [] })
+      const run = drive({ request }, BOT, [{ id: 'ask', atMs: 0, text: 'ask' }, { id: 'follow', atMs: 0, text: 'follow', replyToAnswer: 'ask' }, { id: 'aside', atMs: 3000, text: 'aside' }], { timeoutMs, unansweredMs: 2000, receipts })
+      await vi.advanceTimersByTimeAsync(120_000)
+      const { sends, outcome } = await run
+      expect(outcome).toBe(ended ? 'quiet_with_unanswered' : 'timed_out')
+      expect(sends[1]!.error).toContain(why)
+      expect(sends[1]!.submittedAt).toBeNull()
+      expect(sent).toEqual([['ask', 0], ['aside', 3000]])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a scenario whose reply target is unknown, later or double', () => {
+    const scenario = (message: Record<string, unknown>) => () => readScenario(JSON.stringify({ synthetic: true, messages: [{ id: 'a', atMs: 0, text: 'x' }, { id: 'b', atMs: 0, text: 'x', ...message }] }))
+    expect(scenario({ replyToAnswer: 'c' })).toThrow('not before it')
+    expect(scenario({ replyToAnswer: 'b' })).toThrow('not before it')
+    expect(scenario({ replyToAnswer: 'a', replyTo: 'a' })).toThrow('not both')
+    expect(scenario({ replyToAnswer: 'a' })).not.toThrow()
   })
 
   it('never sends delayed messages after timing out', async () => {
