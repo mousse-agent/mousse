@@ -3,6 +3,8 @@ import { jobLine, jobStopWords, type BotJob, type BotJobAsker, type BotJobState,
 export { jobStopCauseOf } from '../../shared/bots/personal/jobs'
 import { modelFacingReplyText } from '../../shared/applets'
 import type { ChatMessage } from '../../shared/types'
+import type { RunRecord } from '../run/types'
+import { ownerAskLaunchKey } from './ownerAsks'
 import type { BotActivationRow } from './store/BotStore'
 
 /**
@@ -27,6 +29,42 @@ export interface JobThreadView {
   runId?: string
 }
 
+
+/** What names one piece of work on a thread: the owner's ask a job does, else the job itself. */
+export function workOf(job: Pick<BotJob, 'id' | 'ownerAsk'>): string {
+  return job.ownerAsk ? askWork(job.ownerAsk) : `job:${job.id}`
+}
+
+export function askWork(ask: string): string {
+  return `ask:${ask}`
+}
+
+/** One receipt that ties work (`workOf`) to a run of its thread: the request that starts or joins it, and the run once known. */
+export interface WorkClaim {
+  work: string
+  key?: string
+  runId?: string
+}
+
+/**
+ * Whose work each run of a thread is (`runs`, oldest first), from the receipts (`claims`), never from which ask or job
+ * is the newest there. A run is the work of the request that started it and of every request that joined it (an older
+ * build let two asks share one). A run that carries another on is that one's work, and so is a run with no receipt, such
+ * as a person's message: it goes on with what the thread did last. A message that joined another run is no run of its own.
+ */
+export function runWork(runs: readonly RunRecord[], claims: readonly WorkClaim[]): Map<string, ReadonlySet<string>> {
+  const out = new Map<string, ReadonlySet<string>>()
+  let before: ReadonlySet<string> = new Set()
+  for (const run of runs) {
+    if (run.outcome?.joinedRunId) continue
+    const key = ownerAskLaunchKey(run.clientRequestId) ?? run.clientRequestId
+    const own = new Set(claims.filter((claim) => claim.runId === run.runId || (key !== null && claim.key === key)).map((claim) => claim.work))
+    const carried = run.outcome?.continuationOf ? out.get(run.outcome.continuationOf) : undefined
+    before = own.size ? own : carried ?? before
+    out.set(run.runId, before)
+  }
+  return out
+}
 
 /**
  * A thread's standing as a job state: it works (its run, a queued message or its subagents go on, or a usage limit

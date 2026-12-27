@@ -1313,6 +1313,9 @@ function jobOf(row: Row): BotJob {
 }
 type Param = string | number | null
 
+/** The `bot_memory_state` rows that tie an open job to its requests and runs (`BotStore.bindJob`): `job-binding:<job>:<key or run>`. */
+export const JOB_BINDING_KEY = 'job-binding:'
+
 /** The `bot_memory_state` rows that hold what a Group's turns were asked and said (`GroupWords`), by where it belongs. */
 export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
@@ -2485,17 +2488,19 @@ export class BotStore {
    * part of it: that row is kept (and touched), and no second one opens, unless both rows are for different saved asks
    * of the owner: each ask then has its own job on the thread. A follow-up the bot did not hand off (no
    * turn: `activationId` empty, opened when the thread worked again) becomes this hand-off: its turn, request and asker
-   * are this one's. Returns the job's row.
+   * are this one's. `runId`: the run its message started or joined, when known. Returns the job's row.
    */
-  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string }): BotJob {
+  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string; runId?: string }): BotJob {
     return this.db.transaction(() => {
       const newest = this.openJobOn(row.botId, row.threadId)
-      // Another of the owner's asks sent to a thread whose job works for an ask still gets a job of its own there, beside
-      // that one: each ask keeps one job and its own report (`bot_jobs_open_by_owner_ask`).
-      const mine = row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk
-        ? this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND owner_ask_id = ? AND ended_at IS NULL', row.botId, row.threadId, row.ownerAsk)
+      // Another of the owner's asks sent to a thread that works on something else gets a job of its own there, beside
+      // that one: each ask keeps one job and its own report (`bot_jobs_open_by_owner_ask`). A job with no ask becomes the
+      // ask's only when it follows the run the ask's message started, or is from before runs were recorded.
+      const apart = row.ownerAsk && newest && (newest.ownerAsk ? newest.ownerAsk !== row.ownerAsk : !this.jobFollows(newest, row.runId))
+      const mine = apart
+        ? this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND owner_ask_id = ? AND ended_at IS NULL', row.botId, row.threadId, row.ownerAsk!)
         : undefined
-      const open = mine ? jobOf(mine) : row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk ? undefined : newest
+      const open = mine ? jobOf(mine) : apart ? undefined : newest
       const now = this.now()
       // A job keeps the owner's ask it was opened for.
       const ask = open?.ownerAsk ?? row.ownerAsk ?? null
@@ -2514,6 +2519,37 @@ export class BotStore {
       )
       return this.job(row.id)!
     })
+  }
+
+  /**
+   * Ties job `job` to a request it made: `key`, its launch or message, and `runId`, the run that took it. Without a run
+   * the row is a marker until the run's own request key, or a later receipt, names it. Kept in the transaction that
+   * attaches the job, and dropped when the job ends (`moveJob`); an ask's launches stay in its ledger.
+   */
+  bindJob(job: Pick<BotJob, 'id' | 'botId'>, bound: { key?: string; runId?: string }): void {
+    const attempt = bound.key ?? bound.runId
+    if (!attempt) return
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value',
+      job.botId, `${JOB_BINDING_KEY}${job.id}:${attempt}`, JSON.stringify({ v: 1, ...(bound.key ? { key: bound.key } : {}), ...(bound.runId ? { run: bound.runId } : { pending: true }) }))
+  }
+
+  /** What `bindJob` kept for the job. A row of an unknown version ties it to nothing. */
+  jobBindings(job: Pick<BotJob, 'id' | 'botId'>): Array<{ key?: string; runId?: string }> {
+    // Every key after `<job>:` sorts before `<job>;`.
+    return this.all('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', job.botId, `${JOB_BINDING_KEY}${job.id}:`, `${JOB_BINDING_KEY}${job.id};`).flatMap((row) => {
+      const bound = JSON.parse(String(row.value)) as { v?: unknown; key?: string; run?: string }
+      return bound.v === 1 ? [{ ...(bound.key ? { key: bound.key } : {}), ...(bound.run ? { runId: bound.run } : {}) }] : []
+    })
+  }
+
+  /** Whether an open job follows run `runId`: it is tied to it, or to no run at all (an older build's). */
+  jobFollows(job: Pick<BotJob, 'id' | 'botId'>, runId: string | undefined): boolean {
+    const bound = this.jobBindings(job)
+    return !bound.length || (runId !== undefined && bound.some((entry) => entry.runId === runId))
+  }
+
+  private unbindJob(job: Pick<BotJob, 'id' | 'botId'>): void {
+    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', job.botId, `${JOB_BINDING_KEY}${job.id}:`, `${JOB_BINDING_KEY}${job.id};`)
   }
 
   /**
@@ -2547,7 +2583,10 @@ export class BotStore {
    * out to be work of an owner's ask, whose own job takes it over. False when the row is anything else.
    */
   dropObservedFollowUp(id: string): boolean {
-    return this.run("DELETE FROM bot_jobs WHERE id = ? AND activation_id = '' AND owner_ask_id IS NULL AND notices = 0", id) > 0
+    const job = this.job(id)
+    const dropped = this.run("DELETE FROM bot_jobs WHERE id = ? AND activation_id = '' AND owner_ask_id IS NULL AND notices = 0", id) > 0
+    if (dropped && job) this.unbindJob(job)
+    return dropped
   }
 
   /** The bot's jobs of the owner's ask `ownerAsk`, newest first, ended or not. */
@@ -2611,10 +2650,13 @@ export class BotStore {
    */
   moveJob(id: string, from: BotJobState, state: BotJobState, change: { line?: string; notice?: boolean } = {}): boolean {
     const now = this.now()
-    return this.run(
+    const ended = BOT_JOB_ENDED.has(state)
+    const moved = this.run(
       `UPDATE bot_jobs SET state = ?, line = COALESCE(?, line), updated_at = ?, ended_at = ?, notices = notices + ? WHERE id = ? AND state = ? AND ended_at IS NULL`,
-      state, change.line ?? null, now, BOT_JOB_ENDED.has(state) ? now : null, change.notice ? 1 : 0, id, from
+      state, change.line ?? null, now, ended ? now : null, change.notice ? 1 : 0, id, from
     ) > 0
+    if (moved && ended) this.unbindJob(this.job(id)!)
+    return moved
   }
 
   /** The runtime compacted the turn's context. */

@@ -342,3 +342,76 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     else expect(itemState).toBe('done')
   })
 })
+
+describe('two saved asks on one thread, over the whole daemon', () => {
+  const SECOND = 'Write the release notes.'
+
+  /** The first ask's run works on its thread, and the second waits there behind it. */
+  async function waiting() {
+    const FIRST = 'Fix the login page.'
+    let threadId: string | undefined
+    const asks: string[] = []
+    const turns: string[] = []
+    let stopped: ToolCallResult | undefined
+    const w = await world(async (input, mcp) => {
+      if (input.threadId === threadId) {
+        turns.push(input.prompt)
+        return input.prompt.includes(SECOND) ? 'Wrote the release notes.' : { hold: true }
+      }
+      const save = async (text: string) => {
+        const saved = await callTool(mcp, 'asks_save', { asks: [text] })
+        asks.push((JSON.parse(saved.text!) as { asks: Array<{ ask: string }> }).asks[0]!.ask)
+        return asks.at(-1)
+      }
+      if (input.prompt.includes(FIRST) && !asks.length) {
+        const created = await callTool(mcp, 'thread_create', { kind: 'thread', ask: await save(FIRST), title: 'Work', message: FIRST, projectId: w.state.projectId })
+        threadId = (JSON.parse(created.text!) as { threadId: string }).threadId
+        return 'Started.'
+      }
+      if (input.prompt.includes(SECOND) && asks.length === 1) {
+        const sent = await callTool(mcp, 'thread_send', { threadId, ask: await save(SECOND), content: SECOND })
+        return sent.isError ? `Not sent: ${sent.text}` : 'It waits there.'
+      }
+      if (input.prompt.includes('Stop the login work.') && !stopped) {
+        const active = w.state.mms!.runEngine.getActiveRun(threadId!)!.runId
+        stopped = await callTool(mcp, 'thread_stop', { threadId, runId: active })
+        return 'Stopped.'
+      }
+      return '[SILENT]'
+    })
+    const daemon = await w.boot(1)
+    const bots = daemon.mms.personalBots!
+    const draft = bots.save(definition)
+    bots.publish(BOT, draft.draftHash)
+    bots.approve(BOT, botManifestDigest(definition.permissions))
+    w.state.projectId = daemon.mms.projects.openProject(w.folder).id
+    const say = (text: string) => bots.service.chatSend({ botId: BOT, text, clientRequestId: randomUUID() })
+    const runs = () => daemon.mms.runEngine.store.listRuns(threadId!, { limit: 10 }).reverse()
+    await say(FIRST)
+    await vi.waitFor(() => expect(turns).toHaveLength(1), { timeout: 30_000 })
+    await say(SECOND)
+    await vi.waitFor(() => expect(runs()).toHaveLength(2), { timeout: 30_000 })
+    const [first, second] = runs()
+    expect([first!.status, second!.status]).toEqual(['running', 'queued'])
+    await vi.waitFor(() => {
+      expect(daemon.store.jobsOfOwnerAsk(BOT, asks[1]!)).toHaveLength(1)
+      // The chat turn that sent it is over: from here only the Stop or the withdrawal under test acts on it.
+      expect(daemon.store.all("SELECT 1 FROM bot_activations WHERE bot_id = ? AND status IN ('queued', 'running')", BOT)).toEqual([])
+    }, { timeout: 30_000 })
+    return { daemon, bots, threadId: threadId!, asks, turns, say, runs, first, second }
+  }
+
+  // Who stops A while B waits behind it: the person in the thread, or the bot when its owner tells it to.
+  it.each(['person', 'bot'] as const)('a Stop of the first by the %s leaves the second waiting, and it runs exactly once', async (who) => {
+    const { daemon, threadId, asks, turns, say, runs, first, second } = await waiting()
+    if (who === 'person') await daemon.mms.orchestrator.stopThread(threadId, 'user', { starter: 'local', runId: first!.runId, clientRequestId: 'person-stop' })
+    else await say('Stop the login work.')
+    await vi.waitFor(() => expect(runs()[1]!.status).toBe('completed'), { timeout: 30_000 })
+    // The same Stop again reaches nothing newer.
+    if (who === 'person') await daemon.mms.orchestrator.stopThread(threadId, 'user', { starter: 'local', runId: first!.runId, clientRequestId: 'person-stop' })
+    await vi.waitFor(() => expect(daemon.store.jobsOfOwnerAsk(BOT, asks[1]!)[0]).toMatchObject({ state: 'done' }), { timeout: 30_000 })
+    expect(runs().map((run) => [run.runId, run.status])).toEqual([[first!.runId, 'interrupted'], [second!.runId, 'completed']])
+    expect(turns.filter((prompt) => prompt.includes(SECOND))).toHaveLength(1)
+    expect(daemon.store.jobsOfOwnerAsk(BOT, asks[0]!)[0]).toMatchObject({ state: 'stopped' })
+  })
+})

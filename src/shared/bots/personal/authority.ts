@@ -44,6 +44,11 @@ export interface BotThreads {
   ownerAskLaunchAllowed?(botId: string, activationId: string, key: string): boolean
   ownerAskRemoteAllowed?(key: string): boolean
   /**
+   * Whether a message waiting on `threadId` (its request key) is for a saved ask that none of the runs `stopped` worked
+   * on: a Stop of those leaves it waiting, and it runs after them.
+   */
+  waitsForItself?(threadId: string, requestKey: string, stopped: readonly string[]): boolean
+  /**
    * The bot's chat thread (its home) for any of its threads (its chat, its work, a subagent, a consult): what it owns as
    * one bot, whichever turn made it (the scheduled jobs it made, the secrets its owner gave it). Undefined when the thread
    * is no bot's. Never throws.

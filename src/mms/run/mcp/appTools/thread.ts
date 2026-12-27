@@ -1566,13 +1566,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * which tells the bot in its chat when the thread finishes or waits for a person. Nothing when the ledger is not here
    * or can't keep it; the message stays sent either way.
    */
-  const botJob = (threadId: string, title: string | undefined, projectId: string | null | undefined, sent: string, ctx: ToolCallContext): { job: { jobId: string; next: string } } | undefined => {
+  const botJob = (threadId: string, title: string | undefined, projectId: string | null | undefined, sent: string, ctx: ToolCallContext, runId?: string): { job: { jobId: string; next: string } } | undefined => {
     const deps = bots?.()
     const activation = deps?.host.activationOf(ctx.caller.threadId)
     if (!deps?.host.jobs || !activation) return undefined
     try {
       const project = projectName(projectId) ?? undefined
-      const { jobId } = deps.host.jobs.open(activation.botId, activation.activationId, { threadId, title: title?.trim() || 'Untitled thread', sent, ...(project ? { project } : {}) })
+      const { jobId } = deps.host.jobs.open(activation.botId, activation.activationId, { threadId, title: title?.trim() || 'Untitled thread', sent, ...(project ? { project } : {}), ...(runId ? { runId } : {}) })
       return { job: { jobId, next: BOT_JOB_NEXT } }
     } catch {
       return undefined
@@ -1849,12 +1849,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   }
   /** A `thread_send` of work reserved under a saved ask (`reserveOwnerAsk`). */
   type SavedSend = NonNullable<ReturnType<typeof reserveOwnerAsk<{ content: string }>>>
-  /** `send`: a message of work, which a restart the owner's tap chose for that thread may be (`checkThread`). */
-  const checkAssignedThread = (ctx: ToolCallContext, threadId: string, send = false) => {
+  /** `send`: a message of work, which a restart the owner's tap chose for that thread may be; `runId`: the run the call names (`checkThread`). */
+  const checkAssignedThread = (ctx: ToolCallContext, threadId: string, options?: { send?: true; runId?: string }) => {
     const owner = ownerAskTools(ctx)
     if (!owner) return
     try {
-      owner.policy.checkThread(owner.botId, owner.activationId, threadId, send ? { send: true } : undefined)
+      owner.policy.checkThread(owner.botId, owner.activationId, threadId, options)
     } catch (error) {
       throw new McpToolError('mousse_scope_denied', error instanceof Error ? error.message : String(error))
     }
@@ -1889,8 +1889,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    */
   const botSteersAsOwner = (ctx: ToolCallContext, threadId: string): boolean =>
     ctx.turn.bot !== undefined && (botStarted(threadId, ctx) || trackedOwnerThread(ctx, threadId) !== undefined)
-  /** A bot's note that may only inform its target: a thread it neither started nor works in for its owner's saved ask, that this turn was not given. */
+  /**
+   * A bot's note that may only inform its target: a thread it neither started nor works in for its owner's saved ask, that
+   * this turn was not given; and one that works on another ask now than the one this turn was issued for.
+   */
   const passiveNoteTarget = (ctx: ToolCallContext, threadId: string): boolean => {
+    const owner = ownerAskTools(ctx)
+    if (owner?.policy.givenOther(owner.botId, owner.activationId, threadId)) return true
     if (botSteersAsOwner(ctx, threadId)) return false
     try {
       checkAssignedThread(ctx, threadId)
@@ -2494,6 +2499,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const active = prior ? undefined : engine.getActiveRun(threadId)
     if (!prior && !active) return {}
     if (!prior && startedByWebhook(ctx)) return { notJoined: 'started_by_webhook' }
+    // The run works on another of the owner's asks: this ask's work gets a run of its own.
+    if (saved && active && !saved.policy.joins(saved.botId, saved.launch.ask, threadId, active.runId)) return { notJoined: 'other_ask_running' }
     let result: { runId: string; sequence: number; replayed: boolean; followUp?: true }
     if (prior) {
       const stored = (prior.result ?? {}) as { runId?: string; sequence?: number }
@@ -2520,13 +2527,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       const savedJob = saved.policy.settle(saved.botId, saved.activationId, saved.launch, {
         threadId, ...(result.followUp ? {} : { runId: result.runId }), title, project: projectName(host.threadMeta?.(threadId)?.projectId) ?? undefined, sent: content
       })
-      // An ask's new attempt that joined here: its notes waiting on the thread it left are dropped there. The asks that
-      // share this thread keep theirs.
-      if (!saved.launch.operation) dropLeftNotes(saved.launch.ask, threadId)
       return { outcome: json({ threadId, title: title ?? null, ...result, delivery, ...(savedJob ? { job: { ...savedJob, next: BOT_JOB_NEXT } } : {}),
         ask: saved.launch.ask, attempt: requestKey, ...(saved.launch.operation ? { continued: true } : {}), note }) }
     }
-    const job = result.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, content, ctx)
+    const job = result.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, content, ctx, result.followUp ? undefined : result.runId)
     const told = job ?? (notifyArg(args) && !result.replayed ? await botNotify(threadId, title, content, ctx) : {})
     return { outcome: json({ threadId, title: title ?? null, ...result, delivery, ...told, note }) }
   }
@@ -3359,7 +3363,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         // decided with the ask (`reserveOwnerAsk`).
         // A restart this same turn already admitted there replays below (`restarted`), whatever has opened on the thread since.
         const ownRestart = ctx.turn.bot && engine.store.getReceipt(`${botRequestPrefix('thread_send', ctx.caller.threadId, ctx.turn.bot.activationId)}restart:${threadId}`) !== null
-        if (args.ask === undefined && args.intent !== 'note' && !ownRestart && !trackedOwnerThread(ctx, threadId)) checkAssignedThread(ctx, threadId, true)
+        if (args.ask === undefined && args.intent !== 'note' && !ownRestart && !trackedOwnerThread(ctx, threadId)) checkAssignedThread(ctx, threadId, { send: true })
         if (ownBotWork(threadId, ctx)) return noteOwnBotWork(threadId, args, ctx)
         if (args.intent === 'note') {
           // A note is information that grants nothing: it may reach a related thread this turn was not given, but there it
@@ -3429,16 +3433,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           ? `${botRequestPrefix('thread_send', ctx.caller.threadId, ctx.turn.bot.activationId)}${restartKey ?? toolRequestId(args, ctx)}`
           : `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
         // A personal bot's message joins the turn the thread is running, unless it asks to queue (queue: true). More work
-        // for the saved ask the thread already works on joins too, and its ledger row settles on the run it joined, as does
-        // a saved ask's first work in a thread that works for another of the owner's asks (each ask keeps its own job on
-        // that run). Any other saved ask's first work there waits behind the running turn, as its row settles on the run
-        // its send creates.
+        // for the saved ask the running turn works on joins too, and its ledger row settles on the run it joined
+        // (`botJoinRunning`). A saved ask's first work there waits behind the running turn, as its row settles on the run
+        // its send creates: two asks never share a run, so each has a Stop and a report of its own.
         let notJoined: string | undefined
-        const sharesThread = saved !== undefined && !saved.launch.operation && (trackedOwnerThread(ctx, threadId) ?? saved.launch.ask) !== saved.launch.ask
-        // Another ask still running there keeps its notes: the new ask shares the thread rather than taking it over.
-        const keepsOtherNotes = sharesThread && engine.getActiveRun(threadId) !== null
+        // What still runs or waits there for another ask keeps its notes; they go when that work ends (`BotEngine.checkJobs`).
+        const goingBefore = saved ? engine.store.listNonTerminalRunsOf([threadId]).map((run) => run.runId) : []
         // A restart the owner tapped (its fixed carry-on message) is never a join, whatever its launch says.
-        const joinsSaved = (saved?.launch.operation === 'continue' || sharesThread) && !saved!.launch.fence && saved!.launch.payload.content !== RESTART_CHOICE_MESSAGE
+        const joinsSaved = saved?.launch.operation === 'continue' && !saved.launch.fence && saved.launch.payload.content !== RESTART_CHOICE_MESSAGE
         // A restart never joins or steers a run: one running now came after the run it restarts, and is not its to touch.
         if ((!saved || joinsSaved) && !recover && !restarted && !fence && ctx.turn.bot && args.queue !== true && host.steerRun) {
           const joined = await botJoinRunning(threadId, saved ? saved.launch.payload.content : args.content, requestKey, args, ctx, saved)
@@ -3481,12 +3483,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // And this ask's notes waiting on a thread it left are dropped there. A replay too: a call whose reply was lost
           // after its run was admitted never cleaned up (both only drop pending notes, so a second pass drops nothing).
           if (saved && !saved.launch.operation) {
-            if (!keepsOtherNotes) dropPinnedNotes(threadId, saved.launch.ask)
+            if (!goingBefore.some((runId) => runId !== sent.runId)) dropPinnedNotes(threadId, saved.launch.ask)
             dropLeftNotes(saved.launch.ask, threadId)
           }
           const job = saved
             ? savedJob && { job: { ...savedJob, next: BOT_JOB_NEXT } }
-            : sent.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, args.content, ctx)
+            : sent.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, args.content, ctx, sent.runId)
           const told = job ?? (notify && !sent.replayed ? await botNotify(threadId, title, args.content, ctx) : {})
           return json({ threadId, title: title ?? null, ...sent, delivery: deliveryOf(sent), ...(notJoined ? { notJoined } : {}), ...told, ...await setupOf(host, threadId, sent),
             ...(saved ? { ask: saved.launch.ask, attempt: requestKey, ...(saved.launch.operation ? { continued: true } : {}) } : {}), ...(recover ? { recovered: recover } : {}),
@@ -3757,7 +3759,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       target: localTarget,
       handler: async (args, ctx) => {
         const threadId = requiredId(args, 'threadId')
-        checkAssignedThread(ctx, threadId)
+        checkAssignedThread(ctx, threadId, typeof args.runId === 'string' ? { runId: args.runId } : undefined)
         if (isQualifiedId(threadId)) return interruptOnComputer(threadId, args, ctx)
         if (ownBotWork(threadId, ctx)) {
           // The run it names must be the work's active turn, as for any Stop: an old turn's Stop stops nothing.

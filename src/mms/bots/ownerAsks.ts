@@ -10,6 +10,11 @@ export const OWNER_ASK_REQUEST_PREFIX = 'bot-owner-ask:'
 /** The ids of the asks Mousse saves by itself from a turn's work (`OwnerAsks.autoSave`). */
 const AUTO_ASK_PREFIX = 'ask_auto_'
 
+/** The launch key a run's request key names: a message whose join was refused is sent under `<key>:send`. */
+export function ownerAskLaunchKey(requestKey: string | null | undefined): string | undefined {
+  return requestKey?.startsWith(OWNER_ASK_REQUEST_PREFIX) ? requestKey.replace(/:send$/, '') : undefined
+}
+
 export type OwnerAskLaunchKind = 'thread' | 'remote' | 'work' | 'send'
 
 export interface OwnerAskLaunchResult {
@@ -364,6 +369,13 @@ export class OwnerAsks {
       'SELECT ask_id FROM bot_owner_ask_launches WHERE bot_id = ? AND thread_id = ? ORDER BY rowid DESC LIMIT 1', botId, threadId
     )?.ask_id
     return typeof id === 'string' ? id : undefined
+  }
+
+  /** Every bot's launches on `threadId` that were not refused, oldest first: what says whose work each run there is. */
+  launchesOn(threadId: string): Array<{ ask: string; key: string; runId?: string }> {
+    return this.store.all(
+      "SELECT ask_id, request_key, run_id FROM bot_owner_ask_launches WHERE (thread_id = ? OR (kind = 'send' AND destination = ?)) AND state <> 'refused' ORDER BY rowid", threadId, threadId
+    ).map((row) => ({ ask: String(row.ask_id), key: String(row.request_key), ...(typeof row.run_id === 'string' ? { runId: row.run_id } : {}) }))
   }
 
   forWork(botId: string, workId: string): string | undefined {

@@ -5609,7 +5609,7 @@ export class OrchestratorService extends EventEmitter {
       launchedSince?: string
       /**
        * A personal bot's own Stop: what that bot queued on the thread is not held for the person, and runs after the
-       * stopped turn (`releaseOwnQueuedAfterStop`). What anyone else queued stays held.
+       * stopped turn (`releaseQueuedAfterStop`). What anyone else queued stays held.
        */
       releaseQueuedOfBot?: string
     } = {}
@@ -5702,8 +5702,9 @@ export class OrchestratorService extends EventEmitter {
         // The turn may be one the drain above began: it does not start either.
         void this.endTurnSetups([threadId])
       }
-      this.removeStoppedQueueEntries(result, opts.clearQueue === true, opts.actor !== undefined)
-      if (opts.releaseQueuedOfBot) this.releaseOwnQueuedAfterStop(threadId, opts.releaseQueuedOfBot)
+      const apart = opts.clearQueue === true ? new Set<string>() : this.queuedApartFrom(result, reason)
+      this.removeStoppedQueueEntries(result, opts.clearQueue === true, opts.actor !== undefined, apart)
+      if (opts.releaseQueuedOfBot || apart.size) this.releaseQueuedAfterStop(threadId, opts.releaseQueuedOfBot, apart)
     }
     // A replayed Stop reaches the provider only for threads that have no work newer than the Stop: a process
     // that a later run started (and its helpers) is not the one this Stop was for.
@@ -5828,14 +5829,36 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * The messages waiting on the thread a Stop was aimed at that are work of their own (`BotThreads.waitsForItself`): for a
+   * saved ask of the owner that none of the stopped runs worked on. The Stop of one ask never takes back another. None
+   * when the thread itself goes (archived, deleted), or nothing there was stopped: that Stop is of what waits.
+   */
+  private queuedApartFrom(result: StopResult, reason: string): Set<string> {
+    if (!this.botThreads?.waitsForItself || !(reason === 'user' || reason === 'agent' || reason === 'remote' || reason === LAUNCHER_STOP_REASON)) return new Set()
+    const { threadId } = result
+    const items = this.pendingQueueOf(threadId)
+    const session = this.loadedSession(threadId)
+    // A turn still being set up is stopped with its claimed message, whose run has not started.
+    const settingUp = session?.setupStop?.signal.aborted && !session.activeTurn ? items.filter((item) => item.state === 'claimed').flatMap((item) => item.runId ?? []) : []
+    const stopped = [...[...result.activeRuns, ...result.cancelledRuns].filter((run) => run.threadId === threadId).map((run) => run.runId), ...settingUp]
+    try {
+      return new Set(items.filter((item) => item.state === 'pending' && item.clientRequestId && this.botThreads!.waitsForItself!(threadId, item.clientRequestId, stopped)).map((item) => item.id))
+    } catch (error) {
+      console.warn('what waits behind a stopped turn could not be told apart', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return new Set()
+    }
+  }
+
+  /**
    * After a Stop's transaction: the queue entries that belong to the work it stopped leave the
    * durable queues of the subtree, under each thread's queue lock and after the generation was
    * raised. In a subagent everything queued goes; in the thread the Stop was aimed at only what
    * delivers a subagent's result (a steer that missed its turn, whose notice rows the Stop
    * acknowledged) and the entries of runs it cancelled; what a person queued there stays unless
-   * `clearQueue` (as a Stop always did). A message whose turn is still being set up counts as waiting.
+   * `clearQueue` (as a Stop always did). A message whose turn is still being set up counts as waiting. `apart`: entries
+   * that are work of their own, which stay (`queuedApartFrom`).
    */
-  private removeStoppedQueueEntries(result: StopResult, clearQueue: boolean, byAgent = false): void {
+  private removeStoppedQueueEntries(result: StopResult, clearQueue: boolean, byAgent = false, apart: ReadonlySet<string> = new Set()): void {
     const cancelled = new Set(result.cancelledRuns.map((run) => run.runId))
     for (const id of result.threads) {
       const isRoot = id === result.threadId
@@ -5849,6 +5872,7 @@ export class OrchestratorService extends EventEmitter {
       // with the Stop instead of starting its next queued turn; an agent's own Stop clears nothing of the kind.
       const removable = (item: QueuedMessage): boolean => {
         if (item.state === 'claimed' && !settingUp) return false
+        if (apart.has(item.id)) return false
         if (!byAgent && item.origin?.kind === 'agent') return true
         if (item.runId && cancelled.has(item.runId)) return true
         if (item.inboxIds?.length) return true
@@ -16571,12 +16595,13 @@ export class OrchestratorService extends EventEmitter {
    * first, in the order they were queued, and run once the stopped turn has ended, as a message a person sends after
    * their own Stop does; that turn then lifts the hold on the rest, as any turn that starts does. Messages anyone else
    * queued stay held until then, also after a restart, and so does its own once the conversation has changed since. Best effort: a queue that cannot be saved stays held.
+   * `apart`: messages that are work of their own (`queuedApartFrom`), released the same way whoever pressed Stop.
    */
-  private releaseOwnQueuedAfterStop(threadId: string, botId: string): void {
+  private releaseQueuedAfterStop(threadId: string, botId: string | undefined, apart: ReadonlySet<string>): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     if (!session || session.deleted || threadId === '__unbound__') return
     const own = (item: QueuedMessage): boolean => item.state === 'pending' && item.intent === 'normal' && !item.internal && !item.heldForChangedHistory
-      && item.origin?.kind === 'agent' && !item.origin.from && item.origin.bot?.id === botId
+      && (apart.has(item.id) || (botId !== undefined && item.origin?.kind === 'agent' && !item.origin.from && item.origin.bot?.id === botId))
     let released = false
     const release = (items: QueuedMessage[]): QueuedMessage[] => {
       const pending = listPendingQueue(items).filter((entry) => !entry.internal).map((entry) => entry.id)

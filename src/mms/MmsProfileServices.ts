@@ -1109,7 +1109,7 @@ export class MmsProfileServices {
       ownerRelayQuestion: (botId, requestId) => this.orchestrator.ownerRelayQuestion(botId, requestId),
       forgetOwnerRelays: (rows) => this.orchestrator.forgetOwnerRelays(rows),
       // A thread a bot handed a job to, for its ledger: how it stands and its last answer.
-      jobThread: (threadId) => jobThreadIn({
+      jobThread: (threadId, runId) => jobThreadIn({
         threads: this.threads,
         engine: this.runEngine,
         asks: (id) => this.questions.waitsForPerson(id),
@@ -1122,7 +1122,7 @@ export class MmsProfileServices {
         messages: (id) => this.orchestrator.visibleMessagesWithoutLoading(id),
         // What it waits on, for the bot that may answer it (`approval_respond`).
         pending: (id) => this.questions.listPendingForThread(id)
-      }, threadId),
+      }, threadId, runId),
       harness,
       notifyEffects: () => this.orchestrator.notifyEffects(),
       stopThread: (threadId, starter, opts) => this.orchestrator.stopThread(threadId, 'user', { starter, clientRequestId: `bot-stop:${threadId}:${Date.now()}`, ...(opts?.onlyLaunched ? { onlyLaunched: opts.onlyLaunched } : {}), ...(opts?.launchedSince ? { launchedSince: opts.launchedSince } : {}) }),

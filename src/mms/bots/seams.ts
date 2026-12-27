@@ -103,8 +103,13 @@ export interface BotToolHost {
       title?: string; project?: string; sent?: string
     }): { jobId: string } | undefined
     /** `send`: a message of work, which a restart the owner's tap chose for that thread may be; no other call is one. */
-    checkThread(botId: string, from: string, threadId: string, options?: { send?: true }): void
+    /** `runId`: the run the call names, whose ask decides instead of the one the thread works on now. */
+    checkThread(botId: string, from: string, threadId: string, options?: { send?: true; runId?: string }): void
     trackedThread(botId: string, threadId: string): string | undefined
+    /** Whether more work for `ask` may go into run `runId` of the thread: only while that run works on the same ask. */
+    joins(botId: string, ask: string, threadId: string, runId: string): boolean
+    /** Whether the turn was issued for one ask on the thread while it now works on another: it may inform that one, never steer it. */
+    givenOther(botId: string, from: string, threadId: string): boolean
     /** A job's thread on another computer ended (`thread_wait` there); `stoppedBy`: who or what stopped it, when known. */
     remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
     /** Only a live owner chat or the principal worker for the current attempt may record claims. */
@@ -277,7 +282,7 @@ export interface BotToolHost {
    * bot keeps that job. Absent: no ledger here.
    */
   jobs?: {
-    open(botId: string, from: string, input: { threadId: string; title: string; project?: string; sent: string }): { jobId: string }
+    open(botId: string, from: string, input: { threadId: string; title: string; project?: string; sent: string; runId?: string }): { jobId: string }
     /**
      * The run that started job `jobId` never started its agent: its thread's worktree could not be set up. The job ends
      * as failed with why, once, unless it already moved or ended. Absent: the caller waits for setup instead.
