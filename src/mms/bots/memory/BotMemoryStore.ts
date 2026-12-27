@@ -41,7 +41,7 @@ import { BOT_ITEM_KEY } from '../../../shared/bots/personal/items'
 import { BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { bringsOutside } from '../../../shared/bots/personal/manifest'
 import type { BotJournalInput, BotStoreTx } from '../seams'
-import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, digestConstraints, foldChatSummary, isBotMessageHistory, staleDigests, withText, withoutConstraints } from './chatSummary'
+import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, digestConstraints, foldChatSummary, isBotMessageHistory, staleDigests, withText, withoutForgottenConstraints } from './chatSummary'
 import { shortChipText } from '../../../shared/bots/personal/chips'
 import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, MEMORY_SECRET_DOTS, relativeDateRefusal, secretHider, secretPiece, takeCredential } from './guard'
 import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, memorySecretMark, runNotesGauge, usedTokens, zonedDayBound } from './render'
@@ -1329,7 +1329,7 @@ export class BotMemoryStore {
       discardPromiseChecks(this, botId, ({ seq, item }) => redactedSeqs.has(seq) || cutSeqs.has(seq) || removedItems.has(item))
       if (removedItems.size) this.notifyItemsChanged(botId)
       this.cutWork(botId, named, evidence.filter((row) => cleared.has(row.seq)))
-      this.dropForgotten(botId, new Set([...redactedSeqs, ...cutSeqs]), { holds: matches, redact })
+      this.dropForgotten(botId, new Set([...redactedSeqs, ...cutSeqs]), { rows: redactedSeqs, holds: matches, redact })
       for (const seq of cutSeqs) if (!redactedSeqs.has(seq)) redacted.push(`j${seq}`)
       const memIds = [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
       const removed = [...memIds, ...redacted]
@@ -1461,28 +1461,30 @@ export class BotMemoryStore {
   /**
    * After a forget, in its transaction: a digest that used a redacted row or holds forgotten words is marked to be
    * written again (its row in the journal is redacted, and it shows the deterministic lines of what is left until then),
+   * the constraints that came from the forgotten rows (`forgotten.rows`) leave every other digest,
    * the chat summary's lines are folded again from the rows left when one of them came from a redacted row, a digest
    * being prepared is dropped, and every frozen pack is dropped (each may carry a forgotten entry or row), so the
    * activation's next dispatch builds its pack from what is left.
    */
-  private dropForgotten(botId: string, redacted: ReadonlySet<number>, forgotten: { holds: (text: string) => boolean; redact: (row: BotJournalRow) => void }): void {
+  private dropForgotten(botId: string, redacted: ReadonlySet<number>, forgotten: { rows: ReadonlySet<number>; holds: (text: string) => boolean; redact: (row: BotJournalRow) => void }): void {
     let summary = this.getState<ChatSummaryState>(botId, 'chat_summary')
     if (summary?.digests?.length) {
       const result = staleDigests(summary, {
+        forgotten: forgotten.rows,
         fingerprintOf: (digest) => chatFingerprint(this.digestRows(botId, digest)),
         holdsForgotten: forgotten.holds,
         rowsOf: (digest) => this.digestRows(botId, digest)
       }, this.zone(), this.now())
-      const again = new Set(result.stale.map((digest) => digest.id))
-      const from = summary.digests.findIndex((digest) => again.has(digest.id))
-      for (const digest of from < 0 ? [] : summary.digests.slice(from)) {
-        const row = digest.seq === undefined ? undefined : this.journalRow(botId, digest.seq)
-        if (!row || row.redactedAt) continue
-        // A later one that is only a timeline line carried constraints over too: its copy keeps the rest.
-        if (again.has(digest.id)) forgotten.redact(row)
-        else this.run('UPDATE bot_journal SET text = ? WHERE seq = ?', withoutConstraints(row.text), row.seq)
+      // Their copies in the journal, which search reads: also of digests the summary holds no more.
+      const again = new Set(result.stale.map((digest) => digest.seq))
+      for (const row of this.all('SELECT * FROM bot_journal WHERE bot_id = ? AND source_key GLOB ? AND redacted_at IS NULL', botId, `${CHAT_DIGEST_KEY}*`).map(journalRowOf)) {
+        const { fromSeq, throughSeq } = (row.json ?? {}) as { fromSeq?: number; throughSeq?: number }
+        const read = [...forgotten.rows].some((seq) => seq >= (fromSeq ?? Infinity) && seq <= (throughSeq ?? 0))
+        const text = withoutForgottenConstraints(row.text, row.seq, forgotten.rows)
+        if (again.has(row.seq) || read || forgotten.holds(text)) forgotten.redact(row)
+        else if (text !== row.text) this.run('UPDATE bot_journal SET text = ? WHERE seq = ?', text, row.seq)
       }
-      if (result.stale.length) {
+      if (result.state !== summary) {
         this.setState(botId, 'chat_summary', result.state)
         summary = result.state
       }

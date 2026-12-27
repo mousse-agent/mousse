@@ -1043,7 +1043,11 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // An older build's digest may span more than one call reads: its range stays, and it says which rows were left out.
     const left = rows[read.rows.length]
     const unread = [read.unread, left && `j${left.seq}–j${target.throughSeq}`].filter(Boolean).join(', ')
-    const carriedInto = (all: readonly ChatDigest[]) => digestConstraints(all[all.findIndex((digest) => digest.id === target.id) - 1]?.text, store.hiding(botId))
+    // A digest that is only a timeline line now has its text in the journal.
+    const carriedInto = (all: readonly ChatDigest[]) => {
+      const before = all[all.findIndex((digest) => digest.id === target.id) - 1]
+      return digestConstraints(before?.text ?? (before?.seq === undefined ? undefined : store.journalRow(botId, before.seq)?.text), store.hiding(botId))
+    }
     const carried = carriedInto(digests)
     const prompt = digestPrompt({ transcript: read.text, carried, from: dayLabel(target.firstAt, zone()), to: dayLabel(target.lastAt, zone()) })
     call(botId, selection, prompt, (parsed) => store.write(() => {

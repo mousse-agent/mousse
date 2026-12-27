@@ -371,7 +371,7 @@ function statedConstraints(text: string | undefined): string[] | undefined {
 }
 
 /** A digest's text without its standing constraints (the heading and its items): a newer digest carries them. */
-export function withoutConstraints(text: string): string {
+function withoutConstraints(text: string): string {
   const lines = text.split('\n')
   const range = constraintsRange(lines)
   return range ? [...lines.slice(0, range.start), ...lines.slice(range.end)].join('\n') : text
@@ -454,21 +454,42 @@ export function replaceDigest(state: ChatSummaryState, digest: ChatDigest, zone:
 }
 
 /**
- * After a forget: a digest whose rows changed (`fingerprintOf` its range differs now) or that holds forgotten words is
- * stale, and so is every later one kept in full, which carries over constraints of those before it in words of its own.
- * Its text becomes the deterministic lines of what is left of its range and its headline goes, until it is
- * written again. Withhold its constraints until the rewrite has checked the remaining messages.
+ * A digest's text after a forget of rows `forgotten`: the constraints that came from them go, whatever words they are in.
+ * Each item cites the rows it comes from. One that cites none goes when any of those rows is from before the digest
+ * (`seq`), since it may have been carried over from it.
+ */
+export function withoutForgottenConstraints(text: string, seq: number, forgotten: ReadonlySet<number>): string {
+  const lines = text.split('\n')
+  const range = constraintsRange(lines)
+  if (!range) return text
+  const items: string[] = []
+  for (const line of lines.slice(range.start + 1, range.end)) items.length && !line.trim().startsWith('-') ? items.push(`${items.pop()}\n${line}`) : items.push(line)
+  const gone = [...forgotten]
+  const kept = items.filter((item) => {
+    if (!item.trim() || saysNone(item)) return true
+    const cited = [...item.matchAll(/\bj(\d{1,15})(?:\s*[–-]\s*j?(\d{1,15}))?\b/g)].map((ref) => ({ from: Number(ref[1]), to: Number(ref[2] ?? ref[1]) }))
+    return !gone.some((row) => (cited.length ? cited.some((ref) => row >= ref.from && row <= ref.to) : row < seq))
+  })
+  if (kept.length === items.length) return text
+  return [...lines.slice(0, range.start + 1), ...(kept.length ? kept : ['- none']), ...lines.slice(range.end)].join('\n')
+}
+
+/**
+ * After a forget of rows `forgotten`: a digest whose rows changed (`fingerprintOf` its range differs now) or that holds
+ * forgotten words is stale. Its text becomes the deterministic lines of what is left of its range and its headline goes,
+ * until it is written again. Withhold its constraints until the rewrite has checked the remaining messages. The others
+ * lose the constraints they carried over from those rows.
  */
 export function staleDigests(
   state: ChatSummaryState,
-  input: { fingerprintOf: (digest: ChatDigest) => string; holdsForgotten: (text: string) => boolean; rowsOf: (digest: ChatDigest) => BotJournalRow[] },
+  input: { forgotten: ReadonlySet<number>; fingerprintOf: (digest: ChatDigest) => string; holdsForgotten: (text: string) => boolean; rowsOf: (digest: ChatDigest) => BotJournalRow[] },
   zone: string | undefined,
   at: string
 ): { state: ChatSummaryState; stale: ChatDigest[] } {
   const stale: ChatDigest[] = []
   const digests = (state.digests ?? []).map((digest) => {
-    const inherits = stale.length > 0 && digest.text !== undefined
-    if (!inherits && input.fingerprintOf(digest) === digest.fingerprint && !input.holdsForgotten(`${digest.headline}\n${digest.text ?? ''}`)) return digest
+    const kept = digest.text && withoutForgottenConstraints(digest.text, digest.throughSeq, input.forgotten)
+    if (input.fingerprintOf(digest) === digest.fingerprint && !input.holdsForgotten(`${digest.headline}\n${kept ?? ''}`)) return kept === digest.text ? digest : { ...digest, text: kept }
     const lines = [...input.rowsOf(digest)].reverse().map((row) => summaryLine(row, zone)).filter((line): line is string => Boolean(line))
     const { text, unread: _unread, ...rest } = digest
     const left = withinBudget(lines, BOT_CHAT_DIGEST.digest).join('\n') || '- (nothing left: removed at the owner\'s request)'
@@ -476,5 +497,6 @@ export function staleDigests(
     stale.push(next)
     return next
   })
-  return { state: stale.length ? withText({ ...state, digests, at }, zone) : state, stale }
+  const changed = digests.some((digest, index) => digest !== state.digests![index])
+  return { state: changed ? withText({ ...state, digests, at }, zone) : state, stale }
 }
