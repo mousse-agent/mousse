@@ -219,6 +219,7 @@ export class SecretRequests extends EventEmitter {
   useSaved(threadId: string, requestId: string): { name: string } {
     const entry = this.find(threadId, requestId)
     const name = entry.view.name
+    this.vault.openForWrite()
     if (!this.vault.isSaved(name, entry.binding)) throw new SecretRequestError('not_saved', `No saved secret is named ${name}.`)
     this.vault.grant(name, threadId, entry.binding)
     const file = this.vault.fileFor(name, threadId)

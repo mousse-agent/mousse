@@ -15,8 +15,9 @@ import { dirname, join, resolve } from 'node:path'
 
 const SYSTEM_SID = '*S-1-5-18'
 const restricted = new Set<string>()
-/** Folders a refused read already tried to repair: a repair that fails is not run again on every read. */
-const readRepairs = new Set<string>()
+/** When a refused read last tried to repair a folder: a repair that fails is not run again on every read. */
+const readRepairs = new Map<string, number>()
+const READ_REPAIR_RETRY_MS = 60_000
 let currentSid: string | undefined
 
 function systemExecutable(name: string): string {
@@ -71,8 +72,8 @@ export function ensurePrivateDirectory(directory: string): void {
 }
 
 /**
- * Reads a file of a private folder. On Windows a refused read repairs the folder's access once and tries again; a file
- * that still can't be read throws, so a caller can tell it from an absent one.
+ * Reads a file of a private folder. On Windows a refused read repairs the folder's access, at most once a minute, and
+ * tries again; a file that still can't be read throws, so a caller can tell it from an absent one.
  */
 export function readPrivateFile(path: string): string {
   try {
@@ -80,8 +81,9 @@ export function readPrivateFile(path: string): string {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     const directory = resolve(dirname(path))
-    if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES') || readRepairs.has(directory)) throw error
-    readRepairs.add(directory)
+    if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) throw error
+    if (Date.now() - (readRepairs.get(directory) ?? -Infinity) < READ_REPAIR_RETRY_MS) throw error
+    readRepairs.set(directory, Date.now())
     ensurePrivateDirectory(directory)
     return readFileSync(path, 'utf8')
   }

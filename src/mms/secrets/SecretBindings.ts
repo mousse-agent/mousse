@@ -43,10 +43,13 @@ export class SecretBindings {
       this.readable = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
       this.entries = this.readable ? parsed as Record<string, unknown> : Object.create(null)
     } catch (error) {
-      this.readable = (error as NodeJS.ErrnoException).code === 'ENOENT'
+      const code = (error as NodeJS.ErrnoException).code
+      this.readable = code === 'ENOENT'
       this.entries = Object.create(null)
+      // A refused read says nothing of the file: it is read again next time.
+      if (code) signature = undefined
     }
-    // Cache parse/read failures too, until this file changes; guards still deny every affected name.
+    // Cache parse failures too, until this file changes; guards still deny every affected name.
     this.signature = signature
     return this.entries
   }

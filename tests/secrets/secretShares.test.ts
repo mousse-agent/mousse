@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -161,6 +161,17 @@ it('takes the values back when the share\'s record can\'t be saved, so nothing u
   write.mockRestore()
   // Shared again, the values keep their own names: nothing was left under them.
   expect((await share()).share.names).toEqual(['EMAIL', 'PASSWORD', 'OPENROUTER_API_KEY'])
+})
+
+it('takes the values back rather than replace a record of earlier shares it cannot read', async () => {
+  const { home, vault, share } = setup()
+  await share()
+  const path = join(home, 'secrets', 'shares.json')
+  writeFileSync(path, '{"cut short')
+  await expect(share({ fields: [{ name: 'LATER_KEY' }], values: [KEY] })).rejects.toThrow()
+  expect(readFileSync(path, 'utf8')).toBe('{"cut short')
+  expect(vault.has('LATER_KEY')).toBe(false)
+  expect(vault.value('PASSWORD')).toBe(PASSWORD)
 })
 
 it('when the full folder that stopped the share also stops taking values back, it tries every one and names what is left', async () => {

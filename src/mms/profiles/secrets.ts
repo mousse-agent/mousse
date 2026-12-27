@@ -1,5 +1,4 @@
 import { SecretBindings } from '../secrets/SecretBindings'
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   resolveEnvValue,
@@ -23,7 +22,6 @@ export function createProfileSecretAdapter(options: {
   const environment: NodeJS.ProcessEnv = options.inheritProcessEnv ? options.environment ?? process.env : {}
 
   const readFileSecrets = (): Record<string, string> => {
-    if (!existsSync(filePath)) return {}
     try {
       const parsed = JSON.parse(readPrivateFile(filePath)) as unknown
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
@@ -65,7 +63,6 @@ export function createProfileSecretAdapter(options: {
 /** The saved keys' names in the profile's secret store (never their values); other entries, such as webhook secrets, are left out. */
 export function listProfileKeyNames(profileRoot: string): string[] {
   const filePath = join(profileRoot, 'secrets', 'refs.json')
-  if (!existsSync(filePath)) return []
   try {
     const parsed = JSON.parse(readPrivateFile(filePath)) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
@@ -75,14 +72,17 @@ export function listProfileKeyNames(profileRoot: string): string[] {
   }
 }
 
-/** Mutations must never return parser excerpts from a file containing credentials. */
+/**
+ * Empty only when the read itself finds no file: what is returned is written back. Mutations must never return parser
+ * excerpts from a file containing credentials.
+ */
 function readSecretStoreForWrite(filePath: string): Record<string, string> {
-  if (!existsSync(filePath)) return {}
   try {
     const parsed: unknown = JSON.parse(readPrivateFile(filePath))
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
     return parsed as Record<string, string>
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
     throw new Error('The secret store could not be read. Nothing was stored.')
   }
 }
@@ -105,7 +105,6 @@ export function deleteProfileSecret(profileRoot: string, name: string): void {
 /** Removes every secret whose name matches, in one write, and returns the values that were stored. */
 export function takeProfileSecrets(profileRoot: string, matches: (name: string) => boolean): string[] {
   const filePath = join(profileRoot, 'secrets', 'refs.json')
-  if (!existsSync(filePath)) return []
   const current = Object.entries(readSecretStoreForWrite(filePath))
   const kept = current.filter(([name]) => !matches(name))
   if (kept.length < current.length) atomicWriteJsonSync(filePath, Object.fromEntries(kept), { mode: 0o600 })

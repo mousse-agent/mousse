@@ -5,6 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resolveSecretBinding } from '../../src/mms/secrets/secretBinding'
+import { SecretShares } from '../../src/mms/secrets/SecretShares'
+import type { SecretVault } from '../../src/mms/secrets/SecretVault'
 
 const EVERYONE = '*S-1-1-0'
 /** From System32: Git Bash puts its own whoami first on the PATH. */
@@ -54,6 +57,7 @@ describe.runIf(process.platform === 'win32')('the secret store over restarts on 
     const requests = new SecretRequests(vault)
     return {
       vault,
+      requests,
       /** Fills in a thread's secret card with "Save in Settings". */
       card: (name: string, value: string) => {
         void requests.request('t1', { label: name, reason: 'x', name })
@@ -102,6 +106,46 @@ describe.runIf(process.platform === 'win32')('the secret store over restarts on 
     held.vault.setKey('SECOND_KEY', 'dummy-second')
     expect(held.vault.value('FIRST_KEY')).toBe(JSON.parse(before.toString()).FIRST_KEY)
     expect(held.vault.value('SECOND_KEY')).toBe('dummy-second')
+  })
+
+  it.runIf(refusesReads)('gives a card tried again after a failed repair another name, never the earlier secret\'s place', async () => {
+    writeFileSync((mkdirSync(secrets), join(secrets, 'refs.json')), JSON.stringify({ FIRST_KEY: 'dummy-first' }))
+    damage()
+    const windows = process.env.SystemRoot
+    vi.stubEnv('SystemRoot', join(home, 'no-windows'))
+    const { vault, requests } = await start()
+    const asked = requests.request('t1', { label: 'Key', reason: 'x', name: 'FIRST_KEY' })
+    const answer = () => requests.answer('t1', requests.list('t1')[0].requestId, 'dummy-second', 'saved')
+    expect(answer).toThrow()
+    vi.stubEnv('SystemRoot', windows)
+    answer()
+    expect(await asked).toMatchObject({ kind: 'stored', name: 'FIRST_KEY_2' })
+    expect([vault.value('FIRST_KEY'), vault.value('FIRST_KEY_2')]).toEqual(['dummy-first', 'dummy-second'])
+  })
+
+  it.runIf(refusesReads)('saves, shares, gives and removes again in the same daemon once a failed repair can work', async () => {
+    const first = await start()
+    first.card('FIRST_KEY', 'dummy-first')
+    first.vault.store('BOUND_KEY', 'dummy-bound', { keep: 'saved', threadId: 't1', binding: resolveSecretBinding({ service: 'github' }) })
+    const share = (vault: SecretVault) => new SecretShares({ profileRoot: home, vault, threadAlive: () => true }).share({ threadId: 't1', fields: [{ name: 'FORM_KEY', value: 'dummy-form' }], expiry: '1d', singleUse: false, audience: undefined })
+    share(first.vault)
+    const actions: Array<(vault: SecretVault) => unknown> = [
+      (vault) => vault.setKey('SECOND_KEY', 'dummy-second'),
+      share,
+      (vault) => vault.grant('FIRST_KEY', 't2'),
+      (vault) => { if (!vault.delete('SECOND_KEY')) throw new Error('not removed') }
+    ]
+    const windows = process.env.SystemRoot
+    for (const act of actions) {
+      damage()
+      vi.stubEnv('SystemRoot', join(home, 'no-windows'))
+      const { vault } = await start()
+      expect(() => act(vault)).toThrow()
+      vi.stubEnv('SystemRoot', windows)
+      act(vault)
+      expect(vault.value('FIRST_KEY')).toBe('dummy-first')
+      expect(vault.bindingFor('BOUND_KEY')?.serviceId).toBe('github')
+    }
   })
 
   it('takes other accounts off files already inside, and leaves what a link points to alone', async () => {

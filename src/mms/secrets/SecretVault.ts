@@ -188,22 +188,34 @@ export class SecretVault {
 
   setKey(name: string, value: string): void {
     if (!isKeyName(name)) throw new Error('A key name is a word like GITHUB_TOKEN')
+    this.openForWrite()
     this.prepareUnbound(name)
     writeProfileSecret(this.options.profileRoot, name, value)
     this.refresh()
   }
 
   /** A saved secret (Settings or an automation's key field) the person may give to another thread. */
-  isSaved(name: string, binding?: SecretBinding): boolean {
+  isSaved(name: string, binding?: SecretBinding, records = this.readMeta()): boolean {
     if (!this.hasValue(name)) return false
-    const meta = this.readMeta()[name]
+    const meta = records[name]
     // A /secform secret kept with no end is for the thread or bot it was shared with, not offered to others.
     return (!meta || (meta.keep === 'saved' && !meta.shareId)) && sameSecretBinding(this.bindingFor(name), binding)
   }
 
+  /** Sets the store's access right before a write reads it, so a repair that failed earlier is tried again. */
+  openForWrite(): void {
+    ensurePrivateDirectory(join(this.options.profileRoot, 'secrets'))
+  }
+
+  /** The names the store holds, for a write that must not take one of them. Throws when it can't be read: none is free. */
+  private takenNames(): Set<string> {
+    this.openForWrite()
+    return new Set(Object.keys(strictSecretFile(join(this.options.profileRoot, 'secrets', 'refs.json'))))
+  }
+
   /** `base`, or `base_2`, `base_3`… when the store already holds `base`. */
   freeName(base: string): string {
-    const taken = new Set(listProfileKeyNames(this.options.profileRoot))
+    const taken = this.takenNames()
     if (!taken.has(base) && !this.bindingFor(base)) return base
     for (let n = 2; n < 1000; n++) {
       const suffix = `_${n}`
@@ -219,13 +231,14 @@ export class SecretVault {
    */
   store(name: string, value: string, input: { keep: SecretKeep; threadId: string; label?: string; binding?: SecretBinding; expiresAt?: string; shareId?: string; singleUse?: boolean }): void {
     if (!isKeyName(name)) throw new Error('A secret name is a word like GITHUB_TOKEN.')
-    if (this.hasValue(name)) throw new Error(`A secret named ${name} already exists.`)
+    if (this.takenNames().has(name)) throw new Error(`A secret named ${name} already exists.`)
     const now = this.now()
+    const meta = this.metaForWrite()
     if (input.binding) this.bindings.set(name, input.binding)
     else this.prepareUnbound(name)
     writeProfileSecret(this.options.profileRoot, name, value)
     this.writeMeta({
-      ...this.readMeta(),
+      ...meta,
       [name]: {
         ...(input.label ? { label: input.label.slice(0, 200) } : {}),
         keep: input.keep,
@@ -242,8 +255,10 @@ export class SecretVault {
 
   /** Lets a thread's agents use a saved secret by name (the person chose "Use saved" on its card). */
   grant(name: string, threadId: string, binding?: SecretBinding): void {
-    if (!this.isSaved(name, binding)) throw new Error(`No saved secret is named ${name}.`)
-    const meta = this.readMeta()
+    this.openForWrite()
+    const meta = this.metaForWrite()
+    // By the same reading: without its record, a secret given to one thread would pass for a saved one.
+    if (!this.isSaved(name, binding, meta)) throw new Error(`No saved secret is named ${name}.`)
     const current = meta[name] ?? { keep: 'saved' as const, createdAt: new Date(this.now()).toISOString(), threads: [] }
     if (current.threads.includes(threadId)) return
     this.writeMeta({ ...meta, [name]: { ...current, threads: [...current.threads, threadId] } })
@@ -371,10 +386,11 @@ export class SecretVault {
    */
   reveal(name: string, threadId: string): string | undefined {
     // A bound secret is used only by Mousse for its service; a single-use one only by its one command.
-    if (!isKeyName(name) || this.bindingFor(name) || this.readMeta()[name]?.singleUse) return undefined
+    if (!isKeyName(name) || this.bindingFor(name) || this.metaForWrite()[name]?.singleUse) return undefined
     const value = this.value(name)
     if (value === undefined) return undefined
-    const shown = this.readShown()
+    // Replaced below, so a record that can't be read must not pass for an empty one.
+    const shown = shownFrom(strictSecretFile(this.shownPath))
     const names = shown[threadId] ?? []
     if (!names.includes(name)) {
       ensurePrivateDirectory(join(this.options.profileRoot, 'secrets'))
@@ -392,11 +408,7 @@ export class SecretVault {
 
   private readShown(): Record<string, string[]> {
     try {
-      const parsed: unknown = JSON.parse(readPrivateFile(this.shownPath))
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-      const out: Record<string, string[]> = {}
-      for (const [threadId, names] of Object.entries(parsed)) if (Array.isArray(names)) out[threadId] = names.filter(isKeyName)
-      return out
+      return shownFrom(strictSecretFile(this.shownPath))
     } catch {
       return {}
     }
@@ -454,6 +466,12 @@ export class SecretVault {
     return out
   }
 
+  /** The `/secform` form of each secret still kept. Throws when that can't be read, where `shareOf` says there is none. */
+  sharedNames(): Map<string, string> {
+    const stored = strictSecretFile(join(this.options.profileRoot, 'secrets', 'refs.json'))
+    return new Map(Object.entries(this.metaForWrite()).flatMap(([name, { shareId }]) => (shareId && stored[name] ? [[name, shareId] as const] : [])))
+  }
+
   /** Every secret in the store, for Settings: saved keys and the ones given in threads. Never values. */
   list(): SecretEntryView[] {
     const meta = this.readMeta()
@@ -489,6 +507,7 @@ export class SecretVault {
   /** Removes a secret and its record; false when there was none. */
   delete(name: string): boolean {
     if (!isKeyName(name)) return false
+    this.openForWrite()
     const existed = this.has(name)
     deleteProfileSecret(this.options.profileRoot, name)
     this.bindings.delete(name)
@@ -505,8 +524,10 @@ export class SecretVault {
   sweep(): string[] {
     const meta = this.readMeta()
     const now = this.now()
+    // Read strictly: from a store that can't be read every secret would seem gone, and be deleted once it can.
+    const stored = Object.keys(meta).length ? strictSecretFile(join(this.options.profileRoot, 'secrets', 'refs.json')) : {}
     const gone = Object.entries(meta).filter(([name, entry]) => {
-      if (!this.hasValue(name)) return true
+      if (typeof stored[name] !== 'string' || !stored[name]) return true
       if (entry.keep === 'day') return !entry.expiresAt || Date.parse(entry.expiresAt) <= now
       if (entry.keep === 'thread') return !entry.threadId || !this.options.threadAlive(entry.threadId)
       return false
@@ -612,31 +633,16 @@ export class SecretVault {
   }
 
   private readMeta(): MetaFile {
-    if (!existsSync(this.metaPath)) return {}
     try {
-      const parsed = JSON.parse(readPrivateFile(this.metaPath)) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-      const out: MetaFile = {}
-      for (const [name, raw] of Object.entries(parsed as Record<string, unknown>)) {
-        if (!isKeyName(name) || !raw || typeof raw !== 'object') continue
-        const entry = raw as Partial<SecretMeta>
-        if (entry.keep !== 'thread' && entry.keep !== 'day' && entry.keep !== 'saved') continue
-        out[name] = {
-          ...(typeof entry.label === 'string' ? { label: entry.label } : {}),
-          keep: entry.keep,
-          ...(typeof entry.expiresAt === 'string' ? { expiresAt: entry.expiresAt } : {}),
-          ...(typeof entry.threadId === 'string' ? { threadId: entry.threadId } : {}),
-          createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : new Date(0).toISOString(),
-          ...(typeof entry.lastUsedAt === 'string' ? { lastUsedAt: entry.lastUsedAt } : {}),
-          ...(typeof entry.shareId === 'string' ? { shareId: entry.shareId } : {}),
-          ...(entry.singleUse === true ? { singleUse: true as const } : {}),
-          threads: Array.isArray(entry.threads) ? entry.threads.filter((id): id is string => typeof id === 'string') : []
-        }
-      }
-      return out
+      return metaFrom(strictSecretFile(this.metaPath))
     } catch {
       return {}
     }
+  }
+
+  /** The records a write replaces. Throws when the file is there and can't be read: writing would lose what it says. */
+  private metaForWrite(): MetaFile {
+    return metaFrom(strictSecretFile(this.metaPath))
   }
 
   private writeMeta(meta: MetaFile): void {
@@ -645,11 +651,40 @@ export class SecretVault {
   }
 }
 
+/** The records `meta.json` holds; an entry that is not one is left out. */
+function metaFrom(parsed: Record<string, unknown>): MetaFile {
+  const out: MetaFile = {}
+  for (const [name, raw] of Object.entries(parsed)) {
+    if (!isKeyName(name) || !raw || typeof raw !== 'object') continue
+    const entry = raw as Partial<SecretMeta>
+    if (entry.keep !== 'thread' && entry.keep !== 'day' && entry.keep !== 'saved') continue
+    out[name] = {
+      ...(typeof entry.label === 'string' ? { label: entry.label } : {}),
+      keep: entry.keep,
+      ...(typeof entry.expiresAt === 'string' ? { expiresAt: entry.expiresAt } : {}),
+      ...(typeof entry.threadId === 'string' ? { threadId: entry.threadId } : {}),
+      createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : new Date(0).toISOString(),
+      ...(typeof entry.lastUsedAt === 'string' ? { lastUsedAt: entry.lastUsedAt } : {}),
+      ...(typeof entry.shareId === 'string' ? { shareId: entry.shareId } : {}),
+      ...(entry.singleUse === true ? { singleUse: true as const } : {}),
+      threads: Array.isArray(entry.threads) ? entry.threads.filter((id): id is string => typeof id === 'string') : []
+    }
+  }
+  return out
+}
+
+/** The names of the saved secrets each thread was shown (`shown.json`). */
+function shownFrom(parsed: Record<string, unknown>): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  for (const [threadId, names] of Object.entries(parsed)) if (Array.isArray(names)) out[threadId] = names.filter(isKeyName)
+  return out
+}
+
 /**
- * A secret file read strictly (`SecretVault.strictMasker`): absent is empty; a file that can't be read or parsed, or
- * isn't a plain object, throws. The error never quotes the file: it holds secret values.
+ * A secret file read strictly (`SecretVault.strictMasker`, and before a file is replaced): absent is empty; a file that
+ * can't be read or parsed, or isn't a plain object, throws. The error never quotes the file: it holds secret values.
  */
-function strictSecretFile(path: string): Record<string, unknown> {
+export function strictSecretFile(path: string): Record<string, unknown> {
   let text: string
   try {
     text = readPrivateFile(path)
