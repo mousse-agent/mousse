@@ -54,7 +54,7 @@ import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import type { Starter } from '../../../shared/accessByPerson'
 import type { BotPrivacyStore } from '../definitions/BotSwitchStore'
-import { GROUP_WORDS_PREFIX, JOB_BINDING_KEY, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
+import { GROUP_WORDS_PREFIX, JOB_BINDING_KEY, NOT_OF_GROUP, WAITING_FILES_KEY, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
 import { ownerAskOperationOf } from '../ownerAsks'
 import { endSessionsInTx, SESSION_GENERATION_KEY, WORKER_SESSION_KEY } from '../memory/sessionGeneration'
@@ -69,6 +69,7 @@ function isTransientMemoryStateKey(key: string): boolean {
     key.startsWith('pack:') ||
     key.startsWith(JOB_BINDING_KEY) ||
     key.startsWith('draft:') ||
+    key.startsWith(WAITING_FILES_KEY) ||
     key.startsWith('reply_copy:') ||
     key.startsWith('progress_pending:') ||
     key.startsWith('wish_over_cap_carried:') ||

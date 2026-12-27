@@ -21,7 +21,7 @@ import type { VoiceValues } from '../../../shared/voiceAsk'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
 import { tellingClass } from '../chat/telling'
-import { hasToolImages } from '../chat/toolImages'
+import { hasToolImages, lastToolFileGone, loseToolFiles, restoreToolFiles, waitingToolFiles } from '../chat/toolImages'
 import { extractAppletParts } from '../../../shared/applets'
 import { pullRequestWakeEvent, threadWakeEvent, type WakePullRequestState, type WakeThreadState } from '../wakeSources'
 import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
@@ -6673,6 +6673,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // PreToolUse and canUseTool, then the registry or the relay), and two identical calls are two.
       ...(input.countsAppCalls ? { callRuns: () => { if (input.countsAppCalls!()) this.countToolCall(row.id) } } : {}),
       readsOutside: () => this.store.markReadOutside(row.id),
+      keepWaiting: (files) => this.store.keepWaitingFiles(row.botId, row.id, files),
       held: (asked) => {
         this.progress(row.id)
         if (this.permissionOff(row.botId, asked as BotAskRequest)) return this.offText()
@@ -7426,6 +7427,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Whether what dispatch `dispatch` still says is refused: work's after any Forget, a chat turn's once the history went. */
   private dispatchEnded(row: BotActivationRow, dispatch: BotDispatchRow): boolean {
     return this.store.sessionEnded(row.botId, dispatch.session, row.lane === 'run' ? 'source' : 'history')
+  }
+
+  /** What a turn on an ended conversation left for its next message goes with it. */
+  private letFilesGo(row: BotActivationRow): void {
+    if (!waitingToolFiles(row.id).length) return
+    loseToolFiles(row.id)
+    this.store.keepWaitingFiles(row.botId, row.id, waitingToolFiles(row.id))
   }
 
   /** Work whose turn ran on an ended conversation: nothing that turn said or left waiting is used, and it goes on anew. */
@@ -8731,6 +8739,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (this.dispatchEnded(row, dispatch)) {
       text = ''
       this.carried.delete(row.id)
+      this.letFilesGo(row)
     }
     // Work that ran out of room says so with what it had and the ask that lets it go on, once (`postRoom` may have).
     const waiting = workWaits(row) && row.endReason === 'budget_exhausted'
@@ -8863,8 +8872,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const lateReport = report && row.trigger.kind === 'schedule' && row.trigger.missed && this.now() - Date.parse(row.trigger.occurrenceAt) > 15 * 60_000
       ? `(Due ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}, this computer was off or asleep) ` : ''
     // Work that ran out of room or waits says so itself, and goes on.
-    const notFinal = staleReport && !waiting && (written.trim() || report)
+    const outdated = staleReport && !waiting && (written.trim() || report)
       ? 'replaced' in staleReport ? replacedReportText(written) : staleReportText(written) : undefined
+    // It says the request is done with a file its owner was to see, and that file is gone: known, never read from the
+    // words. An attempt that failed told the bot so, and is its own to report.
+    const notFinal = outdated ?? (managedAsk && askComplete?.complete && lastToolFileGone(row.id)
+      ? [LOST_FILE_LINE, written.trim()].filter(Boolean).join('\n\n') : undefined)
     const spoken = silent ? '' : notFinal ?? (lateReport ? `${lateReport}${written || 'Done.'}` : written)
     // What to call the owner (docs/plans/what-bots-call-you.md): the one chat turn that holds the ask posts its name
     // question as a message of its own after its reply, the line the bot marked or, when it marked none, Mousse's. A
@@ -9179,6 +9192,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const runs = this.host.runs()
     if (!runs) return 'none'
     const previousRun = previous?.runId ? runs.getRun(previous.runId) : undefined
+    if (row.lane === 'run' && previous && this.dispatchEnded(row, previous)) this.letFilesGo(row)
     const uncertain = previousRun?.status === 'uncertain'
     const effective = definition && grant ? this.effectiveManifest(row, definition.permissions, grant.manifest) : undefined
     const decided = this.store.db.transaction((): { kind: 'paused' | 'wall' | 'blocked' | 'none' | 'question' | 'approval' | 'gone' } | { kind: 'fail'; reason: string } | { kind: 'sent'; dispatch: BotDispatchRow } => {
@@ -11269,6 +11283,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       this.alone.cleanPending()
       this.tryDropRemovedScheduleRuns()
+      // The pictures and files that waited for a message go with the one its turn writes now.
+      try { for (const { activationId, files } of this.store.waitingFiles()) restoreToolFiles(activationId, files) } catch (error) {
+        console.warn('files waiting for a bot message could not be read at startup', error)
+      }
       await startupPhase('start.botReconcile.activations', () => this.reconcileAll())
       try { await startupPhase('start.botReconcile.actions', () => this.actions.reconcile()) } catch (error) {
         console.warn('bot actions could not be reconciled at startup', error)
@@ -11404,6 +11422,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     // A dispatch's message Mousse stopped before writing (its id is the dispatch's, so it is written once).
     this.postMissingReplies()
+    try { this.store.dropWaitingFiles() } catch (error) { console.warn('files of ended bot turns could not be let go of', error) }
     // A question no reply will ever carry now (its turn ended without one) is withdrawn.
     try {
       this.store.withdrawStrandedQuestions()
@@ -19001,6 +19020,9 @@ export const NO_ANSWER_REPLY = "I finished without writing you an answer. Ask me
 
 /** What leads a report that is out of date by what is on record, whose request stays open (`postReply`). */
 export const STALE_REPORT_LINE = 'Not final: something changed while I was working on this, so it still needs another check.'
+
+/** What leads a report whose file is gone before it could be sent, whose request stays open (`lastToolFileGone`). */
+export const LOST_FILE_LINE = 'Not final: the file I attached for this is no longer there, so it still needs another check.'
 
 /** What leads the report of an attempt that a newer one replaced, when it can't be left out (`mayHaveActed`). */
 export const REPLACED_REPORT_LINE = 'This is from an earlier try that I have since started over. Anything it did may still stand.'

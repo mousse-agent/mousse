@@ -1840,9 +1840,10 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
   }
   clearReaction(messageId)
   // A held draft can quote even a one-word owner message. Drop the whole draft by its turn,
-  // before removing other copies, rather than guessing from the length of the quoted text.
+  // before removing other copies, rather than guessing from the length of the quoted text. The names of the files that
+  // wait for that turn's message, or that of the work it asked for, go the same way.
   if (has('bot_memory_state')) tx.statement(`DELETE FROM bot_memory_state WHERE bot_id = ? AND key IN
-    (SELECT 'draft:' || activation_id FROM bot_messages WHERE bot_id = ? AND id = ? AND author = 'owner')`).run(botId, botId, messageId)
+    (SELECT place.prefix || activation_id FROM bot_messages, (SELECT 'draft:' AS prefix UNION SELECT 'waiting-files:') AS place WHERE bot_id = ? AND id = ? AND author = 'owner')`).run(botId, botId, messageId)
   // What the forgotten message asked for keeps no copy of its words (docs/plans/bot-always-free.md): a reminder it set
   // is cancelled and its text removed, and work it started keeps neither its brief nor the notes passed to it.
   const redactJournal = (sourceKey: string) => {
@@ -1909,6 +1910,7 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
       if (has('bot_work_notes')) tx.statement('UPDATE bot_work_notes SET text = ? WHERE activation_id = ?').run(text, row.id)
       if (has('bot_dispatches')) tx.statement("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.text', ?) WHERE activation_id = ?").run(text, row.id)
       redactJournal(`act:${row.id}:start`)
+      if (has('bot_memory_state')) tx.statement('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?').run(botId, `waiting-files:${row.id}`)
     }
   }
 }

@@ -129,6 +129,17 @@ export interface OwnerReplyBindings {
 }
 
 /**
+ * A picture a tool returned, or a file the bot handed its owner, waiting for the activation's next message. `source`: the
+ * file it was copied from. `lost`: a handed file that was let go of, kept without its name (`loseToolFiles`).
+ */
+export interface BotWaitingFile {
+  name: string
+  path: string
+  kind: 'picture' | 'file' | 'lost'
+  source?: string
+}
+
+/**
  * One tool call as the gate sees it, after its native name was mapped (`nativeToolNames`). `own`:
  * every path the call names is in the runtime's own storage for this bot (Claude Code's saved tool
  * output, `claudeOwnFolders`), checked by the runtime's gate; such a file call needs no file access.
@@ -386,6 +397,8 @@ export interface BotAuthority {
    * From then on the turn asks before it looks up a password.
    */
   readsOutside?(): void
+  /** Keeps what waits for the activation's next message (pictures, files it handed over) where a restart finds it. */
+  keepWaiting?(files: readonly BotWaitingFile[]): void
   /**
    * A call of this chat turn that waits for its owner's answer runs in here: until it returns the turn answers nothing,
    * so what the turn held back starts (`BotEngine.waitsForOwnerTurn`). Absent outside a chat turn.

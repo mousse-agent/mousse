@@ -32,7 +32,7 @@ import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type
 import { webImageAddress } from '../../../shared/replyImages'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
-import { takeToolFiles } from './toolImages'
+import { restoreToolFiles, takeToolFiles, waitingToolFiles } from './toolImages'
 import { takeReplyCards } from './replyCards'
 import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWords, wakeEventLabel, watcherHow, WATCHER_TAIL_CHARS } from '../../../shared/bots/personal/wakes'
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
@@ -356,6 +356,19 @@ export class BotChatProjection {
     }
   }
 
+  /**
+   * What waits for the activation's next message, taken by the one being written, in its transaction: it goes with one
+   * message, and with none when that one could not be saved.
+   */
+  private takeWaiting({ botId, activationId }: PostInput): ReturnType<typeof takeToolFiles> {
+    const waited = activationId ? waitingToolFiles(activationId) : []
+    if (!activationId || !waited.length) return []
+    const own = takeToolFiles(activationId)
+    this.store.db.onRollback(() => restoreToolFiles(activationId, waited))
+    this.store.keepWaitingFiles(botId, activationId, waitingToolFiles(activationId))
+    return own
+  }
+
   private shown(input: PostInput, questions: readonly BotQuestionRow[] = []): { text: string; journal: string; attachments: NonNullable<BotMessageRow['attachments']>; cards: BotCard[] } {
     const files = input.attachments ?? []
     if (input.author !== 'bot' || input.kind === 'error' || input.hidden) return { text: input.text, journal: input.text, attachments: [...files], cards: [] }
@@ -363,7 +376,7 @@ export class BotChatProjection {
     const made = input.threadId && parts ? replyApplets(input.text, input.threadId, () => parts.published(input.threadId!)) : undefined
     // A message of a dispatch (its thread is named) shows what that activation's tools handed it: pictures, and cards. One
     // that asks its owner while the work waits takes its pictures too, so they show before the owner answers.
-    const own = input.threadId || input.toolImages ? takeToolFiles(input.activationId) : []
+    const own = input.threadId || input.toolImages ? this.takeWaiting(input) : []
     const images = own.map(({ name, path }) => ({ name, path }))
     const cards = [
       ...(input.cards ?? []), ...(input.threadId ? takeReplyCards(input.activationId) : []),

@@ -7,7 +7,7 @@ import { ProfileDatabase, type Migration, type ProfileDatabaseFault } from '../.
 import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { botExtensionSwitch, canonicalManifest } from '../../../shared/bots/personal/manifest'
 import type { ActivationLimits } from './scopes'
-import type { BotThreadRole } from '../../../shared/bots/personal/authority'
+import type { BotThreadRole, BotWaitingFile } from '../../../shared/bots/personal/authority'
 import type { BotAskMode, BotAskRequest, BotEscalationStatus, BotPermissionRequest, BotWallKind } from '../../../shared/bots/personal/escalation'
 import type { BotChatApplet, BotChip, BotError, BotMessageKind } from '../../../shared/bots/personal/chat'
 import type { ProviderSelection } from '../../../shared/harness/types'
@@ -1321,6 +1321,8 @@ type Param = string | number | null
 /** The `bot_memory_state` rows that tie an open job to its requests and runs (`BotStore.bindJob`): `job-binding:<job>:<key or run>`. */
 export const JOB_BINDING_KEY = 'job-binding:'
 
+/** The `bot_memory_state` rows that hold what waits for an activation's next message (`keepWaitingFiles`). */
+export const WAITING_FILES_KEY = 'waiting-files:'
 /** The `bot_memory_state` rows that hold what a Group's turns were asked and said (`GroupWords`), by where it belongs. */
 export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
@@ -1821,6 +1823,31 @@ export class BotStore {
   /** Drops what the bot's work no longer waits for: every kept list of work that isn't parked for the sandbox now. */
   dropSandboxNeeds(botId: string): void {
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'sandbox-needs:%' AND substr(key, 15) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox')", botId, botId)
+  }
+
+  /** What waits for the next message of activation `activationId` now (`toolImages`), in place of what was kept before. */
+  keepWaitingFiles(botId: string, activationId: string, files: readonly BotWaitingFile[]): void {
+    const key = `${WAITING_FILES_KEY}${activationId}`
+    if (files.length) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, key, this.stateToWrite(activationId, key, files))
+    else this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)
+  }
+
+  /** What waited for each activation's next message when Mousse stopped. What can't be read is left out. */
+  waitingFiles(): Array<{ activationId: string; files: BotWaitingFile[] }> {
+    return this.all('SELECT key, value FROM bot_memory_state WHERE substr(key, 1, ?) = ?', WAITING_FILES_KEY.length, WAITING_FILES_KEY).flatMap((row) => {
+      try {
+        const files = this.openState<BotWaitingFile[]>(String(row.key), String(row.value))
+        return Array.isArray(files) ? [{ activationId: String(row.key).slice(WAITING_FILES_KEY.length), files }] : []
+      } catch {
+        return []
+      }
+    })
+  }
+
+  /** Drops what waited for a message no activation will write now. */
+  dropWaitingFiles(): void {
+    this.run(`DELETE FROM bot_memory_state WHERE substr(key, 1, ?) = ? AND substr(key, ?) NOT IN
+      (SELECT id FROM bot_activations WHERE status NOT IN ('done', 'failed', 'cancelled'))`, WAITING_FILES_KEY.length, WAITING_FILES_KEY, WAITING_FILES_KEY.length + 1)
   }
 
   // -- Grants ----------------------------------------------------------------------------------
@@ -3135,7 +3162,7 @@ export class BotStore {
   }
 
   private cutGroupWordsInTx(botId: string, cut: (text: string) => string): void {
-    for (const { key, value } of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB 'draft:*')", botId)) {
+    for (const { key, value } of this.all(`SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB 'draft:*' OR key GLOB '${WAITING_FILES_KEY}*')`, botId)) {
       const place = String(key)
       const kept = (JSON.parse(String(value)) as { words?: unknown }).words
       if (!isProtectedWords(kept)) continue

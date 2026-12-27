@@ -132,7 +132,7 @@ export async function attachBotFiles(args: Record<string, unknown>, bot: BotAuth
     }
   }
   // Room is decided again as the files are kept: pictures a tool handed the turn while these were copied count too.
-  const kept = keepToolFiles(bot.activationId, ready.map((entry) => ({ ...entry.file, ...(entry.copied ? { source: entry.source } : {}) })))
+  const kept = keepToolFiles(bot.activationId, ready.map((entry) => ({ ...entry.file, ...(entry.copied ? { source: entry.source } : {}) })), (files) => bot.keepWaiting?.(files))
   for (const [index, entry] of ready.entries()) {
     if (index < kept.length) { answer.attached.push({ id: entry.file.path, name: entry.file.name, size: entry.size }); continue }
     answer.refused.push({ path: entry.asked, reason: full })
