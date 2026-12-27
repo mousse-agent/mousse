@@ -18,9 +18,13 @@ const files = {
   desktop: [join(root, 'out'), join(client, 'target/package')],
   server: [join(folder, 'mousse-spaces')],
   phone: [join(folder, 'phone.apk')],
-  keys: [join(folder, 'keys.apk')]
+  keys: [join(folder, 'keys.apk')],
+  managed: [join(folder, 'managed/mousse-spaces-client'), join(folder, 'managed/mousse-helper')]
 }
 export const PARTS = Object.keys(files)
+/** What only a managed run uses. */
+const MANAGED = 'managed'
+export const ALWAYS = PARTS.filter((part) => part !== MANAGED)
 
 /** One hash over files, or over every file of a folder with its name. */
 function hashOf(paths) {
@@ -57,12 +61,14 @@ async function sourcesIn(checkouts) {
 
 const pins = () => ({ spaces: readFileSync(join(client, 'SPACES_COMMIT'), 'utf8').trim(), net: readFileSync(join(client, 'NET_COMMIT'), 'utf8').trim() })
 
+const enginePin = () => readFileSync(join(root, 'native/net-helper/ENGINE_COMMIT'), 'utf8').trim()
+
 /**
  * Which builds are not made of the Spaces and Net commits this checkout pins. Parts can be built one at a time, so each
  * may be just as it was prepared and still belong to another protocol than the others.
  */
 export function disagreeing(builds, pinned) {
-  return ['desktop', 'server', 'phone'].flatMap((part) =>
+  return ['desktop', 'server', 'phone', ...(builds.managed ? ['managed'] : [])].flatMap((part) =>
     ['spaces', 'net'].filter((name) => builds[part]?.sources?.[name] !== pinned[name])
       .map((name) => `${part} has mousse-${name} ${builds[part]?.sources?.[name]?.slice(0, 12) ?? 'of an unknown commit'}, not ${pinned[name].slice(0, 12)}`)
   )
@@ -85,13 +91,16 @@ export async function withBuilds(how, act, file = join(work, 'builds.lock')) {
 const read = () => (existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : {})
 
 /** The prepared builds and where they are. Throws `Missing` with everything that has to be prepared first. */
-export function preparedBuilds() {
-  const builds = read()
-  const wrong = PARTS.filter((part) => !builds[part] || hashOf(files[part]) !== builds[part].sha256)
+export function preparedBuilds({ managed } = {}) {
+  const { managed: forManaged, ...builds } = read()
+  if (managed) builds.managed = forManaged
+  const wrong = (managed ? PARTS : ALWAYS).filter((part) => !builds[part] || hashOf(files[part]) !== builds[part].sha256)
   if (wrong.length) throw new Missing(`not prepared, or changed since: ${wrong.join(', ')}. See "Prepare" in docs/groups-bench.md`)
   const others = disagreeing(builds, pins())
+  if (managed && builds.managed.helper !== enginePin()) others.push('managed has another networking helper than this checkout pins')
   if (others.length) throw new Missing(`the builds do not belong together: ${others.join('; ')}. Prepare those parts again`)
-  return { builds, server: files.server[0], phone: files.phone[0], keys: files.keys[0], client: join(client, 'target/package/mousse-spaces-client') }
+  const [managedClient, helper] = files.managed
+  return { builds, server: files.server[0], phone: files.phone[0], keys: files.keys[0], client: managed ? managedClient : join(client, 'target/package/mousse-spaces-client'), helper }
 }
 
 const GiB = 2 ** 30
@@ -125,7 +134,7 @@ async function build({ parts, phone: given }) {
     if (!env.JAVA_HOME) throw new Missing('JAVA_HOME must name a JDK 21')
     env.PATH = `${join(env.JAVA_HOME, 'bin')}:${env.PATH}`
   }
-  const make = { desktop, server, phone: phoneApp, keys }
+  const make = { desktop, server, phone: phoneApp, keys, managed }
   for (const part of parts) {
     const started = Date.now()
     process.stdout.write(`${part} ... `)
@@ -164,6 +173,32 @@ async function server({ env, log }) {
   await tool('cargo', ['build', '--release', '--locked', '-p', 'mousse-spaces', '--target', 'x86_64-unknown-linux-gnu', '--target-dir', target], { cwd: source, env, log })
   copyFileSync(join(target, 'x86_64-unknown-linux-gnu/release/mousse-spaces'), files.server[0])
   return { ...(await revision(source)), sources: await sourcesIn(join(client, 'source')) }
+}
+
+/**
+ * Debug builds of the two programs through which the desktop app reaches Plus and a hosted server: the same sources as
+ * the release builds. Only a debug build takes a Plus on this computer without a certificate (mousse-net
+ * `check_plus_url`) and a root certificate of one's own for a hosted server (mousse-spaces-client `hostedRoots`).
+ */
+async function managed({ env, log }) {
+  const source = join(client, 'source/mousse-spaces')
+  if (!existsSync(source)) throw new Missing('prepare desktop first: it fetches the Spaces sources')
+  const target = join(client, 'target/cargo')
+  await tool('cargo', ['build', '--locked', '-p', 'mousse-spaces-client', '--target', 'x86_64-unknown-linux-gnu', '--target-dir', target], { cwd: source, env, log })
+  mkdirSync(join(folder, 'managed'), { recursive: true })
+  copyFileSync(join(target, 'x86_64-unknown-linux-gnu/debug/mousse-spaces-client'), files.managed[0])
+
+  const engine = join(folder, 'managed/mousse-net')
+  const commit = enginePin()
+  if (!existsSync(join(engine, '.git'))) await tool('git', ['init', '-q', engine], { env, log })
+  const git = (...args) => tool('git', ['-C', engine, ...args], { env, log })
+  await git('fetch', '-q', process.env.MOUSSE_NET_REPO || 'https://github.com/mousse-agent/mousse-net.git', commit)
+  await git('checkout', '-q', '--detach', commit)
+  const { changed } = await revision(engine)
+  if (changed) throw new Failed(`${engine} has changes of its own`)
+  await tool('cargo', ['build', '--locked', '-p', 'mousse-helper', '--target-dir', join(folder, 'managed/cargo')], { cwd: engine, env, log })
+  copyFileSync(join(folder, 'managed/cargo/debug/mousse-helper'), files.managed[1])
+  return { ...(await revision(source)), sources: await sourcesIn(join(client, 'source')), helper: commit }
 }
 
 async function phoneApp({ env, phone, log }) {

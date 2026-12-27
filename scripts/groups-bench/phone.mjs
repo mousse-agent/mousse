@@ -1,8 +1,10 @@
 // The real debug APK on an emulator this run starts and ends, used through its screen: taps and typed keys in, what
 // Android's accessibility tree says is on screen out.
 import { existsSync, writeFileSync } from 'node:fs'
+import { get } from 'node:http'
 import { join } from 'node:path'
-import { announce, Failed, listens, Missing, own, plainEnv, portFree, run, sleep, turn, until } from './lib.mjs'
+import WebSocket from 'ws'
+import { announce, Failed, listens, Missing, own, plainEnv, portFree, run, sleep, turn, until, within } from './lib.mjs'
 
 const APP = 'com.ryspa.mousse.client'
 const KEYS = 'com.ryspa.mousse.benchkeys'
@@ -48,7 +50,40 @@ export function readChat(nodes) {
   }))
 }
 
+/** Runs `expression` in the page behind a WebView's DevTools `socket`, and gives what it is. */
+async function evaluate(socket, expression) {
+  const pages = await within(
+    new Promise((done, fail) =>
+      get({ socketPath: socket, path: '/json', headers: { host: 'localhost' }, agent: false }, (answer) => {
+        let text = ''
+        answer.on('data', (part) => (text += part)).once('end', () => done(text)).once('error', fail)
+      }).once('error', fail)
+    ),
+    10_000
+  )
+  const page = JSON.parse(pages ?? '[]').find((one) => one.type === 'page')
+  if (!page) throw new Error('the page of the phone app is not open yet')
+  const tools = new WebSocket(`ws+unix:${socket}:/devtools/page/${page.id}`)
+  try {
+    const answer = await within(
+      new Promise((done, fail) => {
+        tools.once('error', fail).once('open', () => tools.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } })))
+        tools.on('message', (data) => done(JSON.parse(data)))
+      }),
+      10_000
+    )
+    if (!answer?.result || answer.result.exceptionDetails) throw new Error('the page of the phone app gave no answer')
+    return answer.result.result.value
+  } finally {
+    tools.terminate()
+  }
+}
+
 export class Phone {
+  device = 'phone'
+  called = 'The phone'
+  seenBy = 'phone screen'
+
   /** `tools`: what reaches the computer around it; the tests give their own. */
   constructor({ sdk, avd, run: id, home, log, tools }) {
     Object.assign(this, { sdk, avd, log, id: 'groups-bench-' + id })
@@ -168,10 +203,14 @@ export class Phone {
     this.android = (await this.shell('getprop ro.build.version.release')).trim()
   }
 
-  /** The app with no data of an earlier use, and a device key in its Keystore. Gives the key's public half. */
-  async install({ app, keys }) {
+  /** The app with no data of an earlier use. */
+  async install(app) {
     for (const name of [APP, KEYS]) if ((await this.shell(`pm list packages ${name}`)).includes(name)) await this.adb(['uninstall', name])
     await this.adb(['install', app], { timeout: 180_000 })
+  }
+
+  /** A device key in the app's Keystore. Gives its public half. */
+  async makeKey(keys) {
     await this.adb(['install', '-t', keys])
     const said = await this.shell(`am instrument -w -r -e alias ${KEY_ALIAS} ${KEYS}/.MakeKey`)
     await this.adb(['uninstall', KEYS])
@@ -189,12 +228,12 @@ export class Phone {
     }
     await this.adb(['shell', '-T', `run-as ${APP} sh -c 'umask 077; mkdir -p no_backup/mousse-groups; cat > no_backup/mousse-groups/profile.json'`], { input: JSON.stringify(profile) })
     this.port = server.port
-    await this.connect()
+    await this.reach(this.port)
   }
 
-  /** The phone's own loopback reaches the server's port on this computer, or no longer does. */
-  connect() {
-    return this.adb(['reverse', `tcp:${this.port}`, `tcp:${this.port}`])
+  /** The phone's own loopback reaches this port of this computer, or no longer does. */
+  reach(port) {
+    return this.adb(['reverse', `tcp:${port}`, `tcp:${port}`])
   }
   disconnect() {
     return this.adb(['reverse', '--remove', `tcp:${this.port}`])
@@ -213,6 +252,55 @@ export class Phone {
   }
   closeApp() {
     return this.shell(`am force-stop ${APP}`)
+  }
+
+  /** From here on no name of the internet leads anywhere for the phone: it asks for each at a place that is not there. */
+  async cutNames() {
+    await this.shell('settings put global private_dns_specifier nowhere.invalid; settings put global private_dns_mode hostname')
+    await until('the phone finds no name of the internet', 20_000, async () => /unknown host/i.test(await this.shell('ping -c 1 -W 1 example.com 2>&1; true')) || undefined)
+  }
+
+  /**
+   * Sets the Mousse Plus that the app signs in to, where the app's own setting keeps it. The setting itself takes only
+   * https addresses. It goes through the page's DevTools, on a socket in the run's folder.
+   */
+  async usePlus(url) {
+    const pid = await until('the phone app runs', 20_000, async () => /^\d+/.exec(await this.shell(`pidof ${APP}; true`))?.[0])
+    const socket = join(this.privateEnv.TMPDIR, 'webview.sock')
+    await this.adb(['forward', 'localfilesystem:' + socket, 'localabstract:webview_devtools_remote_' + pid])
+    // The page reads it when it starts, so the one that is there now is loaded anew.
+    const [name, value] = ['mousse.plus.address', url].map((text) => JSON.stringify(text))
+    await until('the phone app takes the address of the Plus stand-in', 30_000, async () => {
+      if (await evaluate(socket, `!globalThis.beforeAddress && localStorage.getItem(${name}) === ${value}`)) return true
+      await evaluate(socket, `globalThis.beforeAddress = true; localStorage.setItem(${name}, ${value}); location.reload()`)
+    })
+    await this.adb(['forward', '--remove', 'localfilesystem:' + socket])
+  }
+
+  /** Signs in through the app's own screens. `approve` gets the code it shows, for the website that would ask for it. */
+  async signIn(approve) {
+    await this.tap('Sign in with Mousse ID')
+    await approve(await until('the phone shows its sign-in code', 40_000, async () => (await this.screen()).map((node) => node.name).find((name) => /^[B-Z]{4}-?[B-Z]{4}$/.test(name))))
+    await until('the phone is signed in', 40_000, async () => (await this.screen()).some((node) => node.name === 'Signed in to Mousse ID') || undefined)
+    await this.tap('Continue')
+  }
+
+  /**
+   * What the app says of a hosted Group that it lists but does not open, `space` being its ID there. It has never been
+   * inside, so it knows no name and shows the start of that ID.
+   */
+  async refusedGroup(space) {
+    const name = 'Group ' + space.slice(0, 6)
+    const row = await until('the phone lists the Group as out of reach', 60_000, async () => {
+      const screen = await this.screen()
+      const has = (label) => screen.some((node) => node.name === label)
+      // After its first sign-in the app shows what is new in it.
+      if (has("What's new in Mousse")) await this.tap('Close')
+      else if (!screen.some((node) => node.kind === 'TextView' && node.name === 'Groups')) await this.tap('Groups')
+      return screen.find((node) => node.name.startsWith(`Group info for ${name}, not reachable right now`))
+    })
+    await this.tap(row.name)
+    return until('the phone says why', 20_000, async () => (await this.screen()).map((node) => node.name).find((words) => words.startsWith(name + ' can’t be opened right now. ')))
   }
 
   async openChannel(channel) {

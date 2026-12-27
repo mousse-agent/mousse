@@ -1,12 +1,12 @@
 // The real built desktop app, headless, used through its own window: real pointer and keyboard events in, what the
 // chat shows out.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { Failed, own, plainEnv, until, within } from './lib.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const electron = join(root, 'node_modules/electron/dist/electron')
-const entry = join(root, 'scripts/groups-bench/desktop-main.mjs')
+const ENTRY = 'scripts/groups-bench/desktop-main.mjs'
 
 // What the open chat shows, read from the page. Only rows a person can see count. A row names its sender when it starts
 // a run of theirs; `sender` is carried over the rest of the run, as a reader does. `waiting`: it shows the clock of a
@@ -27,9 +27,14 @@ const TRANSCRIPT = `(() => {
 })()`
 
 export class Desktop {
-  /** `home`: the run's own folder for this app. Nothing of the person's own Mousse is read or written. */
-  constructor({ home, log }) {
+  /**
+   * `home`: the run's own folder for this app. Nothing of the person's own Mousse is read or written. `managed`: the
+   * debug builds of its networking helper and Groups client, for a managed server instead of a private one.
+   */
+  constructor({ home, log, managed }) {
     this.home = home
+    this.managed = managed
+    this.root = managed ? join(home, 'app') : root
     this.data = join(home, 'mousse')
     this.log = log
     mkdirSync(join(home, 'tmp'), { recursive: true, mode: 0o700 })
@@ -43,7 +48,30 @@ export class Desktop {
       MOUSSE_ARTIFACT_ROOT: join(this.data, 'artifacts'),
       MOUSSE_DISABLE_UPDATES: '1',
       // The app must find no desktop session of the person's.
-      DBUS_SESSION_BUS_ADDRESS: 'disabled:'
+      DBUS_SESSION_BUS_ADDRESS: 'disabled:',
+      ...(managed && {
+        MOUSSE_NET_HELPER: managed.helper,
+        // There is no keystore without a desktop session: the helper's key is a file in the run's folder.
+        MOUSSE_NET_ENGINE_INSECURE_FILE_KEY: '1',
+        MOUSSE_NET_QUIC: '0'
+      })
+    }
+  }
+
+  /**
+   * Before its first start for a managed server: the Plus it signs in to, and the built app in the run's own folder with
+   * the debug Groups client in the client's place. The app only starts the client that belongs to its own checkout.
+   * Everything else is the same files.
+   */
+  usePlus(url) {
+    this.env.MOUSSE_NET_PLUS_URL = url
+    const copy = this.root
+    cpSync(join(root, 'out'), join(copy, 'out'), { recursive: true })
+    symlinkSync(join(root, 'node_modules'), join(copy, 'node_modules'))
+    const clients = 'native/spaces-client/target/package/mousse-spaces-client'
+    for (const [name, from] of [['package.json', join(root, 'package.json')], [ENTRY, join(root, ENTRY)], [clients, this.managed.client]]) {
+      mkdirSync(dirname(join(copy, name)), { recursive: true })
+      copyFileSync(from, join(copy, name))
     }
   }
 
@@ -53,8 +81,10 @@ export class Desktop {
    * own child from its first moment on, and the app finds it running.
    */
   async startService() {
+    // Without an address of its own the app would go to the real Mousse Plus.
+    if (this.managed && !this.env.MOUSSE_NET_PLUS_URL) throw new Failed('the desktop app was not told of the Plus stand-in')
     let said = ''
-    this.service = own(electron, [entry, '--cli', '--ozone-platform=headless', 'service', 'run', '--home', this.data], { cwd: root, env: { ...this.env, MOUSSE_CLI: '1' }, log: (text) => ((said += text), this.log(text)) })
+    this.service = own(electron, [join(this.root, ENTRY), '--cli', '--ozone-platform=headless', ...(this.managed ? ['--password-store=basic'] : []), 'service', 'run', '--home', this.data], { cwd: this.root, env: { ...this.env, MOUSSE_CLI: '1' }, log: (text) => ((said += text), this.log(text)) })
     await until('the desktop service starts', 45_000, () => {
       if (said.includes('MMS running')) return true
       if (!this.service.running()) throw new Failed('the desktop service ended while starting')
@@ -75,8 +105,8 @@ export class Desktop {
     await this.startService()
     this.waiting = new Map()
     this.next = 0
-    this.app = own(electron, [entry, '--ozone-platform=headless', '--ozone-override-screen-size=1280,860', '--password-store=basic'], {
-      cwd: root,
+    this.app = own(electron, [join(this.root, ENTRY), '--ozone-platform=headless', '--ozone-override-screen-size=1280,860', '--password-store=basic'], {
+      cwd: this.root,
       // The app's own switch for a service that somebody else runs: it connects to that one and never starts another.
       env: { ...this.env, MOUSSE_DEV_MANAGED_DAEMON: '1' },
       log: this.log,
@@ -137,23 +167,83 @@ export class Desktop {
     return this.js(`[...document.querySelectorAll('button,a,[role="tab"]')].some((x) => (x.getAttribute('aria-label') ?? x.textContent.trim()) === ${JSON.stringify(label)} && x.checkVisibility())`)
   }
 
-  /** From the first window of a new home to the channel, as a person gets there. */
-  async openChannel(group, channel) {
+  /** From the first window of a new home to the list of chats, as a person gets there. */
+  async enter() {
     // The setup screen comes a moment after the window, over what is there already.
     await this.click('Skip setup')
     await until('the setup screen closes on the desktop', 20_000, async () => ((await this.has('Skip setup')) ? undefined : true))
     await this.click('Chats')
+  }
+
+  /** Types into the visible text field of that name. */
+  async fill(label, text) {
+    await until(`"${label}" can be filled in on the desktop`, 30_000, async () => (await this.js(`(() => {
+      const field = [...document.querySelectorAll('input[aria-label=${JSON.stringify(label)}]')].find((x) => x.checkVisibility() && !x.disabled)
+      field?.focus()
+      return !!field && document.activeElement === field
+    })()`)) || undefined)
+    await this.send('Input.insertText', { text })
+  }
+
+  /** What a visible text field holds, or undefined while there is none of that name. */
+  field(label) {
+    return this.js(`[...document.querySelectorAll('input[aria-label=${JSON.stringify(label)}]')].find((x) => x.checkVisibility())?.value`)
+  }
+
+  async press(key, code) {
+    for (const type of ['keyDown', 'keyUp']) await this.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, ...(type === 'keyDown' && key === 'Enter' ? { text: '\r' } : {}) })
+  }
+
+  /** The person's name in Settings, which is also theirs in a Group they make. */
+  async giveName(name) {
+    await this.click('Settings')
+    await this.fill('What bots call you', name)
+    await this.press('Enter', 13)
+    await until('the name is saved on the desktop', 10_000, async () => ((await this.field('What bots call you')) === name ? true : undefined))
+    await this.click('Back')
+  }
+
+  async openChannel(group, channel) {
     await until(`${group} is listed on the desktop`, 30_000, async () => ((await this.has('Expand ' + group)) || (await this.has('Collapse ' + group))) || undefined)
     if (await this.has('Expand ' + group)) await this.click('Expand ' + group)
     await this.click('Open #' + channel)
     await until('the channel opens on the desktop', 20_000, async () => (await this.transcript()) ?? undefined)
   }
 
+  /**
+   * Makes a Group on Mousse's own server through the app's dialogs, signing in on the way: `approve` is what the person
+   * does with the waiting sign-in on the website. Gives the invite link that the app then shows.
+   */
+  async makeHostedGroup(name, approve) {
+    await this.click('Create or Join')
+    // The dialog opens on its other side.
+    await this.click('Create a Group')
+    await this.click('Turn on networking')
+    await this.fill('Group name', name)
+    await this.click('Create Group')
+    await this.click('Continue in browser')
+    await approve()
+    const link = await until('the desktop shows an invite link', 60_000, async () => (await this.field('Invite link')) || undefined)
+    await this.click('Done')
+    return link
+  }
+
+  /** Lets somebody in who asked with the invite link, if the app shows the same code as they see. */
+  async letIn(name, comparison) {
+    await this.click('Channel info')
+    await this.click('Group info')
+    const shown = await until(`the desktop shows that ${name} asks to join`, 30_000, async () => (await this.js(`document.querySelector('.group-request-code')?.textContent`)) || undefined)
+    if (shown.replace(/^Code|\s/g, '') !== comparison) throw new Failed('the desktop shows another code than the one who asks to join')
+    await this.click('Approve ' + name)
+    await until(`the desktop has let ${name} in`, 30_000, async () => ((await this.has('Approve ' + name)) ? undefined : true))
+    await this.click('Close Group info')
+  }
+
   async write(channel, text) {
     await this.click('Message #' + channel)
     await this.send('Input.insertText', { text })
     await until('the words are in the box', 5000, async () => (await this.js(`document.activeElement?.value === ${JSON.stringify(text)}`)) || undefined)
-    for (const type of ['keyDown', 'keyUp']) await this.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) })
+    await this.press('Enter', 13)
   }
 
   /** The rows of the open chat, or null while none is open. */

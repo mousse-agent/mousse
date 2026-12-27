@@ -31,11 +31,12 @@ export class Server {
     return this.cli('keygen', file)
   }
 
-  async prepare() {
+  /** `host`: how the clients call it, as its certificate says. */
+  async prepare(host = 'IP:127.0.0.1') {
     const openssl = (...args) => run('/usr/bin/openssl', args, { cwd: this.folder, env: plainEnv() })
-    writeFileSync(this.file('leaf.ext'), 'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n')
+    writeFileSync(this.file('leaf.ext'), `subjectAltName=${host}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n`)
     await openssl('req', '-x509', ...EC, '-keyout', 'ca.key', '-out', 'ca.pem', '-days', '2', '-subj', '/CN=groups-bench', '-addext', 'basicConstraints=critical,CA:TRUE')
-    await openssl('req', ...EC, '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', '/CN=127.0.0.1')
+    await openssl('req', ...EC, '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', '/CN=groups-bench server')
     await openssl('x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-extfile', 'leaf.ext', '-days', '2', '-out', 'leaf.pem')
     await openssl('pkcs8', '-topk8', '-nocrypt', '-in', 'leaf.key', '-outform', 'der', '-out', 'leaf.p8')
     const leaf = new X509Certificate(readFileSync(this.file('leaf.pem')))
@@ -43,7 +44,6 @@ export class Server {
     this.ca = new X509Certificate(readFileSync(this.file('ca.pem'))).raw
     this.spki = createHash('sha256').update(leaf.publicKey.export({ type: 'spki', format: 'der' })).digest('hex')
     this.key = await this.keygen('server.key')
-    this.creator = await this.keygen('creator.key')
     this.address = `127.0.0.1:${(this.port = await freePort())}`
   }
 
@@ -65,11 +65,23 @@ export class Server {
     writeFileSync(join(folder, 'profile.json'), JSON.stringify({ version: 1, profileId, address: this.address, serverKey: this.key, spki: this.spki, groups }), { mode: 0o600 })
   }
 
+  /** How it is started: with its files, for the one person who may make Groups. */
+  async command() {
+    this.creator ??= await this.keygen('creator.key')
+    return ['serve', this.data, this.address, ...this.files(), this.creator]
+  }
+  files() {
+    return ['leaf.der', 'leaf.p8', 'server.key'].map((name) => this.file(name))
+  }
+
+  running() {
+    return !!this.process?.running()
+  }
+
   async start() {
-    const files = ['leaf.der', 'leaf.p8', 'server.key'].map((name) => this.file(name))
-    this.process = own(this.binary, ['serve', this.data, this.address, ...files, this.creator], { cwd: this.folder, env: plainEnv(), log: this.log })
+    this.process = own(this.binary, await this.command(), { cwd: this.folder, env: { ...plainEnv(), ...this.env }, log: this.log })
     await until('the server listens', 20_000, () => {
-      if (!this.process.running()) throw new Failed('the server ended while starting')
+      if (!this.running()) throw new Failed('the server ended while starting')
       return new Promise((done) => {
         const socket = connect(this.port, '127.0.0.1', () => (socket.destroy(), done(true)))
         socket.once('error', () => done(undefined))

@@ -6,13 +6,15 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, join, relative } from 'node:path'
 import { needSpace, preparedBuilds, revision, root, withBuilds, work } from './builds.mjs'
 import { Desktop } from './desktop.mjs'
-import { addDevice, NativeDevice } from './device.mjs'
 import { checkCancelled, Failed, Missing, plainEnv, run as call } from './lib.mjs'
+import { ManagedServer } from './managed.mjs'
 import { findSdk, Phone } from './phone.mjs'
+import { Plus } from './plus.mjs'
 import { readRecord } from './record.mjs'
-import { CHANNEL, conversation, FAULTS, GROUP } from './scenario.mjs'
+import { conversation, FAULTS } from './scenario.mjs'
 import { Server } from './server.mjs'
 import { outcome, session } from './session.mjs'
+import { managedGroup, privateGroup } from './setup.mjs'
 
 /** A run that takes longer than this has hung somewhere no step noticed. */
 const LONGEST = 12 * 60_000
@@ -27,8 +29,8 @@ export function redact(text, folder) {
     .replace(/[0-9a-f]{40,}|[\w+/]{60,}={0,2}/gi, '<long value>')
 }
 
-async function prerequisites({ avd }) {
-  const builds = preparedBuilds()
+async function prerequisites({ avd, managed }) {
+  const builds = preparedBuilds({ managed })
   const sdk = findSdk()
   for (const file of ['/dev/kvm', '/usr/bin/openssl', '/usr/bin/setpriv']) if (!existsSync(file)) throw new Missing(`${file} was not found`)
   // For the run's folder, and for the emulator's throwaway layer beside its AVD.
@@ -41,14 +43,57 @@ async function prerequisites({ avd }) {
   return { ...builds, sdk, avd: avd ?? avds[0] }
 }
 
-export function runBench({ fault, avd }) {
-  if (fault !== undefined && !Object.hasOwn(FAULTS, fault)) throw new Missing(`--fault takes ${Object.keys(FAULTS).join(' or ')}`)
+/** `managed`: against the managed server with the Plus stand-in, not a private one. */
+export function runBench({ fault, avd, managed = false }) {
+  const possible = Object.keys(FAULTS).filter((name) => FAULTS[name].on.includes(managed ? 'managed' : 'private'))
+  if (fault !== undefined && !possible.includes(fault)) throw new Missing(`--fault takes ${possible.join(' or ')} on a ${managed ? 'managed' : 'private'} server`)
   // From before the builds are checked until everything that uses them is gone.
-  return withBuilds('use', () => bench({ fault, avd }))
+  return withBuilds('use', () => bench({ fault, avd, managed }))
 }
 
-async function bench({ fault, avd }) {
-  const needs = await prerequisites({ avd })
+/** Who was in the run, and with what. A place without an app says so. */
+const PEOPLE = {
+  private: { Mina: ['desktop app', 'second device: native client, no app'], Jo: ['Android debug app'] },
+  managed: { Mina: ['desktop app', 'second device: native client, no app'], Jo: ['native client, no app', 'Android debug app: only signs in and finds the Group'] }
+}
+
+/**
+ * What passed through which program on the managed server, counted where it arrived and not where it was sent: requests
+ * and passes at the Plus stand-in, messages in the server's own files by the key that signed them.
+ */
+export function pathsOf({ plus, record, members }) {
+  const count = (names) => Object.fromEntries([...new Set(names)].sort().map((name) => [name, names.filter((one) => one === name).length]))
+  return [...plus.endpoints.values()].map(({ name }) => {
+    const passes = plus.passes.filter(({ to }) => to === name)
+    const keys = new Set(passes.map(({ deviceKey }) => deviceKey))
+    return {
+      device: name,
+      requestsToPlus: count(plus.requests.filter(({ from }) => from === name).map(({ path }) => path)),
+      passes: count(passes.map(({ purpose, over }) => `${purpose}, asked for by ${over === 'http' ? 'the app' : 'the bench'}`)),
+      serverStartsWithPass: new Set(passes.map(({ boot }) => boot)).size,
+      deviceInGroup: members.some((key) => keys.has(key)),
+      messagesSigned: record.filter(({ device }) => keys.has(device)).length
+    }
+  })
+}
+
+/** The desktop app has to have used the managed server itself, before and after its restart, and the phone app not at all. */
+export function checkPaths(paths) {
+  const of = (name) => paths.find(({ device }) => device === name)
+  const [desktop, phone] = ['desktop app', 'phone app'].map(of)
+  const problems = []
+  const byApp = (row) => Object.keys(row?.passes ?? {}).length > 0 && Object.keys(row.passes).every((name) => name.endsWith('by the app'))
+  if (!byApp(desktop) || !desktop.passes['initialize, asked for by the app']) problems.push('the desktop app did not make the Group with a pass of its own')
+  if (!(desktop?.serverStartsWithPass >= 2)) problems.push('the desktop app got no pass for the second start of the server')
+  if (!desktop?.deviceInGroup || !desktop.messagesSigned) problems.push('no message in the server is signed by the key of the desktop app')
+  if (!byApp(phone)) problems.push('the phone app asked for no pass itself')
+  if (phone?.deviceInGroup || phone?.messagesSigned) problems.push('the phone app was on the managed server, which this bench does not expect')
+  if (problems.length) throw new Failed(problems.join('; '))
+}
+
+async function bench({ fault, avd, managed }) {
+  const kind = managed ? 'managed' : 'private'
+  const needs = await prerequisites({ avd, managed })
   const id = randomBytes(3).toString('hex')
   const started = new Date()
   const tested = { bench: await revision(root), ...needs.builds }
@@ -58,19 +103,19 @@ async function bench({ fault, avd }) {
   const out = join(work, 'runs', `${started.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${id}`)
   mkdirSync(out, { recursive: true })
   const folder = mkdtempSync(join(tmpdir(), `groups-bench-${id}-`))
-  const place = (name) => (mkdirSync(join(folder, name), { mode: 0o700 }), join(folder, name))
+  const place = (name) => (mkdirSync(join(folder, name), { recursive: true, mode: 0o700 }), join(folder, name))
   const logs = { server: '', desktop: '', emulator: '' }
   const logTo = (name) => (text) => (logs[name] += text)
 
   const report = {
-    version: 1, run: id, result: 'failed', fault: fault ?? null, started: started.toISOString(), seconds: 0,
+    version: 2, run: id, server: kind, result: 'failed', fault: fault ?? null, started: started.toISOString(), seconds: 0,
     problem: null, messages: null,
     tested, android: { avd: needs.avd, version: null },
-    people: { Mina: ['desktop app', 'second device: native client, no app'], Jo: ['Android debug app'] },
+    people: PEOPLE[kind], ...(managed && { connections: {}, paths: [] }),
     steps: [], record: [], cleanedUp: false
   }
   const say = (line) => console.log(line)
-  say(`Groups bench ${id}${fault ? `, with a fault: ${FAULTS[fault]}` : ''}`)
+  say(`Groups bench ${id}, ${kind} server${fault ? `, with a fault: ${FAULTS[fault].what}` : ''}`)
 
   /** Runs one step and reports it: what it was, how it was seen, how long it took and what was there. */
   async function step(name, seenBy, act) {
@@ -96,10 +141,12 @@ async function bench({ fault, avd }) {
     }
   }
 
-  const server = new Server({ binary: needs.server, folder: place('server'), log: logTo('server') })
-  const desktop = new Desktop({ home: place('desktop'), log: logTo('desktop') })
-  const phone = new Phone({ sdk: needs.sdk, avd: needs.avd, run: id, home: place('phone'), log: logTo('emulator') })
-  let tablet
+  // Everything the run starts, by what it is. The setup adds the devices that have no app.
+  const up = { plus: managed ? new Plus({ people: ['Mina', 'Jo'] }) : undefined }
+  up.server = new (managed ? ManagedServer : Server)({ binary: needs.server, folder: place('server'), log: logTo('server') })
+  up.desktop = new Desktop({ home: place('desktop'), log: logTo('desktop'), managed: managed && { client: needs.client, helper: needs.helper } })
+  up.phone = new Phone({ sdk: needs.sdk, avd: needs.avd, run: id, home: place('phone'), log: logTo('emulator') })
+  const { server, desktop, phone, plus } = up
   let pictures = 0
   const picture = async (name, of = ['desktop', 'phone']) => {
     const file = (from) => join(out, `${pictures}-${name}-${from}.png`)
@@ -109,46 +156,14 @@ async function bench({ fault, avd }) {
   }
 
   async function whole() {
-    const profileId = () => randomBytes(16).toString('hex')
-    let minaFolder, jo, group
-    await step('The server gets its keys and certificate', 'bench', () => server.prepare())
-    // The slow starts, side by side.
-    const starts = await Promise.allSettled([
-      step('The desktop app makes its profile', 'bench', async () => void (minaFolder = await desktop.makeProfile())),
-      step('An emulator of its own starts, with the phone app', 'bench', async () => {
-        await phone.start()
-        report.android.version = phone.android
-        jo = await phone.install({ app: needs.phone, keys: needs.keys })
-      })
-    ])
-    for (const start of starts) if (start.status === 'rejected') throw start.reason
-    const devices = { phone: jo }
-    await step('Mina makes the Group and lets Jo in', 'server command line', async () => {
-      devices.desktop = await server.keygen('mina.key')
-      group = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: jo })
-      server.provision(minaFolder, { profileId: profileId(), groups: [group.group], keys: { [group.group]: 'mina.key' } })
-      await phone.provision({ server, profileId: profileId(), group: group.group, publicKey: jo })
-      server.provision(place('tablet'), { profileId: profileId(), groups: [] })
-      await server.start()
-    })
-    await step("Mina's second device joins, approved from the first", 'native client', async () => {
-      const first = new NativeDevice({ binary: needs.client, folder: minaFolder })
-      try {
-        tablet = new NativeDevice({ binary: needs.client, folder: join(folder, 'tablet') })
-        await addDevice({ approver: first, added: tablet })
-      } finally {
-        // The desktop app opens this folder next, and only one client may have it.
-        await first.stop()
-      }
-      devices['second device'] = server.devicesOf(group).find((key) => key !== devices.desktop && key !== jo)
-    })
-    if (fault === 'lost-history') {
-      await server.stop()
-      server.keepCopy()
-      await server.start()
+    const { group, jo, devices } = await (managed ? managedGroup : privateGroup)({ up, step, needs, place, fault, connections: report.connections, started: () => (report.android.version = phone.android) })
+    const record = () => readRecord(server.data, group.group, group.general)
+    try {
+      report.messages = await conversation({ server, plus, desktop, jo, tablet: up.tablet, devices, run: id, fault, step, picture, record })
+    } finally {
+      if (managed) report.paths = pathsOf({ plus, record: record(), members: server.devicesOf(group) })
     }
-    await step('The desktop app starts', 'desktop screen', () => desktop.start())
-    report.messages = await conversation({ server, desktop, phone, tablet, devices, run: id, fault, step, picture, record: () => readRecord(server.data, group.group, group.general) })
+    if (managed) await step('Each app went the way the report says', 'server record', () => checkPaths(report.paths))
     const crashes = await phone.crashes()
     if (crashes) throw new Failed('the phone app crashed: ' + crashes.split('\n').find((line) => /Exception|signal/.test(line)))
   }
@@ -158,7 +173,14 @@ async function bench({ fault, avd }) {
     work: whole,
     longest: LONGEST,
     afterFailure: () => Promise.allSettled(['desktop', 'phone'].map((from) => picture('failed', [from]))),
-    cleanUp: { 'the second device': () => tablet?.stop(), 'the desktop app': () => desktop.stop(), 'the emulator': () => phone.stop(), 'the server': () => server.stop() }
+    cleanUp: {
+      'the second device': () => up.tablet?.stop(),
+      "Jo's native client": () => up.jo?.closeApp(),
+      'the desktop app': () => desktop.stop(),
+      'the emulator': () => phone.stop(),
+      'the server': () => server.stop(),
+      'the Plus stand-in': () => plus?.stop()
+    }
   })
   if (error && !(error instanceof Failed) && !(error instanceof Missing)) logs.bench = String(error.stack)
   try {
@@ -168,7 +190,7 @@ async function bench({ fault, avd }) {
   } catch (failed) {
     trouble.push(`the run's folder ${basename(folder)} could not be removed (${failed.code})`)
   }
-  Object.assign(report, outcome({ error, trouble: trouble.map((text) => redact(text, folder)), fault: FAULTS[fault] }))
+  Object.assign(report, outcome({ error, trouble: trouble.map((text) => redact(text, folder)), fault: FAULTS[fault]?.what }))
   report.problem &&= redact(report.problem, folder)
   report.seconds = Math.round((Date.now() - started) / 1000)
   for (const step of report.steps) if (step.problem) step.problem = redact(step.problem, folder)
@@ -176,6 +198,7 @@ async function bench({ fault, avd }) {
   writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n')
 
   say(report.result === 'passed' ? `PASSED in ${report.seconds} s: ${report.messages} messages, each once, in order, under its sender` : `${report.result.toUpperCase()}: ${report.problem}`)
+  if (managed && report.result === 'passed') say("The phone app only signed in and found the Group. Jo's messages went through a native client, not through an app.")
   say(`Report: ${relative(process.cwd(), join(out, 'report.json'))}`)
   return { passed: 0, failed: 1, 'not run': 2 }[report.result]
 }

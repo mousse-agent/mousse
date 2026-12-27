@@ -1,14 +1,17 @@
 # The Groups test bench
 
-One command runs the real desktop app and the real Android app against one private Spaces server on this computer, with two made-up people, and checks that what one writes reaches the other. It is package 4 of [the Groups plan](plans/groups-where-teams-work.md#9-the-work) and grows with it ([#4262](https://github.com/mousse-agent/mousse/issues/4262)). It is not part of the test suite and never runs by itself.
+One command runs the real desktop app and the real Android app against one Spaces server on this computer, with two made-up people, and checks that what one writes reaches the other. It is package 4 of [the Groups plan](plans/groups-where-teams-work.md#9-the-work) and grows with it ([#4262](https://github.com/mousse-agent/mousse/issues/4262)). It is not part of the test suite and never runs by itself.
 
 ```sh
-node scripts/groups-bench.mjs run
+node scripts/groups-bench.mjs run            # a private server, both apps
+node scripts/groups-bench.mjs run --managed  # the managed server, which the phone app cannot use here
 ```
 
 A run takes two to three minutes; about half of it is the emulator's start. It ends with status 0 when every check held, 1 when one failed, and 2 when nothing was tested because something is missing first.
 
 ## What a run does
+
+This is a run on a private server. [On the managed server](#on-the-managed-server) says what is different there.
 
 Mina has the desktop app and a second device. Jo has the phone app. The second device is the native Groups client alone, without an app around it.
 
@@ -36,7 +39,36 @@ The report says how each step was seen:
 | `phone screen` | Android's accessibility tree of the screen, used with taps and typed keys |
 | `native client` | The second device's answer. No app is involved |
 | `server record` | The server's database file, opened by the bench itself. It checks each author's signature, and that the device which signed is the one that sent. Read while the server runs, while it is stopped, after its restart and at the end |
+| `connections` | Managed runs only: the kernel's table of connections, for the programs the run started |
 | `server command line`, `bench` | Setting up, starting, stopping and faults |
+
+## On the managed server
+
+`run --managed` starts the same server program as a managed node, as Mousse's own servers run it. It takes nobody without a pass signed by its parent, Mousse Plus. A small stand-in for Plus (`scripts/groups-bench/plus.mjs`) runs inside the bench, on loopback only. No private server is started.
+
+**The phone app cannot use this server, so Jo's messages do not go through an app.** A native client has that seat, and the report calls it that. What passes through each app:
+
+| | Real, through the built app | Not real |
+|---|---|---|
+| Desktop app | Mina sets a name, turns on networking, signs in, makes the Group, invites, compares Jo's code and lets Jo in, all in the window. The app's own networking helper asks the stand-in for every pass, and its own Groups client connects to the server, writes and reads. After the server's restart it gets a new pass and connects by itself | The person's approval of the sign-in on the website |
+| Phone app | Jo signs in on the screen. The app makes its key, lists the Group and gets a pass for it. Then it refuses the server | The same approval. The bench also sets the address of the stand-in in the app's storage, as the app's own setting takes `https` addresses only |
+| Jo's native client, Mina's second device | Joining, writing and reading on the managed server, and a restart as a new process. No app is involved | The bench gets their passes from the stand-in, as an app would |
+
+The messages, the restart and the checks after each message are those of a run on a private server, with Jo's native client in place of the phone. The bench proves the ways in the table with these readings:
+
+- **Passes and keys.** The stand-in counts every request it got over HTTP and every pass it gave, by the device that signed in. The server's record says which key signed each message. The desktop app must have made the Group with a pass it asked for itself, have a pass for both starts of the server, and have signed messages there with the same key. The phone app must have asked for a pass itself, and its key must not be in the Group. All this is in `paths` in the report.
+- **Connections.** Once the phone has refused, the kernel's table must show the desktop app's Groups client connected to the server, and nothing from the phone.
+- **A control.** A native client without the run's root certificate must refuse the server with the same words as the phone app. The others have that certificate and get the same kind of pass.
+
+### Why the phone app stops there
+
+A managed server must prove itself with a certificate. The phone app's Groups code opens hosted Groups with public root certificates only (`hosted_session` in mousse-client's `native/mousse-phone-net/src/spaces.rs`) and refuses an address on this computer unless it was given a root of its own. The library has such a setting for debug builds, but the phone app never uses it. Installing a certificate in Android does not help, since the public roots are compiled in. A real run on the phone needs either a small debug-only setting in the phone app or a test server with a public name and certificate. The bench does neither, and it does not loosen the check. If the phone app ever does get into the Group, the run fails and says that the bench must be changed.
+
+### What the stand-in is not
+
+It answers sign-in, the account, the list of Groups, and reserving, finding and passes. Passes last two minutes. Everything else (relays, the device directory, mail, change events) gets "not found". It has no plan limits beyond fixed numbers, never renews the server's lease, does not stop or move a server, and holds everything in memory. So a run says that the apps and the server work with passes, not that Mousse Plus gives the right ones.
+
+The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. A run has no system keyring, so the app keeps its made-up keys as plain files in the run's folder. The phone and the desktop window find no name of the internet during the run, and the desktop's networking helper is told only the stand-in's address. So a run does not reach the real Mousse Plus.
 
 ## Prepare
 
@@ -55,7 +87,7 @@ npm ci                                  # here, and in the mousse-client checkou
 node scripts/groups-bench.mjs prepare --phone ../mousse-client
 ```
 
-This builds the desktop app in this checkout's `out/`, the phone app in its own checkout, and the server and native client from the pinned Spaces commit, all with the Groups preview on. The results and their logs are in `.mousse-dev/groups-bench/builds`. `--only desktop` builds one part again. The Spaces sources come from GitHub; `MOUSSE_SPACES_REPO` and `MOUSSE_NET_REPO` can name local repositories for the desktop part.
+This builds the desktop app in this checkout's `out/`, the phone app in its own checkout, and the server and native client from the pinned Spaces commit, all with the Groups preview on. The results and their logs are in `.mousse-dev/groups-bench/builds`. `--only desktop` builds one part again. A managed run also needs `prepare --only managed`, after the desktop part: two debug builds, with the networking helper from the mousse-net commit in `native/net-helper/ENGINE_COMMIT`. The Spaces sources come from GitHub; `MOUSSE_SPACES_REPO` and `MOUSSE_NET_REPO` can name local repositories for the desktop part.
 
 `prepare` also makes a small test APK (`scripts/groups-bench/keymaker`). The phone app cannot make its own key for a private server yet, so this makes one inside the app's Android Keystore and says its public half.
 
@@ -63,7 +95,7 @@ This builds the desktop app in this checkout's `out/`, the phone app in its own 
 
 Each run leaves a folder in `.mousse-dev/groups-bench/runs`, named after its time and run:
 
-- `report.json`: `result` (`passed`, `failed` or `not run`), `problem`, the tested revisions with their hashes and the Spaces and Net commits in them, every step with its time and what was seen, and the server's record at the last reading. `cleanedUp` is `true`, or says what could not be taken down; a run like that never passes. In a revision, `changed` means the checkout had uncommitted files.
+- `report.json`: `server` (`private` or `managed`), `result` (`passed`, `failed` or `not run`), `problem`, the tested revisions with their hashes and the Spaces and Net commits in them, every step with its time and what was seen, and the server's record at the last reading. `cleanedUp` is `true`, or says what could not be taken down; a run like that never passes. In a revision, `changed` means the checkout had uncommitted files.
 - Pictures of both screens before the restart, while the server is away and at the end, or at the moment a check failed.
 - The logs of the server, the desktop app and the emulator. Keys, long secrets and your home folder's path are taken out.
 
@@ -71,10 +103,11 @@ A failed check names what was wrong, for example `on the phone: missing: "Messag
 
 ## See it fail
 
-A bench that cannot fail proves nothing. Two faults break something real, and the run must then end with status 1:
+A bench that cannot fail proves nothing. Three faults break something real, and the run must then end with status 1:
 
-- `run --fault phone-cut-off`: the phone cannot reach the server when the first message is sent. The phone's screen has to give it away.
-- `run --fault lost-history`: the server comes back with the files it had before the first message. The server's record has to give it away.
+- `run --fault phone-cut-off`, private only: the phone cannot reach the server when the first message is sent. The phone's screen has to give it away.
+- `run --fault lost-history`, with or without `--managed`: the server comes back with the files it had before the first message. The server's record has to give it away.
+- `run --managed --fault old-passes`: when the server starts again, Plus still gives passes for its earlier start. The server has to refuse them, so the desktop app must not get back in.
 
 If no check notices the fault, the run fails and says that.
 
@@ -96,8 +129,9 @@ If the bench itself is killed (`kill -9`), the server, the app with its service,
 ## What it does not show
 
 - **The phone has no live updates on a private server yet.** The bench opens the channel again to see what is new, as a person has to.
-- The Group and its people are made with the server's command line, not in the apps. Neither app can invite someone to a server on loopback.
+- On a private server the Group and its people are made with the server's command line, not in the apps. Neither app can invite someone to a server on loopback.
 - The app finds its background service running. That it can start the service itself is not shown.
 - The second device proves the server and the client library, not what an app shows.
 - Debug and unpackaged builds, one emulator, one computer. Nothing here says how it behaves on a real phone or network, on iOS, macOS or Windows, or how fast it is.
-- The managed (Plus) server, an interrupted send, a lost answer, several Groups at once and load are the next steps of [#4262](https://github.com/mousse-agent/mousse/issues/4262).
+- **The phone app's messages on the managed server** ([why](#why-the-phone-app-stops-there)), and Mousse Plus itself ([what the stand-in is not](#what-the-stand-in-is-not)).
+- An interrupted send, a lost answer, several Groups at once and load are the next steps of [#4262](https://github.com/mousse-agent/mousse/issues/4262).

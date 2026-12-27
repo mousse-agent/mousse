@@ -1,6 +1,6 @@
 // The entry Electron starts for the bench: the built app (`out/main/index.js`), unchanged, on a computer with no
 // display. Its background service starts through this same entry, as the app's own would.
-import { app, dialog, Tray, webContents } from 'electron'
+import { app, dialog, safeStorage, Tray, webContents } from 'electron'
 
 // A headless run has no notification area and no place for a native dialog: Electron would end when GTK draws one.
 Tray.prototype.setToolTip = () => {
@@ -11,9 +11,14 @@ for (const name of ['showErrorBox', 'showMessageBox', 'showMessageBoxSync'])
     console.error('native dialog:', name, JSON.stringify(args.filter((arg) => typeof arg === 'string' || arg?.message)))
     return name === 'showMessageBox' ? Promise.resolve({ response: 0, checkboxChecked: false }) : 0
   }
+// The app keeps its networking keys through the system's keyring, and a run has none. This is Electron's own way to do
+// without one: these made-up keys lie in the run's folder.
+if (process.env.MOUSSE_NET_HELPER) safeStorage.setUsePlainTextEncryption(true)
 app.disableHardwareAcceleration()
 app.commandLine.appendSwitch('disable-gpu')
 app.commandLine.appendSwitch('force-prefers-reduced-motion')
+// Chromium asks its maker's servers for this and that. A run needs nothing beyond this computer.
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1')
 
 // The bench uses the window through DevTools commands. They come over the pipe that only the parent process has, so no
 // port is opened that anybody else on this computer could use.

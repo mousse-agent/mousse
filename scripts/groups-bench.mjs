@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The Groups test bench: the real desktop and phone apps against one private Spaces server on this computer.
+// The Groups test bench: the real desktop and phone apps against one Spaces server on this computer.
 // docs/groups-bench.md says what it needs and what it proves.
 import { parseArgs } from 'node:util'
 import { Missing } from './groups-bench/lib.mjs'
@@ -7,8 +7,12 @@ import { Missing } from './groups-bench/lib.mjs'
 const USAGE = `Usage:
   node scripts/groups-bench.mjs prepare --phone <mousse-client checkout> [--only desktop,server,phone,keys]
       Builds the two apps and the server once, and again whenever one changed.
+  node scripts/groups-bench.mjs prepare --only managed
+      Builds what only a managed run needs, after the others.
   node scripts/groups-bench.mjs run [--fault phone-cut-off|lost-history] [--avd <name>]
       Two people write to each other from both apps, the server and the phone app restart, and they write again.
+  node scripts/groups-bench.mjs run --managed [--fault lost-history|old-passes] [--avd <name>]
+      The same on the managed server, with a stand-in for Mousse Plus. The phone app only signs in and finds the Group.
       --fault breaks one thing on purpose: the run must then fail and say what was missing.
 
 Exit status: 0 every check held, 1 a check failed, 2 nothing was tested (something is missing first).`
@@ -16,18 +20,18 @@ Exit status: 0 every check held, 1 a check failed, 2 nothing was tested (somethi
 async function main(argv) {
   let options
   try {
-    options = parseArgs({ args: argv, allowPositionals: true, options: { phone: { type: 'string' }, only: { type: 'string' }, fault: { type: 'string' }, avd: { type: 'string' }, help: { type: 'boolean' } } })
+    options = parseArgs({ args: argv, allowPositionals: true, options: { phone: { type: 'string' }, only: { type: 'string' }, fault: { type: 'string' }, avd: { type: 'string' }, managed: { type: 'boolean' }, help: { type: 'boolean' } } })
   } catch (error) {
     throw new Missing(`${error.message}\n\n${USAGE}`)
   }
   const { values, positionals } = options
   if (values.help) return console.log(USAGE)
-  const taken = new Map([['prepare', ['phone', 'only']], ['run', ['fault', 'avd']]]).get(positionals[0])
+  const taken = new Map([['prepare', ['phone', 'only']], ['run', ['fault', 'avd', 'managed']]]).get(positionals[0])
   if (!taken || positionals.length > 1 || Object.entries(values).some(([name, value]) => !taken.includes(name) || !value)) throw new Missing(USAGE)
   if (process.platform !== 'linux' || process.arch !== 'x64') throw new Missing('the bench runs on Linux on x86-64 only')
   if (positionals[0] === 'prepare') {
-    const { PARTS, prepare } = await import('./groups-bench/builds.mjs')
-    const parts = values.only?.split(',') ?? PARTS
+    const { ALWAYS, PARTS, prepare } = await import('./groups-bench/builds.mjs')
+    const parts = values.only?.split(',') ?? ALWAYS
     if (!parts.every((part) => PARTS.includes(part))) throw new Missing(`--only takes ${PARTS.join(', ')}`)
     return prepare({ parts, phone: values.phone })
   }
