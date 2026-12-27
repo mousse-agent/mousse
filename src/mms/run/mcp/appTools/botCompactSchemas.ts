@@ -60,7 +60,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     description: (_has, holds) => [
       // kind "subagent" on a run that holds subagents is `subagent_start`: their results come back to this turn, so it
       // waits for them; anywhere else it is the chat's work (`work_start`), which reports by itself.
-      ...(!holds('subagent_start') ? ['kind "subagent": start your own work beside the chat, with the whole task in brief (it sees your memory, not this chat). Its result comes back by itself, so never wait for it.'] : []),
+      ...(!holds('subagent_start') ? ['kind "subagent": start your own work beside the chat, with the whole task in brief (it sees your memory, not this chat). Its report goes directly to the chat, so never wait for it.'] : []),
       ...(holds('subagent_start') ? ['kind "subagent": start a subagent for one part of this job, with the whole task in brief; it returns its result to you. Before you report, wait for the ones you need (thread_wait) and stop the rest: one still running when you report is stopped.'] : []),
       lookUp('thread_create', 'kind "thread" (a thread in one of your owner\'s projects), models, slots, asks, retries or other computers')
     ].join(' '),

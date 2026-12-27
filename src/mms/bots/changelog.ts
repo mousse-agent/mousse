@@ -387,6 +387,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-27',
     text: "Separate requests in one local project thread now have independent runs, Stops and reports. Use the saved ask ID to continue a particular request, or asks_save for a new one there.",
     gone: [/another ask's first work there, joins/i, /first work waits unless the thread works for another ask/i]
+  },
+  {
+    id: 71,
+    date: '2026-12-27',
+    text: "Your owner sees work in progress and gets the report directly in chat. Use [SILENT] when the only news is that work started.",
+    gone: [/If a handoff was your only action, say in one line/i]
   }
 ]
 

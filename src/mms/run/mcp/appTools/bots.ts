@@ -228,7 +228,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_start',
-    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work, with the whole task in brief. Pass what is already known, the owner's constraints, what still needs doing, and what the final answer needs. Work sees your memory but not this chat. Separate asks can run at once. Check an uncertain start with its existing ask. The owner can see work in activity.",
+    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work, with the whole task in brief. Pass what is already known, the owner's constraints, what still needs doing, and what the final answer needs. Work sees your memory but not this chat. Separate asks can run at once. Check an uncertain start with its existing ask. Your owner sees progress in activity and the report in chat.",
     parameters: Type.Object({
       title: Type.String({ description: 'A few words the owner will recognise, like "Vacuum comparison".' }),
       brief: Type.String({ description: 'The whole task, standing on its own.' }),
@@ -1055,7 +1055,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
               ? `${started.replayed ? 'This work is already queued; nothing new was started. ' : ''}You start on it when there is room, after: ${started.ahead.join('; ')}. It appears in the activity view.`
               : started.replayed
                 ? 'This work is already in progress; nothing new was started. It appears in the activity view.'
-                : 'Work started beside the chat. Its result comes back to you when ready.'
+                : 'Work started. Its report goes directly to the chat.'
           const result = { ...withRunId(started), ...(launch ? { ask: launch.ask, attempt: launch.key } : {}), note: note + where }
           call.deps.activity?.onAppResult(call.activity, 'work_start', started)
           return json(result)

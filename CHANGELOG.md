@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Your bot can start work quietly and post the result directly in chat.
 - Your bot keeps a request open when a correction or a finding from related work still needs checking.
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
 - Your bot can handle separate requests in one project thread and stop or report on each one independently.
