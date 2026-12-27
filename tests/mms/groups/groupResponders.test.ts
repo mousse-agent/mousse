@@ -437,6 +437,131 @@ it('is the same bot when the answer to its registration was lost, also after a r
   expect(await stateOf(responders, botId)).toBe('ready')
 })
 
+it.each(['stale_revision', 'access_denied', 'unavailable'])('goes on with the bot it registered when adding it to the channel failed with %s', async (code) => {
+  group.before = (op) => {
+    if (op === 'groups.channels.update') throw no(code)
+  }
+  await expect(open().save(change())).rejects.toMatchObject({ code })
+  group.before = () => undefined
+  const responders = open()
+  const { botId } = await responders.save(change({ opId: 'op-9', instructions: 'Newer words' }))
+  expect([...group.bots.keys()]).toEqual([botId])
+  expect(group.help.botIds).toEqual([botId])
+  expect((await responders.list(place)).bots).toMatchObject([{ botId, state: 'ready', instructions: 'Newer words' }])
+})
+
+it.each([false, true])('knows both requests again when the first answer of each was lost (restarted: %s)', async (restarts) => {
+  let responders = open()
+  const again = () => {
+    if (restarts) (responders.stop(), (responders = open()))
+  }
+  group.after = (op) => {
+    if (op === 'groups.bots.register') throw no('unavailable')
+  }
+  const first = change()
+  await expect(responders.save(first)).rejects.toMatchObject({ code: 'unavailable' })
+  group.after = () => undefined
+  again()
+  const second = change({ opId: 'op-9', instructions: 'Newer words' })
+  // The window never hears this answer.
+  const { botId } = await responders.save(second)
+  again()
+  for (const request of [{ ...second, expectedRevision: String(group.revision) }, second, first]) {
+    await responders.save(request)
+    expect([...group.bots.keys()]).toEqual([botId])
+  }
+  expect((await responders.list(place)).bots).toMatchObject([{ instructions: 'Newer words' }])
+  for (const more of [{ allowed: [ME, ANN, OTHER_ANN] }, { model: 'other' }, { instructions: 'x' }])
+    await expect(responders.save({ ...second, ...more })).rejects.toMatchObject({ code: 'id_conflict' })
+})
+
+it.each(['groups.bots.register', 'groups.channels.update'])('makes no second bot of a request that comes back changed after %s failed twice', async (step) => {
+  const responders = open()
+  group[step === 'groups.bots.register' ? 'after' : 'before'] = (op) => {
+    if (op === step) throw no('unavailable')
+  }
+  await expect(responders.save(change())).rejects.toMatchObject({ code: 'unavailable' })
+  await expect(responders.save(change({ opId: 'op-9' }))).rejects.toMatchObject({ code: 'unavailable' })
+  group.after = group.before = () => undefined
+  await expect(responders.save(change({ opId: 'op-9', name: 'Other' }))).rejects.toMatchObject({ code: 'id_conflict' })
+  expect(group.bots.size).toBe(1)
+})
+
+it('makes one bot of two requests sent at the same time', async () => {
+  const responders = open()
+  const results = await Promise.allSettled([responders.save(change()), responders.save(change({ opId: 'op-2' })), responders.save(change())])
+  expect(results.map((result) => (result.status === 'rejected' ? result.reason.code : 'saved'))).toEqual(['saved', 'stale_revision', 'saved'])
+  expect(group.bots.size).toBe(1)
+})
+
+it('does not resume a paused bot for a request from before the pause, nor take it for a new one', async () => {
+  let responders = open()
+  const made = change()
+  const { botId } = await responders.save(made)
+  const edit = change({ botId, opId: 'op-2' })
+  await responders.save(edit)
+  // This one fails before it is done.
+  const failed = change({ botId, opId: 'op-3' })
+  group.before = () => {
+    throw no('unavailable')
+  }
+  await expect(responders.save(failed)).rejects.toMatchObject({ code: 'unavailable' })
+  await responders.pause({ ...place, botId, account: 'acc1' })
+  group.before = () => undefined
+  for (const _ of ['same run', 'after a restart']) {
+    expect(await responders.save(made)).toEqual({ botId })
+    expect(await responders.save(edit)).toEqual({ botId })
+    await expect(responders.save(failed)).rejects.toMatchObject({ code: 'stale_revision' })
+    expect(await stateOf(responders, botId)).toBe('paused')
+    responders.stop()
+    responders = open()
+  }
+  const { botId: other } = await responders.save(change({ opId: 'op-4' }))
+  expect(other).not.toBe(botId)
+  expect(await stateOf(responders, botId)).toBe('paused')
+})
+
+it('takes up no unfinished bot that was paused, removed, of another account or asked for with an old revision', async () => {
+  const unfinished = async (opId: string) => {
+    group.before = (op) => {
+      if (op === 'groups.channels.update') throw no('access_denied')
+    }
+    await expect(responders.save(change({ opId }))).rejects.toMatchObject({ code: 'access_denied' })
+    group.before = () => undefined
+    return [...group.bots.keys()].at(-1)!
+  }
+  const responders = open()
+  const paused = await unfinished('op-1')
+  await expect(responders.save(change({ opId: 'op-2', expectedRevision: '5' }))).rejects.toMatchObject({ code: 'stale_revision' })
+  await responders.pause({ ...place, botId: paused, account: 'acc1' })
+  const removed = await unfinished('op-3')
+  group.bots.delete(removed)
+  const theirs = await unfinished('op-4')
+  expect(new Set([paused, removed, theirs]).size).toBe(3)
+  account = 'acc2'
+  responders.start()
+  const { botId } = await responders.save(change({ opId: 'op-5' }))
+  expect([paused, removed, theirs]).not.toContain(botId)
+  expect((await responders.list(place)).bots.map((bot) => bot.botId)).toEqual([botId])
+})
+
+it('stays stopped but does not call itself paused while the pause could not be saved', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  vault.osProtected = () => false
+  await expect(responders.pause({ ...place, botId, account: 'acc1' })).rejects.toMatchObject({ code: 'unprotected' })
+  expect(await stateOf(responders, botId)).toBe('unavailable')
+  vault.osProtected = () => true
+  // A link change reads what the disk says, which is not what was asked.
+  responders.start()
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(requests).toEqual([])
+  expect(await stateOf(responders, botId)).toBe('paused')
+  responders.stop()
+  expect(await stateOf(open(), botId)).toBe('paused')
+})
+
 it.each<[string, string, () => Partial<ResponderChange>]>([
   ['an old revision', 'stale_revision', () => ({ expectedRevision: '4' })],
   ['another account', 'stale_revision', () => ({ account: 'acc2' })],
@@ -458,7 +583,7 @@ it.each<[string, string, () => Partial<ResponderChange>]>([
 it('refuses a new name, and a save that a pause overtook', async () => {
   const responders = open()
   const { botId } = await responders.save(change())
-  await expect(responders.save(change({ botId, name: 'Other' }))).rejects.toMatchObject({ code: 'invalid_params' })
+  await expect(responders.save(change({ botId, opId: 'op-7', name: 'Other' }))).rejects.toMatchObject({ code: 'invalid_params' })
   let paused: Promise<unknown> | undefined
   group.before = (op) => {
     if (op === 'groups.info') paused ??= responders.pause({ ...place, botId, account: 'acc1' })
