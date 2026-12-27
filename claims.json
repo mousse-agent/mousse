@@ -13,6 +13,17 @@
       "expiresAt": "2026-12-26T22:22:21.166Z"
     },
     {
+      "task": "bot-move-large-files",
+      "session": "pc-0db3bc-5f9c2e",
+      "machine": "pc-0db3bc",
+      "branch": "bot-move-large-files",
+      "paths": [
+        "src/mms/bots/transfer"
+      ],
+      "claimedAt": "2026-12-27T20:48:15.396Z",
+      "expiresAt": "2026-12-27T22:48:15.396Z"
+    },
+    {
       "task": "bot-persistent-workers",
       "session": "pc-0db3bc-f783c5",
       "machine": "pc-0db3bc",
