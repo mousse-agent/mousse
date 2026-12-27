@@ -30,6 +30,7 @@ import type {
   TransferOfferResult,
   TransferStatusInput
 } from '../../shared/groups'
+import { forgetPermissions, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
@@ -143,6 +144,7 @@ function conversation(
   const losses = new Map<string, number>()
   const scopeOf = (groupId = '', channelId = '') => JSON.stringify([groupId, channelId])
   const lose = (groupId?: string, channelId?: string) => {
+    forgetPermissions(groupId, channelId)
     const at = scopeOf(groupId, channelId)
     losses.set(at, (losses.get(at) ?? 0) + 1)
   }
@@ -1038,6 +1040,7 @@ export function profileGroups(profile: string) {
         // the channel too, how far it was read elsewhere, and what an ownership offer came to.
         const missed = interrupted
         interrupted = false
+        if (missed) permissionsMissed(target)
         // What could not be read on the way is read now.
         opening()
         state().resumeOwed('back')
@@ -1214,6 +1217,9 @@ export function profileGroups(profile: string) {
   }
   function changed(event: GroupWatchEvent) {
     if (!current() || !watchable || state().chat !== chat) return
+    if (event.reason === 'permissions') return permissionsChanged(event)
+    // Who is in the Group or its channels decides who can read them.
+    if (event.reason === 'revision') permissionsMissed(event.groupId)
     if (event.reason === 'coverage') {
       noteCoverage(event.groupId, event.notLive)
       if (event.groupId !== watching || !covered) return
@@ -1376,6 +1382,7 @@ export function profileGroups(profile: string) {
     port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call, () => hostedBase) : undefined
     if (!port.join) delete port.join
     servers = offersServers(capabilities)
+    linkPermissions(call as never, capabilities)
     composeCreation()
   }
   // A signal while a hosted read or a discovery runs (networking turned on: the helper starts, then serves Plus) is
@@ -1559,6 +1566,7 @@ export function profileGroups(profile: string) {
     ready = up
     // What was deleted while the service was away was not told: show what it still keeps.
     chat.forgetAllHistory()
+    resetPermissions()
     // The service or its client restarted: watch again once the Group shows.
     if (watching) unwatch()
     // The watches of the other Groups went with the connection too, and nothing says so.
@@ -1647,6 +1655,7 @@ export function profileGroups(profile: string) {
       others.reset(true)
       park(profile, chat.outbox.park())
       live = false
+      linkPermissions(undefined)
       if (state().chat === chat) void state().connect(profile, null)
     }
   }

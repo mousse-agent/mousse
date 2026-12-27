@@ -1,0 +1,245 @@
+import { useCallback, useEffect } from 'react'
+import { create } from 'zustand'
+import {
+  GROUP_PERMISSION_METHODS,
+  type ApprovalCard,
+  type GroupPermissionCalls,
+  type GroupPermissionEvent,
+  type GroupPermissionMethod,
+  type PendingAgreement
+} from '../../shared/groupPermissions'
+import { settled } from './groupsStore'
+
+/**
+ * What the service says of who can ask and who can read, for the windows. It is asked for what is on screen, kept until
+ * word that it changed, and dropped with the access or the account it was read under. Nothing here is worked out.
+ */
+
+type Input<M extends GroupPermissionMethod> = GroupPermissionCalls[M][0]
+type Output<M extends GroupPermissionMethod> = GroupPermissionCalls[M][1]
+export type PermissionCall = <M extends GroupPermissionMethod>(method: M, input: Input<M>) => Promise<Output<M>>
+
+/** `failed`: the last read did, by its code. What was read before then no longer counts as current. */
+export type PermissionRead<M extends GroupPermissionMethod> = { value?: Output<M>; failed?: string }
+
+type Entry = PermissionRead<GroupPermissionMethod> & { method: GroupPermissionMethod; input: Record<string, unknown> }
+type State = {
+  /** What this profile's service has at all. Empty: an older one, or none is connected. */
+  offered: ReadonlySet<string>
+  entries: ReadonlyMap<string, Entry>
+}
+export const useGroupPermissions = create<State>(() => ({ offered: new Set(), entries: new Map() }))
+
+const get = useGroupPermissions.getState
+const set = useGroupPermissions.setState
+const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
+const keyOf = (method: string, input: object) => JSON.stringify([method, Object.entries(input).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1))])
+
+let link: PermissionCall | undefined
+/** Changes when nothing read before counts any more: another account, connection or service. */
+let era = 0
+/** How many places on screen show an entry. The others are read again when they are next needed. */
+const shown = new Map<string, number>()
+/** The newest question for each entry: an older answer is not shown over a newer one. */
+const asks = new Map<string, number>()
+/** Changes whose answer never came, by what they change. The same change sent again keeps its `opId`. */
+const unanswered = new Map<string, { opId: string; same: string }>()
+let count = 0
+
+export const permissionCall: PermissionCall = (method, input) => {
+  if (!link || !get().offered.has(method)) return Promise.reject(unavailable())
+  return link(method, input)
+}
+const unavailable = () => Object.assign(new Error(), { code: 'unavailable' })
+
+/** Connects this window to a profile's service, or to none. Everything read through another one is gone. */
+export function linkPermissions(call: PermissionCall | undefined, offered: readonly string[] = []) {
+  link = call
+  const known = new Set<string>(GROUP_PERMISSION_METHODS)
+  set({ offered: new Set(call ? offered.filter((m) => known.has(m)) : []) })
+  resetPermissions()
+}
+
+/** The account or the connection changed: what was read may be somebody else's, or old. */
+export function resetPermissions() {
+  era++
+  for (const listener of listeners) listener()
+  unanswered.clear()
+  set({ entries: new Map() })
+  // What is on screen asks as whoever this is now.
+  readShown(() => true)
+}
+
+/** Access to a Group or a channel was lost: nothing of it stays, and an answer on its way does not come back in. */
+export function forgetPermissions(groupId?: string, channelId?: string) {
+  if (groupId === undefined) return resetPermissions()
+  const gone = (e: Pick<Entry, 'input'>) => e.input.groupId === groupId && (channelId === undefined || e.input.channelId === undefined || e.input.channelId === channelId)
+  for (const listener of listeners) listener(groupId)
+  const entries = new Map(get().entries)
+  for (const [key, entry] of entries) {
+    // Cards are of every Group: what is left of them is read again.
+    if (!gone(entry) && entry.method !== 'groups.approvals.list') continue
+    entries.delete(key)
+    asks.set(key, ++count)
+  }
+  set({ entries })
+  // If it was only for a moment, the answer says so. If not, it is a refusal.
+  readShown((e) => gone(e) || e.method === 'groups.approvals.list')
+}
+
+const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod[]> = {
+  audience: ['groups.audience', 'groups.private.preview', 'groups.private.list', 'groups.approvals.list'],
+  private: ['groups.private.list', 'groups.private.open', 'groups.audience'],
+  requests: ['groups.requests.list'],
+  roles: ['groups.roles.list', 'groups.rights.read', 'groups.private.preview', 'groups.approvals.list'],
+  rights: ['groups.rights.read', 'groups.features', 'groups.requests.list', 'groups.approvals.list'],
+  approvals: ['groups.approvals.list', 'groups.requests.list']
+}
+/** Words that were read stay while the service can't be reached. Who may read them does not: that is asked again. */
+const KEPT = new Set<GroupPermissionMethod>(['groups.private.list', 'groups.private.open', 'groups.approvals.list'])
+
+const listeners = new Set<(groupId?: string) => void>()
+/** What was read of a Group (of all without one) may not be shown any more. */
+export function onPermissionsForgotten(listener: (groupId?: string) => void) {
+  listeners.add(listener)
+}
+
+/** The service says that something changed: it is read again where it is on screen, and forgotten elsewhere. */
+export function permissionsChanged({ groupId, what }: Pick<GroupPermissionEvent, 'groupId' | 'what'>) {
+  const methods = new Set<string>(ABOUT[what])
+  refreshPermissions((e) => methods.has(e.method) && (e.input.groupId === undefined || e.input.groupId === groupId))
+}
+/** Word may have been missed (the watch was away), or the people and bots changed. */
+export function permissionsMissed(groupId: string) {
+  refreshPermissions((e) => e.input.groupId === undefined || e.input.groupId === groupId)
+}
+function refreshPermissions(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
+  const entries = new Map(get().entries)
+  for (const [key, entry] of entries)
+    if (about(entry) && !shown.has(key)) {
+      entries.delete(key)
+      asks.set(key, ++count)
+    }
+  set({ entries })
+  readShown(about)
+}
+function readShown(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
+  for (const key of shown.keys()) {
+    const [method, pairs] = JSON.parse(key) as [GroupPermissionMethod, [string, unknown][]]
+    const entry = { method, input: Object.fromEntries(pairs) }
+    if (about(entry)) void read(key, entry)
+  }
+}
+
+async function read(key: string, { method, input }: Pick<Entry, 'method' | 'input'>) {
+  if (!link || !get().offered.has(method)) return
+  const ask = ++count
+  const since = era
+  asks.set(key, ask)
+  const current = () => since === era && asks.get(key) === ask
+  const put = (next: PermissionRead<GroupPermissionMethod>) => set((s) => ({ entries: new Map(s.entries).set(key, { method, input, ...next }) }))
+  try {
+    const value = await link(method, input as never)
+    if (current()) put({ value })
+  } catch (error) {
+    if (!current()) return
+    const failed = codeOf(error) ?? 'unavailable'
+    // What was read before is not shown as if it still held: who can read may just have changed.
+    const value = KEPT.has(method) && !isRefusal(failed) ? get().entries.get(key)?.value : undefined
+    put({ value, failed })
+  }
+}
+
+/** A read that stays current while it is shown. Without an `input`, or where it is not offered, it is empty. */
+export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: Input<M> | undefined): PermissionRead<M> & { reload(): void } {
+  const offered = useGroupPermissions((s) => s.offered.has(method))
+  const key = input && offered ? keyOf(method, input) : ''
+  const entry = useGroupPermissions((s) => (key ? s.entries.get(key) : undefined)) as PermissionRead<M> | undefined
+  const ask = useCallback(() => {
+    if (!key) return
+    const [, pairs] = JSON.parse(key) as [string, [string, unknown][]]
+    void read(key, { method, input: Object.fromEntries(pairs) })
+  }, [key, method])
+  useEffect(() => {
+    if (!key) return
+    shown.set(key, (shown.get(key) ?? 0) + 1)
+    if (!get().entries.has(key)) ask()
+    return () => {
+      const left = shown.get(key)! - 1
+      if (left) shown.set(key, left)
+      else shown.delete(key)
+    }
+  }, [key, ask])
+  return { value: entry?.value, failed: entry?.failed, reload: ask }
+}
+
+/**
+ * What works in this Group now. A service that does not say it for each Group is trusted only with telling who can read
+ * a channel: nothing private is ever offered on a guess.
+ */
+export function useOffered(groupId: string | undefined): (method: GroupPermissionMethod) => boolean {
+  const offered = useGroupPermissions((s) => s.offered)
+  const { value } = useGroupRead('groups.features', groupId === undefined ? undefined : { groupId })
+  return useCallback(
+    (method) => {
+      if (!offered.has(method)) return false
+      return offered.has('groups.features') ? !!value?.methods.includes(method) : method === 'groups.audience'
+    },
+    [offered, value]
+  )
+}
+
+/** `unknown`: no clear answer came. The same change sent again finishes it, and never does it twice. */
+export type Changed<M extends GroupPermissionMethod> = { done: Output<M> } | { refused: string } | { unknown: true }
+
+/**
+ * Sends one change. `about` names what it changes: until that change is answered, the same one sent again keeps its ID,
+ * and a different one gets its own.
+ */
+export async function changePermissions<M extends GroupPermissionMethod>(
+  method: M,
+  about: string,
+  input: Omit<Input<M>, 'opId'>
+): Promise<Changed<M>> {
+  const slot = JSON.stringify([method, about])
+  const same = JSON.stringify(input)
+  const before = unanswered.get(slot)
+  const opId = before?.same === same ? before.opId : crypto.randomUUID().replaceAll('-', '')
+  const since = era
+  unanswered.set(slot, { opId, same })
+  try {
+    const done = await permissionCall(method, { ...input, opId } as never)
+    if (since === era) unanswered.delete(slot)
+    return { done }
+  } catch (error) {
+    const code = codeOf(error)
+    if (!isRefusal(code)) return { unknown: true }
+    if (since === era) unanswered.delete(slot)
+    return { refused: code! }
+  }
+}
+const SETTLED = new Set(['readers_changed', 'not_available', 'approval_void', 'expired', 'not_found', 'update_required', 'cannot_check'])
+/** The service said what became of it. Anything else (a timeout, a lost connection) leaves it unknown. */
+export const isRefusal = (code: string | undefined) => settled(code) || SETTLED.has(code ?? '')
+
+/** Shows what a change answered with, at once: the word that it changed may come later. */
+export function showPermission<M extends GroupPermissionMethod>(method: M, input: Input<M>, value: Output<M>) {
+  const key = keyOf(method, input)
+  asks.set(key, ++count)
+  set((s) => ({ entries: new Map(s.entries).set(key, { method, input, value }) }))
+}
+
+const NO_CARDS: ApprovalCard[] = []
+const NO_AGREEMENTS: PendingAgreement[] = []
+const ALL = {}
+/** The cards that wait for this person, as the owner of a bot. The service gives them to nobody else. */
+export function useApprovals() {
+  const { value } = useGroupRead('groups.approvals.list', ALL)
+  return { cards: value?.cards ?? NO_CARDS, agreements: value?.agreements ?? NO_AGREEMENTS }
+}
+export function showCard(card: ApprovalCard) {
+  const now = get().entries.get(keyOf('groups.approvals.list', ALL))?.value as Output<'groups.approvals.list'> | undefined
+  if (!now) return
+  const others = now.cards.filter((c) => c.approvalId !== card.approvalId)
+  showPermission('groups.approvals.list', ALL, { ...now, cards: [...others, card] })
+}
