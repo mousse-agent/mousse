@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Check, Hash, Lock, UserPlus, Users, X } from '../../lib/icons'
 import {
   canApprove,
@@ -14,7 +14,7 @@ import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
 import { GroupDevices } from './GroupDevices'
 import { GroupTransfer } from './GroupTransfer'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
-import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
+import { ChannelErrorBar, GroupChannelPreview, GroupConversation, type UnderMessage } from './GroupConversation'
 import { GroupPendingBots } from './GroupPendingBots'
 import { GroupBotNotes } from './GroupBotNotes'
 import { parseWireBotLook } from './groupBotLooks'
@@ -318,7 +318,10 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   )
 }
 
-export function GroupWorkspace() {
+/** Places for what goes with the open channel's messages: under one of them, and beside the conversation. */
+export type GroupWorkspacePlaces = { under?: UnderMessage; beside?: ReactNode }
+
+export function GroupWorkspace(places: GroupWorkspacePlaces) {
   const {
     view, panel, show, error, channelError, channelRetrying, online, chat,
     refresh, reread, target, groups, open
@@ -403,6 +406,7 @@ export function GroupWorkspace() {
       onRetry={() => void reread()}
       online={online}
       chat={chat}
+      {...places}
     />
   )
 }
@@ -416,8 +420,10 @@ function GroupWorkspaceContent({
   channelRetrying,
   onRetry,
   online,
-  chat
-}: {
+  chat,
+  under,
+  beside
+}: GroupWorkspacePlaces & {
   view: GroupView
   panel: ReturnType<typeof useGroupsStore.getState>['panel']
   show: ReturnType<typeof useGroupsStore.getState>['show']
@@ -478,7 +484,7 @@ function GroupWorkspaceContent({
           error && <p role="alert">{error}</p>
         )}
         {chat ? (
-          <GroupConversation key={chat.key(view)} chat={chat} view={view} />
+          <GroupConversation key={chat.key(view)} chat={chat} view={view} under={under} />
         ) : (
           <div className="chat-workspace-empty group-identity">
             <span className="group-symbol">
@@ -504,6 +510,7 @@ function GroupWorkspaceContent({
       {(whole || panel === 'channel' || panel === 'access') && (
         <InfoPanel view={view} whole={whole} />
       )}
+      {beside}
       {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
         <ChannelEditor view={view} creating={false} />

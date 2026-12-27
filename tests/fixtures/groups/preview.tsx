@@ -17,7 +17,8 @@ import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsS
 import { useAppStore } from '../../../src/renderer/stores/appStore'
 import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
 import { atlas } from './atlas'
-import { atlasChat, posterChat } from './chat'
+import { atlasChat, posterChat, posterReplies } from './chat'
+import { ReplyWorkspace, sampleReplies } from './replies'
 import { enableJoin, exampleInvite } from './join'
 
 const params = new URLSearchParams(location.search)
@@ -53,12 +54,13 @@ if (mode === 'requests') {
 // A conversation in #design through the app's own store and outbox. `times=none` as a real Group sends it today;
 // `sending=waits` (until `sampleChat.release()`) or `fails` for a message written here.
 const sending = params.get('sending')
+const now = Date.now()
+const timed = (messages: ReturnType<typeof posterChat>) =>
+  messages.map(({ at, ...message }) => (params.get('times') === 'none' ? message : { ...message, at }))
 const chat = mode === 'chat'
-  ? atlasChat(api, {
-      messages: posterChat(Date.now()).map(({ at, ...message }) => (params.get('times') === 'none' ? message : { ...message, at })),
-      sending: sending === 'waits' || sending === 'fails' ? sending : 'ok'
-    })
+  ? atlasChat(api, { messages: timed(posterChat(now)), sending: sending === 'waits' || sending === 'fails' ? sending : 'ok' })
   : undefined
+const replies = chat && sampleReplies(chat, timed(posterReplies(now)))
 Object.assign(window, {
   sampleChat: chat,
   mousse: {
@@ -173,7 +175,7 @@ createRoot(document.getElementById('root')!).render(
       <ChatsSidebar />
     </div>
     {chat && <SampleChat />}
-    <ChatWorkspace />
+    {replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
     <ChatDialogsHost />
   </div>
 )
