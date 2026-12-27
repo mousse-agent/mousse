@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from 'react'
 import { Hash, Lock, Settings, UserPlus, Users, X } from '../../lib/icons'
 import { canCreate, offers, type EditMethod, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { AudienceLine, because, CANT_CHECK, useChannelAudience } from './GroupAudience'
 import { ChannelEditor, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation, type UnderMessage } from './GroupConversation'
@@ -10,18 +11,7 @@ import { GroupSettings, GroupSwitch } from './GroupSettings'
 import { useGroupSection } from './groupSection'
 import { onPanelEscape, usePanelFocus } from './groupPanel'
 import '../../styles/groups.css'
-
-function totals(people: number, bots: number) {
-  return (
-    people +
-    ' ' +
-    (people === 1 ? 'person' : 'people') +
-    ' · ' +
-    bots +
-    ' ' +
-    (bots === 1 ? 'bot' : 'bots')
-  )
-}
+import '../../styles/group-permissions.css'
 
 /** The open channel beside its messages: its bots and people, and what can be set for it. */
 function InfoPanel({ view }: { view: GroupView }) {
@@ -37,6 +27,7 @@ function InfoPanel({ view }: { view: GroupView }) {
   const Icon = channel.isGeneral ? Hash : Lock
   const close = useRef<HTMLButtonElement>(null)
   usePanelFocus(close)
+  const audience = useChannelAudience(view)
   return (
     <>
     <aside className="group-details" aria-label="Channel info" onKeyDown={(event) => onPanelEscape(event, () => show(null))}>
@@ -57,9 +48,8 @@ function InfoPanel({ view }: { view: GroupView }) {
           <Icon size={15} aria-hidden="true" />
           {channel.name}
         </h3>
-        <p>
-          {channel.isGeneral ? 'Everyone in this Group' : 'Only these people and bots have access.'}
-        </p>
+        {/* The people below are the readers, each with why. Who comes later is the one thing they don't show. */}
+        <p>{audience ? `People ${channel.isGeneral ? 'who join' : 'added'} later can read earlier messages too.` : CANT_CHECK}</p>
         <div className="group-info-actions">
           {setup.add}
           {can('groups.channels.update') && channel.canManage && !channel.isGeneral && (
@@ -87,16 +77,33 @@ function InfoPanel({ view }: { view: GroupView }) {
       </SettingsGroup>
       {/* Before the people, who can be many: whether a bot just added is ready shows without scrolling. */}
       <GroupBots view={view} bots={bots} whole={false} responders={setup.responders} onEdit={setup.edit} />
-      <SettingsGroup title={'People · ' + members.length}>
-        {members.map((m) => (
-          <SettingsRow
-            key={m.memberId}
-            leading={<RosterAvatar name={m.name} />}
-            title={m.name + (m.memberId === group.myMemberId ? ' (you)' : '')}
-            control={m.role === 'member' ? null : m.role}
-          />
-        ))}
-      </SettingsGroup>
+      {audience ? (
+        <SettingsGroup title={'Who can read · ' + audience.readers.length}>
+          {audience.readers.map((reader) => {
+            const role = group.members.find((m) => m.memberId === reader.memberId)?.role
+            return (
+              <SettingsRow
+                key={reader.memberId}
+                leading={<RosterAvatar name={reader.name} />}
+                title={reader.name + (reader.memberId === group.myMemberId ? ' (you)' : '')}
+                control={because(reader, audience.bots) || (role === 'member' ? null : role)}
+              />
+            )
+          })}
+        </SettingsGroup>
+      ) : (
+        // Who is in the channel is known; that they are all who can read it is not.
+        <SettingsGroup title={'People · ' + members.length}>
+          {members.map((m) => (
+            <SettingsRow
+              key={m.memberId}
+              leading={<RosterAvatar name={m.name} />}
+              title={m.name + (m.memberId === group.myMemberId ? ' (you)' : '')}
+              control={m.role === 'member' ? null : m.role}
+            />
+          ))}
+        </SettingsGroup>
+      )}
     </aside>
     {setup.dialog}
     </>
@@ -228,6 +235,7 @@ function GroupWorkspaceContent({
   }
   const members = group.members.filter((m) => channel.memberIds.includes(m.memberId))
   const bots = group.bots.filter((b) => channel.botIds.includes(b.botId))
+  const audience = useChannelAudience(view)
   const invitations = useGroupsStore((s) => s.invitations)
   const canInviteHere = !!invitations?.allowed(view)
   return (
@@ -244,7 +252,7 @@ function GroupWorkspaceContent({
               <button onClick={() => show('channel')}>#{channel.name}</button>
             </h1>
             <button onClick={openSettings}>{group.name}</button> ·{' '}
-            {totals(members.length, bots.length)}
+            <AudienceLine audience={audience} me={group.myMemberId} onOpen={() => show('channel')} />
           </div>
           <div className="group-header-actions">
             {canInviteHere && (

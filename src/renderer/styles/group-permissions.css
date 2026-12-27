@@ -1,0 +1,18 @@
+/* Groups: who can read, what is private, and what waits for somebody's yes. */
+.group-audience {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: bottom;
+  text-align: left;
+}
+.group-audience > svg {
+  flex: none;
+}
+.group-audience > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
