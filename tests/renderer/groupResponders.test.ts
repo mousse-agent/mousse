@@ -158,6 +158,42 @@ it('drops what was written once somebody else is signed in', async () => {
   expect(field('Bot name')!.value).toBe('')
 })
 
+it('closes at once when somebody else signed in while a save went unanswered', async () => {
+  await open()
+  await click('Add bot')
+  await type('Bot name', 'Helper')
+  await pick('Claude Sonnet')
+  const { request } = service
+  ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: async (method: string, input: never) => {
+    if (method !== 'groups.responders.save') return request(method, input)
+    service.state.account = 'account-jo'
+    throw Object.assign(new Error(), { code: 'unavailable' })
+  } } }
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await settle()
+  expect(dialog()).toBeNull()
+  await click('Add bot')
+  expect(field('Bot name')!.value).toBe('')
+  expect(field('Bot name')!.disabled).toBe(false)
+})
+
+it.each(['not_found', 'unsupported', 'limit', 'access_denied'])('lets a save that was refused (%s) be changed', async (code) => {
+  await open()
+  await click('Add bot')
+  await type('Bot name', 'Helper')
+  await pick('Claude Sonnet')
+  const { request } = service
+  ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: async (method: string, input: never) => {
+    if (method === 'groups.responders.save') throw Object.assign(new Error(), { code })
+    return request(method, input)
+  } } }
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await settle()
+  expect(dialog()!.querySelector('[role="alert"]')!.textContent).toBeTruthy()
+  expect(field('Bot name')!.value).toBe('Helper')
+  expect(field('Bot name')!.disabled).toBe(false)
+})
+
 it('changes, pauses and resumes its own bot, never its name', async () => {
   service.state.bots.set('general', [
     { botId: 'notes', name: 'Notes', instanceId: 'claude', model: 'sonnet', instructions: 'Old', allowed: ['mina', 'jo'], state: 'ready' }

@@ -15,7 +15,7 @@ const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 export const INSTRUCTIONS_MAX = 2000
 export const ALLOWED_MAX = 100
-const OTHER_ACCOUNT = 'You are signed in as someone else now, so nothing was saved.'
+const OTHER_ACCOUNT = 'You are signed in as someone else now'
 const CONNECTING_MS = 2000
 const CHECK_MS = 15_000
 
@@ -36,7 +36,12 @@ const slot = (account: string, place: ResponderPlace, botId = '') =>
 
 export type SaveOutcome = 'saved' | 'closed' | { error: string; unanswered: boolean }
 
+/** The service said what became of a save. Anything else (a timeout, a lost connection) leaves it unknown. */
+const answered = (code?: string) => settled(code) || code === 'update_required' || code === 'not_found'
+
 function why(code?: string) {
+  if (code === 'not_found') return 'This bot isn’t in the Group any more.'
+  if (code === 'unsupported') return 'That model can’t answer in a Group now. Choose another one.'
   if (code === 'stale_revision' || code === 'revision_conflict')
     return 'This Group changed. Check your choices and save again.'
   if (code === 'access_denied' || code === 'forbidden') return 'You can’t have a bot in this channel.'
@@ -114,27 +119,27 @@ export function useGroupResponders(view: GroupView) {
     }
     unanswered.set(key, change)
     let refused: string | undefined
+    let done = false
     try {
       await request('groups.responders.save', change)
-      unanswered.delete(key)
+      done = true
     } catch (error) {
-      const code = codeOf(error)
-      if (!settled(code) && code !== 'update_required')
-        return { error: 'Can’t confirm yet. Try again to finish.', unanswered: true }
-      unanswered.delete(key)
-      refused = code ?? ''
+      refused = codeOf(error)
     }
+    const known = done || answered(refused)
+    if (known) unanswered.delete(key)
     if (shown.current !== at) return 'closed'
     const now = await load()
     if (shown.current !== at) return 'closed'
     // Somebody else signed in: what was written belongs to the account before.
-    if (refused !== undefined && now && now.account !== change.account) {
-      setAlert({ at, text: OTHER_ACCOUNT })
+    if (!done && now && now.account !== change.account) {
+      setAlert({ at, text: OTHER_ACCOUNT + (known ? ', so nothing was saved.' : '.') })
       return 'closed'
     }
-    if (refused === undefined || /^(stale_revision|revision_conflict)$/.test(refused))
+    if (!known) return { error: 'Can’t confirm yet. Try again to finish.', unanswered: true }
+    if (done || refused === 'stale_revision' || refused === 'revision_conflict')
       void useGroupsStore.getState().reread()
-    return refused === undefined ? 'saved' : { error: why(refused), unanswered: false }
+    return done ? 'saved' : { error: why(refused), unanswered: false }
   }
 
   async function act(bot: Responder, work: () => Promise<string | undefined>) {
@@ -150,6 +155,8 @@ export function useGroupResponders(view: GroupView) {
   const pause = (bot: Responder) =>
     act(bot, async () => {
       if (!listed) return
+      // Pausing ends an earlier save too, so resuming starts from what the bot has now.
+      unanswered.delete(slot(listed.account, { groupId, channelId, memberId }, bot.botId))
       try {
         await request('groups.responders.pause', {
           groupId, channelId, memberId, botId: bot.botId, account: listed.account
