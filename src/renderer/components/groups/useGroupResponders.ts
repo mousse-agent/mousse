@@ -136,7 +136,12 @@ export function useGroupResponders(view: GroupView) {
       setAlert({ at, text: OTHER_ACCOUNT + (known ? ', so nothing was saved.' : '.') })
       return 'closed'
     }
-    if (!known) return { error: 'Can’t confirm yet. Try again to finish.', unanswered: true }
+    if (!known) {
+      const error = refused === 'unprotected' || refused === 'storage_unavailable'
+        ? 'This bot needs secure storage on this computer. Check that it’s available and unlocked, then try again.'
+        : 'Can’t confirm yet. Try again to finish.'
+      return { error, unanswered: true }
+    }
     if (done || refused === 'stale_revision' || refused === 'revision_conflict')
       void useGroupsStore.getState().reread()
     return done ? 'saved' : { error: why(refused), unanswered: false }

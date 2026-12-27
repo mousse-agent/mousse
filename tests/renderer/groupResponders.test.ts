@@ -196,6 +196,29 @@ it.each(['not_found', 'unsupported', 'limit', 'access_denied'])('lets a save tha
   expect(field('Bot name')!.disabled).toBe(false)
 })
 
+it.each(['unprotected', 'storage_unavailable'])('explains a secure storage failure (%s) and retries the same setup', async (code) => {
+  await open()
+  await click('Add bot')
+  await type('Bot name', 'Helper')
+  await pick('Claude Sonnet')
+  const { request } = service
+  const attempts: unknown[] = []
+  ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: async (method: string, input: never) => {
+    if (method === 'groups.responders.save') {
+      attempts.push(input)
+      if (attempts.length === 1) throw Object.assign(new Error(), { code })
+    }
+    return request(method, input)
+  } } }
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await settle()
+  expect(dialog()!.querySelector('[role="alert"]')!.textContent).toContain('secure storage')
+  await click('Try again')
+  expect(attempts).toHaveLength(2)
+  expect(attempts[1]).toEqual(attempts[0])
+  expect(dialog()).toBeNull()
+})
+
 it('changes, pauses and resumes its own bot, never its name', async () => {
   service.state.bots.set('general', [
     { botId: 'notes', name: 'Notes', instanceId: 'claude', model: 'sonnet', instructions: 'Old', allowed: ['mina', 'jo'], state: 'ready' }
