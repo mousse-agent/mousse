@@ -1,0 +1,245 @@
+// @vitest-environment jsdom
+/**
+ * What is written privately, in the window: it goes to the readers named above the box and never to the channel. Run on
+ * the app's own store and components, with a service that answers as in the plan's tabletop runs.
+ * Inputs: a lock closed with nobody chosen, emptied, left and opened again; readers that changed before sending; an
+ * answer that was lost; access or an account lost with a message on its way; somebody who is not among the readers; a
+ * service that does not offer it. For the card: a lost answer, a card that is void, and whose window it is in.
+ */
+import { createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { atlas } from '../fixtures/groups/atlas'
+import { atlasChat } from '../fixtures/groups/chat'
+import { permissionLog, permissions, type Person } from '../fixtures/groups/permissions'
+import { fakeBots, installPreload } from './fakeBotsClient'
+import { act } from './testAct'
+
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
+const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
+const { resetPermissions } = await import('../../src/renderer/stores/groupPermissions')
+const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+let host: HTMLElement, root: Root
+let chat: ReturnType<typeof atlasChat>, service: ReturnType<typeof permissions>
+let profile = 0
+/** Everything that went to the channel, where everyone reads it. */
+let open: unknown[]
+
+const until = (check: () => void) => act(() => vi.waitFor(check))
+const buttons = () => [...document.body.querySelectorAll<HTMLButtonElement>('button')]
+const button = (name: string) => buttons().find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name || b.textContent!.trim() === name)
+const press = async (name: string) => {
+  const found = button(name)
+  if (!found || found.disabled) throw new Error(`No button to press: ${name}`)
+  await act(async () => found.click())
+}
+const box = (label: string) => host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)
+const type = (label: string, text: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box(label), text)
+    box(label)!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+const enter = (label: string) =>
+  act(async () => box(label)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+const sent = (method: string) => service.calls.filter((c) => c.method === method).map((c) => c.input as Record<string, unknown>)
+const choose = async (name: string) => {
+  await press('Add a bot or a person')
+  await act(async () => [...document.body.querySelectorAll<HTMLElement>('[role="checkbox"]')].find((b) => b.getAttribute('aria-label') === name)!.click())
+}
+const text = () => host.textContent!
+
+async function start(as: Person, offered?: (all: typeof service.offered) => typeof service.offered) {
+  const api = atlas()
+  chat = atlasChat(api, { messages: permissionLog(Date.now()) })
+  service = permissions(api, as)
+  if (offered) service.offered = offered(service.offered)
+  open = []
+  const request = async (method: string, input: never) => {
+    if (method === 'groups.capabilities') return { capabilities: ['groups.list', ...service.offered] }
+    if (method.startsWith('groups.send') || method.startsWith('groups.unsent')) open.push(input)
+    return service.offered.includes(method as never) ? service.request(method, input) : chat.request(method, input)
+  }
+  const bots = fakeBots()
+  installPreload(bots, { platformRequest: { request } } as never)
+  setBotsClient(bots.client)
+  const id = `private-${++profile}`
+  function Window() {
+    useProfileGroups(id, true)
+    return createElement(ChatWorkspace)
+  }
+  await act(async () => {
+    useChatsStore.getState().activate(id)
+    root.render(createElement(Window))
+  })
+  await until(() => expect(useGroupsStore.getState().groups.length).toBeGreaterThan(0))
+  await act(() => useGroupsStore.getState().open('atlas', 'design'))
+  await until(() => expect(text()).toContain('I can take the notes on Friday.'))
+}
+beforeEach(() => {
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  useGroupsStore.getState().activate(null)
+  setBotsClient(null)
+})
+
+it('sends what is behind the lock to its named readers, and none of it to the channel', async () => {
+  await start('priya')
+  await until(() => expect(button('Private')).toBeTruthy())
+  await press('Private')
+  await type('Ask privately', 'What does it mean for my budget?')
+  // For nobody yet: it goes nowhere.
+  await enter('Ask privately')
+  expect([open, sent('groups.private.start')]).toEqual([[], []])
+
+  await choose('Scout')
+  await until(() => expect(text()).toContain('Only you, Scout, Sam (Scout’s owner) and Ana (Group owner)'))
+  await enter('Ask privately')
+  await until(() => expect(host.querySelector('aside[aria-label="Private conversation"]')?.textContent).toContain('What does it mean for my budget?'))
+  expect(sent('groups.private.start')).toMatchObject([{ text: 'What does it mean for my budget?', botIds: ['scout'], memberIds: [], audienceVersion: 1 }])
+  expect(open).toEqual([])
+  // The next message in the box is an open one again.
+  await until(() => expect(box('Message #design')?.value).toBe(''))
+})
+
+it('keeps the lock with its words: emptied, left and back again, until the person opens it knowingly', async () => {
+  await start('priya')
+  await until(() => expect(button('Private')).toBeTruthy())
+  await press('Private')
+  await type('Ask privately', 'x')
+  await type('Ask privately', '')
+  await type('Ask privately', 'My budget is 4000')
+  await act(() => useGroupsStore.getState().open('atlas', 'general'))
+  await act(() => useGroupsStore.getState().open('atlas', 'design'))
+  await until(() => expect(box('Ask privately')?.value).toBe('My budget is 4000'))
+  await enter('Ask privately')
+  expect(open).toEqual([])
+
+  await press('Private')
+  expect(text()).toContain('Everyone in #design will be able to read this.')
+  await press('Keep private')
+  expect(box('Ask privately')).toBeTruthy()
+  await press('Private')
+  await press('Unlock')
+  await enter('Message #design')
+  await until(() => expect(open).toMatchObject([{ text: 'My budget is 4000' }]))
+})
+
+it('sends nothing to readers the person has not seen, and gives the words back', async () => {
+  await start('priya')
+  await until(() => expect(button('Open')).toBeTruthy())
+  await press('Open')
+  await until(() => expect(box('Reply privately')).toBeTruthy())
+  const before = service.held.get('p-prices')!.messages.length
+  await type('Reply privately', 'And for 2000?')
+  service.addReader('kim')
+  await enter('Reply privately')
+  await until(() => expect(text()).toContain('Kim was added. Nothing was sent. Kim would read this too.'))
+  expect(service.held.get('p-prices')!.messages).toHaveLength(before)
+  expect(box('Reply privately')!.value).toBe('And for 2000?')
+  await press('Send')
+  await until(() => expect(service.held.get('p-prices')!.messages).toHaveLength(before + 1))
+  expect(sent('groups.private.send').map((s) => s.audienceVersion)).toEqual([1, 2])
+  expect(open).toEqual([])
+})
+
+it('starts one conversation when the answer is lost and it is sent again', async () => {
+  await start('priya')
+  await until(() => expect(button('Private')).toBeTruthy())
+  const before = service.held.size
+  await press('Private')
+  await type('Ask privately', 'Once, please')
+  await choose('Scout')
+  await until(() => expect(text()).toContain('Only you, Scout'))
+  service.fail.set('groups.private.start', { code: 'timeout', lost: true })
+  await enter('Ask privately')
+  await until(() => expect(text()).toContain('Can’t confirm yet.'))
+  expect(box('Ask privately')!.value).toBe('Once, please')
+  await enter('Ask privately')
+  await until(() => expect(host.querySelector('aside[aria-label="Private conversation"]')).toBeTruthy())
+  expect(new Set(sent('groups.private.start').map((s) => s.clientMessageId)).size).toBe(1)
+  expect(service.held.size).toBe(before + 1)
+})
+
+it('forgets a private conversation and what was on its way there with the account', async () => {
+  await start('priya')
+  await until(() => expect(button('Open')).toBeTruthy())
+  await press('Open')
+  await until(() => expect(text()).toContain('3.60 a unit.'))
+  service.fail.set('groups.private.send', { code: 'offline' })
+  await type('Reply privately', 'Not for the next person')
+  await enter('Reply privately')
+  await until(() => expect(text()).toContain('Not for the next person'))
+  // Somebody else is signed in now, and the service gives them nothing of it.
+  for (const entry of service.held.values()) entry.members = []
+  service.requests.length = 0
+  await act(async () => resetPermissions())
+  await until(() => expect(text()).not.toContain('3.60 a unit.'))
+  expect(text()).not.toContain('Not for the next person')
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1100)))
+  expect(sent('groups.private.send')).toHaveLength(1)
+})
+
+it('shows somebody who is not a reader the question and nothing else', async () => {
+  await start('kim')
+  await until(() => expect(button('Private conversations')).toBeTruthy())
+  const row = [...host.querySelectorAll('article')].find((a) => a.textContent!.includes('what does the new supplier charge?'))!
+  expect(row.textContent).not.toMatch(/private|waiting|answered/i)
+  expect(row.querySelector('.group-under')).toBeNull()
+  await press('Private conversations')
+  await until(() => expect(text()).toContain('None yet.'))
+})
+
+it('offers nothing where the Group does not say that it works', async () => {
+  await start('priya', () => ['groups.features', 'groups.audience'])
+  await until(() => expect(text()).toContain('can read this'))
+  expect(['Private', 'Ask privately', 'Private conversations'].filter((name) => button(name))).toEqual([])
+})
+
+it('gives the card to the bot’s owner alone, whole, and decides once', async () => {
+  await start('ana')
+  await until(() => expect(sent('groups.approvals.list').length).toBeGreaterThan(0))
+  expect(text()).not.toContain('Scout wants to answer')
+  act(() => root.unmount())
+  root = createRoot(host)
+
+  await start('sam')
+  await until(() => expect(text()).toContain('Scout wants to answer Priya'))
+  const card = host.querySelector('.group-approval')!
+  expect(card.textContent).toContain('Yes, from 3 to 5. I’m at the clinic before that.')
+  expect(card.textContent).toContain('map.png')
+  expect(card.textContent).toContain('you, Priya and Ana (Group owner)')
+  // It is not part of anybody's message.
+  expect(card.closest('.bot-bubble')).toBeNull()
+
+  service.fail.set('groups.approvals.decide', { code: 'timeout', lost: true })
+  await press('Allow Once')
+  await until(() => expect(text()).toContain('Can’t confirm yet.'))
+  expect([button('Reject')!.disabled, button('Allow for Today')!.disabled]).toEqual([true, true])
+  await press('Allow Once')
+  await until(() => expect(host.querySelector('.group-approval')).toBeNull())
+  const decided = sent('groups.approvals.decide')
+  expect(new Set(decided.map((d) => d.opId)).size).toBe(1)
+  expect(decided.map((d) => [d.decision, d.digest])).toEqual([['once', 'd1'], ['once', 'd1']])
+})
+
+it('shows a changed card before anything can be allowed', async () => {
+  await start('sam')
+  await until(() => expect(button('Allow Once')).toBeTruthy())
+  // Kim was added while it was being read.
+  Object.assign(service.cards[0], { state: 'void', digest: 'd2', changed: ['readers'] })
+  await press('Allow Once')
+  await until(() => expect(text()).toContain('Something changed, so this was not sent.'))
+  expect(button('Allow Once')).toBeUndefined()
+  await press('Check again')
+  await until(() => expect(button('Allow Once')).toBeTruthy())
+  expect(sent('groups.approvals.decide')).toMatchObject([{ digest: 'd1' }])
+})
