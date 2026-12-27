@@ -8,6 +8,7 @@
  * refused (`stale_revision`). Browser-safe.
  */
 import type { GroupPage, GroupReceipt } from './groups'
+import type { GroupDraftCalls } from './groupPrivateDrafts'
 
 type Group = { groupId: string }
 type Channel = Group & { channelId: string }
@@ -216,7 +217,7 @@ export type GroupReceiptLine = {
   result: 'read' | 'done' | 'refused' | 'unknown' | 'sent_with_ok'
 }
 
-export type GroupPermissionCalls = {
+export type GroupPermissionCalls = GroupDraftCalls & {
   /** What works in this Group now, for this person. Anything missing or not proven is absent, and is then not offered. */
   'groups.features': [Group, { methods: GroupPermissionMethod[] }]
 
@@ -268,6 +269,7 @@ export const GROUP_PERMISSION_METHODS = [
   'groups.audience',
   'groups.private.preview', 'groups.private.list', 'groups.private.start', 'groups.private.open',
   'groups.private.history', 'groups.private.send', 'groups.private.people',
+  'groups.private.drafts.list', 'groups.private.drafts.save',
   'groups.requests.list', 'groups.requests.cancel', 'groups.requests.confirm', 'groups.requests.mine',
   'groups.roles.list', 'groups.roles.save', 'groups.roles.remove',
   'groups.rights.read', 'groups.rights.save', 'groups.rights.agree',
@@ -275,6 +277,13 @@ export const GROUP_PERMISSION_METHODS = [
   'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
   'groups.receipts.list'
 ] as const satisfies readonly GroupPermissionMethod[]
+
+/** Only a direct action in the local app may authorize these changes. */
+export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
+  'groups.roles.save', 'groups.roles.remove', 'groups.rights.save', 'groups.rights.agree',
+  'groups.personal.add', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
+  'groups.requests.confirm', 'groups.requests.mine'
+] satisfies GroupPermissionMethod[])
 
 /** Pushed to the windows of the people it is for, on the `groups.watch` channel. It says what to read again, nothing more. */
 export type GroupPermissionEvent = Group & {

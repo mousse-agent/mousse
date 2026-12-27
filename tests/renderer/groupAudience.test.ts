@@ -7,6 +7,7 @@
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { createStore } from 'zustand/vanilla'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { GroupAudience, GroupReader } from '../../src/shared/groupPermissions'
 import { atlas } from '../fixtures/groups/atlas'
@@ -14,6 +15,7 @@ import { act } from './testAct'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { GroupWorkspace } = await import('../../src/renderer/components/groups/GroupWorkspace')
+const { useChannelAudience } = await import('../../src/renderer/components/groups/GroupAudience')
 const { GroupResponderDialog } = await import('../../src/renderer/components/groups/GroupResponders')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const permissions = await import('../../src/renderer/stores/groupPermissions')
@@ -89,6 +91,33 @@ it('names nobody on an older service when a bot’s owner is not in the channel'
   expect(line()).toContain(UNKNOWN)
 })
 
+it('names nobody while the Group’s server is away, and asks again before it does', async () => {
+  const { waiting, link } = service()
+  link()
+  await open()
+  await waiting[0].answer(readers(1, YOU, SAM))
+  const live = createStore<{ live: string }>(() => ({ live: 'on' }))
+  const Line = () => {
+    const audience = useChannelAudience(useGroupsStore((s) => s.view)!)
+    return createElement('p', { className: 'chat-conversation-header' }, audience ? audience.readers.map((r) => r.name).join() : UNKNOWN)
+  }
+  await act(async () => {
+    useGroupsStore.setState({ chat: { store: live } as never })
+    root.render(createElement(Line))
+  })
+  expect(line()).toBe('Mina,Sam')
+  // Somebody can be added meanwhile, and no word of it comes.
+  await act(async () => live.setState({ live: 'reconnecting' }))
+  expect(line()).toBe(UNKNOWN)
+  await act(async () => {
+    live.setState({ live: 'on' })
+    permissions.permissionsMissed('atlas', true)
+  })
+  expect(line()).toBe(UNKNOWN)
+  await waiting.at(-1)!.answer(readers(2, YOU, SAM, JO))
+  expect(line()).toBe('Mina,Sam,Jo')
+})
+
 it('says on a bot’s sheet who can read its answers, and that it can’t when it can’t', async () => {
   const who = (everyone: boolean) => {
     const view = useGroupsStore.getState().view!
@@ -157,6 +186,17 @@ it.each([
   expect(line()).toContain(UNKNOWN)
   await waiting[1].answer(readers(2, YOU, JO))
   expect(line()).toContain('Jo (Build’s owner)')
+})
+
+it('does not fall back to the Group’s details before the service said whether it can tell', async () => {
+  let features!: (value: { methods: string[] }) => void
+  permissions.linkPermissions(((method: string) =>
+    method === 'groups.features' ? new Promise((resolve) => (features = resolve as never)) : new Promise(() => {})) as never, ['groups.features', 'groups.audience'])
+  await open()
+  expect(line()).toContain(UNKNOWN)
+  // This Group’s own server can't tell: then its confirmed members are named.
+  await act(async () => features({ methods: [] }))
+  expect(line()).toContain('Jo can read this')
 })
 
 it('offers nothing private on a service that does not say what works in each Group', () => {

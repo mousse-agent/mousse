@@ -268,8 +268,10 @@ function GroupWorkspaceContent({
             <h1>
               <button onClick={() => show('channel')}>#{channel.name}</button>
             </h1>
-            <button onClick={openSettings}>{group.name}</button> ·{' '}
-            <AudienceLine audience={audience} me={group.myMemberId} onOpen={() => show('channel')} />
+            <div className="group-subtitle">
+              <button onClick={openSettings}>{group.name}</button>
+              <AudienceLine audience={audience} me={group.myMemberId} onOpen={() => show('channel')} />
+            </div>
           </div>
           <div className="group-header-actions">
             {canInviteHere && (

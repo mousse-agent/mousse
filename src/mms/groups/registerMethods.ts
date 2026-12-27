@@ -1,4 +1,5 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
+import { availableMethods, permissionEvents, registerPermissions, type GroupPermissionSource } from './registerPermissions'
 import { CHAT_CAPABILITY } from '../../shared/chats'
 import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
 import { GROUP_UNSENT_METHODS, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupBotNotesCalls, type GroupUnsentCalls, type GroupUnsentMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
@@ -67,7 +68,8 @@ export function registerGroupMethods(
   resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'state'> & Partial<Pick<HostedGroups, 'requestSync'>>>,
   /** The profile deleted or left that Group: the server said so. */
   onLeft?: (profileId: string, groupId: string) => Promise<void> | void,
-  large = new LargeReplies()
+  large = new LargeReplies(),
+  permissions?: GroupPermissionSource
 ) {
   // A profile with no chat profile yet has no client to list from. While the helper serves Plus Spaces it lists no
   // Groups (nothing failed), so the window still offers creating a hosted Group, which provisions the chat profile.
@@ -80,6 +82,7 @@ export function registerGroupMethods(
       return false
     }
   }
+  registerPermissions(domains, resolve, large, permissions)
   for (const method of methods)
     domains.register<GroupCalls[GroupMethod][0]>({
       method,
@@ -175,8 +178,10 @@ export function registerGroupCapabilities(
   domains: DomainHandlerRegistry,
   resolve: (profileId: string) => Promise<GroupService>,
   /** Plus-hosted Groups: a signed-in profile with no chat profile gets a hosted-only one, so it can join. */
-  resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'provision'>>
+  resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'provision'>>,
+  permissions?: GroupPermissionSource
 ) {
+  const subscribe = permissions && permissionEvents(permissions)
   domains.register<Record<string, never>>({
     method: 'groups.capabilities',
     refs: 'none',
@@ -201,7 +206,19 @@ export function registerGroupCapabilities(
       if (!groups.clientInstalled() && groups.clientShipped() && resolveHosted)
         await (await resolveHosted(binding.profileId)).provision().catch(() => undefined)
       if (!groups.clientInstalled()) return { capabilities: [] } satisfies GroupCapabilities
-      return { capabilities: await groups.capabilities(connection?.lifetime) } satisfies GroupCapabilities
+      if (groups.profileId !== binding.profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
+      const capabilities = [...await groups.capabilities(connection?.lifetime)]
+      if (connection?.clientType === 'gui' && permissions) {
+        const offered = await availableMethods(permissions, binding.profileId, connection.lifetime)
+        if (offered.length) subscribe?.(connection, binding, groups)
+        for (const method of offered) {
+          if (method !== 'groups.audience' && !capabilities.includes(method)) capabilities.push(method)
+        }
+        if (offered.length && !capabilities.includes('groups.features')) capabilities.push('groups.features')
+      }
+      if (connection?.lifetime?.aborted || connection?.binding?.profileId !== binding.profileId || connection.binding.epoch !== binding.epoch)
+        throw new DomainRpcError('unavailable', 'Connection closed')
+      return { capabilities } satisfies GroupCapabilities
     }
   })
 }

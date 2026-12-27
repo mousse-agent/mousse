@@ -151,6 +151,23 @@ it('sends nothing to readers the person has not seen, and gives the words back',
   expect(open).toEqual([])
 })
 
+it('sends nothing privately while the Group’s server is away, as somebody may be added meanwhile', async () => {
+  await start('priya')
+  await until(() => expect(button('Open')).toBeTruthy())
+  await press('Open')
+  await until(() => expect(text()).toContain('You, Ledger and Ana (Group owner) can read this'))
+  await act(async () => useGroupsStore.getState().chat!.store.setState({ live: 'reconnecting' }))
+  expect(text()).not.toContain('Ana (Group owner)')
+  await type('Reply privately', 'Later')
+  await enter('Reply privately')
+  await press('Private')
+  await choose('Scout')
+  await type('Ask privately', 'Later too')
+  await enter('Ask privately')
+  expect([sent('groups.private.send'), sent('groups.private.start'), open]).toEqual([[], [], []])
+  expect([box('Reply privately')!.value, box('Ask privately')!.value]).toEqual(['Later', 'Later too'])
+})
+
 it('starts one conversation when the answer is lost and it is sent again', async () => {
   await start('priya')
   await until(() => expect(button('Private')).toBeTruthy())

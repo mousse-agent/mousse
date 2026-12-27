@@ -1,12 +1,18 @@
-import type { ReactNode } from 'react'
+import { useSyncExternalStore, type ReactNode } from 'react'
 import type { GroupAudience } from '../../../shared/groupPermissions'
 import { Eye, Lock } from '../../lib/icons'
-import { useGroupRead, useOffered } from '../../stores/groupPermissions'
+import { useGroupPermissions, useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { RosterAvatar } from './GroupEditors'
 import { because, CANT_CHECK, readerWords } from './readerWords'
 
+const never = () => () => {}
+/** The Group's server is away: somebody can be added meanwhile, and no word of it comes. */
+export function useServerAway(): boolean {
+  const chat = useGroupsStore((s) => s.chat)
+  return useSyncExternalStore(chat?.store.subscribe ?? never, () => chat?.store.getState().live === 'reconnecting')
+}
 /**
  * Who can read the channel shown. The service says so. An older one does not: then only what the Group's own details
  * confirm is said, its members, and nothing at all when those are not complete.
@@ -14,10 +20,16 @@ import { because, CANT_CHECK, readerWords } from './readerWords'
 export function useChannelAudience(view: GroupView): GroupAudience | undefined {
   const { group, channel } = view
   const online = useGroupsStore((s) => s.online)
+  const away = useServerAway()
   const offered = useOffered(group.groupId)('groups.audience')
+  const asks = useGroupPermissions((s) => s.offered.has('groups.audience') && s.offered.has('groups.features'))
+  const { value: features } = useGroupRead('groups.features', { groupId: group.groupId })
   const { value } = useGroupRead('groups.audience', offered ? { groupId: group.groupId, channelId: channel.channelId } : undefined)
-  if (offered) return online && !value?.unconfirmed ? value : undefined
-  if (!online || channel.revision !== group.revision || channel.groupId !== group.groupId) return undefined
+  if (!online || away) return undefined
+  // Whether this Group's service can tell is not known yet.
+  if (asks && !features) return undefined
+  if (offered) return value?.unconfirmed ? undefined : value
+  if (channel.revision !== group.revision || channel.groupId !== group.groupId) return undefined
   const readers = channel.memberIds.map((id) => group.members.find((m) => m.memberId === id))
   const bots = channel.botIds.map((id) => group.bots.find((b) => b.botId === id))
   if (readers.includes(undefined) || bots.includes(undefined)) return undefined

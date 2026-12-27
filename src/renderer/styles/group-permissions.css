@@ -1,4 +1,10 @@
 /* Groups: who can read, what is private, and what waits for somebody's yes. */
+/* In a narrow window the readers go under the Group's name rather than being cut. */
+.group-subtitle {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
 .group-audience {
   display: inline-flex;
   align-items: center;

@@ -10,7 +10,7 @@ import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } fro
 import type { ProfileChat } from '../../stores/profileGroups'
 import { ComposerNotice } from '../ComposerNotice'
 import { DelayedLoader } from '../ui/DelayedLoader'
-import { AudienceLine, PrivateReaders, ReaderRows } from './GroupAudience'
+import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './GroupAudience'
 import { readerWords } from './readerWords'
 import { GroupApprovalCard } from './GroupApprovalCard'
 import { GroupChatComposer, GroupTranscript, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
@@ -64,10 +64,12 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
   // A bot mentioned in the words is asked too, so it reads them.
   const chosen = to && { memberIds: [...to.memberIds].sort(), botIds: [...new Set([...to.botIds, ...mentioned])].sort() }
   const someone = !!chosen && chosen.memberIds.length + chosen.botIds.length > 0
-  const { value: audience, failed, reload } = useGroupRead(
+  const away = useServerAway()
+  const { value: asked, failed, reload } = useGroupRead(
     'groups.private.preview',
     offered && someone ? { groupId, channelId, ...chosen, ...(under === undefined ? {} : { under }) } : undefined
   )
+  const audience = away ? undefined : asked
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState('')
   const [opening, setOpening] = useState(false)
@@ -116,7 +118,7 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
         ) : (
           <p className="group-private-readers">
             <Lock size={13} aria-hidden="true" />
-            <span role="status">{failed || audience?.unconfirmed ? 'Can’t check who would read this right now.' : 'Checking who would read this…'}</span>
+            <span role="status">{away || failed || audience?.unconfirmed ? 'Can’t check who would read this right now.' : 'Checking who would read this…'}</span>
             {(failed || audience?.unconfirmed) && (
               <button type="button" className="group-approval-quiet" onClick={reload}>
                 Try again
@@ -373,7 +375,8 @@ function Conversation({ chat, view, conversation, about }: { chat: ProfileChat; 
     'groups.audience',
     offers('groups.audience') ? { groupId, channelId: channel.channelId, conversationId } : undefined
   )
-  const audience = offers('groups.audience') ? (unchecked || now?.unconfirmed ? undefined : (now ?? conversation.audience)) : conversation.audience
+  const away = useServerAway()
+  const audience = away ? undefined : offers('groups.audience') ? (unchecked || now?.unconfirmed ? undefined : (now ?? conversation.audience)) : conversation.audience
   // Older pages read here. A newer page that does not join them is another history, or later words only: it stands alone.
   const [older, setOlder] = useState<GroupHistory>()
   const [reading, setReading] = useState(false)
