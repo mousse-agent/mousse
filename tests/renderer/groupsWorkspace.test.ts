@@ -6087,8 +6087,12 @@ it.each([['cannot tell', null], ['does not say', undefined]])('can still send wh
   await settle()
   await composeMessage('Again')
   await settle()
+  // One that could not tell is asked again, and the message is kept then. One that says nothing is an older service.
+  const asked = unknown === null
+  expect([!!find('Send anyway'), mms.calls.includes('save')]).toEqual([!asked, asked])
+  if (!asked) await click('Send anyway')
+  await settle()
   expect(said()).toEqual(['Hello: sent', 'Again: sent'])
-  expect(mms.calls).toContain('save')
 })
 
 it('empties the box only once the message is kept, keeps what is typed meanwhile, and takes a second press for none', async () => {
