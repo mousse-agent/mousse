@@ -552,11 +552,13 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     ], work)
     // Only unused space goes to previous work. Never shorten a live entry to make a worker fit.
     const withWorkers = (text: string): string => {
+      const prefix = ' For related work, thread_create can reuse an idle worker with '
+      let choices = ''
       for (const worker of work?.workers ?? []) {
-        const next = `${text} Idle worker ${worker.workId} ("${excerpt(worker.title, 40)}").`
-        if (estimateTokens(next) <= budget) text = next
+        const next = `${choices ? choices + ' or ' : prefix}worker="${worker.workId}" ("${excerpt(worker.title, 40)}")`
+        if (estimateTokens(text + next + '.') <= budget) choices = next
       }
-      return text
+      return choices ? text + choices + '.' : text
     }
     if (!entries.length) return { text: withWorkers('Your work now: nothing running.'), shown: new Set() }
     const list = (lines: readonly string[], more = ''): string => `Your work now: ${lines.join('; ')}${more}.`

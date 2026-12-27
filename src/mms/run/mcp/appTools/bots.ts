@@ -660,9 +660,9 @@ function workTitleOf(call: BotCall, workId: string): string | undefined {
 /**
  * `work_note`'s answer to the chat: what is now true and when, said to the bot as its own doing, so what it tells the
  * owner is in the first person ("I'll use that tab from here on") rather than about a job that "knows" something. A
- * note that came too late, or to work that stopped part-way, says so, and offers to do the job again.
+ * late note never restarts the job.
  */
-export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' | 'start' | Exclude<BotWorkNoteOutcome, 'noted' | 'not_found'>, note: string, title?: string, options?: { fromOwner?: boolean }): string {
+export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' | 'start' | Exclude<BotWorkNoteOutcome, 'noted' | 'not_found'>, note: string, title?: string, options?: { fromOwner?: boolean; worker?: string }): string {
   const job = title ? `"${title}"` : 'that job'
   // A turn the owner did not start (a job notice, a wake): the update is the bot's own, and the owner is not waiting on a
   // promise about it. Their report comes from the work itself.
@@ -691,7 +691,9 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
     case 'after_compaction': return `In a few minutes, once you've caught up on ${job}, you also do this there: ${said} ${speak}, and that it's in a few minutes ("In a few minutes I'll …").`
     case 'step_end': return `As soon as the step you're on in ${job} ends, you also do this there: ${said} ${speak}, and that it's once this step is done ("As soon as I've finished this step, I'll …").`
     case 'start': return `When you start on ${job} (or carry on with it), you also do this: ${said} ${speak} ("I'll … when I get to it").`
-    case 'ended': return `You had already finished ${job} before the owner said this, so it was not used. Tell them so as yourself, and offer to do it again with this ("I'd already finished it; want me to do it again with that?").`
+    case 'ended': return `${job} already ended. The note had no effect.` + (options?.worker
+      ? ` If the owner requested related work, thread_create (kind "subagent") with worker="${options.worker}" can reuse the worker if available.`
+      : '')
     case 'waiting': return `${job} carries on by itself when its time or event comes; stop it if it is no longer needed.`
     case 'other_starter': return `Somebody else started ${job}, so this was not added. Start a new piece of work for it, or tell them so.`
     case 'held': return `You stopped part-way on ${job} and it can't go on as it is, so this can't be used there. Tell them so as yourself, and offer to stop it and start again with this.`
@@ -1125,7 +1127,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (result === 'not_found') return error(`You have no work with that id. See ${WORK_LIST}.`)
         // Who is behind the note decides what the bot is told to say, refused or not: a turn the owner did not start (a
         // wake, a job notice) passes on its own update, so the owner is never told they said it, nor offered a rerun.
-        const provenance = call.deps.host.work.fromOwner?.(call.botId, call.activationId) === false ? { fromOwner: false } : undefined
+        const provenance = call.deps.host.work.fromOwner?.(call.botId, call.activationId) === false
+          ? { fromOwner: false }
+          : ctx.turn.bot?.workerChoice ? { worker: args.runId } : undefined
         if (result !== 'noted') return json({ result, note: workNoteAnswer(result, args.content, title, provenance) })
         // When the work takes it in, truly: the bot tells the owner that, as its own, when the owner's message asked for it.
         const reaches = call.deps.host.work.reach?.(call.botId, args.runId) ?? 'step_end'

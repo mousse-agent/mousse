@@ -188,7 +188,8 @@ describe('the work that goes on, on every private chat turn', () => {
     const workers = [{ workId: act(22), title: 'Old quote' }]
     const { packs } = setup()
     const text = packs.chatWorkNow({ botId: 'ada', activationId: 'a1', work: pointed({ workers }) })
-    expect(line(text)).toContain(`Idle worker ${act(22)} ("Old quote")`)
+    expect(line(text)).toContain('thread_create')
+    expect(line(text)).toContain(`worker="${act(22)}" ("Old quote")`)
     expect(line(crowd({ workers }))).toBe(line(crowd()))
   })
 

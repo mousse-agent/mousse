@@ -209,6 +209,22 @@ describe('private worker admission', () => {
     expect(f.store.activation(prior)?.status).toBe('done')
   })
 
+  it('a late note leaves the finished request alone and shows how to request its worker', async () => {
+    const { turn, call, prior, next } = await available()
+    const { threadId, runId } = turn.payload
+    const app = appToolRegistry(f.runs, fakeAppToolHost({ botRole: () => 'home' }).host, { bots: () => ({ host: f.bots.tools }) })
+    app.turns.register(appTurn({ threadId, runId, bot: turn.prepared.authority }))
+    const result = await app.registry.call('thread_send', { runId: prior, intent: 'note', content: next.brief }, app.request({ threadId, runId, toolCallId: 'late-note' }))
+    expect(result.isError, result.text).toBeFalsy()
+    const { result: status, note } = JSON.parse(result.text)
+    expect(status).toBe('ended')
+    expect(note).toContain('thread_create')
+    expect(note).toContain(`worker="${prior}"`)
+    expect(f.store.pendingWorkNotes(prior)).toEqual([])
+    expect(f.store.listActivations(botId).filter(row => row.trigger.kind === 'work')).toHaveLength(1)
+    expect((await call(next)).worker).toBe(prior)
+  })
+
   it('continues the same worker across three separate requests', async () => {
     const { turn, call, prior, a, next } = await available('Compare the warranty terms.')
     const second = await call(next)
