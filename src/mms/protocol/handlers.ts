@@ -3348,14 +3348,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
     }
-    case 'threads.discardUnusedSideChats': {
-      // Asked by a window of this computer as it starts: only it knows which of them hold a draft (`keep`).
-      if (!fromLocalWindow(ctx)) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer asks this.')
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['keep'])
-      await ctx.mms.discardUnusedSideChats(new Set(asStringArray(p.keep, 'keep', { maxItemLen: 256 })))
-      return { ok: true }
-    }
     case 'threads.dismissArchiveKept': {
       // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
       const p = isObject(params) ? params : {}

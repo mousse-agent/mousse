@@ -1,8 +1,8 @@
 import { create } from 'zustand'
 import { isTurnActivePhase, type ChatMessage, type Thread } from '../../shared/types'
-import { isSideChatsOwnMessage, isSideChatThread, sideChatsOf } from '../../shared/threadLineage'
+import { isSideChatThread, sideChatsOf } from '../../shared/threadLineage'
 import { isDefaultThreadName } from '../../shared/threadTitle'
-import { isQualifiedId, parseQualifiedId, qualifyId, unqualifyId } from '../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { cursorIndex } from '../../shared/pageCursor'
 import { errorText } from '../lib/errorText'
 import { workspacePendingKey } from '../lib/newThread'
@@ -391,7 +391,7 @@ useAppStore.subscribe((state, previous) => {
  * parent's, already on screen beside it.
  */
 export function sideChatMessages(messages: readonly ChatMessage[]): ChatMessage[] {
-  return messages.filter(isSideChatsOwnMessage)
+  return messages.filter((message) => !message.inherited && !(message.kind === 'context_handoff' && message.contextHandoff?.transfer === 'fork'))
 }
 
 /** A side chat's name in its row and its tab: its title, or "New side chat" until it has one. */
@@ -478,13 +478,21 @@ export function isWrittenSideChat(sideChatId: string): boolean {
   )
 }
 
+/**
+ * Whether no message of its own was ever saved in a side chat of the thread list. Those of nightlies before 2026-12-26
+ * lack `firstSendPending`; a saved message moves `updatedAt`, so one with the time it was made still has none.
+ */
+function isUnusedSideChat(thread: Thread): boolean {
+  return Boolean(thread.firstSendPending) || (isDefaultThreadName(thread.name) && thread.updatedAt === thread.createdAt)
+}
+
 /** The side chats of `parentThreadId` its list shows, newest first: those somebody wrote in. */
 export function listedSideChats(state: SideChatView, parentThreadId: string): Thread[] {
   const unlisted = Object.keys(state.sideChatTabs[parentThreadId]?.unlisted ?? {}).reverse()
   return [
     ...unlisted.flatMap((id) => unlistedSideChat(state, id) ?? []),
     ...sideChatsOf(parentThreadId, state.threads)
-  ].filter((thread) => !thread.firstSendPending || isWrittenSideChat(thread.id))
+  ].filter((thread) => !isUnusedSideChat(thread) || isWrittenSideChat(thread.id))
 }
 
 /**
@@ -585,13 +593,3 @@ useAppStore.subscribe((state, previous) => {
       changeTabs(parentId, () => ({ unlisted: Object.fromEntries(Object.entries(unlisted).filter(([id]) => !state.threads.some((thread) => thread.id === id))) }))
   }
 })
-
-/** Has the service delete the side chats nobody wrote in, but not those with a tab or anything unsent in this window. */
-export function discardUnusedSideChats(): void {
-  const { composerDrafts, composerReferences, queueEditDrafts, sideChatTabs } = useAppStore.getState()
-  const keep = new Set([
-    ...Object.keys(composerDrafts), ...Object.keys(composerReferences), ...Object.keys(queueEditDrafts),
-    ...Object.keys(sidePaneMedia.getState()), ...Object.values(sideChatTabs).flatMap((tabs) => tabs.open)
-  ])
-  void window.mousse.platformRequest.request('threads.discardUnusedSideChats', { keep: [...keep].filter(Boolean).map(unqualifyId) }).catch(() => undefined)
-}

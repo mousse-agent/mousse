@@ -380,7 +380,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
   'orchestrator.sendAccepted', 'threads.noteHeard', 'threads.voiceAnswer', 'computers.threadFiles', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.setMute', 'threads.setHide', 'threads.chainHold',
-  'threads.dismissArchiveKept', 'threads.discardUnusedSideChats',
+  'threads.dismissArchiveKept',
   'ownerAddress.set', 'ownerAddress.shown'
 ])
 

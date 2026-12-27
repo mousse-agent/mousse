@@ -142,8 +142,9 @@ const typeIn = (node: HTMLTextAreaElement, value: string) => act(async () => {
 })
 const enter = (node: HTMLTextAreaElement) => act(async () => { node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
 
+const add = (...chats: Thread[]) => useAppStore.setState(({ threads }) => ({ threads: [...threads, ...chats] }))
+
 describe('side chats in tabs of their own', () => {
-  const add = (...chats: Thread[]) => useAppStore.setState(({ threads }) => ({ threads: [...threads, ...chats] }))
   const openRow = (name: string) => act(async () => [...host.querySelectorAll<HTMLButtonElement>('.side-chats-list .lineage-row')].find((row) => text(row.querySelector('.lineage-name')) === name)!.click())
 
   beforeEach(() => { getMessages.mockResolvedValue([]) })
@@ -248,6 +249,45 @@ describe('New side chat', () => {
     await vi.waitFor(() => expect(sendToThread).toHaveBeenCalledTimes(2))
     expect(sendToThread.mock.calls[1]![1]).toMatchObject({ content: 'And that one?' })
     expect(sendToThread.mock.calls[1]![1]).not.toHaveProperty('expect')
+    expect(newSideChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not list one an earlier version left empty, unless it holds a draft; one with a message and no reply is listed', async () => {
+    // Without `firstSendPending`, which nightlies before 2026-12-26 did not set on a fork.
+    add(thread('empty', 'New chat', sideOf('parent')), thread('drafted', 'New chat', sideOf('parent')),
+      thread('wordless', 'New chat', sideOf('parent'), { updatedAt: '2026-11-18T10:00:00.400Z' }))
+    useAppStore.getState().setComposerDraft('drafted', 'Half a thought')
+    render()
+    expect(host.querySelectorAll('.side-chats-list .lineage-row')).toHaveLength(4)
+    await act(async () => useAppStore.getState().setComposerDraft('drafted', ''))
+    expect(rows()).toEqual(['New side chat', 'New side chat', 'Why is CI slow'])
+  })
+
+  it('stays listed with its words when it was made but its first message was refused', async () => {
+    let refuse!: (error: Error) => void
+    const added = thread('', 'New chat', sideOf('parent'), { firstSendPending: true, createdAt: '2026-11-18T12:00:00.000Z', updatedAt: '2026-11-18T12:00:00.000Z' })
+    newSideChat.mockImplementation(async (_parent, id) => add({ ...added, id }))
+    sendToThread.mockImplementation(() => new Promise((_resolve, reject) => { refuse = reject }))
+    render()
+    await pressNew()
+    const id = shownId()
+    await typeIn(sideBox()!, 'Why this file?')
+    await enter(sideBox()!)
+    await vi.waitFor(() => expect(sendToThread).toHaveBeenCalledTimes(1))
+    await closeTab('New side chat')
+    await act(async () => { refuse(new Error('The model is gone')) })
+    await vi.waitFor(() => expect(useAppStore.getState().composerDrafts[id]).toBe('Why this file?'))
+    expect(rows()).toEqual(['New side chat', 'New side chat', 'Why is CI slow'])
+    await act(async () => host.querySelectorAll<HTMLButtonElement>('.side-chats-list .lineage-row')[1]!.click())
+    expect(shownId()).toBe(id)
+    expect(sideBox()!.value).toBe('Why this file?')
+    expect(host.textContent).toContain('The model is gone')
+
+    // Sent again, it is the same chat, not made a second time.
+    sendToThread.mockResolvedValue({})
+    await enter(sideBox()!)
+    await vi.waitFor(() => expect(sendToThread).toHaveBeenCalledTimes(2))
+    expect(sendToThread.mock.calls[1]).toMatchObject([id, { expect: expect.anything() }])
     expect(newSideChat).toHaveBeenCalledTimes(1)
   })
 

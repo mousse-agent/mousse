@@ -69,7 +69,6 @@ const DECLARED = {
   'threads.setHide': AS_ROUTED,
   'threads.archive': AS_ROUTED,
   'threads.dismissArchiveKept': AS_ROUTED,
-  'threads.discardUnusedSideChats': KEYS,
   'threads.focus': KEYS,
   // The browser of a thread of another computer, by its qualified id, as a bot's remote one is.
   'threads.remote.browserView': KEYS,

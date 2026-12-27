@@ -54,7 +54,6 @@ import { useShownBotThread } from './lib/botThread'
 import { useBotPanelTarget, useBotPanelWidth } from './stores/panelTargetStore'
 import { isSessionClosing } from './lib/errorText'
 import { samePlainData, useAppStore, withNewerTimes, type ThreadViewSnapshot } from './stores/appStore'
-import { discardUnusedSideChats } from './stores/sideChatsStore'
 import { watchThreadTranscripts } from './stores/threadTranscriptEvents'
 import { createMessageUpdateBatcher } from './stores/messageUpdateBatcher'
 import { applyStreamedUpdates, landMessage } from './stores/liveTextStore'
@@ -338,7 +337,6 @@ export default function App() {
       if (isCurrentProfile() && hydrationFinished && hydrationReceived) {
         // The real chat takes the warm start's place in this update.
         useAppStore.setState({ workspaceReady: true, warmView: null })
-        discardUnusedSideChats()
       }
     }
 
