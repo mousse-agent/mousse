@@ -28,6 +28,20 @@
       "expiresAt": "2026-12-27T07:29:09.050Z"
     },
     {
+      "task": "groups-app-bench",
+      "session": "pc-0db3bc-b6184a",
+      "machine": "pc-0db3bc",
+      "branch": "groups-app-bench",
+      "paths": [
+        "scripts/groups-bench",
+        "scripts/groups-bench.mjs",
+        "tests/groupsBench.test.ts",
+        "docs/groups-bench.md"
+      ],
+      "claimedAt": "2026-12-27T05:47:36.013Z",
+      "expiresAt": "2026-12-27T07:47:36.013Z"
+    },
+    {
       "task": "handover-ends-editor-connections",
       "session": "pc-edd4ed-7f7fe4",
       "machine": "pc-edd4ed",
