@@ -250,7 +250,7 @@ describe("the run's own emulator", () => {
 it('one bench at a time gets its turn', async () => {
   const name = 'groups-bench-test-' + process.pid
   const done = await turn(name, 1000)
-  await expect(turn(name, 300)).rejects.toThrow('no other bench is starting an emulator')
+  await expect(turn(name, 300)).rejects.toThrow(Missing)
   await done()
   await (await turn(name, 1000))()
 })

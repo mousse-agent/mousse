@@ -55,7 +55,9 @@ export class Phone {
     this.tools = { run, own, listens, portFree, turn: () => turn('mousse-groups-bench-emulator', 120_000), every: 1000, ...tools }
     this.adbPath = join(sdk, 'platform-tools/adb')
     this.env = { ...plainEnv(), HOME: process.env.HOME, ANDROID_SDK_ROOT: sdk, ANDROID_HOME: sdk }
-    this.emulatorEnv = { ...this.env, TMPDIR: home }
+    // Its throwaway layers go to ANDROID_TMP. Without it they are in a folder of /tmp that emulators share, where those of
+    // a killed one stay.
+    this.emulatorEnv = { ...this.env, TMPDIR: home, ANDROID_TMP: home }
   }
 
   /**

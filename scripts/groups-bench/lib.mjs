@@ -143,7 +143,10 @@ export const turn = (name, ms) =>
       const holder = createServer().once('error', reject)
       holder.listen('\0' + name, () => resolve(() => new Promise((done) => holder.close(done))))
     })
-  )
+  ).catch((error) => {
+    checkCancelled()
+    throw new Missing(error.message)
+  })
 
 /** Whether nothing listens on a loopback port. */
 export const portFree = (port) =>

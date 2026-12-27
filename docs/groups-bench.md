@@ -86,7 +86,7 @@ Every run has its own temporary folder, server, keys, ports, Mousse home and emu
 - **At most three emulators** run, everyone's counted. Benches that start together take turns to count and start. If another tool starts one at the same moment, the bench ends its own again.
 - **At the end**, also after a failure, Ctrl+C or 12 minutes, the run first stops its own work, so nothing more is installed or started. Then it ends the programs it started, each as its own child, and asks the background service in its own Mousse home to stop. It never looks for programs by name or folder, so a shell or log viewer you have open there stays. Every part has a time limit. If something does not end, the run fails, the report names it, and the folder stays for you to look at.
 
-If the bench itself is killed (`kill -9`), the server, the app and the emulator end with it, but its folder `groups-bench-<run>-…` stays in the temporary folder, and the service the desktop app started may still run in it.
+If the bench itself is killed (`kill -9`), the server, the app and the emulator end with it, but its folder `groups-bench-<run>-…` stays in the temporary folder with the emulator's throwaway layer (some hundred MB), and the service the desktop app started may still run in it.
 
 ## What it does not show
 
