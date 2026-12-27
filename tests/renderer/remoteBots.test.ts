@@ -266,6 +266,26 @@ describe('the chat of a bot of another computer', () => {
     expect(transcript().querySelector('.bot-reaction')?.textContent).toBe('👍')
   })
 
+  it('a bot moved to another computer stays open under its new place; a private one leaves the list and its chat closes, as one deleted', async () => {
+    fake.allComputers = [{ id: LAPTOP.node, name: LAPTOP.name }]
+    await show([local, summary('b_diary', { name: 'Diary', private: true })], true)
+    const move = async (name: string, id: string) => {
+      await click(row(name))
+      await settle()
+      await act(async () => useBotsStore.setState({ dialog: { kind: 'transfer', botId: id }, error: null }))
+      await click(button('Move bot', document))
+      await settle()
+    }
+    await move('Desk helper', 'b_desk')
+    expect(useChatsStore.getState().activeBotId).toBe('n_laptop:b_desk')
+
+    await move('Diary', 'b_diary')
+    expect(useChatsStore.getState().activeBotId).toBeNull()
+    expect(row('Diary')).toBeUndefined()
+    expect(row('Desk helper')).toBeDefined()
+    expect(host.textContent).not.toContain('Couldn’t load messages')
+  })
+
   const openAsk = { askId: 'k1', title: 'use the browser', note: 'Its own browser.', status: 'open' as const }
 
   it('answers its ask from here, by its qualified id', async () => {
