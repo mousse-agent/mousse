@@ -810,6 +810,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   /** Asks for the digest of what no digest holds yet, through the newest chat row; nothing when one is running or ready. */
   const requestDigest = (botId: string, selection: { instanceId: string; model: string }): void => {
     if (!options.digest || running.has(botId) || digestState(botId) !== 'coming' || pendingOf(botId)?.status === 'ready') return
+    // Rebuild stale digests before a new one inherits their constraints.
+    if (summary(botId)?.digests?.some((digest) => digest.stale && digest.text !== undefined)) return rebuildStale(botId, selection)
     // The first digest reads the chat from its start, as far back as its input allows.
     const newest = newestDigest(botId)
     const all = store.windowRows(botId, newest ? newest.throughSeq + 1 : 0)
@@ -881,8 +883,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   const rebuildStale = (botId: string, selection: { instanceId: string; model: string }): void => {
     if (!options.digest || running.has(botId) || digestState(botId) === 'none') return
     const digests = summary(botId)?.digests ?? []
-    let index = digests.length - 1
-    while (index >= 0 && !digests[index]!.stale) index--
+    // Each full digest inherits from its predecessor. Rebuild those in order before the timeline.
+    let index = digests.findIndex((digest) => digest.stale && digest.text !== undefined)
+    if (index < 0) index = digests.findIndex((digest) => digest.stale)
     if (index < 0) return
     const target = digests[index]!
     const rows = store.digestRows(botId, target)

@@ -202,7 +202,8 @@ export function renderChatSummary(state: Pick<ChatSummaryState, 'lines' | 'diges
     const lines = withinBudget(older.map((digest) => timelineLine(digest, zone)).reverse(), BOT_CHAT_DIGEST.timeline).reverse()
     if (lines.length) blocks.push(`Timeline of older digests:\n${lines.join('\n')}`)
   }
-  const constraintsAt = full.map((digest) => statedConstraints(digest.text) !== undefined).lastIndexOf(true)
+  // While a digest is being rebuilt, an older list could restore rules it had cancelled.
+  const constraintsAt = full.map((digest) => digest.stale || statedConstraints(digest.text) !== undefined).lastIndexOf(true)
   full.forEach((digest, index) => {
     const text = digest.text === undefined ? timelineLine(digest, zone) : index >= constraintsAt ? digest.text : withoutConstraints(digest.text)
     blocks.push(`Digest of ${dayRange(digest.firstAt, digest.lastAt, zone)} (j${digest.fromSeq}–j${digest.throughSeq})${digest.headline ? `: ${digest.headline}` : ''}\n${text}`)
@@ -222,6 +223,10 @@ export function withText(state: ChatSummaryState, zone: string | undefined): Cha
   if (!state.digests?.length) return { ...state, text: renderChatSummary(state, zone) }
   let held: string[] | undefined
   const digests = state.digests.map((digest) => {
+    if (digest.stale) {
+      held = undefined
+      return digest
+    }
     if (digest.text === undefined) return digest
     const text = held && !statedConstraints(digest.text) ? keepingConstraints(digest.text, held) : digest.text
     held = statedConstraints(text) && constraintLines(text)
@@ -425,7 +430,7 @@ export function replaceDigest(state: ChatSummaryState, digest: ChatDigest, zone:
 /**
  * After a forget: a digest whose rows changed (`fingerprintOf` its range differs now) or that holds forgotten words is
  * stale. Its text becomes the deterministic lines of what is left of its range and its headline goes, until it is
- * written again. That it said no constraint holds repeats nothing forgotten, so it stays.
+ * written again. Withhold its constraints until the rewrite has checked the remaining messages.
  */
 export function staleDigests(
   state: ChatSummaryState,
@@ -439,7 +444,7 @@ export function staleDigests(
     const lines = [...input.rowsOf(digest)].reverse().map((row) => summaryLine(row, zone)).filter((line): line is string => Boolean(line))
     const { text, ...rest } = digest
     const left = withinBudget(lines, BOT_CHAT_DIGEST.digest).join('\n') || '- (nothing left: removed at the owner\'s request)'
-    const next: ChatDigest = { ...rest, headline: '', stale: true, ...(text !== undefined ? { text: statedConstraints(text)?.length === 0 ? keepingConstraints(left, ['- none']) : left } : {}) }
+    const next: ChatDigest = { ...rest, headline: '', stale: true, ...(text !== undefined ? { text: left } : {}) }
     stale.push(next)
     return next
   })

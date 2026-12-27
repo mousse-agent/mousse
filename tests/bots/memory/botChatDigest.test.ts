@@ -179,7 +179,7 @@ describe('the standing constraints in force', () => {
 
   it.each([
     ['none: a cancelled rule stays away', '- none', []],
-    ['its own list: the earlier rule stands until it is written again', `- ${OTHER}`, [RULE]]
+    ['its own list: the omitted rule stays gone during the rewrite', `- ${OTHER}`, []]
   ])('after a forget reaches the newest digest, which said %s', async (_name, section, rules) => {
     const { fx, fold, read, everywhere, summary } = chat()
     await fold(`- ${RULE}`)
@@ -187,6 +187,35 @@ describe('the standing constraints in force', () => {
     fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
     expect(summary()!.digests!.map((digest) => digest.stale)).toEqual([undefined, true])
     expect(await read()).toEqual(everywhere(...rules))
+  })
+
+  it('drops an inherited constraint after its source is forgotten', async () => {
+    const { fx, fold, read, everywhere } = chat()
+    const { first } = await fold(`- ${RULE}`)
+    await fold('Could not tell.')
+    expect(await read()).toEqual(everywhere(RULE))
+    fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
+    expect(await read()).toEqual(everywhere())
+  })
+
+  it('are found again after a forget reaches several digests: the oldest is written again first, and each carries them on', async () => {
+    const { fx, calls, size, fold, read, everywhere, turn, settle } = chat()
+    const refs: string[] = []
+    for (const section of [`- ${RULE}`, `- ${RULE}\n- ${OTHER}`]) refs.push(`j${(await fold(section, '- The locker is blue (FIRST).')).first}`)
+    fx.store.forget('ada', { refs, by: 'owner_ui' })
+    for (let n = 41; n <= 80; n++) exchange(fx, n + 100)
+    size.now = 'high'
+    const carried = []
+    for (const [index, section] of [`- ${RULE}`, `- ${RULE}\n- ${OTHER}`, `- ${OTHER}`].entries()) {
+      await turn(`f${index}`)
+      const { prompt, answer: write } = calls.at(-1)!
+      carried.push([RULE, OTHER].filter((rule) => prompt.includes(rule)))
+      await write(answer('Again').replace('Standing constraints:\n- none', `Standing constraints:\n${section}`))
+      await settle(`f${index}`)
+    }
+    expect(carried).toEqual([[], [RULE], [RULE, OTHER]])
+    await turn('f3')
+    expect(await read()).toEqual(everywhere(OTHER))
   })
 
   it('are read right from a summary an older build saved with a cancelled rule, and its conversation starts again once', async () => {
