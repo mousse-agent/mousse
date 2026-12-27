@@ -2472,7 +2472,7 @@ it('lets a member disable only their own bot without exposing Group edits', asyn
   await click('Group info for Atlas')
   await click('Manage your bots')
   expect(document.body.querySelector('input[aria-label="Group name"]')).toBeNull()
-  expect(button('Build').disabled).toBe(true)
+  expect(find('Build')).toBeUndefined()
   await click('Notes')
   expect(remove).not.toHaveBeenCalled()
   await click('Remove from Group')
@@ -5930,7 +5930,7 @@ it('shows inactive bots as Inactive and excludes them from @mentions and adding 
     online: false,
     inactive: true
   })
-  const { send } = profileClient(['groups.send.mentions', 'groups.channels.create', 'groups.channels.update'])
+  const { send } = profileClient(['groups.send.mentions', 'groups.channels.create', 'groups.channels.update', ...BOT_OPS])
   await mount('profile')
   await click('Expand Atlas')
   await click('Open #general')
@@ -7705,4 +7705,225 @@ it('hears of messages before Chats is opened once this profile had Groups, and a
   expect(useAppStore.getState().usageOpen).toBe(false)
   // Selected behind another page is not on screen.
   expect(viewed).toHaveBeenLastCalledWith(null)
+})
+
+// The client stopped registering bots; what it still offers takes them out. Inputs: who asks (owner, admin, member),
+// whose bot, active, inactive or waiting, hosted, a change made elsewhere before the answer, an answer that was lost.
+const REMOVES = [...GROUP_CHAT_METHODS, 'groups.channels.create', 'groups.channels.update', 'groups.bots.remove', 'groups.bots.pending', 'groups.commands.status']
+const PIP = { botId: 'pip', name: 'Pip', ownerMemberId: 'jo' }
+/** The client without registration: exact fields, one revision per change, and a receipt for each write it committed. */
+function botRemovals(role: 'owner' | 'admin' | 'member' = 'owner', capabilities: readonly string[] = REMOVES, hosted: string[] = []) {
+  api.group.role = api.group.members[0].role = role
+  if (role !== 'owner') api.group.members[2].role = 'owner'
+  let waiting = [PIP]
+  const receipts = new Map<string, string>()
+  const remove = vi.fn(async (input: { groupId: string; opId: string; expectedRevision: string; botId: string }): Promise<unknown> => {
+    expect(Object.keys(input).sort()).toEqual(['botId', 'expectedRevision', 'groupId', 'opId'])
+    if (input.expectedRevision !== api.group.revision) throw coded('stale_revision')
+    const own = api.group.bots.find((b) => b.botId === input.botId)?.ownerMemberId === 'mina'
+    if (role === 'member' && !own) throw coded('access_denied')
+    if (waiting.some((b) => b.botId === input.botId)) {
+      waiting = waiting.filter((b) => b.botId !== input.botId)
+      api.group.revision = String(BigInt(api.group.revision) + 1n)
+    } else await api['groups.bots']({ ...input, action: 'bot.remove' })
+    receipts.set(input.opId, api.group.revision)
+    return { revision: api.group.revision }
+  })
+  const pending = vi.fn(async ({ groupId }: { groupId: string }) => {
+    if (role === 'member') throw coded('access_denied')
+    return { groupId, bots: groupId === 'atlas' ? waiting : [] }
+  })
+  Object.assign(api, { 'groups.bots.remove': remove, 'groups.bots.pending': pending })
+  const client = profileClient(capabilities, hosted, { watch: true })
+  client.status.mockImplementation(async ({ opId }) => {
+    if (!receipts.has(opId)) throw coded('unknown_operation')
+    return { opId, state: 'committed', result: { revision: receipts.get(opId) } }
+  })
+  return {
+    ...client, remove, pending,
+    /** The write commits and its answer is lost, with the first look for its receipt. */
+    loseAnswer() {
+      const commit = remove.getMockImplementation()!
+      remove.mockImplementationOnce(async (input) => {
+        await commit(input)
+        client.status.mockRejectedValueOnce(coded('unavailable'))
+        throw coded('timeout')
+      })
+    },
+    /** Jo approves Pip on another device. */
+    approve() {
+      waiting = []
+      api.group.bots.push({ ...PIP, online: false })
+      api.group.revision = String(BigInt(api.group.revision) + 1n)
+    }
+  }
+}
+const info = () => document.body.querySelector('aside')?.textContent ?? ''
+async function groupInfo() {
+  await mount('profile')
+  await click('Group info for Atlas')
+  await settle()
+}
+
+it.each([
+  ['owner', 'Manage Group', ['Build', 'Notes']],
+  ['admin', 'Manage Group', ['Build', 'Notes']],
+  ['member', 'Manage your bots', ['Notes']]
+] as const)('lets a Group %s remove bots once none can be added', async (role, manage, removable) => {
+  api.group.bots.push({ botId: 'gone', name: 'Gone', ownerMemberId: 'mina', online: false, inactive: true })
+  const { remove, pending } = botRemovals(role)
+  await groupInfo()
+  // None of what is retired; what waits is a moderator's to see.
+  for (const text of ['Your bots here', 'Approve bot', "Add a member's bot"]) expect(info()).not.toContain(text)
+  expect(!!find('Withdraw Pip')).toBe(role !== 'member')
+  expect(pending.mock.calls.length > 0).toBe(role !== 'member')
+  await click(manage)
+  expect([...dialog()!.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute('aria-label'))).toEqual(removable)
+  await click(removable[0])
+  expect(remove).not.toHaveBeenCalled()
+  await click('Remove from Group')
+  await settle()
+  expect(remove).toHaveBeenCalledOnce()
+  expect(info()).not.toContain(removable[0])
+})
+
+it.each([
+  ['the answer cannot be read back', REMOVES.filter((m) => m !== 'groups.commands.status'), []],
+  ['the client offers no removal', REMOVES.filter((m) => m !== 'groups.bots.remove'), []],
+  ['Mousse Plus hosts the Group', REMOVES, ['atlas']]
+])('offers no bot removal when %s', async (_why, capabilities, hosted) => {
+  botRemovals('owner', capabilities, hosted)
+  await groupInfo()
+  expect(info()).toContain('Build')
+  expect(find('Manage Group')).toBeUndefined()
+  expect(find('Withdraw Pip')).toBeUndefined()
+})
+
+it('reads a lost removal back instead of sending it again', async () => {
+  const { remove, loseAnswer } = botRemovals()
+  loseAnswer()
+  await groupInfo()
+  await click('Manage Group')
+  await click('Build')
+  await click('Remove from Group')
+  expect(dialog()!.textContent).toContain("Can't confirm yet")
+  await click('Remove from Group')
+  await settle()
+  expect(remove).toHaveBeenCalledOnce()
+  expect(dialog()).toBeNull()
+  expect(info()).not.toContain('Build')
+})
+
+it('withdraws a waiting bot after a confirmation, and reads a lost answer back', async () => {
+  const { remove, loseAnswer } = botRemovals('admin')
+  loseAnswer()
+  await groupInfo()
+  await click('Withdraw Pip')
+  expect(remove).not.toHaveBeenCalled()
+  await click('Withdraw')
+  expect(dialog()!.textContent).toContain("Can't confirm yet")
+  await click('Withdraw')
+  await settle()
+  expect(remove).toHaveBeenCalledOnce()
+  expect(dialog()).toBeNull()
+  expect(info()).not.toContain('Pip')
+})
+
+it.each(['before the confirmation', 'while the confirmation is open', 'and this window knows it'])(
+  'never removes a waiting bot that was approved %s',
+  async (when) => {
+    const { remove, approve, push } = botRemovals()
+    await groupInfo()
+    if (when.startsWith('before')) approve()
+    await click('Withdraw Pip')
+    if (!when.startsWith('before')) approve()
+    if (when.startsWith('and')) {
+      await push({ groupId: 'atlas', reason: 'revision', revision: api.group.revision })
+      await settle()
+    }
+    await click('Withdraw')
+    await settle()
+    expect(dialog()!.textContent).toContain('Group changed')
+    expect(find('Withdraw')).toBeUndefined()
+    expect(remove.mock.settledResults.filter((r) => r.type === 'fulfilled')).toEqual([])
+    expect(api.group.bots.map((b) => b.botId)).toContain('pip')
+    // It is a bot of the Group now, with its own removal.
+    await click('Close')
+    expect(find('Withdraw Pip')).toBeUndefined()
+    await click('Manage Group')
+    expect(button('Pip').getAttribute('role')).toBe('switch')
+  }
+)
+
+it('keeps a waiting bot out of reach until its list is read for the newest details', async () => {
+  const { pending, push } = botRemovals()
+  await groupInfo()
+  const list = held<{ groupId: string; bots: (typeof PIP)[] }>()
+  pending.mockImplementationOnce(() => list.promise)
+  await elsewhere()
+  await push(revised())
+  await settle()
+  expect(button('Withdraw Pip').disabled).toBe(true)
+  await list.release({ groupId: 'atlas', bots: [PIP] })
+  expect(button('Withdraw Pip').disabled).toBe(false)
+})
+
+it('edits people without adding bots, and takes one out only when asked', async () => {
+  api.group.bots.push({ botId: 'old', name: 'OldBot', ownerMemberId: 'jo', online: false, inactive: true })
+  await api['groups.channels.update']({ groupId: 'atlas', channelId: 'design', opId: 'before', expectedRevision: api.group.revision, name: 'design', memberIds: ['mina', 'jo'], botIds: ['notes', 'old'] })
+  botRemovals()
+  const update = vi.spyOn(api, 'groups.channels.update')
+  const create = vi.spyOn(api, 'groups.channels.create')
+  await openDesign()
+  await settle()
+  const edit = async (...labels: string[]) => {
+    await click('Channel info')
+    await click('Manage access')
+    // Build is in the Group and not in this channel.
+    expect(dialog()!.textContent).not.toContain('Build')
+    for (const label of labels) await click(label)
+    await settle()
+  }
+  await edit('Sam', 'Save changes')
+  expect(update.mock.lastCall![0]).toMatchObject({ memberIds: ['mina', 'jo', 'sam'], botIds: ['notes', 'old'] })
+  await edit('Notes', 'Save changes', 'Confirm removal')
+  expect(update.mock.lastCall![0]).toMatchObject({ memberIds: ['mina', 'jo', 'sam'], botIds: ['old'] })
+  await click('Add channel')
+  expect(dialog()!.querySelectorAll('[role="switch"]')).toHaveLength(3)
+  await type('Channel name', 'Launch')
+  await click('Create channel')
+  expect(create.mock.lastCall![0]).toMatchObject({ memberIds: ['mina'], botIds: [] })
+})
+
+it('does not give a bot its channel back when it was removed while access was edited', async () => {
+  const { remove, push } = botRemovals()
+  const update = vi.spyOn(api, 'groups.channels.update')
+  await openDesign()
+  await settle()
+  await click('Channel info')
+  await click('Manage access')
+  await click('Sam')
+  await remove({ groupId: 'atlas', opId: 'elsewhere', expectedRevision: api.group.revision, botId: 'notes' })
+  // Refused as changed, and once the window knows it the editor starts again from the newest details.
+  await click('Save changes')
+  await settle()
+  await expect(update.mock.results[0].value).rejects.toMatchObject({ code: 'stale_revision' })
+  expect(dialog()).toBeNull()
+  await push(revised())
+  await settle()
+  await click('Channel info')
+  await click('Manage access')
+  await click('Sam')
+  await click('Save changes')
+  await settle()
+  expect(update.mock.lastCall![0]).toMatchObject({ memberIds: ['mina', 'jo', 'sam'], botIds: [] })
+})
+
+it('removes a person’s own bot only in "Your bots here" while bots can still be added', async () => {
+  botRemovals('owner', [...REMOVES, ...BOT_OPS])
+  await groupInfo()
+  expect(info()).toContain('Your bots here')
+  expect(find('Remove Notes')).toBeDefined()
+  await click('Manage Group')
+  expect([...dialog()!.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute('aria-label'))).toEqual(['Build'])
 })

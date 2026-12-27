@@ -101,8 +101,30 @@ export const canCreate = (group: GroupSummary) =>
 export function canRemoveBot(group: GroupInfo, bot: GroupInfo['bots'][number]) {
   return group.role === 'owner' || group.role === 'admin' || bot.ownerMemberId === group.myMemberId
 }
-export const canManageGroup = (group: GroupInfo) =>
-  group.role !== 'member' || group.bots.some((bot) => canRemoveBot(group, bot))
+/**
+ * The bots this person may remove in Manage Group. With `botOps`, "Your bots here" removes their own. An inactive one
+ * has no access left, and the server refuses to remove it.
+ */
+export const removableBots = (group: GroupInfo, botOps: boolean) =>
+  group.bots.filter(
+    (bot) =>
+      !bot.inactive &&
+      canRemoveBot(group, bot) &&
+      !(botOps && bot.ownerMemberId === group.myMemberId)
+  )
+/** Whether Manage Group holds anything this person may do. */
+export function canManageGroup(
+  state: Parameters<typeof offers>[0] & { botOps: boolean },
+  group: GroupInfo
+) {
+  return MANAGE_METHODS.some(
+    (method) =>
+      offers(state, method, group.groupId) &&
+      (method === 'groups.bots'
+        ? removableBots(group, state.botOps).length > 0
+        : group.role !== 'member')
+  )
+}
 
 export function canRemove(group: GroupInfo, member: GroupInfo['members'][number]) {
   return (
@@ -132,14 +154,14 @@ export function orderedChannels(group: GroupSummary) {
 const editor = (panel: Panel) => panel === 'create' || panel === 'access' || panel === 'manage' || panel === 'invite'
 const denied = () => Object.assign(new Error(), { code: 'access_denied' })
 const departing = (change: Change) => change.kind === 'leave' || change.kind === 'delete'
-const refusal = (code?: string) =>
+export const refusal = (code?: string) =>
   code === 'update_required'
     ? 'This server needs an update before it can do this.'
     : code === 'stale_revision' || code === 'revision_conflict'
       ? 'Group changed. Close this and try again.'
       : 'Could not do this. Close this and try again.'
 // Answers that say what happened to an edit. Anything else (a timeout, a lost connection) leaves it unknown.
-const settled = (code?: string) =>
+export const settled = (code?: string) =>
   !!code &&
   [
     'access_denied',
@@ -1357,6 +1379,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
                 const status = port['groups.commands.status']
                 const { group } = view
                 if (!fn || !status || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
+                // Approved since: it is a bot of the Group now, removed in Manage Group.
+                if (group.bots.some((b) => b.botId === botId)) throw stale()
                 await journaled(
                   `remove:${group.groupId}:${botId}`,
                   (opId) => ({
@@ -1370,7 +1394,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
                     return true
                   },
                   statusOf(() => true)
-                )
+                ).catch(async (error) => {
+                  if (codeOf(error) === 'stale_revision' && owner === session) await get().reread()
+                  throw error
+                })
                 if (owner === session) await get().reread()
               }
             }

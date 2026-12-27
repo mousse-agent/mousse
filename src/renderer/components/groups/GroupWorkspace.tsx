@@ -7,7 +7,6 @@ import {
   offers,
   type EditMethod,
   canManageGroup,
-  MANAGE_METHODS,
   useGroupsStore,
   type GroupView
 } from '../../stores/groupsStore'
@@ -128,7 +127,7 @@ function InfoPanel({
   const groupBotStatus = useGroupBotStatus()
   const can = (method: EditMethod) => offers(state, method, group.groupId)
   // A chat Group client offers only what it advertised; the rest reads as text (Rule 7).
-  const manage = MANAGE_METHODS.some(can) && canManageGroup(group)
+  const manage = canManageGroup(state, group)
   // Leaving and deleting are offered only where the client advertises them; deleting only to the owner.
   const canLeave = group.role !== 'owner' && can('groups.leave')
   const canDelete = can('groups.delete') && group.role === 'owner'
@@ -490,6 +489,7 @@ function GroupWorkspaceContent({
   const members = group.members.filter((m) => channel.memberIds.includes(m.memberId))
   const bots = group.bots.filter((b) => channel.botIds.includes(b.botId))
   const invitations = useGroupsStore((s) => s.invitations)
+  const canManage = useGroupsStore((s) => canManageGroup(s, group))
   const canInviteHere = !!invitations?.allowed(view)
   return (
     <main className="chat-workspace group-workspace settings-scope" aria-label="Chats workspace">
@@ -565,7 +565,7 @@ function GroupWorkspaceContent({
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
         <ChannelEditor view={view} creating={false} botLooks={botLooks} />
       )}
-      {panel === 'manage' && canManageGroup(group) && <ManageGroup view={view} botLooks={botLooks} />}
+      {panel === 'manage' && canManage && <ManageGroup view={view} botLooks={botLooks} />}
       {panel === 'invite' && <GroupInvitationDialog view={view} />}
     </main>
   )
