@@ -5,19 +5,25 @@
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act } from './testAct'
 
 const permissions = await import('../../src/renderer/stores/groupPermissions')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root
 let asked: ((methods: string[]) => Promise<void>)[]
+/** While this is set the client has no room, and refuses at once. */
+let refuses: string | undefined
 const Place = () => createElement('i', null, permissions.useOffered('atlas')('groups.audience') ? 'yes' : 'no')
 const places = (n: number) => act(async () => root.render(Array.from({ length: n }, (_, i) => createElement(Place, { key: i }))))
 
 beforeEach(() => {
   asked = []
-  permissions.linkPermissions((() => new Promise((resolve) => asked.push((methods) => act(async () => resolve({ methods }))))) as never, ['groups.features', 'groups.audience'])
+  refuses = undefined
+  permissions.linkPermissions((() => new Promise((resolve, reject) => {
+    asked.push((methods) => act(async () => resolve({ methods })))
+    if (refuses) reject(Object.assign(new Error(), { code: refuses }))
+  })) as never, ['groups.features', 'groups.audience'])
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -58,4 +64,66 @@ it.each([
   await asked[1](['groups.audience'])
   await asked[0]([])
   expect(host.textContent).toBe('yesyes')
+})
+
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+it.each(['busy', 'cannot_check', 'timeout'])('asks rarely while it is refused with %s, and has the answer once there is room', async (code) => {
+  vi.useFakeTimers()
+  try {
+    refuses = code
+    await places(12)
+    await pass(1999)
+    expect(asked).toHaveLength(1)
+    await pass(10 * 60_000)
+    // Ten minutes without room: a dozen requests from this window, not hundreds.
+    expect(asked.length).toBeGreaterThan(5)
+    expect(asked.length).toBeLessThan(16)
+    expect(host.textContent).toBe('no'.repeat(12))
+    refuses = undefined
+    await pass(60_000)
+    await asked.at(-1)!(['groups.audience'])
+    expect(host.textContent).toBe('yes'.repeat(12))
+    const settled = asked.length
+    await pass(10 * 60_000)
+    expect(asked).toHaveLength(settled)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('takes a refusal of access as the answer, and asks nothing for places nobody sees or for the account before', async () => {
+  vi.useFakeTimers()
+  try {
+    refuses = 'access_denied'
+    await places(1)
+    await pass(10 * 60_000)
+    expect(asked).toHaveLength(1)
+    refuses = 'busy'
+    await act(async () => permissions.permissionsMissed('atlas'))
+    await places(0)
+    await pass(10 * 60_000)
+    expect(asked).toHaveLength(2)
+    await places(1)
+    expect(asked).toHaveLength(3)
+    refuses = undefined
+    await act(async () => permissions.resetPermissions())
+    await asked[3]([])
+    await pass(10 * 60_000)
+    expect(asked).toHaveLength(4)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('never shares an answer between channels or Groups', async () => {
+  const Line = ({ groupId, channelId }: { groupId: string; channelId: string }) => {
+    const { value } = permissions.useGroupRead('groups.audience', { groupId, channelId })
+    return createElement('i', null, value ? `${groupId}/${channelId}:${value.version} ` : '- ')
+  }
+  const questions: { groupId: string; channelId: string }[] = []
+  permissions.linkPermissions((async (_: string, input: { groupId: string; channelId: string }) => ({ version: questions.push(input) })) as never, ['groups.audience'])
+  const lines = [['atlas', 'design'], ['atlas', 'design'], ['atlas', 'general'], ['other', 'general']]
+  await act(async () => root.render(lines.map(([groupId, channelId], i) => createElement(Line, { key: i, groupId, channelId }))))
+  expect(questions).toHaveLength(3)
+  expect(host.textContent).toBe('atlas/design:1 atlas/design:1 atlas/general:2 other/general:3 ')
 })

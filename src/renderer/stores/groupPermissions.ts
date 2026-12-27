@@ -44,6 +44,13 @@ const shown = new Map<string, number>()
 const asks = new Map<string, number>()
 /** Being asked now, by its question. The Groups client takes few requests at a time: one is enough for all places. */
 const underway = new Map<string, number>()
+/** What failed in a way that passes is asked again by itself, with growing pauses: how often it did in a row, and the wait. */
+const retries = new Map<string, { failures: number; timer: ReturnType<typeof setTimeout> }>()
+const RETRY_MS = [2000, 5000, 15_000, 30_000, 60_000]
+const forgetRetry = (key: string) => {
+  clearTimeout(retries.get(key)?.timer)
+  retries.delete(key)
+}
 /** Changes whose answer never came, by what they change. The same change sent again keeps its `opId`. */
 const unanswered = new Map<string, { opId: string; same: string }>()
 let count = 0
@@ -66,6 +73,7 @@ export function linkPermissions(call: PermissionCall | undefined, offered: reado
 export function resetPermissions() {
   era++
   underway.clear()
+  for (const key of [...retries.keys()]) forgetRetry(key)
   for (const listener of listeners) listener()
   unanswered.clear()
   set({ entries: new Map() })
@@ -126,6 +134,7 @@ function letGo(about: (entry: Pick<Entry, 'method' | 'input'>, key: string) => b
     if (!about(asked(key), key)) continue
     entries.delete(key)
     underway.delete(key)
+    forgetRetry(key)
     asks.set(key, ++count)
   }
   set({ entries })
@@ -147,17 +156,25 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
   const since = era
   asks.set(key, ask)
   underway.set(key, ask)
+  clearTimeout(retries.get(key)?.timer)
   const current = () => since === era && asks.get(key) === ask
   const put = (next: PermissionRead<GroupPermissionMethod>) => set((s) => ({ entries: new Map(s.entries).set(key, { method, input, ...next }) }))
   try {
     const value = await link(method, input as never)
-    if (current()) put({ value })
+    if (!current()) return
+    forgetRetry(key)
+    put({ value })
   } catch (error) {
     if (!current()) return
     const failed = codeOf(error) ?? 'unavailable'
     // What was read before is not shown as if it still held: who can read may just have changed.
     const value = KEPT.has(method) && !isRefusal(failed) ? get().entries.get(key)?.value : undefined
     put({ value, failed })
+    if (isRefusal(failed) && failed !== 'cannot_check') return forgetRetry(key)
+    const failures = (retries.get(key)?.failures ?? 0) + 1
+    // What nobody sees by then is let go, and asked for when it is shown again.
+    const again = () => (shown.has(key) ? void read(key, { method, input }) : letGo((_, one) => one === key))
+    retries.set(key, { failures, timer: setTimeout(again, RETRY_MS[Math.min(failures, RETRY_MS.length) - 1]) })
   } finally {
     if (underway.get(key) === ask) underway.delete(key)
   }
