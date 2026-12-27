@@ -23,10 +23,14 @@
         "scripts/bot-concurrency.mjs",
         "src/mms/handedFiles/botAttach.ts",
         "src/shared/bots/personal/authority.ts",
-        "tests/bots/botHandedFiles.test.ts"
+        "tests/bots/botHandedFiles.test.ts",
+        "src/mms/run/EffectOutbox.ts",
+        "src/mms/run/types.ts",
+        "tests/bots/botConcurrencyScript.test.ts",
+        "tests/run/effectWorkerTurnLimit.test.ts"
       ],
       "claimedAt": "2026-12-27T03:44:25.393Z",
-      "expiresAt": "2026-12-27T09:29:50.010Z"
+      "expiresAt": "2026-12-27T10:35:28.216Z"
     },
     {
       "task": "groups-managed-bench",
