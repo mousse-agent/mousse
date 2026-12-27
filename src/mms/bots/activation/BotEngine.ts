@@ -882,6 +882,7 @@ interface LiveDispatch {
   checkpointMono: number
   /** The main dispatch's number; its consults attach to it. */
   n: number
+  runId: string
   /** The bot's session generation it runs under (`sessionGeneration.ts`). */
   session?: BotSessionStamp
   /** Wall-clock deadline of the main dispatch, which its consults share. */
@@ -4156,6 +4157,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       : this.spokenDispatches.has(`${row.id}:d${dispatch.n}`)
   }
 
+  /** The parent run that granted these tools must still hold its private thread, including during provider setup. */
+  private holdsWorkerTurn(row: BotActivationRow, n: number): boolean {
+    const live = this.live.get(row.id)
+    if (!live || live.n !== n || live.controller.signal.aborted) return false
+    return Boolean(this.store.get(`SELECT 1 FROM bot_dispatches d JOIN bot_threads t
+      ON t.thread_id = d.thread_id AND t.activation_id = d.activation_id
+      WHERE d.activation_id = ? AND d.n = ? AND d.run_id = ? AND d.thread_id = ?
+      AND d.ended_at IS NULL AND t.bot_id = ? AND t.role = 'activation'`, row.id, n, live.runId, row.threadId, row.botId))
+  }
+
   prepare(payload: BotTurnPayload): PreparedBotTurn | { refused: string; code: string } {
     // A work's subagent: a delegation in the run database, with no dispatch of its own.
     if (payload.delegationId !== undefined) return this.prepareDelegatedSubagent(payload)
@@ -4169,6 +4180,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (dispatch.startedAt !== null) return refuse('bot_dispatch_started', 'This dispatch already started.')
     // Its pack and prompt were made before something was forgotten: the work is sent again with what is left (`advance`).
     if (row.lane === 'run' && this.store.sessionEnded(row.botId, dispatch.session)) return refuse(SESSION_ENDED, SESSION_ENDED_TEXT)
+    if (row.lane === 'run' && dispatch.kind !== 'consult') {
+      const holder = this.store.workThread(dispatch.threadId)
+      if (holder?.activationId !== row.id || holder.botId !== row.botId || row.threadId !== dispatch.threadId ||
+          (dispatch.runId ?? this.receiptRun(dispatch.clientRequestId)) !== payload.runId)
+        return refuse('bot_dispatch_unknown', 'This run no longer owns the work thread.')
+    }
     const grant = this.store.activeGrant(row.botId)
     // The grant the dispatch was made under must still be the active one.
     if (!grant || grant.digest !== dispatch.policyDigest || grant.digest !== row.grantDigest)
@@ -4297,7 +4314,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const startedMono = this.monotonic()
     const reviews = this.reviewsFor(row)
     this.live.set(row.id, {
-      reviews, controller, timer, startedMono, startedAt, checkpointMono: startedMono, n: dispatch.n, ...(dispatch.session ? { session: dispatch.session } : {}), deadline, counters: counterScope, spend: spendScope, dispatchId: dispatch.clientRequestId,
+      reviews, controller, timer, startedMono, startedAt, checkpointMono: startedMono, n: dispatch.n, runId: payload.runId, ...(dispatch.session ? { session: dispatch.session } : {}), deadline, counters: counterScope, spend: spendScope, dispatchId: dispatch.clientRequestId,
       lastProgressMono: startedMono, workedMono: startedMono, needsInternet: this.needsInternet(row), steering: new Map(), steerSeq: 0, compactions: 0, regiven: 0,
       powers: powersOf(compiled.permissions), consultPowers: new Map(),
       held: effective, subagentStarts: new Map(), subagentsRead: new Set(),
@@ -4419,7 +4436,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       history: anew ? 'cleared' : dispatch.kind === 'start' ? (cleared ? 'cleared' : epoch ? 'thread' : 'none') : 'thread',
       lane: row.lane,
       // Its runtime is set up (that awaits) before it binds: something forgotten meanwhile still stops it.
-      ...(row.lane === 'run' ? { beforeBind: () => this.store.sessionEnded(row.botId, dispatch.session) ? refuse(SESSION_ENDED, SESSION_ENDED_TEXT) : { policy: compiled.policy } } : {}),
+      ...(row.lane === 'run' ? { beforeBind: () => {
+        if (this.store.sessionEnded(row.botId, dispatch.session)) return refuse(SESSION_ENDED, SESSION_ENDED_TEXT)
+        if (!this.holdsWorkerTurn(row, dispatch.n)) return refuse('bot_dispatch_unknown', 'This run no longer owns the work thread.')
+        return { policy: compiled.policy }
+      } } : {}),
       ...(ownerMessageKey ? { askedAt: row.createdAt } : {}),
       ...(preamble ? { preamble } : {}),
       ...(spoken ? { spoken: chatSpokenOn(row) } : {}),
@@ -6205,6 +6226,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         // A dispatch a replaced grant ended (`endUnderGrant`) says why.
         if (controller.signal.aborted || status !== 'running') return { kind: changed ? 'revoked' : 'ended' }
+        if (row.lane === 'run' && !this.holdsWorkerTurn(row, input.mainN)) return { kind: 'ended' }
         // The model changes now (`use_model`, scope now): this dispatch ends and continues on it.
         if (current?.reloadPending) {
           controller.abort(new BotReloadAbort())
@@ -14750,7 +14772,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const row = this.store.activation(found.activationId)
     if (!row || row.status !== 'running' || !WORK_WAIT_RULES.browser_human.allows(row)) return false
     if (this.browserAsks.get(row.id)?.card.status === 'open') return false
-    const n = this.live.get(row.id)?.n ?? this.store.lastMainDispatch(row.id)?.n ?? 1
+    const live = this.live.get(row.id)
+    if (!live || row.threadId !== input.threadId || live.runId !== input.runId || !this.holdsWorkerTurn(row, live.n) || this.store.sessionEnded(row.botId, live.session)) return false
+    const n = live.n
     const messageId = `bm_${row.id}_ba_${input.askId}`
     const card: BotBrowserAskCard = {
       workId: row.id,

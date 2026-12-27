@@ -11,6 +11,7 @@
  * - who else holds a conversation: a consult's context thread, a subagent, the chat turn that does the forgetting, another bot
  * - where the phrase is: memory, the history, the work's own request
  * - records from a build with no stamps
+ * - a thread changes hands before preparation, during provider setup or before the next tool call
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../../src/shared/types'
@@ -191,6 +192,22 @@ describe('work that is running when something is forgotten', () => {
     DELETIONS[0]!.commit(new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now }))
     expect(check(first.prepared).ok).toBe(false)
     expect(first.prepared.beforeBind!()).toMatchObject({ code: 'bot_session_ended' })
+  })
+
+  it('refuses a queued dispatch if another job holds its thread', async () => {
+    const id = await work()
+    const payload = payloadOf(f, id, 1)
+    f.store.run("UPDATE bot_threads SET activation_id = 'another-job' WHERE thread_id = ?", payload.threadId)
+    expect(f.bots.prepare(payload)).toHaveProperty('refused')
+  })
+
+  it.each(['bind', 'call'])('work cannot %s after losing its thread or its run', async (step) => {
+    const { payload, prepared } = await begin(await work())
+    const allowed = () => step === 'bind' ? 'policy' in prepared.beforeBind!() : check(prepared).ok
+    expect(allowed()).toBe(true)
+    if (step === 'bind') f.store.run("UPDATE bot_threads SET activation_id = 'another-job' WHERE thread_id = ?", payload.threadId)
+    else f.store.run("UPDATE bot_dispatches SET run_id = 'another-run' WHERE run_id = ?", payload.runId)
+    expect(allowed()).toBe(false)
   })
 
   it('is told by name which calls it already made, never what was in them', async () => {
