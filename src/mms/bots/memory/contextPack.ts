@@ -40,8 +40,8 @@ import { threadLink } from '../../../shared/threadLink'
  * The context packs (docs/plans/bot-context.md §5): Mousse builds every bot turn from `bots.db`, so
  * nothing depends on a runtime session surviving. Blocks go from stable to volatile so a prompt
  * cache holds: the protocol, core memory, run notes, the chat summary, the verbatim window, and
- * last the situation. Each pack is built once per activation and frozen in `bot_memory_state`;
- * a memory save or forget drops the frozen packs, so the next dispatch carries the change.
+ * last the situation. Initial packs are frozen in `bot_memory_state` until a memory save or forget.
+ * Continuing work, a replaced session and a compaction read current records.
  * No model call is on this path: the chat summary is a deterministic fold of dropped rows, plus the digests a model
  * wrote in the background (`options.digest`), adopted only when a chat epoch starts.
  */
@@ -405,6 +405,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   moveWindow(botId: string): boolean
   chatContext(input: BotChatContextInput): Promise<BotChatContext>
   chatPackNow(input: { botId: string; activationId: string; work?: BotChatWork; compact?: true }): string
+  runPackNow(input: { botId: string; activationId: string; scheduleId?: string; compact?: true }): string
   chatWorkNow(input: { botId: string; activationId: string; work: BotChatWork }): string
   chatReplaced(input: Omit<BotChatContextInput, 'start' | 'keep'>): BotChatContext
   /** Ends one side's epoch, or both when `side` is absent. */
@@ -1245,6 +1246,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       return chatPack(botId, activationId, false, undefined, compact === true, undefined, work)
     }, compact === true)),
     runPreamble: async ({ botId, activationId, scheduleId, compact }) => guarded(() => frozen(botId, activationId, () => runPack(botId, activationId, scheduleId, compact === true), compact === true)),
+    runPackNow: ({ botId, activationId, scheduleId, compact }) => guarded(() => runPack(botId, activationId, scheduleId, compact === true)),
     afterReply: (e) => readPromises(e.botId, e.activationId),
     afterDispatch: async (e) => {
       await options.journal.syncThread({ botId: e.botId, threadId: e.threadId, lane: e.lane, activationId: e.activationId })

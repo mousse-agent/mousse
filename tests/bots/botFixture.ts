@@ -206,6 +206,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
         fixture.packs.push({ lane: 'run', activationId, ...(scheduleId ? { scheduleId } : {}) })
         return `<bot_memory>run pack ${scheduleId ?? 'manual'}</bot_memory>`
       },
+      runPackNow: ({ scheduleId }) => `<bot_memory>run pack ${scheduleId ?? 'manual'}</bot_memory>`,
       afterDispatch: async (event) => {
         fixture.afterDispatch.push({ activationId: event.activationId, lane: event.lane, threadId: event.threadId, endedBy: event.endedBy })
         if (fixture.journalFails.capture) throw Object.assign(new Error('disk full'), { code: 'bot_journal_failed' })

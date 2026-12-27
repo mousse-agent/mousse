@@ -95,7 +95,7 @@ export interface PreparedBotTurn {
   lane?: BotLane
   /** A chat turn the owner's message (or tapped answer) started: when it was taken. The turn's logged wait counts from it. */
   askedAt?: string
-  /** The context pack (bot-context.md §5), frozen for the activation: placed in the turn's preamble. */
+  /** The context pack for this dispatch (bot-context.md §5), placed in the turn's preamble. */
   preamble?: string
   /** A chat turn the owner spoke (voice chat), and on which device: its Mousse tools include the voice settings tools. */
   spoken?: SpokenOn
@@ -106,7 +106,7 @@ export interface PreparedBotTurn {
   usableToolsHeld?(names: readonly string[]): boolean
   /**
    * What the turn starts with when its runtime opens a new conversation instead of going on in the thread's (`history`
-   * `thread`, a chat turn): the preamble with the whole pack, which holds the recent chat, in place of `preamble` and the
+   * `thread`, a chat turn or continued work): the preamble with the current pack in place of `preamble` and the
    * thread's history. `historyFrom`: of a continuation, when its activation began; only the thread's messages since then
    * go with it. It may be called again for a retry.
    */

@@ -3449,9 +3449,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
   }
 
+  private runPackInput(row: BotActivationRow, profile: BotPromptProfile) {
+    return {
+      botId: row.botId, activationId: row.id,
+      ...(row.trigger.kind === 'schedule' ? { scheduleId: row.trigger.scheduleId } : {}),
+      ...(profile === 'compact' ? { compact: true as const } : {})
+    }
+  }
+
   /**
    * Before a main dispatch is sent: the activation's model, resolved at its first dispatch (and
-   * again after a usage limit or a reload), and its context pack, built once and frozen. A problem
+   * again after a usage limit or a reload), and its context pack. A problem
    * ends the activation with a stuck error in plain words.
    */
   private async ready(row: BotActivationRow, dispatch: BotDispatchRow): Promise<boolean> {
@@ -3524,9 +3532,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
             }
           }
         } else {
-          const pack = row.lane === 'chat'
-            ? await this.host.context.chatPreamble({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...compact })
-            : await this.host.context.runPreamble({ botId: row.botId, activationId: row.id, ...(row.trigger.kind === 'schedule' ? { scheduleId: row.trigger.scheduleId } : {}), input: row.trigger.input, ...compact })
+          let pack: string
+          if (row.lane === 'chat') {
+            pack = await this.host.context.chatPreamble({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...compact })
+          } else {
+            const input = this.runPackInput(row, profile)
+            pack = dispatch.kind !== 'start' && this.host.context.runPackNow
+              ? this.host.context.runPackNow(input)
+              : await this.host.context.runPreamble({ ...input, input: row.trigger.input })
+          }
           this.packs.set(row.id, pack)
           this.packProfiles.set(row.id, profile)
           this.chatEpochs.delete(row.id)
@@ -4279,8 +4293,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The conversation the turn goes on in may be gone (the runtime's session lost, or replaced because what the owner
     // allows changed): the new one gets the whole pack, never only what was new.
     const began = dispatch.kind === 'start' ? undefined : this.store.dispatch(row.id, 1)?.startedAt
-    const replaced = epoch && !cleared && this.host.context?.chatReplaced ? () => {
-      const whole = this.host.context!.chatReplaced!({
+    const replaceChat = epoch && !cleared ? this.host.context?.chatReplaced : undefined
+    const replaceWork = row.lane === 'run' && dispatch.kind !== 'start' ? this.host.context?.runPackNow : undefined
+    const replaced = replaceChat || replaceWork ? () => {
+      const whole = replaceWork ? replaceWork(this.runPackInput(row, profile)) : replaceChat!({
         botId: row.botId, activationId: row.id, side: chatSideOf(row), work: this.chatWork(row), selection: { instanceId: selection.instanceId, model: selection.model },
         ...(profile === 'compact' ? { compact: true as const } : {})
       }).text
@@ -4601,17 +4617,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * message the owner forgot since is not given back.
    */
   private regiveText(row: BotActivationRow): string {
-    // A chat turn is given the whole pack as it reads now: its own may hold only what was new, and memory saved since the
-    // turn began is in the summary at best. When that can't be read it is given none: its own may hold what the owner
-    // forgot since.
-    let pack = this.packs.get(row.id)
-    if (row.lane === 'chat' && this.host.context?.chatPackNow) {
-      pack = undefined
-      try {
-        pack = this.host.context.chatPackNow({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...((this.packProfiles.get(row.id) ?? (this.compactPack(row) ? 'compact' : 'full')) === 'compact' ? { compact: true as const } : {}) })
-      } catch (error) {
-        console.warn('the whole pack of a chat turn could not be read after a compaction', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
-      }
+    // Never fall back to the original pack. It may contain a memory the owner has since forgotten.
+    let pack: string | undefined
+    try {
+      const profile = this.packProfiles.get(row.id) ?? (this.compactPack(row) ? 'compact' : 'full')
+      pack = row.lane === 'chat'
+        ? this.host.context?.chatPackNow?.({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...(profile === 'compact' ? { compact: true as const } : {}) })
+        : this.host.context?.runPackNow?.(this.runPackInput(row, profile))
+    } catch (error) {
+      console.warn('bot memory could not be read after compaction', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
     pack = pack?.trim()
     const request = this.store.dispatch(row.id, 1)?.prompt.text.trim()

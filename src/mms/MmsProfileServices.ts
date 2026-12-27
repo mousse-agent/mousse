@@ -1310,19 +1310,20 @@ export class MmsProfileServices {
       })
       botMemory = memory
       // A scheduled run of a bot's automation learns the report levels, its context and Tuning, as any automation run does.
+      const withAutomation = (input: { botId: string; scheduleId?: string }, text: string): string => {
+        const jobId = input.scheduleId ? this.botSchedules?.get(input.botId, input.scheduleId)?.jobId : undefined
+        if (!jobId || !this.automationRuns) return text
+        try {
+          const notice = this.automationRuns.notice(jobId, this.scheduled.getJob(jobId)?.name)
+          return text ? `${text}\n\n${notice}` : notice
+        } catch {
+          return text
+        }
+      }
       const context: typeof pack = {
         ...pack,
-        runPreamble: async (input) => {
-          const text = await pack.runPreamble(input)
-          const jobId = input.scheduleId ? this.botSchedules?.get(input.botId, input.scheduleId)?.jobId : undefined
-          if (!jobId || !this.automationRuns) return text
-          try {
-            const notice = this.automationRuns.notice(jobId, this.scheduled.getJob(jobId)?.name)
-            return text ? `${text}\n\n${notice}` : notice
-          } catch {
-            return text
-          }
-        }
+        runPreamble: async (input) => withAutomation(input, await pack.runPreamble(input)),
+        runPackNow: (input) => withAutomation(input, pack.runPackNow(input))
       }
       const plainAdmin = createBotMemoryAdmin({
         store: memory,
