@@ -15,7 +15,9 @@ import {
 import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
+import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
 import { atlas } from './atlas'
+import { atlasChat, posterChat } from './chat'
 import { enableJoin, exampleInvite } from './join'
 
 const params = new URLSearchParams(location.search)
@@ -48,10 +50,21 @@ if (mode === 'requests') {
   api['groups.pending.decide'] = async () => ({ revision: api.group.revision })
   api['groups.commands.status'] = async ({ opId }) => ({ opId, state: 'committed', result: { revision: '1' } })
 }
+// A conversation in #design through the app's own store and outbox. `times=none` as a real Group sends it today;
+// `sending=waits` (until `sampleChat.release()`) or `fails` for a message written here.
+const sending = params.get('sending')
+const chat = mode === 'chat'
+  ? atlasChat(api, {
+      messages: posterChat(Date.now()).map(({ at, ...message }) => (params.get('times') === 'none' ? message : { ...message, at })),
+      sending: sending === 'waits' || sending === 'fails' ? sending : 'ok'
+    })
+  : undefined
 Object.assign(window, {
+  sampleChat: chat,
   mousse: {
     platformRequest: {
-      async request(method: string) {
+      async request(method: string, input: never) {
+        if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
         if (method === 'bots.marks.list') return { marks: {} }
@@ -140,21 +153,35 @@ if (creating) {
     projects: [{ id: 'project', name: 'Atlas', path: '', createdAt: '', order: 0 }]
   })
 }
-await useGroupsStore.getState().connect('preview', api)
-await useChatsStore
-  .getState()
-  .openGroup('atlas', mode === 'general' ? 'general' : 'design', panels[mode] ?? null)
+const open = () =>
+  useChatsStore.getState().openGroup('atlas', mode === 'general' ? 'general' : 'design', panels[mode] ?? null)
+if (!chat) {
+  await useGroupsStore.getState().connect('preview', api)
+  await open()
+}
 if (mode === 'collapsed') useGroupsStore.getState().toggle('atlas')
+
+/** Connects the window to the sample chat, as App does for a profile. */
+function SampleChat() {
+  useProfileGroups('preview', true)
+  return null
+}
 
 createRoot(document.getElementById('root')!).render(
   <div className="app" style={{ flexDirection: 'row', background: 'var(--surface-base)' }}>
     <div style={{ width: 264, overflow: 'auto', borderRight: '1px solid var(--ui-line)' }}>
       <ChatsSidebar />
     </div>
+    {chat && <SampleChat />}
     <ChatWorkspace />
     <ChatDialogsHost />
   </div>
 )
+
+if (chat) {
+  while (!useGroupsStore.getState().connected) await new Promise((resolve) => setTimeout(resolve, 20))
+  await open()
+}
 
 // Drive the actual controls. No alternate step or draft props in the renderer.
 if (creating || inviting || joining) {
