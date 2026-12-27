@@ -14,6 +14,7 @@ import { act } from './testAct'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { GroupWorkspace } = await import('../../src/renderer/components/groups/GroupWorkspace')
+const { GroupResponderDialog } = await import('../../src/renderer/components/groups/GroupResponders')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const permissions = await import('../../src/renderer/stores/groupPermissions')
 
@@ -86,6 +87,23 @@ it('names nobody on an older service when a bot’s owner is not in the channel'
     view: { ...view!, group: { ...view!.group, bots: view!.group.bots.map((b) => ({ ...b, ownerMemberId: 'sam' })) } }
   })))
   expect(line()).toContain(UNKNOWN)
+})
+
+it('says on a bot’s sheet who can read its answers, and that it can’t when it can’t', async () => {
+  const who = (everyone: boolean) => {
+    const view = useGroupsStore.getState().view!
+    const responders = { listed: { account: 'a', models: [], bots: [] }, online: true, waiting: () => undefined, save: vi.fn() }
+    return act(async () => {
+      root.render(createElement(GroupResponderDialog, { view: everyone ? view : { ...view, channel: { ...view.channel, revision: '1' } }, responders: responders as never, onClose() {} }))
+    })
+  }
+  const sheet = () => document.body.querySelector('[role="dialog"]')!.textContent!
+  await open('general')
+  await who(true)
+  expect(sheet()).toContain('Everyone in the Group can read its answers')
+  // The channel was read at another revision than the Group: its members are not confirmed.
+  await who(false)
+  expect(sheet()).toContain('Can’t check who can read its answers')
 })
 
 it('names nobody while there is no connection', async () => {
