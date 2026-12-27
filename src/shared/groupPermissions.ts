@@ -211,6 +211,9 @@ export type GroupReceiptLine = {
 }
 
 export type GroupPermissionCalls = {
+  /** What works in this Group now, for this person. Anything missing or not proven is absent, and is then not offered. */
+  'groups.features': [Group, { methods: GroupPermissionMethod[] }]
+
   /** Of a channel, or of a private conversation in it. */
   'groups.audience': [Channel & { conversationId?: string }, GroupAudience]
 
@@ -252,6 +255,7 @@ export type GroupPermissionCalls = {
 }
 export type GroupPermissionMethod = keyof GroupPermissionCalls
 export const GROUP_PERMISSION_METHODS = [
+  'groups.features',
   'groups.audience',
   'groups.private.preview', 'groups.private.list', 'groups.private.start', 'groups.private.open',
   'groups.private.history', 'groups.private.send', 'groups.private.people',
