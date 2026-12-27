@@ -427,20 +427,21 @@ not its update.
 **The digest of a fold.** A fold keeps the chat's older part as a model-written digest, not only as cut lines:
 
 - One call with no tools on the bot's own chat model, in the background, one at a time per bot (`harness.oneShot`,
-  task `chat_digest`). It reads the chat rows no digest holds yet (at most 60k tokens, newest kept) and answers with a
+  task `chat_digest`). It reads the chat rows no digest holds yet (whole rows,
+  oldest first, at most 60k tokens; the rows after those are the next digest's) and answers with a
   headline and five sections, constraints first: standing constraints still in force, decisions, open threads, finished
   work with its artifacts, key facts. Each item cites its journal rows (`j123`); constraints of the last digest that
   still hold are carried over. An answer without every section is not used.
 - It is asked for once the prompt passes 90% of the fold point (`BOT_CHAT_DIGEST_LEAD`), so it is usually ready when the
   epoch folds; the fold never waits for it. Also after a fold that used
-  none when 8k tokens of chat are in no digest yet. While it is written it is `chat_digest_pending` in `bot_memory_state`.
-- Adoption: only when a new epoch starts, so an epoch's base never changes, and only when the rows it summarised are
-  unchanged (a hash of their seqs and text) and still follow the last adopted digest. Otherwise it is dropped and asked
+  none, or one that left rows, when 8k tokens of chat are in no digest yet. While it is written it is `chat_digest_pending` in `bot_memory_state`.
+- Adoption: when a new epoch starts, or before the call that goes on from it (a running epoch's base never changes), and
+  only when the rows it summarised are unchanged (a hash of their seqs and text) and are the first in no digest. Otherwise it is dropped and asked
   for again. Chat never waits: at the fold point the epoch folds with today's deterministic lines, and a digest that
   arrives later is used at the next fold.
 - Tiers: the summary keeps the newest three digests in full (only the newest that lists standing constraints shows them:
   each digest carries the earlier ones over, so older copies only repeat them), older ones as one dated timeline line each (about 500
-  tokens, oldest lines fall off), then lines for chat folded since the last digest, about 3k tokens in all. Every
+  tokens, oldest lines fall off), then lines for chat folded since the last digest, under the range of rows in none, about 3k tokens in all. Every
   adopted digest is a journal notice (`digest:<id>:<hash>`), so `memory_search` finds it as a `chat digest` hit.
 - Forget: a digest whose rows were redacted, or which holds the forgotten words, is redacted in the journal, kept as
   plain lines of what is left, and written again from those rows. A pending digest is dropped.

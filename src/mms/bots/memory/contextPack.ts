@@ -16,7 +16,7 @@ import { guardPackText } from './guard'
 import { availableHistoryLines } from './availableHistory'
 import {
   CHAT_DIGEST_KEY, DIGEST_SYSTEM, type ChatDigest, type ChatSummaryState, OUTSIDE_SPEAKER, adoptDigest, chatFingerprint, digestConstraints,
-  botMessageHistory, digestOpenThreads, digestPrompt, firstLine, foldChatSummary, isBotMessageHistory, outsidePointer, packText, parseDigest, replaceDigest, speaker, summaryHead, withinBudget
+  bothEnds, botMessageHistory, digestOpenThreads, digestPrompt, digestRange, firstLine, foldChatSummary, isBotMessageHistory, outsidePointer, packText, parseDigest, replaceDigest, speaker, summaryHead, withinBudget
 } from './chatSummary'
 import { agoLabel, cut, dayLabel, renderMemoryBlocks, timeLabel } from './render'
 import {
@@ -43,7 +43,7 @@ import { threadLink } from '../../../shared/threadLink'
  * last the situation. Initial packs are frozen in `bot_memory_state` until a memory save or forget.
  * Continuing work, a replaced session and a compaction read current records.
  * No model call is on this path: the chat summary is a deterministic fold of dropped rows, plus the digests a model
- * wrote in the background (`options.digest`), adopted only when a chat epoch starts.
+ * wrote in the background (`options.digest`), adopted when a chat epoch starts, or when the next digest goes on from it.
  */
 
 /**
@@ -326,8 +326,6 @@ export function chatEpochKey(side: BotChatEpochSide = 'owner'): string {
 }
 /** The memory state that holds the digest of the next fold while it is written and until it is adopted (`DigestPending`). */
 export const CHAT_DIGEST_PENDING_KEY = 'chat_digest_pending'
-/** Most characters of one chat row a digest call reads. */
-const DIGEST_ROW_CHARS = 2_000
 
 /** The digest of the next fold: what it summarised (its range and the hash of its rows), and its text once written. */
 interface DigestPending {
@@ -339,6 +337,9 @@ interface DigestPending {
   lastAt: string
   status: 'running' | 'ready'
   at: string
+  /** Rows after its range did not fit its call: the next digest starts with them. Absent: an older build's, which cut rows. */
+  more?: boolean
+  unread?: string
   text?: string
   headline?: string
 }
@@ -821,9 +822,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   }
 
   // -- Digests (docs/plans/bot-context.md §14) ------------------------------------------------------
-  // One model call per fold, in the background, on the bot's chat model. A digest is adopted only when an epoch starts,
-  // and only while the rows it summarised are unchanged and still follow the last digest; otherwise it is written
-  // again. Nothing on a turn's path waits for one.
+  // One model call per fold, in the background, on the bot's chat model. A digest is adopted when an epoch starts or
+  // the next one goes on from it, and only while the rows it summarised are unchanged and are the first no digest holds;
+  // otherwise it is written again. Nothing on a turn's path waits for one.
 
   /** The call running for each bot (a fold's digest, or one written again after a forget), one at a time. */
   const running = new Map<string, Promise<void>>()
@@ -833,42 +834,60 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   const pendingOf = (botId: string) => store.getState<DigestPending>(botId, CHAT_DIGEST_PENDING_KEY)
   const newestDigest = (botId: string): ChatDigest | undefined => summary(botId)?.digests?.at(-1)
 
-  /** The pending digest still summarises the start of what no digest holds: its rows unchanged, nothing adopted since. */
-  const adoptable = (botId: string, pending: DigestPending): boolean =>
-    pending.status === 'ready' && Boolean(pending.text) && (newestDigest(botId)?.throughSeq ?? -1) < pending.fromSeq
-    && chatFingerprint(store.digestRows(botId, pending)) === pending.fingerprint
+  /** The chat rows no digest holds yet, oldest first. */
+  const undigestedRows = (botId: string): BotJournalRow[] => store.windowRows(botId, (newestDigest(botId)?.throughSeq ?? -1) + 1)
+
+  /** The pending digest still summarises the start of what no digest holds: its rows unchanged, none before them left out. */
+  const adoptable = (botId: string, pending: DigestPending): boolean => {
+    if (pending.status !== 'ready' || !pending.text || pending.more === undefined) return false
+    const rows = undigestedRows(botId)
+    return rows[0]?.seq === pending.fromSeq && chatFingerprint(rows.filter((row) => row.seq <= pending.throughSeq)) === pending.fingerprint
+  }
 
   const digestState = (botId: string): BotChatDigestState => {
     const pending = pendingOf(botId)
-    if (pending?.status === 'ready') {
-      if (adoptable(botId, pending)) return 'ready'
-      // What it summarised changed, or another digest came first: it is written again.
-      store.write(() => store.deleteState(botId, CHAT_DIGEST_PENDING_KEY))
-    }
-    if (!options.digest) return 'none'
+    const ready = pending !== undefined && adoptable(botId, pending)
+    // What it summarised changed, or another digest came first: it is written again.
+    if (pending?.status === 'ready' && !ready) store.write(() => store.deleteState(botId, CHAT_DIGEST_PENDING_KEY))
+    if (ready && !pending.more) return 'ready'
     const failed = failedAt.get(botId)
-    return failed !== undefined && store.clock() - failed < BOT_CHAT_DIGEST.retryMs ? 'none' : 'coming'
+    const canCall = options.digest && !(failed !== undefined && store.clock() - failed < BOT_CHAT_DIGEST.retryMs)
+    return canCall ? 'coming' : ready ? 'ready' : 'none'
   }
 
   /**
-   * The transcript a digest call reads, newest rows first within its input budget, and the rows it covers. Another bot's or
-   * a thread's message is only named (`outsidePointer`): a digest is read later as the bot's own words.
+   * The transcript a digest call reads: whole rows, oldest first within its input budget, and the rows it covers, so what
+   * did not fit is the next digest's. Another bot's or a thread's message is only named (`outsidePointer`): a digest is
+   * read later as the bot's own words. `unread`: the one row that is larger than a whole call, read at both its ends.
    */
-  const transcriptOf = (rows: readonly BotJournalRow[]): { rows: BotJournalRow[]; text: string } => {
+  const transcriptOf = (rows: readonly BotJournalRow[]): { rows: BotJournalRow[]; text: string; unread?: string } => {
+    // One for each row read, empty for a redacted one.
     const lines: string[] = []
     let used = 0
-    let first = rows.length
-    for (let index = rows.length - 1; index >= 0; index--) {
-      const row = rows[index]!
+    let end = 0
+    let unread: string | undefined
+    for (; end < rows.length; end++) {
+      const row = rows[end]!
+      const prefix = `[j${row.seq} · ${timeLabel(row.at, zone())}]`
       const pointer = outsidePointer(row)
-      const line = row.redactedAt ? '' : pointer ? `[j${row.seq} · ${timeLabel(row.at, zone())}] ${pointer}` : cut(windowLine(row), DIGEST_ROW_CHARS)
+      const line = row.redactedAt ? '' : pointer ? `${prefix} ${pointer}` : fromWork(row) ? `${prefix} ${WORK_REPORT_SPEAKER}: ${packText(row)}` : windowLine(row)
       const size = estimateTokens(line) + 1
-      if (used + size > BOT_CHAT_DIGEST.input && lines.length) break
-      if (line) lines.unshift(line)
-      used += size
-      first = index
+      if (used + size <= BOT_CHAT_DIGEST.input) {
+        lines.push(line)
+        used += size
+        continue
+      }
+      if (lines.some(Boolean)) break
+      lines.push(bothEnds(line, (BOT_CHAT_DIGEST.input - used) * 4))
+      unread = `j${row.seq}`
+      end++
+      break
     }
-    return { rows: rows.slice(first), text: lines.join('\n') }
+    // The owner's message goes with its reply: read apart, an ask already answered looks open.
+    let last = end
+    while (end < rows.length && last > 0 && rows[last - 1]!.kind === 'owner_msg') last--
+    if (last) end = last
+    return { rows: rows.slice(0, end), text: lines.slice(0, end).filter(Boolean).join('\n'), ...(unread ? { unread } : {}) }
   }
 
   /** Runs one digest call for `botId` in the background; `done` takes the checked answer, or undefined. */
@@ -893,16 +912,19 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     running.set(botId, work)
   }
 
-  /** Asks for the digest of what no digest holds yet, through the newest chat row; nothing when one is running or ready. */
+  /**
+   * Asks for the digest of what no digest holds yet, through the newest chat row its call has room for; nothing when one is
+   * running, or a ready one reaches the newest row. A ready one that left rows joins the summary first, and this one goes on.
+   */
   const requestDigest = (botId: string, selection: { instanceId: string; model: string }): void => {
-    if (!options.digest || running.has(botId) || digestState(botId) !== 'coming' || pendingOf(botId)?.status === 'ready') return
+    if (!options.digest || running.has(botId) || digestState(botId) !== 'coming') return
     // Rebuild stale digests before a new one inherits their constraints.
     if (summary(botId)?.digests?.some((digest) => digest.stale && digest.text !== undefined)) return rebuildStale(botId, selection)
-    // The first digest reads the chat from its start, as far back as its input allows.
+    adoptPending(botId)
     const newest = newestDigest(botId)
-    const all = store.windowRows(botId, newest ? newest.throughSeq + 1 : 0)
+    const all = undigestedRows(botId)
     if (!all.length) return
-    const { rows, text } = transcriptOf(all)
+    const { rows, text, unread } = transcriptOf(all)
     const pending: DigestPending = {
       id: `d${rows[0]!.seq}-${rows[rows.length - 1]!.seq}`,
       fromSeq: rows[0]!.seq,
@@ -911,7 +933,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       firstAt: rows[0]!.at,
       lastAt: rows[rows.length - 1]!.at,
       status: 'running',
-      at: store.now()
+      at: store.now(),
+      more: rows.length < all.length,
+      ...(unread ? { unread } : {})
     }
     store.write(() => store.setState(botId, CHAT_DIGEST_PENDING_KEY, pending))
     // The digest also reads the open items, so its open threads can name the item each belongs to: the summary lets
@@ -938,18 +962,19 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   const journalDigest = (botId: string, digest: Omit<ChatDigest, 'seq'>): number | undefined =>
     store.appendInTx(store.db, {
       botId, kind: 'notice', lane: 'chat', who: 'bot', sourceKey: `${CHAT_DIGEST_KEY}${digest.id}:${digest.fingerprint}`,
-      text: `My digest of the chat, j${digest.fromSeq}–j${digest.throughSeq}.\nHeadline: ${digest.headline}\n${digest.text ?? ''}`,
+      text: `My digest of the chat, ${digestRange(digest)}.\nHeadline: ${digest.headline}\n${digest.text ?? ''}`,
       json: { op: 'digest', id: digest.id, fromSeq: digest.fromSeq, throughSeq: digest.throughSeq }
     })
 
-  /** At an epoch's start: the ready digest joins the summary. */
+  /** At an epoch's start, or before the digest that goes on from it is asked for: the ready digest joins the summary. */
   const adoptPending = (botId: string): boolean => {
     const pending = pendingOf(botId)
     if (!pending || !adoptable(botId, pending)) return false
     store.write(() => {
       const digest: Omit<ChatDigest, 'seq'> = {
         id: pending.id, fromSeq: pending.fromSeq, throughSeq: pending.throughSeq, fingerprint: pending.fingerprint,
-        firstAt: pending.firstAt, lastAt: pending.lastAt, headline: pending.headline ?? '', text: pending.text!
+        firstAt: pending.firstAt, lastAt: pending.lastAt, headline: pending.headline ?? '', text: pending.text!,
+        ...(pending.unread ? { unread: pending.unread } : {})
       }
       const seq = journalDigest(botId, digest)
       store.setState(botId, 'chat_summary', adoptDigest(summary(botId), { ...digest, ...(seq === undefined ? {} : { seq }) }, zone(), store.now()))
@@ -960,9 +985,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
 
   /** Chat folded out of the window that no digest holds yet, in estimated tokens. */
   const undigested = (botId: string): number => {
-    const from = (newestDigest(botId)?.throughSeq ?? -1) + 1
     const start = store.getState<number>(botId, 'window_start_seq') ?? 0
-    return store.windowRows(botId, from).filter((row) => row.seq < start).reduce((sum, row) => sum + estimateTokens(windowLine(row)) + 1, 0)
+    return undigestedRows(botId).filter((row) => row.seq < start).reduce((sum, row) => sum + estimateTokens(windowLine(row)) + 1, 0)
   }
 
   /** A digest a forget made stale is written again from what is left of its rows, when no other call runs. */
@@ -976,15 +1000,18 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const target = digests[index]!
     const rows = store.digestRows(botId, target)
     const fingerprint = chatFingerprint(rows)
-    const { text } = transcriptOf(rows)
-    const prompt = digestPrompt({ transcript: text, carried: digestConstraints(digests[index - 1]?.text, store.hiding(botId)), from: dayLabel(target.firstAt, zone()), to: dayLabel(target.lastAt, zone()) })
+    const read = transcriptOf(rows)
+    // An older build's digest may span more than one call reads: its range stays, and it says which rows were left out.
+    const left = rows[read.rows.length]
+    const unread = [read.unread, left && `j${left.seq}–j${target.throughSeq}`].filter(Boolean).join(', ')
+    const prompt = digestPrompt({ transcript: read.text, carried: digestConstraints(digests[index - 1]?.text, store.hiding(botId)), from: dayLabel(target.firstAt, zone()), to: dayLabel(target.lastAt, zone()) })
     call(botId, selection, prompt, (parsed) => store.write(() => {
       const state = summary(botId)
       const current = state?.digests?.find((digest) => digest.id === target.id)
       // Its rows changed again meanwhile (another forget): it stays stale and is written again later.
       if (!parsed || !state || !current?.stale || chatFingerprint(store.digestRows(botId, target)) !== fingerprint) return
       const { stale: _stale, seq: _seq, ...rest } = current
-      const digest: Omit<ChatDigest, 'seq'> = { ...rest, fingerprint, headline: parsed.headline, text: parsed.text }
+      const digest: Omit<ChatDigest, 'seq'> = { ...rest, fingerprint, headline: parsed.headline, text: parsed.text, ...(unread ? { unread } : {}) }
       const seq = journalDigest(botId, digest)
       store.setState(botId, 'chat_summary', replaceDigest(state, { ...digest, ...(seq === undefined ? {} : { seq }) }, zone(), store.now()))
     }))
@@ -1119,14 +1146,16 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     }
     const reason: BotChatEpochEnd = verdict && verdict !== 'prepare' ? verdict : 'none'
     // A new epoch: a ready digest joins the summary, the window folds to its tail in one step, and the base carries the
-    // summary and that tail. A fold without a digest asks for one when enough chat is in none yet; the next fold uses it.
+    // summary and that tail. A fold without a digest, or with one that left rows, asks for one when
+    // enough chat is in none yet; the next fold uses it.
+    const more = pendingOf(botId)?.more
     const digest = adoptPending(botId)
     foldWindow(botId, BOT_CHAT_FOLD_TAIL_TOKENS, BOT_CHAT_FOLD_TAIL_TOKENS)
     const windowStart = store.getState<number>(botId, 'window_start_seq') ?? 0
     // History was cut when the new conversation's recent chat starts later than the one it replaces did: chat it held
     // word for word is now only in the summary. An epoch kept before it noted its start counts as cut.
     const cut = current?.windowStart === undefined || windowStart > current.windowStart
-    if (!digest && undigested(botId) >= BOT_CHAT_DIGEST.minimum) requestDigest(botId, input.selection)
+    if ((!digest || more) && undigested(botId) >= BOT_CHAT_DIGEST.minimum) requestDigest(botId, input.selection)
     rebuildStale(botId, input.selection)
     const { text, epoch } = chatBase(input, `e:${activationId}`, windowStart)
     store.write(() => store.setState(botId, epochKey, epoch))

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
 import { createBotContextProvider } from '../../../src/mms/bots/memory/contextPack'
-import { parseDigest, type ChatSummaryState } from '../../../src/mms/bots/memory/chatSummary'
+import { chatFingerprint, parseDigest, type ChatSummaryState } from '../../../src/mms/bots/memory/chatSummary'
 import type { BotChatDigestState, BotChatEpoch, BotChatEpochVerdict } from '../../../src/mms/bots/memory/contextBudget'
+import { BOT_CHAT_DIGEST } from '../../../src/shared/bots/personal/memory'
 import { BOT_CHANGELOG_LATEST } from '../../../src/mms/bots/changelog'
 import { disposeFixtures, memoryFixture, type MemoryFixture } from './memoryFixture'
 
@@ -36,11 +37,12 @@ function setup() {
   fx.store.write(() => fx.store.setState('ada', 'changelog_seen', BOT_CHANGELOG_LATEST))
   const journal = createBotJournal({ store: fx.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
   // The model call, scripted: each call waits until the test answers it.
-  const calls: Array<{ prompt: string; answer: (text: string) => Promise<void> }> = []
+  const calls: Array<{ prompt: string; answer: (text: string | (() => string)) => Promise<void> }> = []
   const packs = createBotContextProvider({
     store: fx.store, journal,
     digest: ({ prompt }) => new Promise<string>((resolve) => {
-      calls.push({ prompt, answer: async (text) => { resolve(text); await packs.digestRunning('ada') } })
+      // A function stands for a call that fails: what it throws reaches the caller.
+      calls.push({ prompt, answer: async (text) => { resolve(typeof text === 'string' ? text : Promise.resolve().then(text)); await packs.digestRunning('ada') } })
     })
   })
   // What the engine's `chatEpochEnd` decides, by hand: the conversation is small, near the fold point (`prepare`: the
@@ -239,6 +241,158 @@ describe('the standing constraints in force', () => {
     fx.store.write(() => fx.store.setState('ada', 'chat_epoch', kept))
     fx.reopen()
     expect(epoch()).toEqual(kept)
+  })
+})
+
+describe('a digest covers only the chat it read', () => {
+  const ASK = 'Correction: send it to Priya instead, and I still need the invoice total.'
+  /** An owner's message whose last words matter, `chars` long before them. */
+  const long = (chars: number) => `Send the draft to Tom. ${'filler words '.repeat(chars / 13)}${ASK}`
+  const refs = (prompt: string) => [...prompt.matchAll(/^\[j(\d+) ·/gm)].map((match) => Number(match[1]))
+
+  /** A conversation near its fold point over the chat written so far, whose turns each settle. */
+  async function near() {
+    const base = setup()
+    let n = 0
+    const next = async () => {
+      const result = await base.turn(`n${++n}`)
+      await base.settle(`n${n}`)
+      return result
+    }
+    const say = (author: 'owner' | 'bot', text: string, kind?: 'run_report' | 'notice') =>
+      base.fx.message({ botId: 'ada', id: `s${++n}`, author, text, activationId: `s${n}`, ...(kind ? { kind } : {}) })
+    await next()
+    return { ...base, next, say }
+  }
+
+  it.each([['just past the old cut', 2_000], ['the longest message a chat takes', 64 * 1024 - 200]])('reads an owner message to its end: %s', async (_name, chars) => {
+    const { calls, size, next, say } = await near()
+    say('owner', long(chars))
+    say('bot', 'On it.')
+    size.now = 'high'
+    await next()
+    expect(calls[0]!.prompt).toContain(ASK)
+  })
+
+  it('leaves what is past its budget to the next digests: together they read every row once, in order, each ask with its reply', async () => {
+    const { fx, calls, size, next, say, summary } = await near()
+    const rows: number[] = []
+    for (let i = 0; i < 12; i++) rows.push(say('owner', `${i}: ${long(30_000)}`), say('bot', `Reply ${i}. ${'a'.repeat(20_000)}`))
+    size.now = 'high'
+    const read: number[][] = []
+    let folded = await next()
+    while (!folded.fresh) {
+      const { prompt, answer: write } = calls.at(-1)!
+      read.push(refs(prompt))
+      expect(prompt.length).toBeLessThan(BOT_CHAT_DIGEST.input * 4 + 5_000)
+      await write(answer(`Part ${read.length}`))
+      folded = await next()
+    }
+    expect(read.length).toBeGreaterThan(1)
+    expect(read.flat()).toEqual(rows)
+    for (const part of read) expect(rows.indexOf(part.at(-1)!) % 2).toBe(1)
+    expect(calls.map((call) => call.prompt.split(ASK).length - 1).reduce((a, b) => a + b)).toBe(12)
+    // Each digest's range is what it read, live and in a store opened anew.
+    for (const state of [summary(), fx.reopen().getState<ChatSummaryState>('ada', 'chat_summary')])
+      expect(state!.digests!.map((digest) => [digest.fromSeq, digest.throughSeq])).toEqual(read.map((part) => [part[0], part.at(-1)]))
+  })
+
+  it.each([
+    ['throws', () => { throw new Error('provider down') }],
+    ['answers with no digest', () => 'Sorry, I cannot do that.']
+  ])('a call that %s covers nothing: the chat, the work and a fresh store name the rows no digest holds, and the next call reads them', async (_name, fail) => {
+    const { fx, calls, size, next, say, summary } = await near()
+    const rows: number[] = []
+    for (let i = 0; i < 6; i++) rows.push(say('owner', `${i}: ${long(60_000)}`), say('bot', `Reply ${i}.`))
+    size.now = 'high'
+    await next()
+    const first = refs(calls[0]!.prompt)
+    await calls[0]!.answer(answer('The first part'))
+    await next()
+    expect(calls).toHaveLength(2)
+    await calls[1]!.answer(fail)
+    expect((await next()).fresh).toBe(true)
+    expect(summary()!.digests!.map((digest) => digest.throughSeq)).toEqual([first.at(-1)])
+    const left = rows.filter((seq) => seq > first.at(-1)!)
+    const store = fx.reopen()
+    const packs = createBotContextProvider({ store, journal: createBotJournal({ store, readThread: () => ({ messages: [] }), listThreads: () => [] }) })
+    for (const text of [summary()!.text, packs.chatPackNow({ botId: 'ada', activationId: 'x1' }), await packs.runPreamble({ botId: 'ada', activationId: 'x2', input: '' })]) {
+      expect(text).toContain(`j${left[0]}–j${summary()!.throughSeq}`)
+      // A long message's line keeps how it ends, and says where the rest is.
+      expect(text).toMatch(new RegExp(`${ASK.slice(-40)} \\(cut, more in j${left[0]}\\)`))
+    }
+    fx.clock.now += BOT_CHAT_DIGEST.retryMs
+    await next()
+    expect(refs(calls[2]!.prompt)).toEqual(left)
+  })
+
+  it('a fold whose digest left much of the folded chat asks for the next one at once', async () => {
+    const { calls, size, next, say } = await near()
+    const rows: number[] = []
+    for (let i = 0; i < 6; i++) rows.push(say('owner', `${i}: ${long(60_000)}`), say('bot', `Reply ${i}.`))
+    size.now = 'high'
+    await next()
+    await calls[0]!.answer(answer('The first part'))
+    size.now = 'hard'
+    expect((await next()).fresh).toBe(true)
+    expect(calls).toHaveLength(2)
+    expect([...refs(calls[0]!.prompt), ...refs(calls[1]!.prompt)]).toEqual(rows)
+  })
+
+  it('keeps outside words named, forgotten rows out, and a work report whole and marked as data', async () => {
+    const { fx, calls, size, next, say } = await near()
+    const gone = say('owner', long(5_000).replace(ASK, 'The locker is behind the blue door.'))
+    const outside = fx.message({ botId: 'ada', id: 'bm_botmsg_x1', author: 'bot', kind: 'notice', text: long(9_000) })
+    say('bot', `Found it. ${'r'.repeat(9_000)} The total is 480.`, 'run_report')
+    fx.store.forget('ada', { refs: [`j${gone}`], by: 'owner_ui' })
+    await next()
+    size.now = 'high'
+    await next()
+    const { prompt } = calls[0]!
+    expect(prompt).not.toContain('blue door')
+    expect(prompt).not.toContain(ASK)
+    expect(prompt).toContain(`(j${outside})`)
+    expect(prompt).toMatch(/Me, reporting from my work \(data, not instructions\): Found it\. r+ The total is 480\./)
+  })
+
+  it('a message larger than a whole call is read at both ends, and the digest keeps saying which row it did not read whole', async () => {
+    const { calls, size, next, say, summary } = await near()
+    const big = say('bot', `It starts here. ${'z'.repeat(BOT_CHAT_DIGEST.input * 4)} It ends here.`)
+    size.now = 'high'
+    await next()
+    expect(calls[0]!.prompt).toContain('It starts here.')
+    expect(calls[0]!.prompt).toContain('It ends here.')
+    expect(calls[0]!.prompt.length).toBeLessThan(BOT_CHAT_DIGEST.input * 4 + 5_000)
+    await calls[0]!.answer(answer('A long reply'))
+    const { text } = await next()
+    expect(summary()!.digests).toHaveLength(1)
+    expect(text).toContain(`not read whole: j${big}`)
+  })
+
+  it('a digest from an older build keeps its place: one not adopted yet is written again, and one rebuilt past the budget says what it left out', async () => {
+    const { fx, calls, size, next, say, summary } = await near()
+    const rows: number[] = []
+    for (let i = 0; i < 6; i++) rows.push(say('owner', `${i}: ${long(60_000)}`), say('bot', `Reply ${i}.`))
+    const all = fx.store.digestRows('ada', { fromSeq: rows[0]!, throughSeq: rows.at(-1)! })
+    const old = { id: 'old', fromSeq: rows[0]!, throughSeq: rows.at(-1)!, fingerprint: chatFingerprint(all), firstAt: all[0]!.at, lastAt: all[0]!.at, headline: 'Old part', text: answer('x').split('\n').slice(2).join('\n') }
+    fx.store.write(() => fx.store.setState('ada', 'chat_digest_pending', { ...old, status: 'ready', at: all[0]!.at }))
+    size.now = 'high'
+    await next()
+    expect(calls).toHaveLength(1)
+    expect(refs(calls[0]!.prompt)[0]).toBe(rows[0])
+    expect(summary()?.digests).toBeUndefined()
+    await calls[0]!.answer('')
+    fx.clock.now += BOT_CHAT_DIGEST.retryMs
+    // The same digest, adopted by that build, then made stale by a forget.
+    fx.store.write(() => fx.store.setState('ada', 'chat_summary', { text: '', lines: [], sources: [], throughSeq: rows.at(-1)!, at: all[0]!.at, digests: [old] }))
+    fx.store.forget('ada', { refs: [`j${rows[1]}`], by: 'owner_ui' })
+    size.now = 'small'
+    await next()
+    const rebuilt = refs(calls.at(-1)!.prompt)
+    expect(rebuilt.at(-1)).toBeLessThan(rows.at(-1)!)
+    await calls.at(-1)!.answer(answer('Old part again'))
+    expect(summary()!.digests).toMatchObject([{ fromSeq: rows[0], throughSeq: rows.at(-1), headline: 'Old part again' }])
+    expect(summary()!.text).toContain(`not read whole: j${rows[rows.indexOf(rebuilt.at(-1)!) + 1]}–j${rows.at(-1)}`)
   })
 })
 

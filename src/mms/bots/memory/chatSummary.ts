@@ -32,6 +32,8 @@ export interface ChatDigest {
   text?: string
   /** Its row in the journal, which `memory_search` finds. */
   seq?: number
+  /** The refs in its range its call did not read whole (one larger than a call, or an older digest's rebuilt past the budget). */
+  unread?: string
   /** A forget removed a row it used: it shows deterministic lines (or no headline) until it is written again. */
   stale?: true
 }
@@ -112,6 +114,16 @@ function firstSentence(text: string): string {
   return match ? match[1]! : line
 }
 
+/** `text` in at most about `max` characters, from both its ends: a message often closes with its correction or its ask. */
+export function bothEnds(text: string, max: number): string {
+  const flat = text.trim()
+  if (flat.length <= max) return flat
+  const half = Math.floor(max / 2)
+  const tail = flat.slice(1 - half)
+  const space = tail.indexOf(' ')
+  return `${cut(flat, half)} ${space >= 0 && space < half * 0.4 ? tail.slice(space + 1) : tail}`
+}
+
 /** Joins lines into at most `budget` tokens, in order; lines that do not fit are left out. */
 export function withinBudget(lines: readonly string[], budget: number): string[] {
   const kept: string[] = []
@@ -132,7 +144,7 @@ function summaryLine(row: BotJournalRow, zone: string | undefined): string | und
   if (!text.trim() || (row.kind === 'owner_msg' && isMousseContext(text))) return undefined
   const pointer = outsidePointer(row)
   if (pointer) return `- ${dayLabel(row.at, zone)} · ${pointer}`
-  const body = row.kind === 'owner_msg' ? cut(text, 300) : row.kind === 'run_report' ? cut(firstLine(text), 300) : cut(firstSentence(text), 300)
+  const body = row.kind === 'owner_msg' ? `${bothEnds(text, 300)}${text.trim().length > 300 ? ` (cut, more in j${row.seq})` : ''}` : row.kind === 'run_report' ? cut(firstLine(text), 300) : cut(firstSentence(text), 300)
   return `- ${dayLabel(row.at, zone)} · ${speaker(row)}: ${body}`
 }
 
@@ -179,9 +191,20 @@ function dayRange(first: string, last: string, zone: string | undefined): string
   return a === b ? a : `${a} – ${b}`
 }
 
+/** The rows a digest holds, and those of them it did not read whole. */
+export function digestRange(digest: Pick<ChatDigest, 'fromSeq' | 'throughSeq' | 'unread'>): string {
+  return `j${digest.fromSeq}–j${digest.throughSeq}${digest.unread ? `; not read whole: ${digest.unread}` : ''}`
+}
+
+/** Heads the lines of chat folded since the last digest, with the rows no digest holds; undefined when there are none. */
+function sinceHeading(state: Pick<ChatSummaryState, 'digests' | 'throughSeq'>): string | undefined {
+  const covered = state.digests?.at(-1)?.throughSeq ?? -1
+  return state.throughSeq > covered ? `Since the last digest (j${covered + 1}–j${state.throughSeq}, in no digest yet; newest first):` : undefined
+}
+
 function timelineLine(digest: ChatDigest, zone: string | undefined): string {
   const headline = digest.stale ? 'earlier chat (its digest is being written again)' : digest.headline
-  return `- ${dayRange(digest.firstAt, digest.lastAt, zone)}: ${headline} (j${digest.fromSeq}–j${digest.throughSeq})`
+  return `- ${dayRange(digest.firstAt, digest.lastAt, zone)}: ${headline} (${digestRange(digest)})`
 }
 
 /**
@@ -191,7 +214,7 @@ function timelineLine(digest: ChatDigest, zone: string | undefined): string {
  * so only the newest digest that says which hold shows them, also when it says none: older copies would repeat them on
  * every request, along with any the owner has cancelled since.
  */
-export function renderChatSummary(state: Pick<ChatSummaryState, 'lines' | 'digests'>, zone: string | undefined): string {
+export function renderChatSummary(state: Pick<ChatSummaryState, 'lines' | 'digests' | 'throughSeq'>, zone: string | undefined): string {
   const digests = state.digests ?? []
   if (!digests.length) return [SUMMARY_HEADER, ...state.lines].join('\n')
   const full = digests.slice(-BOT_CHAT_DIGEST.full)
@@ -206,12 +229,11 @@ export function renderChatSummary(state: Pick<ChatSummaryState, 'lines' | 'diges
   const constraintsAt = full.map((digest) => digest.stale || statedConstraints(digest.text) !== undefined).lastIndexOf(true)
   full.forEach((digest, index) => {
     const text = digest.text === undefined ? timelineLine(digest, zone) : index >= constraintsAt ? digest.text : withoutConstraints(digest.text)
-    blocks.push(`Digest of ${dayRange(digest.firstAt, digest.lastAt, zone)} (j${digest.fromSeq}–j${digest.throughSeq})${digest.headline ? `: ${digest.headline}` : ''}\n${text}`)
+    blocks.push(`Digest of ${dayRange(digest.firstAt, digest.lastAt, zone)} (${digestRange(digest)})${digest.headline ? `: ${digest.headline}` : ''}\n${text}`)
   })
   const used = blocks.reduce((sum, block) => sum + estimateTokens(block) + 1, 0)
-  const room = Math.min(BOT_CHAT_PACK_BUDGET.summary, BOT_CHAT_DIGEST.summary - used) - 10
-  const lines = room > 0 ? withinBudget(state.lines, room) : []
-  if (lines.length) blocks.push(`Since the last digest (newest first):\n${lines.join('\n')}`)
+  const since = sinceHeading(state)
+  if (since) blocks.push([since, ...withinBudget(state.lines, Math.min(BOT_CHAT_PACK_BUDGET.summary, BOT_CHAT_DIGEST.summary - used) - estimateTokens(since) - 1)].join('\n'))
   return blocks.join('\n\n')
 }
 
@@ -239,7 +261,8 @@ export function withText(state: ChatSummaryState, zone: string | undefined): Cha
 export function summaryHead(state: ChatSummaryState, budget: number): string {
   const newest = state.digests?.length ? state.digests[state.digests.length - 1]! : undefined
   if (!newest?.text) return withinBudget(state.text.split('\n'), budget).join('\n')
-  return withinBudget(['Chat summary (my latest digest of the chat; memory_search finds more):', ...constraintsFirst(newest.text), ...state.lines], budget).join('\n')
+  const since = sinceHeading(state)
+  return withinBudget([`Chat summary (my latest digest of the chat, ${digestRange(newest)}; memory_search finds more):`, ...constraintsFirst(newest.text), ...(since ? [since, ...state.lines] : [])], budget).join('\n')
 }
 
 /** The chat rows a digest summarises, as one hash: a redacted or removed row changes it. */
@@ -442,7 +465,7 @@ export function staleDigests(
   const digests = (state.digests ?? []).map((digest) => {
     if (input.fingerprintOf(digest) === digest.fingerprint && !input.holdsForgotten(`${digest.headline}\n${digest.text ?? ''}`)) return digest
     const lines = [...input.rowsOf(digest)].reverse().map((row) => summaryLine(row, zone)).filter((line): line is string => Boolean(line))
-    const { text, ...rest } = digest
+    const { text, unread: _unread, ...rest } = digest
     const left = withinBudget(lines, BOT_CHAT_DIGEST.digest).join('\n') || '- (nothing left: removed at the owner\'s request)'
     const next: ChatDigest = { ...rest, headline: '', stale: true, ...(text !== undefined ? { text: left } : {}) }
     stale.push(next)

@@ -69,7 +69,7 @@ export const BOT_CHAT_DIGEST = Object.freeze({
   timeline: 500,
   /** The whole chat summary: timeline, digests, and lines for chat folded since the last digest. */
   summary: 3_000,
-  /** Most chat one digest call reads; older rows of its range stay with the summary's lines. */
+  /** Most chat one digest call reads, oldest first; the rows after it are the next digest's. */
   input: 60_000,
   /** A digest call that has not answered by then is given up. */
   timeoutMs: 5 * 60_000,
