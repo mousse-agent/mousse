@@ -71,6 +71,35 @@ describe('continue after restart (SPEC §16.4)', () => {
     expect(pi.turns).toHaveLength(1)
   })
 
+  it('threads that go on after a restart all start at once their agents are up, however long each then works', async () => {
+    const dir = setupHome()
+    let end!: () => void
+    const ended = new Promise<void>((resolve) => (end = resolve))
+    const pi = piAdapter(async (input) => {
+      await ended
+      return `did: ${input.prompt}`
+    })
+    const start = pi.startTurn.bind(pi)
+    // The agent takes the request, then works on it for long.
+    pi.startTurn = (input, sink, ctl, host) => {
+      sink.status?.('waiting')
+      return start(input, sink, ctl, host)
+    }
+    const daemon = phase6Daemon(dir, [pi])
+    daemons.push(daemon)
+    const sent = Array.from({ length: 9 }, (_, n) => {
+      const thread = daemon.store.createThread(`Working ${n}`)
+      daemon.orch.setThreadModelOverride(thread.id, PI)
+      return daemon.orch.send('go on', false, { starter: 'local', threadId: thread.id, clientRequestId: `go-on-${n}`, source: 'schedule', origin: 'schedule' })
+    })
+    try {
+      await waitFor(() => pi.turns.length === 9, 'all nine at work', 5_000)
+    } finally {
+      end()
+    }
+    await Promise.all(sent)
+  })
+
   describe('the restart note names the commands and subagents a restart cut off (#172)', () => {
     const at = '2026-10-27T10:00:00.000Z'
     const NOTE_PREFIX = 'The Mousse daemon restarted during the previous turn.'

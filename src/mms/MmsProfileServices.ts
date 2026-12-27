@@ -4353,14 +4353,8 @@ export class MmsProfileServices {
       outbox: engine.outbox,
       executors: this.orchestrator.effectExecutors(),
       owner: engine.leaseOwner,
-      // A question or an approval (both are `pending` questions) frees its turn's place under the turn limit.
-      personWaits: {
-        waiting: (threadId) => this.orchestrator.awaitsAnswer(threadId),
-        subscribe: (onChange) => {
-          this.questions.on('pending', onChange)
-          return () => this.questions.off('pending', onChange)
-        }
-      }
+      // Only a turn being started holds a place under the start's turn limit.
+      begun: this.orchestrator.turnsBegun
     })
     const reconciler = new Reconciler({
       store: engine.store,

@@ -156,7 +156,7 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
     engine.reconcileOnBoot = (...args) => (boot = reconcile(...args))
     orch.recoverRunEngineOnBoot()
   } else boot = engine.reconcileOnBoot()
-  const worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner })
+  const worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner, begun: orch.turnsBegun })
   worker.start()
   orch.attachEffectWorker(worker)
   let stopped = false
