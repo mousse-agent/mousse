@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { runAbility, type AbilityWork } from '../../../../src/mms/groups/abilities/actions'
+import { runAbility, receiveAbility, type AbilityWork } from '../../../../src/mms/groups/abilities/actions'
 import type { Confirmation } from '../../../../src/mms/groups/permissions/decision'
 import { digest } from '../../../../src/mms/groups/abilities/inputs'
 import { call, fixture, question } from './fixture'
@@ -116,4 +116,23 @@ it('passes only exact arguments, checks the chain again on the receiver and carr
   expect(JSON.stringify(data)).not.toContain('SECRET')
   expect(item.from).toEqual([{ right: 'target-grant', ability: 'free_busy', resource: 'calendar' }])
   expect(item.readers).toEqual(expect.arrayContaining(['kim', 'sam', 'ana', 'pat']))
+  const steps = request.steps
+  snapshot.localBot = 'bot'
+  request.steps = []
+  const open = vi.fn(async () => data)
+  const response = { verified: () => ({ steps, call, item, content: digest(data) }), open }
+  const receiveBack = () => receiveAbility(deps, 'req', signal, response)
+  right.scope = []
+  expect(await receiveBack()).toMatchObject({ do: 'refuse' })
+  expect(open).not.toHaveBeenCalled()
+  right.scope = ['calendar']
+  open.mockImplementationOnce(async () => {
+    state.rightsVersion = 'changed'
+    return data
+  })
+  expect(await receiveBack()).toEqual({ do: 'hold' })
+  expect(deliver).toHaveBeenCalledTimes(1)
+  state.rightsVersion = 'r1'
+  expect(await receiveBack()).toEqual({ do: 'done' })
+  expect(deliver.mock.calls[1][2]).toEqual(item)
 })

@@ -1,6 +1,16 @@
 import { expect, it } from 'vitest'
-import { fixture, question } from './fixture'
-import { digest } from '../../../../src/mms/groups/abilities/inputs'
+import { fixture, commitment } from './fixture'
+
+it('does not reuse a question after an identical edit with another revision', async () => {
+  const { work, answer, oneShot } = fixture()
+  const prompt = work.prompt
+  work.prompt = fence => {
+    const { profile, question } = prompt(fence)
+    return { profile, question: { ...question, version: '2' } }
+  }
+  expect(await answer()).toMatchObject({ do: 'refuse' })
+  expect(oneShot).not.toHaveBeenCalled()
+})
 
 it('sends a fresh isolated model only approved instructions, question and minimized slots, with origins on the reply', async () => {
   const { answer, oneShot, publish } = fixture()
@@ -62,7 +72,7 @@ it('rechecks after an outage, a failed provider, owner transfer and a changed qu
   })
   expect(await answer()).toEqual({ do: 'hold' })
   expect(publish).not.toHaveBeenCalled()
-  snapshot.request.slip.question = digest(question)
+  snapshot.request.slip.question = commitment
   expect(await answer()).toEqual({ do: 'done' })
   expect(publish).toHaveBeenCalledTimes(1)
 })

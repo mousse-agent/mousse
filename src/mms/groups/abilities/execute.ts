@@ -8,6 +8,12 @@ import { isolatedReply, type GroupModel } from './model'
 type Route = Extract<Decision, { do: 'go' }>
 export type Outcome = Exclude<Decision, Route> | { do: 'private'; readers: string[]; botIds: string[] } | { do: 'done' }
 export type Snapshot = { state: PolicyState; request: PolicyRequest; localBot: string }
+type Question = { messageId: string; version: string; text: string }
+
+export function questionDigest(group: string, asker: string, { messageId, version, text }: Question): string {
+  if (!messageId || !version) throw new Error('Missing message revision')
+  return digest({ group, asker, messageId, version, text })
+}
 export type Fence = {
   group: string
   requestId: string
@@ -27,7 +33,7 @@ export interface GroupWork {
 
 export interface AnswerWork extends GroupWork {
   /** An isolated profile route and the current signed question. No prior messages or private instructions. */
-  prompt(fence: Fence): { profile: GroupModel; question: string }
+  prompt(fence: Fence): { profile: GroupModel; question: Question }
   harness: Pick<Harness, 'oneShot'>
   /** Read only the chosen calendar. Fail on incomplete pages or provider errors. */
   busy(fence: Fence, resource: string, window: Interval, signal: AbortSignal): Promise<readonly Interval[]>
@@ -122,8 +128,8 @@ export async function answerGroup(work: AnswerWork, requestId: string, signal: A
         slots = freeBusy(call.input, events)
       } else if (stage === 'model') {
         const { profile, question } = work.prompt(fence)
-        if (digest(question) !== request.slip.question) return refused
-        text = await isolatedReply(work.harness, profile, question, slots, signal)
+        if (questionDigest(state.group, request.slip.asker, question) !== request.slip.question) return refused
+        text = await isolatedReply(work.harness, profile, question.text, slots, signal)
       } else {
         const final = routeFor(decide(state, { ...request, read }, { do: 'send', content: digest(text) }))
         if (final.do !== 'go') return final

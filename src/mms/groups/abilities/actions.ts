@@ -1,5 +1,5 @@
 import type { ExactInput } from '../../../shared/groupPermissions'
-import { decide, deriveItem, type Confirmation, type Decision, type Item, type Next } from '../permissions/decision'
+import { decide, deriveItem, type Confirmation, type Decision, type Item, type Next, type Step } from '../permissions/decision'
 import { grantFor, operators } from '../permissions/provenance'
 import { freeBusy, type Slot } from './calendar'
 import { digest, exactCall, fields, type CalendarCall, type EventInput } from './inputs'
@@ -15,6 +15,18 @@ type Confirm = Extract<Decision, { do: 'ask' }> & {
 type Result = Exclude<Outcome, { do: 'ask' }> | Confirm | { do: 'unknown' }
 type Data = { slots: Slot[] } | { eventId: string }
 type ActionKey = { group: string; requestId: string; digest: string }
+
+export interface ReturnedAbility {
+  /** Local verification binds the signed response, original request, steps, resource and version commitments. */
+  verified(snapshot: Snapshot): {
+    steps: readonly Step[]
+    call: CalendarCall
+    item: Item
+    content: string
+  } | undefined
+  /** Open the body only once authorized. */
+  open(fence: Fence): Promise<Data>
+}
 
 export interface AbilityWork extends GroupWork {
   busy: AnswerWork['busy']
@@ -67,6 +79,67 @@ function authorize(work: AbilityWork, snapshot: Snapshot, call: CalendarCall, to
 function eventId(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(value)) throw new Error('Invalid event ID')
   return value
+}
+
+function projected(call: CalendarCall, data: Data): Data {
+  if (call.ability === 'create_event' && 'eventId' in data) return { eventId: eventId(data.eventId) }
+  if (call.ability !== 'free_busy' || !('slots' in data) || !Array.isArray(data.slots))
+    throw new Error('Unexpected result')
+  const slots = freeBusy(call.input, data.slots.filter(s => s.state === 'busy'))
+  if (digest(slots) !== digest(data.slots)) throw new Error('Invalid availability')
+  return { slots }
+}
+
+/** Back on the original computer, verify the signed chain and the exact source again before delivery. */
+export async function receiveAbility(work: AbilityWork, requestId: string, signal: AbortSignal,
+  response: ReturnedAbility): Promise<Outcome> {
+  const op = new Operation(work, requestId, signal)
+  try {
+    const original = await op.check()
+    if (!original || original.localBot !== original.request.slip.bot) return hold
+    const result = structuredClone(response.verified(original))
+    if (!result) return refused
+    const { steps, item, content } = result
+    const call = exactCall(result.call)
+    const prefix = original.request.steps
+    if (digest(steps.slice(0, prefix.length)) !== digest(prefix) || steps.length === prefix.length ||
+        steps.slice(prefix.length).some(s => s.kind !== 'pass')) return refused
+    let data: Data | undefined
+    let initial: string | undefined
+    for (const stage of ['read', 'send'] as const) {
+      const snapshot = stage === 'read' ? original : await op.check()
+      if (!snapshot) return hold
+      const { state, request } = snapshot
+      const passed = { ...snapshot, request: { ...request, steps } }
+      passed.localBot = lastBot(passed)
+      const route = authorize(work, passed, call)
+      if (route.do !== 'go') return route.do === 'hold' ? hold : refused
+      const source = sourceItem(passed, route, call)
+      if (!source) return refused
+      const expected = deriveItem({ id: source.id, group: state.group, place: route.place, readers: route.readers },
+        [...request.read, source])
+      if (digest(item) !== digest(expected)) return refused
+      const next = stage === 'read'
+        ? decide(state, request, { do: 'read', item })
+        : decide(state, { ...request, read: [...request.read, item] }, { do: 'send', content })
+      const destination = routeFor(next)
+      if (destination.do !== 'go') return destination
+      initial ??= digest(destination)
+      if (initial !== digest(destination)) return hold
+      const fence = fenceFor(snapshot, destination)
+      if (stage === 'read') {
+        data = projected(call, await response.open(fence))
+        work.record(requestId, call.ability, 'read')
+        if (digest(data) !== content) return refused
+      } else if (data) {
+        await work.deliver(fence, data, expected)
+        return done
+      }
+    }
+    return hold
+  } catch {
+    return hold
+  }
 }
 
 /**
