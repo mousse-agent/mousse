@@ -118,7 +118,7 @@ import { reservedAddressTitle } from '../run/addressing'
 import { cancelRequestKey, delegationRequestKey, followUpRequestKey } from '../run/delegation/policy'
 import { CommandRejection, RunStoreError } from '../run/db/RunStoreError'
 import { waitUntil } from '../run/waitUntil'
-import { EffectDeferredError, WorkerStoppedError, type EffectExecutor, type EffectWorker } from '../run/EffectWorker'
+import { EffectDeferredError, WorkerStoppedError, type EffectExecutor, type EffectWorker, type EffectWorkerOptions } from '../run/EffectWorker'
 import { steerStrategy, stopStrategy } from '../run/CommandPolicy'
 import { runningListText, runningNote, type RunningRegistry, type RunningScope, type RunningThreadInfo, type RunningViewer } from '../running/RunningRegistry'
 import type { MonitorSummary, ThreadMonitors } from '../monitors/ThreadMonitors'
@@ -6457,6 +6457,18 @@ export class OrchestratorService extends EventEmitter {
   /** The thread waits on a person's answer to a question or an approval (rule 4 holds agent notes until it comes). */
   awaitsAnswer(threadId: string): boolean {
     return this.questions.listPendingForThread(threadId).length > 0 || this.runEngine.approvals.listPending(threadId).length > 0
+  }
+
+  /** Whether a thread's turn has got going: its agent has the request or has said something, or it waits on a person. */
+  readonly turnsBegun: NonNullable<EffectWorkerOptions['begun']> = {
+    has: (threadId) => {
+      const { phase, step } = this.getTurnState(threadId)
+      return (isTurnActivePhase(phase) && phase !== 'queued' && step?.kind !== 'starting') || this.awaitsAnswer(threadId)
+    },
+    subscribe: (onChange) => {
+      this.on('turn-state', onChange)
+      return () => this.off('turn-state', onChange)
+    }
   }
 
   /**

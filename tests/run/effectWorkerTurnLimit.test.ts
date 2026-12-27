@@ -18,8 +18,8 @@ async function waitFor(check: () => boolean, label: string, timeoutMs = 5000): P
 }
 
 /**
- * The start's backlog (turns enqueued before the worker started or just after it) starts at most `maxTurns` turns at
- * once: a restart used to start every resumed turn together. Every later turn, and a person's message, starts at once.
+ * Of the start's backlog (turns enqueued before the worker started or just after it) at most `maxTurns` turns are
+ * starting at once: a restart used to start every resumed turn together. Every later turn, and a person's message, starts at once.
  * A person's new message is claimed ahead of the rest, and none is dropped.
  */
 describe('EffectWorker turn limit', () => {
@@ -129,8 +129,8 @@ describe('EffectWorker turn limit', () => {
     const questions = new EventEmitter()
     const { outbox, worker, store, started, send } = setup({
       maxTurns: 4,
-      personWaits: {
-        waiting: (threadId) => waiting.has(threadId),
+      begun: {
+        has: (threadId) => waiting.has(threadId),
         subscribe: (onChange) => {
           questions.on('pending', onChange)
           return () => questions.off('pending', onChange)
@@ -232,13 +232,41 @@ describe('EffectWorker turn limit', () => {
     expect(started).not.toContain('recovered')
   })
 
+  it('18 turns due at boot: the next starts as soon as one has got going, not when one ends', async () => {
+    const begun = new Set<string>()
+    const states = new EventEmitter()
+    const { outbox, worker, started, running } = setup({
+      maxTurns: 4,
+      begun: {
+        has: (threadId) => begun.has(threadId),
+        subscribe: (onChange) => {
+          states.on('turn-state', onChange)
+          return () => states.off('turn-state', onChange)
+        }
+      }
+    })
+    resumed(outbox, 18)
+    worker.start()
+    await waitFor(() => started.length === 4, 'the first four')
+    for (let n = 0; n < 18; n++) {
+      await waitFor(() => started.includes(`boot-${n}`), `boot-${n} to start`)
+      // Never more than four that are still starting.
+      expect(started.length - begun.size).toBeLessThanOrEqual(4)
+      begun.add(`boot-${n}`)
+      states.emit('turn-state')
+    }
+    expect(started).toEqual(Array.from({ length: 18 }, (_, n) => `boot-${n}`))
+    // None of them has ended.
+    expect(running()).toBe(18)
+  })
+
   it('a turn whose thread waits on a person does not hold a turn', async () => {
     const waiting = new Set<string>()
     const questions = new EventEmitter()
     const { outbox, worker, started } = setup({
       maxTurns: 2,
-      personWaits: {
-        waiting: (threadId) => waiting.has(threadId),
+      begun: {
+        has: (threadId) => waiting.has(threadId),
         subscribe: (onChange) => {
           questions.on('pending', onChange)
           return () => questions.off('pending', onChange)

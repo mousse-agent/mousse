@@ -358,6 +358,7 @@ export class BotMemoryStore {
   private readonly log: NonNullable<BotMemoryStoreOptions['log']>
   private readonly itemListeners = new Set<(botId: string) => void>()
   private readonly sessionListeners = new Set<(botId: string) => void>()
+  private readonly forgetListeners = new Set<(botId: string) => void>()
   /** Cuts what the searched bot's memory keeps apart: a word only found there matches nothing. */
   private searchCut: (text: string) => string = (text) => text
 
@@ -435,6 +436,12 @@ export class BotMemoryStore {
   private endSessions(botId: string, scope: 'source' | 'history'): void {
     endSessionsInTx(this.db, botId, scope)
     this.notify(this.sessionListeners, botId)
+  }
+
+  /** Runs `listener` after a Forget, whoever asked for it: messages may have lost their words. */
+  onForget(listener: (botId: string) => void): () => void {
+    this.forgetListeners.add(listener)
+    return () => { this.forgetListeners.delete(listener) }
   }
 
   private notifyItemsChanged(botId: string): void {
@@ -1330,6 +1337,7 @@ export class BotMemoryStore {
       discardPromiseChecks(this, botId, ({ seq, item }) => redactedSeqs.has(seq) || cutSeqs.has(seq) || removedItems.has(item))
       if (removedItems.size) this.notifyItemsChanged(botId)
       this.cutWork(botId, named, evidence.filter((row) => cleared.has(row.seq)))
+      this.notify(this.forgetListeners, botId)
       this.dropForgotten(botId, new Set([...redactedSeqs, ...cutSeqs]), { rows: redactedSeqs, holds: matches, redact })
       for (const seq of cutSeqs) if (!redactedSeqs.has(seq)) redacted.push(`j${seq}`)
       const memIds = [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
@@ -1831,7 +1839,7 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
   if (!has('bot_messages')) return
   tx.statement('UPDATE bot_messages SET text = ? WHERE id = ? AND bot_id = ?').run(text, messageId, botId)
   // Nor its cards (issue #1123), with the pictures a gallery of them added to its files: found by the message, not by how
-  // its words read. The pictures themselves stay in the bot's files folder.
+  // its words read. The bot's own picture files stay; the chat's copies of them go (`onForget`).
   if (tx.statement("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'cards_json'").get()) {
     const row = tx.statement('SELECT attachments_json FROM bot_messages WHERE id = ? AND bot_id = ? AND cards_json IS NOT NULL').get(messageId, botId) as { attachments_json: string | null } | undefined
     if (row) {

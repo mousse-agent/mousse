@@ -526,6 +526,18 @@ describe('a tunnel carries bytes to the far end and back', () => {
   })
 })
 
+describe('how many tunnels a device may have', () => {
+  it('takes sixteen editor windows of one device at once, refuses one more, and takes it once a window closes', async () => {
+    const t = await bed()
+    const windows = await Promise.all(Array.from({ length: 16 }, () => t.open()))
+    expect(t.host.count(CALLER)).toBe(16)
+    expect((await rejection(t.open())).reason).toBe('limit')
+    windows[0]!.close()
+    await until(() => t.host.count(CALLER) === 15, "the closed window's place to come free")
+    await t.open()
+  })
+})
+
 describe('what a tunnel refuses', () => {
   it.each(['net_off', 'blocked', 'capability'] as const)(
     'refuses with %s, before the far end is touched',

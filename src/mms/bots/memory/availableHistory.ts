@@ -1,5 +1,6 @@
 import { opendirSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
+import { SHOWN_FILES_FOLDER } from '../../../shared/handedFiles'
 import { guardPackText, MEMORY_SECRET_MARKER } from './guard'
 
 /** Each phase bounds directory reads and pending paths independently. */
@@ -19,8 +20,8 @@ const sandboxStubs = new Set([
   'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum', 'Gemfile', 'Gemfile.lock', 'Makefile', 'Dockerfile',
   'docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'
 ])
-/** Installed packages are not the bot's saved files. */
-const skippedFolders = new Set(['node_modules'])
+/** Installed packages and the copies of pictures the chat shows are not the bot's saved files. */
+const skippedFolders = new Set(['node_modules', SHOWN_FILES_FOLDER])
 
 type FileDate = { name: string; mtime: number }
 type Folder = { path: string; relative: string; kind: string }
