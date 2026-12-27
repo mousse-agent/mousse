@@ -3863,7 +3863,9 @@ export class MmsProfileServices {
       (error: unknown) => console.warn('extensions could not be loaded', error instanceof Error ? error.message : String(error))
     )
     this.extensionPanels = this.createExtensionPanels(homeDir, store, bridge, installer)
+    const stopChecking = catalog.keepFresh()
     this.platform.onDispose(() => {
+      stopChecking()
       accounts.dispose()
       this.skillsRegistry.setExtensionSkillProvider(undefined)
       this.mcpRegistry.setExtensionServerProvider(undefined)

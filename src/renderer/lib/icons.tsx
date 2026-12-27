@@ -133,6 +133,7 @@ import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
 import NotificationOff02Icon from '@hugeicons/core-free-icons/NotificationOff02Icon'
 import Mail01Icon from '@hugeicons/core-free-icons/Mail01Icon'
 import MailOpen01Icon from '@hugeicons/core-free-icons/MailOpen01Icon'
+import MailSearch01Icon from '@hugeicons/core-free-icons/MailSearch01Icon'
 import PaletteIcon from '@hugeicons/core-free-icons/PaletteIcon'
 import NotebookPenIcon from '@hugeicons/core-free-icons/NotebookPenIcon'
 import PictureInPictureOnIcon from '@hugeicons/core-free-icons/PictureInPictureOnIcon'
@@ -179,6 +180,11 @@ import StickyNote01Icon from '@hugeicons/core-free-icons/StickyNote01Icon'
 import StopIcon from '@hugeicons/core-free-icons/StopIcon'
 import Structure01Icon from '@hugeicons/core-free-icons/Structure01Icon'
 import Target01Icon from '@hugeicons/core-free-icons/Target01Icon'
+import Calendar03Icon from '@hugeicons/core-free-icons/Calendar03Icon'
+import ChartHistogramIcon from '@hugeicons/core-free-icons/ChartHistogramIcon'
+import CheckmarkBadge01Icon from '@hugeicons/core-free-icons/CheckmarkBadge01Icon'
+import QuillWrite02Icon from '@hugeicons/core-free-icons/QuillWrite02Icon'
+import Tag01Icon from '@hugeicons/core-free-icons/Tag01Icon'
 import Task01Icon from '@hugeicons/core-free-icons/Task01Icon'
 import TerminalIcon from '@hugeicons/core-free-icons/TerminalIcon'
 import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon'
@@ -247,6 +253,12 @@ export const CircleArrowUp = /* @__PURE__ */ createIcon('CircleArrowUp', CircleA
 export const Bell = /* @__PURE__ */ createIcon('Bell', Notification02Icon)
 export const BellOff = /* @__PURE__ */ createIcon('BellOff', NotificationOff02Icon)
 export const Mail = /* @__PURE__ */ createIcon('Mail', Mail01Icon)
+export const Calendar = /* @__PURE__ */ createIcon('Calendar', Calendar03Icon)
+export const ChartHistogram = /* @__PURE__ */ createIcon('ChartHistogram', ChartHistogramIcon)
+export const BadgeCheck = /* @__PURE__ */ createIcon('BadgeCheck', CheckmarkBadge01Icon)
+export const Quill = /* @__PURE__ */ createIcon('Quill', QuillWrite02Icon)
+export const Tag = /* @__PURE__ */ createIcon('Tag', Tag01Icon)
+export const MailSearch = /* @__PURE__ */ createIcon('MailSearch', MailSearch01Icon)
 export const MailOpen = /* @__PURE__ */ createIcon('MailOpen', MailOpen01Icon)
 export const BookOpen = /* @__PURE__ */ createIcon('BookOpen', BookOpen01Icon)
 export const Bot = /* @__PURE__ */ createIcon('Bot', Robot01Icon)

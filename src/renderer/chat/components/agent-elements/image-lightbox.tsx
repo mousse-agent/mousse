@@ -39,6 +39,8 @@ export type ImageLightboxProps = {
   initialIndex?: number;
   /** Buttons of the caller's own beside Close, for the image shown (a bot's picture: Save, Show in folder). */
   actions?: (image: LightboxImage) => ReactNode;
+  /** Shows every image small along the bottom instead of the counter, to pick one from (a handful at most). */
+  thumbnails?: boolean;
 };
 
 /** How far (px) a two-finger sideways swipe travels before it turns the image. */
@@ -67,6 +69,7 @@ export function ImageLightbox({
   images,
   initialIndex = 0,
   actions,
+  thumbnails = false,
 }: ImageLightboxProps) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const count = images.length;
@@ -208,7 +211,7 @@ export function ImageLightbox({
       role="dialog"
       aria-modal="true"
       aria-label={currentImage.filename ?? "Image"}
-      className="image-preview-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm"
+      className={`image-preview-overlay fixed inset-0 z-50 flex items-center justify-center ${thumbnails ? "bg-black" : "bg-black/90 backdrop-blur-sm"}`}
       {...modalBackdrop}
       onWheel={handleWheel}
     >
@@ -248,7 +251,7 @@ export function ImageLightbox({
         src={shownUrl}
         {...(currentImage.size ? { width: currentImage.size.width, height: currentImage.size.height } : {})}
         alt={currentImage.filename ?? "Image preview"}
-        className="max-w-[calc(100vw-11rem)] max-h-[85vh] object-contain select-none"
+        className={`max-w-[calc(100vw-11rem)] object-contain select-none ${hasMultipleImages && thumbnails ? "image-preview-picture mb-24 max-h-[calc(100vh-13rem)]" : "max-h-[85vh]"}`}
         draggable={false}
       />
 
@@ -265,7 +268,23 @@ export function ImageLightbox({
         </button>
       )}
 
-      {hasMultipleImages && (
+      {hasMultipleImages && thumbnails && (
+        <div className="image-preview-thumbs absolute bottom-6 left-1/2 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 gap-2.5">
+          {images.map((image, at) => (
+            <button
+              key={image.id}
+              type="button"
+              aria-label={image.filename ?? `Image ${at + 1}`}
+              aria-current={at === index}
+              onClick={() => setCurrentIndex(at)}
+            >
+              <img src={image.url} alt="" draggable={false} />
+            </button>
+          ))}
+        </div>
+      )}
+
+      {hasMultipleImages && !thumbnails && (
         <span
           className="image-preview-counter absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full bg-white/10 px-2.5 py-0.5 text-xs tabular-nums text-white/75"
           aria-live="polite"

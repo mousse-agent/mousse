@@ -19,6 +19,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your bot reads long messages to the end, and its background work picks up memory you changed since it started.
 - You can reverse a rule you gave your bot, such as "always ask" to "never ask". A cancelled or expired rule stays out of later chats.
 - Forget History and Reset now also hide old titles and reports from your bot's recent work.
+- Extensions now have a page of their own: pictures you can open over the whole window, what they can do, what is new and what they may access. Accounts and settings are beside it, under Settings.
+- Mousse now checks for extension updates by itself. Those with an update are at the top of Extensions, with an Update button and what is new.
 - Groups are now part of Mousse. Open Chats to create or join one.
 - Add a bot from Channel info and pick it with @ to get an answer in the channel. Only you can ask it until you add people or choose Everyone.
 - One of your Group bots can now follow up another one's answers. Choose the Follow-up bot when you add or edit a bot.
@@ -35,6 +37,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Saved Group messages that a bot can’t answer no longer fill its personal chat queue.
 - Extensions can now connect your accounts with an email and an app password, several of them. Each one is tried before it is saved, and one that stops working shows Reconnect. The next Gmail extension uses this.
 - On an extension's page you can now choose which of its accounts each bot, and your threads, may use.
+- Bot chats no longer fill up with lines about an extension being on or off when you switch, remove or reinstall it.
 - Uninstalling an extension without deleting its data now also keeps where your threads may use it. Before, that went back to All threads.
 - Everything about an extension is now in the Extensions tab, in plain words: what it still needs, which bots can use it, its switch, and Uninstall. Skills & MCP lists only your own.
 - Uninstalling an extension with its settings and data now also takes it from your bots. Before, they could use it again as soon as it was reinstalled.
