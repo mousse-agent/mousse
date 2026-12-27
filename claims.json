@@ -28,19 +28,6 @@
       "expiresAt": "2026-12-27T05:44:25.393Z"
     },
     {
-      "task": "devices-mousse-id-row",
-      "session": "pc-0db3bc-e0714c",
-      "machine": "pc-0db3bc",
-      "branch": "devices-mousse-id-row",
-      "paths": [
-        "src/renderer/components/netEngine",
-        "src/renderer/lib/cannotRun.ts",
-        "src/renderer/components/OrchestratorChat.tsx"
-      ],
-      "claimedAt": "2026-12-26T20:56:28.127Z",
-      "expiresAt": "2026-12-26T22:56:28.127Z"
-    },
-    {
       "task": "handover-ends-editor-connections",
       "session": "pc-edd4ed-7f7fe4",
       "machine": "pc-edd4ed",
