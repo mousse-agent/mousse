@@ -126,7 +126,6 @@ export class NativeSeat {
   }
   openApp() {
     this.client = new NativeDevice(this.options)
-    this.unsent = undefined
   }
   /** `group` and `channel`: where it reads and writes from now on. */
   async openChannel(channel, group) {
@@ -137,8 +136,9 @@ export class NativeSeat {
     return this.client.write(text, this.where)
   }
   /**
-   * What the phone app does with a message it could not send: it keeps the words with the ID of its first try, until
-   * the person asks for another. This client does nothing by itself, so here the bench is what keeps them.
+   * A message this client could not send. The client does nothing by itself, so the bench keeps the words with the ID of
+   * the first try, also while the client is closed, and sends them again when it is asked to. That is what an app around
+   * it has to do. It says nothing about what the phone app does.
    */
   async tryToWrite(text) {
     await this.send({ ...(await this.client.place(this.where)), clientMessageId: randomBytes(16).toString('hex'), text, mentions: [] })
@@ -157,9 +157,13 @@ export class NativeSeat {
     return this.client.messages(this.where)
   }
   async chat() {
+    const rows = await this.transcript()
     const here = this.unsent && (await this.client.place(this.where))
-    const waiting = here?.groupId === this.unsent?.groupId && here?.channelId === this.unsent?.channelId ? this.unsent : undefined
-    return [...(await this.transcript()), ...(waiting ? [{ sender: 'Jo', text: waiting.text, waiting: true, says: 'no answer' }] : [])]
+    if (!here || here.groupId !== this.unsent.groupId || here.channelId !== this.unsent.channelId) return rows
+    const { text } = this.unsent
+    const waiting = { waiting: true, says: 'no answer' }
+    // One row for it, also when the server has it. The words are enough to know it by: the bench never writes them twice.
+    return rows.some((row) => row.text === text) ? rows.map((row) => (row.text === text ? { ...row, ...waiting } : row)) : [...rows, { sender: 'Jo', text, ...waiting }]
   }
   async closeApp() {
     await this.client?.stop()

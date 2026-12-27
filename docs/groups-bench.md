@@ -8,7 +8,7 @@ node scripts/groups-bench.mjs run --managed  # the managed server, whose address
 node scripts/groups-bench.mjs run --sends    # messages and answers get lost on the way; also with --managed
 ```
 
-A run takes one to three minutes, and one with `--sends` about five. It ends with status 0 when every check held, 1 when one failed, and 2 when nothing was tested because something is missing first.
+A run takes one to three minutes, and one with `--sends` about five. It ends with status 0 when every check held, 1 when one failed or an app does not meet a requirement, and 2 when nothing was tested because something is missing first.
 
 ## What a run does
 
@@ -60,22 +60,34 @@ There are two Groups, `Tide bench` and `Reef bench`, with the same people and de
 | 1 | Everything works, in each place and from each device |
 | 2 | The desktop's request is lost in Tide. A second message waits behind it. Reef works meanwhile. The app tries again by itself until it gets through |
 | 3 | The answer to the desktop is lost in Reef, while Tide works. Then a further message |
-| 4 | The same two for Jo, the other way round: a lost request in Reef, a lost answer in Tide. The app waits for Retry, which is pressed once in vain and once more when the way is good. The desktop goes without an answer for half a minute in Reef, says "May not have been sent", and Mina presses Retry |
-| 5 | Restarts before it is settled: the server's with a lost request, then each app's with a lost answer and with a lost request |
+| 4 | The same two for Jo, the other way round: a lost request in Reef, a lost answer in Tide. Where the app asks for Retry, it is pressed once in vain and once more when the way is good. The desktop goes without an answer in Reef for as long as it tries by itself, about half a minute. If it then asks for Retry, Mina presses it |
+| 5 | Restarts before it is settled: the server's with a lost request, then each app's with a lost answer and with a lost request. The way is good again before the app starts |
 
 Which case it was is not taken from the relay's word. After every loss the server's files are read: the message must not be there after a lost request, and once after a lost answer. Then these must hold:
 
-- **Once and in order**, on both screens, on the second device and in the server's files, also what was written after it.
-- **One message.** Every try has the same ID and the same signed words. The server's files hold that ID, and give every try the same number. The desktop shows the message in one row from its first moment on, at the end with that ID.
-- **Not shown as sent when it is not.** A message without an answer must say so on the device that wrote it: with the clock, or "May not have been sent".
+- **In order**, on both screens, on the second device and in the server's files, also what was written after it. On a screen that is one order for everything it shows, delivered or not.
+- **One message.** Every try has the same ID and the same signed words, and the server's files hold exactly those. Every answer that gave a number is compared with the number in the files: those that were lost, the one that got through, and any that comes later, also after a restart. A try without a number says nothing about the server and is not used that way. The desktop shows the message in one row from its first moment until it closes, at the end with that ID.
+- **Not shown as sent when it is not.** A message that did not reach the server must say so on the device that wrote it: with the clock, or "May not have been sent".
 - **In its place.** Each message names its Group. Every channel's whole content is read on both apps and in the server's files, where also the device's key must be the one it has in that Group.
 
-`lostSends` in the report has every try of each message that was lost, with its ID and the server's number. With `--managed`, Jo's part is again a native client's. It does not try again by itself: the bench asks it to, with the ID of the first try. That shows the server and the client library, not an app.
+If one of these does not hold, the run ends there.
 
-A run also ends with remarks: what an app did that breaks none of these rules and that one should know. At the pinned commits these are:
+### What the apps have to meet
 
-- **A message of one's own can be on the screen twice while its answer is lost**: as delivered, and as "May not have been sent". The phone shows this once the channel is opened again, the desktop once it has given up after 30 seconds. Retry makes it one again.
-- **A message that did not reach the server is gone when the app closes.** Both apps keep it in memory alone. The desktop asks before its window closes; the phone cannot when Android ends it.
+Two more things are asked of the apps, from [the Groups plan](plans/groups-where-teams-work.md):
+
+| Requirement | At the pinned commits |
+|---|---|
+| A message is on the screen once, also while its answer is lost | **Not met by either app** ([#4267](https://github.com/mousse-agent/mousse/issues/4267)). It is there as delivered, and once more as "May not have been sent": on the desktop once it has given up, on the phone once the channel is opened again |
+| A message that has not reached the server is still there after the app has ended, and is sent then | **Not met by either app** ([#4268](https://github.com/mousse-agent/mousse/issues/4268)). Both keep it in memory alone |
+
+**So `run --sends` fails with these apps, with or without `--managed`, and should until both are fixed.** Such a miss does not end the run. It goes on to the end, so that one run shows them all, and then fails with status 1. `unmet` in the report has each one with its app, message and issue, and the last lines on the console say the same.
+
+The bench does not ask for the way the apps behave today. A message may be confirmed without Retry, and after a restart it may be sent by itself or wait for Retry. It must have its first ID, arrive once and be in one row. A message counts as gone when no look at the open channel shows it for 15 seconds after the start and the relay sees no try. If it still comes later, it must come only once, and the report says that it did.
+
+With `--managed`, Jo's part is again a native client's. That is no app: the bench itself keeps the message for it, also over the restart, and sends it again with the ID of its first try. So it shows the server and the client library, and never counts as an app that meets these two or does not.
+
+`lostSends` in the report has every try of each message that was lost, with its ID and the server's number.
 
 ## On the managed server
 
@@ -138,6 +150,7 @@ This builds the desktop app in this checkout's `out/`, the phone app in its own 
 Each run leaves a folder in `.mousse-dev/groups-bench/runs`, named after its time and run:
 
 - `report.json`: `server` (`private` or `managed`), `result` (`passed`, `failed` or `not run`), `problem`, the tested revisions with their hashes and the Spaces and Net commits in them, every step with its time and what was seen, and the server's record at the last reading. `cleanedUp` is `true`, or says what could not be taken down; a run like that never passes. In a revision, `changed` means the checkout had uncommitted files.
+- With `--sends`, `report.json` also has `messages` (how many were written), `arrived` (how many the server has at the end) and `unmet` ([what the apps have to meet](#what-the-apps-have-to-meet)). To tell an app's miss from anything else that went wrong: `arrived` is a number only when the scenario ran to its end. If `problem` then speaks of `unmet`, all other checks held. If `arrived` is empty, `problem` is what ended the run, and `unmet` has only what was found before.
 - Pictures of both screens before the restart, while the server is away and at the end, or at the moment a check failed.
 - The logs of the server, the desktop app and the emulator. Keys, long secrets and your home folder's path are taken out.
 
@@ -157,7 +170,7 @@ With `--sends` there are three others, each with or without `--managed`:
 - `run --sends --fault sent-twice`: words whose answer was lost are sent again as a new message, as an app would that does not keep the ID. Mina's second device sends them. The server's record has to give it away.
 - `run --sends --fault other-group`: the words of a message for Tide are also written in Reef, by the second device. The desktop's screen has to give it away.
 
-If no check notices the fault, the run fails and says that.
+If no check notices the fault, the run fails and says that. An app that does not meet a requirement does not count as noticing it.
 
 ## What it leaves alone
 
@@ -182,5 +195,8 @@ If the bench itself is killed (`kill -9`), the server, the app with its service,
 - The second device proves the server and the client library, not what an app shows.
 - Debug and unpackaged builds, one emulator, one computer. Nothing here says how it behaves on a real phone or network, on iOS, macOS or Windows, or how fast it is.
 - **The phone app's messages on the managed server** ([why](#why-the-phone-app-stops-there)), and Mousse Plus itself ([what the stand-in is not](#what-the-stand-in-is-not)).
+- **The screens are looked at now and then**, not all the time: a few times a second on the desktop, and about once a second or slower on the phone. So a message that is there twice only between two looks is not found. When a screen is checked it has up to 30 seconds to get right, and what was wrong before that is not reported, except a message that is there twice while its answer is lost.
+- The phone is read through Android's accessibility tree, which says what is on the screen and not how it looks. The bench reads a message without an answer as the last row there, where the app puts it today. Should a later app put it elsewhere, the reading has to follow.
+- The phone app is ended by Android's own `force-stop`, and the desktop app by a signal to end. Both have had their message for a moment by then. An end in the middle of writing, a power cut or a full disk is not tried.
 - Lost messages are lost at once, with their connection. One that hangs until the app's time is up is not tried, and neither is a loss in anything but sending: making a Group, joining, reading.
 - Load is the next step of [#4262](https://github.com/mousse-agent/mousse/issues/4262).

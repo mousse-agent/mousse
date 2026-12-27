@@ -17,7 +17,7 @@ const USAGE = `Usage:
       The same on the managed server, with a stand-in for Mousse Plus. The phone app only signs in and finds the Group.
       --fault breaks one thing on purpose: the run must then fail and say what was missing.
 
-Exit status: 0 every check held, 1 a check failed, 2 nothing was tested (something is missing first).`
+Exit status: 0 every check held, 1 a check failed or an app does not meet a requirement, 2 nothing was tested (something is missing first).`
 
 async function main(argv) {
   let options

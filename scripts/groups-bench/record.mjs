@@ -53,7 +53,7 @@ export function readChannels(data, group) {
 export const readGroups = (data) => readdirSync(join(data, 'spaces')).filter((name) => /^[0-9a-f]{32}$/.test(name)).sort()
 
 /**
- * The channel's messages in the server's order: `{ seq, id, text, sender, device }`, the device by its public key. A
+ * The channel's messages in the server's order: `{ seq, id, text, sender, device, digest }`, the device by its public key. A
  * message in a channel that is not among `channels`, those the bench knows, is refused.
  */
 export function readRecord(data, group, channel, channels) {
@@ -69,7 +69,7 @@ export function readRecord(data, group, channel, channels) {
       for (const [column, value] of Object.entries(same)) if (row[column].toLowerCase() !== value) throw new Error(`message ${row.seq} is stored under another ${column} than its author signed`)
       if (message.group !== group || message.channel !== channel) throw new Error(`message ${row.seq} was signed for another channel`)
       if (owners.get(message.device) !== message.member) throw new Error(`message ${row.seq} was signed by a device its sender does not have`)
-      return { seq: row.seq, id: message.id, text: message.text, sender: names.get(message.member), device: message.device }
+      return { seq: row.seq, id: message.id, text: message.text, sender: names.get(message.member), device: message.device, digest: message.digest }
     })
   } finally {
     db.close()

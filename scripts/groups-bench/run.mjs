@@ -15,7 +15,7 @@ import { Relay } from './relay.mjs'
 import { conversation, FAULTS } from './scenario.mjs'
 import { interruptedSends, lostSends } from './sends.mjs'
 import { Server } from './server.mjs'
-import { outcome, session } from './session.mjs'
+import { outcome, session, summary } from './session.mjs'
 import { managedGroup, privateGroup } from './setup.mjs'
 
 /** A run that takes longer than this has hung somewhere no step noticed. */
@@ -114,10 +114,10 @@ async function bench({ fault, avd, managed, sends }) {
   const logTo = (name) => (text) => (logs[name] += text)
 
   const report = {
-    version: 3, run: id, server: kind, scenario: sends ? 'interrupted sends' : 'conversation', result: 'failed', fault: fault ?? null, started: started.toISOString(), seconds: 0,
+    version: 4, run: id, server: kind, scenario: sends ? 'interrupted sends' : 'conversation', result: 'failed', fault: fault ?? null, started: started.toISOString(), seconds: 0,
     problem: null, messages: null,
     tested, android: { avd: needs.avd, version: null },
-    people: PEOPLE[kind], ...(managed && { connections: {}, paths: [] }), ...(sends && { lostSends: [], remarks: [] }),
+    people: PEOPLE[kind], ...(managed && { connections: {}, paths: [] }), ...(sends && { arrived: null, unmet: [], lostSends: [] }),
     steps: [], record: [], cleanedUp: false
   }
   const say = (line) => console.log(line)
@@ -167,7 +167,8 @@ async function bench({ fault, avd, managed, sends }) {
     const record = () => readRecord(server.data, group.group, group.general)
     const shared = { server, desktop, jo, tablet: up.tablet, run: id, fault, step, picture }
     try {
-      report.messages = await (sends ? interruptedSends({ ...shared, groups, ways, remark: (text) => report.remarks.includes(text) || report.remarks.push(text) }) : conversation({ ...shared, plus, devices, record }))
+      if (sends) ({ written: report.messages, arrived: report.arrived } = await interruptedSends({ ...shared, groups, ways, unmet: report.unmet }))
+      else report.messages = await conversation({ ...shared, plus, devices, record })
     } finally {
       if (sends) report.lostSends = lostSends(ways)
       if (managed) report.paths = pathsOf({ plus, record: groups.flatMap(({ group, channels }) => Object.values(channels).flatMap((channel) => readRecord(server.data, group, channel))), members: groups.flatMap((one) => server.devicesOf(one)) })
@@ -200,16 +201,14 @@ async function bench({ fault, avd, managed, sends }) {
   } catch (failed) {
     trouble.push(`the run's folder ${basename(folder)} could not be removed (${failed.code})`)
   }
-  Object.assign(report, outcome({ error, trouble: trouble.map((text) => redact(text, folder)), fault: FAULTS[fault]?.what }))
+  Object.assign(report, outcome({ error, trouble: trouble.map((text) => redact(text, folder)), fault: FAULTS[fault]?.what, unmet: report.unmet }))
   report.problem &&= redact(report.problem, folder)
   report.seconds = Math.round((Date.now() - started) / 1000)
   for (const step of report.steps) if (step.problem) step.problem = redact(step.problem, folder)
   for (const [name, text] of Object.entries(logs)) if (text) appendFileSync(join(out, name + '.log'), redact(text, folder))
   writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n')
 
-  say(report.result === 'passed' ? `PASSED in ${report.seconds} s: ${report.messages} messages, each once, in order, under its sender` : `${report.result.toUpperCase()}: ${report.problem}`)
-  if (managed && report.result === 'passed') say("The phone app only signed in and found the Group. Jo's messages went through a native client, not through an app.")
-  for (const remark of report.remarks ?? []) say(`Remark: ${remark}`)
+  for (const line of summary(report)) say(line)
   say(`Report: ${relative(process.cwd(), join(out, 'report.json'))}`)
   return { passed: 0, failed: 1, 'not run': 2 }[report.result]
 }

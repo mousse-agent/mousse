@@ -25,7 +25,8 @@ export class Relay {
     this.server = server
     /**
      * Every time the device sent a message, in order: the message as its author signed it, `lost` (`request`, `answer`
-     * or null), and `seq`, the number the server gave it in an answer, also in one that was lost.
+     * or null), and `seq`, the number the server gave it in an answer, also in one that was lost. `answerFor` is only
+     * there when that answer was about another message.
      */
     this.sends = []
     this.open = new Set()
@@ -98,7 +99,10 @@ export class Relay {
       const send = asked.get(id)
       asked.delete(id)
       if (send && kind === 'ok') {
-        send.seq = decodeCbor(body).get(2)
+        const answer = decodeCbor(body)
+        send.seq = answer.get(2)
+        const about = answer.get(1).toString('hex')
+        if (about !== send.id) send.answerFor = about
         if (this.losing?.part === 'answer' && this.losing.group === send.group) {
           send.lost = 'answer'
           return cut()

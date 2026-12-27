@@ -20,12 +20,12 @@ import { NativeDevice } from '../scripts/groups-bench/device.mjs'
 import { cancellable, connected, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
 import { inGroup, namesCut, Phone, readChat, readScreen, readWhole } from '../scripts/groups-bench/phone.mjs'
 import { makeIssuer, Plus, signPass } from '../scripts/groups-bench/plus.mjs'
-import { differences, readRecord } from '../scripts/groups-bench/record.mjs'
+import { differences, openMessage, readRecord } from '../scripts/groups-bench/record.mjs'
 import { Relay } from '../scripts/groups-bench/relay.mjs'
 import { checkPaths, pathsOf, redact } from '../scripts/groups-bench/run.mjs'
-import { lostSends, wrongIn, wrongInRecord } from '../scripts/groups-bench/sends.mjs'
+import { interruptedSends, lostSends, twiceIn, wrongIn, wrongInRecord } from '../scripts/groups-bench/sends.mjs'
 import { Server } from '../scripts/groups-bench/server.mjs'
-import { outcome, session } from '../scripts/groups-bench/session.mjs'
+import { outcome, session, summary } from '../scripts/groups-bench/session.mjs'
 
 /** The bench runs on Linux alone. What starts real programs or reads the kernel's own tables is checked only there. */
 const onLinux = process.platform === 'linux'
@@ -62,6 +62,16 @@ describe('what was sent against what was seen', () => {
   })
 })
 
+/** A Group's file in the folder `data`: the columns the bench reads, as the server declares them, without the rules it adds for itself. */
+function groupFile(data: string, group: string) {
+  mkdirSync(join(data, 'spaces', group), { recursive: true })
+  const db = new DatabaseSync(join(data, 'spaces', group, 'space.sqlite'))
+  db.exec(`CREATE TABLE members (id BLOB PRIMARY KEY, display TEXT) STRICT;
+    CREATE TABLE devices (pub BLOB, member_id BLOB, revoked INTEGER NOT NULL DEFAULT 0) STRICT;
+    CREATE TABLE messages (id BLOB, channel BLOB, seq INTEGER, member BLOB, author BLOB, signed BLOB, digest BLOB) STRICT;`)
+  return db
+}
+
 describe("the server's files", () => {
   // Two messages a server at mousse-spaces 3275ee5 stored for this bench: made-up people, throwaway keys. Mina wrote
   // `one` on one device and `two` on another.
@@ -90,12 +100,7 @@ describe("the server's files", () => {
 
   beforeEach(() => {
     data = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
-    mkdirSync(join(data, 'spaces', GROUP), { recursive: true })
-    db = new DatabaseSync(join(data, 'spaces', GROUP, 'space.sqlite'))
-    // The columns the bench reads, as that server declares them, without the rules it adds for itself.
-    db.exec(`CREATE TABLE members (id BLOB PRIMARY KEY, display TEXT) STRICT;
-      CREATE TABLE devices (pub BLOB, member_id BLOB, revoked INTEGER NOT NULL DEFAULT 0) STRICT;
-      CREATE TABLE messages (id BLOB, channel BLOB, seq INTEGER, member BLOB, author BLOB, signed BLOB, digest BLOB) STRICT;`)
+    db = groupFile(data, GROUP)
     for (const [id, name] of [[MINA, 'Mina'], [JO, 'Jo']]) db.prepare('INSERT INTO members VALUES (?, ?)').run(bytes(id), name)
     for (const key of [LAPTOP, TABLET]) db.prepare('INSERT INTO devices (pub, member_id) VALUES (?, ?)').run(bytes(key), bytes(MINA))
     // Stored the other way round: the order is the server's number, not the row's place.
@@ -109,8 +114,8 @@ describe("the server's files", () => {
 
   it('give each message with its sender and device, in the order the server numbered them', () => {
     expect(readRecord(data, GROUP, CHANNEL)).toEqual([
-      { seq: 1, id: rows[0].id, text: 'one', sender: 'Mina', device: LAPTOP },
-      { seq: 2, id: rows[1].id, text: 'two', sender: 'Mina', device: TABLET }
+      { seq: 1, id: rows[0].id, text: 'one', sender: 'Mina', device: LAPTOP, digest: rows[0].digest },
+      { seq: 2, id: rows[1].id, text: 'two', sender: 'Mina', device: TABLET, digest: rows[1].digest }
     ])
   })
 
@@ -201,7 +206,7 @@ describe('interrupted sends', () => {
       ['a lost request as waiting', { recorded: false }, [row('one'), row('two', waiting)]],
       ['a lost request nowhere else', { recorded: false }, [row('one')], phone],
       ['a lost answer as waiting', { recorded: true }, [row('one'), row('two', waiting)]],
-      ['a lost answer as delivered beside it', { recorded: true }, [row('one'), row('two'), row('two', waiting)]],
+      ['a lost answer as delivered', { recorded: true }, [row('one'), row('two')]],
       ['a lost answer as delivered elsewhere', { recorded: true }, [row('one'), row('two')], phone]
     ])('takes %s', (_, state, rows, here) => {
       expect(wrong(state, rows, here)).toEqual([])
@@ -209,26 +214,89 @@ describe('interrupted sends', () => {
 
     it.each<[string, { recorded: boolean }, object[], string, object?]>([
       ['shown as sent when it is not', { recorded: false }, [row('one'), row('two')], '"two" is shown as sent, and the server does not have it'],
-      ['gone from the device that wrote it', { recorded: false }, [row('one')], 'not confirmed yet: missing: "two"'],
-      ['waiting twice', { recorded: true }, [row('one'), row('two', waiting), row('two', waiting)], 'not confirmed yet: 2 times: "two"'],
-      ['delivered twice', { recorded: true }, [row('one'), row('two'), row('two'), row('two', waiting)], '2 times: "two"'],
+      ['gone from the device that wrote it', { recorded: false }, [row('one')], 'missing: "two"'],
+      ['waiting twice', { recorded: true }, [row('one'), row('two', waiting), row('two', waiting)], '2 times: "two"'],
+      ['delivered twice', { recorded: true }, [row('one'), row('two'), row('two'), row('two', waiting)], '3 times: "two"'],
       ['missing elsewhere', { recorded: true }, [row('one')], 'missing: "two"', phone],
-      ['waiting though it was confirmed', { recorded: false }, [row('one', waiting), row('two', waiting)], 'not confirmed yet: not sent in this run: "one"'],
+      ['waiting though it was confirmed', { recorded: false }, [row('one', waiting), row('two', waiting)], '"one" is not confirmed (on its way)'],
       ['from another Group', { recorded: true }, [row('one'), row('for Reef'), row('two', waiting)], '"for Reef" belongs in Reef bench #general'],
       ['out of sight', { recorded: true }, [row('one', { visible: false }), row('two', waiting)], '"one" is out of sight']
     ])('sees a message %s', (_, state, rows, problem, here) => {
       expect(wrong(state, rows, here).join('\n')).toContain(problem)
     })
 
-    it.each<[string, object[], string]>([
-      ['one that never reached it', [row('one', { id: 'a' }), row('two', { id: 'b' })], 'not sent in this run: "two"'],
-      ['one with another ID than it was sent with', [row('one', { id: 'x' })], '"one" has another ID than when it was sent'],
-      ['one of another Group', [row('one', { id: 'a' }), row('for Reef', { id: 'c' })], '"for Reef" belongs in Reef bench #general']
-    ])("sees in the server's files %s", (_, rows, problem) => {
+    /** Four of the laptop's messages: `one` and `four` have arrived, `five` and `six` have got no answer. */
+    const four = (recorded: boolean) => {
+      const place = { called: 'Tide bench #general', messages: [message('one', laptop), message('four', laptop), message('five', laptop, { recorded, confirmed: false }), message('six', laptop, { recorded, confirmed: false })] }
+      return { twice: (rows: object[]) => twiceIn(place, () => true, rows).map(({ text }: { text: string }) => text), wrong: (rows: object[]) => wrongIn(place, [place], () => true, rows) }
+    }
+    const [first, fourth, fifth, sixth] = [row('one'), row('four'), row('five', waiting), row('six', waiting)]
+
+    it.each([
+      ['both before what has arrived', [fifth, sixth, first, fourth]],
+      ['one before what has arrived', [first, fifth, fourth, sixth]],
+      ['the later one first', [first, fourth, sixth, fifth]]
+    ])('sees messages that are not confirmed out of order: %s', (_, rows) => {
+      for (const recorded of [false, true]) {
+        expect(four(recorded).wrong([first, fourth, fifth, sixth])).toEqual([])
+        expect(four(recorded).wrong(rows).join('\n')).toContain('out of order')
+      }
+    })
+
+    it('tells a message that is there twice for want of an answer from everything else that is wrong', () => {
+      const { twice, wrong } = four(true)
+      const beside = [first, fourth, row('five'), fifth, sixth]
+      expect(twice(beside)).toEqual(['five'])
+      expect(wrong(beside)).toEqual([])
+      expect(twice([first, fourth, fifth, sixth])).toEqual([])
+      // Each of the two has to be in its place.
+      expect(wrong([row('five'), first, fourth, fifth, sixth]).join('\n')).toContain('out of order')
+      expect(wrong([first, fifth, fourth, row('five'), sixth]).join('\n')).toContain('out of order')
+      // Without the server having it, that is something else.
+      expect(four(false).twice(beside)).toEqual([])
+      expect(four(false).wrong(beside).join('\n')).toContain('2 times: "five"')
+    })
+
+    it('leaves out a message that an app has lost, unless it comes twice', () => {
+      const place = { called: 'Tide bench #general', messages: [message('one', laptop), message('two', laptop, { recorded: false, confirmed: false }), message('three', laptop)] }
+      Object.assign(place.messages[1], { missing: true })
+      const wrong = (rows: object[]) => [wrongIn(place, [place], () => true, rows), wrongInRecord(place, [place], rows, [])]
+      expect(wrong([row('one'), row('three')])).toEqual([[], []])
+      expect(wrong([row('one'), row('three'), row('two')])).toEqual([[], []])
+      for (const problems of wrong([row('one'), row('two'), row('three'), row('two')])) expect(problems).toEqual(['2 times: "two"'])
+    })
+
+    describe("in the server's files", () => {
       const place = { called: 'Tide bench #general', messages: [message('one', laptop), message('two', laptop, { recorded: false, confirmed: false })] }
-      const sends = [{ text: 'one', id: 'a' }, { text: 'two', id: 'b' }]
-      expect(wrongInRecord(place, [place, elsewhere], [row('one', { id: 'a' })], sends)).toEqual([])
-      expect(wrongInRecord(place, [place, elsewhere], rows, sends).join('\n')).toContain(problem)
+      const kept = { id: 'a', digest: 'signed a', seq: 7 }
+      const sent = { text: 'one', ...kept, lost: null }
+      const never = { text: 'two', id: 'b', digest: 'signed b', seq: null, lost: 'request' }
+      const wrong = (rows: object[], sends: object[]) => wrongInRecord(place, [place, elsewhere], rows, sends).join('\n')
+
+      it('takes one message for all its tries, whatever became of them', () => {
+        expect(wrong([row('one', kept)], [{ ...sent, seq: null, lost: 'request' }, { ...sent, lost: 'answer' }, { ...sent, seq: null }, sent, never])).toBe('')
+      })
+
+      it.each<[string, object[], string]>([
+        ['one that never reached it', [row('one', kept), row('two', { id: 'b', digest: 'signed b', seq: 8 })], 'not sent in this run: "two"'],
+        ['one with another ID than it was sent with', [row('one', { ...kept, id: 'x' })], '"one" has another ID than when it was sent'],
+        ['one with other words than were signed', [row('one', { ...kept, digest: 'signed x' })], '"one" has other signed words than when it was sent'],
+        ['one with another number than the answer gave', [row('one', { ...kept, seq: 8 })], '"one" was answered with number 7, and has number 8'],
+        ['one of another Group', [row('one', kept), row('for Reef', { id: 'c' })], '"for Reef" belongs in Reef bench #general']
+      ])('sees %s', (_, rows, problem) => {
+        expect(wrong(rows, [sent, never])).toContain(problem)
+      })
+
+      // The last try is the one that got through, and may come after a restart of the app.
+      it.each<[string, object, string]>([
+        ['with another number', { ...sent, seq: 107 }, '"one" was answered with number 107, and has number 7'],
+        ['with another ID', { ...sent, id: 'x' }, '"one" was sent again under another ID'],
+        ['with other signed words', { ...sent, digest: 'signed x' }, '"one" was sent again with other signed words'],
+        ['with an answer about another message', { ...sent, answerFor: 'b' }, '"one" was answered with the ID of another message'],
+        ['with a number for what is not there', { ...never, lost: 'answer', seq: 8 }, '"two" was answered with number 8, and is not there']
+      ])('sees a last try %s', (_, last, problem) => {
+        expect(wrong([row('one', kept)], [{ ...sent, lost: 'answer' }, never, last])).toContain(problem)
+      })
     })
   })
 
@@ -249,13 +317,14 @@ describe('interrupted sends', () => {
       await server.prepare()
       const read = (name: string) => readFileSync(server.file(name))
       const taken: Buffer[] = []
+      const answers: { about?: Buffer } = {}
       const http = createSecureServer({ cert: read('leaf.pem'), key: read('leaf.key') }).listen(server.port, '127.0.0.1')
       const sockets = new WebSocketServer({ server: http }).on('connection', (socket) =>
         socket.on('message', (data: Buffer) => {
           const asked = decodeCbor(data)
           const message = decodeCbor(asked.get(5)).get(1)
           if (!taken.some((one) => one.equals(message))) taken.push(message)
-          socket.send(frame('ok', asked.get(3), encodeCbor(map({ 2: 1 + taken.findIndex((one) => one.equals(message)) }))))
+          socket.send(frame('ok', asked.get(3), encodeCbor(map({ 1: answers.about ?? Buffer.from(openMessage(message).id, 'hex'), 2: 1 + taken.findIndex((one) => one.equals(message)) }))))
         }))
       const relay = new Relay({ device: 'laptop', server })
       await relay.start()
@@ -278,7 +347,7 @@ describe('interrupted sends', () => {
             socket.close()
           })
         })
-      return { relay, send, leave, texts: () => taken.map((message) => decodeCbor(decodeCbor(message).get(1)).get(10)) }
+      return { relay, send, leave, answers, texts: () => taken.map((message) => decodeCbor(decodeCbor(message).get(1)).get(10)) }
     }
 
     it('loses a message before the server, or the answer after it, and only in that Group', async () => {
@@ -307,6 +376,14 @@ describe('interrupted sends', () => {
       ])
     })
 
+    it('notes an answer that is about another message', async () => {
+      const { relay, send, answers } = await way()
+      await send(signed('first', HERE))
+      answers.about = randomBytes(16)
+      await send(signed('second', HERE))
+      expect(relay.sends.map(({ answerFor }: { answerFor?: string }) => answerFor)).toEqual([undefined, answers.about.toString('hex')])
+    })
+
     it('has no connection for a device while the server is away', async () => {
       const { relay, send, leave } = await way()
       leave()
@@ -318,6 +395,199 @@ describe('interrupted sends', () => {
       const { relay, send } = await way()
       expect(await send(Buffer.from('not a frame'), 'anything')).toBe('cut')
       await expect(relay.stop()).rejects.toThrow('the relay of laptop met something it does not know')
+    })
+  })
+
+  describe('from beginning to end, with made-up apps', () => {
+    const [ONCE, KEPT] = [4267, 4268].map((number) => 'https://github.com/mousse-agent/mousse/issues/' + number)
+    /** What an app does wrong. Without any of it, it keeps a message until it is confirmed, under its first ID, in one row. */
+    type Habits = { twice?: boolean; forgets?: boolean; late?: boolean; anotherId?: boolean; byItself?: boolean }
+    type Place = { group: string; channel: string }
+    type Pending = Place & { text: string; id: string; since: number; says?: string; hidden?: boolean }
+
+    /** Runs it against real server files and signed messages, on made-up time. `managed`: Jo's seat is no app. */
+    async function scenario({ mina = {}, jo = {}, managed = false, fault }: { mina?: Habits; jo?: Habits; managed?: boolean; fault?: string } = {}) {
+      const data = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+      const devices = ['desktop', managed ? 'native client' : 'phone', 'second device']
+      const bytes = (hex: string) => Buffer.from(hex, 'hex')
+      const members = { Mina: '11'.repeat(16), Jo: '22'.repeat(16) }
+      const made = [['Tide bench', HERE], ['Reef bench', THERE]].map(([name, group], at) => {
+        const db = groupFile(data, group)
+        for (const [who, id] of Object.entries(members)) db.prepare('INSERT INTO members VALUES (?, ?)').run(bytes(id), who)
+        const keys = Object.fromEntries(devices.map((device) => {
+          const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+          const pub = publicKey.export({ type: 'spki', format: 'der' }).subarray(-65)
+          const member = device === devices[1] ? members.Jo : members.Mina
+          db.prepare('INSERT INTO devices (pub, member_id) VALUES (?, ?)').run(pub, bytes(member))
+          return [device, { privateKey, pub, member }]
+        }))
+        return { name, group, db, keys, channels: { general: `${at}a`.repeat(16), plans: `${at}b`.repeat(16) } as Record<string, string>, devices: Object.fromEntries(devices.map((device) => [device, keys[device].pub.toString('hex')])) }
+      })
+      const inside = (name: string) => made.find((one) => one.name === name)!
+      let up = true
+      const server = { data, stop: () => void (up = false), start: () => void (up = true) }
+
+      const sign = (device: string, { group, channel, id, text }: Place & { id: string; text: string }) => {
+        const { group: groupId, channels, keys } = inside(group)
+        const fields = { 1: 'mousse-spaces-message-v1', 3: bytes(groupId), 4: bytes(channels[channel]), 5: bytes(id), 6: bytes(keys[device].member), 7: keys[device].pub, 10: text }
+        return signRecord(new Map(Object.entries(fields).map(([key, value]) => [Number(key), value])), keys[device].privateKey)
+      }
+      /** The server takes a message once and gives its number. */
+      const take = (signed: Buffer) => {
+        const message = openMessage(signed)
+        const { db } = made.find(({ group }) => group === message.group)!
+        const known = db.prepare('SELECT seq FROM messages WHERE id = ?').get(bytes(message.id))
+        if (known) return known.seq as number
+        const { seq } = db.prepare('SELECT count(*) + 1 AS seq FROM messages').get() as { seq: number }
+        db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)').run(...[message.id, message.channel].map(bytes), seq, ...[message.member, message.device].map(bytes), signed, bytes(message.digest))
+        return seq
+      }
+      const delivered = ({ group, channel }: Place) => readRecord(data, inside(group).group, inside(group).channels[channel])
+
+      class App {
+        way: InstanceType<typeof Relay>
+        open?: Place
+        pending: Pending[] = []
+        running = true
+        constructor(readonly device: string, readonly habits: Habits) {
+          this.way = new Relay({ device, server })
+          setInterval(() => this.running && this.habits.byItself && this.work(), 1000)
+        }
+        /** Tries the first of each channel. After half a minute the person is asked instead. */
+        work(asked = false) {
+          const heads = this.pending.filter((one, at) => at === this.pending.findIndex(({ group, channel }) => group === one.group && channel === one.channel))
+          for (const one of heads) {
+            if (one.says && !asked) continue
+            if (one.hidden && Date.now() - one.since < 25_000) continue
+            if (this.send(one)) {
+              this.pending = this.pending.filter((other) => other !== one)
+              return this.work()
+            }
+            if (!this.habits.byItself || Date.now() - one.since > 30_000) one.says = 'May not have been sent'
+          }
+        }
+        send(message: Pending) {
+          if (!up) return false
+          const signed = sign(this.device, message)
+          const send = { ...openMessage(signed), lost: null as string | null, seq: null as number | null }
+          this.way.sends.push(send)
+          const losing = this.way.losing?.group === send.group ? this.way.losing.part : null
+          if (losing !== 'request') send.seq = take(signed)
+          send.lost = losing
+          return !losing
+        }
+        write(text: string) {
+          this.pending.push({ ...this.open!, text, id: randomBytes(16).toString('hex'), since: Date.now() })
+          this.work()
+        }
+        rows() {
+          const here = this.pending.filter(({ group, channel, hidden }) => !hidden && group === this.open!.group && channel === this.open!.channel)
+          const arrived = delivered(this.open!)
+          const waits = (one: Pending) => ({ text: one.text, sender: 'You', row: one.id, waiting: true, says: one.says })
+          const beside = (one: Pending) => this.habits.twice && one.says
+          return [
+            ...arrived.map(({ id, text, sender }) => {
+              const one = here.find((pending) => pending.id === id)
+              return one && !beside(one) ? waits(one) : { id, text, sender, row: one ? 'copy of ' + id : id }
+            }),
+            ...here.filter((one) => beside(one) || !arrived.some(({ id }) => id === one.id)).map(waits)
+          ]
+        }
+        close() {
+          this.running = false
+        }
+        start() {
+          this.running = true
+          if (this.habits.forgets) this.pending = []
+          for (const one of this.pending) Object.assign(one, { since: Date.now() }, this.habits.late && { hidden: true }, this.habits.anotherId && { id: randomBytes(16).toString('hex') })
+        }
+      }
+
+      vi.useFakeTimers()
+      onTestFinished(() => {
+        vi.useRealTimers()
+        for (const { db } of made) db.close()
+        rmSync(data, { recursive: true, force: true })
+      })
+      const desk = new App('desktop', { byItself: true, ...mina })
+      const other = new App(devices[1], jo)
+      const goes = (app: App) => (channel: string, group: string) => void (app.open = { group, channel })
+      const steps: string[] = []
+      const unmet: { issue: string; device: string; message: string; seen: string }[] = []
+      const ended = interruptedSends({
+        server, fault, unmet, run: 'test', groups: made, ways: { desktop: desk.way, jo: other.way }, picture: async () => {},
+        step: async (name: string, _: string, act: () => unknown) => {
+          steps.push(name)
+          return act()
+        },
+        desktop: {
+          openChannel: (group: string, channel: string) => goes(desk)(channel, group), shows: () => true, transcript: () => desk.rows(), write: (_: string, text: string) => desk.write(text),
+          retry: () => desk.work(true), stop: () => desk.close(), start: () => desk.start(), click: () => {}, reconnecting: () => !up
+        },
+        jo: {
+          device: devices[1], ...(managed ? { seenBy: 'native client', called: "Jo's native client" } : { seenBy: 'phone screen', called: 'The phone', reopenChannel: goes(other) }),
+          openChannel: goes(other), chat: () => other.rows(), write: (text: string) => other.write(text), tryToWrite: (text: string) => other.write(text),
+          retry: () => other.work(true), closeApp: () => other.close(), openApp: () => other.start()
+        },
+        tablet: { write: (text: string, place: Place) => take(sign('second device', { ...place, text, id: randomBytes(16).toString('hex') })), messages: delivered }
+      }).then((counts: object) => ({ counts, error: undefined }), (error: Error) => ({ counts: undefined, error }))
+      let over = false
+      void ended.then(() => (over = true))
+      while (!over) await vi.advanceTimersByTimeAsync(100)
+      const { counts, error } = await ended
+      return { counts, problem: error?.message, unmet: unmet.map(({ issue, device, message }) => [device, issue, Number(/\d+/.exec(message)![0])]), said: unmet.map(({ seen }) => seen), steps, ...outcome({ error, trouble: [], fault, unmet }) }
+    }
+
+    it.each<[string, Parameters<typeof scenario>[0]]>([
+      ['that wait for Retry on the phone', {}],
+      ['that try again by themselves', { jo: { byItself: true } }],
+      ['on the managed server', { managed: true }]
+    ])('passes with apps that do as they should, %s', async (_, apps) => {
+      expect(await scenario(apps)).toMatchObject({ result: 'passed', unmet: [], counts: { written: 25, arrived: 25 } })
+    })
+
+    it('goes on to the end and names each thing that each app does not meet', async () => {
+      const today = { twice: true, forgets: true }
+      const { result, unmet, counts, said } = await scenario({ mina: today, jo: today })
+      expect(result).toBe('failed')
+      expect(unmet).toEqual([['phone', ONCE, 15], ['desktop', ONCE, 14], ['desktop', KEPT, 20], ['phone', KEPT, 24]])
+      expect(counts).toEqual({ written: 25, arrived: 23 })
+      expect(said.join('\n')).toMatch(/Both as delivered and as "May not have been sent"[^]*Not on the server at the end either/)
+    })
+
+    it.each<[string, Parameters<typeof scenario>[0], string[][]]>([
+      ['the desktop alone shows it twice', { mina: { twice: true } }, [['desktop', ONCE]]],
+      ['the phone alone shows it twice', { jo: { twice: true } }, [['phone', ONCE]]],
+      ['the desktop alone forgets it', { mina: { forgets: true } }, [['desktop', KEPT]]],
+      ['the phone alone forgets it', { jo: { forgets: true } }, [['phone', KEPT]]],
+      ['the desktop has a stand-in beside it', { managed: true, mina: { twice: true, forgets: true } }, [['desktop', ONCE], ['desktop', KEPT]]]
+    ])('names one app when %s', async (_, apps, expected) => {
+      const { result, unmet } = await scenario(apps)
+      expect(result).toBe('failed')
+      // One that shows it twice and keeps it does so again after its restart.
+      expect([...new Set(unmet.map(([device, issue]) => `${device} ${issue}`))]).toEqual(expected.map((one) => one.join(' ')))
+    })
+
+    it('does not take a message for kept that comes long after the restart', async () => {
+      const { result, unmet, counts, said } = await scenario({ mina: { late: true } })
+      expect([result, unmet, counts]).toEqual(['failed', [['desktop', KEPT, 20]], { written: 25, arrived: 25 }])
+      expect(said[0]).toContain('It came later')
+    })
+
+    it.each<[string, Parameters<typeof scenario>[0], string]>([
+      ['an app sends it again under another ID', { mina: { anotherId: true } }, 'under another ID'],
+      ['the phone app does so', { jo: { anotherId: true } }, 'under another ID'],
+      ['the stand-in shows it twice', { managed: true, jo: { twice: true } }, 'which is no app'],
+      ['the stand-in forgets it', { managed: true, jo: { forgets: true } }, "is gone from Jo's native client"],
+      ['the way is never mended', { fault: 'never-mended' }, 'Tide bench #general on the desktop: "Message'],
+      ['it is sent again as a new message', { fault: 'sent-twice' }, '2 times: "Message'],
+      ['it is written in the other Group too', { fault: 'other-group' }, 'belongs in Tide bench #general']
+    ])('ends at once when %s', async (_, { mina, jo, ...apps }, reason) => {
+      const today = apps.managed ? {} : { twice: true }
+      const { result, problem, counts, steps } = await scenario({ ...apps, mina: { ...today, ...mina }, jo: { ...today, ...jo } })
+      expect(problem).toContain(reason)
+      expect([result, counts]).toEqual(['failed', undefined])
+      expect(steps).not.toContain("The server's files hold what they should, at the end")
     })
   })
 })
@@ -897,9 +1167,27 @@ describe('the result', () => {
     ['passed', {}],
     ['failed', { error: new Failed('a message is missing') }],
     ['failed', { fault: 'something broken on purpose' }],
+    ['failed', { unmet: [{}] }],
     ['not run', { error: new Missing('no emulator') }]
   ])('is "%s" for %o', (result, ended) => {
     expect(outcome({ trouble: [], ...ended })).toMatchObject({ result, cleanedUp: true })
+  })
+
+  it('names what ended the run, or the fault nothing noticed, before what the apps do not meet', () => {
+    const unmet = [{}, {}]
+    expect(outcome({ trouble: [], unmet, error: new Failed('a message is missing') }).problem).toBe('a message is missing')
+    expect(outcome({ trouble: [], unmet, fault: 'broken on purpose' }).problem).toBe('nothing noticed the fault: broken on purpose')
+    expect(outcome({ trouble: [], unmet }).problem).toContain('do not meet what they should in 2 cases')
+  })
+
+  it('says what the apps do not meet, and never that such a run has passed', () => {
+    const unmet = [{ device: 'phone app', requirement: 'It is kept', message: 'Message 24', seen: 'Gone', issue: 'https://example.invalid/1' }]
+    const said = (more: object) => summary({ seconds: 5, server: 'private', messages: 25, arrived: 23, unmet, ...outcome({ trouble: [], unmet }), ...more }).join('\n')
+    expect(said({})).toMatch(/^FAILED: the scenario ran to its end.*\n25 messages were written, and 23 arrived\.\nNOT MET by the phone app: It is kept\.\n {2}Message 24: Gone\.\n {2}https:\/\/example\.invalid\/1$/)
+    expect(said({})).not.toContain('PASSED')
+    expect(said({ messages: null, arrived: null })).toContain('there may be more')
+    expect(said({ result: 'passed', unmet: [] })).toBe('PASSED in 5 s: 25 messages, each once, in order, under its sender')
+    expect(said({ result: 'passed', unmet: [], server: 'managed' })).toContain('not through an app')
   })
 })
 
