@@ -138,6 +138,14 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
     }
   }
   const extra: string[] = []
+  /** Somebody who can't change a bot's rights is told only what they can use themselves. */
+  const toldTo = (all: BotRights): BotRights => {
+    if (all.canEdit) return all
+    const mine = (h: BotRights['abilities'][number]['to'][number]) =>
+      h.kind === 'everyone' || (h.kind === 'person' ? h.memberId === me : roles.roles.some((r) => r.roleId === h.roleId && r.memberIds.includes(me)))
+    const { privateAnswers: _, ...rest } = all
+    return { ...rest, agreements: [], abilities: all.abilities.filter((a) => a.to.some(mine)).map(({ scope: __, ...a }) => ({ ...a, to: [] })) }
+  }
   const mine = (id: string) => {
     const entry = held.get(id)
     if (!entry || !entry.members.includes(me)) throw coded('not_available')
@@ -232,7 +240,7 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
         roles.roles = roles.roles.filter((r) => r.roleId !== as('groups.roles.remove').roleId)
         return roles
       case 'groups.rights.read':
-        return rights.get(as('groups.rights.read').botId)
+        return toldTo(rights.get(as('groups.rights.read').botId)!)
       case 'groups.rights.save': {
         const change = as('groups.rights.save')
         const now = rights.get(change.botId)!

@@ -670,3 +670,7 @@
 .group-private-to .group-chips {
   position: static;
 }
+.group-dialog .group-sheet-about {
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}

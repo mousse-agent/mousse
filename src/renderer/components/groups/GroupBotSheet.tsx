@@ -210,6 +210,27 @@ function SheetForm({ view, form, rights, roles, disabled, onChange }: {
 const RESULTS: Record<GroupReceiptLine['result'], string> = {
   read: 'Answered', done: 'Done', refused: 'Refused', unknown: 'May have gone through', sent_with_ok: 'Sent with your OK'
 }
+/** For somebody who can't change it: what it helps with, and what they can use. Who else can is not theirs to know. */
+function SheetToRead({ form, owner }: { form: Form; owner?: string }) {
+  const usable = form.abilities.filter((a) => !a.paused)
+  return (
+    <>
+      {form.about && <p className="group-sheet-about">{form.about}</p>}
+      <Question title="What you can use" note={owner && `This is ${owner}’s bot, so ${owner} reads every conversation here that it is in.`}>
+        {usable.map((a) => (
+          <div key={a.abilityId} className="group-ability">
+            <div>
+              <strong>{a.name}</strong>
+              <span>{a.about}</span>
+            </div>
+          </div>
+        ))}
+        {!usable.length && <p>Nothing yet.</p>}
+      </Question>
+    </>
+  )
+}
+
 /** What was read, done and refused. It has no content. */
 function BotRecord({ view, botId }: { view: GroupView; botId: string }) {
   const { value, failed } = useGroupRead('groups.receipts.list', { groupId: view.group.groupId, botId })
@@ -367,14 +388,18 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
               onAnswer={(yes) => void agree(a.agreementId, yes)}
             />
           ))}
-          <SheetForm
-            view={view}
-            form={form}
-            rights={rights}
-            roles={roles}
-            disabled={busy || !canEdit}
-            onChange={(next) => setEdited({ version: edited?.version ?? rights.version, form: next })}
-          />
+          {canEdit ? (
+            <SheetForm
+              view={view}
+              form={form}
+              rights={rights}
+              roles={roles}
+              disabled={busy}
+              onChange={(next) => setEdited({ version: edited?.version ?? rights.version, form: next })}
+            />
+          ) : (
+            <SheetToRead form={form} owner={rights.personal && bot.ownerMemberId !== view.group.myMemberId ? view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name : undefined} />
+          )}
           {offers('groups.receipts.list') && (
             <section className="group-sheet-part">
               <button type="button" className="group-approval-quiet" aria-expanded={record} onClick={() => setRecord((open) => !open)}>

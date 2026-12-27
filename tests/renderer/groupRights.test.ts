@@ -113,12 +113,12 @@ it('asks the owner about somebody who joined a role, and changes nothing else wi
   expect(saves()).toEqual([])
 })
 
-it('gives somebody who may not change it nothing to press', async () => {
-  await start('priya', 'scout')
-  await until(() => expect(ability('Create events')).toBeTruthy())
-  expect(find('Save')).toBeUndefined()
-  await act(async () => find('Everyone', ability('Create events'))!.click())
-  expect(find('Only me', ability('Create events'))!.getAttribute('aria-checked')).toBe('true')
+it('shows somebody who may not change it what they can use, and not who else can', async () => {
+  await start('kim', 'scout')
+  await until(() => expect(dialog()!.textContent).toContain('Answer questions'))
+  expect(dialog()!.textContent).toContain('This is Sam’s bot')
+  expect(dialog()!.textContent).not.toMatch(/Design|Priya|See when I’m free|Create events|private notes/)
+  expect([find('Save'), dialog()!.querySelector('[role="radiogroup"]')]).toEqual([undefined, null])
 })
 
 it('does not save a role over a newer one, and offers no change to a member', async () => {

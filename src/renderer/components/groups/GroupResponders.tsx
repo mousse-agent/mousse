@@ -54,9 +54,8 @@ export function GroupBots({
   const { group } = view
   const { listed, failed, busy, alert, online } = responders
   const offers = useOffered(group.groupId)
-  // Its owner, and the admins for a bot of the Group. The sheet itself says whether anything can be changed.
-  const canOpen = (b: GroupInfo['bots'][number]) =>
-    offers('groups.rights.read') && !b.inactive && (b.ownerMemberId === group.myMemberId || group.role !== 'member')
+  // Everyone can see what a bot can do for them. The sheet itself says whether anything can be changed.
+  const canOpen = (b: GroupInfo['bots'][number]) => offers('groups.rights.read') && !b.inactive
   const marks = sameNames(bots.map((b) => ({ id: b.botId, name: b.name })))
   return (
     <SettingsGroup title={'Bots · ' + bots.length} className="group-responders" action={action}>
@@ -104,8 +103,8 @@ export function GroupBots({
                     <button
                       type="button"
                       className="settings-icon-btn"
-                      title="Who can use it"
-                      aria-label={'Who can use ' + called}
+                      title="What it can do"
+                      aria-label={'What ' + called + ' can do'}
                       onClick={() => openBotSheet({ groupId: group.groupId, botId: b.botId })}
                     >
                       <Users size={14} />
