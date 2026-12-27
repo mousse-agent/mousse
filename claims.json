@@ -200,17 +200,6 @@
       "expiresAt": "2026-12-27T04:22:40.737Z"
     },
     {
-      "task": "resumed-turns-start",
-      "session": "pc-0db3bc-2c19c1",
-      "machine": "pc-0db3bc",
-      "branch": "resumed-turns-start",
-      "paths": [
-        "src/mms/run/EffectWorker.ts"
-      ],
-      "claimedAt": "2026-12-27T20:47:05.366Z",
-      "expiresAt": "2026-12-27T22:47:05.366Z"
-    },
-    {
       "task": "side-chat-tabs",
       "session": "pc-0db3bc-36843a",
       "machine": "pc-0db3bc",
