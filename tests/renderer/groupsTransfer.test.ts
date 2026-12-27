@@ -291,9 +291,11 @@ it('reads a lost offer reply back by status, never resends, and asks once per wo
     state: 'offered'
   }))
   await mountGroup()
+  await act(async () => useGroupsStore.getState().show(null))
   // Ordinary text that only starts with the prefix is still shown, even when it looks like JSON.
   expect(document.body.textContent).toContain('just kidding')
   expect(document.body.textContent).toContain('{"transferId":"example"}')
+  await act(async () => useGroupsStore.getState().show('group'))
 
   await click('Transfer ownership…')
   await click('Transfer to Sam')
@@ -428,9 +430,11 @@ it('lets the owner start a fresh offer when the child never journaled the first 
     state: 'offered'
   })
   await mountGroup()
+  await act(async () => useGroupsStore.getState().show(null))
   // An acceptance-shaped message with an invalid revision and expiry stays visible.
   expect(document.body.textContent).toContain('"revision":"x"')
   expect(document.body.textContent).toContain('"revision":"1","expires":1,"acceptance":"sig"')
+  await act(async () => useGroupsStore.getState().show('group'))
   await click('Transfer ownership…')
   await click('Transfer to Sam')
   const first = bridge.offer.mock.calls[0][0].opId
