@@ -453,12 +453,11 @@ describe('selecting a thread on another computer', () => {
 describe('a side chat of a thread on another computer', () => {
   it('is forked there as a side chat, and held in view while a window shows it', async () => {
     const side = qualifyId(NODE, 'side-1')
-    request.mockImplementationOnce(async (method: string, params?: unknown) => {
-      calls.push({ method, params })
-      return { threadId: side }
-    })
-    await expect(invoke('threads:newSideChat', REMOTE)).resolves.toEqual({ threadId: side })
-    expect(sent('thread.fork').map((call) => call.params)).toEqual([expect.objectContaining({ sourceThreadId: REMOTE, sideChat: true })])
+    await invoke('threads:newSideChat', REMOTE, side, { permissionMode: 'ask' })
+    // Under the id the window shows it by, as that computer names it; asked again, it is the same request.
+    expect(sent('thread.fork').map((call) => call.params)).toEqual([
+      { sourceThreadId: REMOTE, atRunOrdinal: 'latest_stable', sideChat: true, forkId: 'side-1', clientRequestId: 'side-1', permissionMode: 'ask' }
+    ])
 
     await invoke('threads:focus', side, true)
     await invoke('threads:focus', side, false)

@@ -428,6 +428,8 @@ export interface ForkThreadRequest {
   clientRequestId: string
   /** A side chat (`ThreadLineage.relationship: 'side'`): the fork lives in the source's side panel, not in any list. */
   sideChat?: boolean
+  /** The fork's id, chosen by a window that showed the side chat before it was made; absent: a new one. */
+  forkId?: string
   /** The mode and the model a person chose for the fork; absent: its source's. */
   permissionMode?: PermissionMode
   model?: ModelOverride
@@ -2371,7 +2373,7 @@ un_time_limits). */
       const host = this.delegationHost
       if (!host) fail('internal', 'No thread host is attached to the run engine.')
       const source = this.forkSourceRun(input.sourceThreadId, input.atRunOrdinal)
-      const pendingId = randomUUID()
+      const pendingId = input.forkId ?? randomUUID()
       let threadId: string = pendingId
       let created = false
       this.creatingForks.add(pendingId)

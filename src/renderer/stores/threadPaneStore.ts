@@ -1,7 +1,7 @@
 import type { StoreApi } from 'zustand'
-import type { ChatMessage } from '../../shared/types'
+import type { ChatMessage, Thread } from '../../shared/types'
 import { useAppStore, type AppState } from './appStore'
-import { addSideThreadMessage, dropSideThreadMessage, markSideThreadMessageTaken, sideChatMessages, useSideChatsStore } from './sideChatsStore'
+import { addSideThreadMessage, dropSideThreadMessage, markSideThreadMessageTaken, sideChatMessages, unlistedSideChat, useSideChatsStore } from './sideChatsStore'
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 
@@ -12,6 +12,11 @@ export function threadPaneStore(threadId: string, fork: boolean): Pick<StoreApi<
   let previous: AppState | undefined
   let transcript: readonly ChatMessage[] | undefined
   let messages = EMPTY_MESSAGES
+  let withRow: { row: Thread; listed: Thread[]; threads: Thread[] } | undefined
+  const threadsWith = (row: Thread, listed: Thread[]): Thread[] => {
+    if (withRow?.row !== row || withRow.listed !== listed) withRow = { row, listed, threads: [...listed, row] }
+    return withRow.threads
+  }
 
   const actions = {
     addMessage: (message: ChatMessage) => addSideThreadMessage(threadId, message),
@@ -30,9 +35,12 @@ export function threadPaneStore(threadId: string, fork: boolean): Pick<StoreApi<
     }
     app = state
     seen = side
+    // A side chat not in the thread list yet has its row here, for the pane that shows it.
+    const unlisted = fork ? unlistedSideChat(state, threadId) : undefined
     previous = {
       ...state,
       ...actions,
+      ...(unlisted ? { threads: threadsWith(unlisted, state.threads) } : {}),
       activeThreadId: threadId,
       openingThreadId: null,
       messages,

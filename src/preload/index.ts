@@ -1451,8 +1451,8 @@ const api = {
      * selects the fork. `permissionMode` and `model` are the fork's own, else it has the thread's.
      */
     fork: (threadId: string, options?: ThreadForkOptions): Promise<{ threadId: string }> => invoke('threads:fork', threadId, options),
-    /** A side chat of the thread: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
-    newSideChat: (threadId: string): Promise<{ threadId: string }> => invoke('threads:newSideChat', threadId),
+    /** Makes a side chat of the thread under the id the window shows it by: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
+    newSideChat: (threadId: string, sideChatId: string, options?: Pick<ThreadForkOptions, 'permissionMode' | 'model'>): Promise<void> => invoke('threads:newSideChat', threadId, sideChatId, options),
     /** Holds a thread of another computer in view while this window shows it unselected (an open side chat), or lets go. */
     focus: (threadId: string, focused: boolean): Promise<void> => invoke('threads:focus', threadId, focused),
     setModel: (

@@ -3464,15 +3464,19 @@ export function registerGuiIpc(
   })
 
   // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open. A side chat of a
-  // thread on another computer is made there, and reaches this computer's lists with that computer's next list.
-  registerHandler('threads:newSideChat', async (_e, threadId: string) => {
-    const forked = await guiMms.request<{ threadId: string }>('thread.fork', {
+  // thread on another computer is made there, and reaches this computer's lists with that computer's next list. The
+  // window shows it under `sideChatId` already; the id is also the request's, so asking again makes no second one.
+  registerHandler('threads:newSideChat', async (_e, threadId: string, sideChatId: string, options?: Pick<ThreadForkOptions, 'permissionMode' | 'model'>) => {
+    const forkId = unqualifyId(sideChatId)
+    await guiMms.request('thread.fork', {
       sourceThreadId: threadId,
       atRunOrdinal: 'latest_stable',
       sideChat: true,
-      clientRequestId: randomUUID()
+      forkId,
+      ...(options?.permissionMode ? { permissionMode: options.permissionMode } : {}),
+      ...(options?.model ? { model: options.model } : {}),
+      clientRequestId: forkId
     })
-    return { threadId: forked.threadId }
   })
 
   // A thread in the side panel is also shown in this window. It gets live events and keeps the same daemon lease

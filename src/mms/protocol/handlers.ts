@@ -67,6 +67,7 @@ import { WORKSPACE_CHANGED_MESSAGE, isProjectShellAgentId } from '../../shared/t
 import { botTerminalOwner, type BotTerminalCreated } from '../../shared/bots/personal/terminal'
 import { isBotId } from '../bots/definitions/BotDefinitionStore'
 import { privateThreadOf } from '../automations/sharedAutomations'
+import { UUID_PATTERN } from '../../shared/agents/schema'
 import { AGENT_JOB_LIMIT_RANGES, AGENT_JOB_LIMIT_SETTINGS, type AgentJobLimitKey } from '../../shared/agentJobLimits'
 import type { MousseConfigStore } from '../config/MousseConfigStore'
 import { OwnerNameRefused } from '../settings/OwnerAddress'
@@ -4226,7 +4227,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'thread.fork': {
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', 'permissionMode', 'model'])
+      rejectUnknownKeys(p, ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', 'forkId', 'permissionMode', 'model'])
       const sourceThreadId = asString(p.sourceThreadId, 'sourceThreadId', 256)
       const atRunOrdinal = p.atRunOrdinal === 'latest_stable'
         ? 'latest_stable' as const
@@ -4235,6 +4236,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
       if (p.sideChat !== undefined && typeof p.sideChat !== 'boolean') throw new DomainRpcError('invalid_params', 'sideChat must be a boolean')
       const sideChat = p.sideChat === true
+      // The id names a folder, so only a UUID is taken; one that already names a thread is refused as the fork is made.
+      const forkId = asOptionalString(p.forkId, 36)
+      if (forkId !== undefined && (!sideChat || !UUID_PATTERN.test(forkId))) throw new DomainRpcError('invalid_params', 'forkId must be the UUID of a new side chat')
       const source = ctx.mms.threads.getThread(sourceThreadId)
       if (!source) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId: sourceThreadId })
       // An incognito chat is forked only from a Mousse window, as one is started: the fork carries its conversation.
@@ -4247,6 +4251,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const forked = await asRpcRejection(() => ctx.mms.runEngine.forkThread({
         sourceThreadId, atRunOrdinal, title, clientRequestId,
         ...(sideChat ? { sideChat } : {}),
+        ...(forkId ? { forkId } : {}),
         ...(permissionMode ? { permissionMode } : {}),
         ...(model ? { model } : {})
       }))

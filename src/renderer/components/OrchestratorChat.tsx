@@ -1,7 +1,7 @@
 import type { ComposerKeyHint } from './PastedKeyHint'
 import { DEFAULT_SECRET_KEEP } from '../../shared/secretRequests'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { create, useStore } from 'zustand'
+import { create, useStore, type StoreApi } from 'zustand'
 import type { ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useVoiceChat } from '../voice/useVoiceChat'
@@ -37,8 +37,9 @@ import { fileWorkspaceScope } from '../stores/filesStore'
 import { DEFAULT_PERMISSION_MODE, describePermissionMode, normalizePermissionMode, permissionModeSettled, type PermissionMode } from '../../shared/permissionMode'
 import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
-import { openSurface, showBrowserTab } from '../lib/surfaces'
-import { startSideChat, takeSideChatStart } from '../stores/sideChatsStore'
+import { showBrowserTab } from '../lib/surfaces'
+import { canStartSideChat, endSideChatStart, isUnmadeSideChat, makeSideChat, newSideChat, pickForSideChat, useSideChatsStore } from '../stores/sideChatsStore'
+import { createComposerMedia, EMPTY_COMPOSER_MEDIA, releaseComposerMediaUrls, setComposerMedia, sidePaneMedia, useSidePaneFailures, type ComposerMedia } from '../stores/composerMedia'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { threadPaneStore } from '../stores/threadPaneStore'
@@ -231,22 +232,11 @@ const NO_ATTACHED_FILES: AttachedFile[] = []
 const NO_SKILLS: ComposerSkill[] = []
 const NO_VOICE_MESSAGES: VoiceMessage[] = []
 
-/** Composer media (files/voice) cannot go in the persisted workspace store — File/Blob + object URLs. */
-type ComposerMediaDraft = { files: AttachedFile[]; voice: VoiceMessage[] }
-const EMPTY_COMPOSER_MEDIA: ComposerMediaDraft = { files: [], voice: [] }
-
 /** Counts visits to chats, to tell voice chat's conversations apart (`chatVisit`). */
 let chatVisits = 0
 
 function composerMediaKey(threadId: string | null): string {
   return threadId ?? '__blank__'
-}
-
-function releaseComposerMediaUrls(media: ComposerMediaDraft): void {
-  media.files.forEach((file) => {
-    if (file.previewUrl) URL.revokeObjectURL(file.previewUrl)
-  })
-  media.voice.forEach((voice) => URL.revokeObjectURL(voice.url))
 }
 
 /** One picker selection as a comparable string. */
@@ -316,6 +306,43 @@ function startedAsPrompt(
     if (sameSentMessage(content, message.content)) return true
   }
   return false
+}
+
+/**
+ * Has the side chat there for a message of its first moments: made on its computer (`makeSideChat`), with every message
+ * sent before this one taken, as the service takes no other before the first. Meanwhile the prompt counts as on its way
+ * (until `finish`, called as the send itself begins), and its words are saved with the draft. `first`: whether the message
+ * is still the chat's first.
+ */
+async function readySideChat(pane: Pick<StoreApi<AppState>, 'getState' | 'subscribe'>, threadId: string, expect: SendExpectation, words: string): Promise<{ first: boolean; finish?: () => void }> {
+  const { profileId, pendingPromptSends, beginPromptSend, holdSendAwaitingReconnect, releaseSendAwaitingReconnect } = pane.getState()
+  const key = workspacePendingKey(profileId, threadId)
+  const finish = pendingPromptSends[key] ? undefined : beginPromptSend(profileId, threadId)
+  const held = crypto.randomUUID()
+  holdSendAwaitingReconnect(held, profileId, threadId, extractChatReferences(words).text)
+  try {
+    const waits = (state: AppState) => !finish && Boolean(state.pendingPromptSends[key]) && !isThreadTurnActive(state, threadId)
+    while (waits(pane.getState())) {
+      await new Promise<void>((resolve) => {
+        const stop = pane.subscribe((state) => {
+          if (waits(state)) return
+          stop()
+          resolve()
+        })
+      })
+    }
+    const { instanceId } = expect.model ?? {}
+    await makeSideChat(threadId, { permissionMode: expect.permissionMode, ...(expect.model && instanceId ? { model: { ...expect.model, instanceId } } : {}) })
+    const { threads, turnStates, threadActivity, messages } = pane.getState()
+    const first = sendIsFirst(threads.find((thread) => thread.id === threadId), turnStates[threadId]?.phase, threadActivity[threadId]) &&
+      !messages.some((message) => message.role === 'user' && !message.id.startsWith('optimistic:'))
+    return { first, finish }
+  } catch (error) {
+    finish?.()
+    throw error
+  } finally {
+    releaseSendAwaitingReconnect(held)
+  }
 }
 
 /** Why Continue cannot go out now, said on the "Run interrupted" notice; undefined when it can. */
@@ -425,6 +452,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const firstSendMode = firstSendMessage ? firstSendIds.get(firstSendMessage.id) : undefined
   const hasAdmittedTurn = isTurnStoppable(turnState)
   const newChat = !sidePanel && !hasAdmittedTurn && !firstSendShown && !ownSubagent && isNewEmptyThread(activeThreadId, activeThread, messages.length)
+  // A side chat nobody wrote in: its first message makes it (`makeSideChat`), so the service knows nothing of it yet.
+  const unmade = usePane((s) => sidePanel && isUnmadeSideChat(s, sideThreadId))
   // A new chat whose thread a send still has to make (none yet, or the empty one shown is of another project or
   // computer): it shows what its project remembers from the last pick there, and a pick waits with the draft.
   const createsThread = newChat && composerCreatesThread(activeThread, workspace)
@@ -545,7 +574,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // `@` mentions search the thread's own checkout, or the project picked for a blank composer. The
   // project of a draft for another computer is named by its qualified id, which the daemon routes.
   const mentionProjectId = workspace.projectId
-  const mentionThreadId = (remoteDraft ? undefined : activeThreadId) ?? undefined
+  const mentionThreadId = (remoteDraft ? undefined : unmade ? activeThread?.lineage?.parentThreadId : activeThreadId) ?? undefined
   const searchMentions = useCallback(
     (query: string) => window.mousse.fs.search(query, { limit: 20 }, mentionProjectId ?? undefined, mentionThreadId),
     [mentionProjectId, mentionThreadId]
@@ -640,42 +669,28 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   // Pasted/dropped files and voice notes are kept per-thread in memory (not the
   // shared React state that used to leak screenshots into every other chat).
-  const mediaByThreadRef = useRef<Record<string, ComposerMediaDraft>>({})
-  const activeMediaKeyRef = useRef(composerMediaKey(activeThreadId))
-  const [attachedFiles, setAttachedFilesState] = useState<AttachedFile[]>(
-    () => mediaByThreadRef.current[activeMediaKeyRef.current]?.files ?? []
-  )
-  const [voiceMessages, setVoiceMessagesState] = useState<VoiceMessage[]>(
-    () => mediaByThreadRef.current[activeMediaKeyRef.current]?.voice ?? []
-  )
+  const [media] = useState(() => sidePanel ? sidePaneMedia : createComposerMedia())
   // Staged media swap with the thread in the render that shows it, matching composerDrafts / browser chips: no frame,
-  // and no send, offers one thread's files or voice notes under another's heading. The thread left keeps its own in
-  // the map (its setters mirror them there); React draws this render again with the restored ones before showing it.
+  // and no send, offers one thread's files or voice notes under another's heading.
+  const mediaKey = composerMediaKey(activeThreadId)
+  const activeMediaKeyRef = useRef(mediaKey)
+  activeMediaKeyRef.current = mediaKey
+  const { files: attachedFiles, voice: voiceMessages } = media((state) => state[mediaKey] ?? EMPTY_COMPOSER_MEDIA)
   useEffect(() => pane.subscribe((state, previous) => {
     const id = state.promotedComposerDraft
-    const media = mediaByThreadRef.current.__blank__
-    if (!id || id === previous.promotedComposerDraft || !media) return
-    mediaByThreadRef.current[id] = media
-    delete mediaByThreadRef.current.__blank__
+    const blank = media.getState().__blank__
+    if (!id || id === previous.promotedComposerDraft || !blank) return
+    setComposerMedia(media, id, blank)
+    setComposerMedia(media, '__blank__')
   }), [])
-  const mediaKey = composerMediaKey(activeThreadId)
-  if (activeMediaKeyRef.current !== mediaKey) {
-    activeMediaKeyRef.current = mediaKey
-    const restored = mediaByThreadRef.current[mediaKey] ?? EMPTY_COMPOSER_MEDIA
-    setAttachedFilesState(restored.files)
-    setVoiceMessagesState(restored.voice)
-  }
+  const changeMedia = useCallback((key: string, change: (current: ComposerMedia) => Partial<ComposerMedia>) => {
+    const current = media.getState()[key] ?? EMPTY_COMPOSER_MEDIA
+    setComposerMedia(media, key, { ...current, ...change(current) })
+  }, [media])
   const setAttachedFiles = useCallback(
-    (update: AttachedFile[] | ((prev: AttachedFile[]) => AttachedFile[])) => {
-      setAttachedFilesState((prev) => {
-        const next = typeof update === 'function' ? update(prev) : update
-        const key = activeMediaKeyRef.current
-        const current = mediaByThreadRef.current[key] ?? EMPTY_COMPOSER_MEDIA
-        mediaByThreadRef.current[key] = { files: next, voice: current.voice }
-        return next
-      })
-    },
-    []
+    (update: AttachedFile[] | ((prev: AttachedFile[]) => AttachedFile[])) =>
+      changeMedia(activeMediaKeyRef.current, ({ files }) => ({ files: typeof update === 'function' ? update(files) : update })),
+    [changeMedia]
   )
   // Attached images are made ready as they are attached: their chips say how each goes, and Send uses what was prepared.
   const preparation = useAttachmentPreparation(attachedFiles, Boolean(remoteNode))
@@ -683,16 +698,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // on another computer gets its images inline only.
   useEffect(() => { if (!remoteNode) prestageImages(attachedFiles) }, [attachedFiles, remoteNode])
   const setVoiceMessages = useCallback(
-    (update: VoiceMessage[] | ((prev: VoiceMessage[]) => VoiceMessage[])) => {
-      setVoiceMessagesState((prev) => {
-        const next = typeof update === 'function' ? update(prev) : update
-        const key = activeMediaKeyRef.current
-        const current = mediaByThreadRef.current[key] ?? EMPTY_COMPOSER_MEDIA
-        mediaByThreadRef.current[key] = { files: current.files, voice: next }
-        return next
-      })
-    },
-    []
+    (update: VoiceMessage[] | ((prev: VoiceMessage[]) => VoiceMessage[])) =>
+      changeMedia(activeMediaKeyRef.current, ({ voice }) => ({ voice: typeof update === 'function' ? update(voice) : update })),
+    [changeMedia]
   )
   const [contextOpen, setContextOpen] = useState(false)
   // The open thread's context, as last measured. A thread opened again shows its own ring and Full/Compact chip
@@ -744,10 +752,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [reconnecting, setReconnecting] = useState<string | null>(null)
   /** Sends waiting for this window to reconnect to the service before they go again (`sendWhileReconnecting`). */
   const [reconnectingSends, setReconnectingSends] = useState<Array<{ id: string; threadId: string | null; cancel: () => void }>>([])
-  const [sendFailure, setSendFailure] = useState<ComposerFailure | null>(null)
+  const [ownFailure, setOwnFailure] = useState<ComposerFailure | null>(null)
+  const sideFailure = useSidePaneFailures((state) => (sideThreadId ? state[sideThreadId] : undefined)) ?? null
+  const sendFailure = sidePanel ? sideFailure : ownFailure
   const sendError = sendFailure?.message ?? null
   /** Sets what the composer says went wrong; `cause`, the failure it came from, names a computer to update. */
-  const setSendError = useCallback((message: string | null, cause?: unknown) => setSendFailure(message === null ? null : composerFailure(message, cause)), [])
+  const setSendError = useCallback((message: string | null, cause?: unknown) => {
+    const failure = message === null ? null : composerFailure(message, cause)
+    if (sideThreadId) useSidePaneFailures.setState({ [sideThreadId]: failure })
+    else setOwnFailure(failure)
+  }, [sideThreadId])
   /** Says that a message did not go while another thread is on screen, where a notice above the composer would be about that one. */
   const sayNotSentFrom = useCallback((threadId: string | null, reason: string) => {
     const name = pane.getState().threads.find((thread) => thread.id === threadId)?.name
@@ -788,7 +802,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const preparingSendsRef = useRef(new Set<string>())
   const [preparingSends, setPreparingSends] = useState<ReadonlySet<string>>(preparingSendsRef.current)
   const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
-  useEffect(() => { setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId])
+  // A side pane is one thread's, and says what went wrong there while another tab of the panel was shown.
+  useEffect(() => { if (!sidePanel) setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId])
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<SendingQueueItem[]>([])
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
   // after the queue has taken it, including when the thread was hidden for both updates.
@@ -861,11 +876,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // An unsaved edit of a queued message that started meanwhile goes to its thread's composer (shown or not) with the
   // message's images, browser elements and references. Files are kept by thread here, like a paste.
   const addComposerFiles = useCallback((threadId: string, files: AttachedFile[]) => {
-    const key = composerMediaKey(threadId)
-    if (key === activeMediaKeyRef.current) { setAttachedFiles((current) => [...current, ...files]); return }
-    const current = mediaByThreadRef.current[key] ?? EMPTY_COMPOSER_MEDIA
-    mediaByThreadRef.current[key] = { files: [...current.files, ...files], voice: current.voice }
-  }, [setAttachedFiles])
+    changeMedia(composerMediaKey(threadId), (current) => ({ files: [...current.files, ...files] }))
+  }, [changeMedia])
   // What the person picks on a page of this thread's browser goes to its composer.
   useEffect(() => (!sidePanel && activeThreadId ? registerBrowserChat(activeThreadId, ({ text, file }) => {
     setInput((current) => (current ? `${current}\n\n${text}` : text))
@@ -966,10 +978,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Messages a delta did not change stay the same objects, so only the turn that changed renders again.
   const shownMessagesRef = useRef<UIMessage[]>([])
   // A key in this computer's thread is saved here, for that thread only (`secrets.keepPasted`).
-  const threadKeyHint = useMemo<ComposerKeyHint | undefined>(() => (activeThreadId && !activeThread?.node ? {
+  const threadKeyHint = useMemo<ComposerKeyHint | undefined>(() => (activeThreadId && !unmade && !activeThread?.node ? {
     chat: `thread:${activeThreadId}`,
     save: async (value) => (await window.mousse.platformRequest.request<{ name: string }>('secrets.keepPasted', { threadId: activeThreadId, value, keep: DEFAULT_SECRET_KEEP })).name
-  } : undefined), [activeThreadId, activeThread?.node])
+  } : undefined), [activeThreadId, activeThread?.node, unmade])
   // A thread of another computer answers its cards from here too; one whose computer is too old for that says where to
   // answer them instead.
   const secretCardsThere = Boolean(activeThread?.node) && secretCardsOutdated
@@ -1138,19 +1150,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   useEffect(() => pane.subscribe((state, previous) => {
     for (const threadId of deletedThreadIds(previous, state)) {
       const key = composerMediaKey(threadId)
-      const media = mediaByThreadRef.current[key]
-      if (!media || key === activeMediaKeyRef.current) continue
-      releaseComposerMediaUrls(media)
-      delete mediaByThreadRef.current[key]
+      const held = media.getState()[key]
+      if (!held || key === activeMediaKeyRef.current) continue
+      releaseComposerMediaUrls(held)
+      setComposerMedia(media, key)
     }
   }), [])
 
   useEffect(() => {
+    if (sidePanel) return
     return () => {
-      for (const media of Object.values(mediaByThreadRef.current)) {
-        releaseComposerMediaUrls(media)
-      }
-      mediaByThreadRef.current = {}
+      for (const held of Object.values(media.getState())) releaseComposerMediaUrls(held)
+      media.setState({}, true)
     }
   }, [])
 
@@ -1305,6 +1316,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }, [attachedFiles, enabledSkills, input, voiceMessages, references])
 
   useEffect(() => {
+    if (unmade) return
     const draft = buildMessageContent()
     // Debounce context metering: typing and stream deltas used to fire an IPC
     // on every keystroke/token and stalled thread switches + model changes.
@@ -1317,6 +1329,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     return () => window.clearTimeout(timer)
   }, [
     activeThreadId,
+    unmade,
     contextKey,
     contextVersion,
     measureContext,
@@ -1357,7 +1370,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (left) {
       clearComposerReferences(activeThreadId)
       setComposerWorkspaceDraft(activeThreadId)
-      mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
+      setComposerMedia(media, composerMediaKey(activeThreadId))
       if (releaseUrls) releaseComposerUrls()
       return
     }
@@ -1368,21 +1381,19 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // Clear the media bucket currently on screen (may still be `__blank__` while a
     // first-send thread is being created).
     const key = activeMediaKeyRef.current
-    mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
+    setComposerMedia(media, composerMediaKey(activeThreadId))
     setComposerWorkspaceDraft(activeThreadId)
     if (releaseUrls) releaseComposerUrls()
-    mediaByThreadRef.current[key] = { files: [], voice: [] }
+    setComposerMedia(media, key)
     // Drop a leftover blank bucket after blank → thread promotion so those
     // screenshots cannot reappear if the user opens a fresh blank composer.
     if (key !== '__blank__') {
-      const blank = mediaByThreadRef.current.__blank__
-      if (blank && (blank.files.length > 0 || blank.voice.length > 0)) {
+      const blank = media.getState().__blank__
+      if (blank) {
         if (releaseUrls) releaseComposerMediaUrls(blank)
-        delete mediaByThreadRef.current.__blank__
+        setComposerMedia(media, '__blank__')
       }
     }
-    setAttachedFilesState([])
-    setVoiceMessagesState([])
     clearComposerReferences(activeThreadId)
   }, [releaseComposerUrls, activeThreadId, clearComposerDraft, clearComposerReferences, setComposerWorkspaceDraft, pane, flushComposerDraft])
 
@@ -1422,6 +1433,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         requestId?: string
         onAdmitted?: () => void
         preparingQueueId?: string
+        /** A new side chat's first message: what waits in the queue was sent after it. */
+        madeChat?: boolean
         /**
          * Files to a thread on another computer (`OrchestratorSendRequest.files`), each with the name it is sent by.
          * Until the saved copy arrives the message shows with those names (`withSentFileNames`).
@@ -1472,7 +1485,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const shownState = pane.getState()
       const onTheWay = shownState.pendingPromptSends[workspacePendingKey(profileId, targetThreadId)]
       // The queue read here is the shown thread's. For a thread left since, it is as it was at the click.
-      const queueWaiting = Boolean(targetThreadId) && targetThreadId === queue.threadId && (stillVisible()
+      const queueWaiting = !options?.madeChat && Boolean(targetThreadId) && targetThreadId === queue.threadId && (stillVisible()
         ? queueItemsRef.current.some((item) => item.id !== options?.preparingQueueId && !item.heldAfterStop)
         : Boolean(options?.preparingQueueId))
       const activeNow = isThreadTurnActive(shownState, targetThreadId) || (stillVisible() && optimisticSubagentStarting)
@@ -1542,7 +1555,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // on user send. Agent streaming must not change sidebar order.
       if (targetThreadId) {
         const store = pane.getState()
-        const current = store.threads.find((t) => t.id === targetThreadId)
+        const current = useAppStore.getState().threads.find((t) => t.id === targetThreadId)
         if (current && !current.archivedAt) {
           const siblings = store.threads.filter(
             (entry) => (entry.projectId ?? null) === (current.projectId ?? null) && !entry.archivedAt
@@ -1812,10 +1825,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   )
 
   // The thread's subagents, and whether any still runs: the chat then shows "Waiting for subagents…".
-  const threadSubagents = useSubagents(newChat ? null : activeThreadId)
+  const threadSubagents = useSubagents(newChat || unmade ? null : activeThreadId)
   const subagentsRunning = threadSubagents.some(isRunningSubagent)
   // What else it runs in the background (monitors, commands, holds, the provider's own work).
-  const backgroundWork = useBackgroundWork(newChat ? null : activeThreadId)
+  const backgroundWork = useBackgroundWork(newChat || unmade ? null : activeThreadId)
   const stoppingTurn = usePane((s) => Boolean(s.activeThreadId && s.stopRequests[s.activeThreadId]))
   const activityKey = JSON.stringify([profileId, activeThreadId])
   const stoppingActivity = useActivityStops((ids) => ids.includes(activityKey))
@@ -2031,7 +2044,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   // What composer commands act on: this thread (none yet on a blank chat) and whether a turn is running.
   const slashCommandEnv = (hasAttachments: boolean): SlashCommandEnv => ({
-    threadId: newChat ? null : activeThreadId,
+    threadId: newChat || unmade ? null : activeThreadId,
     turnActive: turnBusy,
     hasAttachments,
     openUsage: () => window.dispatchEvent(new Event('mousse:open-usage')),
@@ -2050,7 +2063,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
     },
     fork: async (threadId) => { await window.mousse.threads.fork(threadId) },
-    sideChat: async (threadId, question) => { if (await startSideChat(threadId, question)) openSurface('sideChats') },
+    sideChat: async (threadId, question) => {
+      if (!canStartSideChat(useAppStore.getState(), threadId)) throw Object.assign(new Error('Nothing to fork yet.'), { code: 'no_forkable_run' })
+      newSideChat(threadId, question)
+    },
     sideChatsShown: !sidePanel,
     rename: async (threadId, title) => { await window.mousse.threads.rename(threadId, title) },
     // The sidebar cancels the event when it opened the thread's rename box.
@@ -2078,15 +2094,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (sidePanel || !workspaceReady || !selectionRead) return
     if (pane.getState().takeWarmSend(activeThreadId) && !noAiRef.current) void handleSendRef.current?.()
   }, [workspaceReady, selectionRead, activeThreadId, sidePanel, pane])
-  // A side chat just made here (`startSideChat`): once it can send, its box takes focus, and the question `/sidechat` was
-  // given goes as its first message, the draft it opened with.
+  // A side chat just started here (`newSideChat`): its box takes focus at once, and the question `/sidechat` was given
+  // goes as its first message, the draft it opened with, once it can send.
+  const start = useSideChatsStore((state) => (sideThreadId ? state.starts[sideThreadId] : undefined))
+  useEffect(() => { if (start) setReplyFocusKey((count) => count + 1) }, [start])
   useEffect(() => {
-    if (!sidePanel || !activeThreadId || !workspaceReady || !selectionRead) return
-    const start = takeSideChatStart(activeThreadId)
-    if (!start) return
-    setReplyFocusKey((count) => count + 1)
+    if (!start || !sideThreadId || (start.send && !(workspaceReady && selectionRead))) return
+    endSideChatStart(sideThreadId)
     if (start.send) void handleSendRef.current?.()
-  }, [workspaceReady, selectionRead, activeThreadId, sidePanel])
+  }, [workspaceReady, selectionRead, sideThreadId, start])
   /**
    * Sends the composer's message. `text` sends those words in place of the draft (voice chat's spoken turn): the same
    * path, but words refused never come back to the composer. Resolves true once the message, an answer to the open
@@ -2218,6 +2234,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (stillVisible()) setSendError(message, cause)
       else if (!abandoned()) sayNotSentFrom(activeThreadId, message)
     }
+    let finishMaking: (() => void) | undefined
     let pendingRow: PendingThreadRow | undefined
     // The message as shown in the transcript from the click, and the threads it was shown in (the chat at the click,
     // then the thread made for it).
@@ -2342,7 +2359,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       ? fitted.files.filter((attached) => !routedAttachments.includes(attached) && !inlinePastes.includes(attached))
       : fitted.files
     // Files other than images go as paths: of the copies kept with the thread, once a new chat's thread is made (below).
-    const filePaths = await composerFilePaths(pathFiles, startingBlank || remoteNode ? null : activeThreadId)
+    const filePaths = await composerFilePaths(pathFiles, startingBlank || unmade || remoteNode ? null : activeThreadId)
     const routedPayloads = routedAttachments.length ? await routedFilePayloads(routedAttachments) : []
     const pastedTexts = await Promise.all(inlinePastes.map(async (attached) => ({ name: attachedFileName(attached), text: await attached.file.text() })))
     if (abandoned()) return
@@ -2393,13 +2410,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const key = composerMediaKey(targetThreadId)
       const current = state.composerDrafts[key] ?? ''
       state.setComposerDraft(targetThreadId, spokenText === undefined && current && current !== text && current !== keptTyped ? [draft, current].filter(Boolean).join('\n\n') : unsentText(current, text))
-      if (key === activeMediaKeyRef.current) {
-        setAttachedFiles((files) => [...attachedFiles, ...files])
-        setVoiceMessages((voice) => [...voiceMessages, ...voice])
-      } else {
-        const media = mediaByThreadRef.current[key] ?? EMPTY_COMPOSER_MEDIA
-        mediaByThreadRef.current[key] = { files: [...attachedFiles, ...media.files], voice: [...voiceMessages, ...media.voice] }
-      }
+      changeMedia(key, (held) => ({ files: [...attachedFiles, ...held.files], voice: [...voiceMessages, ...held.voice] }))
       resolvedReferences.forEach((reference) => state.addComposerReference(targetThreadId, reference))
       restoreReply()
     }
@@ -2427,7 +2438,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (command.adoptGoal) goalToAdopt = command.text
     } else if (retrySteer || (options?.spoken && activeThreadId && !startingBlank && !trimmed.startsWith('/')) ||
       (options?.steer && !skillMode && !trimmed.startsWith('/') && (
-        images.length > 0 || routedPayloads.length > 0 || (activeThreadId &&
+        unmade || images.length > 0 || routedPayloads.length > 0 || (activeThreadId &&
           (turnState?.phase === 'queued' || (promptOnTheWay && !replyTakesSteer)))
       ))) {
       // While the run starts, send the Steer with the message. The same send also carries images. Spoken words always go
@@ -2598,8 +2609,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         references.forEach((reference) => store.addComposerReference(thread.id, reference))
         store.clearComposerReferences(activeThreadId)
         store.setComposerWorkspaceDraft(activeThreadId)
-        mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
-        mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
+        setComposerMedia(media, thread.id, { files: attachedFiles, voice: voiceMessages })
+        setComposerMedia(media, composerMediaKey(activeThreadId))
         activeMediaKeyRef.current = thread.id
         targetThreadId = thread.id
         store.setWorkspacePending(profileId, thread.id, true)
@@ -2672,7 +2683,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         text = withFilePaths(text, filePaths, await composerFilePaths(pathFiles, id))
         if (!stillVisible()) return
       }
-    } else if (!retrySteer && autoModel && activeThreadId) {
+    } else if (!retrySteer && autoModel && activeThreadId && !unmade) {
       // A thread without a model of its own would run on the unusable default: give it the shown one.
       const updated = await window.mousse.threads.setModel(activeThreadId, autoModel)
       if (abandoned()) return
@@ -2706,6 +2717,21 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // first turn, so it must not keep typing, queueing, or Stop disabled.
     releaseWorkspacePending()
     if (typedMeanwhile) setInput(typedMeanwhile)
+    // A new side chat is made with this message, whose words left the box and show already; so did those of the message
+    // before it, when that one is still on its way.
+    if (sidePanel && activeThreadId && bound && (unmade || pane.getState().pendingPromptSends[sendKey])) {
+      try {
+        const ready = await readySideChat(pane, activeThreadId, bound, text)
+        finishMaking = ready.finish
+        if (!ready.first) bound = undefined
+        if (unmade && filePaths.size && !remoteNode) text = withFilePaths(text, filePaths, await composerFilePaths(pathFiles, activeThreadId))
+      } catch (error) {
+        restoreUnsent()
+        sayNotSent(nothingToForkLine(error) ?? sendErrorLine(error), error)
+        return
+      }
+      if (abandoned()) return
+    }
     // `/goal` on a new chat: the goal is set before its text is sent, so the first turn runs under it and its end decides.
     const goalThread = goalToAdopt ? targetThreadId : null
     if (goalToAdopt && goalThread) {
@@ -2726,11 +2752,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     const routed = routedPayloads.length ? { files: routedPayloads } : undefined
     queueHandedOff = true
+    finishMaking?.()
     const sent = await sendMessage(text, skillMode ?? chatMode, images, targetThreadId, restoreUnsent, undefined, bound,
       steerQueued, firstPrompt, {
         runId: hasAdmittedTurn ? turnRunId ?? undefined : undefined,
         retry: retrySteer
-      }, undefined, { ...options, preparingQueueId, ...(routed ? { routed } : {}) })
+      }, undefined, { ...options, preparingQueueId, madeChat: Boolean(finishMaking), ...(routed ? { routed } : {}) })
     // Refused: nothing runs, so the goal set for it goes too. (An unconfirmed send may have arrived; it keeps the goal.)
     if (goalThread && sent === false) void window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'clear' }).catch(() => undefined)
     if (sent === false) {
@@ -2746,6 +2773,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       sayNotSent(sendErrorLine(error), error)
     } finally {
       finishPreparingSend()
+      finishMaking?.()
       if (preparingQueueId && !queueHandedOff) {
         setOptimisticQueueItems((current) => current.filter((item) => item.id !== preparingQueueId))
       }
@@ -2796,6 +2824,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
 
     const model = { ...instance, ...pick }
+    if (unmade) return pickForSideChat(activeThreadId, { model })
     await saveThreadModel(activeThreadId, model, (error) => {
       // The model lacks the thread's mode: the way there is a fork, in the nearest mode it has.
       const mode = errorCodeOf(error) === 'permission_mode_unenforceable' ? modeOnModel(shownPermissionMode, provider) : shownPermissionMode

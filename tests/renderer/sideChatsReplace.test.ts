@@ -36,7 +36,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   stop()
-  useSideChatsStore.setState({ openByParent: {}, transcripts: {} })
+  useSideChatsStore.setState({ transcripts: {} })
   vi.unstubAllGlobals()
 })
 
