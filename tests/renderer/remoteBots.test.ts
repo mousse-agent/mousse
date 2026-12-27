@@ -649,6 +649,10 @@ describe('its reply as it is written', () => {
     await wrote(3, 'And cheap.')
     await frame()
     expect(order()).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'typing'])
+    // What it says it is doing is those words: the dots don't say them again.
+    await act(async () => useBotsStore.setState({ statuses: { act1: 'Looking now.' } }))
+    await frame()
+    expect(transcript().querySelector('.bot-typing')?.textContent).toBe('')
     expect([...transcript().querySelectorAll('article')].map((node) => node.classList.contains('is-group-start'))).toEqual([true, true, true, false, true])
     // The same bubble, not one drawn again.
     expect(live()!.closest('article')).toBe(bubble)

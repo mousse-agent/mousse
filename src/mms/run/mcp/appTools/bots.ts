@@ -228,10 +228,10 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_start',
-    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work, with the whole task in brief. Pass what is already known, the owner's constraints, what still needs doing, and what the final answer needs. Work sees your memory but not this chat. Separate asks can run at once. Check an uncertain start with its existing ask. Your owner sees progress in activity and the report in chat.",
+    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work. Work sees your memory but not this chat. Separate asks can run at once. Check an uncertain start with its existing ask. Your owner sees progress in activity and the report in chat.",
     parameters: Type.Object({
       title: Type.String({ description: 'A few words the owner will recognise, like "Vacuum comparison".' }),
-      brief: Type.String({ description: 'The whole task, standing on its own.' }),
+      brief: Type.String({ description: 'A few lines: the owner\'s request in their words, and the facts and decisions from this chat it needs.' }),
       worker: Type.Optional(Type.String({ description: 'A related prior workId to reuse if idle, or "fresh" for separate work.' })),
       ask: Type.Optional(Type.String({ description: 'The saved ask this work is for; left out, Mousse saves one.' })),
       retryFrom: Type.Optional(Type.String({ description: 'The previous attempt ID when the owner asks to retry after it ended.' })),
