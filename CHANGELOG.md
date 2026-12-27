@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Groups are now part of Mousse. Open Chats to create or join one.
 - Add a bot from Channel info, choose who can ask it and pick it with @ to get an answer in the channel.
 - Open the menu beside a Group to invite people, review requests or change settings.
+- You can join a Group on a new computer, and your invitation stays open while you sign in.
 - Group messages saved on your computer are no longer lost when Mousse closes or crashes before sending them. They go out when Mousse is open again, or wait for Retry.
 - A Group message you send no longer shows up twice when the connection drops before the server's answer arrives.
 - A Group no longer shows up a second time as "Group from another device" while Mousse checks your access to it. Once access is back, the one you had open opens by itself.

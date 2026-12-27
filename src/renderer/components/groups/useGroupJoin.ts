@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { JoinPreview, JoinResult } from '../../../shared/groups'
+import type { NetEnginePlus, NetEngineStatus } from '../../../shared/netEngine/local'
+import { PLUS_CODE_REJECTED } from '../../../shared/netEngine/plusLink'
 import { captureChatSelection, useChatsStore } from '../../stores/chatsStore'
 import {
   type JoinSession,
@@ -8,6 +10,8 @@ import {
   validName,
   useGroupsStore
 } from '../../stores/groupsStore'
+import { offersHostedGroups, turnNetworkingOnForGroups, useGroupsNetworking } from '../../stores/groupsNetworking'
+import { plusAllowed } from '../netEngine/usePlusAccount'
 import { bounded, displayServerHost } from './groupReview'
 
 type Step = 'paste' | 'review' | 'signIn' | 'name' | 'status' | 'finished'
@@ -55,20 +59,31 @@ async function withdraw(port: JoinSession['port'], request: PendingJoin['request
     remember(null)
 }
 
-export function useGroupJoin(session: JoinSession, close: () => void) {
+export function useGroupJoin(session: JoinSession, close: () => void, shown: boolean, engine?: NetEngineStatus) {
   const { port } = session
   const pending = useGroupsStore((s) => s.pendingJoin)
   const [step, setStep] = useState<Step>(pending ? 'status' : 'paste')
   const [preview, setPreview] = useState<JoinPreview>()
+  const signedIn = useGroupsStore((s) => s.creation?.port.signedIn)
+  const [waiting, setWaiting] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const input = useRef<HTMLInputElement>(null)
   const draft = useRef<string | undefined>(undefined)
+  const networking = useRef<AbortController | undefined>(undefined)
+  const link = useRef<NetEnginePlus['link']>(undefined)
   const generation = useRef(0)
   const running = useRef(false)
   const reportingFailure = useRef(false)
 
+  function stopSignIn() {
+    link.current = undefined
+    delete session.signingIn
+    setWaiting(false)
+  }
   function release() {
+    networking.current?.abort()
+    stopSignIn()
     generation.current++
     running.current = false
     if (input.current) input.current.value = ''
@@ -218,33 +233,121 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       } else throw new Error()
       setStep('review')
     })
-  const confirm = (paste = false) =>
+  const confirm = (how: 'continue' | 'code' | 'resume' = 'continue') =>
     void run(async (active) => {
       const operationId = draft.current
       if (!operationId || !preview || preview.expires <= Date.now()) return back(expired)
       const { candidateId } = preview
       const sameSelection = captureChatSelection()
-      const signIn = step === 'signIn'
+      const signIn = step === 'signIn' && how !== 'resume'
       if (signIn && preview.kind !== 'managed') throw new Error()
-      if (!paste && input.current) input.current.value = ''
+      if (step === 'review' && preview.kind === 'managed' && engine) {
+        if (!plusAllowed(engine)) return setError('Mousse Plus Groups are unavailable on this computer.')
+        if (!engine.on || !offersHostedGroups(groups().creation)) {
+          const controller = new AbortController()
+          networking.current = controller
+          const ready = await turnNetworkingOnForGroups({ on: engine.on, invitation: controller.signal })
+          if (!active()) return
+          if (!sameSelection()) return dismiss()
+          if (!ready) return setError(useGroupsNetworking.getState().error)
+          if (preview.expires <= Date.now()) return back(expired)
+        }
+      }
+      if (how !== 'code' && input.current) input.current.value = ''
+      const codeHandle = how === 'code' ? protect(false) : undefined
+      if (signIn && signedIn === false) {
+        // A pasted code finishes the same link. Keep its identity while the reply is on its way.
+        if (codeHandle) {
+          link.current ??= engine?.plus?.link
+          setWaiting(false)
+        } else stopSignIn()
+        session.signingIn = () =>
+          active() &&
+          sameSelection() &&
+          useChatsStore.getState().newChatOpen &&
+          draft.current === operationId &&
+          preview.expires > Date.now() &&
+          (!link.current?.expiresAt || link.current.expiresAt * 1000 > Date.now())
+      }
       const result = await bounded(
         port['groups.confirm']({
           operationId,
           candidateId,
           ...(signIn
-            ? { decision: 'sign_in' as const, ...(paste ? { codeHandle: protect(false) } : {}) }
+            ? { decision: 'sign_in' as const, ...(codeHandle ? { codeHandle } : {}) }
             : { decision: 'connect' as const })
         })
-      )
-      if (!active()) return
+      ).catch((error) => {
+        if (!active()) return
+        if (codeHandle) {
+          const cause = error as { code?: string; details?: { reason?: string } } | null
+          const reason = cause?.details?.reason ?? cause?.code
+          if (reason === 'bad_code' || reason === 'code_rejected') {
+            // Only the code failed. The helper keeps polling the browser.
+            if (waiting && session.signingIn) setWaiting(true)
+            else stopSignIn()
+            return setError(PLUS_CODE_REJECTED)
+          }
+          if (reason === 'no_link') {
+            stopSignIn()
+            return setError('Sign-in ended. Try again.')
+          }
+        }
+        stopSignIn()
+        throw error
+      })
+      if (!result || !active()) return
       if (!sameSelection()) return dismiss()
       if (result.operationId !== operationId || result.candidateId !== candidateId)
         return back(unavailable)
-      if (result.state === 'sign_in' && !signIn && preview.kind === 'managed') setStep('signIn')
+      if (signIn && session.signingIn && result.state !== 'failed') setWaiting(true)
+      else if (result.state === 'sign_in' && !signIn && preview.kind === 'managed') setStep('signIn')
       else if (result.state === 'ready') setStep('name')
-      else if (result.state === 'failed') back(failure(result.errorCode) ?? unavailable)
-      else back(unavailable)
+      else if (result.state === 'failed' && preview.kind === 'managed' && !terminalFailure(result.errorCode)) {
+        stopSignIn()
+        setStep('review')
+        setError(recoverableError(result.errorCode) ?? 'Could not reach Mousse Plus. Try again.')
+      } else back(result.state === 'failed' ? failure(result.errorCode) ?? unavailable : unavailable)
     })
+
+  // Validate before run() retires the callback following the current browser sign-in.
+  function submitCode() {
+    if (!input.current?.value.trim()) {
+      input.current?.focus()
+      return setError('Paste the code from the Mousse ID page.')
+    }
+    confirm('code')
+  }
+
+  // Losing or replacing this browser request must not make a later, unrelated sign-in continue it.
+  useLayoutEffect(() => {
+    if (!session.signingIn || !engine) return
+    const plus = engine.plus
+    const next = plus?.link
+    const previous = link.current
+    if (next && !previous) link.current = next
+    const replaced = previous && next && (next.browserUrl !== previous.browserUrl || next.userCode !== previous.userCode)
+    // Until this link appears, an unlinked status still describes the previous attempt.
+    if (!engine.on || replaced || (previous && plus?.state === 'unlinked')) {
+      stopSignIn()
+      generation.current++
+      running.current = false
+      setBusy(false)
+      setError('Sign-in ended. Try again.')
+    } else if (next && plus?.codeRejected) setError(PLUS_CODE_REJECTED)
+  }, [engine])
+
+  // The account event can precede the reply or come minutes later. Once both arrive, recheck the
+  // same candidate with the linked adapter. Only the person can submit it.
+  useLayoutEffect(() => {
+    if (!session.signingIn) return
+    if (!shown) return back()
+    if (!waiting || !signedIn) return
+    const current = session.signingIn()
+    stopSignIn()
+    if (!current) return dismiss()
+    confirm('resume')
+  }, [shown, waiting, signedIn])
 
   // Dismissing the dialog retires its UI callbacks. A server wait still
   // applies to this request and action until its deadline or a session change.
@@ -407,6 +510,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
   return {
     step,
     busy,
+    waiting,
     error,
     input,
     pending,
@@ -415,6 +519,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
     back,
     review,
     confirm,
+    submitCode,
     join,
     check,
     cancel
