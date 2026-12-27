@@ -198,30 +198,14 @@ function botRows(message: ChatMessage, ref: BotThreadRef, maskArguments = false,
   return [{ ...base, kind: 'notice', sourceKey: key, who: 'mousse', text }]
 }
 
-type PlacedRow = {
-  /** The run the thread says wrote the row, or the one whose turn it stands in. */
-  runId?: string
-  /** That run's dispatch; undefined when it can't be told (or is another turn's, such as the owner's own). */
-  run?: BotWorkerRun
-}
-
-/**
- * Whose each row of a work's thread is. A turn's end marks every row of it (`turnId`); while it runs, its prompt is marked
- * and its calls name their run. A row with neither is of the turn it stands in, unless an earlier turn's row came after a
- * later one's: from there nobody can tell.
- */
-function placeRows(messages: readonly ChatMessage[], runs: readonly BotWorkerRun[]): PlacedRow[] {
-  const order = new Map(runs.flatMap((run, index) => run.runId ? [[run.runId, index] as const] : []))
-  let at = -1
-  let current: PlacedRow = {}
-  return messages.map((message) => {
-    const runId = message.turnId ?? message.activity?.runId
-    if (!runId) return current
-    const index = order.get(runId)
-    const placed: PlacedRow = { runId, ...(index === undefined ? {} : { run: runs[index]! }) }
-    current = index !== undefined && index < at ? {} : placed
-    at = Math.max(at, index ?? -1)
-    return placed
+/** A bare row may have arrived late from a different job. Its position cannot establish which session wrote it. */
+function placeRows(messages: readonly ChatMessage[], runs: readonly BotWorkerRun[]): Array<BotWorkerRun | undefined> {
+  const byId = new Map<string, BotWorkerRun | undefined>()
+  for (const run of runs) if (run.runId) byId.set(run.runId, byId.has(run.runId) ? undefined : run)
+  return messages.map(({ turnId, activity }) => {
+    if (turnId && activity?.runId && turnId !== activity.runId) return undefined
+    const id = turnId ?? activity?.runId
+    return id ? byId.get(id) : undefined
   })
 }
 
@@ -290,7 +274,6 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
       let deferred = false
       let written = 0
       const runs = options.workerRuns?.(ref.botId, ref.threadId)
-      // Placed from the thread's first row, wherever the cursor stands.
       const placed = runs ? placeRows(messages, runs) : undefined
       const works = new Set(runs?.map((run) => run.activationId))
       const digests = new Map<string | undefined, ReadonlySet<string>>()
@@ -301,11 +284,8 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
           : new Set((key ? [key] : [...works]).flatMap((id) => [...store.storedActionDigests(id)])))
         return digests.get(key)!
       }
-      /** Whose the row is: with one work here all of it is that work's; with more, only what its run says. */
-      const rowRef = (index: number): BotThreadRef => {
-        if (!placed || works.size === 0) return ref
-        return { ...ref, activationId: placed[index]!.run?.activationId ?? (works.size === 1 ? [...works][0]! : undefined) }
-      }
+      const onlyWork = works.size === 1 ? runs?.[0]?.activationId : undefined
+      const awaitingMarks = runs?.some((run) => run.started && !run.ended)
       // A notices thread holds turns of the private chat and of Groups: each message is its own turn's, never the latest's.
       let runId = messages.slice(0, start).reverse().find((message) => message.turnId)?.turnId
       const inGroup = new Map<string | undefined, boolean>()
@@ -316,11 +296,12 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
       }
       for (let index = start; index < messages.length; index++) {
         const message = messages[index]!
-        const own = rowRef(index)
-        runId = placed ? placed[index]!.runId : message.turnId ?? runId
-        // Another work's turn still runs here: its own end copies it, whole and marked.
-        const run = placed?.[index]!.run
-        if (!catchingUp && run && !run.ended && run.activationId !== ref.activationId) {
+        const run = placed?.[index]
+        const bare = !message.turnId && !message.activity?.runId
+        const own = placed ? { ...ref, activationId: run?.activationId ?? (bare ? onlyWork : undefined) } : ref
+        runId = placed ? run?.runId ?? undefined : message.turnId ?? runId
+        // Leave unmarked rows to the turn's end, when the runtime stamps them with their run.
+        if ((!run && awaitingMarks) || (!catchingUp && run && !run.ended && run.activationId !== ref.activationId)) {
           settledPrefix = false
           deferred = true
           continue
@@ -359,14 +340,14 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
    * rows, in the order they ran; every message and call is marked with the dispatch that wrote it, and the journal holds
    * whole what is copied of it. What a dispatch before a Forget wrote was not copied, and needs only its mark.
    */
-  const provenWorker = (ref: BotThreadRef, messages: readonly ChatMessage[], runs: readonly BotWorkerRun[], placed: readonly PlacedRow[], isEnded: (runId: string) => boolean): Omit<BotWorkerCapture, 'threadId'> | undefined => {
+  const provenWorker = (ref: BotThreadRef, messages: readonly ChatMessage[], runs: readonly BotWorkerRun[], placed: readonly (BotWorkerRun | undefined)[], isEnded: (runId: string) => boolean): Omit<BotWorkerCapture, 'threadId'> | undefined => {
     const last = lastWorker(ref.botId, ref.threadId, runs)
     if (!last || isEnded(last.runId)) return undefined
     const seen = new Set<string>()
     let at = -1
     for (const [index, message] of messages.entries()) {
       if (unsettled(message) || message.streaming) return undefined
-      const run = message.turnId ? placed[index]!.run : undefined
+      const run = message.turnId ? placed[index] : undefined
       if (message.turnId || message.activity?.runId) {
         const turn = run ? runs.indexOf(run) : -1
         if (!run || turn < at || (message.activity?.runId ?? message.turnId) !== message.turnId) return undefined

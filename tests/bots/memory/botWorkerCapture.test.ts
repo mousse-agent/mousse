@@ -8,7 +8,7 @@
  * - who asks for the copy: the work that wrote the rows, its successor (first or while it runs), the startup catch-up
  * - where the cursor is: at the end, lost, behind, on a row no longer there
  * - a row: marked, bare inside a turn, bare after a restart, of the owner's own turn, of an earlier turn after a later one,
- *   still running or streaming, changed after it was copied
+ *   still running or streaming, changed after it was copied, conflicting marks or a bare row after a newer turn
  * - the thread: written since, unreadable, empty, with no stamp
  * - the dispatch: running, ended, never started, followed by another, its rows missing
  * - what went: one entry (Forget), the history (wipe), everything (reset, import); a restart alone
@@ -172,6 +172,26 @@ describe('each row belongs to the work that wrote it', () => {
     says('the owner wrote here', { role: 'user', turnId: 'run-of-the-owner' })
     copy('B')
     expect(kept().slice(4)).toEqual([['A', 'from the first turn, late'], [null, 'bare after it'], [null, 'the owner wrote here']])
+  })
+
+  it('a late row with no run or conflicting marks is never credited to the last worker', () => {
+    const a = whole('A')
+    const b = whole('B')
+    says('late without a mark')
+    says('conflicting marks', { turnId: b.runId, activity: { runId: a.runId } as never })
+    copy('B')
+    expect(kept().slice(4)).toEqual([[null, 'late without a mark'], [null, 'conflicting marks']])
+    expect(captured('B')).toBeUndefined()
+  })
+
+  it('a new run cannot vouch for an earlier unmarked or conflicting reply after Forget', () => {
+    const a = whole('A')
+    store.db.transaction(() => store.endSessions(BOT))
+    const b = whole('B')
+    says('old words without a mark')
+    says('old words with conflicting marks', { turnId: b.runId, activity: { runId: a.runId } as never })
+    copy('B')
+    expect(kept()).toEqual(rowsOf('B'))
   })
 
   it.each([
