@@ -101,12 +101,52 @@ export function isGroupMessageText(value: unknown): value is string {
   )
 }
 
-export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: string[] }
+/**
+ * `createdAt` (Unix ms) makes a send recoverable (`groups.send.recoverable`): repeated unchanged, the client knows it
+ * again even after it lost its own record. It is there from the first attempt on, or never.
+ */
+export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: string[]; createdAt?: number }
+/** A send that is kept on this computer until it is confirmed. */
+export type KeptGroupSend = GroupSend & { createdAt: number }
 export type GroupReceipt = Channel & {
   clientMessageId: string
   messageId: string
   sequence: string
 }
+/** A message kept until it is confirmed. The names say where it was written once its Group is not listed any more. */
+type UnsentMessage = {
+  input: KeptGroupSend
+  myMemberId: string
+  groupName: string
+  channelName: string
+  /** The channel's newest sequence known when it was written. */
+  after?: string
+}
+/** `owner`: whose Groups these are, as `groupsOwner` said it. Another account's window is refused (`stale_revision`). */
+export type GroupSaveUnsent = UnsentMessage & { owner: string }
+/** `failed`: it waits for its owner to send it again or remove it. `maybe`: it may have arrived. */
+export type GroupUnsent = UnsentMessage & { order: number; state: 'queued' | 'failed'; maybe: boolean }
+/** `unreadable`: the IDs of messages that are kept but can't be read now, of whichever account. */
+export type GroupUnsentList = { messages: GroupUnsent[]; unreadable: string[] }
+/**
+ * The messages of this computer that no server confirmed yet (MMS only). `save` answers once the message is on disk,
+ * encrypted: `unprotected` without an OS vault, `storage_unavailable` when it could not be written.
+ */
+export type GroupUnsentCalls = {
+  'groups.unsent.save': [GroupSaveUnsent, { order: number }]
+  'groups.unsent.list': [{ owner: string }, GroupUnsentList]
+  'groups.unsent.send': [{ clientMessageId: string }, GroupReceipt]
+  'groups.unsent.mark': [{ clientMessageId: string; state: 'queued' | 'failed'; maybe: boolean }, { order: number }]
+  'groups.unsent.remove': [{ clientMessageId: string }, Record<string, never>]
+}
+export type GroupUnsentMethod = keyof GroupUnsentCalls
+export const GROUP_UNSENT_METHODS = [
+  'groups.unsent.save',
+  'groups.unsent.list',
+  'groups.unsent.send',
+  'groups.unsent.mark',
+  'groups.unsent.remove'
+] as const satisfies readonly GroupUnsentMethod[]
 export type GroupCalls = {
   // `chatUnavailable`: only hosted Groups are listed because the local chat client did not answer.
   // Plus keys can arrive after the window asked which methods the client offers.
@@ -300,6 +340,7 @@ export type GroupCapability =
   | typeof GROUP_WATCH
   | 'groups.messages.meta'
   | 'groups.messages.sent'
+  | 'groups.send.recoverable'
 /** `shown`: the first channel is on screen. A server that can't watch them all then watches that one before others. */
 export type GroupWatchInput = Group & { channelIds: string[]; shown?: true }
 /** Channels without live updates, as the Group's server takes only 8 in a watch until it is updated. */

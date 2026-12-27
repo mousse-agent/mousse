@@ -1,14 +1,14 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
 import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
-import type { GroupCachedInput, GroupCalls, GroupCapabilities, GroupMethod, GroupBotNotesCalls, GroupWatchInput, HostedGroupMethod } from '../../shared/groups'
+import { GROUP_UNSENT_METHODS, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupBotNotesCalls, type GroupUnsentCalls, type GroupUnsentMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupSendGuard, GroupService } from './GroupService'
 import { LargeReplies } from './largeReplies'
 import type { HostedGroups } from './hosted/HostedGroups'
 import { hostedCall } from './hosted/methods'
-import { hostedMethods, validCachedInput, validHostedInput, methods, validInput, validWatchInput } from './validation'
+import { hostedMethods, validCachedInput, validHostedInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
 
 const refs: Record<GroupMethod, MethodRefs> = {
   'groups.list': 'none',
@@ -46,6 +46,14 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.transfer.pending': 'none',
   'groups.transfer.accept': 'none',
   'groups.transfer.status': 'none'
+}
+
+const unsentRefs: Record<GroupUnsentMethod, MethodRefs> = {
+  'groups.unsent.save': { params: { text: ['input.text', 'groupName', 'channelName'] } },
+  'groups.unsent.list': { result: { text: ['messages[].input.text', 'messages[].groupName', 'messages[].channelName'] } },
+  'groups.unsent.send': 'none',
+  'groups.unsent.mark': 'none',
+  'groups.unsent.remove': 'none'
 }
 
 /** The answers that grow with a Group. */
@@ -203,7 +211,8 @@ export function registerGroupCapabilities(
  * changes arrive as `groups.watch` events on this window's own connection only. `groups.unwatch` drops the window
  * (the client's watch stays until the client ends it), as does closing the window. `groups.away` says that the window
  * was hidden or shows again: a read of it that still waits is not sent while nobody can see it. `groups.cached` answers with the
- * messages kept from earlier reads, to the same local windows only.
+ * messages kept from earlier reads, to the same local windows only. `groups.unsent.*` keeps the messages a window wrote
+ * until they are confirmed, and sends them; they are that window's until it closes.
  */
 export function registerGroupWatch(
   domains: DomainHandlerRegistry,
@@ -305,6 +314,36 @@ export function registerGroupWatch(
       return groups.cached(params)
     }
   })
+  const unsent: { [M in GroupUnsentMethod]: (groups: GroupService, input: GroupUnsentCalls[M][0], window: string, lifetime?: AbortSignal) => GroupUnsentCalls[M][1] | Promise<GroupUnsentCalls[M][1]> } = {
+    'groups.unsent.save': ({ unsent }, input, window) => unsent!.save(input, window),
+    'groups.unsent.list': ({ unsent }, { owner }, window) => unsent!.list(owner, window),
+    'groups.unsent.send': (groups, { clientMessageId }, window, lifetime) => groups.sendUnsent(clientMessageId, window, lifetime),
+    'groups.unsent.mark': ({ unsent }, { clientMessageId, state, maybe }, window) => unsent!.mark(clientMessageId, state, maybe, window),
+    'groups.unsent.remove': ({ unsent }, { clientMessageId }, window) => {
+      unsent!.remove(clientMessageId, window)
+      return {}
+    }
+  }
+  const register = <M extends GroupUnsentMethod>(method: M) =>
+    domains.register<GroupUnsentCalls[M][0]>({
+      method,
+      refs: unsentRefs[method],
+      scope: 'profile',
+      capability: CHAT_CAPABILITY,
+      requiredCapabilities: [CHAT_CAPABILITY],
+      validate(params) {
+        if (!validUnsentInput(method, params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        return structuredClone(params)
+      },
+      async handle(context, params, binding) {
+        const { connection, groups } = await local(context, binding?.profileId)
+        if (!groups.unsent) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        // Its messages go to another window once it closes.
+        track(groups, connection.id, connection.lifetime)
+        return unsent[method](groups, params, connection.id, connection.lifetime)
+      }
+    })
+  for (const method of GROUP_UNSENT_METHODS) register(method)
   domains.register<{ away: boolean }>({
     method: 'groups.away',
     refs: 'none',

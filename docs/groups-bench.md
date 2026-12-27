@@ -45,6 +45,10 @@ The report says how each step was seen:
 | `connections` | Managed runs only: the kernel's table of connections, for the programs the run started |
 | `server command line`, `bench` | Setting up, starting, stopping and faults |
 
+## The keyring
+
+The desktop app writes unsent messages to the disk only when the system's keyring can encrypt them. So every run starts one of its own (`scripts/groups-bench/keyring.mjs`): the real KDE secret service with a new wallet, on a D-Bus session that only the run's desktop app and its service are told of. The wallet opens the way it does at a login, with a random key in place of the person's password. It lies in the run's folder and goes with it. The person's own session, keyring and wallets are not reached.
+
 ## When a message or its answer gets lost
 
 `run --sends` is another scenario. An app that gets no answer to a message cannot know whether the server has it. So it has to send the same message again, and the server has to take it once. The bench makes both cases happen and says which one it was:
@@ -80,9 +84,9 @@ Two more things are asked of the apps, from [the Groups plan](plans/groups-where
 | Requirement | At the pinned commits |
 |---|---|
 | A message appears once even when its answer is lost | The desktop showed one row in the managed scenario with a native peer. The phone showed two rows on reopening in the last two-app run ([#4267](https://github.com/mousse-agent/mousse/issues/4267)). Check both builds together after updating the phone |
-| A message that has not reached the server is still there after the app has ended, and is sent then | **Not met by either app** ([#4268](https://github.com/mousse-agent/mousse/issues/4268)). Both keep it in memory alone |
+| A message that has not reached the server is still there after the app has ended, and is sent then | The desktop meets it in the managed scenario. **The phone does not** ([#4268](https://github.com/mousse-agent/mousse/issues/4268)): it keeps the message in memory alone |
 
-**So `run --sends` fails with these apps, with or without `--managed`, and should until both are fixed.** Such a miss does not end the run. It goes on to the end, so that one run shows them all, and then fails with status 1. `unmet` in the report has each one with its app, message and issue, and the last lines on the console say the same.
+**So `run --sends` fails with the phone app, and should until it is fixed.** With `--managed` that app sends nothing, so such a run can pass. A miss does not end the run. It goes on to the end, so that one run shows them all, and then fails with status 1. `unmet` in the report has each one with its app, message and issue, and the last lines on the console say the same.
 
 The bench does not ask for the way the apps behave today. A message may be confirmed without Retry, and after a restart it may be sent by itself or wait for Retry. It must have its first ID, arrive once and be in one row. A message counts as gone when no look at the open channel shows it for 15 seconds after the start and the relay sees no try. If it still comes later, it must come only once, and the report says that it did.
 
@@ -123,7 +127,7 @@ For a real run on the phone, the phone app needs a debug-only way to set those r
 
 It answers only the sign-in, the account, and what Groups need: list them, reserve one, say where one is and give a pass. A pass lasts two minutes, and most runs are over sooner. So a run shows a new pass after the server's restart, not the renewal of one that runs out. Everything else (relays, the device directory, mail, change events) gets "not found". It has no plan limits beyond fixed numbers, never renews the server's lease, does not stop or move a server, and holds everything in memory. So a run says that the apps and the server work with passes, not that Mousse Plus gives the right ones.
 
-The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. A run has no system keyring, so the app keeps its made-up keys as plain files in the run's folder. Neither app is pointed at the real Mousse Plus. The desktop's networking helper is told only the stand-in's address, and the phone's page must hold that address before the bench starts the sign-in. Also, before the phone app is installed, Android is set to look names up only at a private DNS server that does not exist, and the bench checks that every network of the phone has taken this.
+The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. The helper keeps its made-up key as a plain file in the run's folder. Neither app is pointed at the real Mousse Plus. The desktop's networking helper is told only the stand-in's address, and the phone's page must hold that address before the bench starts the sign-in. Also, before the phone app is installed, Android is set to look names up only at a private DNS server that does not exist, and the bench checks that every network of the phone has taken this.
 
 ## Under load
 
@@ -182,6 +186,7 @@ Once, and again whenever an app or a pin changed. A run refuses builds that chan
 You need:
 
 - Linux on x86-64 with KVM (`/dev/kvm`), `openssl`, `setpriv` (util-linux) and Rust.
+- `ksecretd` (package `kwallet6`), `dbus-daemon`, `dbus-send` and `python3`, all in `/usr/bin`, for [the keyring of the run](#the-keyring).
 - An Android SDK with platform tools 37 or newer, the emulator, build tools, an NDK, a platform and one x86-64 virtual device (AVD). Set `ANDROID_HOME` if it is not in `~/Android/Sdk`. The bench was made with Android 15.
 - JDK 21, named by `JAVA_HOME`, and its debug key in `~/.android/debug.keystore`. Any Android debug build makes that key.
 - A checkout of [mousse-client](https://github.com/mousse-agent/mousse-client) with the same Spaces and Net pins as this one.

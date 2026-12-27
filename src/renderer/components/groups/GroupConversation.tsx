@@ -8,7 +8,7 @@ import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
-import { pageHidden, type ProfileChat, type ShownHistory } from '../../stores/profileGroups'
+import { pageHidden, type NotKept, type ProfileChat, type ShownHistory } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, clampBotTools, DayLine, ReplyButton, SendingIcon, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
@@ -19,6 +19,7 @@ import { placeMessages } from '../bots/messageGroups'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { parseWireBotLook } from './groupBotLooks'
+import { removeUnsent } from './UnsentGroupMessages'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import '../../styles/bots.css'
 import '../../styles/botTag.css'
@@ -198,7 +199,7 @@ function GroupMessageRow({
           <NotSentLine
             maybe={outgoing.maybe}
             onRetry={() => chat.outbox.retry(chatKey, outgoing.input.clientMessageId)}
-            onRemove={() => chat.outbox.remove(chatKey, outgoing.input.clientMessageId)}
+            onRemove={() => removeUnsent(chat, chatKey, outgoing.input.clientMessageId)}
           />
         )}
         {under}
@@ -339,6 +340,17 @@ function openErrorMessage(code?: string): string {
   return 'Could not load messages.'
 }
 
+/** Why a message is still in its box. Where it could be sent all the same, the person says so. */
+const NOT_KEPT: Record<NotKept, { title: string; tooltip?: string }> = {
+  unprotected: {
+    title: 'This computer has no keyring to keep an unsent message safe. Sent now, it is lost if Mousse closes too soon.',
+    tooltip: 'Mousse keeps a message on this computer until it is sent, encrypted by the system’s keyring. Without one it is never written to disk.'
+  },
+  unsaved: { title: 'The message could not be saved on this computer. Sent now, it is lost if Mousse closes too soon.' },
+  full: { title: 'Too many messages are waiting to be sent. Remove some, then send this one.' },
+  later: { title: 'Mousse can’t send this just now. Try again in a moment.' }
+}
+
 /** The message box of a channel, or of another conversation in it with a `label` and a draft of its own. */
 export function GroupChatComposer({
   chat,
@@ -358,18 +370,31 @@ export function GroupChatComposer({
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
     [composerArea]
   )
+  const notKept = useStore(chat.store, (s) => s.notKept.get(chat.key(view)))
   const valid = isGroupMessageText(draft)
   const tooLong = !valid && groupMessageTooLong(draft)
 
   const handleInputChange = useCallback((value: string) => chat.edit(view, value), [chat, view])
   const handleSend = useCallback(() => {
-    if (valid) chat.send(view, draft)
+    if (valid) void chat.send(view, draft)
   }, [valid, chat, view, draft])
 
   const notices = (
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
       {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
+      {valid && notKept && (
+        <ComposerNotice
+          tone="warning"
+          wrap
+          {...NOT_KEPT[notKept]}
+          actions={
+            notKept === 'unprotected' || notKept === 'unsaved'
+              ? [{ label: 'Send anyway', primary: true, onClick: () => void chat.send(view, draft, true) }]
+              : []
+          }
+        />
+      )}
     </div>
   )
 

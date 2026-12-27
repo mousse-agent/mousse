@@ -1614,7 +1614,10 @@ describe('the stand-in for Mousse Plus', () => {
     expect(() => plus.approve({ person: 'Mina', device: 'desktop app', code: 'AAAA-AAAA' })).toThrow(Failed)
     plus.approve({ person: 'Mina', device: 'desktop app', code: link.get(2) })
     expect((await poll(other)).status).toBe(401)
-    const endpoint = (await poll()).said.get(2)
+    const { said: approved } = await poll()
+    const endpoint = approved.get(2)
+    // The app keeps apart what belongs to different accounts by this name.
+    expect(approved.get(3)).toBe('mina@example.invalid')
     const token = (audience: string, key = mine) => ask('/v1/token', signRecord(of({ 1: 'mousse-plus-token-v1', 2: endpoint, 3: audience }), key.privateKey))
     expect((await token('https://api.mousse.work')).status).toBe(400)
     expect((await token(plus.url, other)).status).toBe(401)

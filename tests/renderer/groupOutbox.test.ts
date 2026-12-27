@@ -350,3 +350,14 @@ it('holds the messages of a Group that refuses, and letting them go interrupts n
   expect(send.mock.calls.map(([sent]) => sent.groupId)).toEqual(['other', 'g'])
   expect(outbox.store.getState().channels.get('o')?.[0]?.state).toBe('sent')
 })
+
+it('lets go at once of what is kept for the account before, and sends it no more', async () => {
+  online = false
+  outbox.add('c', input(1), { saved: 1, owner: 'mina' })
+  outbox.add('c', input(2), { saved: 2, owner: 'jo' })
+  outbox.leave('jo')
+  expect(texts()).toEqual(['Message 2'])
+  online = true
+  await pass(5000)
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-2'])
+})

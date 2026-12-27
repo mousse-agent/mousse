@@ -102,8 +102,8 @@ loopback address still cannot issue a link.
 - **Refresh Groups** and switching channels keep unsent drafts in memory for
   the same window, profile, Group, member and channel. Losing access or posting
   rights clears the affected draft. Restoring access does not bring it back.
-- A sent message shows in the channel at once and leaves the composer free for the
-  next one. The outbox (`src/renderer/stores/groupOutbox.ts`) delivers each
+- A sent message shows in the channel, and leaves the composer, once this computer has
+  saved it ([Unsent messages](#unsent-messages)). The outbox (`src/renderer/stores/groupOutbox.ts`) delivers each
   channel's messages in order, one at a time, also after switching channels.
 - A small clock in the bubble's corner shows that a message is on its way, as in bot
   chats. It goes when the server confirms the message. When an attempt gets no clear
@@ -117,17 +117,51 @@ loopback address still cannot issue a link.
 - After a disconnect, a restart of the Group's client or an account change, nothing is
   sent until the Groups were listed again. Messages for a channel that list leaves out
   wait, and go out only if it is listed again in time. Each window has to list them itself.
+  Until then, and after they left or lost the Group, their writer finds them under **Unsent
+  messages** below the Groups, to copy or remove. They never move to another Group, nor to
+  a new membership in the same one.
   A message given up in a channel that is not open shows a notice.
 - The server's copy replaces a pending message by its message ID. If the receipt is lost,
   the Groups client checks the messages it reads against the IDs it saved before sending.
   A match confirms delivery even if the original send later times out. The same words
   from the same person on another device stay separate.
-- The outbox is held in memory for this window and profile and is never written to
-  disk. Closing the window with a message still on its way asks once to close again;
-  closing then loses it. After a switch to another profile its messages wait in memory
-  until this window is back in the profile. After 30 seconds they need **Retry**.
+- A saved message outlives the window, the app and its service. It is sent again, with its
+  first ID and time, once the Groups were listed. When that takes longer than about 30
+  seconds it needs **Retry**. One that was given up before stays so.
+- A message that could not be saved is held in memory for this window and profile. Closing
+  the window with one still on its way asks once to close again; closing then loses it.
+  After a switch to another profile it waits in memory until this window is back in the
+  profile. After 30 seconds it needs **Retry**.
 - The Group's client (mousse-spaces) keeps what it needs to answer a repeated ID with the
   first receipt, and none of the text ("What sending leaves on disk" below).
+
+### Unsent messages
+
+MMS keeps every message from before its first attempt until it is confirmed
+(`src/mms/groups/unsentMessages.ts`), when the Groups client can send a late message
+safely (`groups.send.recoverable`). With an older client messages stay in memory only.
+
+- Each is a file of its own in the profile's `groups/unsent` folder: the whole request (ID,
+  time, words, Group and channel), the membership, the account and the order. The OS vault encrypts it,
+  and it is written through to the disk before the composer lets go of the words.
+- A file is deleted only when the message was confirmed (a receipt, or the client found its
+  ID in the history it read) or its writer pressed **Remove**. Nothing expires. One account
+  can have 100 waiting; the next stays in the composer.
+- `id_conflict` and `access_denied` confirm nothing. The message is kept, and after a
+  refusal the rest of its channel waits until the channel can be read again.
+- Only a window on this computer, in the same profile and with the same account's Groups,
+  is told of a message. After signing out or in as someone else it stays on the disk,
+  unmentioned, until that account is back. What was written before signing in belongs to
+  the signed-out state in the same way.
+- One window at a time has a message. When it closes, another open window goes on with it.
+  A later message of a channel waits while another window is still sending an earlier one,
+  for at most 30 seconds after its last attempt.
+- A file that does not open, because the keyring is locked or the file is damaged, stays
+  where it is. The app says so once and tries again whenever it lists the messages.
+- **Without an OS vault nothing is written.** That is so on Linux without a keyring, in an
+  unsigned Mac build and when the service runs outside Electron. The words stay in the
+  composer with a notice, and **Send anyway** sends them from memory. The app asks once per
+  window. When a write fails, or it is not known whose Groups these are, it asks each time.
 
 ## Bots in a Group
 
@@ -233,6 +267,9 @@ until Mousse restarts.
   send the same one again when Mousse repeats it with its text. Text an earlier version
   stored is wiped from its database when the client starts. If that fails the client does
   not start, and tries again the next time. No OS vault is needed for this.
+- Until a message is confirmed, its words are in a file that the OS vault encrypted
+  ([Unsent messages](#unsent-messages)). What the vault does and does not protect from is the
+  same as for received messages, above.
 - Copies elsewhere, such as backups, are not reached.
 
 ## Checking the integration

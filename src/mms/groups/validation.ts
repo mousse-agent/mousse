@@ -14,6 +14,9 @@ import {
   type GroupNotLive,
   type GroupWatchInput,
   type GroupCachedInput,
+  type GroupUnsent,
+  type GroupUnsentCalls,
+  type GroupUnsentMethod,
   type HostedGroupMethod
 } from '../../shared/groups'
 import type { CachedChannel } from './messageCache'
@@ -347,6 +350,32 @@ const transferOutputs = {
   'groups.transfer.status': transferOfferResult
 } satisfies Record<keyof GroupTransferCalls, Rule>
 
+const sendFields = {
+  ...channel,
+  clientMessageId: id,
+  text,
+  // A mention only ever called a bot, and none answers: what a person types is words.
+  mentions: (v: unknown) => Array.isArray(v) && Reflect.ownKeys(v).length === 1
+}
+/** When a message was written (Unix ms). */
+const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
+const shownName: Rule = (v) => typeof v === 'string' && v.length <= 1000
+const unsentFields = { input: exact({ ...sendFields, createdAt: written }), myMemberId: id, groupName: shownName, channelName: shownName }
+const unsentState: Rule = (v) => v === 'queued' || v === 'failed'
+const unsentMessage = exact({ ...unsentFields, order: written, state: unsentState, maybe: flag }, { after: count })
+/** A message as it is kept (`UnsentMessages`). */
+export const validUnsent = (value: unknown): value is GroupUnsent => unsentMessage(value)
+const ownerName: Rule = (v) => typeof v === 'string' && /^[a-z0-9]{1,64}$/.test(v)
+const unsentInputs: Record<GroupUnsentMethod, Rule> = {
+  'groups.unsent.save': exact({ ...unsentFields, owner: ownerName }, { after: count }),
+  'groups.unsent.list': exact({ owner: ownerName }),
+  'groups.unsent.send': exact({ clientMessageId: id }),
+  'groups.unsent.mark': exact({ clientMessageId: id, state: unsentState, maybe: flag }),
+  'groups.unsent.remove': exact({ clientMessageId: id })
+}
+export const validUnsentInput = <M extends GroupUnsentMethod>(method: M, value: unknown): value is GroupUnsentCalls[M][0] =>
+  Object.hasOwn(unsentInputs, method) && unsentInputs[method](value)
+
 const inputs: Record<GroupMethod, Rule> = {
   ...editInputs,
   ...botInputs,
@@ -356,13 +385,7 @@ const inputs: Record<GroupMethod, Rule> = {
   'groups.info': exact(group, { includeLook: (v) => v === true }),
   'groups.channels.info': exact(channel),
   'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true, ...askSent }),
-  'groups.send': exact({
-    ...channel,
-    clientMessageId: id,
-    text,
-    // A mention only ever called a bot, and none answers: what a person types is words.
-    mentions: (v) => Array.isArray(v) && Reflect.ownKeys(v).length === 1
-  })
+  'groups.send': exact(sendFields, { createdAt: written })
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {
