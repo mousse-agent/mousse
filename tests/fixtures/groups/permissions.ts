@@ -1,5 +1,6 @@
 import type { GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupRequest, GroupRoles, PendingAgreement, PrivateConversation } from '../../../src/shared/groupPermissions'
 import { GROUP_PERMISSION_METHODS } from '../../../src/shared/groupPermissions'
+import type { PrivateDraft, PrivateDraftEdit } from '../../../src/shared/groupPrivateDrafts'
 import type { GroupPage } from '../../../src/shared/groups'
 import type { atlas } from './atlas'
 import type { SampleMessage } from './chat'
@@ -97,10 +98,24 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
     { groupId: 'atlas', channelId: 'design', requestId: 'r-prices', version: 1, messageId: 'm2', botId: 'ledger', askerId: 'priya', state: 'notice', notice: 'answered_privately', opens: 'p-prices', can: [] },
     { groupId: 'atlas', channelId: 'design', requestId: 'r-thu', version: 1, messageId: 'm3', botId: 'scout', askerId: 'priya', owner: 'sam', state: 'notice', notice: 'waiting_for_owner', can: ['cancel'] }
   ]
+  /** This person's locked drafts, as every device of theirs edited them, in order. */
+  const edits: PrivateDraftEdit[] = []
+  const drafts = (): PrivateDraft[] => {
+    const active = new Map<string, PrivateDraft>()
+    const seen = new Map<string, boolean>()
+    for (const { opId, replaces, draft } of edits) {
+      // As the service: a version that was never there, or was thrown away, can't be replaced.
+      if (replaces !== null && !seen.get(replaces)) throw coded('cannot_check')
+      if (replaces !== null) active.delete(replaces)
+      seen.set(opId, !!draft)
+      if (draft) active.set(opId, { id: opId, draft })
+    }
+    return [...active.values()]
+  }
   const opIds = new Map<string, unknown>()
   const calls: { method: string; input: unknown }[] = []
   const sample = {
-    calls, held, roles, rights, cards, requests,
+    calls, held, edits, drafts, roles, rights, cards, requests,
     offered: [...GROUP_PERMISSION_METHODS] as GroupPermissionMethod[],
     /** The next call of a method fails with this code; `lost`: it is done, and only its answer does not come. */
     fail: new Map<string, { code: string; lost?: true }>(),
@@ -184,6 +199,11 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
         entry.conversation = { ...entry.conversation, audience: audience(members, [...entry.conversation.audience.bots.map((b) => b.botId), ...botIds]) }
         return entry.conversation.audience
       }
+      case 'groups.private.drafts.list':
+        return { drafts: drafts() }
+      case 'groups.private.drafts.save':
+        edits.push(as('groups.private.drafts.save'))
+        return { drafts: drafts() }
       case 'groups.requests.list': {
         const { conversationId } = as('groups.requests.list')
         // To those who can read the answer, and nobody else.

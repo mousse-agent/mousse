@@ -6,6 +6,7 @@ import { isGroupMessageText } from '../../../shared/groups'
 import { ArrowLeft, Lock, UserPlus, X } from '../../lib/icons'
 import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useOffered } from '../../stores/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
+import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
 import type { ProfileChat } from '../../stores/profileGroups'
 import { ComposerNotice } from '../ComposerNotice'
@@ -143,10 +144,43 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
           />
         )}
         {problem && <ComposerNotice tone="error" wrap title={problem} />}
+        <OtherDraft chat={chat} view={view} id={id} />
         {changed && !opening && changedNotice(changed.before, audience, () => void send(), () => forgetChanged(id))}
       </>
     )
   }
+}
+
+/** Keeps this channel's locked drafts in step with the person's other devices, where the service keeps them. */
+export function useKeptDrafts(chat: ProfileChat, view: GroupView) {
+  const { groupId } = view.group
+  const { channelId } = view.channel
+  const offers = useOffered(groupId)
+  const on = offers('groups.private.drafts.list') && offers('groups.private.drafts.save')
+  const { value } = useGroupRead('groups.private.drafts.list', on ? { groupId, channelId } : undefined)
+  const ready = useStore(chat.store, (s) => s.owner !== undefined && !s.holding)
+  useEffect(() => {
+    if (on) keepDrafts(chat, groupId, true)
+  }, [chat, groupId, on])
+  useEffect(() => {
+    if (value && ready) takeOverDrafts(chat, view, value.drafts)
+  }, [chat, view, value, ready])
+}
+
+/** What the person wrote in this box on another device, when both had to be kept. */
+function OtherDraft({ chat, view, id }: { chat: ProfileChat; view: GroupView; id: string }) {
+  const other = useOtherDrafts((s) => s.others.get(id)?.[0])
+  const box = useStore(chat.store, (s) => s.drafts.get(id))
+  // Open words are never taken out of their box for private ones.
+  if (!other || (box !== undefined && id === chat.key(view) && !draftTo(box) && draftText(box).trim())) return null
+  return (
+    <ComposerNotice
+      tone="info"
+      title="You wrote something else here on another device."
+      detail={other.draft.text}
+      actions={[{ label: 'Show it', title: 'What is in the box now is kept too', onClick: () => void swapDraft(chat, view, id, other) }]}
+    />
+  )
 }
 
 /** Under a message: the private conversations about it that this person is in. Others see nothing, not even a gap. */
@@ -449,7 +483,12 @@ function Conversation({ chat, view, conversation, about }: { chat: ProfileChat; 
               <span role="status">Can’t check who would read this right now.</span>
             </p>
           ),
-          notices: changed && changedNotice(changed.before, audience, send, () => forgetChanged(id))
+          notices: (
+            <>
+              {changed && changedNotice(changed.before, audience, send, () => forgetChanged(id))}
+              <OtherDraft chat={chat} view={view} id={id} />
+            </>
+          )
         }}
       />
     </section>

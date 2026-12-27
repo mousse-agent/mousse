@@ -31,6 +31,7 @@ import type {
   TransferStatusInput
 } from '../../shared/groups'
 import { forgetAccount, forgetPermissions, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
+import { privateDraftChanged } from './privateDrafts'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
@@ -110,6 +111,8 @@ function conversation(
     notKept: new Map<string, NotKept>(),
     /** Whose Groups these are, while that is known. */
     owner: undefined as string | undefined,
+    /** Drafts of a Group shown are kept out of reach until the Groups were listed again. */
+    holding: false,
     revision: 0,
     // Live updates of the open Group: `reconnecting` after its watch failed or ended unexpectedly.
     // `full`: the client already watches as many Groups as it can.
@@ -365,7 +368,7 @@ function conversation(
   function holdDrafts() {
     unsure = true
     for (const [id, text] of store.getState().drafts) held.set(id, joinDrafts(held.get(id), text))
-    store.setState({ drafts: new Map(), owner: undefined })
+    store.setState({ drafts: new Map(), owner: undefined, holding: true })
     outbox.own(undefined)
     void goOn()
   }
@@ -422,11 +425,13 @@ function conversation(
       this.setDraft(id, text || draftTo(before) ? editDraft(view, before ?? '', text, edit) : '')
       say(id)
     },
-    setDraft(id: string, draft: GroupDraft) {
+    /** `kept`: it comes from what is kept of this person's drafts, so there is nothing to keep. */
+    setDraft(id: string, draft: GroupDraft, kept = false) {
       const drafts = new Map(store.getState().drafts)
       if (draft) drafts.set(id, draft)
       else drafts.delete(id)
       store.setState({ drafts })
+      if (!kept) privateDraftChanged(id, draft)
     },
     /** Closes the lock of a box for these people and bots, or opens it. */
     lock(view: GroupView, to: PrivateWith | undefined, place?: string) {
@@ -547,7 +552,7 @@ function conversation(
       if (!outbox.own(now))
         showToast({ key: 'groups.nobody', tone: 'attention', message: 'A Group message may not have been sent. Mousse could not tell who was signed in when it was written.' })
       unsure = false
-      store.setState({ owner })
+      store.setState({ owner, holding: held.size > 0 })
       if (!known) void goOn()
       return again
     },
@@ -562,7 +567,7 @@ function conversation(
       listedNow = allowed
       void goOn()
       const { drafts, history, liveMentions } = store.getState()
-      if (!drafts.size && !history.size && !liveMentions.size && !held.size) return
+      if (!drafts.size && !history.size && !liveMentions.size && !held.size) return void store.setState({ holding: unsure })
       const kept = new Map([...drafts].filter(([id]) => allowed.has(channelOf(id))))
       // A Group that is not listed can be back. One listed without the channel, or with another membership, says it is gone.
       // One without any channel says nothing: it is only offered, or cannot be read right now.
@@ -574,6 +579,7 @@ function conversation(
         if (allowed.has(channelOf(id))) kept.set(id, kept.has(id) ? joinDrafts(text, kept.get(id)!) : text)
       }
       store.setState({
+        holding: unsure,
         drafts: kept,
         history: new Map([...history].filter(([id]) => allowed.has(id))),
         liveMentions: new Map([...liveMentions].filter(([id]) => allowed.has(id)))

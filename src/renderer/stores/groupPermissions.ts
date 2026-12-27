@@ -95,7 +95,7 @@ export function forgetPermissions(groupId?: string, channelId?: string) {
 
 const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod[]> = {
   audience: ['groups.audience', 'groups.private.preview', 'groups.private.list', 'groups.approvals.list'],
-  private: ['groups.private.list', 'groups.private.open', 'groups.audience'],
+  private: ['groups.private.list', 'groups.private.open', 'groups.private.drafts.list', 'groups.audience'],
   requests: ['groups.requests.list'],
   roles: ['groups.roles.list', 'groups.rights.read', 'groups.private.preview', 'groups.approvals.list'],
   rights: ['groups.rights.read', 'groups.features', 'groups.requests.list', 'groups.approvals.list'],

@@ -22,7 +22,7 @@ import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { draftMentions, draftText, MAX_MENTIONS, mentionChoices, selectedIds, type GroupEdit } from './groupMentions'
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
-import { useAskPrivately, useNewPrivate, useUnderMessages } from './PrivateConversations'
+import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import '../../styles/bots.css'
 import '../../styles/botTag.css'
@@ -886,6 +886,7 @@ export function GroupConversation({
   const ask = useAskPrivately(chat, view)
   const own = useUnderMessages(view, undefined, history?.messages, ask)
   const privacy = useNewPrivate(chat, view)
+  useKeptDrafts(chat, view)
   const askPrivately = useMemo(() => ask && ((messageId: string) => ask(messageId, { memberIds: [], botIds: [] })), [ask])
   const under: UnderMessage = (message) => {
     const mine = own.under(message)
