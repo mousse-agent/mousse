@@ -30,7 +30,7 @@
         "tests/run/effectWorkerTurnLimit.test.ts"
       ],
       "claimedAt": "2026-12-27T03:44:25.393Z",
-      "expiresAt": "2026-12-27T12:34:32.128Z"
+      "expiresAt": "2026-12-27T16:23:44.220Z"
     },
     {
       "task": "mcp-delete-bot-made",
