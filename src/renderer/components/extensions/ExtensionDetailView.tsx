@@ -101,7 +101,8 @@ function AccountsChoice({ name, accounts, chosen, onChoose }: { name: string; ac
   /** What was just picked, shown until the service has it. */
   const [picked, setPicked] = useState<{ accounts: string[] | null } | null>(null)
   const latest = useRef(0)
-  const choice = picked ? picked.accounts : chosen ?? null
+  // Only what is connected here counts: a bot that moved here can keep an account of its earlier computer.
+  const choice = picked ? picked.accounts : chosen?.filter((email) => accounts.includes(email)) ?? null
   const choose = (next: string[] | null) => {
     const mine = ++latest.current
     setPicked({ accounts: next })

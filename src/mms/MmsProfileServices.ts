@@ -162,7 +162,7 @@ import { permissionModeAllows } from '../shared/permissionMode'
 import type { ExtensionPanelDomainServices } from './extensions/registerPanelMethods'
 import { isRecordRunning } from './extensions/ExtensionInstallerService'
 import { bindExtensionToolHost, isPersonMessage, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
-import { ownBotOf, ownBotOfFamily } from '../shared/threadLineage'
+import { ownBotOfFamily } from '../shared/threadLineage'
 import { EXTENSION_ACCOUNT_CHECK_METHOD, type ExtensionsChangedEventData, type InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
 import type { SshRecordView } from '../shared/net/local'
@@ -1174,7 +1174,8 @@ export class MmsProfileServices {
         read: async (botId) => {
           await this.extensions.ready
           const { store } = this.extensions
-          return Object.fromEntries(store.listInstalled().flatMap(({ extensionId }) => {
+          // Every stored choice: one kept for an extension that isn't installed here still travels with the bot.
+          return Object.fromEntries((await store.listAccess()).flatMap((extensionId) => {
             const accounts = allowedAccounts(store.readAccess(extensionId), botId)
             return accounts ? [[extensionId, accounts]] : []
           }))
@@ -3867,14 +3868,14 @@ export class MmsProfileServices {
   }
 
   /**
-   * Who a thread's panels belong to, and whose accounts of an extension it uses: the bot of this computer behind it (one
-   * that started it, or started a thread above it: a subagent's whole parent chain, `OrchestratorService.lineageBotOf`),
-   * else the thread itself. A subagent below a bot-launched thread is that bot's, never a thread with the thread defaults.
+   * Who a thread's panels belong to, and whose accounts of an extension it uses: the bot of this computer behind it (whose
+   * own thread it is, or that started it or a thread above it, `OrchestratorService.lineageBotOf`), else the thread itself.
+   * A subagent below a bot-launched thread is that bot's, never a thread with the thread defaults.
    */
   extensionPanelOwnerOf(threadId: string): ExtensionPanelOwner | undefined {
     const thread = this.threads?.getThread(threadId)
     if (!thread) return undefined
-    const botId = ownBotOf(thread)?.botId ?? this.orchestrator?.lineageBotOf(thread.id)
+    const botId = this.orchestrator?.lineageBotOf(thread.id)
     return botId ? { ownerKind: 'bot', ownerId: botId } : { ownerKind: 'thread', ownerId: thread.id }
   }
 

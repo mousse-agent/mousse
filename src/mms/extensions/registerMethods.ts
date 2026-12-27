@@ -499,7 +499,11 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
         const unknown = accounts?.find((email) => !connected.includes(email))
         if (unknown !== undefined) throw new DomainRpcError('account_not_found', `${unknown} isn't connected.`)
         if (botId !== undefined && !(await services.botConnections?.(id))?.some((bot) => bot.botId === botId)) throw new DomainRpcError('bot_not_found', 'That bot is not on this computer.')
-        await services.store.updateAccess(id, (access) => withAccountChoice(access, accounts ?? 'all', botId))
+        await services.store.updateAccess(id, (access) => {
+          // A bot that moved here can keep an account that isn't connected here: no window shows it, so none unticks it.
+          const elsewhere = (allowedAccounts(access, botId) ?? []).filter((email) => !connected.includes(email))
+          return withAccountChoice(access, accounts ? [...accounts, ...elsewhere] : 'all', botId)
+        })
         // Their servers end with `changed`, as after any other connection change.
         await services.accountsChanged?.(id, botId)
         await services.changed('connections', [id])

@@ -739,6 +739,24 @@ describe('An accounts setting', () => {
       expect(box('Garden')).toBeNull()
       expect(box('Threads')!.textContent).toBe('0 accounts')
     })
+
+    it('counts and shows only accounts connected here, for a bot that moved with others', async () => {
+      await openAccounts(EMAILS.map((email) => row(email)))
+      const limit = (...accounts: string[]) => act(async () => useExtensionsStore.setState(({ connections }) => {
+        const view = connections['acme.studio']!
+        return { connections: { ...connections, 'acme.studio': { ...view, bots: view.bots.map((bot) => (bot.botId === 'b-garden' ? { ...bot, accounts } : bot)) } } }
+      }))
+      await limit('far@example.com')
+      expect(box('Garden')!.textContent).toBe('0 accounts')
+      await limit('far@example.com', EMAILS[1]!)
+      expect([box('Garden')!.textContent, box('Garden')!.title]).toEqual([EMAILS[1], EMAILS[1]])
+      await click(box('Garden')!)
+      expect(option(EMAILS[1]!).getAttribute('aria-disabled')).toBe('true')
+      await pick(EMAILS[1]!)
+      expect(sent()).toEqual([])
+      await pick(EMAILS[0]!)
+      expect(sent()).toEqual([{ extensionId: 'acme.studio', kind: 'accounts', botId: 'b-garden', accounts: [EMAILS[0], EMAILS[1]] }])
+    })
   })
 
   it('makes another account the default and disconnects one', async () => {

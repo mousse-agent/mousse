@@ -9,7 +9,7 @@ import { ExtensionAccounts } from '../../src/mms/extensions/extensionAccounts'
 import { ExtensionInstallerService } from '../../src/mms/extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from '../../src/mms/extensions/ExtensionIntegrationBridge'
 import { ExtensionSecrets } from '../../src/mms/extensions/extensionSecrets'
-import { withoutAccount } from '../../src/mms/extensions/ExtensionStateStore'
+import { withAccountChoice, withoutAccount } from '../../src/mms/extensions/ExtensionStateStore'
 import { registerExtensionMethods, type ExtensionDomainServices } from '../../src/mms/extensions/registerMethods'
 import { OFFICIAL_REGISTRY_ID } from '../../src/mms/extensions/trust'
 import { BotMcp } from '../../src/mms/bots/mcp/BotMcp'
@@ -19,7 +19,7 @@ import { writeProfileSecret } from '../../src/mms/profiles/secrets'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { settingsStore, testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
-import { authorityOf, createHarness, EXT_ID, manifest, MOUSSE_VERSION, packageZip, type Harness } from './extensionFixtures'
+import { ACCOUNTS_ENGINE, accountsManifest, authorityOf, createHarness, EXT_ID, MOUSSE_VERSION, packageZip, type Harness } from './extensionFixtures'
 
 const SERVER = `ext:${EXT_ID}:engine`
 const ASHA = 'asha.rao@example.com'
@@ -27,32 +27,6 @@ const ORDERS = 'orders@tinyteashop.example'
 const TEAM = 'team@tinyteashop.example'
 const MIRA = 'bot-aaaaaaaaaaaa'
 const KAI = 'bot-bbbbbbbbbbbb'
-
-/** `who` says which process answered and which accounts it was given; `wait` never answers. */
-const ENGINE = String.raw`#!/usr/bin/env node
-import { createInterface } from 'node:readline'
-const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
-const given = process.env.ACCOUNTS ? JSON.parse(process.env.ACCOUNTS) : { accounts: [] }
-const who = { pid: process.pid, emails: given.accounts.map((account) => account.email), default: given.default ?? null, env: process.env.ACCOUNTS ?? '' }
-const tool = (name) => ({ name, description: name, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } })
-createInterface({ input: process.stdin }).on('line', (line) => {
-  const message = JSON.parse(line)
-  if (message.id === undefined) return
-  if (message.method === 'initialize') send({ id: message.id, result: { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'engine', version: '1.0.0' } } })
-  else if (message.method === 'tools/list') send({ id: message.id, result: { tools: [tool('who'), tool('wait')] } })
-  else if (message.method === 'tools/call' && message.params.name === 'who') send({ id: message.id, result: { content: [{ type: 'text', text: JSON.stringify(who) }] } })
-  else if (message.method === 'mousse/accounts/check') send({ id: message.id, result: who })
-  else if (message.method === 'ping') send({ id: message.id, result: {} })
-})
-process.stdin.on('end', () => process.exit(0))
-`
-
-function mailManifest(): Record<string, any> {
-  const value = manifest('1.0.0')
-  value.contributes.mcpServers = [{ id: 'engine', transport: 'stdio', command: '${extensionRoot}/bin/engine.mjs', env: { ACCOUNTS: '${secret:accounts}' } }]
-  value.contributes.settings = [{ key: 'accounts', label: 'Accounts', kind: 'accounts', accounts: { appPassword: { createUrl: 'https://myaccount.google.com/apppasswords' } } }]
-  return value
-}
 
 interface Who { pid: number; emails: string[]; default: string | null; env: string }
 
@@ -69,7 +43,7 @@ describe("which of an extension's accounts a caller may use", () => {
   const connect = (...emails: string[]) => {
     writeProfileSecret(h.root, `ext.${EXT_ID}.accounts`, JSON.stringify({ version: 1, default: emails[0], accounts: emails.map((email) => ({ email, method: 'app-password', appPassword: `pw-of-${email}`, addedAt: '2026-12-01T00:00:00.000Z' })) }))
   }
-  const install = async () => (await installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: authorityOf(mailManifest()) })).record!
+  const install = async () => (await installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: authorityOf(accountsManifest()) })).record!
   const choose = (accounts: string[] | null, botId?: string): Promise<ExtensionConnectionsView> => call('extensions.setConnection', { extensionId: EXT_ID, kind: 'accounts', accounts, ...(botId ? { botId } : {}) })
   const view = (): Promise<ExtensionConnectionsView> => call('extensions.connections', { extensionId: EXT_ID })
   const remove = (email: string) => call('extensions.accounts.remove', { extensionId: EXT_ID, key: 'accounts', email })
@@ -81,8 +55,8 @@ describe("which of an extension's accounts a caller may use", () => {
   beforeEach(async () => {
     h = await createHarness()
     accountsChanged.mockClear()
-    const value = mailManifest()
-    await h.publish([{ version: '1.0.0', zip: packageZip(value, { 'bin/engine.mjs': ENGINE }), authority: authorityOf(value) }])
+    const value = accountsManifest()
+    await h.publish([{ version: '1.0.0', zip: packageZip(value, { 'bin/engine.mjs': ACCOUNTS_ENGINE }), authority: authorityOf(value) }])
     secrets = new ExtensionSecrets(h.root)
     const context = testProfileContext({ profileId: 'p1', profileRoot: h.root })
     const registry = new McpRegistry(context)
@@ -275,6 +249,17 @@ describe("which of an extension's accounts a caller may use", () => {
     expect(await view()).not.toHaveProperty('threadAccounts')
     await choose([ASHA])
     expect(JSON.parse(readFileSync(h.store.accessFile(EXT_ID), 'utf8'))).toEqual({ threads: [ASHA], bots: {} })
+  })
+
+  it('an account the bot brought from another computer stays chosen until every account is allowed', async () => {
+    await h.store.updateAccess(EXT_ID, (access) => withAccountChoice(access, ['far@example.com'], MIRA))
+    await choose([ORDERS], MIRA)
+    await choose([ASHA], MIRA)
+    expect((await view()).bots[0]!.accounts).toEqual([ASHA, 'far@example.com'])
+    expect((await who('mira')).emails).toEqual([ASHA])
+    await expect(choose(['far@example.com'], MIRA)).rejects.toMatchObject({ code: 'account_not_found' })
+    await choose(null, MIRA)
+    expect((await view()).bots[0]).not.toHaveProperty('accounts')
   })
 
   it("a bot's call names its bot, and what it holds for its owner's OK is tied to the accounts it may use", async () => {

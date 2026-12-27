@@ -371,6 +371,11 @@ export class ExtensionStateStore {
     return parseAccess(raw)
   }
 
+  /** The extensions with a stored choice, installed here or not. */
+  async listAccess(): Promise<string[]> {
+    return (await readdir(this.accessDir)).filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -'.json'.length)).filter((id) => EXTENSION_ID_PATTERN.test(id))
+  }
+
   updateAccess(extensionId: string, mutate: (current: ExtensionAccess) => ExtensionAccess): Promise<void> {
     return this.serializeFile(async () => {
       const current = this.loadAccess(extensionId)

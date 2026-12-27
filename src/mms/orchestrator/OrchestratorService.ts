@@ -2701,21 +2701,22 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The owner's bot on this computer behind a thread: the one that started it, or that started a thread above it (a
-   * subagent's parent chain up to its root), resolved with `ownBotOf`. Undefined for the owner's own threads.
+   * The owner's bot on this computer behind a thread: the one whose own thread it is (its chat or work), that started it,
+   * or that is behind a thread above it (a subagent's parent chain up to its root). Undefined for the owner's own threads.
    */
   lineageBotOf(threadId: string): string | undefined {
+    const botOf = (thread: Thread | undefined) => ownBotOf(thread)?.botId ?? (thread && this.botThreads?.botOf?.(thread.id)?.botId)
     try {
       let thread = this.threadStore?.getThread(threadId)
       for (let depth = 0; thread && depth < 64; depth++) {
-        const botId = ownBotOf(thread)?.botId
+        const botId = botOf(thread)
         if (botId) return botId
         const parentId = thread.lineage?.parentThreadId
         if (!parentId) break
         thread = this.threadStore?.getThread(parentId)
       }
       const root = threadId ? this.threadStore?.getThread(threadId)?.lineage?.rootThreadId : undefined
-      return root ? ownBotOf(this.threadStore?.getThread(root))?.botId : undefined
+      return root ? botOf(this.threadStore?.getThread(root)) : undefined
     } catch {
       return undefined
     }
