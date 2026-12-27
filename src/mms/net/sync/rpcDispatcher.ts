@@ -15,7 +15,7 @@ import {
 } from '../contracts'
 import type { AccessCaller } from '../../access/AccessGate'
 import type { NetDatabase } from '../store/database'
-import { canonicalJson, MAX_DISPLAY_JSON_NODES } from './codec'
+import { canonicalJson, MAX_DISPLAY_JSON_NODES, withoutUndefined } from './codec'
 import type { SessionRpcPort } from './session'
 
 /** Settled request rows and their aliases are kept this long; no retry window comes close. */
@@ -253,9 +253,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
   ): Promise<unknown> {
     const name = method.method
     if (!method.mutating || method.sequenced) {
-      const returned = await method.handle(params, context)
+      const result = withoutUndefined(await method.handle(params, context))
       this.authorize(name, context.caller, capability)
-      const result = returned === undefined ? null : returned
       if (canonicalJson(result).byteLength > 63 * 1024) throw new NetError('too_large')
       return result
     }
@@ -313,7 +312,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
           onTerminalCommit: (work) => terminalEffects.push(work)
         })
       }
-      let result: unknown = returned === undefined ? null : returned
+      // The change is made: a field left undefined must not turn its answer into a failure.
+      let result = withoutUndefined(returned)
       // A result for the owner's own devices (a long thread, a big list) may have more nodes than a wire message
       // carries; it then goes out as an artifact, like one with too many bytes.
       const bytes = canonicalJson(result, MAX_DISPLAY_JSON_NODES)

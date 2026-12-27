@@ -189,6 +189,22 @@ export function canonicalJson(value: unknown, maximumNodes = MAX_JSON_NODES): Ui
   return encoder.encode(serialize(value, 0))
 }
 
+/**
+ * `value` as JSON has it: a field that is undefined is left out, and undefined in a list is null. Anything else JSON
+ * cannot hold stays, for `canonicalJson` to refuse.
+ */
+export function withoutUndefined(value: unknown, depth = 0): unknown {
+  if (value === undefined) return null
+  if (value === null || typeof value !== 'object' || depth > MAX_JSON_DEPTH) return value
+  if (Array.isArray(value)) return Array.from(value, (entry) => withoutUndefined(entry, depth + 1))
+  if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return value
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, field]) => field !== undefined)
+      .map(([key, field]) => [key, withoutUndefined(field, depth + 1)])
+  )
+}
+
 function declaredParts(header: WireMessage): number[] {
   return 'parts' in header ? header.parts : []
 }

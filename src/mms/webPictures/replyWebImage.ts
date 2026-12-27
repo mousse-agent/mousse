@@ -117,3 +117,9 @@ export function replyFileImage(text: string, src: string): string | null {
 export function replyShowsFile(text: string, path: string): boolean {
   return isImageFile(path) && sourcesOf(text).some((image) => localImagePath(image) === path)
 }
+
+/** The picture files `text` shows by their path, each once, read as the chat draws it. */
+export function replyPictureFiles(text: string): string[] {
+  if (!/!\[|<img/i.test(text)) return []
+  return [...new Set(sourcesOf(text).flatMap((image) => localImagePath(image) ?? []))]
+}

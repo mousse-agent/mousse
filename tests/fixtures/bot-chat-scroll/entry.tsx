@@ -55,8 +55,10 @@ let streamed = ''
 let streaming: ReturnType<typeof setInterval> | undefined
 /** The live bubble as it was drawn while streaming: the posted reply must be this same element. */
 let live: Element | null = null
+/** Where the chat was as the last awaited wheel turn reached the page (`qa.moves`). */
+let wheeled: ReturnType<typeof qa.view> | undefined
 
-;(window as unknown as { qa: unknown }).qa = {
+const qa = {
   load: async () => {
     setBotsClient(client)
     useBotsStore.getState().activate('profile')
@@ -143,6 +145,19 @@ let live: Element | null = null
       lit: Array.from(lane.querySelectorAll('.is-shown')).map((element) => element.getAttribute('data-turn-key'))
     }
   },
+  /** Resolves once the chat has scrolled from where it is now, with the next real wheel turn's view being kept from here on. */
+  moves: async () => {
+    const from = transcript().scrollTop
+    wheeled = undefined
+    window.addEventListener('wheel', () => { wheeled = qa.view() }, { capture: true, once: true, passive: true })
+    while (transcript().scrollTop === from) await frame()
+  },
+  /** Where the chat was as that wheel turn reached the page, before anything answered it. */
+  wheeled: async () => {
+    while (!wheeled) await frame()
+    return wheeled
+  },
   errors: () => errors,
   unmount: () => { clearInterval(streaming); root.unmount() }
 }
+;(window as unknown as { qa: typeof qa }).qa = qa

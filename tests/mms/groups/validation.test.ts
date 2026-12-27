@@ -30,10 +30,16 @@ describe('Groups v1 validation', () => {
   it('accepts only complete exact calls with bounded canonical wire values', () => {
     expect(validInput('groups.list', {})).toBe(true)
     expect(validInput('groups.send', send)).toBe(true)
+    const bots = Array.from({ length: 32 }, (_, n) => n.toString(16).padStart(32, '0'))
+    expect(validInput('groups.send', { ...send, mentions: bots })).toBe(true)
     for (const patch of [
       { mentions: undefined },
-      // It names no bot: none answers in a Group.
-      { mentions: [botA] },
+      { mentions: ['@Helper'] },
+      { mentions: [botA, botA] },
+      { mentions: [...bots, botA] },
+      { mentions: new Array(1) },
+      { mentions: Object.defineProperty([], 0, { enumerable: true, get: () => botA }) },
+      { mentions: Object.assign([botA], { extra: true }) },
       { parent: null },
       { clientMessageId: 'A'.repeat(32) },
       { text: 'λ'.repeat(8193) },

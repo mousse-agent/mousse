@@ -8,7 +8,7 @@ import { keepAttachedFile } from '../threadFiles/keepCopy'
 import { handedFileNow, readHandedFilePiece } from '../handedFiles/read'
 import { heardPartsOf } from '../../shared/heardReply'
 import { isVoiceAskId, voiceValuesOf } from '../../shared/voiceAsk'
-import { handedFilesOf } from '../../shared/handedFiles'
+import { handedFilesOf, shownPicturesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { isRemoteBrowserTabId, parseRemoteBrowserControlAction } from '../../shared/bots/personal/remoteBrowser'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
@@ -199,8 +199,8 @@ import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative, stat } from 'node:fs/promises'
-import { FILE_ASSET_PIECE_BYTES, FILE_TEXT_MAX_BYTES } from '../../shared/fileAssets'
-import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
+import { FILE_ASSET_PIECE_BYTES, FILE_TEXT_MAX_BYTES, MAX_ASSET_BYTES } from '../../shared/fileAssets'
+import { REPLY_IMAGE_MAX_BYTES, SHOWN_IMAGE_TYPES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
 import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
 import { WebPictureError } from '../net-public/publicImageFetch'
 import { homedir } from 'node:os'
@@ -3664,13 +3664,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'thread.replyImage': {
       // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, `<img src="C:\…\shot.png">`), in pieces. Only a
       // source the named reply's own text shows qualifies, never a person's prompt, and the file must be a picture by its name and by its first bytes:
-      // a window of another computer reads what the transcript already shows, and nothing else of this computer's disk.
+      // a window reads what the transcript already shows, and nothing else of this computer's disk. One kept with the
+      // thread (`ChatMessage.shownPictures`) is read as it was when the reply was written.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'messageId', 'src', 'offset', 'length'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const messageId = asString(p.messageId, 'messageId', 256)
       const src = asString(p.src, 'src', 4096)
-      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
+      // This computer's own window shows as large a picture as Files does.
+      const guard = ctx.connection?.bridgeCaller ? guardFor(ctx) : undefined
+      const maxBytes = guard ? REPLY_IMAGE_MAX_BYTES : MAX_ASSET_BYTES
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: maxBytes }) ?? 0
       const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       // A picture from the web the reply shows: fetched and kept by this service (`WebPictures`), never by a window, and
@@ -3699,18 +3703,24 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ? replyTexts(reply).map((text) => replyFileImage(text, src)).find((found) => found !== null) ?? null
         : null
       if (!path) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
+      const kept = shownPicturesOf(reply?.shownPictures).find((picture) => picture.path === path)
       return await fileCall(ctx, async () => {
+        if (kept) {
+          const piece = await readHandedFilePiece(kept, ctx.mms.threads.getThreadDir(threadId), offset, length, guard)
+          if (!SHOWN_IMAGE_TYPES.has(piece.mimeType)) throw new DomainRpcError('not_an_image', 'That file is not a picture.')
+          return piece
+        }
         const root = dirname(path)
         const name = basename(path)
-        const guard = guardFor(ctx)
         const head = await ctx.mms.fileService.readAssetRange(root, name, 0, 16, guard)
-        if (head.size > REPLY_IMAGE_MAX_BYTES) throw new DomainRpcError('image_too_large', 'That picture is too large to show from another computer.')
+        if (head.size > maxBytes) throw new DomainRpcError('image_too_large', 'That picture is too large to show from another computer.')
         const mimeType = imageTypeOfBytes(head.data)
         if (!mimeType) throw new DomainRpcError('not_an_image', 'That file is not a picture.')
         const { data, size, mtimeMs } = offset === 0 && length <= head.data.length
           ? head
           : await ctx.mms.fileService.readAssetRange(root, name, offset, length, guard)
-        return { mimeType, size, ...(typeof mtimeMs === 'number' ? { mtimeMs } : {}), offset, data: Buffer.from(data).toString('base64') }
+        // In whole milliseconds, as a record has it: a read under way goes on from the copy once there is one.
+        return { mimeType, size, ...(typeof mtimeMs === 'number' ? { mtimeMs: Math.round(mtimeMs) } : {}), offset, data: Buffer.from(data).toString('base64') }
       })
     }
     case 'thread.handedFile': {

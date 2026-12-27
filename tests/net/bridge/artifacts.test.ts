@@ -17,7 +17,7 @@ import { SqliteExecutionLedger } from '../../../src/mms/net/store/executions'
 import { FileBlobStore } from '../../../src/mms/net/store/blobs'
 import { DurableRpcDispatcher } from '../../../src/mms/net/sync/rpcDispatcher'
 import { NetSyncSession } from '../../../src/mms/net/sync/session'
-import { encodeEnvelope } from '../../../src/mms/net/sync/codec'
+import { canonicalJson, encodeEnvelope } from '../../../src/mms/net/sync/codec'
 import { openSecureChannel } from '../../../src/mms/net/link/secureChannel'
 import { fingerprint } from '../../../src/mms/net/link/selfSignedCert'
 import { memoryPair } from '../harness/MemoryTransport'
@@ -297,6 +297,37 @@ it('rolls back the publication and terminal result together without replaying an
     f.caller.rpc('chat.upload', {}, { id: f.alias, idem: 'rollback', deadlineMs: 5000 })
   ).rejects.toMatchObject({ code: 'outcome_uncertain' })
   expect(f.effects()).toBe(1)
+})
+
+it('answers a call whose reply has undefined fields as JSON would, the same when it is asked again', async () => {
+  const f = await fixture()
+  const reply = (text: string) => ({ text, note: undefined, rows: [{ id: 'a', size: undefined }, undefined] })
+  const asJson = (text: string) => ({ text, rows: [{ id: 'a' }, null] })
+  let changes = 0
+  f.targetRpc.register({ method: 'test.read', capability: 'read', mutating: false, handle: async () => reply('short') })
+  f.targetRpc.register({
+    method: 'test.change',
+    capability: 'write',
+    mutating: true,
+    handle: async (params) => {
+      changes++
+      return reply('word '.repeat((params as { words: number }).words))
+    }
+  })
+  expect(await f.caller.rpc('test.read', {}, { id: newId('rpc'), deadlineMs: 5000 })).toEqual(asJson('short'))
+
+  const change = (words: number, idem: string) => f.caller.rpc('test.change', { words }, { id: newId('rpc'), idem, deadlineMs: 5000 })
+  const first = await change(1, 'small')
+  expect(first).toEqual(asJson('word '))
+  // Asked again, the answer comes from the ledger.
+  expect(canonicalJson(await change(1, 'small'))).toEqual(canonicalJson(first))
+
+  // Over a reply's size, the answer is published and the ledger keeps where.
+  const published = (await change(20_000, 'large')) as BridgeArtifactResult
+  expect(published.kind).toBe('bridge.artifact.result.v1')
+  expect(Buffer.from(f.targetBlobs.read(published.artifact.blob, 0, published.bytes)).equals(canonicalJson(asJson('word '.repeat(20_000))))).toBe(true)
+  expect(canonicalJson(await change(20_000, 'large'))).toEqual(canonicalJson(published))
+  expect(changes).toBe(2)
 })
 
 it('commits a prepared bundle and domain receipt with the terminal RPC transaction', async () => {

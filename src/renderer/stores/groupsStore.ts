@@ -22,7 +22,7 @@ import type {
 } from '../../shared/groups'
 
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
-export type Panel = 'group' | 'channel' | 'create' | 'access' | 'manage' | 'invite' | null
+export type Panel = 'group' | 'channel' | 'create' | 'access' | 'invite' | null
 type Target = { groupId: string; channelId: string }
 export type Removal =
   { kind: 'member.remove'; memberId: string } | { kind: 'bot.remove'; botId: string }
@@ -75,20 +75,14 @@ export function offers(
   const hosted = state.groups.find((g) => g.groupId === groupId)?.hosted
   // Leaving and deleting exist only where a client advertises them, never by default.
   if (method === 'groups.leave' || method === 'groups.delete') return !!state.edits?.has(method)
+  // A bot can be taken out of a Group on Mousse Plus too, where the client says it can. No other edit there.
+  if (hosted && method === 'groups.bots') return !!state.edits?.has(method)
   return method === 'groups.invite' || (!hosted && allows(state.edits, method))
 }
 const panelMethods: Partial<Record<NonNullable<Panel>, EditMethod>> = {
   create: 'groups.channels.create',
-  access: 'groups.channels.update',
-  manage: 'groups.rename'
+  access: 'groups.channels.update'
 }
-// Manage Group holds renaming, retention and removals: it opens when any of them is offered.
-export const MANAGE_METHODS: EditMethod[] = [
-  'groups.rename',
-  'groups.policy.set',
-  'groups.moderate',
-  'groups.bots'
-]
 
 export const canCreate = (group: GroupSummary) =>
   group.role !== 'member' || group.membersCanAddChannels
@@ -98,20 +92,6 @@ export function canRemoveBot(group: GroupInfo, bot: GroupInfo['bots'][number]) {
 /** The bots this person may remove. An inactive one has no access left, and the server refuses to remove it. */
 export const removableBots = (group: GroupInfo) =>
   group.bots.filter((bot) => !bot.inactive && canRemoveBot(group, bot))
-/** Whether Manage Group holds anything this person may do. */
-export function canManageGroup(
-  state: Parameters<typeof offers>[0],
-  group: GroupInfo
-) {
-  return MANAGE_METHODS.some(
-    (method) =>
-      offers(state, method, group.groupId) &&
-      (method === 'groups.bots'
-        ? removableBots(group).length > 0
-        : group.role !== 'member')
-  )
-}
-
 export function canRemove(group: GroupInfo, member: GroupInfo['members'][number]) {
   return (
     member.memberId !== group.myMemberId &&
@@ -137,7 +117,7 @@ export function orderedChannels(group: GroupSummary) {
 }
 
 /** Panels that work from the Group's details as they were when opened. */
-const editor = (panel: Panel) => panel === 'create' || panel === 'access' || panel === 'manage' || panel === 'invite'
+const editor = (panel: Panel) => panel === 'create' || panel === 'access' || panel === 'invite'
 const denied = () => Object.assign(new Error(), { code: 'access_denied' })
 const departing = (change: Change) => change.kind === 'leave' || change.kind === 'delete'
 export const refusal = (code?: string) =>
@@ -434,7 +414,7 @@ export type IssuedInvite = Readonly<{
   expires: number
 }>
 
-const canInvite = (group: GroupSummary) =>
+export const canInvite = (group: GroupSummary) =>
   group.role === 'owner' ||
   group.role === 'admin' ||
   (group.role === 'member' && group.membersCanInvite === true)
@@ -757,8 +737,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // Remember only opaque navigation IDs, never rosters or messages.
   const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
   function panelAllowed(panel: Panel, groupId = get().target?.groupId) {
-    if (panel === 'manage')
-      return !!groupId && MANAGE_METHODS.some((m) => offers(get(), m, groupId))
     const method = panel && panelMethods[panel]
     if (panel === 'invite')
       return !!get().invitations && !!groupId && offers(get(), 'groups.invite', groupId)
@@ -1256,7 +1234,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
               async remove(view, botId) {
                 const { group } = view
                 if (!withdraw || !receipt || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
-                // Approved since: it is a bot of the Group now, removed in Manage Group.
+                // Approved since: it is a bot of the Group now, removed in Group settings.
                 if (group.bots.some((b) => b.botId === botId)) throw stale()
                 try {
                   await withdrawn(`${profile}:${group.groupId}:${botId}`, {
@@ -1480,7 +1458,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const online = api.online()
       const { target, panel, busy } = get()
       if (!online && busy) navigation++
-      const editing = panel === 'create' || panel === 'access' || panel === 'manage'
+      const editing = panel === 'create' || panel === 'access'
       set({
         online,
         busy: online && busy,
