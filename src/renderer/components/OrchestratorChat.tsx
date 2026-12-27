@@ -485,7 +485,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const permissionMode = pickedMode ?? (createsThread
     ? remembered?.permissionMode ?? lastPickedMode
     : activeThread?.permissionMode ?? (ownEmptyThread ? lastPickedMode : undefined)) ?? defaultPermissionMode
-  // Picked once per chat, so it holds while typing; another chat may get another line.
   const newChatFocusKey = usePane((s) => sidePanel ? 0 : s.newChatFocusKey)
   // A blank new chat keeps its view when it becomes a thread: its box stays as it is under the person's hands.
   const madeFromBlank = useRef<string | null>(null)
@@ -495,6 +494,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     view = { chat: activeThreadId, key: view.chat === null && madeFromBlank.current === activeThreadId ? view.key : activeThreadId ?? `new-chat:${newChatFocusKey}` }
     setShownView(view)
   }
+  // Picked once per chat, so it holds while typing; another chat may get another line.
   const emptyHeadline = useMemo(() => emptyThreadHeadline(new Date(), view.key), [view.key])
   // The warm start showed this same empty chat: its logo and glow carry on rather than playing in again. Only for the
   // chat it showed, until another one opens.
