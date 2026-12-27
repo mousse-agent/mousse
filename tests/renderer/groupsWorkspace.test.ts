@@ -6009,6 +6009,7 @@ it('does not take the same words from another device for a message that never ar
  */
 function keeper(owner: () => string = () => 'mina') {
   const entries = new Map<string, GroupUnsent & { owner: string }>()
+  const saves: GroupSend[] = []
   const calls: string[] = []
   /** Refused, but the disk still says that they wait. */
   const unwritten = new Set<string>()
@@ -6016,6 +6017,7 @@ function keeper(owner: () => string = () => 'mina') {
   let order = 0
   return {
     entries,
+    saves,
     calls,
     state,
     texts: () => [...entries.values()].sort((a, b) => a.order - b.order).map((m) => `${m.input.text}: ${m.state}`),
@@ -6024,6 +6026,7 @@ function keeper(owner: () => string = () => 'mina') {
       calls.push(method.slice('groups.unsent.'.length))
       await state.before(method)
       if (method === 'groups.unsent.save') {
+        saves.push((input as GroupSaveUnsent).input)
         if (state.refuse) throw coded(state.refuse)
         const { owner: whose, ...message } = input as GroupSaveUnsent
         if (whose !== owner()) throw coded('stale_revision')
@@ -6105,6 +6108,126 @@ it.each([['cannot tell', null], ['does not say', undefined]])('can still send wh
   if (!asked) await click('Send anyway')
   await settle()
   expect(said()).toEqual(['Hello: sent', 'Again: sent'])
+})
+
+const composerKey = async (key: string, isComposing = false) => {
+  await act(async () => {
+    host.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key, isComposing, bubbles: true, cancelable: true }))
+  })
+}
+
+// Only choices address bots. A matching name can also be typed, quoted, pasted over a choice or edited back.
+it('addresses only the bot picked in this channel, even with duplicate names and a draft in another channel', async () => {
+  const { send } = profileClient()
+  api.group.bots.push(
+    { botId: 'other', name: 'Notes', ownerMemberId: 'jo', online: true },
+    { botId: 'gone', name: 'Notes', ownerMemberId: 'jo', online: true, inactive: true }
+  )
+  await api['groups.channels.update']({ groupId: 'atlas', channelId: 'design', opId: 'before', expectedRevision: api.group.revision, name: 'design', memberIds: ['mina', 'jo'], botIds: ['notes', 'other', 'gone'] })
+  await openDesign()
+  await typeMessage('@')
+  const options = [...host.querySelectorAll('[role="listbox"] [role="option"]')]
+  expect(options.map((o) => o.textContent)).toEqual([expect.stringContaining('Mina'), expect.stringContaining('Jo')])
+  await composerKey('ArrowDown')
+  expect(host.querySelector('textarea')!.getAttribute('aria-activedescendant')).toBe(options[1]!.id)
+  await composerKey('Enter', true)
+  expect(box()).toBe('@')
+  await composerKey('Enter')
+  expect(box()).toBe('@Notes ')
+  await typeMessage('Hi @Notes ')
+  await typeMessage('Hi @Notes please review')
+  await click('Open #general')
+  await composeMessage('Hi @Notes please review')
+  await click('Open #design')
+  expect(box()).toBe('Hi @Notes please review')
+  await composerKey('Enter')
+  expect(send.mock.calls.map(([m]) => [m.channelId, m.text, m.mentions])).toEqual([
+    ['general', 'Hi @Notes please review', []],
+    ['design', 'Hi @Notes please review', ['other']]
+  ])
+  await typeMessage('@No')
+  await composerKey('Tab')
+  await typeMessage('@Nots ')
+  await composeMessage('@Notes ')
+  expect(send.mock.lastCall![0]).toMatchObject({ text: '@Notes ', mentions: [] })
+
+  // Backspacing just the space after a pick must not offer the first namesake to Enter again.
+  await typeMessage('@')
+  await composerKey('ArrowDown')
+  await composerKey('Enter')
+  await typeMessage('@Notes')
+  await composerKey('Enter')
+  expect(send.mock.lastCall![0]).toMatchObject({ text: '@Notes', mentions: ['other'] })
+})
+
+it('drops a pick when the same words are pasted over it, or the bot is gone when the channel reopens', async () => {
+  const { send } = profileClient()
+  await openDesign()
+  const pick = async () => {
+    await typeMessage('@')
+    await act(async () => host.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"]')!.click())
+    expect(box()).toBe('@Notes ')
+  }
+  await pick()
+  await act(async () => {
+    const field = host.querySelector('textarea')!
+    field.select()
+    const paste = { inputType: 'insertFromPaste', data: field.value, bubbles: true }
+    field.dispatchEvent(new InputEvent('beforeinput', paste))
+    field.setSelectionRange(field.value.length, field.value.length)
+    field.dispatchEvent(new InputEvent('input', paste))
+  })
+  await click('Send message')
+  await pick()
+  await click('Open #general')
+  api.group.bots.find((bot) => bot.botId === 'notes')!.inactive = true
+  await click('Open #design')
+  await click('Send message')
+  expect(send.mock.calls.map(([m]) => [m.text, m.mentions])).toEqual([['@Notes ', []], ['@Notes ', []]])
+})
+
+it('keeps a picked bot on retry after restart and gives the same words a new ID when the choice changes', async () => {
+  const mms = keeper()
+  const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  const { saves } = mms
+  mms.state.refuse = 'storage_unavailable'
+  await composeMessage('@Notes check')
+  await typeMessage('@No')
+  await composerKey('Tab')
+  await typeMessage('@Notes check')
+  await click('Send message')
+  expect(saves.map((m) => m.mentions)).toEqual([[], ['notes']])
+  expect(saves[1]!.clientMessageId).not.toBe(saves[0]!.clientMessageId)
+  mms.state.refuse = undefined
+  send.mockRejectedValueOnce(coded('id_conflict'))
+  await click('Send message')
+  await settle()
+  expect([...mms.entries.values()].map((m) => m.input)).toEqual([saves[1]])
+  await restart()
+  await click('Retry')
+  await settle()
+  expect(send.mock.calls.map(([m]) => m)).toEqual([saves[1], saves[1]])
+  expect(said()).toEqual(['@Notes check: sent'])
+})
+
+it('keeps a new choice made while the same words are being saved as plain text', async () => {
+  const mms = keeper()
+  const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  const saved = held<void>()
+  mms.state.before = (method) => method === 'groups.unsent.save' ? saved.promise : Promise.resolve()
+  await composeMessage('@Notes ')
+  await typeMessage('@')
+  await composerKey('Tab')
+  await saved.release()
+  await settle()
+  expect(box()).toBe('@Notes ')
+  await click('Send message')
+  await settle()
+  expect(send.mock.calls.map(([m]) => [m.text, m.mentions])).toEqual([['@Notes ', []], ['@Notes ', ['notes']]])
 })
 
 it('empties the box only once the message is kept, keeps what is typed meanwhile, and takes a second press for none', async () => {

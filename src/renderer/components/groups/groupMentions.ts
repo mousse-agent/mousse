@@ -1,0 +1,105 @@
+import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
+import type { GroupView } from '../../stores/groupsStore'
+import { parseWireBotLook } from './groupBotLooks'
+
+export const MAX_MENTIONS = 32
+
+/** Offsets in the draft's plain text. Only a pick creates one, never a name or a pasted link. */
+export type GroupMention = { start: number; end: number; botId: string }
+export type GroupDraft = string | { text: string; mentions: GroupMention[] }
+export type GroupEdit = { start: number; end: number; botId?: string }
+
+export function channelBots({ group, channel }: GroupView) {
+  const ids = new Set(channel.botIds)
+  return new Map(group.bots.filter((bot) => !bot.inactive && ids.has(bot.botId)).map((bot) => [bot.botId, bot]))
+}
+
+/** Distinguish namesakes even when their owners also have the same name. */
+export function mentionChoices(view: GroupView) {
+  const active = channelBots(view)
+  const owners = new Map(view.group.members.map((member) => [member.memberId, member.name]))
+  const names = new Set<string>()
+  const duplicates = new Set<string>()
+  const label = (name: string, owner?: string) => name.toLowerCase() + '\n' + owner?.toLowerCase()
+  for (const bot of active.values()) {
+    const key = label(bot.name, owners.get(bot.ownerMemberId))
+    if (names.has(key)) duplicates.add(key)
+    names.add(key)
+  }
+  const bots = [...active.values()].map(({ botId: id, name, ownerMemberId, look }) => {
+    const owner = owners.get(ownerMemberId)
+    const detail = duplicates.has(label(name, owner)) ? id : undefined
+    return { id, name, description: [owner, detail].filter(Boolean).join(' · '), look: parseWireBotLook(look) ?? DEFAULT_BOT_LOOK }
+  })
+  return { active, bots }
+}
+
+export const draftText = (draft: GroupDraft) => typeof draft === 'string' ? draft : draft.text
+export const draftMentions = (draft: GroupDraft) => typeof draft === 'string' ? [] : draft.mentions
+const withMentions = (text: string, mentions: GroupMention[]): GroupDraft => mentions.length ? { text, mentions } : text
+
+export function joinDrafts(first: GroupDraft | undefined, then: GroupDraft): GroupDraft {
+  if (!first) return then
+  const prefix = draftText(first) + '\n'
+  return withMentions(prefix + draftText(then), [
+    ...draftMentions(first),
+    ...draftMentions(then).map((m) => shiftMention(m, prefix.length))
+  ])
+}
+
+function shiftMention(mention: GroupMention, by: number): GroupMention {
+  return { ...mention, start: mention.start + by, end: mention.end + by }
+}
+
+/**
+ * Keep only untouched spans either side of the edit. Bound the common prefix and suffix by the selection being
+ * replaced: two identical names can refer to different bots, and even an identical paste is just text.
+ */
+export function editDraft(view: GroupView, draft: GroupDraft, text: string, edit?: GroupEdit): GroupDraft {
+  if (typeof draft === 'string' && !edit?.botId) return text
+  const before = draftText(draft)
+  let start = 0
+  const limit = Math.min(edit?.start ?? before.length, before.length, text.length)
+  while (start < limit && before[start] === text[start]) start++
+  const by = text.length - before.length
+  let end = before.length
+  while (end > (edit?.end ?? start) && end + by > start && before[end - 1] === text[end + by - 1]) end--
+
+  const kept: GroupMention[] = []
+  for (const mention of draftMentions(draft)) {
+    const next = mention.end <= start ? mention : mention.start >= end ? shiftMention(mention, by) : null
+    if (!next) continue
+    if (next.start && !/[\s([{"']/u.test(text[next.start - 1]!)) continue
+    if (/^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(next.end))) continue
+    kept.push(next)
+  }
+  if (edit?.botId) {
+    const bot = channelBots(view).get(edit.botId)
+    if (bot && text.startsWith('@' + bot.name, edit.start))
+      kept.push({ botId: bot.botId, start: edit.start, end: edit.start + bot.name.length + 1 })
+  }
+  return withMentions(text, kept.sort((a, b) => a.start - b.start))
+}
+
+export function selectedIds(draft: GroupDraft, bots: ReadonlyMap<string, { name: string }>): Set<string> {
+  const selected = new Set<string>()
+  if (typeof draft !== 'string') {
+    for (const { botId, start, end } of draft.mentions) {
+      const bot = bots.get(botId)
+      if (bot && draft.text.slice(start, end) === '@' + bot.name) selected.add(botId)
+    }
+  }
+  return selected
+}
+
+/** A delayed save must leave a new choice intact, even if the two bots have the same name. */
+export function afterSave(now: GroupDraft, sent: GroupDraft): GroupDraft {
+  const text = draftText(now)
+  const prefix = draftText(sent)
+  if (!text.startsWith(prefix)) return now
+  const mentions = draftMentions(now)
+  const before = mentions.filter((m) => m.start < prefix.length)
+  const original = draftMentions(sent)
+  if (before.length !== original.length || before.some((m, i) => m.botId !== original[i]?.botId || m.start !== original[i]?.start)) return now
+  return withMentions(text.slice(prefix.length), mentions.filter((m) => m.start >= prefix.length).map((m) => shiftMention(m, -prefix.length)))
+}
