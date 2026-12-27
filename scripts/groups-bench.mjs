@@ -32,7 +32,8 @@ async function main(argv) {
     return prepare({ parts, phone: values.phone })
   }
   const { runBench } = await import('./groups-bench/run.mjs')
-  process.exitCode = await runBench(values)
+  // At once: a program that could not be ended must not hold the bench open, and the kernel ends it with the bench.
+  process.exit(await runBench(values))
 }
 
 main(process.argv.slice(2)).catch((error) => {

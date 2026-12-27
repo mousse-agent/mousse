@@ -1,14 +1,22 @@
 // The Groups bench (docs/groups-bench.md) reports "passed" from three readings: the server's files, the phone's screen
 // and one comparison of what was sent with what was seen. A reading that overlooks something is silent, so these check
-// that each kind of loss is seen. The apps, the server and a failing run are the bench's own job, not this file's.
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+// that each kind of loss is seen. The other half is what a run may touch: only what it started itself, and nothing any
+// more once it was cut short. That runs here against a made-up adb and emulator, never a real device. The apps, the
+// server and a failing run are the bench's own job, not this file's.
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { readChat, readScreen } from '../scripts/groups-bench/phone.mjs'
+import { disagreeing } from '../scripts/groups-bench/builds.mjs'
+import { Desktop } from '../scripts/groups-bench/desktop.mjs'
+import { cancellable, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
+import { Phone, readChat, readScreen } from '../scripts/groups-bench/phone.mjs'
 import { differences, readRecord } from '../scripts/groups-bench/record.mjs'
 import { redact } from '../scripts/groups-bench/run.mjs'
+import { Server } from '../scripts/groups-bench/server.mjs'
+import { outcome, session } from '../scripts/groups-bench/session.mjs'
 
 const one = { text: 'one', sender: 'Mina', device: 'laptop' }
 const two = { text: 'two', sender: 'Jo', device: 'phone' }
@@ -128,4 +136,262 @@ it('keeps keys, secrets and folders of this computer out of the logs', () => {
   const key = 'ab'.repeat(32)
   const log = redact(`opened /tmp/run-1/mina.key and ${homedir()}/.android/x\nkey ${key}\ntoken ${'Zm9v'.repeat(20)}==\nINFO | androidboot.qemu.adb.pubkey=QAAAAP8 name\nended: status 0`, '/tmp/run-1')
   expect(log).toBe('opened <run>/mina.key and <home>/.android/x\nkey <long value>\ntoken <long value>\nended: status 0')
+})
+
+/**
+ * A computer with made-up emulators: `adb` as the bench calls it, and a program it can start. Every adb command is in
+ * `asked` (only the question for an emulator's name is in `named`), every program it ended in `ended`.
+ */
+function computer({ others = 0, listedAfter = 0, booted = true, owned = true, id = (own: string) => own } = {}) {
+  const emulators = new Map(Array.from({ length: others }, (_, at) => ['emulator-' + (5554 + at * 2), 'somebody else']))
+  const asked: string[] = []
+  const named: string[] = []
+  const ended: string[] = []
+  const children: { running: boolean; serial: string; own: boolean }[] = []
+  let turns = Promise.resolve()
+  const tools = {
+    every: 1,
+    portFree: async (port: number) => !emulators.has('emulator-' + port),
+    listens: (pid: number) => children[pid].own,
+    async turn() {
+      const before = turns
+      let done = () => {}
+      turns = new Promise((resolve) => (done = resolve))
+      await before
+      return async () => done()
+    },
+    own(_: string, args: string[]) {
+      const child = { running: true, own: owned, serial: 'emulator-' + args[args.indexOf('-port') + 1] }
+      children.push(child)
+      setTimeout(() => emulators.set(child.serial, id(args[args.indexOf('-id') + 1])), listedAfter)
+      return {
+        child: { pid: children.length - 1 },
+        running: () => child.running,
+        async stop() {
+          ended.push(child.serial)
+          child.running = false
+          emulators.delete(child.serial)
+        }
+      }
+    },
+    async run(_: string, args: string[]) {
+      if (args[0] === 'devices') return [...emulators.keys()].map((serial) => serial + '\tdevice\n').join('')
+      const [, serial, ...command] = args
+      if (command.join(' ') === 'emu avd id') {
+        named.push(serial)
+        return `${emulators.get(serial)}\r\nOK\r\n`
+      }
+      asked.push(command.join(' '))
+      if (command[1]?.includes('boot_completed')) return booted ? '1\n' : '\n'
+      return ''
+    }
+  }
+  const phone = (run = 'a1') => new Phone({ sdk: '/sdk', avd: 'any', run, home: '/nowhere', log: () => {}, tools })
+  return { phone, emulators, asked, named, ended, children }
+}
+/** Every kind of command a run gives its phone. */
+const useOf = (phone: Phone) => [() => phone.picture('/nowhere/picture.png'), () => phone.crashes(), () => phone.closeApp(), () => phone.install({ app: 'a.apk', keys: 'k.apk' }), () => phone.disconnect()]
+
+describe("the run's own emulator", () => {
+  it('is used once it is known to be its own', async () => {
+    const { phone, asked } = computer({ others: 1 })
+    const mine = phone()
+    await mine.start()
+    await mine.closeApp()
+    expect(asked.at(-1)).toBe('shell am force-stop com.ryspa.mousse.client')
+  })
+
+  it.each([
+    ['answers with another name', { id: () => 'somebody else' }, ['emulator-5600']],
+    ['is not what listens on its port', { owned: false }, []]
+  ])('gets no command and is ended only as a child when it %s', async (_, wrong, asksName) => {
+    const world = computer(wrong)
+    const mine = world.phone()
+    // It finds its port taken, and ends.
+    if ('owned' in wrong) setTimeout(() => (world.children[0].running = false), 30)
+    await expect(mine.start()).rejects.toThrow(Failed)
+    for (const use of useOf(mine)) await expect(use()).rejects.toThrow()
+    await mine.stop()
+    expect([world.asked, world.named, world.ended]).toEqual([[], asksName, ['emulator-5600']])
+  })
+
+  it.each([
+    ['its emulator has crashed and another took the name', (world: ReturnType<typeof computer>) => (world.children[0].running = false)],
+    ['its port belongs to another process', (world: ReturnType<typeof computer>) => (world.children[0].own = false)],
+    ['another emulator answers under the name', (world: ReturnType<typeof computer>) => world.emulators.set('emulator-5600', 'somebody else')]
+  ])('gets no command any more once %s', async (_, lose) => {
+    const world = computer()
+    const mine = world.phone()
+    await mine.start()
+    const before = world.asked.length
+    lose(world)
+    for (const use of useOf(mine)) await expect(use()).rejects.toThrow()
+    await mine.stop()
+    expect(world.asked.slice(before)).toEqual([])
+  })
+
+  it('is not started as the fourth, also when two runs start together', async () => {
+    const world = computer({ others: 2, listedAfter: 20 })
+    const starts = await Promise.allSettled([world.phone('a1').start(), world.phone('b2').start()])
+    expect(starts.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
+    expect((starts[1] as PromiseRejectedResult).reason).toBeInstanceOf(Missing)
+    expect(world.children).toHaveLength(1)
+  })
+
+  it('makes room when something else started one meanwhile', async () => {
+    const world = computer({ others: 2, listedAfter: 20 })
+    const start = world.phone().start()
+    setTimeout(() => world.emulators.set('emulator-5570', 'somebody else'), 5)
+    await expect(start).rejects.toThrow(Missing)
+    expect(world.asked).toEqual([])
+  })
+})
+
+it('one bench at a time gets its turn', async () => {
+  const name = 'groups-bench-test-' + process.pid
+  const done = await turn(name, 1000)
+  await expect(turn(name, 300)).rejects.toThrow('no other bench is starting an emulator')
+  await done()
+  await (await turn(name, 1000))()
+})
+
+it('a port belongs to the process that listens on it', async () => {
+  const server = createServer()
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  const other = own('/usr/bin/sleep', ['30'], { log: () => {} })
+  expect(listens(process.pid, [port])).toBe(true)
+  expect(listens(process.pid, [port, 1])).toBe(false)
+  expect(listens(other.child.pid!, [port])).toBe(false)
+  await other.stop()
+  server.close()
+})
+
+describe('a run that is cut short', () => {
+  const soon = { longest: 10_000, cleanUp: {} }
+  let folder: string
+  beforeEach(() => (folder = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))))
+  afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+  it('installs nothing on an emulator that was still starting', async () => {
+    const world = computer({ booted: false })
+    const mine = world.phone()
+    const ending = new AbortController()
+    let commands = 0
+    const { error, trouble } = await session({
+      ...soon,
+      ending,
+      work: async () => {
+        setTimeout(() => ending.abort(new Failed('interrupted')), 30)
+        await mine.start()
+        await mine.install({ app: 'a.apk', keys: 'k.apk' })
+      },
+      cleanUp: { 'the emulator': () => ((commands = world.asked.length), mine.stop()) }
+    })
+    await sleep(30)
+    expect([error?.message, trouble, world.ended]).toEqual(['interrupted', [], ['emulator-5600']])
+    expect(world.asked.filter((command) => !command.includes('boot_completed'))).toEqual([])
+    expect(world.asked).toHaveLength(commands)
+  })
+
+  // The program is a real one that leaves a file, so the first row shows that the second could have seen it start.
+  it.each([
+    ['starts its server when nothing cuts it short', false],
+    ['starts no server late', true]
+  ])('%s', async (_, cut) => {
+    const binary = join(folder, 'server')
+    writeFileSync(binary, `#!/bin/sh\necho started > '${join(folder, 'started')}'\n`)
+    chmodSync(binary, 0o700)
+    const server = new Server({ binary, folder, log: () => {} })
+    Object.assign(server, { port: 1, address: '127.0.0.1:1' })
+    const ending = new AbortController()
+    const { error } = await session({
+      ...soon,
+      ending,
+      work: async () => {
+        if (cut) ending.abort(new Failed('interrupted'))
+        // A slow piece of work that knows nothing of the end.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        await server.start()
+      },
+      // Time to leave its file, had it started.
+      cleanUp: { 'the server': () => sleep(200).then(() => server.stop()) }
+    })
+    expect(error?.message).toBe(cut ? 'interrupted' : 'the server ended while starting')
+    expect(existsSync(join(folder, 'started'))).toBe(!cut)
+  })
+
+  it.each([
+    ['takes nothing down before its work has stopped', 1000, ['work', 'taken down'], []],
+    ['says when its work does not stop', 10, ['taken down'], ['a step went on after the run had ended']]
+  ])('%s', async (_, settle, order, trouble) => {
+    const seen: string[] = []
+    const ending = new AbortController()
+    const end = await session({
+      longest: 10_000,
+      ending,
+      settle,
+      work: async () => {
+        ending.abort(new Failed('interrupted'))
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        seen.push('work')
+      },
+      cleanUp: { all: async () => void seen.push('taken down') }
+    })
+    expect([seen, end.trouble]).toEqual([order, trouble])
+  })
+
+  it('ends by itself when it takes too long', async () => {
+    const { error } = await session({ longest: 20, work: () => sleep(60_000), cleanUp: {} })
+    expect(error?.message).toContain('the run took longer than')
+  })
+
+  it('still stops what it is stopping', async () => {
+    const child = own('/usr/bin/sleep', ['30'], { log: () => {} })
+    await cancellable(AbortSignal.abort(new Failed('interrupted')), () => child.stop())
+    expect(child.running()).toBe(false)
+  })
+})
+
+describe('the result', () => {
+  it('is no pass when something could not be taken down', async () => {
+    const { error, trouble } = await session({
+      longest: 10_000,
+      work: async () => {},
+      limit: 20,
+      cleanUp: { one: async () => {}, two: () => Promise.reject(new Error('it did not end')), three: () => new Promise(() => {}) }
+    })
+    expect(trouble).toEqual(['two: it did not end', 'three: did not stop within 0.02 s'])
+    expect(outcome({ error, trouble })).toMatchObject({ result: 'failed', cleanedUp: trouble })
+  })
+
+  it.each([
+    ['passed', {}],
+    ['failed', { error: new Failed('a message is missing') }],
+    ['failed', { fault: 'something broken on purpose' }],
+    ['not run', { error: new Missing('no emulator') }]
+  ])('is "%s" for %o', (result, ended) => {
+    expect(outcome({ trouble: [], ...ended })).toMatchObject({ result, cleanedUp: true })
+  })
+
+  it.each([
+    ['is fine when the desktop service was not running', 'mousse failed (1): MMS is not running.', undefined],
+    ['says when the desktop service did not stop', 'mousse failed (1): MMS stop timed out', 'MMS stop timed out']
+  ])('%s', async (_, said, problem) => {
+    const home = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+    const desktop = new Desktop({ home, log: () => {}, tools: { run: () => Promise.reject(new Error(said)) } })
+    desktop.app = own('/usr/bin/sleep', ['30'], { log: () => {} })
+    if (problem) await expect(desktop.stop()).rejects.toThrow(problem)
+    else await desktop.stop()
+    expect(desktop.app.running()).toBe(false)
+    rmSync(home, { recursive: true, force: true })
+  })
+})
+
+it('builds of different protocol commits do not run together', () => {
+  const pinned = { spaces: 'a'.repeat(64), net: 'b'.repeat(40) }
+  const same = { sources: pinned }
+  expect(disagreeing({ desktop: same, server: same, phone: same }, pinned)).toEqual([])
+  const builds = { desktop: same, server: { sources: { ...pinned, spaces: 'c'.repeat(64) } }, phone: {} }
+  expect(disagreeing(builds, pinned).join('\n')).toMatch(/^server has mousse-spaces cccccccccccc, not aaaaaaaaaaaa\nphone has mousse-spaces of an unknown commit/)
 })

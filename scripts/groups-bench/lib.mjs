@@ -1,5 +1,8 @@
-// What every part of the Groups bench shares: bounded waits, child processes that end with the run, and its two errors.
+// What every part of the Groups bench shares: its two errors, waits and programs that stop when the run is cut short,
+// and child processes that end with the run.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile, spawn } from 'node:child_process'
+import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { promisify } from 'node:util'
 
@@ -8,14 +11,36 @@ export class Missing extends Error {}
 /** The run happened and a check did not hold: exit status 1. */
 export class Failed extends Error {}
 
-export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const scope = new AsyncLocalStorage()
+
+/**
+ * Runs `act` so that `signal` cuts it short: from then on every wait and program below fails with the signal's reason,
+ * and nothing new starts, however deep inside `act` it is.
+ */
+export const cancellable = (signal, act) => scope.run(signal, act)
+/** Runs `act` to its end even when the run around it was cut short: for stopping things. */
+const uncut = (act) => scope.run(undefined, act)
+export const checkCancelled = () => scope.getStore()?.throwIfAborted()
 
 /** What `promise` gives, or undefined once `ms` passed. Leaves no timer behind to hold the process open. */
-export function within(promise, ms) {
-  let timer
-  const late = new Promise((resolve) => (timer = setTimeout(resolve, ms)))
-  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+export async function within(promise, ms) {
+  const signal = scope.getStore()
+  let timer, cut
+  try {
+    return await new Promise((resolve, reject) => {
+      Promise.resolve(promise).then(resolve, reject)
+      timer = setTimeout(resolve, ms)
+      cut = () => reject(signal.reason)
+      if (signal?.aborted) cut()
+      signal?.addEventListener('abort', cut)
+    })
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cut)
+  }
 }
+
+export const sleep = (ms) => within(new Promise(() => {}), ms)
 
 /**
  * Asks `probe` until it gives something other than undefined, for at most `ms`. A probe that throws `Failed` ends the
@@ -25,10 +50,12 @@ export async function until(what, ms, probe, every = 200) {
   const end = Date.now() + ms
   let last
   while (Date.now() < end) {
+    checkCancelled()
     try {
       const value = await probe()
       if (value !== undefined) return value
     } catch (error) {
+      checkCancelled()
       if (error instanceof Failed) throw error
       last = error
     }
@@ -40,11 +67,13 @@ export async function until(what, ms, probe, every = 200) {
 const execFileAsync = promisify(execFile)
 /** Runs a program to its end, with `input` on its standard input, and gives its output. */
 export async function run(program, args, { timeout = 60_000, input = '', ...options } = {}) {
+  checkCancelled()
   try {
-    const running = execFileAsync(program, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 64 << 20, ...options })
+    const running = execFileAsync(program, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 64 << 20, signal: scope.getStore(), ...options })
     running.child.stdin?.on('error', () => {}).end(input)
     return (await running).stdout
   } catch (error) {
+    checkCancelled()
     if (error.code === 'ENOENT') throw new Missing(`${program} was not found`)
     // Only the program's name and what it said: arguments can hold keys.
     const said = String(error.stderr ?? '').trim().split('\n').slice(-3).join(' ').slice(0, 400)
@@ -57,27 +86,64 @@ export const plainEnv = () => ({ PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' })
 
 /**
  * Starts a program that ends when the bench does, however the bench ends: the kernel kills it with its parent
- * (`setpriv --pdeathsig`). `log` gets its output.
+ * (`setpriv --pdeathsig`). `log` gets its output. The bench ends a program only through what this gives, never by a
+ * process number or name it found somewhere.
  */
 export function own(program, args, { log, stdio = ['ignore', 'pipe', 'pipe'], ...options }) {
+  checkCancelled()
   const child = spawn('/usr/bin/setpriv', ['--pdeathsig', 'KILL', '--', program, ...args], { stdio, ...options })
   child.on('error', (error) => log?.(`could not start: ${error.message}\n`))
   for (const stream of [child.stdout, child.stderr]) if (log) stream?.on('data', (data) => log(String(data)))
   const ended = new Promise((resolve) => child.once('close', resolve))
+  const running = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null
+  const exited = running() ? new Promise((resolve) => child.once('exit', () => resolve(true))) : true
   child.once('exit', (code, signal) => log?.(`\nended: ${signal ?? 'status ' + code}\n`))
   return {
     child,
     ended,
-    running: () => child.exitCode === null && child.signalCode === null,
-    /** Asks it to end, then ends it. */
-    async stop(ms = 5000) {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
-      if (await within(ended.then(() => true), ms)) return
-      child.kill('SIGKILL')
-      await within(ended, 2000)
-    }
+    running,
+    /** Asks it to end, then ends it. Fails if it still runs after that. */
+    stop: (ms = 5000) =>
+      uncut(async () => {
+        if (running()) child.kill('SIGTERM')
+        if (await within(exited, ms)) return
+        child.kill('SIGKILL')
+        if (!(await within(exited, 5000))) throw new Failed(`${program.split('/').at(-1)} did not end`)
+      })
   }
 }
+
+/** Whether the process `pid`, a child of the bench, is the one that listens on all these loopback ports. */
+export function listens(pid, ports) {
+  const sockets = new Map()
+  for (const row of readFileSync('/proc/net/tcp', 'utf8').trim().split('\n').slice(1)) {
+    const [, local, , state, , , , , , inode] = row.trim().split(/\s+/)
+    if (state === '0A' && local.startsWith('0100007F:')) sockets.set(parseInt(local.slice(9), 16), `socket:[${inode}]`)
+  }
+  const open = new Set(
+    readdirSync(`/proc/${pid}/fd`).map((fd) => {
+      try {
+        return readlinkSync(`/proc/${pid}/fd/${fd}`)
+      } catch {
+        // Closed meanwhile.
+        return ''
+      }
+    })
+  )
+  return ports.every((port) => open.has(sockets.get(port)))
+}
+
+/**
+ * Waits for its turn among every bench on this computer, and gives what ends the turn. It is a name only one process
+ * can hold, which the kernel frees when that process ends, so a killed bench never blocks the next.
+ */
+export const turn = (name, ms) =>
+  until('no other bench is starting an emulator', ms, () =>
+    new Promise((resolve, reject) => {
+      const holder = createServer().once('error', reject)
+      holder.listen('\0' + name, () => resolve(() => new Promise((done) => holder.close(done))))
+    })
+  )
 
 /** Whether nothing listens on a loopback port. */
 export const portFree = (port) =>

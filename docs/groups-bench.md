@@ -16,7 +16,19 @@ Mina has the desktop app and a second device. Jo has the phone app. The second d
 2. The phone app closes and the server stops. The desktop says it is reconnecting.
 3. The server starts again and the desktop connects by itself. Mina writes, the phone app starts and shows what it missed, and Jo writes back.
 
-After each message, every place must show exactly the messages sent so far: each once, in order, under its sender. Each message has its own number and the run's name in it. The report says how each step was seen:
+Each message has its own number and the run's name in it. A place that is checked must show exactly the messages sent so far: each once, in order, under its sender. Not every place is checked after every message:
+
+| After | Checked |
+|---|---|
+| Message 1, from the desktop | Desktop, phone |
+| Message 2, from the phone | Phone, desktop |
+| Message 3, from the second device | Desktop, phone, second device, server's files |
+| The server's stop | Server's files |
+| The server's restart | Server's files, desktop |
+| Message 4, from the desktop | Desktop, then the phone once its app has started again |
+| Message 5, from the phone | Desktop; two seconds later desktop, phone and second device; server's files once it has stopped |
+
+The report says how each step was seen:
 
 | `seenBy` | What was read |
 |---|---|
@@ -28,15 +40,15 @@ After each message, every place must show exactly the messages sent so far: each
 
 ## Prepare
 
-Once, and again whenever an app or a pin changed. A run refuses builds that changed since they were prepared.
+Once, and again whenever an app or a pin changed. A run refuses builds that changed since they were prepared. It also refuses a desktop app, server and phone app that are not all made of the Spaces and Net commits this checkout pins, which can happen when parts are built one at a time.
 
 You need:
 
 - Linux on x86-64 with KVM (`/dev/kvm`), `openssl`, `setpriv` (util-linux) and Rust.
 - An Android SDK with platform tools, the emulator, build tools, an NDK, a platform and one x86-64 virtual device (AVD). Set `ANDROID_HOME` if it is not in `~/Android/Sdk`. The bench was made with Android 15.
 - JDK 21, named by `JAVA_HOME`, and its debug key in `~/.android/debug.keystore`. Any Android debug build makes that key.
-- A checkout of [mousse-client](https://github.com/mousse-agent/mousse-client) with the same Spaces pin as this one.
-- 20 GB free for the builds, and 8 GB in the temporary folder.
+- A checkout of [mousse-client](https://github.com/mousse-agent/mousse-client) with the same Spaces and Net pins as this one.
+- 20 GB free where this checkout and your home folder are, and 8 GB in the temporary folder. `prepare` and `run` both check.
 
 ```sh
 npm ci                                  # here, and in the mousse-client checkout
@@ -51,7 +63,7 @@ This builds the desktop app in this checkout's `out/`, the phone app in its own 
 
 Each run leaves a folder in `.mousse-dev/groups-bench/runs`, named after its time and run:
 
-- `report.json`: `result` (`passed`, `failed` or `not run`), `problem`, the tested revisions with their hashes, every step with its time and what was seen, and the server's record at the last reading. `cleanedUp` is `true`, or says what did not end by itself. In a revision, `changed` means the checkout had uncommitted files.
+- `report.json`: `result` (`passed`, `failed` or `not run`), `problem`, the tested revisions with their hashes and the Spaces and Net commits in them, every step with its time and what was seen, and the server's record at the last reading. `cleanedUp` is `true`, or says what could not be taken down; a run like that never passes. In a revision, `changed` means the checkout had uncommitted files.
 - Pictures of both screens before the restart, while the server is away and at the end, or at the moment a check failed.
 - The logs of the server, the desktop app and the emulator. Keys, long secrets and your home folder's path are taken out.
 
@@ -68,9 +80,13 @@ If no check notices the fault, the run fails and says that.
 
 ## What it leaves alone
 
-Every run has its own temporary folder, server, keys, ports, Mousse home and emulator, and removes them at the end, also after Ctrl+C. The emulator starts read-only, so nothing is written to your AVD, and the bench installs and stops only on the one it started. It does not start one when three run already. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display.
+Every run has its own temporary folder, server, keys, ports, Mousse home and emulator. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display.
 
-If the bench itself is killed (`kill -9`), the server, the app and the emulator end with it, but its folder `groups-bench-<run>-…` stays in the temporary folder, and the desktop's background service may still run in it.
+- **The emulator** starts read-only, so nothing is written to your AVD. adb knows an emulator only by its port, which another one may take later. So before every command the bench checks that its own emulator still runs, that this very process is what listens on the port, and that it answers with the run's name. If not, no command goes out: nothing is installed, tapped, photographed or stopped.
+- **At most three emulators** run, everyone's counted. Benches that start together take turns to count and start. If another tool starts one at the same moment, the bench ends its own again.
+- **At the end**, also after a failure, Ctrl+C or 12 minutes, the run first stops its own work, so nothing more is installed or started. Then it ends the programs it started, each as its own child, and asks the background service in its own Mousse home to stop. It never looks for programs by name or folder, so a shell or log viewer you have open there stays. Every part has a time limit. If something does not end, the run fails, the report names it, and the folder stays for you to look at.
+
+If the bench itself is killed (`kill -9`), the server, the app and the emulator end with it, but its folder `groups-bench-<run>-…` stays in the temporary folder, and the service the desktop app started may still run in it.
 
 ## What it does not show
 

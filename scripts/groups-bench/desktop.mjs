@@ -2,10 +2,11 @@
 // chat shows out.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { Failed, own, plainEnv, run, until, within } from './lib.mjs'
+import { Failed, own, plainEnv, run, sleep, until, within } from './lib.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const electron = join(root, 'node_modules/electron/dist/electron')
+const cli = join(root, 'out/cli/index.js')
 
 // What the open chat shows, read from the page. Only rows a person can see count. A row names its sender when it starts
 // a run of theirs; `sender` is carried over the rest of the run, as a reader does. `waiting`: it shows the clock of a
@@ -27,7 +28,8 @@ const TRANSCRIPT = `(() => {
 
 export class Desktop {
   /** `home`: the run's own folder for this app. Nothing of the person's own Mousse is read or written. */
-  constructor({ home, log }) {
+  constructor({ home, log, tools = { run } }) {
+    this.tools = tools
     this.home = home
     this.data = join(home, 'mousse')
     this.log = log
@@ -46,14 +48,16 @@ export class Desktop {
     }
   }
 
-  service(command) {
-    return run(process.execPath, [join(root, 'out/cli/index.js'), 'service', command, '--home', this.data], { env: this.env, timeout: 45_000 })
-  }
-
   /** One start and stop of the app's service makes its profile. Gives the folder its Groups live in. */
   async makeProfile() {
-    await this.service('start')
-    await this.service('stop')
+    let said = ''
+    // In the foreground, so it is the bench's own child from its first moment on.
+    this.service = own(process.execPath, [cli, 'service', 'run', '--home', this.data], { env: this.env, log: (text) => ((said += text), this.log(text)) })
+    await until('the desktop service starts', 45_000, () => {
+      if (said.includes('MMS running')) return true
+      if (!this.service.running()) throw new Failed('the desktop service ended while starting')
+    })
+    await this.service.stop(10_000)
     const file = join(this.data, 'installation.json')
     if (!existsSync(file)) throw new Failed('the desktop service made no profile')
     const profile = JSON.parse(readFileSync(file, 'utf8')).profiles[0]
@@ -83,10 +87,11 @@ export class Desktop {
       this.waiting.get(reply.id)?.(reply)
       this.waiting.delete(reply.id)
     }
-    await new Promise((done, fail) => {
-      this.socket.onopen = done
+    const open = new Promise((done, fail) => {
+      this.socket.onopen = () => done(true)
       this.socket.onerror = () => fail(new Failed('the desktop window did not answer'))
     })
+    if (!(await within(open, 15_000))) throw new Failed('the desktop window did not answer')
     await this.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
     await until('the desktop window shows the app', 45_000, async () => (await this.js(`!!document.querySelector('#root')?.children.length`)) || undefined)
   }
@@ -170,8 +175,26 @@ export class Desktop {
 
   async stop() {
     this.socket?.close()
-    await this.app?.stop()
-    // The app leaves its service running on purpose, as it does for a person who closes the window.
-    if (existsSync(this.data)) await this.service('stop')
+    await this.service?.stop(10_000)
+    if (!this.app) return
+    await this.app.stop(10_000)
+    // The app leaves its service running on purpose, as it does for a person who closes the window. It is the only one
+    // that can hold this run's own home, and its command line asks that one to stop. An app cut off while it started
+    // may have a service that is not there to ask yet, so "not running" is asked twice.
+    if (!(await this.stopService())) {
+      await sleep(3000)
+      await this.stopService()
+    }
+  }
+
+  /** Whether there was a service to stop in this run's home. Fails when there is one and it does not stop. */
+  async stopService() {
+    try {
+      await this.tools.run(process.execPath, [cli, 'service', 'stop', '--home', this.data], { env: this.env, timeout: 45_000 })
+      return true
+    } catch (error) {
+      if (error.message.includes('MMS is not running.')) return false
+      throw error
+    }
   }
 }

@@ -2,7 +2,7 @@
 // Android's accessibility tree says is on screen out.
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { Failed, Missing, own, plainEnv, portFree, run, sleep, until, within } from './lib.mjs'
+import { Failed, listens, Missing, own, plainEnv, portFree, run, sleep, turn, until } from './lib.mjs'
 
 const APP = 'com.ryspa.mousse.client'
 const KEYS = 'com.ryspa.mousse.benchkeys'
@@ -49,45 +49,85 @@ export function readChat(nodes) {
 }
 
 export class Phone {
-  constructor({ sdk, avd, run: id, home, log }) {
-    Object.assign(this, { sdk, avd, home, log, id: 'groups-bench-' + id })
+  /** `tools`: what reaches the computer around it; the tests give their own. */
+  constructor({ sdk, avd, run: id, home, log, tools }) {
+    Object.assign(this, { sdk, avd, log, id: 'groups-bench-' + id })
+    this.tools = { run, own, listens, portFree, turn: () => turn('mousse-groups-bench-emulator', 120_000), every: 1000, ...tools }
     this.adbPath = join(sdk, 'platform-tools/adb')
-    this.env = { ...plainEnv(), HOME: process.env.HOME, ANDROID_SDK_ROOT: sdk, ANDROID_HOME: sdk, TMPDIR: home }
+    this.env = { ...plainEnv(), HOME: process.env.HOME, ANDROID_SDK_ROOT: sdk, ANDROID_HOME: sdk }
+    this.emulatorEnv = { ...this.env, TMPDIR: home }
+  }
+
+  /**
+   * Throws unless the emulator behind this name is the one this run started. adb's name for an emulator is only its
+   * port, which the next emulator may take. So this run's own child must still run, must itself be what listens there,
+   * and must answer with this run's name, before every single command.
+   */
+  async mine(serial) {
+    const { child, running } = this.process
+    const port = Number(serial.slice(9))
+    if (!running()) throw new Failed("this run's emulator has ended")
+    if (!this.tools.listens(child.pid, [port, port + 1])) throw new Error(`this run's emulator does not listen on port ${port}`)
+    const id = (await this.tools.run(this.adbPath, ['-s', serial, 'emu', 'avd', 'id'], { env: this.env, timeout: 5000 })).split('\n')[0].trim()
+    if (id !== this.id) throw new Failed(`${serial} is not this run's emulator`)
+    if (!running()) throw new Failed("this run's emulator has ended")
   }
 
   /** One command on this run's own emulator, and on no other. */
   async adb(args, options) {
-    if (!this.serial) throw new Error('no emulator was started')
-    return run(this.adbPath, ['-s', this.serial, ...args], { env: this.env, ...options })
+    if (!this.serial) throw new Error('this run has no emulator')
+    await this.mine(this.serial)
+    return this.tools.run(this.adbPath, ['-s', this.serial, ...args], { env: this.env, ...options })
   }
   shell(command, options) {
     return this.adb(['shell', command], options)
   }
 
-  async start() {
-    const listed = (await run(this.adbPath, ['devices'], { env: this.env })).match(/^emulator-\d+/gm) ?? []
-    if (listed.length >= MOST) throw new Missing(`${listed.length} emulators already run on this computer; at most ${MOST} may. Wait for one to end`)
-    // From a random place, so two runs that start together seldom want the same port. The emulator refuses a taken one.
-    const from = Math.floor(Math.random() * 40)
-    for (let i = 0; i < 40 && !this.serial; i++) {
-      const port = 5600 + ((from + i) % 40) * 2
-      if (!listed.includes('emulator-' + port) && (await portFree(port)) && (await portFree(port + 1))) this.serial = 'emulator-' + port
+  async listed() {
+    return (await this.tools.run(this.adbPath, ['devices'], { env: this.env })).match(/^emulator-\d+/gm) ?? []
+  }
+
+  /**
+   * Starts the emulator and gives its name in adb, which nothing may use before `mine` agreed. One bench at a time, until
+   * adb lists the new one: two that count at the same moment would both find room for the last.
+   */
+  async launch() {
+    const done = await this.tools.turn()
+    try {
+      const others = await this.listed()
+      if (others.length >= MOST) throw new Missing(`${others.length} emulators already run on this computer; at most ${MOST} may. Wait for one to end`)
+      const serial = await this.freeSerial(others)
+      this.process = this.tools.own(
+        join(this.sdk, 'emulator/emulator'),
+        // Read-only: whatever happens in it goes to a throwaway layer, never to the AVD. With Vulkan on, the emulator's
+        // software renderer crashes now and then.
+        ['-avd', this.avd, '-id', this.id, '-port', serial.slice(9), '-read-only', '-no-snapshot', '-no-window', '-no-audio', '-no-boot-anim', '-no-metrics', '-feature', '-Vulkan', '-gpu', 'swangle', '-memory', '2560'],
+        { env: this.emulatorEnv, log: this.log }
+      )
+      const now = await until('adb lists the emulator', 90_000, async () => {
+        if (!this.process.running()) throw new Failed('the emulator ended while starting')
+        const all = await this.listed()
+        return all.includes(serial) ? all : undefined
+      }, this.tools.every)
+      // Something other than a bench started one meanwhile. This run's own makes room.
+      if (now.length > MOST) throw new Missing(`${now.length} emulators run on this computer; at most ${MOST} may. Wait for one to end`)
+      return serial
+    } finally {
+      await done()
     }
-    if (!this.serial) throw new Missing('no free port for an emulator')
-    this.process = own(
-      join(this.sdk, 'emulator/emulator'),
-      // Read-only: whatever happens in it goes to a throwaway layer, never to the AVD. With Vulkan on, the emulator's
-      // software renderer crashes now and then.
-      ['-avd', this.avd, '-id', this.id, '-port', this.serial.slice(9), '-read-only', '-no-snapshot', '-no-window', '-no-audio', '-no-boot-anim', '-no-metrics', '-feature', '-Vulkan', '-gpu', 'swangle', '-memory', '2560'],
-      { env: this.env, log: this.log }
-    )
-    await until('the emulator starts', 240_000, async () => {
-      if (!this.process.running()) throw new Failed('the emulator ended while starting')
-      return (await this.shell('getprop sys.boot_completed', { timeout: 5000 })).trim() === '1' || undefined
-    }, 1000)
-    // Before anything is installed or removed: this is the emulator started above.
-    const answered = (await this.adb(['emu', 'avd', 'id'])).split('\n')[0].trim()
-    if (answered !== this.id) throw new Failed(`${this.serial} is not this run's emulator`)
+  }
+
+  async freeSerial(taken) {
+    for (let port = 5600; port < 5680; port += 2)
+      if (!taken.includes('emulator-' + port) && (await this.tools.portFree(port)) && (await this.tools.portFree(port + 1))) return 'emulator-' + port
+    throw new Missing('no free port for an emulator')
+  }
+
+  async start() {
+    const serial = await this.launch()
+    await until('the emulator answers', 60_000, async () => (await this.mine(serial), true), this.tools.every)
+    this.serial = serial
+    await until('Android starts', 240_000, async () => (await this.shell('getprop sys.boot_completed', { timeout: 5000 })).trim() === '1' || undefined, this.tools.every)
     for (const scale of ['window_animation_scale', 'transition_animation_scale', 'animator_duration_scale']) await this.shell(`settings put global ${scale} 0`)
     // A slow computer makes Android's own screens late; its "isn't responding" question must not cover the app.
     await this.shell('settings put global hide_error_dialogs 1; settings put secure show_ime_with_hard_keyboard 0; svc power stayon true; wm dismiss-keyguard')
@@ -176,11 +216,9 @@ export class Phone {
     return log.includes(APP) ? log : ''
   }
 
+  /** Ends the emulator this run started, as its parent and never through adb: a name there may be another's by now. */
   async stop() {
-    if (!this.process) return
-    const asked = this.process.running() && (await this.adb(['emu', 'kill'], { timeout: 5000 }).then(() => true, () => false))
-    if (asked) await within(this.process.ended, 20_000)
-    await this.process.stop()
+    await this.process?.stop(20_000)
   }
 }
 
