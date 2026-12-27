@@ -38,17 +38,24 @@
       "machine": "pc-0db3bc",
       "branch": "issue-4267-desktop-send",
       "paths": [
+        "CHANGELOG.md",
         "native/spaces-client/SPACES_COMMIT",
-        "src/shared/groups.ts",
-        "src/mms/groups/validation.ts",
         "src/mms/groups/GroupService.ts",
+        "src/mms/groups/messageCache.ts",
+        "src/mms/groups/validation.ts",
         "src/renderer/stores/groupOutbox.ts",
         "src/renderer/stores/profileGroups.ts",
+        "src/shared/groups.ts",
+        "tests/mms/groups/messageCache.test.ts",
+        "tests/mms/groups/realClient.test.ts",
+        "tests/mms/groups/validation.test.ts",
         "tests/renderer/groupOutbox.test.ts",
-        "tests/mms/groups/validation.test.ts"
+        "tests/renderer/groupsWorkspace.test.ts",
+        "docs/group-chats.md",
+        "docs/groups-bench.md"
       ],
       "claimedAt": "2026-12-27T14:32:04.852Z",
-      "expiresAt": "2026-12-27T16:43:02.450Z"
+      "expiresAt": "2026-12-27T16:46:29.419Z"
     },
     {
       "task": "mcp-delete-bot-made",
