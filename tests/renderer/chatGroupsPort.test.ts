@@ -100,6 +100,25 @@ describe('chat Group join adapter', () => {
     await expect(join['groups.join']({ opId: 'op', candidateId, displayName: 'Jo' })).resolves.toMatchObject({ state: 'pending' })
   })
 
+  it('cannot submit a discarded preview, even when confirmation finishes after Back', async () => {
+    const ready = Promise.withResolvers<{ state: 'ready' }>()
+    const call = async (method: string) => {
+      if (method === 'groups.join.preview') return { kind: 'managed', expires: 99 }
+      if (method === 'groups.join.cancel') return { state: 'cancelled', operationId: 'op' }
+      return { state: 'pending', operationId: 'op' }
+    }
+    const join = chatGroupJoin('chat:p', call as never, () => ({ 'groups.prepare': () => ready.promise }) as never)
+    const operationId = 'op'
+    const { candidateId } = await join['groups.connect']({
+      intent: 'join', locator: 'invitation', operationId, codeHandle: join.protectInput(locator)
+    })
+    const confirm = join['groups.confirm']({ operationId, candidateId, decision: 'connect' })
+    await join['groups.cancel']({ operationId })
+    ready.resolve({ state: 'ready' })
+    await confirm
+    await expect(join['groups.join']({ opId: operationId, candidateId, displayName: 'Jo' })).rejects.toBeTruthy()
+  })
+
   it('shows the client’s server origin as the host the review expects', async () => {
     for (const [origin, host] of [
       ['https://spaces.example:8443', 'spaces.example:8443'],
@@ -154,7 +173,7 @@ describe('chat Group join adapter', () => {
       operationId: 'op', candidateId, state: 'ready'
     })
     expect(codes).toEqual(['PLUS-CODE'])
-    expect(plus['groups.confirm']).toHaveBeenCalledWith({ operationId: 'op', decision: 'sign_in', codeHandle: 'h1' })
+    expect(plus['groups.confirm'].mock.calls[0][0]).toEqual({ operationId: 'op', decision: 'sign_in', codeHandle: 'h1' })
     await expect(join['groups.join']({ opId: 'op', candidateId, displayName: 'Jo' })).resolves.toMatchObject({ state: 'pending' })
     expect(call).toHaveBeenCalledWith('groups.join', { operationId: 'op', locator, displayName: 'Jo' })
     await expect(join['groups.status']({ operationId: 'op', candidateId })).resolves.toEqual({ operationId: 'op', candidateId, state: 'retry' })

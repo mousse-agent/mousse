@@ -1,6 +1,10 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
+import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { Server, Users } from '../../lib/icons'
+import { useGroupsNetworking } from '../../stores/groupsNetworking'
 import { type JoinSession, useGroupsStore, validName } from '../../stores/groupsStore'
+import { linkResultText } from '../netEngine/plusRows'
+import { plusWhenOn, startPlusSignIn } from '../netEngine/usePlusAccount'
 import { GroupFact, GroupPane } from './GroupPane'
 import { useGroupJoin } from './useGroupJoin'
 import '../../styles/groups.css'
@@ -14,10 +18,56 @@ const titles = {
   finished: 'Could not join Group'
 }
 
+/** No client profile yet: sign in before asking for anything the client needs to preview. */
+export function StartHostedJoin({ signedIn, engine }: { signedIn: boolean; engine?: NetEngineStatus }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  const signIn = async () => {
+    setBusy(true)
+    setError(false)
+    try {
+      await startPlusSignIn()
+    } catch {
+      setError(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (signedIn) {
+    return (
+      <GroupPane title={titles.finished} footer={null}>
+        <p role="alert">Joining isn’t available yet. Check your connection and restart Mousse.</p>
+      </GroupPane>
+    )
+  }
+  const failure = error ? 'Sign-in unavailable. Try again.' : linkResultText(engine?.plus?.linkResult)
+  return (
+    <GroupPane
+      title={titles.signIn}
+      footer={
+        <button className="settings-btn ui-btn-primary" disabled={busy} onClick={() => void signIn()}>
+          Continue in browser
+        </button>
+      }
+    >
+      <p>Sign in to link this device to your account. Then you can review your invitation.</p>
+      {engine?.plus?.link && <p role="status">Finish signing in to continue.</p>}
+      {failure && <p role="alert">{failure}</p>}
+    </GroupPane>
+  )
+}
+
 /** The Join side of the Create or join dialog. */
-export function GroupJoinPane({ session, close }: { session: JoinSession; close: () => void }) {
-  const flow = useGroupJoin(session, close)
+export function GroupJoinPane({ session, close, shown, engine }: {
+  session: JoinSession
+  close: () => void
+  shown: boolean
+  engine?: NetEngineStatus
+}) {
+  const flow = useGroupJoin(session, close, shown, engine)
   const { step, busy, input, preview, pending, error } = flow
+  const turnOn = preview?.kind === 'managed' && plusWhenOn(engine)
+  const turning = useGroupsNetworking((s) => s.busy)
   const online = useGroupsStore((s) => s.online)
   const [name, setName] = useState('')
   const [now, setNow] = useState(Date.now)
@@ -145,13 +195,17 @@ export function GroupJoinPane({ session, close }: { session: JoinSession; close:
       footer={
         <>
           {step === 'paste' && action('Review invitation', flow.review)}
-          {step === 'review' && action('Continue', () => flow.confirm())}
+          {step === 'review' && action(
+            turnOn ? 'Turn on networking' : 'Continue',
+            () => flow.confirm(),
+            disabled || (preview?.kind === 'managed' && turning)
+          )}
           {step === 'signIn' && (
             <>
               <button
                 className="settings-btn"
                 disabled={disabled}
-                onClick={() => flow.confirm(true)}
+                onClick={() => flow.confirm('code')}
               >
                 Use code
               </button>
@@ -202,10 +256,15 @@ export function GroupJoinPane({ session, close }: { session: JoinSession; close:
             </p>
           )}
           {readers}
-          <p>Continue to contact {preview.kind === 'managed' ? 'Mousse' : 'this server'}.</p>
+          {turnOn ? (
+            <p>Turn on networking to contact Mousse. Devices you paired can then reach this computer too.</p>
+          ) : (
+            <p>Continue to contact {preview.kind === 'managed' ? 'Mousse' : 'this server'}.</p>
+          )}
         </>
       )}
-      {step === 'signIn' && secret('Paste code', () => flow.confirm(true))}
+      {flow.waiting && <p role="status">Finish signing in to continue.</p>}
+      {step === 'signIn' && secret('Paste code', () => flow.confirm('code'))}
       {step === 'name' && (
         <>
           <label>

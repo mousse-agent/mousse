@@ -1327,6 +1327,7 @@ export function profileGroups(profile: string) {
   // Offer exactly what the client advertised. An older client or service (no `groups.capabilities`) offers none.
   function attachCapabilities(capabilities: readonly string[]) {
     const has = (method: string) => capabilities.includes(method)
+    watchable = has('groups.watch')
     const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter((method) => has(CHAT_EDIT_OPS[method])))
     // Removing a bot affects other people: only where a lost answer can be read back.
     if (!has('groups.commands.status')) edits.delete('groups.bots')
@@ -1409,7 +1410,6 @@ export function profileGroups(profile: string) {
       }
       const listed: string[] = Array.isArray(advertised?.capabilities) ? advertised.capabilities : []
       attachCapabilities(listed)
-      watchable = listed.includes('groups.watch')
       first = waited ? undefined : page
       await state().connect(profile, port)
     } catch {
@@ -1494,6 +1494,13 @@ export function profileGroups(profile: string) {
       if (next === hostedKey) return void (waiting && state().refresh())
       if (state().chat === chat) {
         const changed = !!next && !!accountKey && next !== accountKey
+        // With no chat profile yet MMS can provision one only after sign-in. Read the new client's
+        // advertised methods before reconnecting, leaving an existing applicant and its preview intact.
+        if (changed && hosted.linked && !port.join) {
+          const offered = await call('groups.capabilities', {}).catch(() => undefined)
+          if (again || token !== generation || !current() || state().chat !== chat) return
+          if (Array.isArray(offered?.capabilities) && offered.capabilities.length) attachCapabilities(offered.capabilities)
+        }
         attachCreation(hosted)
         // Only another account reads everything again. A helper that comes or goes just adds or removes creation: it
         // restarts by itself, and that says nothing about the Groups shown.

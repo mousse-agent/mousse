@@ -441,6 +441,8 @@ const canInvite = (group: GroupSummary) =>
 
 export type JoinSession = {
   port: GroupJoinAdapter
+  /** Only the open invitation that asked to sign in may cross the signed-out → signed-in reconnect. */
+  signingIn?: () => boolean
   current(): boolean
   online(): boolean
 }
@@ -1193,17 +1195,24 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       // Check the previous attachment before clear() retires its callbacks.
       // current() compares the applicant and its captured trust scope, even
       // when the adapter rotates that scope in place.
-      const pendingJoin = port === api && get().join?.current() ? get().pendingJoin : null
+      const previous = port === api && get().join?.current() ? get().join : null
+      const pendingJoin = previous ? get().pendingJoin : null
+      const resume =
+        !pendingJoin &&
+        get().creation?.port.signedIn === false &&
+        creation?.port.signedIn === true &&
+        previous?.signingIn?.()
       clear()
       const owner = session
       const applicant = port?.join
       const scope = applicant?.recoveryScope
-      const join =
-        port && applicant && scope
+      const join: JoinSession | null = resume
+        ? previous
+        : port && applicant && scope
           ? {
               port: applicant,
               current: () =>
-                owner === session && port.join === applicant && applicant.recoveryScope === scope,
+                get().join === join && port.join === applicant && applicant.recoveryScope === scope,
               online: () => port.online()
             }
           : null

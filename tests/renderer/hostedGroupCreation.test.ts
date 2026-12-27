@@ -3,7 +3,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
-import { GROUP_CHAT_METHODS, type HostedGroupsState } from '../../src/shared/groups'
+import { atlas } from '../fixtures/groups/atlas'
+import { exampleInvite } from '../fixtures/groups/join'
+import { GROUP_CHAT_METHODS, GROUP_SERVER_METHODS, type HostedGroupsState } from '../../src/shared/groups'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ MarkdownPreview: () => null }))
@@ -241,9 +243,215 @@ function freshProfile(enable: 'on' | 'refused' | 'slow' = 'on') {
 
 const field = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
 const press = async (label: string) => {
-  await act(async () => [...host.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === label)!.click())
+  await act(async () => [...host.querySelectorAll('button')].find((b) => !b.closest('[hidden]') && (b.getAttribute('aria-label') ?? b.textContent) === label)!.click())
   await act(async () => undefined)
 }
+
+// A client with offline previews, a private server only, or no client profile until the first sign-in.
+// The account change can precede the sign-in reply, come after its wait, or belong to another action.
+async function applicant(start: 'off' | 'on' | 'private' | 'blank') {
+  const fresh = freshProfile()
+  const api = atlas()
+  api.group.role = 'member'
+  api.group.myMemberId = 'jo'
+  const expires = Date.now() + 3600_000
+  const sent: unknown[] = []
+  let available = start === 'on'
+  let account = ''
+  let attempts = 0
+  let link: string | undefined
+  let preparing: Promise<void> | undefined
+  const code = Promise.withResolvers<void>()
+  if (available) await fresh.turnOn()
+  await mount(state(false), async (method, input) => {
+    const { operationId } = input as { operationId: string }
+    if (method === 'groups.list' && start !== 'blank') return { groups: [] }
+    if (method === 'groups.hosted.state') return { ...state(available), linked: !!account, recoveryScope: account || 'out' }
+    if (method === 'groups.capabilities') return {
+      capabilities: start === 'blank' && !account ? [] :
+        [...GROUP_CHAT_METHODS, ...CHAT_JOIN_METHODS, ...(start === 'private' ? GROUP_SERVER_METHODS : [])]
+    }
+    if (method === 'groups.join.preview') return { kind: 'managed', expires }
+    if (method === 'netEngine.status' && link) {
+      const plus = link === 'denied'
+        ? { state: 'unlinked', linkResult: 'denied' }
+        : { state: 'linking', link: { userCode: link, expiresAt: Date.now() / 1000 + 600 } }
+      return { on: true, enabled: true, helper: { state: 'running' }, plus: { ...plus, configured: true } }
+    }
+    if (method === 'groups.hosted.prepare') {
+      await preparing
+      return { state: account ? 'ready' : 'sign_in' }
+    }
+    if (method === 'netEngine.plus.signIn' || method === 'netEngine.plus.code') {
+      attempts++
+      if (method === 'netEngine.plus.code') await code.promise
+      return {}
+    }
+    if (method === 'groups.join') {
+      sent.push(input)
+      return { state: 'pending', operationId, comparison: 'a'.repeat(12), expires }
+    }
+    if (method === 'groups.join.status') return { state: 'joined', operationId, groupId: 'atlas', memberId: 'jo' }
+    if (method === 'groups.info') return api.group
+    if (method === 'groups.channels.info') return api['groups.channels.info']({ groupId: 'atlas', channelId: 'general' })
+    if (method === 'netEngine.enable' && start !== 'private') available = true
+    return fresh.answer(method, input)
+  })
+  await press('Create or Join')
+  if (start === 'on' || start === 'private') await press('Join a Group')
+  return {
+    enabled: fresh.enabled,
+    sent,
+    attempts: () => attempts,
+    answerCode: code.resolve,
+    hold: (wait: Promise<void>) => { preparing = wait },
+    linking: (next: string) => {
+      link = next
+      return fire('engine')
+    },
+    changed: async (who = '') => {
+      available = true
+      account = who
+      link = undefined
+      await fire('engine')
+    }
+  }
+}
+
+async function reviewHosted(invitation = exampleInvite) {
+  field('Group invitation')!.value = invitation
+  await press('Review invitation')
+  expect(host.textContent).toContain('Hosted by Mousse')
+  expect(host.innerHTML).not.toContain(invitation)
+}
+
+it.each(['off', 'private'] as const)('reviews a hosted invitation offline and waits specifically for Plus, starting %s', async (start) => {
+  const profile = await applicant(start)
+  await reviewHosted()
+  expect(profile.enabled).toEqual([])
+  expect(host.querySelector('.group-join')?.textContent).toContain('Turn on networking')
+  await press('Turn on networking')
+  expect(profile.enabled).toEqual([{ leaveBridge: true }])
+  if (start === 'private') {
+    expect(field('Paste code')).toBeNull()
+    await profile.changed()
+  }
+  expect(field('Paste code')).toBeTruthy()
+  expect(profile.attempts()).toBe(0)
+  await press('Continue in browser')
+  await profile.changed('jo')
+  expect(field('Display name')).toBeTruthy()
+  expect(profile.sent).toEqual([])
+  await act(async () => {
+    const input = field('Display name')!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Jo')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await press('Join')
+  expect(host.textContent).toContain('Waiting for approval')
+  expect(host.textContent).toContain('a'.repeat(12))
+  await press('Check status')
+  expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'general' })
+  expect(profile.sent).toEqual([expect.objectContaining({ displayName: 'Jo', locator: exampleInvite })])
+})
+
+it('leaves a different hosted invitation usable after Back while waiting for Plus', async () => {
+  const profile = await applicant('private')
+  await reviewHosted()
+  await press('Turn on networking')
+  await press('Back')
+  await reviewHosted(exampleInvite + '2')
+  const next = host.querySelector<HTMLButtonElement>('.group-join footer button')!
+  expect(next.disabled).toBe(false)
+  await profile.changed()
+  expect(field('Paste code')).toBeNull()
+  await press('Continue')
+  expect(field('Paste code')).toBeTruthy()
+})
+
+it('keeps a hosted invitation when using a code reconnects the profile before confirmation returns', async () => {
+  const profile = await applicant('on')
+  await reviewHosted()
+  await press('Continue')
+  field('Paste code')!.value = 'example'
+  await press('Use code')
+  await profile.changed('jo')
+  await act(async () => profile.answerCode())
+  expect(field('Display name')).toBeTruthy()
+  expect(profile.attempts()).toBe(1)
+  expect(profile.sent).toEqual([])
+})
+
+it('keeps a hosted invitation through a requested browser sign-in that outlasts the initial wait', async () => {
+  const profile = await applicant('on')
+  await reviewHosted()
+  await press('Continue')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await press('Continue in browser')
+    await act(async () => void (await vi.advanceTimersByTimeAsync(12_000)))
+    expect(field('Paste code')).toBeTruthy()
+    await profile.changed('jo')
+    expect(field('Display name')).toBeTruthy()
+    expect(profile.attempts()).toBe(1)
+    expect(profile.sent).toEqual([])
+    await profile.changed('different')
+    expect(host.querySelector('[role="dialog"]')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('does not start a requested browser sign-in after Back during preparation', async () => {
+  const profile = await applicant('on')
+  await reviewHosted()
+  await press('Continue')
+  const prepared = Promise.withResolvers<void>()
+  profile.hold(prepared.promise)
+  await press('Continue in browser')
+  await press('Back')
+  await act(async () => prepared.resolve())
+  expect(profile.attempts()).toBe(0)
+  expect(field('Group invitation')).toBeTruthy()
+})
+
+it.each(['no request', 'different invitation', 'closed', 'Create', 'denied', 'replacement', 'profile', 'scope'] as const)('never continues another sign-in after %s', async (when) => {
+  const profile = await applicant('on')
+  await reviewHosted()
+  await press('Continue')
+  if (when !== 'no request') await press('Continue in browser')
+  if (when === 'denied' || when === 'replacement') {
+    await profile.linking('original')
+    await profile.linking(when)
+  }
+  if (when === 'profile') act(() => useChatsStore.getState().activate('other'))
+  if (when === 'scope') Object.assign(useGroupsStore.getState().join!.port, { recoveryScope: 'other' })
+  if (when === 'different invitation') {
+    await press('Back')
+    await reviewHosted(exampleInvite + '2')
+    await press('Continue')
+  } else if (when === 'closed') await press('Close')
+  else if (when === 'Create') await press('Create a Group')
+  await profile.changed('different')
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(profile.sent).toEqual([])
+})
+
+it('gets the first Group profile at sign-in before asking for an invitation', async () => {
+  const profile = await applicant('blank')
+  expect(profile.enabled).toEqual([])
+  await press('Turn on networking')
+  expect(host.textContent).toContain('Join a Group')
+  await press('Join a Group')
+  expect(field('Group invitation')).toBeNull()
+  await press('Continue in browser')
+  await profile.changed('jo')
+  expect(field('Group invitation')).toBeTruthy()
+  await reviewHosted()
+  await press('Continue')
+  expect(field('Display name')).toBeTruthy()
+  expect(profile.sent).toEqual([])
+})
 
 it('with networking off, + asks first, turns on networking alone, then goes on to creating', async () => {
   const fresh = freshProfile()

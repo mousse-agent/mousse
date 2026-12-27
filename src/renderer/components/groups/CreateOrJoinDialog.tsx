@@ -8,7 +8,7 @@ import { plusAllowed } from '../netEngine/usePlusAccount'
 import { Modal } from '../ui/Modal'
 import { PillTabs } from '../ui/PillTabs'
 import { GroupCreationPane } from './GroupCreationDialog'
-import { GroupJoinPane } from './GroupJoinDialog'
+import { GroupJoinPane, StartHostedJoin } from './GroupJoinDialog'
 import { GroupPane } from './GroupPane'
 import '../../styles/threads-sidebar.css'
 import '../../styles/groups.css'
@@ -82,19 +82,27 @@ export function CreateOrJoinDialog() {
   // the answer can come after the tab was changed.
   const leaveJoin = () => (onScreen.current === 'join' ? close() : setJoining((now) => again(now)))
 
+  // Before the first sign-in there may be no chat profile to preview invitations. MMS provisions one at sign-in.
+  const setup = !join && (creation?.port.signedIn === false ||
+    (side === 'join' && !joining.session && creation?.port.signedIn === true))
   // The side on screen ends with the connection it was opened on: another one, or none, closes the dialog.
   const expired =
     side === 'create'
       ? creating.session
         ? creation !== creating.session
         : !creation && !networkingOffered
-      : !join || join !== joining.session
+      : joining.session
+        ? join !== joining.session
+        : !join && !setup
   useEffect(() => {
     if (expired) close()
   }, [expired])
   // The other side only starts over, and leaves what is on screen alone. So does Create once networking brings it.
   if (!expired && creation !== creating.session) setCreating(again(creating, creation))
-  if (!expired && join !== joining.session) setJoining(again(joining, join))
+  if (!expired && join !== joining.session) {
+    if (side === 'join' && join) goOn.current = true
+    setJoining(again(joining, join))
+  }
 
   // A click on a tab goes on into its form, and so does turning networking on. The arrow keys stay on the tabs.
   const canCreate = !!creation
@@ -102,10 +110,10 @@ export function CreateOrJoinDialog() {
     if (!goOn.current) return
     goOn.current = false
     sides.current?.querySelector<HTMLElement>(':scope > :not([hidden]) input:not(:disabled)')?.focus()
-  }, [side, canCreate])
+  }, [side, canCreate, join])
 
   if (expired) return null
-  const both = !!join && (!!creation || networkingOffered)
+  const both = setup || (!!join && (!!creation || networkingOffered))
   const panel = (id: Side) => ({
     id: `group-entry-${id}-panel`,
     hidden: side !== id,
@@ -164,9 +172,13 @@ export function CreateOrJoinDialog() {
             )}
           </div>
         )}
-        {join && (
+        {(join || setup) && (
           <div className="group-join" {...panel('join')}>
-            <GroupJoinPane key={joining.round} session={join} close={leaveJoin} />
+            {join ? (
+              <GroupJoinPane key={joining.round} session={join} close={leaveJoin} shown={side === 'join'} engine={engine} />
+            ) : (
+              <StartHostedJoin signedIn={!!creation?.port.signedIn} engine={engine} />
+            )}
           </div>
         )}
       </div>

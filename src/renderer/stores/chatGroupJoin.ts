@@ -1,4 +1,5 @@
-import type { GroupCalls, GroupCreationAdapter, GroupJoinAdapter, JoinResult, Prepared } from '../../shared/groups'
+import type { GroupCalls, GroupJoinAdapter, JoinResult, Prepared } from '../../shared/groups'
+import type { HostedAdapter } from './hostedGroupCreation'
 
 type JoinMethod = 'groups.join.preview' | 'groups.join' | 'groups.join.status' | 'groups.join.cancel'
 type Call = <M extends JoinMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>
@@ -43,16 +44,20 @@ export function chatGroupJoin(
   scope: string,
   call: Call,
   /** The Mousse Plus adapter, when this profile offers hosted Groups: a Plus invitation signs in through it first. */
-  hosted: () => GroupCreationAdapter | undefined = () => undefined
+  hosted: () => HostedAdapter | undefined = () => undefined
 ): GroupJoinAdapter {
   const handles = new Map<string, string>()
-  // A previewed locator. `operationId` binds it once the person confirms the reviewed destination.
-  const candidates = new Map<string, { locator: string; managed: boolean; operationId?: string }>()
+  // Bind each local preview to its operation before parsing, so Back can retire even an unfinished preview.
+  const candidates = new Map<string, { candidateId: string; locator: string; managed: boolean; ready: boolean }>()
   // Each submitted operation keeps the candidate it was bound to: status never trusts the caller's.
   const operations = new Map<string, string>()
   // The child's answer for one operation, with the candidate the window bound to it.
   const result = (candidateId: string, value: GroupCalls['groups.join'][1]): JoinResult => {
     const binding = { operationId: value.operationId, candidateId }
+    // Terminal receipts need only their IDs for later status reads. Only a retry can need the locator again.
+    if (value.state === 'failed' || value.state === 'cancelled' || value.state === 'joined') {
+      if (candidates.get(value.operationId)?.candidateId === candidateId) candidates.delete(value.operationId)
+    }
     switch (value.state) {
       case 'pending':
         return { ...binding, state: 'pending', comparison: value.comparison, expires: value.expires }
@@ -90,29 +95,36 @@ export function chatGroupJoin(
       handles.set(handle, value)
       return handle
     },
-    async 'groups.connect'({ codeHandle }) {
+    async 'groups.connect'({ codeHandle, operationId }) {
       const locator = handles.get(codeHandle)
       handles.delete(codeHandle)
-      if (!locator) throw fail()
-      const preview = await call('groups.join.preview', { locator })
+      if (!locator || candidates.has(operationId)) throw fail()
       const candidateId = random()
-      if (preview.kind === 'managed') {
-        candidates.set(candidateId, { locator, managed: true })
-        return { candidateId, expires: preview.expires, kind: 'managed' }
+      const candidate = { candidateId, locator, managed: false, ready: false }
+      candidates.set(operationId, candidate)
+      try {
+        const preview = await call('groups.join.preview', { locator })
+        if (candidates.get(operationId) !== candidate) throw fail()
+        if (preview.kind === 'managed') {
+          candidate.managed = true
+          return { candidateId, expires: preview.expires, kind: 'managed' }
+        }
+        const host = serverHost(preview.host)
+        return { candidateId, expires: preview.expires, kind: 'standalone', host, fingerprint: preview.fingerprint }
+      } catch (error) {
+        if (candidates.get(operationId) === candidate) candidates.delete(operationId)
+        throw error
       }
-      const host = serverHost(preview.host)
-      candidates.set(candidateId, { locator, managed: false })
-      return { candidateId, expires: preview.expires, kind: 'standalone', host, fingerprint: preview.fingerprint }
     },
     // A standalone server needs no sign-in. A Mousse Plus invitation needs this profile signed in to Plus.
     async 'groups.confirm'(input) {
       const { operationId, candidateId, decision } = input
-      const candidate = candidates.get(candidateId)
+      const candidate = candidates.get(operationId)
       const refused = { operationId, candidateId, state: 'failed' as const, errorCode: 'unsupported' }
-      if (!candidate || (candidate.operationId !== undefined && candidate.operationId !== operationId)) return refused
+      if (!candidate || candidate.candidateId !== candidateId) return refused
       if (!candidate.managed) {
         if (decision !== 'connect') return refused
-        candidate.operationId = operationId
+        candidate.ready = true
         return { operationId, candidateId, state: 'ready' }
       }
       const adapter = hosted()
@@ -123,20 +135,24 @@ export function chatGroupJoin(
         const code = input.codeHandle === undefined ? undefined : handles.get(input.codeHandle)
         if (input.codeHandle !== undefined) handles.delete(input.codeHandle)
         if (input.codeHandle !== undefined && !code) throw fail()
-        prepared = await adapter['groups.confirm']({
-          operationId,
-          decision: 'sign_in',
-          ...(code ? { codeHandle: adapter.protectInput(code) } : {})
-        })
+        prepared = await adapter['groups.confirm'](
+          {
+            operationId,
+            decision: 'sign_in',
+            ...(code ? { codeHandle: adapter.protectInput(code) } : {})
+          },
+          () => candidates.get(operationId) === candidate && hosted() === adapter
+        )
       }
+      if (candidates.get(operationId) !== candidate) return refused
       const answer = plus(operationId, candidateId, prepared)
-      if (answer.state === 'ready') candidate.operationId = operationId
+      if (answer.state === 'ready') candidate.ready = true
       return answer
     },
     // Only a confirmed candidate, and only under the operation it was confirmed for.
     async 'groups.join'({ opId, candidateId, displayName }) {
-      const candidate = candidates.get(candidateId)
-      if (!candidate || candidate.operationId !== opId) throw fail()
+      const candidate = candidates.get(opId)
+      if (!candidate?.ready || candidate.candidateId !== candidateId) throw fail()
       const bound = operations.get(opId)
       if (bound !== undefined && bound !== candidateId) throw fail()
       operations.set(opId, candidateId)
@@ -145,8 +161,10 @@ export function chatGroupJoin(
         return result(candidateId, await call('groups.join', { operationId: opId, locator, displayName }))
       } catch (error) {
         // Already a member through another invitation: say so instead of a generic failure.
-        if (codeOf(error) === 'existing')
+        if (codeOf(error) === 'existing') {
+          candidates.delete(opId)
           return { operationId: opId, candidateId, state: 'failed', errorCode: 'existing' }
+        }
         throw error
       }
     },
@@ -162,11 +180,15 @@ export function chatGroupJoin(
       }
     },
     async 'groups.cancel'({ operationId }) {
+      // A dismissed preview never sent an application. Release its locator locally, without a server call.
+      if (!operations.has(operationId)) {
+        candidates.delete(operationId)
+        return { state: 'cancelled', operationId }
+      }
       const value = await call('groups.join.cancel', { operationId })
-      // Nothing is held on the server: there is nothing left to withdraw.
-      if (value.state === 'retry') return { state: 'cancelled', operationId }
       // An approval that committed first is not a withdrawal: let status report the join.
-      if (value.state !== 'cancelled') throw fail()
+      if (value.state !== 'cancelled' && value.state !== 'retry') throw fail()
+      candidates.delete(operationId)
       return { state: 'cancelled', operationId }
     }
   }
