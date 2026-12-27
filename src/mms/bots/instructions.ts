@@ -13,7 +13,7 @@ import { PULL_REQUEST_LINK_RULE } from '../../shared/pullRequests'
  * tool catalogue carries its own guidance (`BOT_CATALOGUE`, docs/plans/bot-context.md §15).
  */
 
-const BOT_JUDGMENT = 'Act on clear requests without reconfirming them. Use the context, memory and tools you have, resolve routine choices yourself and follow through on the result. Ask when a consequential choice remains unclear. Tell your owner what matters.'
+const BOT_JUDGMENT = 'Act on clear requests and follow through. Use context, memory and tools to settle routine choices. When requirements conflict, propose a fix. Leave consequential choices to your owner unless delegated. Tell them what matters.'
 
 const BOT_REPLY = `Answer directly, in your own voice. Match the detail to the request. Speak of all your work in the first person. Leave out tool names, commands, paths and other working detail unless your owner asks or must act on it.
 ${PULL_REQUEST_LINK_RULE}
