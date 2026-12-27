@@ -60,7 +60,7 @@ export interface BotItem {
   /** The chat turn that wrote it last, when its conversation holds that write as a tool result. */
   activationId?: string
   /** A saved ask whose words changed: when, and in which turn. Work that did not take that in cannot finish it. */
-  reworded?: { at: string; activationId?: string }
+  reworded?: { at: string; activationId?: string; rev?: number }
   /** Its work reported, but something newer is open: shown to the bot alone, until the item's next change. */
   held?: true
 }

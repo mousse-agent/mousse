@@ -1090,6 +1090,8 @@ export interface BotDispatchRow {
     continuedRun?: string
     /** Access, instructions and model at the start of this private turn. Absent on older turns. */
     workerScope?: string
+    /** Revision of the updated request shown to this worker at turn start. */
+    askWordingRev?: number
     text: string
     /** Stored updates are told only after model output or a completed dispatch. */
     workTold?: 'pending' | 'output' | 'completed'

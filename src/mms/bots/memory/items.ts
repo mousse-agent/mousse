@@ -203,7 +203,7 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       item = {
         ...rest, ...(text ? { text } : {}), state, ...(nextNote ? { note: nextNote } : {}), ...(nextSource !== undefined ? { source: nextSource } : {}),
         links: merged,
-        ...(current.ownerAsk && text && text !== current.text ? { reworded: { at, ...(input.activationId ? { activationId: input.activationId } : {}) } } : {}),
+        ...(current.ownerAsk && text && text !== current.text ? { reworded: { at, rev, ...(input.activationId ? { activationId: input.activationId } : {}) } } : {}),
         ...(input.held ? { held: true as const } : {}),
         // What Mousse or unattended work added stays marked until a chat turn the owner started takes it up.
         by: input.by ?? (input.lane === 'chat' ? 'chat' : current.by),

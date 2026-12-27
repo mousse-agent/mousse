@@ -224,6 +224,9 @@ export interface ReviewOffer {
   read?: true
 }
 
+/** A read counts only for the item revision and attempt the turn actually saw. */
+export type ReviewRead = Pick<ReviewOffer, 'key' | 'read' | 'revision' | 'attempt'>
+
 /** A live private worker takes its own reviews. The owner's chat gets the rest, including delivered work. */
 export function reviewOffers(store: BotMemoryStore, botId: string, worker?: { ask: string; id: string }): ReviewOffer[] {
   const offers: ReviewOffer[] = []

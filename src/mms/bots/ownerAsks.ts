@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { botItem, saveBotItem } from './memory/items'
 import { completionHold } from './memory/itemEvidence'
+import type { ReviewRead } from './memory/itemReviews'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
 import type { BotStore } from './store/BotStore'
 import { BOT_JOB_ENDED } from '../../shared/bots/personal/jobs'
@@ -605,9 +606,9 @@ export class OwnerAsks {
    * What on record keeps the report of work `work` from being the answer to ask `ask` now; undefined when nothing does.
    * `replaced`: a newer attempt has the ask, `running` while that one is known to have started and not to have failed.
    * Else `reason` says it for the bot to read, `matching` that this work cannot clear it by itself, and `words` that it is
-   * the owner's words or a note, which its next turn starts with. `read`: the findings it read in a turn that has not ended.
+   * the owner's words or a note, which its next turn starts with. A held call can also use findings read in this turn.
    */
-  reportHold(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }, read: readonly string[] = []): OwnerAskReportHold | undefined {
+  reportHold(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }, call?: { read: readonly ReviewRead[] }): OwnerAskReportHold | undefined {
     const attempt = this.currentAttemptRow(ask)
     if (attempt && work.idempotencyKey !== `work:${attempt.request_key}`) {
       const next = typeof attempt.work_id === 'string' ? this.store.activation(attempt.work_id) : undefined
@@ -616,17 +617,12 @@ export class OwnerAsks {
     }
     const id = this.item(botId, ask)
     const item = id && botItem(memory, botId, id)
-    if (!item || item.closedAt) return undefined
-    const hold = completionHold(memory, botId, item, read.map((key) => ({ key, read: true, revision: item.rev, attempt: attempt && String(attempt.request_key) })), [])
+    if (!item || item.ownerAsk !== ask || item.closedAt) return call ? { reason: 'the saved request is closed or unavailable' } : undefined
+    if (call && this.store.pendingWorkNotes(work.id).length) return { reason: 'a note was added to it', words: true }
+    const hold = completionHold(memory, botId, item, call?.read, [])
     if (hold && !hold.matching) return hold
-    if (this.missedOwner(work.id, item)) return { reason: `read ${item.id} again (item_list): your owner added to it or changed it`, words: true }
+    if (this.missedOwner(work.id, item, !!call)) return { reason: `read ${item.id} again (item_list): your owner added to it or changed it`, words: true }
     return hold
-  }
-
-  /** What on record makes a call work `work` made for ask `ask` out of date: as for its report, or a note it has not had. */
-  callHold(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }, read: readonly string[]): OwnerAskReportHold | undefined {
-    if (this.store.pendingWorkNotes(work.id).length) return { reason: 'a note was added to it', words: true }
-    return this.reportHold(memory, botId, ask, work, read)
   }
 
   /**
@@ -649,17 +645,21 @@ export class OwnerAsks {
 
   /**
    * Whether the owner's words reached the ask after work `workId` last took any in: a note it never got, or a new wording
-   * later than its last turn's start and its last note. A note of the turn that reworded it brought that change.
+   * later than its last turn's start and its last note. A note from the same chat turn can explain a report, but
+   * cannot prove that a Send used the new words. The owner may have changed the request again in that turn.
    */
-  private missedOwner(workId: string, item: BotItem): boolean {
+  private missedOwner(workId: string, item: BotItem, sending: boolean): boolean {
     if (this.store.pendingWorkNotes(workId).length) return true
     const { reworded } = item
     if (!reworded || reworded.activationId === workId) return false
-    const started = this.store.lastMainDispatch(workId)?.startedAt
-    if (started && started >= Date.parse(reworded.at)) return false
+    const dispatch = this.store.lastMainDispatch(workId)
+    // A change and a start can share a millisecond. Only old items lack the revision shown to the worker.
+    if (reworded.rev !== undefined ? dispatch?.prompt.askWordingRev === reworded.rev
+      : dispatch?.startedAt && dispatch.startedAt > Date.parse(reworded.at)) return false
+    if (sending) return true
     const from = reworded.activationId ?? ''
     return !this.store.get(
-      `SELECT 1 FROM bot_work_notes WHERE activation_id = ? AND applied_at IS NOT NULL AND (applied_at >= ? OR from_message = ?
+      `SELECT 1 FROM bot_work_notes WHERE activation_id = ? AND applied_at IS NOT NULL AND (applied_at > ? OR from_message = ?
        OR from_message IN (SELECT id FROM bot_messages WHERE activation_id = ?)) LIMIT 1`, workId, reworded.at, `activation:${from}`, from)
   }
 

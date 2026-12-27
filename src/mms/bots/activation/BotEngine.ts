@@ -1148,10 +1148,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (row.trigger.kind === 'schedule' && (!schedule || schedule.paused)) return undefined
       return { ...server, pairLevel: this.actionLevel(tool, pair.level, Object.hasOwn(tool, 'readOnlyHint'), row.botId), ...(schedule ? { scheduleRevision: schedule.revision } : {}) }
     },
-    readFindings: row => (this.live.get(row.id)?.reviews ?? []).filter((review) => review.read && !review.match).map((review) => review.key),
+    readFindings: row => (this.live.get(row.id)?.reviews ?? []).filter((review) => review.read && !review.match)
+      .map(({ key, read, revision, attempt }) => ({ key, read, revision, attempt })),
     outdated: (row, read) => {
       const ask = row.trigger.kind === 'work' ? row.trigger.managedAsk : undefined
-      const hold = ask && this.host.ownerAskMemory ? this.ownerAsks.callHold(this.host.ownerAskMemory, row.botId, ask, row, read) : undefined
+      const hold = ask && this.host.ownerAskMemory ? this.ownerAsks.reportHold(this.host.ownerAskMemory, row.botId, ask, row, { read }) : undefined
       return hold && ('replaced' in hold ? { reason: 'a newer attempt has this request' } : hold)
     },
     obsolete: action => {
@@ -4506,6 +4507,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return this.block(row, 'bot_context_not_cleared', error instanceof Error ? error.message : String(error))
       }
     }
+    // The original brief can predate a correction. Give the current wording to this turn and record just its revision.
+    const request = this.workerItem(row)
+    const revised = request?.reworded && !request.closedAt ? request : undefined
     // Active time is counted before it is used: the whole window at the start, so a crash can never leave it
     // under-counted; settlement refunds what the dispatch did not use. It is a count, never a limit.
     const startedAt = this.now()
@@ -4516,6 +4520,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       )
       if (changed) {
         if (scope) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.workerScope', ?) WHERE activation_id = ? AND n = ?", scope, row.id, dispatch.n)
+        if (revised?.reworded?.rev !== undefined) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.askWordingRev', ?) WHERE activation_id = ? AND n = ?", revised.reworded.rev, row.id, dispatch.n)
         if (row.lane === 'run') this.store.bindWorkerSession(row.botId, dispatch.session ?? this.store.sessionStamp(row.botId), { threadId: dispatch.threadId, activationId: row.id, n: dispatch.n, at: startedAt })
         this.store.run('UPDATE bot_counters SET active_ms = active_ms + ? WHERE activation_id = ?', remainingMs, row.id)
         // Carried/read is distinct from confirmed: late answers, Forget and compaction keep master's gates.
@@ -4609,7 +4614,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // edited the chat text, which then stands as they wrote it.
     const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_STARTS.has(row.provenance) && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
     // A spoken turn's read-aloud instruction is the orchestrator's to add (`spoken` below), as on every spoken turn.
-    const preambleWith = (memory: string | undefined): string => [memory, readOnlyThreads, ifNeeded, reviewText(reviews)].filter(Boolean).join('\n\n')
+    const wording = revised ? mousseNotice({ kind: 'work_note' }, [quoted(`updated saved request ${revised.id}`, revised.text)]) : undefined
+    const preambleWith = (memory: string | undefined): string => [memory, readOnlyThreads, ifNeeded, reviewText(reviews), wording].filter(Boolean).join('\n\n')
     const preamble = preambleWith(pack) || undefined
     // The conversation the turn goes on in may be gone (the runtime's session lost, or replaced because what the owner
     // allows changed): the new one gets the whole pack, never only what was new.

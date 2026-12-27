@@ -14,6 +14,7 @@ import type { BotMcpTool } from '../../../shared/bots/personal/authority'
 import type { BotActivationRow, BotStore } from '../store/BotStore'
 import { canonicalJson, shortHash } from '../../integrations/revision'
 import { maskMemoryCredentials } from '../memory/guard'
+import type { ReviewRead } from '../memory/itemReviews'
 import { plainText, type BotMcpCallOutcome } from '../mcp/BotMcp'
 import type { ToolOutcome } from '../../run/mcp/appTools/types'
 
@@ -211,9 +212,9 @@ interface Host {
   alone?(row: BotActivationRow, tool: BotMcpTool, place: Record<string, unknown> | undefined, args: Record<string, unknown>, dispatch: string): string | undefined
   obsolete(action: ActionRow): boolean
   /** The findings of other requests that `row`'s running turn has read (they count as settled only once it ends). */
-  readFindings?(row: BotActivationRow): string[]
+  readFindings?(row: BotActivationRow): ReviewRead[]
   /** Why a call made after reading `read` no longer fits its saved request; `words`: its owner's words or a note, which its next turn has. */
-  outdated?(row: BotActivationRow, read: readonly string[]): { reason: string; words?: true } | undefined
+  outdated?(row: BotActivationRow, read: readonly ReviewRead[]): { reason: string; words?: true } | undefined
   post(row: BotActivationRow, id: string, text: string): void
   sentAlone?(): void
   settled(row: BotActivationRow): void

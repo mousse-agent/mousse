@@ -145,6 +145,64 @@ async function next(t: Waiting) {
  * down); what the work does next; and the endings there were before (Stop, Pause, Not now, Forget).
  */
 describe('a held Send whose saved request changed', () => {
+  it('a note already delivered from the same chat turn cannot authorize a later change to a waiting Send', async () => {
+    const t = await waiting()
+    await note(t)
+    const worker = await next(t)
+    await hold(worker, NEW)
+    await finish(f, worker.payload)
+    expect(action(t.work).status).toBe('open')
+    await ok(t.owner.call('item_save', { ask: t.asks[0]!.ask, text: 'Invite Sam to lunch at two instead' }))
+    await expect(tap(t.work)).rejects.toMatchObject({ code: 'bot_action_binding_changed' })
+    expect(sent).toEqual([])
+  })
+
+  it('forgetting the source of a held request leaves nothing sendable after restart', async () => {
+    const t = await waiting()
+    const old = action(t.work)
+    const source = botItem(memory, botId, t.asks[0]!.item)!.source
+    expect(memory.forget(botId, { refs: [`j${source}`], by: 'owner_ui' })).not.toHaveProperty('error')
+    await f.restart({ crashed: true })
+    await expect(f.bots.actions.answer({ actionId: old.id, digest: old.args_digest, answer: 'send' })).rejects.toThrow()
+    expect(f.bots.actions.get(old.id)?.exec_args).toBeNull()
+    expect(sent).toEqual([])
+  })
+
+  it.each(['waiting', 'connecting'])('dropping the request while %s prevents the old Send', async (when) => {
+    const t = await waiting()
+    const drop = () => ok(t.owner.call('item_save', { ask: t.asks[0]!.ask, state: 'dropped' }))
+    if (when === 'connecting') {
+      connecting = drop
+      await tap(t.work)
+    } else {
+      await drop()
+      await expect(tap(t.work)).rejects.toMatchObject({ code: 'bot_action_binding_changed' })
+    }
+    expect(sent).toEqual([])
+    expect(action(t.work).exec_args).toBeNull()
+    expect(botItem(memory, botId, t.asks[0]!.item)!.state).toBe('dropped')
+  })
+
+  it('a correction in the same clock tick as the turn still invalidates its Send, but the next turn gets the new words', async () => {
+    const t = await waiting()
+    await tap(t.work, 'not_now')
+    await flush()
+    const worker = await start(f, t.work, 2)
+    const revised = 'Invite Sam to lunch at one'
+    await ok(t.owner.call('item_save', { ask: t.asks[0]!.ask, text: revised }))
+    expect(Date.parse(botItem(memory, botId, t.asks[0]!.item)!.reworded!.at)).toBe(f.store.dispatch(t.work, 2)!.startedAt)
+    await hold(worker, { ...OLD, body: 'Still noon?' })
+    expect(action(t.work).status).toBe('withdrawn')
+    await finish(f, worker.payload)
+    await flush()
+    const again = await start(f, t.work, 3)
+    expect(again.prepared.prompt + again.prepared.preamble).toContain(revised)
+    await hold(again, NEW)
+    await finish(f, again.payload)
+    await tap(t.work)
+    expect(sent).toEqual([NEW])
+  })
+
   it.each(CHANGES)('%s withdraws its card at once; the work goes on, and its new card is sent once', async (_name, change) => {
     const t = await waiting()
     const old = action(t.work)
@@ -272,6 +330,21 @@ describe('a held Send whose saved request changed', () => {
     for (let i = 0; i < 3; i++) expect(await hold(again, NEW)).toMatchObject({ isError: true })
     expect(f.store.all('SELECT id FROM bot_actions')).toHaveLength(1)
     expect(f.store.lastMainDispatch(t.work)!.n).toBe(2)
+  })
+
+  it('a finding read on an earlier item revision cannot clear a new Send until it is read again', async () => {
+    const t = await waiting()
+    const ref = await finding(t)
+    const worker = await next(t)
+    const read = () => ok(tools(worker)('memory_read', { ref, before: 0, after: 0 }))
+    await read()
+    await ok(t.owner.call('item_save', { ask: t.asks[0]!.ask, note: 'Check the new opening time against the invitation.' }))
+    expect(await hold(worker, OLD)).toMatchObject({ isError: true, text: expect.stringContaining(ref) })
+    await read()
+    await hold(worker, NEW)
+    await finish(f, worker.payload)
+    await tap(t.work)
+    expect(sent).toEqual([NEW])
   })
 
   it.each<[string, (t: Waiting) => Promise<unknown>]>([
