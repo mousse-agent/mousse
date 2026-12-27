@@ -514,6 +514,14 @@ export interface BotJournalInput {
   json?: unknown
 }
 
+/** The dispatch a work thread last ran, once every row the thread holds is in the journal under the work that wrote it. */
+export interface BotWorkerCapture {
+  threadId: string
+  activationId: string
+  n: number
+  runId: string
+}
+
 /** The bot journal. WP6 implements; WP2 calls. It is the only writer of `bot_journal`. */
 export interface BotJournal {
   /** Writes a journal row inside the caller's `bots.db` transaction (for `bot_messages` rows and engine events). */
@@ -525,6 +533,12 @@ export interface BotJournal {
    * admitted. `failedBots`: bots whose journal could not be written (the engine marks them stuck).
    */
   catchUp(): Promise<void | { failedBots: string[] }>
+  /**
+   * Whether `activationId` was the last to run in the work thread and all of the thread is copied, each row known to be of
+   * the dispatch that wrote it. Synchronous, for the transaction that gives the thread to another work: undefined (a write,
+   * a dispatch or a Forget since, a row nobody can place, or a thread that can't be read) means the thread is not reused.
+   */
+  workerCaptured?(input: { botId: string; threadId: string; activationId: string }): BotWorkerCapture | undefined
 }
 
 /** Owner-side memory operations. WP6 implements; the `bots.memory.*` handlers and the engine's purge call it. */

@@ -1469,6 +1469,15 @@ export const NOTICES_THREAD_KEY = '@notices'
  */
 export const GROUPS_THREAD_KEY = '@groups'
 
+/** One dispatch of a work's own thread (`BotStore.workerRuns`). */
+export interface BotWorkerRun {
+  activationId: string
+  n: number
+  runId: string | null
+  started: boolean
+  ended: boolean
+}
+
 /**
  * A bot's thread as the engine reads it: the home thread runs the owner's chat turns, the notices thread the notices'
  * chat turns, and the rest are a run's, a context's or a subagent's (`BotThreadRole`).
@@ -2359,6 +2368,16 @@ export class BotStore {
   /** The same for the run a thread's message belongs to: a dispatch, or a subagent's turn. One nothing names has no stamp. */
   runSessionEnded(botId: string, runId: string | undefined): boolean {
     return this.sessionEnded(botId, runId === undefined ? undefined : this.dispatchByRun(runId)?.session ?? readSessionStamp(this.subagentRunByRun(runId)?.spec.session))
+  }
+
+  /**
+   * The dispatches that ran, or are to run, in a work's own thread, oldest first: whose turn each row of it is, also once
+   * another work goes on there. Undefined for any other thread (the chat's, a consult's, a subagent's).
+   */
+  workerRuns(botId: string, threadId: string): BotWorkerRun[] | undefined {
+    if (!this.get("SELECT 1 FROM bot_threads WHERE thread_id = ? AND bot_id = ? AND role = 'activation'", threadId, botId)) return undefined
+    return this.all('SELECT activation_id, n, run_id, started_at, ended_at FROM bot_dispatches WHERE thread_id = ? ORDER BY rowid', threadId)
+      .map((row) => ({ activationId: row.activation_id as string, n: num(row.n)!, runId: str(row.run_id), started: row.started_at !== null, ended: row.ended_at !== null }))
   }
 
   /** The thread's conversation when it may be gone on in; undefined when it must start anew (`workerSession`). */

@@ -577,6 +577,15 @@ export class BotMemoryStore {
     }
   }
 
+  /** Whether the journal holds `row` as `putCaptured` leaves it once settled: all its words, under its activation. */
+  holdsCaptured(row: BotJournalInput): boolean {
+    return (row.kind === 'notice' ? requestJournalRows(row) : [row]).every((part) => {
+      const kept = this.get('SELECT text, json, activation_id, redacted_at FROM bot_journal WHERE bot_id = ? AND source_key = ?', part.botId, part.sourceKey)
+      return kept !== undefined && !kept.redacted_at && kept.activation_id === (part.activationId ?? null) && !parseJson(kept.json)?.partial
+        && kept.text === (TOOL_KINDS.has(part.kind) ? boundText(part.text).text : part.text)
+    })
+  }
+
   journalRow(botId: string, seq: number): BotJournalRow | undefined {
     const row = this.get('SELECT * FROM bot_journal WHERE bot_id = ? AND seq = ?', botId, seq)
     return row ? journalRowOf(row) : undefined

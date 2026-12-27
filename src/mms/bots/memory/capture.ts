@@ -3,9 +3,11 @@ import type { BotLane } from '../../../shared/bots/personal/definition'
 import { isGroupMentionRow } from '../../../shared/bots/personal/botMessages'
 import { memoryToolOf } from '../../../shared/bots/personal/memory'
 import type { ChatMessage, ThreadData } from '../../../shared/types'
-import type { BotJournal, BotJournalInput, BotStoreTx } from '../seams'
+import type { BotJournal, BotJournalInput, BotStoreTx, BotWorkerCapture } from '../seams'
+import type { BotWorkerRun } from '../store/BotStore'
 import { BotJournalError, type BotMemoryStore } from './BotMemoryStore'
 import { readAskComplete } from '../askComplete'
+import { workerSession } from './sessionGeneration'
 import { startupPhase } from '../../startup/startupTiming'
 
 /**
@@ -14,7 +16,8 @@ import { startupPhase } from '../../startup/startupTiming'
  * generations may be canonical), never `messages.json`, and keeps a cursor per thread in
  * `bot_memory_state`, so a run after a crash copies only what is new. Every row is keyed
  * `<threadId>:<messageId>`, so copying twice adds nothing. WP2's engine calls it after every
- * dispatch and once at startup (`catchUp`). A chat reply is journaled once: its chat row (`bm:<id>`)
+ * dispatch and once at startup (`catchUp`). Works may use one thread after another: each row is copied for the work whose
+ * dispatch wrote it, whichever sync copies it. A chat reply is journaled once: its chat row (`bm:<id>`)
  * names its thread message and stands for it, whichever of the two is written first, and after a
  * Forget of it too (`BotMemoryStore.putCaptured`).
  */
@@ -51,6 +54,11 @@ export interface BotJournalCaptureOptions {
    * hold it, so it is never copied, by a late sync, the startup catch-up or a transcript read again from its start.
    */
   endedSession?: (botId: string, runId: string | undefined) => boolean
+  /**
+   * The dispatches of a work's own thread, undefined for any other (`BotStore.workerRuns`): several works may use one, one
+   * after the other, so each row is copied for the work whose dispatch wrote it, never for the one that asks.
+   */
+  workerRuns?: (botId: string, threadId: string) => BotWorkerRun[] | undefined
   log?: (message: string, error?: unknown) => void
 }
 
@@ -64,6 +72,8 @@ interface Cursor {
   lastId: string | null
   /** The transcript's stamp (`transcriptStamp`) taken before the read this cursor came from. */
   stamp?: string
+  /** What that copy proved of a work's thread (`workerCaptured`), under the bot's session generation then. */
+  worker?: Omit<BotWorkerCapture, 'threadId'> & { stamp: string }
 }
 
 type CapturedRow = BotJournalInput & { at: string }
@@ -188,8 +198,36 @@ function botRows(message: ChatMessage, ref: BotThreadRef, maskArguments = false,
   return [{ ...base, kind: 'notice', sourceKey: key, who: 'mousse', text }]
 }
 
+type PlacedRow = {
+  /** The run the thread says wrote the row, or the one whose turn it stands in. */
+  runId?: string
+  /** That run's dispatch; undefined when it can't be told (or is another turn's, such as the owner's own). */
+  run?: BotWorkerRun
+}
+
 /**
- * The refs of `BotStore.captureThreads()` rows: a run's thread is its activation's; a home or
+ * Whose each row of a work's thread is. A turn's end marks every row of it (`turnId`); while it runs, its prompt is marked
+ * and its calls name their run. A row with neither is of the turn it stands in, unless an earlier turn's row came after a
+ * later one's: from there nobody can tell.
+ */
+function placeRows(messages: readonly ChatMessage[], runs: readonly BotWorkerRun[]): PlacedRow[] {
+  const order = new Map(runs.flatMap((run, index) => run.runId ? [[run.runId, index] as const] : []))
+  let at = -1
+  let current: PlacedRow = {}
+  return messages.map((message) => {
+    const runId = message.turnId ?? message.activity?.runId
+    if (!runId) return current
+    const index = order.get(runId)
+    const placed: PlacedRow = { runId, ...(index === undefined ? {} : { run: runs[index]! }) }
+    current = index !== undefined && index < at ? {} : placed
+    at = Math.max(at, index ?? -1)
+    return placed
+  })
+}
+
+/**
+ * The refs of `BotStore.captureThreads()` rows: a run's thread is its activation's (`workerRuns` tells whose each row is
+ * when several used it); a home or
  * context thread serves many activations, so its new rows belong to the latest dispatch that ran
  * there (a consult inside a chat is the chat's). Without one, the home and notices threads are the chat and a
  * context thread a run.
@@ -222,17 +260,19 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
     }
   }
 
-  const syncNow = (ref: BotThreadRef, skipUnchanged = false): number => {
+  const syncNow = (ref: BotThreadRef, catchingUp = false): number => {
     const cursorKey = `cursor:${ref.threadId}`
     // Taken before the read: a write during or after it gives the next look a different stamp.
     const stamp = stampOf(ref.threadId)
-    if (skipUnchanged && stamp !== undefined && store.getState<Cursor>(ref.botId, cursorKey)?.stamp === stamp) return 0
+    if (catchingUp && stamp !== undefined && store.getState<Cursor>(ref.botId, cursorKey)?.stamp === stamp) return 0
     let messages: ChatMessage[]
     try {
       messages = options.readThread(ref.threadId)?.messages ?? []
     } catch (error) {
       // An unreadable thread is not a journal failure: the cursor stays, and the next sync retries.
       log(`bot memory: thread ${ref.threadId} could not be read for capture`, error)
+      const kept = store.getState<Cursor>(ref.botId, cursorKey)
+      if (kept?.worker) store.write(() => store.setState(ref.botId, cursorKey, { ...kept, worker: undefined }))
       return 0
     }
     let subagent = false
@@ -247,22 +287,50 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
       const saved = store.getState<Cursor>(ref.botId, cursorKey)
       let start = saved && saved.n <= messages.length && (saved.n === 0 || messages[saved.n - 1]?.id === saved.lastId) ? saved.n : 0
       let settledPrefix = true
+      let deferred = false
       let written = 0
-      const heldDigests = options.asksFirstEnabled?.() === true && ref.activationId ? store.storedActionDigests(ref.activationId) : new Set<string>()
-      const maskArguments = heldDigests.size > 0
+      const runs = options.workerRuns?.(ref.botId, ref.threadId)
+      // Placed from the thread's first row, wherever the cursor stands.
+      const placed = runs ? placeRows(messages, runs) : undefined
+      const works = new Set(runs?.map((run) => run.activationId))
+      const digests = new Map<string | undefined, ReadonlySet<string>>()
+      /** The calls held for the owner: of the row's own work, or of every work here when it can't be told whose it is. */
+      const heldBy = (activationId: string | null | undefined): ReadonlySet<string> => {
+        const key = activationId ?? undefined
+        if (!digests.has(key)) digests.set(key, options.asksFirstEnabled?.() !== true ? new Set()
+          : new Set((key ? [key] : [...works]).flatMap((id) => [...store.storedActionDigests(id)])))
+        return digests.get(key)!
+      }
+      /** Whose the row is: with one work here all of it is that work's; with more, only what its run says. */
+      const rowRef = (index: number): BotThreadRef => {
+        if (!placed || works.size === 0) return ref
+        return { ...ref, activationId: placed[index]!.run?.activationId ?? (works.size === 1 ? [...works][0]! : undefined) }
+      }
       // A notices thread holds turns of the private chat and of Groups: each message is its own turn's, never the latest's.
       let runId = messages.slice(0, start).reverse().find((message) => message.turnId)?.turnId
       const inGroup = new Map<string | undefined, boolean>()
       const ended = new Map<string | undefined, boolean>()
+      const isEnded = (id: string | undefined): boolean => {
+        if (!ended.has(id)) ended.set(id, options.endedSession?.(ref.botId, id) === true)
+        return ended.get(id)!
+      }
       for (let index = start; index < messages.length; index++) {
         const message = messages[index]!
-        runId = message.turnId ?? runId
-        if (!ended.has(runId)) ended.set(runId, options.endedSession?.(ref.botId, runId) === true)
-        const refused = ended.get(runId) === true
+        const own = rowRef(index)
+        runId = placed ? placed[index]!.runId : message.turnId ?? runId
+        // Another work's turn still runs here: its own end copies it, whole and marked.
+        const run = placed?.[index]!.run
+        if (!catchingUp && run && !run.ended && run.activationId !== ref.activationId) {
+          settledPrefix = false
+          deferred = true
+          continue
+        }
+        const refused = isEnded(runId)
         // One never copied has nothing left to settle: the cursor passes it.
-        const partial = !refused && unsettled(message)
-        if (!inGroup.has(runId)) inGroup.set(runId, options.groupTurn?.({ runId, activationId: ref.activationId }) === true)
-        if (!refused && !inGroup.get(runId)) for (const row of capturedRows(message, ref, subagent, maskArguments, heldDigests)) {
+        const partial = !refused && (unsettled(message) || placed !== undefined && message.streaming === true)
+        if (!inGroup.has(runId)) inGroup.set(runId, options.groupTurn?.({ runId, activationId: own.activationId }) === true)
+        const held = heldBy(own.activationId)
+        if (!refused && !inGroup.get(runId)) for (const row of capturedRows(message, own, subagent, held.size > 0, held)) {
           store.putCaptured(row, partial)
           written++
         }
@@ -270,10 +338,58 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
         if (settledPrefix) start = index + 1
       }
       const lastId = messages[start - 1]?.id ?? null
-      if (!saved || saved.n !== start || saved.lastId !== lastId || saved.stamp !== stamp)
-        store.setState(ref.botId, cursorKey, { n: start, lastId, ...(stamp !== undefined ? { stamp } : {}) } satisfies Cursor)
+      const worker = runs && placed && stamp !== undefined && stampOf(ref.threadId) === stamp
+        ? provenWorker(ref, messages, runs, placed, isEnded) : undefined
+      const next: Cursor = { n: start, lastId, ...(stamp !== undefined && !deferred ? { stamp } : {}), ...(worker ? { worker: { ...worker, stamp: stamp! } } : {}) }
+      if (JSON.stringify(saved) !== JSON.stringify(next)) store.setState(ref.botId, cursorKey, next)
       return written
     })
+  }
+
+  /** The dispatch that last ran in a work's thread, when it has ended on the bot's session of now. */
+  const lastWorker = (botId: string, threadId: string, runs: readonly BotWorkerRun[]): (BotWorkerRun & { runId: string }) | undefined => {
+    const last = runs.at(-1)
+    const session = workerSession(store.db, botId, threadId)
+    if (!last?.runId || !last.started || runs.some((run) => !run.ended) || session?.activationId !== last.activationId || session.n !== last.n) return undefined
+    return { ...last, runId: last.runId }
+  }
+
+  /**
+   * What `workerCaptured` answers with, read from the thread and the journal themselves: every dispatch that ran has its
+   * rows, in the order they ran; every message and call is marked with the dispatch that wrote it, and the journal holds
+   * whole what is copied of it. What a dispatch before a Forget wrote was not copied, and needs only its mark.
+   */
+  const provenWorker = (ref: BotThreadRef, messages: readonly ChatMessage[], runs: readonly BotWorkerRun[], placed: readonly PlacedRow[], isEnded: (runId: string) => boolean): Omit<BotWorkerCapture, 'threadId'> | undefined => {
+    const last = lastWorker(ref.botId, ref.threadId, runs)
+    if (!last || isEnded(last.runId)) return undefined
+    const seen = new Set<string>()
+    let at = -1
+    for (const [index, message] of messages.entries()) {
+      if (unsettled(message) || message.streaming) return undefined
+      const run = message.turnId ? placed[index]!.run : undefined
+      if (message.turnId || message.activity?.runId) {
+        const turn = run ? runs.indexOf(run) : -1
+        if (!run || turn < at || (message.activity?.runId ?? message.turnId) !== message.turnId) return undefined
+        at = turn
+        seen.add(message.turnId!)
+      }
+      const own = { ...ref, ...(run ? { activationId: run.activationId } : {}) }
+      const plain = capturedRows(message, own)
+      const kind = message.kind ?? 'message'
+      if (!plain.length && !CALL_KINDS.has(kind) && !RESULT_KINDS.has(kind)) continue
+      if (!run) return undefined
+      // Its arguments are masked when its work held a call by the time it was copied.
+      if (!isEnded(run.runId!) && ![plain, capturedRows(message, own, false, true)].some((rows) => rows.every((row) => store.holdsCaptured(row)))) return undefined
+    }
+    if (runs.some((run) => run.started && !(run.runId && seen.has(run.runId)))) return undefined
+    return { activationId: last.activationId, n: last.n, runId: last.runId }
+  }
+
+  const workerCaptured = ({ botId, threadId, activationId }: { botId: string; threadId: string; activationId: string }): BotWorkerCapture | undefined => {
+    const worker = store.getState<Cursor>(botId, `cursor:${threadId}`)?.worker
+    const last = worker && lastWorker(botId, threadId, options.workerRuns?.(botId, threadId) ?? [])
+    if (!last || last.activationId !== activationId || worker.activationId !== activationId || worker.n !== last.n || worker.runId !== last.runId) return undefined
+    return worker.stamp === stampOf(threadId) ? { threadId, activationId, n: last.n, runId: last.runId } : undefined
   }
 
   return {
@@ -306,6 +422,7 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
       }
       return { failedBots: [...failedBots] }
     },
+    workerCaptured,
     syncNow: (ref) => syncNow(ref)
   }
 }
