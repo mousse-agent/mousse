@@ -1,3 +1,4 @@
+import type { ResponderCalls } from '../../shared/groupResponders'
 import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
 import {
   isGroupMessageText as text,
@@ -354,8 +355,16 @@ const sendFields = {
   ...channel,
   clientMessageId: id,
   text,
-  // A mention only ever called a bot, and none answers: what a person types is words.
-  mentions: (v: unknown) => Array.isArray(v) && Reflect.ownKeys(v).length === 1
+  mentions: (v: unknown) => {
+    if (!Array.isArray(v) || v.length > 32 || Reflect.ownKeys(v).length !== v.length + 1) return false
+    const seen = new Set<string>()
+    for (let i = 0; i < v.length; i++) {
+      const field = Object.getOwnPropertyDescriptor(v, i)
+      if (!field?.enumerable || !id(field.value) || seen.has(field.value)) return false
+      seen.add(field.value)
+    }
+    return true
+  }
 }
 /** When a message was written (Unix ms). */
 const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
@@ -644,4 +653,27 @@ export const hostedMethods = Object.keys(hostedInputs) as HostedGroupMethod[]
 
 export function validHostedInput(method: HostedGroupMethod, value: unknown): boolean {
   return Object.hasOwn(hostedInputs, method) && hostedInputs[method](value)
+}
+
+const responderPlace = { ...channel, memberId: id }
+const account: Rule = (v) => v === 'local' || id(v)
+const modelPart: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 512 && !/[\p{Cc}\p{Cs}]/u.test(v)
+const responderInputs = {
+  'groups.responders.list': exact(responderPlace),
+  'groups.responders.pause': exact({ ...responderPlace, account, botId: id }),
+  'groups.responders.save': exact({
+    ...responderPlace, account, name, opId: id, expectedRevision: count,
+    instanceId: modelPart, model: modelPart,
+    instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
+    allowed: list(id, undefined, 100)
+  }, { botId: id, everyone: (v) => v === true, followUp: id })
+} satisfies Record<keyof ResponderCalls, Rule>
+
+export function validResponderInput<M extends keyof ResponderCalls>(
+  method: M, value: unknown
+): value is ResponderCalls[M][0] {
+  if (!responderInputs[method](value)) return false
+  if (method !== 'groups.responders.save') return true
+  const { allowed, everyone, memberId, botId, followUp } = value as ResponderCalls['groups.responders.save'][0]
+  return Array.from(allowed).every(id) && allowed.includes(memberId) && (!everyone || allowed.length === 1) && (!followUp || followUp !== botId)
 }

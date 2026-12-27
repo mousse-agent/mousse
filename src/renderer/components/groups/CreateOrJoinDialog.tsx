@@ -8,7 +8,7 @@ import { plusAllowed } from '../netEngine/usePlusAccount'
 import { Modal } from '../ui/Modal'
 import { PillTabs } from '../ui/PillTabs'
 import { GroupCreationPane } from './GroupCreationDialog'
-import { GroupJoinPane } from './GroupJoinDialog'
+import { GroupJoinPane, StartHostedJoin } from './GroupJoinDialog'
 import { GroupPane } from './GroupPane'
 import '../../styles/threads-sidebar.css'
 import '../../styles/groups.css'
@@ -23,11 +23,11 @@ interface Opened<T> {
 const again = <T,>(opened: Opened<T>, session = opened.session): Opened<T> => ({ session, round: opened.round + 1 })
 
 /**
- * Creating needs networking: only this button turns it on. Opening the dialog or looking at the tab changes nothing.
+ * Only this button turns networking on for the first connection. Opening the dialog or looking at the tab changes nothing.
  * Once it is on, this waits for Groups to be ready, and can wait again. Nothing can be pressed until it is known whether
  * it is `on`.
  */
-function NetworkingPane({ on, joins, go }: { on: boolean | undefined; joins: boolean; go: () => void }) {
+function NetworkingPane({ on, side, go }: { on: boolean | undefined; side: Side; go: () => void }) {
   const { busy, error } = useGroupsNetworking()
   // Not known yet, with nothing going on and nothing gone wrong: + opened this because it is off.
   const off = on === undefined ? !busy && !error : !on
@@ -35,22 +35,22 @@ function NetworkingPane({ on, joins, go }: { on: boolean | undefined; joins: boo
     <GroupPane
       footer={
         <button type="button" className="settings-btn ui-btn-primary" disabled={busy || on === undefined} onClick={go}>
-          {off ? 'Turn on networking' : 'Try again'}
+          {off ? 'Connect to Mousse' : 'Try again'}
         </button>
       }
     >
       {off && (
         <>
-          <strong>Networking is off</strong>
+          <strong>{side === 'create' ? 'Connect to create a Group' : 'Connect to join a Group'}</strong>
           <p>
-            Turn it on to {joins ? 'create' : 'create or join'} a Group. Devices you paired can then reach this computer
-            too.
+            {side === 'create' ? 'Next, choose a Group name.' : 'Next, sign in and paste your invitation.'}
           </p>
+          <p>Connecting also lets devices you’ve paired reach this computer.</p>
         </>
       )}
       {error && <p role="alert">{error}</p>}
       <div role="status" className="group-create-status">
-        {busy ? (on ? 'Networking is on. Getting Groups ready…' : 'Turning on networking…') : ''}
+        {busy ? (on ? 'Getting Groups ready…' : 'Connecting…') : ''}
       </div>
     </GroupPane>
   )
@@ -62,6 +62,7 @@ function NetworkingPane({ on, joins, go }: { on: boolean | undefined; joins: boo
  * to turn that on.
  */
 export function CreateOrJoinDialog() {
+  const connected = useGroupsStore((s) => s.connected)
   const creation = useGroupsStore((s) => s.creation)
   const join = useGroupsStore((s) => s.join)
   const requested = useGroupsStore((s) => !!s.pendingJoin)
@@ -82,19 +83,30 @@ export function CreateOrJoinDialog() {
   // the answer can come after the tab was changed.
   const leaveJoin = () => (onScreen.current === 'join' ? close() : setJoining((now) => again(now)))
 
+  // Before the first sign-in there may be no chat profile to preview invitations. MMS provisions one at sign-in.
+  // A helper restart can briefly remove creation too. Only the empty Join pane can wait through that gap.
+  const firstJoin = side === 'join' && !joining.session
+  const awaitingHelper = firstJoin && connected && !creation && engine?.on && plusAllowed(engine)
+  const setup = !join && (networkingOffered || awaitingHelper || creation?.port.signedIn === false ||
+    (firstJoin && creation?.port.signedIn === true))
   // The side on screen ends with the connection it was opened on: another one, or none, closes the dialog.
   const expired =
     side === 'create'
       ? creating.session
         ? creation !== creating.session
         : !creation && !networkingOffered
-      : !join || join !== joining.session
+      : joining.session
+        ? join !== joining.session
+        : !join && !setup
   useEffect(() => {
     if (expired) close()
   }, [expired])
   // The other side only starts over, and leaves what is on screen alone. So does Create once networking brings it.
   if (!expired && creation !== creating.session) setCreating(again(creating, creation))
-  if (!expired && join !== joining.session) setJoining(again(joining, join))
+  if (!expired && join !== joining.session) {
+    if (side === 'join' && join) goOn.current = true
+    setJoining(again(joining, join))
+  }
 
   // A click on a tab goes on into its form, and so does turning networking on. The arrow keys stay on the tabs.
   const canCreate = !!creation
@@ -102,10 +114,20 @@ export function CreateOrJoinDialog() {
     if (!goOn.current) return
     goOn.current = false
     sides.current?.querySelector<HTMLElement>(':scope > :not([hidden]) input:not(:disabled)')?.focus()
-  }, [side, canCreate])
+  }, [side, canCreate, join])
 
   if (expired) return null
-  const both = !!join && (!!creation || networkingOffered)
+  const connection = (
+    <NetworkingPane
+      on={engine?.on}
+      side={side}
+      go={() => {
+        goOn.current = true
+        void turnNetworkingOnForGroups({ on: !!engine?.on })
+      }}
+    />
+  )
+  const both = (setup || !!join) && (!!creation || networkingOffered)
   const panel = (id: Side) => ({
     id: `group-entry-${id}-panel`,
     hidden: side !== id,
@@ -153,20 +175,23 @@ export function CreateOrJoinDialog() {
             {creation ? (
               <GroupCreationPane key={creating.round} session={creation} shown={side === 'create'} close={close} />
             ) : (
-              <NetworkingPane
-                on={engine?.on}
-                joins={!!join}
-                go={() => {
-                  goOn.current = true
-                  void turnNetworkingOnForGroups({ on: !!engine?.on })
-                }}
-              />
+              side === 'create' && connection
             )}
           </div>
         )}
-        {join && (
+        {(join || setup) && (
           <div className="group-join" {...panel('join')}>
-            <GroupJoinPane key={joining.round} session={join} close={leaveJoin} />
+            {join ? (
+              <GroupJoinPane key={joining.round} session={join} close={leaveJoin} shown={side === 'join'} engine={engine} />
+            ) : networkingOffered ? (
+              side === 'join' && connection
+            ) : awaitingHelper ? (
+              <GroupPane footer={null}>
+                <p role="status">Getting Groups ready…</p>
+              </GroupPane>
+            ) : (
+              <StartHostedJoin signedIn={!!creation?.port.signedIn} engine={engine} />
+            )}
           </div>
         )}
       </div>

@@ -33,6 +33,9 @@ import type {
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
+import {
+  afterSave, channelBots, draftText, editDraft, joinDrafts, MAX_MENTIONS, selectedIds, type GroupDraft, type GroupEdit
+} from '../components/groups/groupMentions'
 import { showToast } from '../components/ui/Toast'
 import { createGroupOutbox, nobodys, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -91,7 +94,7 @@ function conversation(
   askOwner: () => void = () => undefined
 ) {
   const store = createStore(() => ({
-    drafts: new Map<string, string>(),
+    drafts: new Map<string, GroupDraft>(),
     // The messages of the channels shown lately, least recently first.
     history: new Map<string, ShownHistory>(),
     // Live-arrived mention IDs per channel and message sequence, with the ID of the message they were verified
@@ -116,8 +119,7 @@ function conversation(
   // Unsent text nobody can reach now, by channel and member: its Group is not listed, or it is not known whose Groups
   // these are. In memory only. It comes back when they are the same account's and a new list shows that Group, channel
   // and membership.
-  const held = new Map<string, string>()
-  const join = (first: string | undefined, then: string) => (first ? first + '\n' + then : then)
+  const held = new Map<string, GroupDraft>()
   // Whose text that is, as MMS says whose Groups these are. `unsure`: it could not say since.
   let owner: string | undefined
   let unsure = false
@@ -355,25 +357,28 @@ function conversation(
   /** Whose Groups these are is not known now: the text and the messages wait, out of reach, until it is. */
   function holdDrafts() {
     unsure = true
-    for (const [id, text] of store.getState().drafts) held.set(id, join(held.get(id), text))
+    for (const [id, text] of store.getState().drafts) held.set(id, joinDrafts(held.get(id), text))
     store.setState({ drafts: new Map(), owner: undefined })
     outbox.own(undefined)
     void goOn()
   }
-  // The last message of each box that is not kept yet. The same words are the same message when sent again.
-  const tried = new Map<string, GroupSend>()
+  // Only the same words addressed to the same bots can reuse a send ID.
+  const tried = new Map<string, { input: GroupSend; draft: GroupDraft }>()
   const saving = new Set<string>()
   /** The person sends without a vault here, now that they know. */
   let unprotected = false
   /** That message is on its way: the box has only what was written after it. */
-  function kept(id: string, { clientMessageId, text }: GroupSend) {
-    if (tried.get(id)?.clientMessageId !== clientMessageId) return
+  function kept(id: string, { clientMessageId }: GroupSend) {
+    const attempt = tried.get(id)
+    if (attempt?.input.clientMessageId !== clientMessageId) return
     tried.delete(id)
     const drafts = new Map(store.getState().drafts)
     for (const texts of [drafts, held]) {
       const now = texts.get(id)
-      if (now === text) texts.delete(id)
-      else if (now?.startsWith(text)) texts.set(id, now.slice(text.length))
+      if (!now) continue
+      const rest = afterSave(now, attempt.draft)
+      if (rest) texts.set(id, rest)
+      else texts.delete(id)
     }
     store.setState({ drafts })
     say(id)
@@ -397,7 +402,7 @@ function conversation(
       place = at && target ? { target, at } : undefined
     },
     restore,
-    edit(view: GroupView, text: string) {
+    edit(view: GroupView, text: string, edit?: GroupEdit) {
       const id = key(view)
       if (
         !current(view) ||
@@ -405,7 +410,7 @@ function conversation(
       )
         return
       const drafts = new Map(store.getState().drafts)
-      if (text) drafts.set(id, text)
+      if (text) drafts.set(id, editDraft(view, drafts.get(id) ?? '', text, edit))
       else drafts.delete(id)
       store.setState({ drafts })
       say(id)
@@ -536,11 +541,11 @@ function conversation(
       // A Group that is not listed can be back. One listed without the channel, or with another membership, says it is gone.
       // One without any channel says nothing: it is only offered, or cannot be read right now.
       const listed = new Set(groups.filter((g) => g.channels.length).map((g) => g.groupId))
-      for (const [id, text] of drafts) if (!listed.has(JSON.parse(id)[0])) held.set(id, join(held.get(id), text))
+      for (const [id, text] of drafts) if (!listed.has(JSON.parse(id)[0])) held.set(id, joinDrafts(held.get(id), text))
       for (const [id, text] of [...held]) {
         if (!listed.has(JSON.parse(id)[0]) || (allowed.has(id) && unsure)) continue
         held.delete(id)
-        if (allowed.has(id)) kept.set(id, kept.has(id) ? join(text, kept.get(id)!) : text)
+        if (allowed.has(id)) kept.set(id, kept.has(id) ? joinDrafts(text, kept.get(id)!) : text)
       }
       store.setState({
         drafts: kept,
@@ -658,16 +663,20 @@ function conversation(
       const id = key(view)
       // Pressed twice, or while the last one is still being saved.
       if (saving.has(id)) return
-      const before = tried.get(id)
-      const input: GroupSend = before?.text === text ? before : {
+      const draft = store.getState().drafts.get(id) ?? text
+      if (draftText(draft) !== text) return
+      const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
+      if (mentions.length > MAX_MENTIONS) return
+      const before = tried.get(id)?.input
+      const input: GroupSend = before?.text === text && before.mentions.join() === mentions.join() ? before : {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: messageId(),
         text,
-        mentions: [],
+        mentions,
         ...(recovers() ? { createdAt: Date.now() } : {})
       }
-      tried.set(id, input)
+      tried.set(id, { input, draft })
       const known = () => (unsure ? undefined : owner)
       const whose = known()
       const written = { groupName: group.name, channelName: channel.name }
@@ -1135,7 +1144,7 @@ export function profileGroups(profile: string) {
   function onFocusSync() {
     if (pageHidden()) return
     heard()
-    if (ownerOwed) void rehost()
+    if (ownerOwed || clientOwed) void rehost()
     if (owed) void relist()
     if (!current() || !ready || !hostedState?.linked) return
     void call('groups.hosted.sync', {}).catch(() => undefined)
@@ -1327,6 +1336,7 @@ export function profileGroups(profile: string) {
   // Offer exactly what the client advertised. An older client or service (no `groups.capabilities`) offers none.
   function attachCapabilities(capabilities: readonly string[]) {
     const has = (method: string) => capabilities.includes(method)
+    watchable = has('groups.watch')
     const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter((method) => has(CHAT_EDIT_OPS[method])))
     // Removing a bot affects other people: only where a lost answer can be read back.
     if (!has('groups.commands.status')) edits.delete('groups.bots')
@@ -1409,7 +1419,6 @@ export function profileGroups(profile: string) {
       }
       const listed: string[] = Array.isArray(advertised?.capabilities) ? advertised.capabilities : []
       attachCapabilities(listed)
-      watchable = listed.includes('groups.watch')
       first = waited ? undefined : page
       await state().connect(profile, port)
     } catch {
@@ -1453,6 +1462,8 @@ export function profileGroups(profile: string) {
   let rereading = false
   // MMS could not say whose Groups these are: it is asked once more at its next word, or when the helper changes.
   let ownerOwed = false
+  // A first sign-in can finish before the new chat client answers. Its next list can arrive under the same account.
+  let clientOwed = false
   // False once an older service shows it says nothing about the owner: then text is kept by Group, channel and
   // membership alone. Until then no answer means not known.
   let ownerTold: boolean | undefined
@@ -1491,13 +1502,32 @@ export function profileGroups(profile: string) {
       // A failed probe says nothing about the account or helper: keep the current session and list.
       if (!hosted) return
       const next = hosted.available ? hosted.recoveryScope : ''
-      if (next === hostedKey) return void (waiting && state().refresh())
+      if (next === hostedKey && !clientOwed) return void (waiting && state().refresh())
       if (state().chat === chat) {
         const changed = !!next && !!accountKey && next !== accountKey
+        // With no chat profile yet MMS can provision one only after sign-in. Read the new client's
+        // advertised methods before reconnecting, leaving an existing applicant and its preview intact.
+        let attached = false
+        if ((changed || clientOwed) && hosted.linked && !port.join) {
+          const since = words
+          let older = false
+          const offered = await call('groups.capabilities', {}).catch((error: unknown) => {
+            older = NOT_ASKED_YET.has((error as { code?: unknown } | null)?.code)
+            return undefined
+          })
+          if (again || token !== generation || !current() || state().chat !== chat) return
+          if (Array.isArray(offered?.capabilities) && offered.capabilities.length) {
+            attachCapabilities(offered.capabilities)
+            attached = true
+          }
+          // MMS also answers with an empty list while there is no provisioned client.
+          clientOwed = !attached && !older
+          if (clientOwed && since !== words) again = true
+        } else if (changed) clientOwed = false
+        if (next === hostedKey && !attached) return void (waiting && state().refresh())
         attachCreation(hosted)
-        // Only another account reads everything again. A helper that comes or goes just adds or removes creation: it
-        // restarts by itself, and that says nothing about the Groups shown.
-        if (!changed) {
+        // Reconnect for a new account or the first client. A helper restart alone says nothing about the Groups shown.
+        if (!changed && !attached) {
           useGroupsStore.setState({
             creation: port.creation
               ? { port: port.creation, scope: port.creation.recoveryScope, ...(next ? {} : { away: true as const }) }
@@ -1505,9 +1535,11 @@ export function profileGroups(profile: string) {
           })
           if (waiting) void state().refresh()
         } else {
-          chat.forgetAllHistory()
-          // Nothing written under the last account goes out before the Groups of this one are listed.
-          chat.interrupt()
+          if (changed) {
+            chat.forgetAllHistory()
+            // Nothing written under the last account goes out before the Groups of this one are listed.
+            chat.interrupt()
+          }
           // MMS clears an account that left. Here the helper may only not have read its sign-in yet.
           await state().connect(profile, port)
         }
@@ -1577,7 +1609,7 @@ export function profileGroups(profile: string) {
       if (!current() || change.profileId !== profile) return
       useGroupsStore.setState((now) => ({ words: now.words + 1 }))
       heard()
-      if (ownerOwed) void rehost()
+      if (ownerOwed || clientOwed) void rehost()
       if (change.reason === 'list') {
         opening()
         state().resumeOwed('list')

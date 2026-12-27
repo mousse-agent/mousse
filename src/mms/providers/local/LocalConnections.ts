@@ -144,13 +144,12 @@ function thinkingFields({ levels }: LocalReasoning): Pick<Model<'openai-completi
 /**
  * A fresh read's models with how each thinks kept from `saved` where the read could not say (a model out of memory is
  * read without `/props`: its facts have no `reasoning`), so its levels stay; what a read says wins, nothing included.
- * Nothing said leaves `reasoning` out: a reply to a phone may hold no field that is undefined (`canonicalJson`).
  */
 function keepReasoning(models: LocalModelRead[], saved: readonly LocalModelRead[]): LocalModelRead[] {
   return models.map((model) => {
-    const { reasoning: said, ...facts } = model.facts
-    const reasoning = 'reasoning' in model.facts ? said : saved.find((entry) => entry.id === model.id)?.facts.reasoning
-    return { ...model, facts: { ...facts, ...(reasoning === undefined ? {} : { reasoning }) } }
+    if ('reasoning' in model.facts) return model
+    const reasoning = saved.find((entry) => entry.id === model.id)?.facts.reasoning
+    return reasoning === undefined ? model : { ...model, facts: { ...model.facts, reasoning } }
   })
 }
 

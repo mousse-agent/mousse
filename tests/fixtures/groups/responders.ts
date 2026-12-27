@@ -1,0 +1,58 @@
+import type { Responder, ResponderCalls } from '../../../src/shared/groupResponders'
+import type { atlas } from './atlas'
+
+const coded = (code: string) => Object.assign(new Error(code), { code })
+
+/** Stands in for the service that runs a person's Group bots: accounts, revisions and one bot per operation. */
+export function responders(api: ReturnType<typeof atlas>) {
+  const done = new Map<string, string>()
+  const state = {
+    account: 'account-mina',
+    models: [
+      { instanceId: 'claude', model: 'sonnet', label: 'Claude Sonnet' },
+      { instanceId: 'openai', model: 'mini', label: 'GPT mini' }
+    ],
+    /** By channel: a bot answers where it was set up. */
+    bots: new Map<string, Responder[]>(),
+    saves: [] as ResponderCalls['groups.responders.save'][0][],
+    /** The next save is kept and its answer lost. */
+    loseAnswer: false
+  }
+  const here = (channelId: string) => state.bots.get(channelId) ?? []
+  const request = async (method: string, input: never): Promise<unknown> => {
+    if (method === 'groups.responders.list') {
+      const { channelId } = input as ResponderCalls['groups.responders.list'][0]
+      return structuredClone({ account: state.account, models: state.models, bots: here(channelId) })
+    }
+    if (method === 'groups.responders.pause') {
+      const { channelId, botId, account } = input as ResponderCalls['groups.responders.pause'][0]
+      if (account !== state.account) throw coded('stale_revision')
+      here(channelId).find((bot) => bot.botId === botId)!.state = 'paused'
+      return {}
+    }
+    if (method !== 'groups.responders.save') throw coded('method_not_available')
+    const change = structuredClone(input as ResponderCalls['groups.responders.save'][0])
+    state.saves.push(change)
+    if (change.account !== state.account) throw coded('stale_revision')
+    let botId = done.get(change.opId)
+    if (!botId) {
+      if (change.expectedRevision !== api.group.revision) throw coded('stale_revision')
+      const { name, instanceId, model, instructions, allowed, everyone, followUp } = change
+      botId = change.botId ?? 'made-' + (done.size + 1)
+      done.set(change.opId, botId)
+      const bot: Responder = { botId, name, instanceId, model, instructions, allowed, ...(everyone ? { everyone } : {}), ...(followUp ? { followUp } : {}), state: 'connecting' }
+      state.bots.set(change.channelId, [...here(change.channelId).filter((b) => b.botId !== botId), bot])
+      if (!change.botId) {
+        await api['groups.channels.info']({ groupId: change.groupId, channelId: change.channelId })
+        api.group.bots.push({ botId, name, ownerMemberId: change.memberId, online: true })
+        api.group.revision = String(BigInt(api.group.revision) + 1n)
+      }
+    }
+    if (state.loseAnswer) {
+      state.loseAnswer = false
+      throw coded('timeout')
+    }
+    return { botId }
+  }
+  return { state, request }
+}

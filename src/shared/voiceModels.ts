@@ -141,9 +141,12 @@ export function voiceAbilityByName(modelId: string): VoiceAbility | undefined {
   return openAi?.[1] ?? (/(^|[/_.-])(tts($|[/_.-]|\d)|kokoro|orpheus|piper)/i.test(modelId) ? speaks([]) : undefined)
 }
 
+/** Whether a listed model is known to be for speech (it only listens or speaks), by its server's list or its name. */
+export const isSpeechModel = (model: { id: string; speech?: true }): boolean => Boolean(model.speech || voiceAbilityByName(model.id))
+
 /** The first model a chat may start on by itself: not one known to be for speech, which can still be picked by hand. */
 export function firstChatModel<T extends { id: string; speech?: true }>(models: readonly T[]): T | undefined {
-  return models.find((model) => !model.speech && !voiceAbilityByName(model.id))
+  return models.find((model) => !isSpeechModel(model))
 }
 
 /** Providers whose own list says what each model does: OpenRouter, and every address the person added. */

@@ -194,7 +194,7 @@ it('takes the same save again when its answer was lost, and never another reques
   const store = kept()
   const first = store.save(message(1), 'w')
   expect(store.save(message(1), 'w')).toEqual(first)
-  for (const other of [{ text: 'Another' }, { createdAt: 5 }, { channelId: DESIGN }])
+  for (const other of [{ text: 'Another' }, { createdAt: 5 }, { channelId: DESIGN }, { mentions: [hex(7)] }])
     expect(codeOf(() => store.save({ ...message(1), input: { ...request(1), ...other } }, 'w'))).toBe('id_conflict')
   expect(kept().list(MINA, 'w').messages.map((m) => m.input)).toEqual([request(1)])
 })
@@ -389,7 +389,8 @@ it.each([['before the server has it', 'request' as const], ['after the server ha
     let run = start()
     let window = run.window('w')
     await window.list()
-    await window.save(1)
+    const original = { ...request(1), mentions: [hex(7), hex(8)] }
+    await window.ask('groups.unsent.save', { ...message(1), input: original })
     server.way = way
     await expect(window.send(1)).rejects.toEqual(refused('unavailable'))
     await run.stop()
@@ -397,12 +398,12 @@ it.each([['before the server has it', 'request' as const], ['after the server ha
     server.way = 'good'
     run = start()
     window = run.window('w')
-    expect(await window.waiting()).toEqual([request(1)])
+    expect(await window.waiting()).toEqual([original])
     // Access is confirmed anew first.
     await expect(window.send(1)).rejects.toEqual(refused('unavailable'))
     await window.list()
     expect(await window.send(1)).toEqual({ groupId: G, channelId: GENERAL, clientMessageId: hex(1), messageId: hex(0xf01), sequence: '1' })
-    expect(server.has).toEqual([request(1)])
+    expect(server.has).toEqual([original])
     expect(files()).toEqual([])
     expect(await window.waiting()).toEqual([])
     await run.stop()
@@ -536,7 +537,7 @@ it('is for a local window alone, takes exact requests, and hides their words fro
     for (const wrong of [{ ...inputs[method], more: 1 }, {}, null]) await expect(run.domains.dispatch(context, method, wrong)).rejects.toEqual(refused('invalid_params'))
   }
   const { context } = run.window('w')
-  for (const wrong of [{ createdAt: 0 }, { createdAt: 1.5 }, { createdAt: undefined }, { clientMessageId: 'A'.repeat(32) }, { mentions: [hex(1)] }, { text: ' ' }])
+  for (const wrong of [{ createdAt: 0 }, { createdAt: 1.5 }, { createdAt: undefined }, { clientMessageId: 'A'.repeat(32) }, { mentions: [hex(1), hex(1)] }, { text: ' ' }])
     await expect(run.domains.dispatch(context, 'groups.unsent.save', { ...message(1), input: { ...request(1), ...wrong } })).rejects.toEqual(refused('invalid_params'))
   expect(readdirSync(home)).toEqual([])
   await run.stop()

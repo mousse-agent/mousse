@@ -1,0 +1,104 @@
+/* A Group's bots: how each one this computer runs is doing, and the dialog that sets one up (group-entry in groups.css). */
+.group-responder-actions {
+  display: inline-flex;
+  gap: 4px;
+}
+.group-responders p[role='alert'] {
+  margin: 0;
+  padding: 8px 0;
+  font-size: 12.5px;
+}
+.group-responders-failed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.group-responder-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.group-responder .ui-select {
+  width: 100%;
+}
+.group-responder textarea {
+  min-width: 0;
+  min-height: 72px;
+  max-height: 200px;
+  padding: 8px;
+  resize: vertical;
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font: inherit;
+  line-height: 1.5;
+}
+.group-responder textarea:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.group-responder-people .settings-seg {
+  align-self: flex-start;
+}
+.group-responder-add {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.group-responder-add .settings-btn {
+  flex: none;
+}
+/* About five people, so a long list does not push the rest of the form away. */
+.group-responder-people ul {
+  max-height: 184px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.group-responder-people li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+.group-responder-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-responder-people small,
+.group-add-people-list small {
+  flex: none;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.group-add-people .modal {
+  width: min(360px, 100%);
+}
+.group-add-people .modal-body {
+  gap: 4px;
+  overflow: hidden;
+}
+.group-add-people-list {
+  height: calc(var(--people) * 38px);
+  min-height: 38px;
+  max-height: min(304px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.group-add-people-list .ui-select-option {
+  box-sizing: border-box;
+  gap: 8px;
+  height: 38px;
+  /* A big Group draws only the rows in view. */
+  content-visibility: auto;
+}
+.group-add-people-list > p {
+  padding: 8px 6px;
+}

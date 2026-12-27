@@ -7,13 +7,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Groups are now part of Mousse. Open Chats to create or join one.
+- Add a bot from Channel info and pick it with @ to get an answer in the channel. Only you can ask it until you add people or choose Everyone.
+- One of your Group bots can now follow up another one's answers. Choose the Follow-up bot when you add or edit a bot.
+- Open the menu beside a Group to invite people, review requests or change settings.
+- You can join a Group on a new computer, and your invitation stays open while you sign in.
 - Group messages saved on your computer are no longer lost when Mousse closes or crashes before sending them. They go out when Mousse is open again, or wait for Retry.
 - A Group message you send no longer shows up twice when the connection drops before the server's answer arrives.
 - A Group no longer shows up a second time as "Group from another device" while Mousse checks your access to it. Once access is back, the one you had open opens by itself.
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
 - Agents and bots now link every pull request they mention, so you can open it from the reply.
 - When Mousse restarts or crashes while a bot or agent is replying, it now goes on in the same conversation. Before, it started a new one and could lose track of what it was doing.
-- Your own bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.
+- Personal bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.
 - You can now remove a bot from a Group or withdraw one that waits for approval, even when bots can no longer be added there.
 - Saved Group messages that a bot can’t answer no longer fill its personal chat queue.
 - Extensions can now connect your accounts with an email and an app password, several of them. Each one is tried before it is saved, and one that stops working shows Reconnect. The next Gmail extension uses this.
@@ -731,6 +735,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings, Devices: the devices on your Mousse ID have their own row again, and going from one device to another moves smoothly again.
 - A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
 - What another device may do on your computer is now one setting for each device: Off, Read-only or Full, on its card in Settings, Devices. Read-only can be limited to the projects you tick. Devices you have keep what they have, and a new one starts at Off until you pick, also on your Mousse ID.
+- Voice Learning now offers only models that can write. Before, it also listed ones that only listen or speak, such as Whisper.
 - A picture an agent or a bot shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)

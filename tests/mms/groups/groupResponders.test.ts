@@ -1,0 +1,931 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { GroupResponders, type GroupRespondersDeps } from '../../../src/mms/groups/bots/GroupResponders'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import type { ResponderChange, ResponderSettings } from '../../../src/shared/groupResponders'
+import type { GroupWatchEvent } from '../../../src/shared/groups'
+import { osVault } from './sealedFolder'
+
+const hex = (n: number) => n.toString(16).padStart(32, '0')
+const GROUP = hex(1)
+const GENERAL = hex(2)
+const HELP = hex(3)
+const ME = hex(10)
+const ANN = hex(11)
+// Another person who is called Ann too.
+const OTHER_ANN = hex(12)
+const no = (code: string) => new DomainRpcError(code, code)
+/** Lets everything that waits for no one finish: the Group below answers at once. */
+const settled = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
+}
+
+type Row = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string }
+
+/** A Group's server and the client in front of it, with the rules of mousse-spaces 62fa867f that a bot meets. */
+class FakeGroup {
+  revision = 5
+  members = new Map([[ME, 'Me'], [ANN, 'Ann'], [OTHER_ANN, 'Ann']])
+  help = { memberIds: [ME, ANN, OTHER_ANN], botIds: [] as string[], canManage: true, adminsOnly: false }
+  bots = new Map<string, string>()
+  journal = new Map<string, { botId: string; request: string }>()
+  feed: (Row & { botId: string })[] = []
+  started = new Set<string>()
+  posted = new Map<string, { channelId: string; text: string }>()
+  asked: { op: string; input: Record<string, unknown> }[] = []
+  windows = new Map<string, (event: GroupWatchEvent) => void>()
+  /** Runs before an operation is written, and after it was done: a throw there loses the answer. */
+  before: (op: string) => unknown = () => undefined
+  after: (op: string) => unknown = () => undefined
+
+  tell(event: GroupWatchEvent) {
+    for (const deliver of [...this.windows.values()]) deliver(event)
+  }
+  changed() {
+    this.tell({ groupId: GROUP, reason: 'revision', revision: String(++this.revision) })
+  }
+  mention(botId: string, memberId: string, text: string, channelId = HELP) {
+    const n = this.feed.length + 1
+    this.feed.push({ botId, cursor: String(n), channelId, messageId: hex(1000 + n), memberId, sequence: String(n), text })
+    this.tell({ groupId: GROUP, channelId, reason: 'message', head: String(n), mentions: [botId], messageId: hex(1000 + n) })
+  }
+  removeBot(botId: string) {
+    this.bots.delete(botId)
+    this.help.botIds = this.help.botIds.filter((id) => id !== botId)
+    this.changed()
+  }
+
+  private async run(op: string, input: Record<string, unknown>, still?: () => boolean): Promise<unknown> {
+    await this.before(op)
+    if (still && !still()) throw no('withdrawn')
+    this.asked.push({ op, input })
+    const answer = this.answer(op, input)
+    await this.after(op)
+    return structuredClone(answer)
+  }
+
+  private answer(op: string, input: Record<string, any>): unknown {
+    const general = input.channelId === GENERAL
+    const botIds = general ? [...this.bots.keys()] : this.help.botIds
+    switch (op) {
+      case 'groups.info':
+        return {
+          groupId: GROUP, revision: String(this.revision), myMemberId: ME,
+          members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: 'member' })),
+          bots: [...this.bots].map(([botId, name]) => ({ botId, name, ownerMemberId: ME, online: true }))
+        }
+      case 'groups.channels.info':
+        return {
+          groupId: GROUP, channelId: input.channelId, revision: String(this.revision), name: general ? 'general' : 'help',
+          isGeneral: general, muted: false, unread: 0, ...this.help, botIds, ...(general ? { canManage: false } : {})
+        }
+      case 'groups.channels.update':
+        if (input.expectedRevision !== String(this.revision)) throw no('stale_revision')
+        this.help.memberIds = input.memberIds
+        this.help.botIds = input.botIds
+        this.revision++
+        return { revision: String(this.revision), channelId: HELP }
+      case 'groups.bots.register': {
+        const request = JSON.stringify([input.expectedRevision, input.name])
+        const kept = this.journal.get(input.opId)
+        if (kept && kept.request !== request) throw no('id_conflict')
+        if (kept) return { revision: String(this.revision), botId: kept.botId }
+        if (input.expectedRevision !== String(this.revision)) throw no('stale_revision')
+        const botId = hex(100 + this.journal.size)
+        this.journal.set(input.opId, { botId, request })
+        this.bots.set(botId, input.name)
+        this.revision++
+        return { revision: String(this.revision), botId }
+      }
+      case 'groups.bots.list':
+        return { groupId: GROUP, bots: [...this.bots].map(([botId, name]) => ({ botId, name })) }
+      case 'groups.bots.mentions': {
+        if (!this.bots.has(input.botId)) throw no('access_denied')
+        const head = String(this.feed.length)
+        const page = { groupId: GROUP, botId: input.botId, start: '0', head, mentions: [] as Row[] }
+        if (!this.started.has(input.botId)) return this.started.add(input.botId), page
+        page.mentions = this.feed
+          .filter((row) => row.botId === input.botId && BigInt(row.cursor) > BigInt(input.after ?? '0'))
+          .slice(0, 12)
+          .map(({ botId: _, ...row }) => row)
+        return page
+      }
+      case 'groups.bots.reply': {
+        const before = this.posted.get(input.opId)
+        if (before && before.text !== input.text) throw no('id_conflict')
+        if (!before && this.help.adminsOnly) throw no('access_denied')
+        this.posted.set(input.opId, { channelId: input.channelId, text: input.text })
+        return { messageId: hex(9000), sequence: '1' }
+      }
+    }
+    throw no('unsupported')
+  }
+
+  readonly service = {
+    call: (method: string, input: any, _signal?: unknown, _chat?: boolean, guard?: { still(): boolean }) => this.run(method, input, guard?.still),
+    managed: (op: string, input: any, guard?: { still(): boolean }) => this.run(op, input, guard?.still),
+    watch: async (input: { channelIds: string[] }, connection: string, deliver: (event: GroupWatchEvent) => void) => {
+      await this.before('groups.watch')
+      this.windows.set(connection, deliver)
+      return { groupId: GROUP, channels: input.channelIds.map((channelId) => ({ channelId, head: '0' })) }
+    },
+    unwatch: (_groupId: string, connection: string) => void this.windows.delete(connection)
+  } as unknown as GroupRespondersDeps['groups']
+
+  count = (op: string) => this.asked.filter((one) => one.op === op).length
+  texts = () => [...this.posted.values()].map((one) => one.text)
+}
+
+let root: string
+let group: FakeGroup
+let account: string | undefined
+let vault: ReturnType<typeof osVault>
+let requests: { settings: ResponderSettings; text: string; signal: AbortSignal }[]
+let think: (text: string, signal: AbortSignal) => Promise<string>
+let offers: { instanceId: string; model: string; label: string }[]
+let running: GroupResponders[]
+
+const open = () => {
+  const responders = new GroupResponders({
+    groups: group.service,
+    root,
+    profileId: 'p1',
+    owner: () => account,
+    models: {
+      list: () => offers,
+      reply: (settings, text, signal) => (requests.push({ settings, text, signal }), think(text, signal))
+    },
+    codec: () => vault
+  })
+  running.push(responders)
+  responders.start()
+  return responders
+}
+const place = { groupId: GROUP, channelId: HELP, memberId: ME }
+const change = (more: Partial<ResponderChange> = {}): ResponderChange => ({
+  ...place, name: 'Helper', instructions: 'Be kind to beginners', instanceId: 'claude', model: 'small', allowed: [ME, ANN],
+  opId: 'op-1', expectedRevision: String(group.revision), account: account!, ...more
+})
+const stateOf = async (responders: GroupResponders, botId: string) => (await responders.list(place)).bots.find((bot) => bot.botId === botId)?.state
+
+beforeEach(() => {
+  root = join(mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'responders-')), 'bots')
+  group = new FakeGroup()
+  account = 'acc1'
+  vault = osVault()
+  requests = []
+  think = async (text) => `answer to ${text}`
+  offers = [{ instanceId: 'claude', model: 'small', label: 'Small' }]
+  running = []
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+})
+afterEach(() => {
+  for (const responders of running) responders.stop()
+  rmSync(join(root, '..'), { recursive: true, force: true })
+  vi.restoreAllMocks()
+})
+
+it('makes a bot in the chosen channel that answers each later mention once, with nothing but its settings and the words', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  expect(group.help.botIds).toEqual([botId])
+  expect(await stateOf(responders, botId)).toBe('ready')
+  group.mention(botId, ANN, '@Helper hello')
+  await settled()
+  // Told again of what is done, as after a reconnect.
+  group.tell({ groupId: GROUP, channelId: HELP, reason: 'message', head: '1' })
+  await settled()
+  expect([...group.posted.values()]).toEqual([{ channelId: HELP, text: 'answer to @Helper hello' }])
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).toMatchObject({ text: '@Helper hello', settings: { name: 'Helper', instructions: 'Be kind to beginners', instanceId: 'claude', model: 'small' } })
+})
+
+it('answers in general without touching its roster', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change({ channelId: GENERAL }))
+  group.mention(botId, ANN, 'hi', GENERAL)
+  await settled()
+  expect(group.texts()).toEqual(['answer to hi'])
+  expect(group.count('groups.channels.update')).toBe(0)
+})
+
+it.each<[string, (botId: string) => void]>([
+  ['another person of the same name', (botId) => group.mention(botId, OTHER_ANN, 'q')],
+  ['a mention in another channel', (botId) => group.mention(botId, ANN, 'q', GENERAL)],
+  ['someone who left the Group', (botId) => (group.members.delete(ANN), group.mention(botId, ANN, 'q'))],
+  ['someone taken out of the channel', (botId) => ((group.help.memberIds = [ME]), group.mention(botId, ANN, 'q'))],
+  ['a channel where only admins may post', (botId) => ((group.help.adminsOnly = true), group.mention(botId, ANN, 'q'))]
+])('does not ask the model for %s, also not once that is allowed', async (_, happens) => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  happens(botId)
+  // Whatever is written in its channel has it read all its mentions.
+  group.tell({ groupId: GROUP, channelId: HELP, reason: 'message', head: '9' })
+  await settled()
+  expect(requests).toEqual([])
+  group.members.set(ANN, 'Ann')
+  group.help = { ...group.help, memberIds: [ME, ANN, OTHER_ANN], adminsOnly: false }
+  await responders.save(change({ botId, opId: 'op-2', allowed: [ME, ANN, OTHER_ANN] }))
+  await settled()
+  expect(requests).toEqual([])
+  group.mention(botId, OTHER_ANN, 'now')
+  await settled()
+  expect(group.texts()).toEqual(['answer to now'])
+})
+
+const ZOE = hex(13)
+const joins = (id: string) => {
+  group.members.set(id, 'Zoe')
+  group.help.memberIds = [...group.help.memberIds, id]
+  group.changed()
+}
+
+it('answers everyone in its channel, also who joins later and after a restart, and nobody outside it', async () => {
+  const { botId } = await open().save(change({ allowed: [ME], everyone: true }))
+  running.pop()!.stop()
+  const responders = open()
+  await settled()
+  expect((await responders.list(place)).bots[0]).toMatchObject({ everyone: true, allowed: [ME] })
+  // In the Group, not in this channel.
+  group.members.set(ZOE, 'Zoe')
+  group.mention(botId, ZOE, 'from outside')
+  group.mention(botId, ANN, 'elsewhere', GENERAL)
+  await settled()
+  expect(requests).toEqual([])
+  joins(ZOE)
+  group.mention(botId, ZOE, 'joined')
+  await settled()
+  expect(group.texts()).toEqual(['answer to joined'])
+  group.help.memberIds = [ME, ANN]
+  group.mention(botId, ZOE, 'gone again')
+  await settled()
+  expect(requests).toHaveLength(1)
+})
+
+it.each<[string, (responders: GroupResponders, botId: string) => unknown]>([
+  ['they leave the channel', () => ((group.help.memberIds = [ME]), group.changed())],
+  ['it is narrowed to its owner', (responders, botId) => responders.save(change({ botId, opId: 'op-2', allowed: [ME] }))]
+])('posts nothing for someone it let in as everyone when %s during the answer', async (_, happens) => {
+  let finish = (_text: string) => {}
+  think = () => new Promise((resolve) => (finish = resolve))
+  const responders = open()
+  const { botId } = await responders.save(change({ allowed: [ME], everyone: true }))
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(requests).toHaveLength(1)
+  await happens(responders, botId)
+  finish('late')
+  await settled()
+  expect(group.texts()).toEqual([])
+})
+
+it('goes from a list to everyone and back, also after a restart', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change({ allowed: [ME] }))
+  await responders.save(change({ botId, opId: 'op-2', allowed: [ME], everyone: true }))
+  group.mention(botId, ANN, 'open')
+  await settled()
+  expect(group.texts()).toEqual(['answer to open'])
+  await responders.save(change({ botId, opId: 'op-3', allowed: [ME, OTHER_ANN] }))
+  responders.stop()
+  const again = open()
+  await settled()
+  const [bot] = (await again.list(place)).bots
+  expect(bot.allowed).toEqual([ME, OTHER_ANN])
+  expect(bot).not.toHaveProperty('everyone')
+  group.mention(botId, ANN, 'closed')
+  group.mention(botId, OTHER_ANN, 'listed')
+  await settled()
+  expect(group.texts()).toEqual(['answer to open', 'answer to listed'])
+})
+
+it('takes a repeated save for everyone as the same one, and never as the one for its owner', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change({ allowed: [ME], everyone: true }))
+  await expect(responders.save(change({ allowed: [ME], everyone: true }))).resolves.toEqual({ botId })
+  await expect(responders.save(change({ allowed: [ME] }))).rejects.toMatchObject({ code: 'id_conflict' })
+  await expect(responders.save(change({ opId: 'op-2', everyone: true }))).rejects.toMatchObject({ code: 'invalid_params' })
+  await expect(responders.save(change({ opId: 'op-2', everyone: false as never }))).rejects.toMatchObject({ code: 'invalid_params' })
+})
+
+it('knows a save for a list from before everyone could be chosen', async () => {
+  await open().save(change())
+  const [, text] = JSON.parse(vault.decrypt(readFileSync(join(root, readdirSync(root)[0])))!)
+  // As d2694dc042 wrote it. Another digest would refuse the repeat of a save whose answer was lost before an update.
+  expect(JSON.parse(text).saves[0].request).toBe('4412a8eb70ccdd933336c418e8f77b8af7bedbc0ec33bf6d168f314cffdc4abd')
+  expect(JSON.parse(text)).not.toHaveProperty('everyone')
+})
+
+it('does not answer what waited while someone was not yet allowed', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change({ allowed: [ME] }))
+  group.before = (op) => {
+    if (op === 'groups.bots.mentions') throw no('unavailable')
+  }
+  group.mention(botId, ANN, 'early')
+  await settled()
+  group.before = () => undefined
+  await responders.save(change({ botId, opId: 'op-2' }))
+  await settled()
+  expect(requests).toEqual([])
+})
+
+it.each<[string, (responders: GroupResponders, botId: string) => unknown]>([
+  ['the person leaves', () => (group.members.delete(ANN), group.changed())],
+  ['the bot is removed', (_, botId) => group.removeBot(botId)],
+  ['the owner loses the Group', () => {
+    group.before = (op) => {
+      if (op === 'groups.info') throw no('access_denied')
+    }
+    group.tell({ groupId: GROUP, reason: 'ended', error: 'access_denied' })
+  }],
+  ['the bot is paused', (responders, botId) => responders.pause({ ...place, botId, account: 'acc1' })],
+  ['its people change', (responders, botId) => responders.save(change({ botId, opId: 'op-2', allowed: [ME] }))],
+  ['Mousse stops or the link changes', (responders) => responders.stop()],
+  ['this profile leaves the Group', (responders) => responders.left(GROUP)]
+])('stops the model and posts nothing when %s', async (_, happens) => {
+  // This model does not listen to the signal and answers all the same.
+  let finish = (_text: string) => {}
+  think = () => new Promise((resolve) => (finish = resolve))
+  const responders = open()
+  const { botId } = await responders.save(change())
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(requests).toHaveLength(1)
+  await happens(responders, botId)
+  await settled()
+  expect(requests[0].signal.aborted).toBe(true)
+  finish('late')
+  await settled()
+  expect(group.texts()).toEqual([])
+})
+
+it('checks again when a change arrives just before the answer is written, and posts nothing under another account', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  let writes = 0
+  group.before = (op) => {
+    if (op !== 'groups.bots.reply') return
+    if (++writes === 1) group.changed()
+    else if (writes === 2) (group.members.delete(ANN), group.changed())
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect([writes, group.texts()]).toEqual([2, []])
+  group.members.set(ANN, 'Ann')
+  group.before = (op) => {
+    if (op === 'groups.bots.reply') account = 'acc2'
+  }
+  group.mention(botId, ANN, 'q2')
+  await settled()
+  expect(group.texts()).toEqual([])
+})
+
+it('pauses without a connection, and resumes with what is written after', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  group.before = () => {
+    throw no('unavailable')
+  }
+  await responders.pause({ ...place, botId, account: 'acc1' })
+  group.before = () => undefined
+  expect(await stateOf(responders, botId)).toBe('paused')
+  group.mention(botId, ANN, 'while paused')
+  responders.wake()
+  const again = open()
+  await settled()
+  expect(requests).toEqual([])
+  expect(await stateOf(again, botId)).toBe('paused')
+  await again.save(change({ botId, opId: 'op-2' }))
+  group.mention(botId, ANN, 'after')
+  await settled()
+  expect(group.texts()).toEqual(['answer to after'])
+})
+
+it('stays paused, also after a restart, when the pause came while an answer was on its way', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  group.after = (op) => (op === 'groups.bots.reply' ? responders.pause({ ...place, botId, account: 'acc1' }) : undefined)
+  group.mention(botId, ANN, 'q')
+  await settled()
+  responders.stop()
+  expect(await stateOf(open(), botId)).toBe('paused')
+})
+
+it.each(['in the same run', 'after a restart'])('posts an answer once when the word that it arrived was lost, %s', async (when) => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  let n = 0
+  think = async () => `answer ${++n}`
+  group.after = (op) => {
+    if (op === 'groups.bots.reply') throw no('unavailable')
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(group.texts()).toEqual(['answer 1'])
+  group.after = () => undefined
+  if (when === 'after a restart') (responders.stop(), open())
+  else responders.wake()
+  await settled()
+  group.mention(botId, ANN, 'q2')
+  await settled()
+  expect(group.texts()).toEqual(['answer 1', 'answer 2'])
+})
+
+it('answers what came while Mousse was closed, and asks at most twice when it stops during an answer', async () => {
+  let responders = open()
+  const { botId } = await responders.save(change())
+  responders.stop()
+  think = () => new Promise(() => {})
+  group.mention(botId, ANN, 'away')
+  for (let start = 0; start < 4; start++) {
+    responders = open()
+    await settled()
+    responders.stop()
+  }
+  expect(requests.map((request) => request.text)).toEqual(['away', 'away'])
+  think = async (text) => `answer to ${text}`
+  group.mention(botId, ANN, 'next')
+  open()
+  await settled()
+  expect(group.texts()).toEqual(['answer to next'])
+})
+
+it('watches again after the connection was lost and answers what came meanwhile', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  const [connection] = [...group.windows.keys()]
+  group.tell({ groupId: GROUP, reason: 'ended', error: 'unavailable' })
+  group.windows.delete(connection)
+  group.mention(botId, ANN, 'meanwhile')
+  expect(await stateOf(responders, botId)).toBe('connecting')
+  responders.wake()
+  await settled()
+  expect(await stateOf(responders, botId)).toBe('ready')
+  group.mention(botId, ANN, 'live again')
+  await settled()
+  expect(group.texts()).toEqual(['answer to meanwhile', 'answer to live again'])
+})
+
+it('does not ask twice after the model failed, says so, and answers the next mention', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  think = async () => {
+    throw new Error('no quota')
+  }
+  group.mention(botId, ANN, 'first')
+  await settled()
+  responders.wake()
+  await settled()
+  expect(requests).toHaveLength(1)
+  expect(await stateOf(responders, botId)).toBe('unavailable')
+  think = async () => `${'é'.repeat(9000)}`
+  group.mention(botId, ANN, 'second')
+  await settled()
+  const [text] = group.texts()
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16 * 1024)
+  expect(text).toMatch(/^é+…$/u)
+  expect(await stateOf(responders, botId)).toBe('ready')
+})
+
+it('keeps a mention until its model can be used again', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  const [offer] = offers
+  offers = []
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(await stateOf(responders, botId)).toBe('unavailable')
+  expect(requests).toEqual([])
+  offers = [offer]
+  responders.wake()
+  await settled()
+  expect(group.texts()).toEqual(['answer to q'])
+})
+
+it('is the same bot when the answer to its registration was lost, also after a restart with a new request', async () => {
+  group.after = (op) => {
+    if (op === 'groups.bots.register') throw no('unavailable')
+  }
+  await expect(open().save(change())).rejects.toMatchObject({ code: 'unavailable' })
+  group.after = () => undefined
+  const responders = open()
+  expect((await responders.list(place)).bots).toEqual([])
+  const { botId } = await responders.save(change({ opId: 'op-9' }))
+  // The answer to this one is lost on the way to the window, which sends it once more.
+  expect(await responders.save(change({ expectedRevision: '5' }))).toEqual({ botId })
+  expect([...group.bots.keys()]).toEqual([botId])
+  expect(await stateOf(responders, botId)).toBe('ready')
+})
+
+it.each(['stale_revision', 'access_denied', 'unavailable'])('goes on with the bot it registered when adding it to the channel failed with %s', async (code) => {
+  group.before = (op) => {
+    if (op === 'groups.channels.update') throw no(code)
+  }
+  await expect(open().save(change())).rejects.toMatchObject({ code })
+  group.before = () => undefined
+  const responders = open()
+  const { botId } = await responders.save(change({ opId: 'op-9', instructions: 'Newer words' }))
+  expect([...group.bots.keys()]).toEqual([botId])
+  expect(group.help.botIds).toEqual([botId])
+  expect((await responders.list(place)).bots).toMatchObject([{ botId, state: 'ready', instructions: 'Newer words' }])
+})
+
+it.each([false, true])('knows both requests again when the first answer of each was lost (restarted: %s)', async (restarts) => {
+  let responders = open()
+  const again = () => {
+    if (restarts) (responders.stop(), (responders = open()))
+  }
+  group.after = (op) => {
+    if (op === 'groups.bots.register') throw no('unavailable')
+  }
+  const first = change()
+  await expect(responders.save(first)).rejects.toMatchObject({ code: 'unavailable' })
+  group.after = () => undefined
+  again()
+  const second = change({ opId: 'op-9', instructions: 'Newer words' })
+  // The window never hears this answer.
+  const { botId } = await responders.save(second)
+  again()
+  for (const request of [{ ...second, expectedRevision: String(group.revision) }, second, first]) {
+    await responders.save(request)
+    expect([...group.bots.keys()]).toEqual([botId])
+  }
+  expect((await responders.list(place)).bots).toMatchObject([{ instructions: 'Newer words' }])
+  for (const more of [{ allowed: [ME, ANN, OTHER_ANN] }, { model: 'other' }, { instructions: 'x' }])
+    await expect(responders.save({ ...second, ...more })).rejects.toMatchObject({ code: 'id_conflict' })
+})
+
+it.each(['groups.bots.register', 'groups.channels.update'])('makes no second bot of a request that comes back changed after %s failed twice', async (step) => {
+  const responders = open()
+  group[step === 'groups.bots.register' ? 'after' : 'before'] = (op) => {
+    if (op === step) throw no('unavailable')
+  }
+  await expect(responders.save(change())).rejects.toMatchObject({ code: 'unavailable' })
+  await expect(responders.save(change({ opId: 'op-9' }))).rejects.toMatchObject({ code: 'unavailable' })
+  group.after = group.before = () => undefined
+  await expect(responders.save(change({ opId: 'op-9', name: 'Other' }))).rejects.toMatchObject({ code: 'id_conflict' })
+  expect(group.bots.size).toBe(1)
+})
+
+it('makes one bot of two requests sent at the same time', async () => {
+  const responders = open()
+  const results = await Promise.allSettled([responders.save(change()), responders.save(change({ opId: 'op-2' })), responders.save(change())])
+  expect(results.map((result) => (result.status === 'rejected' ? result.reason.code : 'saved'))).toEqual(['saved', 'stale_revision', 'saved'])
+  expect(group.bots.size).toBe(1)
+})
+
+it('does not resume a paused bot for a request from before the pause, nor take it for a new one', async () => {
+  let responders = open()
+  const made = change()
+  const { botId } = await responders.save(made)
+  const edit = change({ botId, opId: 'op-2' })
+  await responders.save(edit)
+  // This one fails before it is done.
+  const failed = change({ botId, opId: 'op-3' })
+  group.before = () => {
+    throw no('unavailable')
+  }
+  await expect(responders.save(failed)).rejects.toMatchObject({ code: 'unavailable' })
+  await responders.pause({ ...place, botId, account: 'acc1' })
+  group.before = () => undefined
+  for (const _ of ['same run', 'after a restart']) {
+    expect(await responders.save(made)).toEqual({ botId })
+    expect(await responders.save(edit)).toEqual({ botId })
+    await expect(responders.save(failed)).rejects.toMatchObject({ code: 'stale_revision' })
+    expect(await stateOf(responders, botId)).toBe('paused')
+    responders.stop()
+    responders = open()
+  }
+  const { botId: other } = await responders.save(change({ opId: 'op-4' }))
+  expect(other).not.toBe(botId)
+  expect(await stateOf(responders, botId)).toBe('paused')
+})
+
+it('takes up no unfinished bot that was paused, removed, of another account or asked for with an old revision', async () => {
+  const unfinished = async (opId: string) => {
+    group.before = (op) => {
+      if (op === 'groups.channels.update') throw no('access_denied')
+    }
+    await expect(responders.save(change({ opId }))).rejects.toMatchObject({ code: 'access_denied' })
+    group.before = () => undefined
+    return [...group.bots.keys()].at(-1)!
+  }
+  const responders = open()
+  const paused = await unfinished('op-1')
+  await expect(responders.save(change({ opId: 'op-2', expectedRevision: '5' }))).rejects.toMatchObject({ code: 'stale_revision' })
+  await responders.pause({ ...place, botId: paused, account: 'acc1' })
+  const removed = await unfinished('op-3')
+  group.bots.delete(removed)
+  const theirs = await unfinished('op-4')
+  expect(new Set([paused, removed, theirs]).size).toBe(3)
+  account = 'acc2'
+  responders.start()
+  const { botId } = await responders.save(change({ opId: 'op-5' }))
+  expect([paused, removed, theirs]).not.toContain(botId)
+  expect((await responders.list(place)).bots.map((bot) => bot.botId)).toEqual([botId])
+})
+
+it('stays stopped but does not call itself paused while the pause could not be saved', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  vault.osProtected = () => false
+  await expect(responders.pause({ ...place, botId, account: 'acc1' })).rejects.toMatchObject({ code: 'unprotected' })
+  expect(await stateOf(responders, botId)).toBe('unavailable')
+  vault.osProtected = () => true
+  // A link change reads what the disk says, which is not what was asked.
+  responders.start()
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(requests).toEqual([])
+  expect(await stateOf(responders, botId)).toBe('paused')
+  responders.stop()
+  expect(await stateOf(open(), botId)).toBe('paused')
+})
+
+it.each<[string, string, () => Partial<ResponderChange>]>([
+  ['an old revision', 'stale_revision', () => ({ expectedRevision: '4' })],
+  ['another account', 'stale_revision', () => ({ account: 'acc2' })],
+  ['another member', 'access_denied', () => ({ memberId: ANN })],
+  ['a bot not made here', 'not_found', () => ({ botId: hex(77) })],
+  ['someone who is not in the Group', 'invalid_params', () => ({ allowed: [ME, hex(66)] })],
+  ['a list without its owner', 'invalid_params', () => ({ allowed: [ANN] })],
+  ['more than 100 people', 'invalid_params', () => ({ allowed: [ME, ...Array.from({ length: 100 }, (_, i) => hex(500 + i))] })],
+  ['long instructions', 'invalid_params', () => ({ instructions: 'x'.repeat(2001) })],
+  ['a model that is not offered', 'unsupported', () => ({ model: 'huge' })],
+  ['a channel its owner can not change', 'access_denied', () => ((group.help.canManage = false), {})],
+  ['a computer without a keyring', 'unprotected', () => ((vault.osProtected = () => false), {})]
+])('makes no bot for %s', async (_, code, wrong) => {
+  const responders = open()
+  await expect(responders.save(change(wrong()))).rejects.toMatchObject({ code })
+  expect(group.count('groups.bots.register')).toBe(0)
+})
+
+it('refuses a new name, and a save that a pause overtook', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  await expect(responders.save(change({ botId, opId: 'op-7', name: 'Other' }))).rejects.toMatchObject({ code: 'invalid_params' })
+  let paused: Promise<unknown> | undefined
+  group.before = (op) => {
+    if (op === 'groups.info') paused ??= responders.pause({ ...place, botId, account: 'acc1' })
+  }
+  await expect(responders.save(change({ botId, opId: 'op-2' }))).rejects.toMatchObject({ code: 'stale_revision' })
+  await paused
+  expect(await stateOf(responders, botId)).toBe('paused')
+})
+
+it.each<[string, (page: any) => unknown]>([
+  ['of another bot', (page) => ({ ...page, botId: hex(77) })],
+  ['with a field it does not know', (page) => ({ ...page, note: 1 })],
+  ['out of order', (page) => ({ ...page, mentions: [...page.mentions, ...page.mentions] })],
+  ['without who wrote it', (page) => ({ ...page, mentions: page.mentions.map(({ memberId: _, ...row }: any) => row) })]
+])('takes no mentions from a page %s', async (_, spoil) => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  const { managed } = group.service
+  group.service.managed = async (op, input, guard) => {
+    const reply = await managed(op, input, guard)
+    return op === 'groups.bots.mentions' ? (spoil(reply) as Record<string, unknown>) : reply
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(requests).toEqual([])
+  expect(await stateOf(responders, botId)).toBe('connecting')
+  // The mention is still answered once the client is right again.
+  group.service.managed = managed
+  responders.wake()
+  await settled()
+  expect(group.texts()).toEqual(['answer to q'])
+})
+
+it('keeps its words sealed, for one account, and deletes them with the bot', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  group.after = (op) => {
+    if (op === 'groups.bots.reply') throw no('unavailable')
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  const files = readdirSync(root)
+  expect(files).toHaveLength(1)
+  const bytes = readFileSync(join(root, files[0])).toString('latin1')
+  for (const word of ['kind to beginners', 'answer to', 'Helper', ANN]) expect(bytes).not.toContain(word)
+
+  group.after = () => undefined
+  account = 'acc2'
+  responders.start()
+  await settled()
+  expect((await responders.list(place)).bots).toEqual([])
+  account = 'acc1'
+  responders.start()
+  await settled()
+  expect((await responders.list(place)).bots.map((bot) => bot.botId)).toEqual([botId])
+
+  group.removeBot(botId)
+  await settled()
+  expect(readdirSync(root)).toEqual([])
+  expect((await responders.list(place)).bots).toEqual([])
+})
+
+// ---------- one bot follows another up ----------
+// Inputs: who asks (both bots answer them, one does, they leave), either bot (paused, changed, removed, lost connection,
+// no model), what is known of each post (arrived, refused, answer lost), how many wait, and two bots that name each other.
+
+/** Notes follows Helper up, and Helper follows Notes up when `both`. */
+const pair = async (responders: GroupResponders, more: Partial<ResponderChange> = {}, both = false) => {
+  const { botId: notes } = await responders.save(change({ opId: 'notes', name: 'Notes', instructions: 'Add a source', ...more }))
+  const { botId: helper } = await responders.save(change({ opId: 'helper', followUp: notes }))
+  if (both) await responders.save(change({ opId: 'notes-2', botId: notes, name: 'Notes', instructions: 'Add a source', followUp: helper }))
+  return { notes, helper }
+}
+const askedBots = () => requests.map((request) => request.settings.name)
+/** Helper answers at once, and Notes when it is told to. */
+const notesWaits = () => {
+  const waits: ((text: string) => void)[] = []
+  think = async (text) => (text.startsWith('Another Group bot') ? new Promise((resolve) => waits.push(resolve)) : `answer to ${text}`)
+  return waits
+}
+
+it('lets the chosen bot follow a posted answer up once, with that answer alone, also when both name each other', async () => {
+  const responders = open()
+  const { notes, helper } = await pair(responders, {}, true)
+  think = async (text) => (text.startsWith('Another') ? 'more' : 'the answer')
+  group.mention(helper, ANN, 'a private-looking question')
+  await settled()
+  expect(group.texts()).toEqual(['the answer', 'more'])
+  expect(askedBots()).toEqual(['Helper', 'Notes'])
+  const { settings, text } = requests[1]
+  expect(settings).toEqual({ name: 'Notes', instructions: 'Add a source', instanceId: 'claude', model: 'small', allowed: [ME, ANN] })
+  expect(text).toContain('“Helper”')
+  expect(text).toContain('the answer')
+  for (const word of ['private-looking', 'kind to beginners']) expect(JSON.stringify(requests[1])).not.toContain(word)
+  expect(group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.botId)).toEqual([helper, notes])
+  group.mention(notes, ANN, 'q')
+  await settled()
+  expect(askedBots()).toEqual(['Helper', 'Notes', 'Notes', 'Helper'])
+})
+
+it.each<[string, Partial<ResponderChange>, (responders: GroupResponders, notes: string) => unknown]>([
+  ['the person may ask only the first', { allowed: [ME] }, () => undefined],
+  ['the second is paused', {}, (responders, notes) => responders.pause({ ...place, botId: notes, account: 'acc1' })],
+  ['the second was removed', {}, (_, notes) => group.removeBot(notes)],
+  ['the second lost its connection', {}, () => {
+    const [notes] = group.windows.values()
+    notes({ groupId: GROUP, reason: 'ended', error: 'unavailable' })
+  }],
+  ['the model of the second can not be used', { model: 'big' }, () => (offers = offers.filter((offer) => offer.model !== 'big'))],
+  ['the first answer was refused', {}, () => {
+    group.before = (op) => {
+      if (op === 'groups.bots.reply') throw no('access_denied')
+    }
+  }],
+  ['the first is no longer in the channel, before a word of it', {}, (_, notes) => {
+    group.after = (op) => {
+      if (op === 'groups.bots.reply') group.help.botIds = [notes]
+    }
+  }],
+  ['the person left right after the first answer', {}, () => {
+    group.after = (op) => {
+      if (op === 'groups.bots.reply') group.members.delete(ANN)
+    }
+  }]
+])('asks for no follow-up when %s', async (_, more, happens) => {
+  offers.push({ instanceId: 'claude', model: 'big', label: 'Big' })
+  const responders = open()
+  const { notes, helper } = await pair(responders, more)
+  await happens(responders, notes)
+  group.mention(helper, ANN, 'q')
+  await settled()
+  expect(askedBots()).toEqual(['Helper'])
+})
+
+it.each<[string, (responders: GroupResponders, bots: { notes: string; helper: string }) => unknown]>([
+  ['the first bot is paused', (responders, { helper }) => responders.pause({ ...place, botId: helper, account: 'acc1' })],
+  ['the second bot is paused', (responders, { notes }) => responders.pause({ ...place, botId: notes, account: 'acc1' })],
+  ['the owner takes the choice back', (responders, { helper }) => responders.save(change({ opId: 'helper-2', botId: helper }))],
+  ['the first bot is removed', (_, { helper }) => group.removeBot(helper)],
+  ['the person leaves', () => (group.members.delete(ANN), group.changed())],
+  ['this account loses the Group', () => {
+    group.before = (op) => {
+      if (op === 'groups.info') throw no('access_denied')
+    }
+    group.tell({ groupId: GROUP, reason: 'ended', error: 'access_denied' })
+  }],
+  ['Mousse stops or the link changes', (responders) => responders.stop()]
+])('stops a follow-up and posts nothing more when %s', async (_, happens) => {
+  const waits = notesWaits()
+  const responders = open()
+  const bots = await pair(responders)
+  group.mention(bots.helper, ANN, 'q')
+  await settled()
+  expect(waits).toHaveLength(1)
+  await happens(responders, bots)
+  await settled()
+  expect(requests[1].signal.aborted).toBe(true)
+  waits[0]('late')
+  await settled()
+  expect(group.texts()).toEqual(['answer to q'])
+})
+
+it('checks both bots again when a change arrives just before the follow-up is written', async () => {
+  const responders = open()
+  const { helper } = await pair(responders)
+  let writes = 0
+  group.before = (op) => {
+    if (op !== 'groups.bots.reply') return
+    if (++writes === 2) group.changed()
+    else if (writes === 3) (group.members.delete(ANN), group.changed())
+  }
+  group.mention(helper, ANN, 'q')
+  await settled()
+  expect([writes, group.texts()]).toEqual([3, ['answer to q']])
+})
+
+it.each([1, 2])('never repeats a follow-up when the word that message %i arrived was lost', async (lost) => {
+  const responders = open()
+  const { helper } = await pair(responders)
+  let writes = 0
+  group.after = (op) => {
+    if (op === 'groups.bots.reply' && ++writes === lost) throw no('unavailable')
+  }
+  group.mention(helper, ANN, 'q')
+  await settled()
+  responders.wake()
+  await settled()
+  responders.stop()
+  open()
+  await settled()
+  // Of a lost first answer nobody can tell how long it was there. Of a lost follow-up, whether it is.
+  expect(askedBots()).toEqual(['Helper', 'Notes'].slice(0, lost))
+  expect(group.count('groups.bots.reply')).toBe(2)
+  expect(group.posted.size).toBe(lost)
+})
+
+it('never holds up an answer to a person, and lets only a few follow-ups wait', async () => {
+  const waits = notesWaits()
+  const responders = open()
+  const { notes, helper } = await pair(responders)
+  for (let i = 0; i < 8; i++) group.mention(helper, ANN, `q${i}`)
+  group.mention(notes, ANN, 'own question')
+  await settled()
+  expect(group.texts().sort()).toEqual([...Array.from({ length: 8 }, (_, i) => `answer to q${i}`), 'answer to own question'].sort())
+  for (let i = 0; i < 8; i++) {
+    expect(waits.length).toBeLessThanOrEqual(i + 1)
+    waits[i]?.(`more ${i}`)
+    await settled()
+  }
+  expect(group.texts().filter((text) => text.startsWith('more'))).toEqual(['more 0', 'more 1', 'more 2', 'more 3'])
+})
+
+it('answers and follows up on one message that names both bots', async () => {
+  const responders = open()
+  const { notes, helper } = await pair(responders)
+  group.mention(helper, ANN, 'q')
+  group.feed.push({ ...group.feed[0], botId: notes, cursor: '2' })
+  group.tell({ groupId: GROUP, channelId: HELP, reason: 'message', head: '2' })
+  think = async (text) => (text.startsWith('Another') ? 'more' : 'the answer')
+  await settled()
+  expect(group.texts().sort()).toEqual(['more', 'the answer', 'the answer'])
+})
+
+it('can have the follow-up bot taken away again, and never follows itself up', async () => {
+  const responders = open()
+  const { helper } = await pair(responders)
+  await responders.save(change({ opId: 'none', botId: helper }))
+  expect((await responders.list(place)).bots.find((bot) => bot.botId === helper)).not.toHaveProperty('followUp')
+  group.before = (op) => {
+    if (op === 'groups.channels.update') throw no('unavailable')
+  }
+  await expect(responders.save(change({ opId: 'half', name: 'Half' }))).rejects.toMatchObject({ code: 'unavailable' })
+  group.before = () => undefined
+  // A new request goes on with the bot of that name, which the list already shows.
+  const half = [...group.bots.keys()].at(-1)!
+  await expect(responders.save(change({ opId: 'half-2', name: 'Half', followUp: half }))).rejects.toMatchObject({ code: 'invalid_params' })
+})
+
+it('takes only another bot made here for the same channel, and none that is gone', async () => {
+  const responders = open()
+  const { botId: general } = await responders.save(change({ opId: 'general', channelId: GENERAL, name: 'Elsewhere' }))
+  const { notes, helper } = await pair(responders)
+  const registered = group.count('groups.bots.register')
+  group.bots.set(hex(77), 'Not run here')
+  for (const followUp of [helper, general, hex(77), hex(78)])
+    await expect(responders.save(change({ opId: `to-${followUp}`, botId: helper, followUp }))).rejects.toMatchObject({ code: 'invalid_params' })
+  await expect(responders.save(change({ opId: 'new', name: 'New', followUp: general }))).rejects.toMatchObject({ code: 'invalid_params' })
+  await expect(responders.save(change({ opId: 'helper' }))).rejects.toMatchObject({ code: 'id_conflict' })
+  expect(group.count('groups.bots.register')).toBe(registered)
+
+  const chosen = async (of: GroupResponders) => (await of.list(place)).bots.find((bot) => bot.botId === helper)?.followUp
+  responders.stop()
+  const again = open()
+  await again.pause({ ...place, botId: helper, account: 'acc1' })
+  expect(await chosen(again)).toBe(notes)
+  group.removeBot(notes)
+  await settled()
+  expect(await chosen(again)).toBeUndefined()
+  // It is resumed as it is listed.
+  await again.save(change({ opId: 'resumed', botId: helper }))
+  expect(await stateOf(again, helper)).toBe('ready')
+})

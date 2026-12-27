@@ -1,16 +1,7 @@
-import { useState } from 'react'
+import { useRef, useState, type ComponentProps } from 'react'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { Search, X } from '../../lib/icons'
-import {
-  canRemove,
-  removableBots,
-  type Removal,
-  normalizeName,
-  offers,
-  useGroupsStore,
-  validName,
-  type GroupView
-} from '../../stores/groupsStore'
+import { useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
@@ -33,9 +24,50 @@ export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: 
   )
 }
 
+export function SearchField({
+  title,
+  query,
+  onQuery,
+  input
+}: {
+  title: 'People' | 'Bots'
+  query: string
+  onQuery: (query: string) => void
+  /** What a list that is worked from this field adds to it. */
+  input?: Omit<ComponentProps<'input'>, 'ref' | 'value' | 'onChange'>
+}) {
+  const field = useRef<HTMLInputElement>(null)
+  return (
+    <div className="group-search">
+      <Search size={14} />
+      <input
+        {...input}
+        ref={field}
+        aria-label={'Search ' + title}
+        placeholder={'Search ' + title.toLowerCase()}
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+      />
+      {query && (
+        <button
+          className="settings-icon-btn"
+          title="Clear"
+          aria-label={'Clear ' + title + ' search'}
+          onClick={() => {
+            onQuery('')
+            field.current?.focus()
+          }}
+        >
+          <X size={14} />
+        </button>
+      )}
+    </div>
+  )
+}
+
 type Choice = { id: string; name: string; detail?: string; look?: BotLook; inactive?: boolean }
 
-function Picker({
+export function Picker({
   title,
   items,
   chosen,
@@ -63,25 +95,7 @@ function Picker({
         </small>
       </h4>
       {items.length > 1 && (
-        <div className="group-search">
-          <Search size={14} />
-          <input
-            aria-label={'Search ' + title}
-            placeholder={'Search ' + title.toLowerCase()}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && (
-            <button
-              className="settings-icon-btn"
-              title="Clear"
-              aria-label={'Clear ' + title + ' search'}
-              onClick={() => setQuery('')}
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
+        <SearchField title={title} query={query} onQuery={setQuery} />
       )}
       {filtered.map(({ id, name, detail, look, inactive }) => (
         <SettingsRow
@@ -215,177 +229,6 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
             />
           )}
         </>
-      )}
-      {error && <p role="alert">{error}</p>}
-    </Modal>
-  )
-}
-
-export function ManageGroup({ view }: { view: GroupView }) {
-  const { group } = view
-  const state = useGroupsStore()
-  const { busy, online, show, save, error } = state
-  // Each section only where the connection offers its write (Rule 7).
-  const canRename = offers(state, 'groups.rename', group.groupId)
-  const canRetain = offers(state, 'groups.policy.set', group.groupId)
-  const canModerate = offers(state, 'groups.moderate', group.groupId)
-  const bots = offers(state, 'groups.bots', group.groupId) ? removableBots(group) : []
-  const [name, setName] = useState(group.name)
-  const [days, setDays] = useState(String(group.retentionDays))
-  const [confirm, setConfirm] = useState(false)
-  const [removal, setRemoval] = useState<Removal | null>(null)
-  const person =
-    removal?.kind === 'member.remove'
-      ? group.members.find((m) => m.memberId === removal.memberId)
-      : undefined
-  const bot =
-    removal?.kind === 'bot.remove' ? group.bots.find((b) => b.botId === removal.botId) : undefined
-  const affected = group.bots.filter((b) => b.ownerMemberId === person?.memberId)
-  const rename = normalizeName(name) !== group.name
-  const trimmedDays = days.trim()
-  const parsedDays = /^\d+$/.test(trimmedDays) ? Number(trimmedDays) : NaN
-  const retentionValid = Number.isSafeInteger(parsedDays) && parsedDays >= 0 && parsedDays <= 36500
-  const policy = !retentionValid || parsedDays !== group.retentionDays
-  const disabled = busy || !online
-  const admin = group.role !== 'member'
-  const changesPending = rename || policy || disabled
-  if (removal)
-    return (
-      <Modal
-        open
-        title="Remove from Group"
-        className="group-dialog"
-        closeDisabled={busy}
-        onClose={() => {
-          if (!busy) setRemoval(null)
-        }}
-        footer={
-          <button
-            className="settings-btn"
-            disabled={disabled}
-            onClick={() => void save(view, removal)}
-          >
-            Remove from Group
-          </button>
-        }
-      >
-        <p role="alert">
-          Remove {person?.name ?? bot?.name} from {group.name} and all its channels?
-        </p>
-        {!!affected.length && <p>This also disables {affected.map((b) => b.name).join(', ')}.</p>}
-        {error && <p role="alert">{error}</p>}
-      </Modal>
-    )
-  const submit = () => {
-    if (rename) void save(view, { kind: 'rename', name })
-    else if (!confirm) setConfirm(true)
-    else void save(view, { kind: 'retention', retentionDays: parsedDays })
-  }
-  return (
-    <Modal
-      open
-      title={admin ? 'Manage Group' : 'Manage your bots'}
-      className="group-dialog"
-      onClose={() => {
-        if (!busy) show('group')
-      }}
-      closeDisabled={busy}
-      footer={
-        (rename || policy) && (
-          <button
-            className="settings-btn"
-            disabled={disabled || (!rename && !policy) || !validName(name, false) || (policy && !retentionValid)}
-            onClick={submit}
-          >
-            {rename ? 'Rename Group' : confirm ? 'Confirm retention' : 'Change retention'}
-          </button>
-        )
-      }
-    >
-      {admin && canRename && (
-        <label>
-          Group name
-          <input
-            aria-label="Group name"
-            disabled={disabled || policy}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-      )}
-      {admin && canRetain && (
-        <>
-          <label>
-            Keep messages for (days)
-            <input
-              aria-label="Retention days"
-              type="number"
-              min="0"
-              max="36500"
-              disabled={disabled || rename}
-              value={days}
-              onChange={(e) => {
-                setDays(e.target.value)
-                setConfirm(false)
-              }}
-            />
-          </label>
-          <p>0 keeps messages forever.</p>
-        </>
-      )}
-      {!rename && !policy && (
-        <>
-          {admin && canModerate && (
-            <section className="group-picker">
-              <h4>People · {group.members.length}</h4>
-              {group.members.map((m) => (
-                <SettingsRow
-                  key={m.memberId}
-                  title={m.name + (m.memberId === group.myMemberId ? ' (you)' : '')}
-                  leading={<RosterAvatar name={m.name} />}
-                  description={m.role}
-                  control={
-                    <Switch
-                      label={m.name}
-                      checked
-                      disabled={changesPending || !canRemove(group, m)}
-                      onChange={() => setRemoval({ kind: 'member.remove', memberId: m.memberId })}
-                    />
-                  }
-                />
-              ))}
-            </section>
-          )}
-          {!!bots.length && (
-            <section className="group-picker">
-              <h4>Bots · {bots.length}</h4>
-              {bots.map((b) => (
-                <SettingsRow
-                  key={b.botId}
-                  className={b.inactive ? 'is-inactive' : undefined}
-                  title={b.name}
-                  leading={<RosterAvatar name={b.name} bot look={parseWireBotLook(b.look)} />}
-                  description={b.inactive ? 'Inactive' : undefined}
-                  control={
-                    <Switch
-                      label={b.name}
-                      checked
-                      disabled={changesPending}
-                      onChange={() => setRemoval({ kind: 'bot.remove', botId: b.botId })}
-                    />
-                  }
-                />
-              ))}
-            </section>
-          )}
-        </>
-      )}
-      {confirm && (
-        <p role="alert">
-          {parsedDays === 0
-            ? `This changes every channel in ${group.name}. Messages will be kept forever.`
-            : `This changes every channel in ${group.name}. Messages older than ${parsedDays} ${parsedDays === 1 ? 'day' : 'days'} may be deleted.`}
-        </p>
       )}
       {error && <p role="alert">{error}</p>}
     </Modal>

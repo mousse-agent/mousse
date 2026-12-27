@@ -138,7 +138,7 @@ describe('the devices it came from decide', () => {
   }, 20_000)
 
   const thread = (name: string) => {
-    const { id } = pc.mms.threads.createThread(name)
+    const { id } = pc.mms.threads.createThread(name, undefined, undefined, { started: true })
     pc.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
     return id
   }
