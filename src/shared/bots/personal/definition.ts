@@ -336,7 +336,7 @@ export type BotActivationTrigger = { starter: Starter; nextStarter?: Starter } &
    * `slot`: the owner's custom slot (`BotCustomSlot.name`) the bot routed this work to; it runs on that slot's pick while
    * the slot exists, else on the Work row.
    */
-  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; managedAsk?: string; model?: BotWorkModelName; slot?: string }
+  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; managedAsk?: string; worker?: string; model?: BotWorkModelName; slot?: string }
 )
 
 /** The model one piece of work was asked to run on, for the work line: its name, its entry's, and a reasoning level. */

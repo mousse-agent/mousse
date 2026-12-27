@@ -269,6 +269,8 @@ export interface BotOwnerWait {
  * run policy, which carries only `RunPolicy.authority`'s kind and digest).
  */
 export interface BotAuthority {
+  /** A disposable pilot bot's private owner chat may choose a previous worker. */
+  workerChoice?: true
   /** Local service-read ledger, never serialized. Only main work and scheduled turns receive it.
    * The callback releases a reserved slot when a changed response folder makes the save unsafe.
    */

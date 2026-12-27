@@ -232,6 +232,7 @@ export const BOT_TOOLS: Tool[] = [
     parameters: Type.Object({
       title: Type.String({ description: 'A few words the owner will recognise, like "Vacuum comparison".' }),
       brief: Type.String({ description: 'The whole task, standing on its own.' }),
+      worker: Type.Optional(Type.String({ description: 'A related prior workId to reuse if idle, or "fresh" for separate work.' })),
       ask: Type.Optional(Type.String({ description: 'The saved ask this work is for; left out, Mousse saves one.' })),
       retryFrom: Type.Optional(Type.String({ description: 'The previous attempt ID when the owner asks to retry after it ended.' })),
       model: Type.Optional(Type.Object({
@@ -1020,16 +1021,19 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         // A custom slot needs no words of the owner's: the owner set it up for jobs like this. The engine checks it is one.
         if (args.slot !== undefined && args.slot !== null && typeof args.slot !== 'string') return error('slot is the name of one of the owner\'s custom slots.')
         const slot = typeof args.slot === 'string' ? args.slot : undefined
+        const worker = typeof args.worker === 'string' ? args.worker.trim() : undefined
+        if (args.worker != null && (!ctx.turn.bot?.workerChoice || !worker || (worker !== 'fresh' && !/^act_[a-zA-Z0-9_-]{1,80}$/.test(worker))))
+          return error('Choose a prior workId or "fresh" only when worker is available in the owner chat.')
         // MCP assigns fresh call ids, and a restarted chat gets a new dispatch. Request identity belongs to the
         // whole chat activation instead; include every choice that can change which work the owner asked for.
         const requestKey = createHash('sha256').update(JSON.stringify([
           title, brief,
           model ? [model.pick.instanceId, model.pick.model, model.pick.effort ?? null] : null,
-          slot ?? null
+          slot ?? null, ...(worker ? [worker] : [])
         ])).digest('hex')
         try {
           const host = call.deps.host
-          const request = { title, brief, ...(model ? { model } : {}), ...(slot !== undefined ? { slot } : {}) }
+          const request = { title, brief, ...(worker ? { worker } : {}), ...(model ? { model } : {}), ...(slot !== undefined ? { slot } : {}) }
           const launch = host.ownerAsks?.reserve(call.botId, call.activationId, ctx.caller.threadId, {
             kind: 'work', destination: 'bot', payload: request,
             ask: typeof args.ask === 'string' ? args.ask : undefined,
@@ -1043,7 +1047,8 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
             ...(launch?.payload ?? request), key: launch?.key ?? `${call.activationId}:${requestKey}`
           })
           if (launch && !replay) host.ownerAsks?.settle(call.botId, call.activationId, launch, { workId: started.workId })
-          const where = model ? ` It runs on ${model.name.name} on ${model.name.entry}${model.name.effort ? `, ${model.name.effort} reasoning` : ''}, for this work only.` : ''
+          const chosen = started.model ?? (launch?.payload ?? request).model?.name
+          const where = chosen ? ` It runs on ${chosen.name} on ${chosen.entry}${chosen.effort ? `, ${chosen.effort} reasoning` : ''}, for this work only.` : ''
           const note = started.status === 'ended'
             ? 'This work already ended; nothing new was started. thread_list with scope "bot_work" has its result.'
             : started.status === 'queued'
@@ -1652,6 +1657,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       handler: async (args, ctx) => {
         const subagents = ctx.turn.bot?.subagents
         if (!subagents) return error(SUBAGENTS_WORK_ONLY)
+        if (args.worker != null) return error('A child cannot take over a private worker.')
         if (typeof args.title !== 'string' || typeof args.brief !== 'string') return error('A subagent needs a title and a brief.')
         // A model of model_list' choices, matched as work_start matches one; nothing else is ever chosen in its place.
         let model: Parameters<typeof subagents.start>[0]['model']

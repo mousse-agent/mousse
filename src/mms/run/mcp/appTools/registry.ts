@@ -659,7 +659,9 @@ export class ToolRegistry {
     if (!parts.size) return own
     const holdsOwn = listsTool(tool, listing)
     const description = [...(holdsOwn ? [own.description] : []), ...[...parts].map(([says, { variant }]) => `With ${says}: ${variant.description}`)].join('\n\n')
-    return { ...own, description, inputSchema: botVariantsSchema(holdsOwn ? own.inputSchema : undefined, [...parts.values()]) }
+    const inputSchema = botVariantsSchema(holdsOwn ? own.inputSchema : undefined, [...parts.values()])
+    if (tool.name === 'thread_create' && !turn?.bot?.workerChoice) delete (inputSchema.properties as JsonSchema).worker
+    return { ...own, description, inputSchema }
   }
 
   /**

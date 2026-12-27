@@ -171,7 +171,7 @@ export interface BotToolHost {
    * instead of the Work row; one the bot doesn't have is refused and nothing starts.
    */
   work: {
-    start(botId: string, from: string, input: { title: string; brief: string; key: string; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted>
+    start(botId: string, from: string, input: { title: string; brief: string; key: string; model?: BotWorkModel; slot?: string; worker?: string }): Promise<BotWorkStarted>
     replay?(botId: string, workId: string): BotWorkStarted | undefined
     list(botId: string): BotWorkList
     stop(botId: string, workId: string, starter: Starter): Promise<'stopped' | 'ended' | 'not_found'>
@@ -371,6 +371,8 @@ export interface BotWorkModel {
 
 /** `work_start`'s answer: the work's id, and whether it runs now or waits behind others (their titles). */
 export interface BotWorkStarted {
+  /** Actual binding of a requested worker, once chosen. */
+  worker?: string
   /** This request found existing work; no new activation was started. */
   replayed?: true
   workId: string

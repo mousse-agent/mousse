@@ -422,6 +422,8 @@ export class BotFileAccessRefusal extends BotEngineError {
 }
 
 export interface BotEngineHost {
+  /** Disposable pilot bot id only. Absent in ordinary profiles. */
+  workerPilot?: string
   /** The chat's quick-call budgets (`BOT_CHAT_CALL_MS`, `BOT_CHAT_TOOL_MS`) when not the defaults: tests only. */
   chatCallLimits?: Pick<ChatQuickCallsOptions, 'callMs' | 'turnMs'> & { actionMs?: number }
   profileHome: string
@@ -6433,6 +6435,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const readOnly = input.threadsReadOnly ? 'not_owner' as const : this.threadsActFor(row) ? undefined : 'not_owner' as const
     const authority: BotAuthority = {
       ...base,
+      ...(input.role === 'activation' && this.canChooseWorker(row) ? { workerChoice: true as const } : {}),
       // A bound service's read: work, a scheduled run, and the chat's own turns (a quick call, within the chat's budgets).
       ...(input.role === 'activation' && (row.lane === 'chat' || row.trigger.kind === 'work' || row.trigger.kind === 'schedule') ? {
         secretFetch: (
@@ -15440,12 +15443,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return summarise(row.trigger.input)
   }
 
+  private canChooseWorker(row: BotActivationRow): boolean {
+    return this.host.workerPilot === row.botId && row.lane === 'chat' && row.provenance === 'owner_message'
+      && ownerChatTurn(row) && !isGroupTurn(row) && !this.ownerBotOf(row)
+  }
+
   /**
    * `work_start`: the chat hands work off. It runs in the run lane beside the chat and the bot's other work, and reports
    * to the owner, answering the message that asked for it. Work that cannot start yet (the bot's journal cannot be
    * written) waits, and says what starts before it.
    */
-  async startWork(botId: string, from: string, input: { title: string; brief: string; key: string; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted> {
+  async startWork(botId: string, from: string, input: { title: string; brief: string; key: string; model?: BotWorkModel; slot?: string; worker?: string }): Promise<BotWorkStarted> {
     const brief = input.brief.trim()
     if (!brief) throw new BotEngineError('invalid_params', 'thread_create (kind "subagent") needs a brief.')
     // Only a turn whose start may hand out work (`BOT_TURN_KINDS`): the chat, work and scheduled runs, never a run started
@@ -15467,6 +15475,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const ask = replyTo && ownerChatTurn(setting) ? this.ownerAsks.byKey(botId, input.key) : undefined
     const managedAsk = ask && this.ownerAsks.homeOf(ask) === botId ? ask : undefined
     const trigger: Extract<BotActivationTrigger, { kind: 'work' }> = { starter: setting.trigger.starter, kind: 'work', input: brief, title, ...(replyTo ? { replyTo } : {}), ...(managedAsk ? { managedAsk } : {}), from, ...(slot ? { slot } : {}) }
+    if (input.worker && managedAsk && this.canChooseWorker(setting)) trigger.worker = input.worker
     // A model the owner asked for this work alone is its own pick for good, kept on its activation; the work line names
     // it when it is not the row's.
     let own: BotModelOverride | undefined
@@ -15492,7 +15501,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   private workStarted(row: BotActivationRow, replayed: boolean): BotWorkStarted {
+    const first = row.trigger.kind === 'work' && row.trigger.worker ? this.store.dispatch(row.id, 1) : undefined
     const named = {
+      ...(first ? { worker: first.prompt.continuedFrom ?? 'fresh' } : {}),
       ...(replayed ? { replayed: true as const } : {}),
       ...(row.trigger.kind === 'work' && row.trigger.model ? { model: row.trigger.model } : {})
     }

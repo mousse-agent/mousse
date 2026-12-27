@@ -67,7 +67,8 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     keep: {
       kind: { loose: { type: 'string' } },
       title: 'A few words the owner will recognise.',
-      brief: 'kind subagent: the whole task, standing on its own.'
+      brief: 'kind subagent: the whole task, standing on its own.',
+      worker: 'Prior workId if idle, or "fresh".'
     }
   },
   thread_send: {

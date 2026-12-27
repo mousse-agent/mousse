@@ -5,6 +5,7 @@ import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItem, saveBotItem } from '../../src/mms/bots/memory/items'
 import { decideReview, pendingReviews } from '../../src/mms/bots/memory/itemReviews'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
+import { compactDeclaration } from '../../src/mms/run/mcp/appTools/botCompactSchemas'
 import { botFixture, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -49,6 +50,39 @@ function caller(turn: Awaited<ReturnType<typeof start>> & { ask?: string }, ask 
 }
 
 describe('bot work through thread_create in the production registry', () => {
+  it.each([false, true])('only a pilot owner chat can request a private worker in either profile (pilot %s)', async (pilot) => {
+    if (pilot) f.host.workerPilot = botId
+    const turn = await chat()
+    const schema = ({ payload, prepared }: Awaited<ReturnType<typeof start>>, role: 'chat' | 'work') => {
+      const app = appToolRegistry(f.runs, fakeAppToolHost({ botRole: () => 'activation' }).host, { bots: () => ({ host: f.bots.tools }) })
+      app.turns.register(appTurn({ threadId: payload.threadId, runId: payload.runId, bot: prepared.authority }))
+      const tool = app.registry.listForThread(payload.threadId, payload.runId).find((tool) => tool.name === 'thread_create')!
+      expect(tool).toBeDefined()
+      for (const { inputSchema } of [tool, compactDeclaration(tool)!]) {
+        expect(Object.hasOwn(inputSchema.properties!, 'worker')).toBe(pilot && role === 'chat')
+      }
+    }
+    schema(turn, 'chat')
+    const first = await caller(turn)()
+    schema(await start(f, first.workId), 'work')
+  })
+
+  it('freezes the requested worker but reports the actual fresh fallback on every retry', async () => {
+    f.host.workerPilot = botId
+    const turn = await chat()
+    const call = caller(turn)
+    const prior = (await call()).workId
+    const first = await call({ ...request, ask: turn.otherAsk, worker: prior })
+    expect(first.worker).toBe('fresh')
+    const saved = f.store.get('SELECT payload_json FROM bot_owner_ask_launches WHERE request_key = ?', first.attempt)
+    expect(JSON.parse(String(saved?.payload_json))).toMatchObject({ worker: prior })
+    expect(f.store.activation(first.workId)?.trigger).toMatchObject({ worker: prior })
+    expect(f.store.activation(first.workId)?.threadId).not.toBe(f.store.activation(prior)?.threadId)
+    const replay = await call({ ...request, ask: turn.otherAsk, worker: 'fresh', model: pick })
+    expect(replay).toMatchObject({ workId: first.workId, worker: 'fresh', replayed: true })
+    expect(replay.note).not.toContain('OpenRouter')
+  })
+
   it('concurrent identical MCP requests start one piece of work', async () => {
     const call = caller(await chat())
     const [first, repeated] = await Promise.all([call(), call()])

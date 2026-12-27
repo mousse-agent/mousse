@@ -1085,6 +1085,8 @@ export interface BotDispatchRow {
   runId: string | null
   threadId: string
   prompt: {
+    /** Work whose idle private conversation this first dispatch took over. */
+    continuedFrom?: string
     text: string
     /** Stored updates are told only after model output or a completed dispatch. */
     workTold?: 'pending' | 'output' | 'completed'
