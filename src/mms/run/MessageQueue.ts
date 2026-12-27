@@ -19,13 +19,14 @@ import {
  *
  * Ownership (`state`):
  *  - `queued`: Mousse holds it and may dispatch it.
- *  - `dispatched`: handed to a provider under `dispatch_token` (one fresh token per attempt).
+ *  - `dispatched`: taken by the turn it opens, or, a steer, offered to a provider, under `dispatch_token` (one fresh token
+ *    per attempt).
  *  - `provider_owned`: the provider took responsibility for it (queued it on its side) under that token.
- *  - `consumed`: the provider read it. The transcript write it owes thread.db is in `consumed`; once that write
+ *  - `consumed`: its turn took it, or the provider read it. The transcript write it owes thread.db is in `consumed`; once that write
  *    commits the row is deleted. Committed here first, so a crash in between is finished, never repeated.
  *  - `held`: a Stop held it before delivery; it waits for a person (edit, send now, delete).
- *  - `uncertain`: dispatched or provider-owned when the daemon stopped (`recoverInFlight`), or a cancel nobody
- *    confirmed: whether the provider read it is unknown. Never sent again on its own; a person resends or dismisses it.
+ *  - `uncertain`: whether the provider read it is unknown (`markUncertain`): the daemon stopped, or a cancel nobody
+ *    confirmed. Never sent again on its own; a person resends or dismisses it. Never a hidden message.
  *
  * Every change of ownership after `queued` names the row's `dispatch_token` (`WHERE message_id = ? AND
  * dispatch_token = ?`): a callback from an earlier attempt changes nothing.
