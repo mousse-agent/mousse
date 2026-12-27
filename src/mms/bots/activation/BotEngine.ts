@@ -131,7 +131,8 @@ import type { BackgroundJobService } from '../../background/BackgroundJobService
 import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
 import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
-import { BotFileAccess, BotFileAccessError, inside as insideFolder, realPathOf } from '../files/BotFileAccess'
+import { BotFileAccess, BotFileAccessError, inside as insideFolder, realPathOf, withOwnFolders } from '../files/BotFileAccess'
+import { keepBotPicture } from '../chat/keptPictures'
 import { type BOT_FILE_ACCESS_REFUSALS, botCommandReachForBot, botCommandReachText, fileAskAccessOf, isFullPath, type BotCommandReach, type BotFileAccessChange, type BotFileAccessView, type BotFileAsk } from '../../../shared/bots/personal/fileAccess'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, publicWebRoute, type LocalNetworkEntry } from '../sandbox/mousseRunner'
@@ -1469,7 +1470,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return live ? { state: 'on', server: live } : { state: 'gone' }
       },
       // A question's follow-up counts from when its bubble is shown.
-      followUpAt: (question, shownAt) => this.firstFollowUpAt(question, shownAt)
+      followUpAt: (question, shownAt) => this.firstFollowUpAt(question, shownAt),
+      pictures: { folder: (botId) => this.filesFolder(botId), keep: (row, path) => this.keepPicture(row, path) }
     })
     this.tellings = new BotTellings(this.store, this.chat, id => this.tellingName(id), event => this.events.emit('tell', event), REMINDER_RETRY_MS)
     this.service = new BotChatService(this, {
@@ -10544,12 +10546,36 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A question its work asked was withdrawn when the work ended (`moveActivation`): its bubble shows it in every window.
     this.republishWorkQuestions(row)
     // The chat's folder (`scratchFor`) is left to the turn that holds it now; that turn's end empties it.
-    if (!row.scratch || this.scratchHeld(row.scratch, row.id)) return
-    try {
-      rmSync(row.scratch, { recursive: true, force: true })
-    } catch (error) {
-      console.warn('bot scratch folder could not be removed', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+    const empty = () => {
+      try {
+        if (!row.scratch || this.scratchHeld(row.scratch, row.id)) return
+        rmSync(row.scratch, { recursive: true, force: true })
+      } catch (error) {
+        console.warn('bot scratch folder could not be removed', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+      }
     }
+    // A picture its last message shows from there is copied first. Closed by then, Mousse empties it at its next start.
+    const keeping = this.chat.picturesKept(row.botId)
+    if (keeping) void keeping.then(empty)
+    else empty()
+  }
+
+  /**
+   * Keeps a picture message `row` shows (`keepBotPicture`), when the bot may read it: in its own folders, one its owner
+   * allowed, or anywhere (Mousse's data and sign-ins aside) when its commands read every file.
+   */
+  private keepPicture(row: BotMessageRow, path: string): Promise<string | undefined> {
+    const folder = this.filesFolder(row.botId)
+    const scratch = row.activationId && this.store.activation(row.activationId)?.scratch
+    const allowed = this.fileAccess.scopeOf(row.botId)
+    const scope = withOwnFolders(scratch ? [folder, scratch] : [folder], {
+      decide: (at, access) => {
+        const decided = allowed.decide(at, access)
+        const readsAll = () => this.commandReach(row.botId).some(({ reach }) => reach === 'open' || reach === 'reads_all')
+        return !decided.ok && decided.reason === 'outside' && readsAll() ? { ok: true, real: decided.real } : decided
+      }
+    })
+    return keepBotPicture(folder, scope, path)
   }
 
   /**
@@ -10679,6 +10705,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.syncItemMemoryListener()
     // Nobody types to a bot that just started: what was held while its owner typed posts now.
     try { this.chat.releaseHeld() } catch (error) { console.warn('messages held while the owner typed could not be posted', error) }
+    // A Forget or a clear Mousse stopped in the middle of leaves no copy of a picture behind.
+    try { for (const { botId } of this.store.listRegistry()) this.chat.dropUnshownPictures(botId) } catch (error) {
+      console.warn('copies of pictures bots no longer show could not be checked at startup', error)
+    }
     try {
       try { new PageChecks(this.store).cleanupOrphanFiles() } catch (error) { console.warn('orphan page-change files could not be removed', error) }
       try { new PageChecks(this.store).recoverFlights() } catch (error) { console.warn('interrupted page checks could not be recovered', error) }
@@ -11279,7 +11309,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     if (this.itemMemory?.store !== memory) {
       this.itemMemory?.off()
-      this.itemMemory = { store: memory, off: memory.onItemsChanged((botId) => { this.changed({ botId }) }) }
+      const offs = [memory.onItemsChanged((botId) => { this.changed({ botId }) }), memory.onForget((botId) => { this.chat.dropUnshownPictures(botId) })]
+      this.itemMemory = { store: memory, off: () => { for (const off of offs) off() } }
     }
     return memory
   }
@@ -13577,6 +13608,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.db.transaction(() => this.store.deleteMessages(botId))
     this.forgetHeard(botId)
     this.dropWebPictures(botId)
+    this.chat.dropUnshownPictures(botId)
     // The chat's runtime conversation goes too: the next turn starts a new epoch from a cleared context.
     try {
       this.host.context?.endChatEpoch?.(botId, 'cleared')
@@ -13654,6 +13686,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       try { this.host.models?.clearLimited?.(instanceId) } catch { /* the next limit marks it again */ }
     }
     this.forgetHeard(botId)
+    this.chat.dropUnshownPictures(botId)
     this.host.memory?.reset(botId)
     this.armDue()
     this.cleared(botId)

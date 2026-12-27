@@ -16,7 +16,8 @@
  * - a write whose reply is lost: asked for again by its request id, and run once;
  * - a message with files: sent with them as one send (its bytes on the bulk lane, with "Work on threads" off), or to a
  *   computer from before that, each file ahead of it (`bots.stage`); the bytes of a send of a bot the device no longer
- *   reaches are refused.
+ *   reaches are refused;
+ * - a move of a bot to or from that computer: this computer's to carry out (`BotRouter.transfer`).
  */
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
@@ -1129,6 +1130,25 @@ describe('a window’s calls about a bot of another computer', () => {
     const copy = await viewer.dispatch('bots.remote.file', { botId: q, path: 'reports/week.md' })
     expect(readFileSync(copy.path, 'utf8')).toBe('# Week 50')
     expect(copy.path.startsWith(here)).toBe(false)
+  }, 60_000)
+
+  it('moves a bot of that computer here from a window, and back as a private one, with its files', async () => {
+    const mover = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Mover', description: 'mover', clientRequestId: 'router-bot-move' })).bot.id
+    owner.mms.botPrivacy.set(mover, false)
+    const there = owner.mms.personalBots!.filesFolder(mover)
+    const here = viewer.mms.personalBots!.filesFolder(mover)
+    mkdirSync(there, { recursive: true })
+    const film = createHash('sha512').update('film').digest().toString('hex').repeat(2_000)
+    writeFileSync(join(there, 'film.mp4'), film)
+    await vi.waitFor(() => expect(registry().row(ownerOnViewer, mover)).toBeDefined(), { timeout: 30_000 })
+
+    await viewer.dispatch('bots.transfer', { botId: qualifyId(ownerOnViewer, mover), targetNode: 'this_computer' })
+    expect(readFileSync(join(here, 'film.mp4'), 'utf8')).toBe(film)
+
+    viewer.mms.botPrivacy.set(mover, true)
+    await viewer.dispatch('bots.transfer', { botId: mover, targetNode: ownerOnViewer })
+    expect(readFileSync(join(there, 'film.mp4'), 'utf8')).toBe(film)
+    expect(owner.mms.botPrivacy.private(mover)).toBe(true)
   }, 60_000)
 
   it('lists no bot files for the wrong computer, a bot of this one, a call from another computer, a device taken off the bot or a computer from before', async () => {

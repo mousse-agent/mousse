@@ -31,12 +31,16 @@ import {
   type RemoteBotBrowserControlParams,
   type RemoteBotBrowserViewResult
 } from '../../../shared/bots/personal/remoteBrowser'
-import type {
-  BotTransferFinalizeResult,
-  BotTransferImportResult,
-  BotTransferPrepared,
-  BotTransferReadChunk,
-  BotTransferResult
+import {
+  BOT_TRANSFER_PARTS_IN_FLIGHT,
+  BOT_TRANSFER_STEP_DEADLINE_MS,
+  botTransferParts,
+  type BotTransferFinalizeResult,
+  type BotTransferImportResult,
+  type BotTransferPart,
+  type BotTransferPrepared,
+  type BotTransferReadChunk,
+  type BotTransferResult
 } from '../../../shared/bots/personal/transfer'
 import { Lanes } from './lanes'
 import { RemoteBrowsers } from './remoteBrowsers'
@@ -484,23 +488,14 @@ export class BotRouter implements BotRouterPort {
         throw error
       }
     }
-    const callPeer = async (node: NodeId, method: string, params: Record<string, unknown>, options: { write: boolean; idem?: string }): Promise<unknown> => {
-      try {
-        return await this.options.client.callBot(node, method, params, {
-          write: options.write,
-          ...(options.idem ? { idem: options.idem } : {}),
-          ...(signal ? { signal } : {})
-        })
-      } catch (error) {
-        throw error
-      }
-    }
+    const callPeer = (node: NodeId, method: string, params: Record<string, unknown>, options: { write: boolean; idem?: string; deadlineMs?: number }): Promise<unknown> =>
+      this.options.client.callBot(node, method, params, { ...options, ...(signal ? { signal } : {}) })
 
     const transferId = `trf_${randomUUID().replaceAll('-', '')}`
     const sourcePrepare = (): Promise<BotTransferPrepared> =>
       sourceNode === 'this_computer'
         ? wrapLocal(() => requireLocal().transferPrepare(rawBotId, transferId, 'local'))
-        : (callPeer(sourceNode, 'bots.transfer.prepare', { botId: rawBotId, transferId }, { write: true, idem: `${transferId}:prepare` }) as Promise<BotTransferPrepared>)
+        : (callPeer(sourceNode, 'bots.transfer.prepare', { botId: rawBotId, transferId }, { write: true, idem: `${transferId}:prepare`, deadlineMs: BOT_TRANSFER_STEP_DEADLINE_MS }) as Promise<BotTransferPrepared>)
 
     const sourceRead = (kind: 'bundle' | 'file', path: string | undefined, offset: number): Promise<BotTransferReadChunk> =>
       sourceNode === 'this_computer'
@@ -512,18 +507,15 @@ export class BotRouter implements BotRouterPort {
         ? wrapLocal(() => requireLocal().transferFinalize(rawBotId, transferId, action, 'local'))
         : (callPeer(sourceNode, 'bots.transfer.finalize', { botId: rawBotId, transferId, action }, { write: true, idem: `${transferId}:finalize:${action}` }) as Promise<BotTransferFinalizeResult>)
 
-    const targetStage = (
-      input: { kind: 'bundle' | 'file'; path?: string; size: number; offset: number; dataB64: string },
-      idem: string
-    ): Promise<BotTransferImportResult> =>
+    const targetStage = (input: BotTransferPart): Promise<BotTransferImportResult> =>
       resolvedTarget === 'this_computer'
         ? wrapLocal(() => requireLocal().transferImportStage(transferId, input))
-        : (callPeer(resolvedTarget, 'bots.transfer.import', { transferId, op: 'stage', ...input }, { write: true, idem }) as Promise<BotTransferImportResult>)
+        : (callPeer(resolvedTarget, 'bots.transfer.part', { transferId, ...input }, { write: false }) as Promise<BotTransferImportResult>)
 
     const targetCommit = (input: { bundleSize: number; bundleSha256: string; fileCount: number }): Promise<BotTransferImportResult> =>
       resolvedTarget === 'this_computer'
         ? wrapLocal(() => requireLocal().transferImportCommit(transferId, input))
-        : (callPeer(resolvedTarget, 'bots.transfer.import', { transferId, op: 'commit', ...input }, { write: true, idem: `${transferId}:commit` }) as Promise<BotTransferImportResult>)
+        : (callPeer(resolvedTarget, 'bots.transfer.import', { transferId, op: 'commit', ...input }, { write: true, idem: `${transferId}:commit`, deadlineMs: BOT_TRANSFER_STEP_DEADLINE_MS }) as Promise<BotTransferImportResult>)
 
     const targetAbort = (): Promise<BotTransferImportResult> =>
       resolvedTarget === 'this_computer'
@@ -534,35 +526,17 @@ export class BotRouter implements BotRouterPort {
     const prepared = await sourcePrepare()
     let imported: { imported: true; bot: BotSummary; modelsNeedPick?: boolean }
     try {
-      // Phase 2a: stream bundle JSON chunks to target.
-      let offset = 0
-      for (let part = 0; ; part += 1) {
-        const chunk = await sourceRead('bundle', undefined, offset)
-        const bytesLen = Buffer.from(chunk.dataB64, 'base64').length
-        await targetStage(
-          { kind: 'bundle', size: prepared.bundleSize, offset: chunk.offset, dataB64: chunk.dataB64 },
-          `${transferId}:b:${part}`
-        )
-        if (chunk.done) break
-        if (bytesLen <= 0) throw new DomainRpcError('bad_reply', 'Transfer stopped making progress while reading bot data.')
-        offset = chunk.offset + bytesLen
+      // Phase 2a: the bundle's first chunk opens the move on the target, which refuses it at once without room for it all.
+      const parts = botTransferParts(prepared)
+      const send = async (part: Omit<BotTransferPart, 'dataB64'>): Promise<void> => {
+        const chunk = await sourceRead(part.kind, part.path, part.offset)
+        await targetStage({ ...part, dataB64: chunk.dataB64 })
       }
-      // Phase 2b: stream every file from the bot's files folder to target.
-      for (let fi = 0; fi < prepared.files.length; fi += 1) {
-        const file = prepared.files[fi]!
-        let fileOffset = 0
-        for (let part = 0; ; part += 1) {
-          const chunk = await sourceRead('file', file.path, fileOffset)
-          const bytesLen = Buffer.from(chunk.dataB64, 'base64').length
-          await targetStage(
-            { kind: 'file', path: file.path, size: file.size, offset: chunk.offset, dataB64: chunk.dataB64 },
-            `${transferId}:f:${fi}:${part}`
-          )
-          if (chunk.done) break
-          if (bytesLen <= 0) throw new DomainRpcError('bad_reply', `Transfer stopped making progress while reading ${file.path}.`)
-          fileOffset = chunk.offset + bytesLen
-        }
-      }
+      await send(parts.next().value!)
+      // Phase 2b: the rest of the bundle and every file of the bot's files folder, a few chunks at a time.
+      await Promise.all(Array.from({ length: BOT_TRANSFER_PARTS_IN_FLIGHT }, async () => {
+        for (const part of parts) await send(part)
+      }))
       // Phase 2c: verify and atomically commit on target.
       const commitInput = { bundleSize: prepared.bundleSize, bundleSha256: prepared.bundleSha256, fileCount: prepared.files.length, ...(prepared.private ? { private: true as const } : {}) }
       let commitResult: BotTransferImportResult

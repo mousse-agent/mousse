@@ -15,6 +15,7 @@ import { writeProfileSecret } from '../../src/mms/profiles/secrets'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
 import type { ExtensionPanelOwner } from '../../src/mms/extensions/ExtensionPanelSessionService'
+import { botTransferParts } from '../../src/shared/bots/personal/transfer'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 import { ACCOUNTS_ENGINE, accountsManifest, authorityOf, EXT_ID, packageZip } from './extensionFixtures'
 
@@ -74,14 +75,8 @@ async function move(from: Profile, to: Profile): Promise<void> {
   const [source, target] = [from.services.personalBots!.service, to.services.personalBots!.service]
   const transferId = `trf_${randomUUID().slice(0, 8)}`
   const prepared = await source.transferPrepare(MIRA, transferId, 'local')
-  for (const item of [{ kind: 'bundle' as const, size: prepared.bundleSize }, ...prepared.files.map((file) => ({ kind: 'file' as const, path: file.path, size: file.size }))]) {
-    for (let offset = 0, done = false; !done;) {
-      const chunk = source.transferRead(MIRA, transferId, item.kind, 'path' in item ? item.path : undefined, offset)
-      target.transferImportStage(transferId, { ...item, offset: chunk.offset, dataB64: chunk.dataB64 })
-      done = chunk.done
-      offset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
-    }
-  }
+  for (const part of botTransferParts(prepared))
+    target.transferImportStage(transferId, { ...part, dataB64: source.transferRead(MIRA, transferId, part.kind, part.path, part.offset).dataB64 })
   expect(await target.transferImportCommit(transferId, { bundleSize: prepared.bundleSize, bundleSha256: prepared.bundleSha256, fileCount: prepared.files.length })).toMatchObject({ imported: true })
   await source.transferFinalize(MIRA, transferId, 'commit', 'local')
 }

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ExtensionAccountsSpec, ExtensionConnectionsView, ExtensionSettingContribution, ExtensionSummary, ExtensionThreadPolicy } from '../../../shared/extensions/types'
-import { ArrowLeft, Check, ChevronDown, Plus } from '../../lib/icons'
+import { ChevronDown, Plus } from '../../lib/icons'
 import { accountsKey, extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { MenuButton } from '../changes/MenuButton'
@@ -12,8 +12,7 @@ import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { Checkbox } from '../ui/Tick'
 import { ConnectDialog, ExtensionAccountsGroup } from './ExtensionAccountsGroup'
-import { ExtensionScreenshotStrip } from './ExtensionScreenshots'
-import { ExtensionDetails, ExtensionLogo, ExtensionMenu, extensionProblem, ExtensionSwitch, MadeBy, missingSettingsOf, useExtensionBots, type ExtensionActions } from './extensionUi'
+import { missingSettingsOf, useExtensionBots } from './extensionUi'
 
 const THREAD_POLICY_OPTIONS: Array<{ value: ExtensionThreadPolicy; label: string }> = [
   { value: 'all', label: 'All threads' },
@@ -26,55 +25,27 @@ const isAccountsSetting = (setting: ExtensionSettingContribution | undefined): s
 const settingInputId = (extensionId: string, key: string) => `extension-setting-${extensionId}-${key}`
 
 /**
- * One installed extension. Until its required settings have a value: one card with the next step, what it can do, and
- * Details. After that: its accounts, who can use it, its settings and Details.
+ * An installed extension's Settings tab. Until its required settings have a value: one card with the next step. After
+ * that: its accounts, who can use it and its settings.
  */
-export function ExtensionDetailView({ summary, actions, error, onBack }: { summary: ExtensionSummary; actions: ExtensionActions; error: string | null; onBack: () => void }) {
-  const { record } = summary
-  const { extensionId, manifest } = record
+export function ExtensionSettings({ summary }: { summary: ExtensionSummary }) {
+  const { extensionId, manifest } = summary.record
   const [filling, setFilling] = useState(false)
 
   const settings = manifest.contributes?.settings ?? []
   const accounts = settings.find(isAccountsSetting)
   const others = settings.filter((setting) => setting.kind !== 'accounts')
   const missing = missingSettingsOf(summary)
-  const problem = extensionProblem(summary)
-  const highlights = manifest.highlights ?? []
   // The step leads to the fields; they stay until every one that is needed is filled in.
   const showFields = missing.length === 0 || (filling && missing[0]!.kind !== 'accounts')
   useEffect(() => { if (filling && missing[0]) document.getElementById(settingInputId(extensionId, missing[0].key))?.focus() }, [filling]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  return <div className="extension-detail" data-extension-detail={extensionId}>
-    <button type="button" className="settings-btn extension-back" onClick={onBack}><ArrowLeft size={14} />Extensions</button>
-    <header className="extension-detail-head">
-      <ExtensionLogo src={summary.iconDataUrl} size="lg" name={manifest.name} />
-      <div className="extension-detail-title">
-        <h2 className="settings-page-title">{manifest.name}</h2>
-        <MadeBy publisher={summary.publisherName ?? manifest.publisher} tier={record.trustTier} />
-      </div>
-      <div className="extension-detail-actions">
-        <ExtensionMenu summary={summary} actions={actions} page />
-        <ExtensionSwitch summary={summary} actions={actions} />
-      </div>
-    </header>
-    {manifest.description && <p className="extension-detail-desc">{manifest.description}</p>}
-    {problem && <p className={`extension-detail-problem settings-status-${problem.tone}`} role="status">
-      {problem.text}
-      {record.status === 'update-pending-approval' && <button type="button" className="settings-btn" data-action="review-update" onClick={() => actions.update(summary)}>See what’s new</button>}
-    </p>}
-    {error && <p className="settings-status-bad" role="alert">{error}</p>}
-
+  return <>
     {missing.length > 0 && !showFields && <SetupCard summary={summary} missing={missing} onFill={() => setFilling(true)} />}
     {accounts && (missing.length === 0 || summary.accounts.length > 0) && <ExtensionAccountsGroup extensionId={extensionId} extensionName={manifest.name} setting={accounts} />}
     {missing.length === 0 && <WhoCanUseIt summary={summary} accountsSetting={accounts?.key} />}
     {others.length > 0 && showFields && <SettingsSection extensionId={extensionId} spec={others} />}
-    {missing.length > 0 && highlights.length > 0 && <SettingsGroup title="What it can do" className="extension-highlights">
-      <ul>{highlights.map((line) => <li key={line}><Check size={14} strokeWidth={2} aria-hidden="true" />{line}</li>)}</ul>
-    </SettingsGroup>}
-    <ExtensionDetails authority={record.approvedAuthority} version={record.version}>
-      <ExtensionScreenshotStrip extensionId={extensionId} name={manifest.name} expectedCount={summary.screenshotCount ?? 0} flush />
-    </ExtensionDetails>
-  </div>
+  </>
 }
 
 /** The one thing to do before it can be used: connect an account, or fill in its keys. */

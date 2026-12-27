@@ -11,6 +11,7 @@ import { replyPreviewText } from '../../../shared/threadPreview'
 import { maskedCopy } from '../../secrets/secretMasking'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { askText, READ_OUTSIDE_ASK_NOTE } from '../../../shared/bots/personal/askText'
 import { settingChanges, settingValueText, type SettingChanged, type SettingKind } from '../../../shared/bots/personal/mousseSettings'
 import { launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
@@ -30,10 +31,14 @@ import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow,
 import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
 import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type BotCard, type BotChatCard, type BotSettingsUndo, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { webImageAddress } from '../../../shared/replyImages'
+import { SHOWN_FILES_FOLDER } from '../../../shared/handedFiles'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
 import { takeToolFiles } from './toolImages'
 import { takeReplyCards } from './replyCards'
+import { dropBotPictures, showKeptPictures, withKeptPictures } from './keptPictures'
+import { isOwnWords } from './messagePictures'
+import { replyPictureFiles } from '../../webPictures/replyWebImage'
 import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWords, wakeEventLabel, watcherHow, WATCHER_TAIL_CHARS } from '../../../shared/bots/personal/wakes'
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
 import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
@@ -285,6 +290,8 @@ function questionView(question: BotQuestionRow, waits: boolean): BotChatQuestion
 /** The chat rows of every bot of a profile, and the summaries built from `bots.db`. */
 export class BotChatProjection {
   private replyParts: BotReplyParts | undefined
+  /** The copying of each bot's shown pictures under way (`keepPictures`). */
+  private readonly keeping = new Map<string, Promise<void>>()
 
   constructor(private readonly options: {
     store: BotStore
@@ -326,6 +333,8 @@ export class BotChatProjection {
     typing?: { holds(botId: string): boolean; stop(botId: string): void }
     /** Messages held while the owner typed posted (`releaseHeld`): the bots' summaries changed. */
     released?(botIds: readonly string[]): void
+    /** A bot's files folder, and the keeping of a picture there that `row` shows (`keepBotPicture`). */
+    pictures?: { folder(botId: string): string; keep(row: BotMessageRow, path: string): Promise<string | undefined> }
   }) {}
 
   private get store(): BotStore {
@@ -471,6 +480,7 @@ export class BotChatProjection {
         const row = this.store.message(id)
         if (row) this.emitMessage(this.toMessage(row), row.botId)
       })
+      if (!input.external) this.store.db.afterCommit(() => this.keepPictures(id))
       // The owner's message landed: they no longer type, and what was held while they did posts right after it.
       if (input.author === 'owner') {
         this.options.typing?.stop(input.botId)
@@ -505,6 +515,59 @@ export class BotChatProjection {
         // A listener never undoes what posted.
       }
     })
+  }
+
+  /**
+   * Keeps the pictures message `id` shows by their files' paths, in the bot's own words and galleries, then shows them
+   * from their copies. A message forgotten or cleared meanwhile stays so.
+   */
+  private keepPictures(id: string): void {
+    const { pictures } = this.options
+    const row = this.store.message(id)
+    if (!pictures || !row || !isOwnWords(row) || outOfSightRow(row.kind, id) || this.ofGroup({ id, activationId: row.activationId ?? undefined })) return
+    const inGalleries = (row.cards ?? []).flatMap((card) => (card.type === 'gallery' ? card.files.map((file) => file.path).filter((path) => !webImageAddress(path)) : []))
+    const paths = new Set([...replyPictureFiles(row.text), ...inGalleries])
+    if (!paths.size) return
+    const work = (async () => {
+      const kept = new Map<string, string>()
+      for (const path of paths) {
+        const copy = await pictures.keep(row, path)
+        if (copy) kept.set(path, copy)
+      }
+      const now = this.store.message(id)
+      if (!kept.size) return
+      if (now?.text !== row.text) return this.dropUnshownPictures(row.botId)
+      const fromCopy = <T extends { path: string }>(file: T): T => {
+        const copy = kept.get(file.path)
+        return copy ? { ...file, path: join(pictures.folder(row.botId), SHOWN_FILES_FOLDER, ...copy.split('/')) } : file
+      }
+      const cards = now.cards?.map((card) => (card.type === 'gallery' ? { ...card, files: card.files.map(fromCopy) } : card))
+      const files = now.attachments?.map((file) => (file.card ? fromCopy(file) : file))
+      this.store.run('UPDATE bot_messages SET text = ?, cards_json = ?, attachments_json = ? WHERE id = ?',
+        withKeptPictures(now.text, kept), cards?.length ? JSON.stringify(cards) : null, files?.length ? JSON.stringify(files) : null, id)
+      this.republish(id)
+    })().catch((error: unknown) => {
+      console.warn('the pictures a bot shows could not be kept', { messageId: id, error: error instanceof Error ? error.message : String(error) })
+    })
+    const { botId } = row
+    const done = Promise.all([this.keeping.get(botId), work]).then(() => { if (this.keeping.get(botId) === done) this.keeping.delete(botId) })
+    this.keeping.set(botId, done)
+  }
+
+  /** Settles once the pictures the bot's messages show are kept; undefined when none is being copied. */
+  picturesKept(botId: string): Promise<void> | undefined {
+    return this.keeping.get(botId)
+  }
+
+  /**
+   * After words of the bot's chat went for good (Forget, a clear, a reset): the copies no message names any more go too.
+   * It waits for the copying under way, since a message names its copy only at the end of it.
+   */
+  dropUnshownPictures(botId: string): void {
+    const { pictures } = this.options
+    const keeping = this.keeping.get(botId)
+    if (keeping) void keeping.then(() => this.dropUnshownPictures(botId))
+    else if (pictures) dropBotPictures(pictures.folder(botId), () => this.store.wordsNaming(botId, SHOWN_FILES_FOLDER))
   }
 
   /** The row again, after its card changed (an answer): `bots.message` with the same seq. A held row shows once it posts. */
@@ -608,7 +671,8 @@ export class BotChatProjection {
     const plain = [plainCards(cards), ...plainAnswers].filter(Boolean).join('\n\n')
     const viewOf = (one: BotQuestionRow) => questionView(one, one.lane === 'run' && one.status === 'open' && this.store.activation(one.activationId)?.endReason === 'question')
     // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
-    const said = row.author === 'bot' && !direct ? readSilentReply(row.text).text : row.text
+    const words = row.author === 'bot' && !direct ? readSilentReply(row.text).text : row.text
+    const said = this.options.pictures && isOwnWords(row) ? showKeptPictures(words, this.options.pictures.folder(row.botId)) : words
     const browserAsk = this.options.browserAsk?.(row.id)
     return {
       ...(reminder && expiresAt && expiresAt > this.store.now() && !reminder.work && !reminder.wake && !this.store.messageForgotten(row.botId, row.id) ? { reminder: { expiresAt, ...(snoozed ? { snoozedUntil: snoozed.dueAt } : {}) } } : {}),

@@ -97,6 +97,34 @@ html[data-theme='light'] {
 .image-preview-overlay .image-preview-edge:focus-visible > span {
   background-color: rgba(255, 255, 255, .16);
 }
+/* A preview that shows every image small along the bottom (an extension's pictures): each as it is, the open one ringed. */
+.image-preview-picture {
+  border-radius: 12px;
+}
+.image-preview-thumbs > button {
+  flex: 0 1 112px;
+  min-width: 0;
+  aspect-ratio: 16 / 10;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+}
+.image-preview-thumbs > button > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.image-preview-thumbs > button[aria-current='true'] {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.image-preview-thumbs > button:not([aria-current='true']):focus-visible {
+  outline: 2px solid rgba(255, 255, 255, .55);
+  outline-offset: 2px;
+}
 /* Headerless highlighted code (quick-action bash preview): the surrounding
    "Action" label already names the block, so the Streamdown language header
    row is hidden — highlighting and the themed border stay. */

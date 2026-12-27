@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import {
   closeSync,
-  copyFileSync,
+  createReadStream,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,6 +15,7 @@ import {
   statSync,
   writeSync
 } from 'node:fs'
+import { copyFile } from 'node:fs/promises'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { withoutSettingsUndo, type BotCard } from '../../../shared/bots/personal/cards'
 import { offerCardFor } from '../../../shared/bots/personal/offers'
@@ -37,7 +39,7 @@ import {
   BOT_TRANSFER_FORMAT_WITH_SANDBOX,
   BOT_TRANSFER_MAX_BUNDLE_BYTES,
   BOT_TRANSFER_MAX_FILES,
-  BOT_TRANSFER_MAX_FILE_BYTES,
+  BOT_TRANSFER_PARTS_IN_FLIGHT,
   BOT_TRANSFER_TTL_MS,
   isBotTransferFilePath,
   isBotTransferId,
@@ -47,10 +49,14 @@ import {
   type BotTransferFinalizeResult,
   type BotTransferGrantRow,
   type BotTransferImportResult,
+  type BotTransferPart,
   type BotTransferPrepared,
   type BotTransferReadChunk,
   type BotTransferScheduleRow
 } from '../../../shared/bots/personal/transfer'
+import { ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../../shared/bridge/routed'
+import { stageNoRoomText } from '../../../shared/net/errors'
+import { diskFree } from '../chat/attachments'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import type { Starter } from '../../../shared/access'
@@ -131,11 +137,23 @@ interface PreparedExport {
   touchedAt: number
 }
 
+/** The bundle or one file as it arrives: the first `received` bytes are held, and the chunks at `ahead` came before their turn. */
+interface StagedFile {
+  fullPath: string
+  size: number
+  received: number
+  ahead: Set<number>
+}
+
 interface StagedImport {
   transferId: string
   dir: string
-  files: Map<string, { fullPath: string; size: number; received: number }>
-  bundle?: { fullPath: string; size: number; received: number }
+  files: Map<string, StagedFile>
+  bundle: StagedFile
+  /** Of the bytes the files were said to take, those no file has claimed yet. */
+  unclaimed: number
+  /** Bytes of the bundle and the files still to come: room other moves must leave on the disk. */
+  toCome: number
   /** When a chunk last arrived; it expires `BOT_TRANSFER_TTL_MS` after that. */
   touchedAt: number
 }
@@ -144,22 +162,11 @@ function sha256OfBuffer(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex')
 }
 
-function sha256OfFile(path: string): string {
+/** A piece at a time off the service's own turn: a bot may keep a film. */
+async function sha256OfFile(path: string): Promise<string> {
   const hash = createHash('sha256')
-  const fd = openSync(path, 'r')
-  try {
-    const chunk = Buffer.alloc(64 * 1024)
-    let offset = 0
-    for (;;) {
-      const read = readSync(fd, chunk, 0, chunk.length, offset)
-      if (read <= 0) break
-      hash.update(chunk.subarray(0, read))
-      offset += read
-    }
-    return hash.digest('hex')
-  } finally {
-    closeSync(fd)
-  }
+  for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) hash.update(chunk as Buffer)
+  return hash.digest('hex')
 }
 
 function toRelativePosix(rootReal: string, filePath: string): string | undefined {
@@ -174,7 +181,12 @@ function toRelativePosix(rootReal: string, filePath: string): string | undefined
   }
 }
 
-function walkBotFiles(folder: string): { entries: BotTransferFileEntry[]; byPath: Map<string, { fullPath: string; size: number }> } {
+interface BotFiles {
+  entries: BotTransferFileEntry[]
+  byPath: Map<string, { fullPath: string; size: number }>
+}
+
+async function walkBotFiles(folder: string): Promise<BotFiles> {
   const entries: BotTransferFileEntry[] = []
   const byPath = new Map<string, { fullPath: string; size: number }>()
   if (!existsSync(folder)) return { entries, byPath }
@@ -200,22 +212,16 @@ function walkBotFiles(folder: string): { entries: BotTransferFileEntry[]; byPath
       if (!isBotTransferFilePath(rel)) {
         throw new BotTransferError('transfer_invalid', `${dirent.name.slice(0, 120)} has a name or path that can’t be moved. Rename it and try again.`)
       }
-      if (entries.length >= BOT_TRANSFER_MAX_FILES) {
+      if (byPath.size >= BOT_TRANSFER_MAX_FILES) {
         throw new BotTransferError('transfer_too_large', `This bot has more than ${BOT_TRANSFER_MAX_FILES} files to move.`)
-      }
-      if (stat.size > BOT_TRANSFER_MAX_FILE_BYTES) {
-        throw new BotTransferError(
-          'transfer_too_large',
-          `${dirent.name} is larger than ${BOT_TRANSFER_MAX_FILE_BYTES / 1024 / 1024} MB and cannot be transferred.`
-        )
       }
       const real = realpathSync(fullPath)
       if (!real.startsWith(rootReal + sep)) continue
-      entries.push({ path: rel, size: stat.size, sha256: sha256OfFile(real) })
       byPath.set(rel, { fullPath: real, size: stat.size })
     }
   }
   visit(rootReal, '')
+  for (const [path, { fullPath, size }] of byPath) entries.push({ path, size, sha256: await sha256OfFile(fullPath) })
   return { entries, byPath }
 }
 
@@ -430,7 +436,7 @@ function assertValidBundle(raw: unknown, expectedTransferId: string): BotTransfe
     throw new BotTransferError('transfer_invalid', 'The transferred file manifest is invalid.')
   }
   for (const file of b.files) {
-    if (!file || !isBotTransferFilePath(file.path) || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > BOT_TRANSFER_MAX_FILE_BYTES || typeof file.sha256 !== 'string') {
+    if (!file || !isBotTransferFilePath(file.path) || !Number.isSafeInteger(file.size) || file.size < 0 || typeof file.sha256 !== 'string') {
       throw new BotTransferError('transfer_invalid', 'A file entry in the transfer manifest is invalid.')
     }
   }
@@ -449,8 +455,14 @@ export class BotTransferService {
   private readonly staged = new Map<string, StagedImport>()
   private readonly stagingRoot: string
 
-  constructor(private readonly host: BotTransferHost) {
+  constructor(
+    private readonly host: BotTransferHost,
+    /** Bytes free on the disk of a folder; undefined when unreadable. */
+    private readonly freeBytes: (folder: string) => number | undefined = diskFree
+  ) {
     this.stagingRoot = join(host.profileHome, 'bots', 'transfer-staging')
+    // What a move had brought when Mousse was cut off: that move is over.
+    rmSync(this.stagingRoot, { recursive: true, force: true })
   }
 
   /**
@@ -520,7 +532,8 @@ export class BotTransferService {
     try {
       priorPause = await this.host.quiesceForTransfer(botId, by)
       const extensionAccounts = await this.host.extensionAccounts?.read(botId)
-      const { bundle, files, byPath } = this.buildExportBundle(botId, transferId, priorPause.priorPausedReason)
+      const { entries: files, byPath } = await walkBotFiles(this.host.filesFolder(botId))
+      const bundle = this.buildExportBundle(botId, transferId, priorPause.priorPausedReason, files)
       if (extensionAccounts) bundle.extensionAccounts = extensionAccounts
       const bundleBytes = Buffer.from(JSON.stringify(bundle), 'utf8')
       if (bundleBytes.length > BOT_TRANSFER_MAX_BUNDLE_BYTES) {
@@ -637,8 +650,9 @@ export class BotTransferService {
   private buildExportBundle(
     botId: string,
     transferId: string,
-    priorPausedReason: BotPauseReason | null
-  ): { bundle: BotTransferBundle; files: BotTransferFileEntry[]; byPath: Map<string, { fullPath: string; size: number }> } {
+    priorPausedReason: BotPauseReason | null,
+    files: BotTransferFileEntry[]
+  ): BotTransferBundle {
     const store = this.host.store
     const entry = this.host.definitions.get(botId)
     if (!entry) throw new BotTransferError('bot_not_found', 'No bot with that id.')
@@ -648,7 +662,6 @@ export class BotTransferService {
 
     const folder = this.host.filesFolder(botId)
     const folderReal = existsSync(folder) ? realpathSync(folder) : resolve(folder)
-    const { entries: files, byPath } = walkBotFiles(folder)
 
     // Active grant + disabled (`off:*`) grant rows.
     const grants: BotTransferGrantRow[] = store
@@ -957,7 +970,7 @@ export class BotTransferService {
         quotaJson: typeof row.quota_json === 'string' ? row.quota_json : null
       }))
 
-    const bundle: BotTransferBundle = {
+    return {
       format: BOT_TRANSFER_FORMAT_WITH_SANDBOX,
       transferId,
       botId,
@@ -985,46 +998,36 @@ export class BotTransferService {
       files,
       sandbox: this.sandboxOf(botId)
     }
-    return { bundle, files, byPath }
   }
 
   // ------------------------------------------------------------------ Target side
 
-  /** Stages a bounded chunk of either the transfer bundle or one file inside the bot's files folder. */
-  importStage(
-    transferId: string,
-    input: { kind: 'bundle' | 'file'; path?: string; size: number; offset: number; dataB64: string }
-  ): BotTransferImportResult {
+  /**
+   * Stages one chunk of the bundle or of a file of the bot's files folder. The bundle's first chunk opens the move and
+   * says how much the files take; it is refused when the disk here has no room for all of it. A few chunks of one file
+   * may come out of order, and one that comes again is written again.
+   */
+  importStage(transferId: string, input: BotTransferPart): BotTransferImportResult {
     this.sweep()
     if (!isBotTransferId(transferId)) throw new BotTransferError('invalid_params', 'A valid transfer id is required.')
-    const maxBytes = input.kind === 'bundle' ? BOT_TRANSFER_MAX_BUNDLE_BYTES : BOT_TRANSFER_MAX_FILE_BYTES
-    if (!Number.isSafeInteger(input.size) || input.size < 0 || input.size > maxBytes) {
+    if (!Number.isSafeInteger(input.size) || input.size < 0 || (input.kind === 'bundle' && input.size > BOT_TRANSFER_MAX_BUNDLE_BYTES)) {
       throw new BotTransferError('transfer_too_large', 'The transferred payload exceeds size limits.')
     }
-    if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset > input.size) {
+    if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset > input.size || input.offset % BOT_TRANSFER_CHUNK_BYTES !== 0) {
       throw new BotTransferError('invalid_params', 'Invalid chunk offset.')
     }
     const chunk = Buffer.from(input.dataB64, 'base64')
-    if (chunk.length > BOT_TRANSFER_CHUNK_BYTES || input.offset + chunk.length > input.size) {
+    // Every chunk but the last is whole, so its offset alone says which bytes it holds.
+    if (chunk.length !== Math.min(BOT_TRANSFER_CHUNK_BYTES, input.size - input.offset)) {
       throw new BotTransferError('invalid_params', 'Invalid chunk size.')
     }
 
-    let state = this.staged.get(transferId)
-    if (!state) {
-      const dir = join(this.stagingRoot, transferId)
-      mkdirSync(dir, { recursive: true, mode: 0o700 })
-      state = { transferId, dir, files: new Map(), touchedAt: this.host.now() }
-      this.staged.set(transferId, state)
-    }
+    const state = this.staged.get(transferId) ?? this.openStage(transferId, input)
     state.touchedAt = this.host.now()
 
-    let target: { fullPath: string; size: number; received: number }
+    let target: StagedFile
     if (input.kind === 'bundle') {
-      if (!state.bundle) {
-        state.bundle = { fullPath: join(state.dir, 'bundle.json'), size: input.size, received: 0 }
-      } else if (state.bundle.size !== input.size) {
-        throw new BotTransferError('conflict', 'Transfer bundle size changed mid-transfer.')
-      }
+      if (state.bundle.size !== input.size) throw new BotTransferError('conflict', 'Transfer bundle size changed mid-transfer.')
       target = state.bundle
     } else {
       if (!isBotTransferFilePath(input.path)) {
@@ -1038,29 +1041,78 @@ export class BotTransferService {
         if (state.files.size >= BOT_TRANSFER_MAX_FILES) {
           throw new BotTransferError('transfer_too_large', 'Too many files in transfer.')
         }
+        if (input.size > state.unclaimed) {
+          throw new BotTransferError('transfer_too_large', 'The transferred payload exceeds size limits.')
+        }
         const filesRoot = resolve(join(state.dir, 'files'))
         const fullPath = resolve(join(filesRoot, ...input.path.split('/')))
         if (!fullPath.startsWith(filesRoot + sep)) {
           throw new BotTransferError('invalid_params', 'Invalid file path.')
         }
         mkdirSync(dirname(fullPath), { recursive: true, mode: 0o700 })
-        target = { fullPath, size: input.size, received: 0 }
+        target = { fullPath, size: input.size, received: 0, ahead: new Set() }
         state.files.set(input.path, target)
+        state.unclaimed -= input.size
       }
     }
 
-    // Allow exact next offset or idempotent rewrite of an already-received chunk.
-    if (input.offset > target.received) {
+    if (input.offset > target.received + BOT_TRANSFER_PARTS_IN_FLIGHT * BOT_TRANSFER_CHUNK_BYTES) {
       throw new BotTransferError('conflict', 'Transfer chunk arrived out of order.')
     }
-    const fd = openSync(target.fullPath, existsSync(target.fullPath) ? 'r+' : 'w', 0o600)
     try {
-      if (chunk.length > 0) writeSync(fd, chunk, 0, chunk.length, input.offset)
-    } finally {
-      closeSync(fd)
+      const fd = openSync(target.fullPath, existsSync(target.fullPath) ? 'r+' : 'w', 0o600)
+      try {
+        if (chunk.length > 0) writeSync(fd, chunk, 0, chunk.length, input.offset)
+      } finally {
+        closeSync(fd)
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOSPC' || code === 'EDQUOT') throw this.noRoom(this.freeBytes(state.dir) ?? 0)
+      throw error
     }
-    target.received = Math.max(target.received, input.offset + chunk.length)
+    if (chunk.length > 0 && input.offset >= target.received && !target.ahead.has(input.offset)) {
+      state.toCome -= chunk.length
+      target.ahead.add(input.offset)
+      while (target.ahead.delete(target.received)) target.received = Math.min(target.size, target.received + BOT_TRANSFER_CHUNK_BYTES)
+    }
     return { staged: true, received: target.received }
+  }
+
+  /** Opens a move with its bundle's first chunk, once the disk has room for all of it beside its reserve and the other moves. */
+  private openStage(transferId: string, input: BotTransferPart): StagedImport {
+    if (input.kind !== 'bundle' || input.offset !== 0) {
+      throw new BotTransferError('transfer_not_found', 'This bot transfer is no longer active. Try moving it again.')
+    }
+    const filesBytes = input.filesBytes
+    if (filesBytes === undefined || !Number.isSafeInteger(filesBytes) || filesBytes < 0) {
+      throw new BotTransferError('invalid_params', 'The size of the files is required.')
+    }
+    const dir = join(this.stagingRoot, transferId)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const toCome = input.size + filesBytes
+    const free = this.freeBytes(dir)
+    const promised = [...this.staged.values()].reduce((sum, other) => sum + other.toCome, 0)
+    if (free !== undefined && free - promised - toCome < ROUTED_STAGE_DISK_RESERVE_BYTES) {
+      rmSync(dir, { recursive: true, force: true })
+      throw this.noRoom(free)
+    }
+    const state: StagedImport = {
+      transferId,
+      dir,
+      files: new Map(),
+      bundle: { fullPath: join(dir, 'bundle.json'), size: input.size, received: 0, ahead: new Set() },
+      unclaimed: filesBytes,
+      toCome,
+      touchedAt: this.host.now()
+    }
+    this.staged.set(transferId, state)
+    return state
+  }
+
+  private noRoom(free: number): BotTransferError {
+    const freeBytes = Math.max(0, Math.floor(free))
+    return new BotTransferError('stage_no_room', stageNoRoomText(freeBytes), { freeBytes })
   }
 
   /** Aborts a staged import and removes any temporary files on the target computer. */
@@ -1096,7 +1148,7 @@ export class BotTransferService {
     }
 
     const state = this.staged.get(transferId)
-    if (!state?.bundle || state.bundle.received !== input.bundleSize) {
+    if (!state || state.bundle.received !== input.bundleSize) {
       throw new BotTransferError('transfer_incomplete', 'The transfer bundle has not finished arriving.')
     }
     const bundleBytes = readFileSync(state.bundle.fullPath)
@@ -1120,7 +1172,9 @@ export class BotTransferService {
       if (!staged || staged.received !== file.size || !existsSync(staged.fullPath)) {
         throw new BotTransferError('transfer_incomplete', `${file.path} has not finished arriving.`)
       }
-      if (statSync(staged.fullPath).size !== file.size || sha256OfFile(staged.fullPath) !== file.sha256) {
+      // The hour of a long check is no idle time (`sweep`).
+      state.touchedAt = this.host.now()
+      if (statSync(staged.fullPath).size !== file.size || (await sha256OfFile(staged.fullPath)) !== file.sha256) {
         throw new BotTransferError('transfer_corrupt', `${file.path} failed verification. Try moving the bot again.`)
       }
     }
@@ -1142,7 +1196,8 @@ export class BotTransferService {
     let wroteRows = false
 
     try {
-      // 1. Copy verified files into `<profile>/bots/files/<botId>/`.
+      // 1. Put the verified files into `<profile>/bots/files/<botId>/`: linked, so a large one takes no second copy on the
+      // disk, and copied only where the disk can't link.
       mkdirSync(targetFilesFolder, { recursive: true, mode: 0o700 })
       wroteFiles = true
       const filesRoot = realpathSync(targetFilesFolder)
@@ -1151,7 +1206,11 @@ export class BotTransferService {
         const dest = resolve(join(filesRoot, ...file.path.split('/')))
         if (!dest.startsWith(filesRoot + sep)) throw new BotTransferError('transfer_invalid', 'Invalid destination file path.')
         mkdirSync(dirname(dest), { recursive: true, mode: 0o700 })
-        copyFileSync(staged.fullPath, dest)
+        try {
+          linkSync(staged.fullPath, dest)
+        } catch {
+          await copyFile(staged.fullPath, dest)
+        }
       }
 
       // 2. A private bot is private BEFORE it is published into `bots.db`, so nobody else sees it even briefly.

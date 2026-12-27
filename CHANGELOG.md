@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Extensions now have a page of their own: pictures you can open over the whole window, what they can do, what is new and what they may access. Accounts and settings are beside it, under Settings.
+- Mousse now checks for extension updates by itself. Those with an update are at the top of Extensions, with an Update button and what is new.
 - Groups are now part of Mousse. Open Chats to create or join one.
 - Add a bot from Channel info and pick it with @ to get an answer in the channel. Only you can ask it until you add people or choose Everyone.
 - One of your Group bots can now follow up another one's answers. Choose the Follow-up bot when you add or edit a bot.
@@ -708,6 +710,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A profile you just made now opens with a new chat of its own. Before, it said "Could not load workspace" until you clicked Retry.
 - With a bot's Sandbox on, Blocked, Public web and Direct now all work whichever provider the bot runs on, on Linux and macOS. Before, a bot on Antigravity could run no commands, and some choices did nothing on the others. When a command fails because the network is Blocked, the bot says it is your setting and where to change it.
 - Mousse now starts faster after an update or a restart when you have long bot chats.
+- The message box is ready for your next message as soon as a reply ends. Before, it kept Stop and "Sends after this reply" for 8 more seconds.
 - When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 - Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
 - You can have many more threads, terminals and web pages of another computer open at once, and a thread you open no longer waits behind pictures that are still loading. Before, after about a dozen threads with a terminal the next one stayed empty.
@@ -739,7 +742,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
 - What another device may do on your computer is now one setting for each device: Off, Read-only or Full, on its card in Settings, Devices. Read-only can be limited to the projects you tick. Devices you have keep what they have, and a new one starts at Off until you pick, also on your Mousse ID.
 - Voice Learning now offers only models that can write. Before, it also listed ones that only listen or speak, such as Whisper.
-- A picture an agent shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
+- A bot can now move to another computer with files of any size that fit there. Before, one file over 50 MB stopped it. A private bot, and a bot on another of your computers, can now be moved too. Update Mousse on both computers.
+- After a restart, threads and bots that were working all go on within seconds. Before, from the fifth on each could wait half a minute for the next.
+- You can now have up to 16 editor windows open on another computer through Mousse. Before, the fifth was refused. Update Mousse on both computers.
+- A picture an agent or a bot shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

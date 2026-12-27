@@ -397,12 +397,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     [turnPhase, turnRunId]
   )
   // Subscribe only to the selected thread's activity — the full map used to
-  // re-render the chat on every background thread's activity tick. With a turn state, the chat reads only whether
-  // it is active, so Working and Waiting are one.
+  // re-render the chat on every background thread's activity tick. Until its turn has completed, the chat reads only
+  // whether it is active, so Working and Waiting are one.
   const activeThreadActivity = usePane((s) => {
     if (!s.activeThreadId) return undefined
     const activity = s.threadActivity[s.activeThreadId]
-    return s.turnStates[s.activeThreadId] && isThreadActivityActive(activity) ? 'processing' : activity
+    const phase = s.turnStates[s.activeThreadId]?.phase
+    return phase && phase !== 'completed' && isThreadActivityActive(activity) ? 'processing' : activity
   })
   const activeThreadModelOverride = usePane((s) =>
     s.threads.find((thread) => thread.id === s.activeThreadId)?.modelOverride
@@ -2037,11 +2038,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Until the daemon's compaction row arrives, and while the request is out, the chip reads Compacting….
   // Never offered beside work in progress: a running turn, or working subagents whose results come back to this thread.
   const subagentsWorking = threadSubagents.some(isWorkingSubagent)
-  // The composer works as the thread shows: while it is working or waiting (its subagents, a turn ending, a turn that
-  // started elsewhere), it offers Queue and Steer and a send follows them, even when this window has no running turn.
+  // The composer works as the thread shows: while it is working or waiting (its subagents, a turn that started
+  // elsewhere), it offers Queue and Steer and a send follows them, even when this window has no running turn.
   // A prompt sent here counts from the send: its turn may not be reported running for a moment yet.
-  // Activity is a separate push and may still describe the turn we just stopped.
-  const activityWorking = turnPhase === 'stopped' ? hasStoppableWork(backgroundWork) : isThreadActivityActive(activeThreadActivity)
+  // Activity is a separate push and may still describe the turn we just stopped. A completed one leaves the thread
+  // Waiting for a few seconds with nothing to wait for (`THREAD_DONE_DELAY_MS`): only its background work counts then.
+  const activityWorking = turnPhase === 'stopped' || (turnPhase === 'completed' && activeThreadActivity === 'waiting')
+    ? hasStoppableWork(backgroundWork)
+    : isThreadActivityActive(activeThreadActivity)
   const composerWorking = turnBusy || activityWorking || subagentsRunning || reconnecting === activityKey
   const { sendNewestNow, sentSteer } = useSendNewestNow({ queue, messages, turn: turnState, working: composerWorking || turnStoppable || stopping })
   const [compactingThread, setCompactingThread] = useState<string | null>(null)
