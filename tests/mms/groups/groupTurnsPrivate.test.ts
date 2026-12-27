@@ -113,9 +113,10 @@ it("never names a Group turn's thread, which another device would stream into th
     return start(f, f.store.laneActivations(bot, 'chat', ['running'])[0]!.id)
   }
   const group = await running(GROUP, mentionId('1'))
-  expect(status().chat).toEqual({ activationId: group.payload.activationId, fromBot: true })
+  expect([status().chat, status().botMessageChat]).toEqual([undefined, undefined])
   // Beside the owner's own turn, too.
   await f.bots.service.chatSend({ botId: bot, text: 'Hi', clientRequestId: 'own' })
+  expect(status().chat).toHaveProperty('activationId')
   expect(status().chat).not.toHaveProperty('fromBot')
   expect(status().botMessageChat).toBeUndefined()
   await finish(f, group.payload, 'completed', { text: 'Done.' })
