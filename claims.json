@@ -26,6 +26,29 @@
       "expiresAt": "2026-12-26T22:56:28.127Z"
     },
     {
+      "task": "groups-bot-revocation",
+      "session": "pc-0db3bc-4ecf5b",
+      "machine": "pc-0db3bc",
+      "branch": "groups-bot-revocation",
+      "paths": [
+        "src/renderer/components/groups/GroupMemberBotApproval.tsx",
+        "src/renderer/components/groups/GroupWorkspace.tsx",
+        "src/renderer/components/groups/GroupBots.tsx",
+        "src/renderer/components/groups/GroupEditors.tsx",
+        "src/renderer/stores/groupsStore.ts",
+        "src/renderer/stores/profileGroups.ts",
+        "tests/renderer/groupMemberBotApproval.test.ts",
+        "tests/renderer/groupBots.test.ts",
+        "tests/renderer/groupsWorkspace.test.ts",
+        "tests/renderer/groups.test.ts",
+        "tests/renderer/chatGroupsPort.test.ts",
+        "tests/fixtures/groups/preview.tsx",
+        "CHANGELOG.md"
+      ],
+      "claimedAt": "2026-12-27T01:03:04.493Z",
+      "expiresAt": "2026-12-27T03:03:04.493Z"
+    },
+    {
       "task": "handover-ends-editor-connections",
       "session": "pc-edd4ed-7f7fe4",
       "machine": "pc-edd4ed",
