@@ -94,10 +94,14 @@
         "src/mms/groups/hosted/ManagedHosted.ts",
         "src/mms/groups/bots/savedReplies.ts",
         "src/mms/bots/chat/projection.ts",
-        "tests/changelogGroups.test.ts"
+        "tests/changelogGroups.test.ts",
+        "src/mms/run/mcp/appTools/index.ts",
+        "src/renderer/components/groups/GroupQuestionCard.tsx",
+        "src/renderer/styles/groups.css",
+        "tests/bots/memory/groupTurnScope.test.ts"
       ],
       "claimedAt": "2026-12-27T01:50:25.056Z",
-      "expiresAt": "2026-12-27T05:50:25.056Z"
+      "expiresAt": "2026-12-27T05:50:56.734Z"
     },
     {
       "task": "handover-ends-editor-connections",
