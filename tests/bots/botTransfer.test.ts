@@ -530,10 +530,11 @@ describe('personal bot transfer engine', () => {
 
     it('a ref whose row is gone names no row there, and Forget there never reaches another one through it', async () => {
       const { src, dst, botId, add, ask, claim, rowOf, reviews } = await scenario()
-      const [research, pricing] = [ask('Research rivals'), ask('Decide prices')]
+      const [research, pricing, slides] = [ask('Research rivals'), ask('Decide prices'), ask('Prepare slides')]
       const [lost, alsoLost] = [add('Reply that was dropped'), add('Another that was dropped')]
       claim(research, 'found', 'One rival has a free plan.', lost)
       claim(pricing, 'found', 'Prices end in nine.', alsoLost)
+      claim(slides, 'reliesOn', 'The deck has ten pages.', alsoLost)
       const replaced = claim(research, 'reliesOn', 'Plans are monthly.', add('Page about plans'))
       claim(research, 'reliesOn', 'Plans are yearly.', add('Newer page about plans'), replaced)
       const removed = add('Row that was removed')
@@ -559,8 +560,12 @@ describe('personal bot transfer engine', () => {
       const refs = evidenceFor(dst.memory, botId, botItem(dst.memory, botId, pricing.item)!)
       expect(refs).toMatchObject([{ ref: `j${second!.seq}`, unverified: true }])
       expect(refs[0]).not.toHaveProperty('source')
+      // A finding without its source still lets the ask finish; an assumption without one is looked at again first.
+      const finished = (item: string) => saveBotItem(dst.memory, botId, { id: item, state: 'done', lane: 'chat' })
+      expect(finished(slides.item)).toMatchObject({ error: 'refused' })
+      expect(finished(pricing.item)).toMatchObject({ item: { state: 'done' } })
       // Two lost sources are not one shared source.
-      expect(relatedItems(dst.memory, botId, research.item).items.map((entry) => entry.why)).toEqual([['recent, no recorded link']])
+      expect(relatedItems(dst.memory, botId, research.item).items.map((entry) => entry.why)).toEqual([['recent, no recorded link'], ['recent, no recorded link']])
       // The findings themselves are here, still to settle.
       expect(reviews(dst.memory).map(([key]) => key).sort()).toEqual([`review:${first!.seq}:${research.item}`, `review:${second!.seq}:${pricing.item}`].sort())
       expect(pendingReviews(dst.memory, botId, { id: pricing.item, state: 'todo' })).toEqual({ match: [`j${second!.seq}`], recheck: [] })

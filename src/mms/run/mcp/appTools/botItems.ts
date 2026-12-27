@@ -193,6 +193,7 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         ...(id ? { id } : {}),
         ...(binding ? { evidence: { ...binding, found: args.found, reliesOn: args.reliesOn } } : {}),
         ...(host.ownerAsks && !id ? { ownPromise: true } : {}),
+        ...(activation.mainRun ? { reviews: host.ownerAsks?.reviewsHeld?.(activation.botId, activation.activationId, activation.mainRun) } : {}),
         ...(str(args.text) ? { text: str(args.text)! } : {}),
         ...(args.state !== undefined ? { state: args.state as BotItemState } : {}),
         ...(typeof args.note === 'string' ? { note: args.note } : {}),

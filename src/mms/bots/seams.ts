@@ -16,6 +16,7 @@ import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResu
 import type { Enforceability, ProviderSelection, RunPolicy } from '../../shared/harness/types'
 import type { BotStoreTx } from './store/BotStore'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
+import type { ReviewOffer } from './memory/itemReviews'
 import type { OwnerAskLaunch, OwnerAskLaunchKind, OwnerAskLaunchResult, OwnerAskTarget } from './ownerAsks'
 import type { PermissionMode } from '../../shared/permissionMode'
 
@@ -117,6 +118,8 @@ export interface BotToolHost {
     remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
     reviewRead?(botId: string, from: string, runId: string, ref: string): void
     reviewsChanged?(): void
+    /** The reviews the live main turn `runId` holds, for its own item saves (`BotItemSave.reviews`). */
+    reviewsHeld?(botId: string, from: string, runId: string): ReviewOffer[]
     /** Only a live owner chat or the principal worker for the current attempt may record claims. */
     evidence?(botId: string, from: string, runId: string, item: string): { ask: string; attempt?: string; outside: boolean } | undefined
     item(botId: string, from: string, input: { ask?: string; id?: string; source?: string; state?: string }): string | undefined

@@ -8,7 +8,8 @@ import type { BotJob } from '../../../shared/bots/personal/jobs'
 import { namesPromise, promiseParts, replyPromises } from '../../../shared/bots/personal/promises'
 import { threadLink } from '../../../shared/threadLink'
 import type { BotMemoryStore } from './BotMemoryStore'
-import { prepareEvidence, type EvidenceRefs, type ItemEvidence } from './itemEvidence'
+import { completionHold, prepareEvidence, type EvidenceRefs, type ItemEvidence } from './itemEvidence'
+import type { ReviewOffer } from './itemReviews'
 import { guardMemoryText } from './guard'
 
 /**
@@ -83,6 +84,10 @@ export interface BotItemSave {
   /** A tool saving its own promise does not use an owner message as the source. */
   ownPromise?: boolean
   evidence?: ItemEvidence
+  /** The reviews the calling turn holds (`BotEngine`): a finding it read is rechecked, and its own save outdates none. */
+  reviews?: readonly ReviewOffer[]
+  /** Its work's report could not close it (`OwnerAsks.finishItem`). */
+  held?: true
 }
 
 export type BotItemSaveResult =
@@ -149,6 +154,7 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
     let item: BotItem
     let added = false
     let commitEvidence: ((item: BotItem) => EvidenceRefs) | undefined
+    let claims: Parameters<typeof completionHold>[4] = []
     if (input.id === undefined) {
       if (input.evidence) return refuse('Evidence needs an existing assigned item.')
       if (!text) return refuse('A new item needs its text: what was asked or promised, in one line.')
@@ -179,6 +185,7 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
           return { item: current, added: false, open: openItems(all).length, evidence: prepared.replay }
         }
         commitEvidence = prepared.commit
+        claims = prepared.claims
       }
       if (text === '') return refuse('An item text cannot be empty; omit text to keep the current wording.')
       if (text === undefined && note === undefined && input.state === undefined && !links.length && source === undefined && !commitEvidence)
@@ -186,17 +193,25 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       const merged = [...current.links, ...links.filter((link) => !current.links.includes(link))]
       if (merged.length > MAX_BOT_ITEM_LINKS) return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links (currently ${current.links.length}, total would be ${merged.length}).`)
       const state = input.state ?? current.state
-      const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, ...rest } = current
+      if (state === 'done' && current.state !== 'done' && current.ownerAsk) {
+        const read = new Set(input.reviews?.filter((review) => review.read && review.item === current.id).map((review) => review.finding))
+        const hold = completionHold(store, botId, current, read, claims)
+        if (hold) return refuse(`${current.id} is not done yet: ${hold}. Nothing was saved.`)
+      }
+      const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, held: _held, ...rest } = current
       const nextNote = note === undefined ? oldNote : note
       const nextSource = source ?? oldSource
       item = {
         ...rest, ...(text ? { text } : {}), state, ...(nextNote ? { note: nextNote } : {}), ...(nextSource !== undefined ? { source: nextSource } : {}),
         links: merged,
+        ...(current.ownerAsk && text && text !== current.text ? { reworded: { at, ...(input.activationId ? { activationId: input.activationId } : {}) } } : {}),
+        ...(input.held ? { held: true as const } : {}),
         // What Mousse or unattended work added stays marked until a chat turn the owner started takes it up.
         by: input.by ?? (input.lane === 'chat' ? 'chat' : current.by),
         updatedAt: at,
         ...(BOT_ITEM_CLOSED.has(state) ? { closedAt: oldClosedAt ?? at } : {}), rev, ...conversation
       }
+      for (const review of input.reviews ?? []) if (review.item === current.id && review.revision === current.rev) review.revision = rev
     }
     put(store, botId, item)
     store.setState(botId, BOT_ITEM_REV_KEY, rev)

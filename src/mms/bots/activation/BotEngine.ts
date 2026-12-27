@@ -8647,7 +8647,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         })
         if (reply && row.lane === 'chat') this.clearChatDraft(row)
         if (reply && managedAsk && askComplete?.complete && body && !asks.length && this.host.ownerAskMemory)
-          this.ownerAsks.finishItem(this.host.ownerAskMemory, row.botId, managedAsk)
+          this.ownerAsks.finishItem(this.host.ownerAskMemory, row.botId, managedAsk, row)
         // Its own message, written once (its id is the turn's), with no thread: the reply took the turn's.
         if (nameQuestion) this.chat.post({ id: `bm_${row.id}_name`, botId: row.botId, author: 'bot', kind: 'text', text: nameQuestion, activationId: row.id, lane: 'chat' })
         for (const ask of more)
@@ -11958,7 +11958,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const job = this.store.job(key.slice(4).split(':')[0]!)
         if (job?.botId !== botId) continue
         // An ask's notice stays that ask's when another took the thread since; a job with no ask only while it is the latest.
-        if ((job.ownerAsk ? this.store.jobsOfOwnerAsk(botId, job.ownerAsk)[0] : this.store.latestJobOn(botId, job.threadId))?.id !== job.id) continue
+        if ((job.ownerAsk ? this.store.jobsOfOwnerAsk(botId, job.ownerAsk)[0] : this.store.latestJobOn(botId, job.threadId))?.id !== job.id) {
+          if (job.ownerAsk) scope.stale.set(job.ownerAsk, `It was issued for earlier work of saved ask ${job.ownerAsk}, which newer work followed.`)
+          continue
+        }
         if (job.ownerAsk) {
           if (!this.ownerAsks.isCurrentThread(botId, job.ownerAsk, job.threadId)) continue
           if (issued?.ask !== job.ownerAsk) continue
@@ -13242,6 +13245,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return 'Outside input started this turn, so it can act only on the work it was given (the jobs and saved asks of what woke it). To tell another thread something, send intent "note" with attention "none": it waits for the next turn there and starts nothing. For new work, ask your owner.'
   }
 
+  /** Activation `from`'s live dispatch while `runId` is its main run and may still act. */
+  private liveTurn(botId: string, from: string, runId: string): LiveDispatch | undefined {
+    const live = this.live.get(from)
+    return live && !live.controller.signal.aborted && this.liveMain(from)?.parentRunId === runId &&
+      this.store.activation(from)?.botId === botId && !this.store.sessionEnded(botId, live.session) ? live : undefined
+  }
+
+  /** Whether work on `ask` that followed what the turn's events were issued for (an attempt, a run) has not ended yet. */
+  private newerWorkGoes(botId: string, ask: string, scope: OwnerWorkScope): boolean {
+    const job = this.store.jobsOfOwnerAsk(botId, ask)[0]
+    if (!job || BOT_JOB_ENDED.has(job.state)) return false
+    const runs = scope.runs.filter((bound) => bound.ask === ask)
+    return runs.length ? runs.every((bound) => this.ownerAsks.followed(ask, bound.run)) : !scope.asks.has(ask) && scope.stale.has(ask)
+  }
+
   private readonly ownerAskTools: NonNullable<BotToolHost['ownerAsks']> = {
     attempt: (botId, ask) => this.ownerAsks.attempt(botId, ask),
     save: (botId, from, texts, memory) => {
@@ -13433,11 +13451,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     },
     reviewsChanged: () => this.store.db.afterCommit(() => this.steerChanged()),
     reviewRead: (botId, from, runId, ref) => {
-      const live = this.live.get(from)
-      if (!live?.reviews.length || live.controller.signal.aborted || this.liveMain(from)?.parentRunId !== runId ||
-          this.store.activation(from)?.botId !== botId || this.store.sessionEnded(botId, live.session)) return
+      const live = this.liveTurn(botId, from, runId)
+      const row = this.store.activation(from)
+      if (!live || !row) return
+      // One given since the turn was last offered any, which it opened by itself (a refused `item_save` names it).
+      const held = new Set(live.reviews.map((offer) => offer.key))
+      live.reviews.push(...this.reviewsFor(row).filter((offer) => offer.finding === ref && !held.has(offer.key)))
       for (const offer of live.reviews) if (!offer.match && offer.finding === ref) offer.read = true
     },
+    reviewsHeld: (botId, from, runId) => this.liveTurn(botId, from, runId)?.reviews ?? [],
     evidence: (botId, from, runId, item) => {
       const row = this.store.activation(from)
       const live = this.live.get(from)
@@ -13463,6 +13485,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (!id || (input.id && input.id !== id) || (scope.limited && !scope.asks.has(ask)))
           throw new Error('This item is not assigned to this turn.')
         if (input.source) throw new Error('The source of a saved ask cannot change.')
+        if (input.state === 'done' && this.newerWorkGoes(botId, ask, scope))
+          throw new Error('This turn was started by earlier work of this ask, and newer work on it is still going. That work decides whether it is done.')
         // Work on it closes it with its report (`postReply`, `managedAsk`), never before.
         if (input.state === 'done' && this.store.laneActivations(botId, 'run', [...NOT_ENDED]).some((row) => row.trigger.kind === 'work' && row.trigger.managedAsk === ask))
           throw new Error(`Its job closes this item when its report lands. Keep any findings for that report, and end it with ${ASK_COMPLETE_MARKER} once it is all done.`)

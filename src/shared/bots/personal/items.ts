@@ -59,6 +59,10 @@ export interface BotItem {
   rev: number
   /** The chat turn that wrote it last, when its conversation holds that write as a tool result. */
   activationId?: string
+  /** A saved ask whose words changed: when, and in which turn. Work that did not take that in cannot finish it. */
+  reworded?: { at: string; activationId?: string }
+  /** Its work reported it done, but something newer is open: shown to the bot alone, until the item's next change. */
+  held?: true
 }
 
 /** The memory state key of one item (`item:<n>`), of the next id, and of the change counter. */
@@ -137,6 +141,7 @@ export function itemLine(item: BotItem, input: ItemLineInput): string {
   if (item.closedAt) parts.push(`closed ${input.day(item.closedAt)}`)
   const by = BY_WORDS[item.by]
   if (by && !item.closedAt) parts.push(by)
+  if (item.held) parts.push('its work reported it done, but something changed since: recheck it before you close it')
   return parts.join(' · ')
 }
 

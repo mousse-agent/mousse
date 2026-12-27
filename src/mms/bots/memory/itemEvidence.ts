@@ -23,7 +23,7 @@ interface Claim {
   external: boolean
 }
 
-type Prepared = { error: string } | { replay: EvidenceRefs } | { commit: (item: BotItem) => EvidenceRefs }
+type Prepared = { error: string } | { replay: EvidenceRefs } | { claims: Claim[]; commit: (item: BotItem) => EvidenceRefs }
 
 /** Called inside the item transaction. A journal ref pins the version of a complete source. */
 export function prepareEvidence(store: BotMemoryStore, botId: string, item: BotItem, input: BotItemSave, evidence: ItemEvidence): Prepared {
@@ -76,7 +76,7 @@ export function prepareEvidence(store: BotMemoryStore, botId: string, item: BotI
       return { error: 'This claim has already been superseded.' }
   }
 
-  return { commit: ({ id, rev }) => {
+  return { claims, commit: ({ id, rev }) => {
     const refs: EvidenceRefs = {}
     for (const claim of claims) {
       const { op, text, source, supersedes, external } = claim
@@ -95,6 +95,47 @@ export function prepareEvidence(store: BotMemoryStore, botId: string, item: BotI
   } }
 }
 
+/** The claim that stands in for `seq` now, when a newer one replaced it. */
+function replacementOf(store: BotMemoryStore, botId: string, seq: number): number | undefined {
+  const newer = store.db.statement(`SELECT seq FROM bot_journal WHERE bot_id = ? AND kind = 'notice' AND source_key GLOB 'evidence:*'
+    AND json_extract(json, '$.supersedes') = ? AND redacted_at IS NULL AND seq > ?`).get(botId, seq, seq)?.seq
+  return newer === undefined ? undefined : replacementOf(store, botId, Number(newer)) ?? Number(newer)
+}
+
+/**
+ * What on record keeps a saved ask from being done, for the bot to read; undefined when nothing does. Only what was tied
+ * to this ask counts: a finding it was given and nobody rechecked (`read`: the ones the closing turn did), or a claim of
+ * its current attempt that cites a replaced claim or relies on a source that is gone. Whether the result is right stays
+ * the bot's to judge, and a finding nobody connected to the ask holds nothing. `adding`: claims the same save records.
+ */
+export function completionHold(store: BotMemoryStore, botId: string, item: BotItem, read: ReadonlySet<string>, adding: readonly Claim[]): string | undefined {
+  for (const { key } of store.db.statement(`SELECT key FROM bot_memory_state WHERE bot_id = ? AND key GLOB ? AND json_extract(value, '$.status') = 'pending'
+    AND json_extract(value, '$.v') = 1`).all(botId, `review:*:${item.id}`)) {
+    const finding = store.journalRow(botId, Number(String(key).split(':')[1]))
+    if (finding && !finding.redactedAt && finding.json?.item !== item.id && !read.has(`j${finding.seq}`))
+      return `recheck it against j${finding.seq} first (memory_read)`
+  }
+  const attempt = store.db.statement(`SELECT request_key FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused'
+    AND json_extract(payload_json, '$."$op"') IS NULL ORDER BY attempt DESC LIMIT 1`).get(item.ownerAsk!)?.request_key
+  const saved = store.db.statement(`SELECT seq, json FROM bot_journal WHERE bot_id = ? AND kind = 'notice' AND source_key GLOB 'evidence:*'
+    AND redacted_at IS NULL AND json_extract(json, '$.item') = ? AND json_extract(json, '$.ask') = ?`).all(botId, item.id, item.ownerAsk!)
+    .map((row) => ({ ...JSON.parse(String(row.json)) as Omit<Claim, 'seq'> & { v?: number; attempt?: string }, seq: Number(row.seq) }))
+    .filter((claim) => claim.v === 1 && (claim.attempt === undefined || claim.attempt === attempt))
+  const replaced = new Set([...saved, ...adding].map((claim) => claim.supersedes))
+  for (const claim of [...saved.filter(({ seq }) => !replaced.has(seq)), ...adding]) {
+    const name = 'seq' in claim ? `j${claim.seq}` : `the new ${claim.op}`
+    // A move leaves a claim whose source it could not bring with none.
+    const source = claim.source > 0 ? store.journalRow(botId, claim.source) : undefined
+    if (!source || source.redactedAt) {
+      if (claim.op === 'reliesOn') return `${name} relies on a source that is gone. Record what it relies on now (reliesOn, supersedes)`
+      continue
+    }
+    const newer = replacementOf(store, botId, claim.source)
+    if (newer) return `${name} cites j${claim.source}, which j${newer} replaced. Recheck it and save the claim again (supersedes)`
+  }
+  return undefined
+}
+
 /** Only references leave the list. memory_read applies the usual outside-data rules to the claim itself. */
 export function evidenceFor(store: BotMemoryStore, botId: string, item: BotItem) {
   if (!item.ownerAsk) return []
@@ -106,6 +147,7 @@ export function evidenceFor(store: BotMemoryStore, botId: string, item: BotItem)
     const source = Number.isSafeInteger(data.source) && data.source > 0 && store.db.statement(
       'SELECT 1 FROM bot_journal WHERE bot_id = ? AND seq = ? AND redacted_at IS NULL'
     ).get(botId, data.source)
-    return [{ ref: `j${row.seq}`, kind: data.op, revision: data.rev, ...(source ? { source: `j${data.source}` } : { unverified: true }), ...(data.supersedes ? { supersedes: `j${data.supersedes}` } : {}) }]
+    const newer = source && replacementOf(store, botId, data.source)
+    return [{ ref: `j${row.seq}`, kind: data.op, revision: data.rev, ...(source ? { source: `j${data.source}` } : { unverified: true }), ...(newer ? { sourceReplacedBy: `j${newer}` } : {}), ...(data.supersedes ? { supersedes: `j${data.supersedes}` } : {}) }]
   })
 }

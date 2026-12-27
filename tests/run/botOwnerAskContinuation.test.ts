@@ -417,6 +417,26 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.sends.filter((send) => send.recovers)).toHaveLength(0)
   })
 
+  it('a notice of work that more work followed cannot close the ask; the notice of that later work can', async () => {
+    const w = await world()
+    const { ask, threadId, firstRun, jobId } = await launched(w)
+    w.end(firstRun, 'completed')
+    await w.jobEnded(threadId)
+    const owner = await w.ownerTurn('Make the button blue too.')
+    const sent = await owner.call('thread_send', { threadId, ask, content: 'Make the button blue too.' })
+    expect(sent.isError, sent.text).toBeFalsy()
+    const stale = await w.queuedTurn(`job:${jobId}:`)
+    expect(refused(await stale.call('item_save', { ask, state: 'done' }))).toMatch(/newer work/)
+    await finish(w.f, stale.turn.payload, 'completed', { text: '[SILENT]' })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    w.end(w.f.runs.listRuns(threadId, { limit: 1 })[0]!.runId, 'completed')
+    await w.jobEnded(threadId)
+    const [current] = w.f.store.jobsOfOwnerAsk(w.botId, ask)
+    const notice = await w.queuedTurn(`job:${current!.id}:`)
+    const closed = await notice.call('item_save', { ask, state: 'done' })
+    expect(closed.isError, closed.text).toBeFalsy()
+  })
+
   it('work on another computer: a restart, a recovery, or a turn the owner did not start on stopped work is refused before anything is sent; ordinary follow-ups go within the device', async () => {
     const w = await world()
     const threadId = `${REMOTE_NODE}:t1`

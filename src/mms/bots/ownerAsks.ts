@@ -3,7 +3,7 @@ import { botItem, saveBotItem } from './memory/items'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
 import type { BotStore } from './store/BotStore'
 import { BOT_JOB_ENDED } from '../../shared/bots/personal/jobs'
-import { MAX_BOT_ITEM_TEXT_CHARS } from '../../shared/bots/personal/items'
+import { MAX_BOT_ITEM_TEXT_CHARS, type BotItem } from '../../shared/bots/personal/items'
 import { threadLink } from '../../shared/threadLink'
 
 export const OWNER_ASK_REQUEST_PREFIX = 'bot-owner-ask:'
@@ -338,6 +338,13 @@ export class OwnerAsks {
       binding.ask, Number(current.attempt))
   }
 
+  /** Whether more work of the ask was sent after its run `runId`, into another run. */
+  followed(ask: string, runId: string): boolean {
+    return Boolean(this.store.get(
+      `SELECT 1 FROM bot_owner_ask_launches later JOIN bot_owner_ask_launches own ON own.ask_id = later.ask_id AND own.run_id = ?
+       WHERE later.ask_id = ? AND later.attempt > own.attempt AND later.state <> 'refused' AND later.run_id IS NOT own.run_id`, runId, ask))
+  }
+
   askForItem(botId: string, item: string): string | undefined {
     const id = this.store.get('SELECT ask_id FROM bot_owner_asks WHERE bot_id = ? AND item_id = ?', botId, item)?.ask_id
     return typeof id === 'string' ? id : undefined
@@ -553,12 +560,38 @@ export class OwnerAsks {
     ) !== 0
   }
 
-  finishItem(memory: BotMemoryStore, botId: string, ask: string) {
+  /**
+   * Work `work` reported ask `ask` done: closes its item, unless the report is out of date by what is on record now. The
+   * item then stays open and says so to the bot, which rechecks it; the owner gets the report as it is.
+   */
+  finishItem(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }) {
     const id = this.item(botId, ask)
     const item = id && botItem(memory, botId, id)
     if (!item || item.closedAt) return
-    const result = saveBotItem(memory, botId, { id: item.id, state: 'done', lane: 'chat' })
-    if ('error' in result) throw new Error(result.reason)
+    // An earlier attempt's late report: the ask is with the attempt that replaced it.
+    const attempt = this.currentAttempt(ask)
+    if (attempt && work.idempotencyKey !== `work:${attempt}`) return
+    if (!this.missedOwner(work.id, item)) {
+      const result = saveBotItem(memory, botId, { id: item.id, state: 'done', lane: 'chat' })
+      if (!('error' in result)) return
+    }
+    saveBotItem(memory, botId, { id: item.id, state: item.state, held: true, lane: 'run' })
+  }
+
+  /**
+   * Whether the owner's words reached the ask after work `workId` last took any in: a note it never got, or a new wording
+   * later than its last turn's start and its last note. A note of the turn that reworded it brought that change.
+   */
+  private missedOwner(workId: string, item: BotItem): boolean {
+    if (this.store.pendingWorkNotes(workId).length) return true
+    const { reworded } = item
+    if (!reworded || reworded.activationId === workId) return false
+    const started = this.store.lastMainDispatch(workId)?.startedAt
+    if (started && started >= Date.parse(reworded.at)) return false
+    const from = reworded.activationId ?? ''
+    return !this.store.get(
+      `SELECT 1 FROM bot_work_notes WHERE activation_id = ? AND applied_at IS NOT NULL AND (applied_at >= ? OR from_message = ?
+       OR from_message IN (SELECT id FROM bot_messages WHERE activation_id = ?)) LIMIT 1`, workId, reworded.at, `activation:${from}`, from)
   }
 
   linkItem(memory: BotMemoryStore, botId: string, ask: string, threadId?: string) {
