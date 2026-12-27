@@ -8,7 +8,7 @@ import { createServer, type AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { disagreeing } from '../scripts/groups-bench/builds.mjs'
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { cancellable, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
@@ -17,6 +17,15 @@ import { differences, readRecord } from '../scripts/groups-bench/record.mjs'
 import { redact } from '../scripts/groups-bench/run.mjs'
 import { Server } from '../scripts/groups-bench/server.mjs'
 import { outcome, session } from '../scripts/groups-bench/session.mjs'
+
+/** The bench runs on Linux alone. What starts real programs or reads the kernel's own tables is checked only there. */
+const onLinux = process.platform === 'linux'
+/** A real program, ended with its helpers when the test is over, however it ends. */
+function start(program: string, args: string[], log: (text: string) => unknown = () => {}) {
+  const child = own(program, args, { log })
+  onTestFinished(() => child.stop(100))
+  return child
+}
 
 const one = { text: 'one', sender: 'Mina', device: 'laptop' }
 const two = { text: 'two', sender: 'Jo', device: 'phone' }
@@ -247,24 +256,27 @@ describe("the run's own emulator", () => {
   })
 })
 
-it('one bench at a time gets its turn', async () => {
-  const name = 'groups-bench-test-' + process.pid
-  const done = await turn(name, 1000)
-  await expect(turn(name, 300)).rejects.toThrow(Missing)
+it.runIf(onLinux)('one bench at a time gets its turn', async () => {
+  const take = async (ms: number) => {
+    const done = await turn('groups-bench-test-' + process.pid, ms)
+    onTestFinished(done)
+    return done
+  }
+  const done = await take(1000)
+  await expect(take(300)).rejects.toThrow(Missing)
   await done()
-  await (await turn(name, 1000))()
+  await take(1000)
 })
 
-it('a port belongs to the process that listens on it', async () => {
+it.runIf(onLinux)('a port belongs to the process that listens on it', async () => {
   const server = createServer()
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onTestFinished(() => void server.close())
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
-  const other = own('/usr/bin/sleep', ['30'], { log: () => {} })
+  const other = start('/usr/bin/sleep', ['30'])
   expect(listens(process.pid, [port])).toBe(true)
   expect(listens(process.pid, [port, 1])).toBe(false)
   expect(listens(other.child.pid!, [port])).toBe(false)
-  await other.stop()
-  server.close()
 })
 
 describe('a run that is cut short', () => {
@@ -295,7 +307,7 @@ describe('a run that is cut short', () => {
   })
 
   // The program is a real one that leaves a file, so the first row shows that the second could have seen it start.
-  it.each([
+  it.runIf(onLinux).each([
     ['starts its server when nothing cuts it short', false],
     ['starts no server late', true]
   ])('%s', async (_, cut) => {
@@ -303,6 +315,7 @@ describe('a run that is cut short', () => {
     writeFileSync(binary, `#!/bin/sh\necho started > '${join(folder, 'started')}'\n`)
     chmodSync(binary, 0o700)
     const server = new Server({ binary, folder, log: () => {} })
+    onTestFinished(() => server.stop())
     Object.assign(server, { port: 1, address: '127.0.0.1:1' })
     const ending = new AbortController()
     const { error } = await session({
@@ -346,14 +359,14 @@ describe('a run that is cut short', () => {
     expect(error?.message).toContain('the run took longer than')
   })
 
-  it('still stops what it is stopping', async () => {
-    const child = own('/usr/bin/sleep', ['30'], { log: () => {} })
+  it.runIf(onLinux)('still stops what it is stopping', async () => {
+    const child = start('/usr/bin/sleep', ['30'])
     await cancellable(AbortSignal.abort(new Failed('interrupted')), () => child.stop())
     expect(child.running()).toBe(false)
   })
 })
 
-describe('a program the bench starts', () => {
+describe.runIf(onLinux)('a program the bench starts', () => {
   const alive = (pid: number) => {
     try {
       process.kill(pid, 0)
@@ -369,9 +382,10 @@ describe('a program the bench starts', () => {
     ['leaves no helper when it has ended by itself', 'sleep 30 & echo $!']
   ])('%s', async (_, script) => {
     let said = ''
-    const program = own('/bin/sh', ['-c', script], { log: (text: string) => (said += text) })
-    while (!/^\d+\n/.test(said)) await sleep(5)
-    if (!script.includes('exec') && !script.includes('trap')) while (program.running()) await sleep(5)
+    const program = start('/bin/sh', ['-c', script], (text) => (said += text))
+    const soon = { timeout: 5000, interval: 5 }
+    await vi.waitFor(() => expect(said).toMatch(/^\d+\n/), soon)
+    if (!script.includes('exec') && !script.includes('trap')) await vi.waitFor(() => expect(program.running()).toBe(false), soon)
     expect(alive(parseInt(said))).toBe(true)
     await program.stop(100)
     expect([program.running(), alive(parseInt(said))]).toEqual([false, false])
@@ -404,12 +418,13 @@ describe('the result', () => {
     ['says when the desktop service did not stop', 'mousse failed (1): MMS stop timed out', 'MMS stop timed out']
   ])('%s', async (_, said, problem) => {
     const home = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    let stopped = false
     const desktop = new Desktop({ home, log: () => {}, tools: { run: () => Promise.reject(new Error(said)) } })
-    desktop.app = own('/usr/bin/sleep', ['30'], { log: () => {} })
+    Object.assign(desktop, { app: { stop: async () => void (stopped = true) } })
     if (problem) await expect(desktop.stop()).rejects.toThrow(problem)
     else await desktop.stop()
-    expect(desktop.app.running()).toBe(false)
-    rmSync(home, { recursive: true, force: true })
+    expect(stopped).toBe(true)
   })
 })
 
