@@ -193,6 +193,22 @@ describe('several requests in one message', () => {
   })
 })
 
+it.each([false, true])('keeps explicit work and later promises, without listing the introduction as work (crash before reading it: %s)', async (crash) => {
+  const created = await createBot(f, { name: 'Robin' })
+  botId = created.botId
+  const intro = await start(f, created.firstActivation)
+  expect((await tools(intro)('item_save', { text: 'Check the morning inbox' })).isError).toBeFalsy()
+  if (crash) f.host.context!.afterReply = undefined
+  await finish(f, intro.payload, 'completed', { text: "I'm Robin, your helper. Give me a task and I'll do it and report back." })
+  await flush()
+  if (crash) await restart()
+  const { turn } = await chat('Please draft the agenda.')
+  expect(listed()).toEqual([['Check the morning inbox', 'todo']])
+  await finish(f, turn.payload, 'completed', { text: "I'll draft the agenda next." })
+  await flush()
+  expect(listed()).toEqual([['Check the morning inbox', 'todo'], ["I'll draft the agenda next.", 'todo']])
+})
+
 describe('a new promise beside work the same turn handed off', () => {
   const promised = async (reply: string, crash = false) => {
     const { call, turn } = await chat('Fix the stop labels on the city map.')

@@ -378,7 +378,11 @@ const PROMISE_REPLIES_PER_PASS = 50
  * moves on, so one bad reply never holds up the ones after it. The first pass starts at `activationId`'s turn (or the
  * end of the journal), so replies from before this check existed are never read.
  */
-export function trackReplyPromises(store: BotMemoryStore, botId: string, input: { activationId?: string; namedBy?: (activationId: string) => string[] } = {}): number {
+export function trackReplyPromises(store: BotMemoryStore, botId: string, input: {
+  activationId?: string
+  isIntroduction?: (activationId: string) => boolean
+  namedBy?: (activationId: string) => string[]
+} = {}): number {
   let read = store.getState<number>(botId, PROMISES_READ_KEY)
   if (read === undefined) {
     const first = input.activationId ? store.db.statement('SELECT MIN(seq) AS seq FROM bot_journal WHERE bot_id = ? AND activation_id = ?').get(botId, input.activationId)?.seq : undefined
@@ -401,8 +405,11 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
     // Read again inside the write: another pass may have read these replies meanwhile.
     if ((store.getState<number>(botId, PROMISES_READ_KEY) ?? 0) !== read) return
     for (const reply of replies) {
+      const promises = replyPromises(reply.text, MAX_BOT_ITEM_TEXT_CHARS)
+      // Check the original turn even when a later chat is catching up after a crash.
+      if (!promises.length || (reply.activationId && input.isIntroduction?.(reply.activationId))) continue
       const handed = reply.activationId ? input.namedBy?.(reply.activationId) ?? [] : []
-      for (const [index, promise] of replyPromises(reply.text, MAX_BOT_ITEM_TEXT_CHARS).entries()) {
+      for (const [index, promise] of promises.entries()) {
         // Open items, and those closed since the reply; a closed item's note tracks nothing.
         const items = botItems(store, botId).filter((item) => !item.closedAt || item.closedAt > reply.at)
         const ownTurn = (item: BotItem) => !item.closedAt && Boolean(reply.activationId) && item.activationId === reply.activationId

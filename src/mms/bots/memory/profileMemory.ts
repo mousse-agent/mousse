@@ -9,7 +9,7 @@ import { createBotContextProvider, type BotContextPackOptions } from './contextP
 export function createProfileBotMemory(options: {
   memory: Omit<BotMemoryStoreOptions, 'timeZone'>
   journal: Omit<BotJournalCaptureOptions, 'store'>
-  context?: Omit<BotContextPackOptions, 'store' | 'journal' | 'timeZone' | 'answeredElsewhere' | 'rowsHanded'>
+  context?: Omit<BotContextPackOptions, 'store' | 'journal' | 'timeZone' | 'answeredElsewhere' | 'rowsHanded' | 'isIntroduction'>
   /**
    * The bot activations: a chat turn's pack leaves out what another chat turn still answers (`chatRowAnsweredElsewhere`),
    * as the owner's turns and notice turns run side by side.
@@ -33,6 +33,7 @@ export function createProfileBotMemory(options: {
   const scoped = activations
     ? { scopedTurn: (_botId: string, activationId: string) => inGroup(activationId) }
     : {}
-  const pack = createBotContextProvider({ ...options.context, ...answeredElsewhere, ...rowsHanded, ...scoped, store: memory, journal })
+  const isIntroduction = (activationId: string) => activations?.activation(activationId)?.provenance === 'first_message'
+  const pack = createBotContextProvider({ ...options.context, ...answeredElsewhere, ...rowsHanded, ...scoped, isIntroduction, store: memory, journal })
   return { memory, journal, pack }
 }
