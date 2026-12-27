@@ -72,7 +72,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
 
   // The two seats, used alike. `fresh` is what a person does to see what is new.
   const minas = {
-    who: 'Mina', device: 'desktop', the: 'the desktop', The: 'The desktop', seenBy: 'desktop screen', way: ways.desktop, alone: true,
+    who: 'Mina', device: 'desktop', the: 'the desktop', The: 'The desktop', seenBy: 'desktop screen', way: ways.desktop, saysIds: true,
     open: ({ group, channel }) => desktop.openChannel(group.name, channel),
     fresh: (place) => minas.open(place),
     look: async ({ group, channel }) => ((await desktop.shows(group.name, channel)) ? desktop.transcript() : null),
@@ -97,19 +97,29 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
 
   const shows = (seat, place, { fresh = false, ms = 30_000 } = {}) =>
     step(`${seat.The} shows ${place.called}${fresh ? ', opened again' : ''}`, seat.seenBy, async () => {
-      if (fresh) await seat.fresh(place)
+      if (fresh) {
+        await seat.fresh(place)
+        seat.at = place
+      }
       const rows = await seen(`${place.called} on ${seat.the}`, ms, async () => (await seat.look(place))?.map((row) => ({ ...row, sender: row.sender === 'You' ? seat.who : row.sender })), (rows) => wrongIn(place, places, (message) => message.seat === seat, rows))
       for (const { text, row, id, waiting, says } of rows) {
         const message = everything().find((one) => one.text === text)
-        // The app's own name for the row, for as long as this window is open.
-        if (row && message.seat === seat) (message.rows ??= new Set()).add(row)
+        const twice = rows.filter((other) => other.text === text).length > 1
+        // The app's own name for the row, for as long as this window is open. While the message is there twice, the row of
+        // what was written here is the one that waits. The other is the server's copy.
+        if (row && message.seat === seat && (waiting || !twice)) (message.rows ??= new Set()).add(row)
         if (message.rows?.size > 1) throw new Failed(`on ${seat.the} ${JSON.stringify(text)} became another row while it was sent`)
         if (id && !waiting) message.shown = id
-        if (waiting && rows.some((other) => !other.waiting && other.text === text)) remark(`While its answer was lost, ${seat.the} showed a message of its own twice: as delivered, and as "${says}".`)
+        if (waiting && twice) remark(`While its answer was lost, ${seat.the} showed a message of its own twice: as delivered, and as "${says ?? 'on its way'}".`)
       }
       return rows.map(({ sender, text, waiting, says }) => ({ place: place.called, sender, text, ...(waiting && { notConfirmed: says ?? 'on its way' }) }))
     })
-  const opens = (seat, place) => step(`${seat.The} opens ${place.called}`, seat.seenBy, () => seat.open(place))
+  // Every message box of a #general looks the same, so the bench keeps in mind which one is in front of it.
+  const open = async (seat, place) => {
+    await seat.open(place)
+    seat.at = place
+  }
+  const opens = (seat, place) => step(`${seat.The} opens ${place.called}`, seat.seenBy, () => open(seat, place))
 
   let written = 0
   /** `lost`: which part of it the relay loses, `behind`: it waits for one that is lost. */
@@ -118,7 +128,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
     // Its number, its place and the run's name make every message one of a kind.
     message.text = `Message ${++written} from ${seat.who} to ${place.group.name}${place === side ? ` ${SIDE}` : ''}, run ${run}`
     return step(`${seat.who} writes in ${place.called} on ${seat.the}`, seat.seenBy, async () => {
-      message.at = Date.now()
+      if (seat.at !== place) throw new Error('the bench has another channel open')
       // Before it is written: from its first moment on it may be seen.
       place.messages.push(message)
       await seat.write(place, message.text, lost)
@@ -129,8 +139,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
     step(`FROM HERE ${part === 'request' ? `what ${seat.the} sends to ${place.group.name} is lost before the server` : `the server's answers to what ${seat.the} sends to ${place.group.name} are lost`}`, 'bench', () => seat.way.lose(part, place.group.group))
   const mends = (seat, ...messages) =>
     step(`FROM HERE nothing ${seat.the} sends is lost any more`, 'bench', () => {
-      if (fault === 'never-mended') return
-      seat.way.mend()
+      if (fault !== 'never-mended') seat.way.mend()
       for (const message of messages) message.recorded = message.confirmed = true
     })
   /** The relay has lost that part of the message `times` times, always of the same message. */
@@ -170,17 +179,19 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
         const tries = seat.way.of(text)
         oneMessage(tries)
         const held = all.filter((row) => row.text === text)
-        if (held.length !== 1 || held[0].id !== tries[0].id) throw new Failed(`the server has ${JSON.stringify(text)} under another ID`)
+        if (held.length !== 1) throw new Failed(`the server has ${JSON.stringify(text)} ${held.length} times`)
+        if (held[0].id !== tries[0].id) throw new Failed(`the server has ${JSON.stringify(text)} under another ID`)
         if (shown && shown !== held[0].id) throw new Failed(`${JSON.stringify(text)} has another ID on the desktop than in the server's files`)
-        if (seat.alone && !shown) throw new Failed(`the desktop was never seen with ${JSON.stringify(text)} as delivered`)
+        if (seat.saysIds && !shown) throw new Failed(`the desktop was never seen with ${JSON.stringify(text)} as delivered`)
       }
     })
 
   // 1. Everything works, in each place and from each device.
   await opens(minas, main)
-  await step(`${jos.The} starts and opens ${other.called}`, jos.seenBy, async () => {
-    await jos.start()
-    await jos.open(other)
+  await step(`${jos.The} opens ${other.called}`, jos.seenBy, async () => {
+    // A native client runs since it joined.
+    if (jos.seenBy === 'phone screen') await jos.start()
+    await open(jos, other)
   })
   await writes(minas, main)
   await writes(jos, other)
@@ -206,9 +217,9 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
   await inRecord('without the lost message')
   await shows(minas, main)
   await picture('request-lost', ['desktop'])
+  if (fault === 'other-group') await breaks(() => tablet.write(first.text, at(other)))
   await opens(minas, other)
   await writes(minas, other)
-  if (fault === 'other-group') await breaks(() => tablet.write(first.text, at(other)))
   await shows(minas, other)
   await opens(minas, main)
   await mends(minas, first, behind)
@@ -299,6 +310,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
   await same(given)
 
   // 5. Something restarts before the message got through, or before its answer came.
+  await opens(minas, main)
   await loses(minas, 'request', main)
   const waiting = await writes(minas, main, { lost: 'request' })
   await lost(minas, waiting, 'request', 1)
@@ -328,7 +340,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
         gone.push(message)
       }
       await seat.start()
-      await seat.open(place)
+      await open(seat, place)
     })
     await shows(seat, place)
     if (part === 'request') remark(`A message that had not reached the server was gone from ${seat.the} once ${seat.device === 'native client' ? 'the client' : 'the app'} had closed, and was never sent.`)
