@@ -2003,7 +2003,7 @@ export class BotStore {
 
   /**
    * The newest turn of the bot's own chat, in the order they were made (two made in the same millisecond keep it): none
-   * of a chat Group's (`isGroupTurnKey`), nor a copy an earlier build made of one (`isGroupTurnCopy`).
+   * of a chat Group's, nor a copy an earlier build made of one (`isGroupTurn`).
    */
   newestOwnChatTurn(botId: string): BotActivationRow | undefined {
     const row = this.get(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = 'chat' AND idempotency_key NOT GLOB 'botmsg:group-*'

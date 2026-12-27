@@ -42,9 +42,13 @@ export function isGroupTurnKey(key: string): boolean {
  * Whether a turn is the copy that Resume of an earlier build made of a Group's turn a usage limit had ended, as one of
  * the bot's own chat (`resume:<id>`). Its key no longer says so; its sender does.
  */
-export function isGroupTurnCopy(turn: { idempotencyKey: string; trigger: { fromBot?: { botId: string } } | object }): boolean {
+function isGroupTurnCopy(turn: { idempotencyKey: string; trigger: { fromBot?: { botId: string } } | object }): boolean {
   const sender = 'fromBot' in turn.trigger ? turn.trigger.fromBot?.botId : undefined
   return turn.idempotencyKey.startsWith('resume:') && sender !== undefined && /^group-[0-9a-f]{32}:/.test(sender)
+}
+/** Whether a turn is a chat Group's that an earlier version saved, or a copy of one: it is kept as it is and never runs. */
+export function isGroupTurn(turn: Parameters<typeof isGroupTurnCopy>[0]): boolean {
+  return isGroupTurnKey(turn.idempotencyKey) || isGroupTurnCopy(turn)
 }
 /** Whether a chat row (`botMessageRowId`) is a person's mention from a chat Group. */
 export function isGroupMentionRow(rowId: string): boolean {

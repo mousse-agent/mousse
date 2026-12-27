@@ -63,6 +63,12 @@ async function drain() {
     await finish(f, payload, 'completed', { text: `Answer ${asked.length}` })
   }
 }
+/** What the sidebar and the chat's header say of the bot. */
+const shown = () => {
+  const { state, needsOwner, chat, presence } = f.bots.service.get(bot).summary
+  return { state, needsOwner, chat, presence: presence?.state }
+}
+const FREE = { state: 'idle', needsOwner: undefined, chat: undefined, presence: 'free' }
 const askedOf = (word: string) => asked.filter((prompt) => prompt.includes(word)).length
 
 /** A Group turn left at `state`; returns its row's id. */
@@ -147,6 +153,7 @@ it.each(rows)('one %s is kept and goes to no model, crashed: %s, Groups: %s, and
   expect(JSON.stringify(chatOf(f, bot))).toContain('reminder-word')
   expect(f.runs.store.listNonTerminalRuns()).toEqual([])
   expect(f.bots.isIdle(bot)).toBe(true)
+  expect(shown()).toEqual(FREE)
   // Kept with its words, which no file shows; nothing of it is in the owner's chat.
   expect(f.store.activation(turn.id)).toMatchObject({ endedAt: null, trigger: turn.trigger, status: status === 'running' ? 'paused' : status })
   expect(f.store.dispatches(turn.id)).toHaveLength(state === 'waiting for its place' ? 0 : 1)
@@ -322,4 +329,5 @@ it.each((['queued', 'running', 'failed'] as const).flatMap((status) => [[status,
   expect([askedOf('canary-asked'), askedOf('own-word'), askedOf('paired-word')]).toEqual([0, 1, 1])
   expect(f.store.activation('act_copy')).toMatchObject({ status: status === 'running' ? 'paused' : status, trigger: turn!.trigger })
   expect(f.bots.isIdle(bot)).toBe(true)
+  expect(shown()).toEqual(FREE)
 })
