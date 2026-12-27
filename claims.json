@@ -134,6 +134,19 @@
       "expiresAt": "2026-12-28T00:14:44.395Z"
     },
     {
+      "task": "groups-private-desktop",
+      "session": "pc-edd4ed-19d9c5",
+      "machine": "pc-edd4ed",
+      "branch": "groups-private-desktop",
+      "paths": [
+        "src/mms/groups/private",
+        "tests/mms/groups/privateTransport.test.ts",
+        "src/shared/groupPrivateDrafts.ts"
+      ],
+      "claimedAt": "2026-12-27T22:14:52.903Z",
+      "expiresAt": "2026-12-28T00:14:52.903Z"
+    },
+    {
       "task": "remote-devices-activity-2",
       "session": "pc-0db3bc-6bcf22",
       "machine": "pc-0db3bc",
