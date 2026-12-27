@@ -253,6 +253,11 @@ describe('finishing a saved request', () => {
   it.each<[string, (turn: Chat, worker: Worker) => Promise<(() => void) | void> | void]>([
     ['it never read the finding it was given', (turn) => { send(turn) }],
     ['a finding was given to it while its report was on the way', (turn) => () => { send(turn) }],
+    ['a finding it read was corrected before the correction was matched', async (turn, worker) => {
+      const { finding } = send(turn)
+      await read(worker, finding)
+      return () => { find(turn, 'The total includes delivery.', 'Delivery included', finding) }
+    }],
     ['a finding it cites was replaced', async (turn, worker) => {
       const first = find(turn, 'It costs £240.', '£240')
       await cite(turn, worker, first)
@@ -303,6 +308,20 @@ describe('finishing a saved request', () => {
     expect((await call('item_save', { id: turn.item, state: 'done' })).isError).toBeFalsy()
     await finish(f, next.payload, 'completed', { text: 'Still the Miele.' })
     expect(state(turn)).toBe('done')
+    expect(pending()).toBe(0)
+  })
+
+  it('a read made before another turn revised the item does not close the revised request', async () => {
+    const turn = await chat()
+    const { finding, pending } = send(turn)
+    await read(turn, finding)
+    reword(turn, 'other-turn')
+    const close = () => use(turn)('item_save', { id: turn.item, state: 'done' })
+    expect((await close()).isError).toBe(true)
+    expect(state(turn)).not.toBe('done')
+    await read(turn, finding)
+    expect((await close()).isError).toBeFalsy()
+    await finish(f, turn.payload, 'completed', { text: 'Updated.' })
     expect(pending()).toBe(0)
   })
 

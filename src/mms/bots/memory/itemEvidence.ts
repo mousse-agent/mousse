@@ -87,7 +87,17 @@ export function prepareEvidence(store: BotMemoryStore, botId: string, item: BotI
       if (!seq) throw new Error('Duplicate evidence during item save')
       refs[op] = `j${seq}`
       if (op === 'found') {
-        if (supersedes) store.db.statement("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ? AND json_extract(value, '$.status') = 'pending'").run(botId, `review:${supersedes}:*`)
+        if (supersedes) {
+          // Keep prior recipients open until the new decision commits. Do not send the correction to them yet.
+          const prior = store.db.statement(`SELECT key, json_extract(value, '$.rev') AS rev FROM bot_memory_state
+            WHERE bot_id = ? AND key GLOB ? AND json_extract(value, '$.v') = 1`).all(botId, `review:${supersedes}:i*`)
+          for (const row of prior) {
+            const target = String(row.key).split(':')[2]
+            if (target && target !== id) store.setState(botId, `review:${seq}:${target}`, { v: 1, rev: row.rev, status: 'matching' })
+          }
+          store.db.statement(`DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?
+            AND json_extract(value, '$.status') IN ('pending', 'matching')`).run(botId, `review:${supersedes}:*`)
+        }
         store.setState(botId, `review:${seq}:${id}`, { v: 1, rev, status: 'pending' })
       }
     }
@@ -104,19 +114,21 @@ function replacementOf(store: BotMemoryStore, botId: string, seq: number): numbe
 
 /**
  * What on record keeps a saved ask from being done, for the bot to read; undefined when nothing does. Only what was tied
- * to this ask counts: a finding it was given and nobody rechecked (`read`: the ones the closing turn did), or a claim of
+ * to this ask counts: a finding it was given and nobody rechecked (`reviews` records what the closing turn read), or a claim of
  * its current attempt that cites a replaced claim or relies on a source that is gone. Whether the result is right stays
  * the bot's to judge, and a finding nobody connected to the ask holds nothing. `adding`: claims the same save records.
  */
-export function completionHold(store: BotMemoryStore, botId: string, item: BotItem, read: ReadonlySet<string>, adding: readonly Claim[]): string | undefined {
-  for (const { key } of store.db.statement(`SELECT key FROM bot_memory_state WHERE bot_id = ? AND key GLOB ? AND json_extract(value, '$.status') = 'pending'
-    AND json_extract(value, '$.v') = 1`).all(botId, `review:*:${item.id}`)) {
-    const finding = store.journalRow(botId, Number(String(key).split(':')[1]))
-    if (finding && !finding.redactedAt && finding.json?.item !== item.id && !read.has(`j${finding.seq}`))
-      return `recheck it against j${finding.seq} first (memory_read)`
-  }
+export function completionHold(store: BotMemoryStore, botId: string, item: BotItem, reviews: BotItemSave['reviews'], adding: readonly Claim[]): string | undefined {
   const attempt = store.db.statement(`SELECT request_key FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused'
     AND json_extract(payload_json, '$."$op"') IS NULL ORDER BY attempt DESC LIMIT 1`).get(item.ownerAsk!)?.request_key
+  for (const { key, status } of store.db.statement(`SELECT key, json_extract(value, '$.status') AS status FROM bot_memory_state WHERE bot_id = ? AND key GLOB ? AND json_extract(value, '$.status') IN ('pending', 'matching')
+    AND json_extract(value, '$.v') = 1`).all(botId, `review:*:${item.id}`)) {
+    const finding = store.journalRow(botId, Number(String(key).split(':')[1]))
+    if (!finding || finding.redactedAt || finding.json?.item === item.id) continue
+    if (status === 'matching') return `a correction is awaiting review on ${finding.json?.item}`
+    if (!reviews?.some((offer) => offer.read && offer.key === key && offer.revision === item.rev && offer.attempt === attempt))
+      return `recheck it against j${finding.seq} first (memory_read)`
+  }
   const saved = store.db.statement(`SELECT seq, json FROM bot_journal WHERE bot_id = ? AND kind = 'notice' AND source_key GLOB 'evidence:*'
     AND redacted_at IS NULL AND json_extract(json, '$.item') = ? AND json_extract(json, '$.ask') = ?`).all(botId, item.id, item.ownerAsk!)
     .map((row) => ({ ...JSON.parse(String(row.json)) as Omit<Claim, 'seq'> & { v?: number; attempt?: string }, seq: Number(row.seq) }))

@@ -13455,9 +13455,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const row = this.store.activation(from)
       if (!live || !row) return
       // One given since the turn was last offered any, which it opened by itself (a refused `item_save` names it).
-      const held = new Set(live.reviews.map((offer) => offer.key))
-      live.reviews.push(...this.reviewsFor(row).filter((offer) => offer.finding === ref && !held.has(offer.key)))
-      for (const offer of live.reviews) if (!offer.match && offer.finding === ref) offer.read = true
+      for (const offer of this.reviewsFor(row)) {
+        if (offer.match || offer.finding !== ref) continue
+        const index = live.reviews.findIndex((prior) => prior.key === offer.key)
+        offer.read = true
+        if (index < 0) live.reviews.push(offer)
+        else live.reviews[index] = offer
+      }
     },
     reviewsHeld: (botId, from, runId) => this.liveTurn(botId, from, runId)?.reviews ?? [],
     evidence: (botId, from, runId, item) => {

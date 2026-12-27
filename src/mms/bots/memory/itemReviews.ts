@@ -11,7 +11,8 @@ import { botItem, botItems } from './items'
  * - `review:<finding>:<its own item>` is written with the finding, `pending` until its owning ask says what it affects,
  *   then `consumed` with the `targets` it named.
  * - `review:<finding>:<target>` is `pending` from that same transaction on, for the version of the target it named,
- *   until the turn that receives it commits.
+ *   until the turn that receives it commits. A correction keeps earlier targets in 'matching' only until the new
+ *   decision. They receive nothing unless that decision names them again.
  */
 
 export const MAX_REVIEW_TARGETS = 12
@@ -19,7 +20,7 @@ const CANDIDATES = 10
 /** Places kept for items with nothing in common on record, so that a list of similar wording never hides them. */
 const UNMATCHED = 3
 
-interface Review { v: number; rev: number; status: 'pending' | 'consumed'; targets?: string[] }
+interface Review { v: number; rev: number; status: 'pending' | 'matching' | 'consumed'; targets?: string[] }
 interface Claim { seq: number; text: string; op: string; item: string; ask: string; source: number; supersedes?: number }
 
 export interface RelatedItem {
@@ -203,6 +204,8 @@ export function decideReview(store: BotMemoryStore, botId: string, id: string, a
       if (why) return { error: `${target} ${why}, so it takes no review.` }
       if (item.rev !== rev) return { error: `${target} changed and is now ${versionRef(item)}. Read it again before you decide.` }
     }
+    store.db.statement(`DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?
+      AND json_extract(value, '$.status') = 'matching'`).run(botId, `review:${seq}:*`)
     for (const [target, rev] of named) store.setState(botId, `review:${seq}:${target}`, { v: 1, rev, status: 'pending' } satisfies Review)
     store.setState(botId, key, { v: 1, rev: review.rev, status: 'consumed', targets } satisfies Review)
     return { finding: `j${seq}`, items: targets }

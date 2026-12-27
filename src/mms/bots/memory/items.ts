@@ -194,8 +194,7 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       if (merged.length > MAX_BOT_ITEM_LINKS) return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links (currently ${current.links.length}, total would be ${merged.length}).`)
       const state = input.state ?? current.state
       if (state === 'done' && current.state !== 'done' && current.ownerAsk) {
-        const read = new Set(input.reviews?.filter((review) => review.read && review.item === current.id).map((review) => review.finding))
-        const hold = completionHold(store, botId, current, read, claims)
+        const hold = completionHold(store, botId, current, input.reviews, claims)
         if (hold) return refuse(`${current.id} is not done yet: ${hold}. Nothing was saved.`)
       }
       const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, held: _held, ...rest } = current

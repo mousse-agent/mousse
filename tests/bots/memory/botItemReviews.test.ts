@@ -218,6 +218,33 @@ describe('settling a finding', () => {
     expect(decide(research, newer, [])).toMatchObject({ error: expect.stringContaining(newest) })
     expect(related(research).get(pricing.item)!.why).toContain('was given an earlier version of your finding')
     expect(decide(research, newest, [at(pricing)])).toEqual({ finding: newest, items: [at(pricing)] })
+    expect(pending(pricing).recheck).toEqual([{ finding: newest, from: research.item, for: at(pricing) }])
+  })
+
+  it('an unmatched correction keeps only the prior targets open across another correction and restart', () => {
+    const { research, pricing, finding } = scenario()
+    const unrelated = ask('Review a new lease')
+    const close = (on: Ask) => saveBotItem(memory, 'ada', { id: on.item, state: 'done', lane: 'chat' })
+    decide(research, finding, [at(pricing)])
+    const newer = claim(research, 'found', 'The free tier ended.', source('Ended'), finding)
+    const newest = claim(research, 'found', 'The free tier is back.', source('Back'), newer)
+    restart()
+    expect(close(unrelated)).not.toHaveProperty('error')
+    expect(close(pricing)).toHaveProperty('error')
+    expect(decide(research, newest, [])).toEqual({ finding: newest, items: [] })
+    expect(close(pricing)).not.toHaveProperty('error')
+    expect(botItem(memory, 'ada', pricing.item)?.state).toBe('done')
+  })
+
+  it('forgetting a correction releases the hold on recipients who already checked the original', () => {
+    const { research, pricing, finding } = scenario()
+    decide(research, finding, [at(pricing)])
+    memory.setState('ada', `review:${finding.slice(1)}:${pricing.item}`, { v: 1, rev: 0, status: 'consumed' })
+    const newer = claim(research, 'found', 'The free tier ended.', source('Ended'), finding)
+    const close = () => saveBotItem(memory, 'ada', { id: pricing.item, state: 'done', lane: 'chat' })
+    expect(close()).toHaveProperty('error')
+    memory.forget('ada', { refs: [newer], by: 'chat' })
+    expect(close()).toMatchObject({ item: { state: 'done' } })
   })
 
   it('forgetting the finding or its item takes every review and hint with it', () => {
