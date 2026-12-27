@@ -19,6 +19,7 @@ import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../..
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
 import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../memory/schema'
 import { cutJson } from '../memory/BotMemoryStore'
+import { bindWorkerSessionInTx, endSessionsInTx, readSessionStamp, sessionEnded, sessionsFenced, sessionStampInTx, workerSession, type BotSessionStamp, type BotWorkerSession } from '../memory/sessionGeneration'
 import { runProvenance } from '../activation/turnKinds'
 import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxServers } from '../../../shared/bots/personal/localServers'
@@ -1099,6 +1100,8 @@ export interface BotDispatchRow {
      */
     merged?: string[]
   }
+  /** The bot's session generation when the dispatch was written (`sessionGeneration.ts`); absent on an older build's. */
+  session?: BotSessionStamp
   /** The prompt is a chat Group's and can't be read now: it is never sent. */
   wordsUnreadable?: true
   policyDigest: string
@@ -1403,6 +1406,8 @@ export interface BotSubagentSpec {
    * either name, `subagent_stop` or `thread_stop`) answers the same and never stops a later turn.
    */
   stops?: Array<{ call: string; state: string }>
+  /** The bot's session generation when this turn was started (`BotDispatchRow.session`). */
+  session?: BotSessionStamp
 }
 
 /** A work subagent's turn (`bot_subagent_runs`): its lifecycle and result are the run database's delegation. */
@@ -1477,6 +1482,8 @@ function roleOfRow(row: Row): BotThreadKind {
 function dispatchOf(row: Row): BotDispatchRow | undefined {
   // Only a dispatch written by the consult path can attach to a live main turn.
   if (row.kind === 'consult' && row.client_request_id !== `${row.activation_id}:c${row.n}`) return undefined
+  const { session: stamp, ...prompt } = JSON.parse(row.prompt_json as string) as BotDispatchRow['prompt'] & { session?: unknown }
+  const session = readSessionStamp(stamp)
   return {
     activationId: row.activation_id as string,
     n: num(row.n)!,
@@ -1485,7 +1492,8 @@ function dispatchOf(row: Row): BotDispatchRow | undefined {
     clientRequestId: row.client_request_id as string,
     runId: str(row.run_id),
     threadId: row.thread_id as string,
-    prompt: JSON.parse(row.prompt_json as string) as BotDispatchRow['prompt'],
+    prompt,
+    ...(session ? { session } : {}),
     policyDigest: row.policy_digest as string,
     deadlineMs: num(row.deadline_ms),
     prepaidMs: num(row.prepaid_ms),
@@ -2312,11 +2320,51 @@ export class BotStore {
     const prompt = hasWorkUpdates(row.prompt) ? { ...row.prompt, workTold: row.prompt.workTold ?? 'pending' } : row.prompt
     const group = this.ofGroup(row.activationId)
     if (group) this.keepWords(group, promptPlace(row.activationId, row.n), prompt.text)
+    // Stamped here, whoever writes it: a resend of an earlier prompt runs under the generation of now.
+    const botId = str(this.get('SELECT bot_id FROM bot_activations WHERE id = ?', row.activationId)?.bot_id)
+    const session = botId ? { session: sessionStampInTx(this.db, botId) } : {}
     this.run(
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(group ? { ...prompt, text: KEPT_ELSEWHERE, ...APART } : prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
+      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify({ ...(group ? { ...prompt, text: KEPT_ELSEWHERE, ...APART } : prompt), ...session }), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
     )
     this.markWithNotices(row.activationId, row.prompt.merged)
+  }
+
+  // -- Private conversations (`memory/sessionGeneration.ts`) --------------------------------------
+
+  /** The stamp of what starts now. */
+  sessionStamp(botId: string): BotSessionStamp {
+    return this.db.transaction(() => sessionStampInTx(this.db, botId))
+  }
+
+  /** Whether a source of the bot's (or, for `history`, its whole history) went since `stamp` was given. */
+  sessionEnded(botId: string, stamp: BotSessionStamp | undefined, scope: 'source' | 'history' = 'source'): boolean {
+    return sessionEnded(this.db, botId, stamp, scope)
+  }
+
+  /** The same for the run a thread's message belongs to: a dispatch, or a subagent's turn. One nothing names has no stamp. */
+  runSessionEnded(botId: string, runId: string | undefined): boolean {
+    return this.sessionEnded(botId, runId === undefined ? undefined : this.dispatchByRun(runId)?.session ?? readSessionStamp(this.subagentRunByRun(runId)?.spec.session))
+  }
+
+  /** The thread's conversation when it may be gone on in; undefined when it must start anew (`workerSession`). */
+  workerSession(botId: string, threadId: string): BotWorkerSession | undefined {
+    return workerSession(this.db, botId, threadId)
+  }
+
+  /** In the transaction that starts a dispatch: the thread's conversation is that dispatch's, under its stamp. */
+  bindWorkerSession(botId: string, stamp: BotSessionStamp, session: BotWorkerSession): void {
+    bindWorkerSessionInTx(this.db, botId, stamp, session)
+  }
+
+  /** Whether an unbound thread may still hold a conversation: something ran there, or records of what did are gone. */
+  mayHoldSession(botId: string, threadId: string): boolean {
+    return sessionsFenced(this.db, botId) || Boolean(this.get('SELECT 1 FROM bot_dispatches WHERE thread_id = ? AND started_at IS NOT NULL LIMIT 1', threadId))
+  }
+
+  /** Every private conversation of the bot ends, in the caller's transaction (`resetBot`). */
+  endSessions(botId: string): void {
+    endSessionsInTx(this.db, botId, 'history')
   }
 
   /** The next dispatch number of an activation (main and consult dispatches share one sequence). */

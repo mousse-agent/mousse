@@ -57,6 +57,7 @@ import type { BotPrivacyStore } from '../definitions/BotSwitchStore'
 import { GROUP_WORDS_PREFIX, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
 import { ownerAskOperationOf } from '../ownerAsks'
+import { endSessionsInTx, SESSION_GENERATION_KEY, WORKER_SESSION_KEY } from '../memory/sessionGeneration'
 
 /** Transient memory state keys tied to source threads, runtime processes, or in-flight activations. */
 function isTransientMemoryStateKey(key: string): boolean {
@@ -74,7 +75,11 @@ function isTransientMemoryStateKey(key: string): boolean {
     key.startsWith('changelog_carried:') ||
     key.startsWith('transfer:') ||
     key.startsWith('watch-request:') ||
+    // Conversations stay on the computer that held them; an imported bot begins its own (`endSessionsInTx`).
+    key.startsWith(WORKER_SESSION_KEY) ||
+    key === SESSION_GENERATION_KEY ||
     key === 'chat_epoch' ||
+    key === 'chat_epoch:notices' ||
     key === 'chat_digest_pending'
   )
 }
@@ -1240,6 +1245,8 @@ export class BotTransferService {
           const value = remapMemoryStateValue(row.key, row.value, journalSeqMap, sortedOldJournal)
           store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, row.key, value)
         }
+        // A thread it left here before it moved away can't be gone on in, nor copied into its history again.
+        endSessionsInTx(store.db, botId, 'history')
         // Idempotency marker for this transfer.
         store.run(
           'INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)',

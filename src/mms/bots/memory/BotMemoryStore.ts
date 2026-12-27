@@ -1,6 +1,7 @@
 import { BOT_MESSAGE_ROW_PREFIX } from '../../../shared/bots/personal/botMessages'
 import { heldCalls } from '../actions/lifecycle'
 import { requestJournalRows } from './requestFrames'
+import { endSessionsInTx } from './sessionGeneration'
 import { createHash } from 'node:crypto'
 import type { ProfileDatabase } from '../../run/db/ProfileDatabase'
 import type { BotLane } from '../../../shared/bots/personal/definition'
@@ -355,6 +356,7 @@ export class BotMemoryStore {
   private readonly redactMessage: NonNullable<BotMemoryStoreOptions['redactMessage']>
   private readonly log: NonNullable<BotMemoryStoreOptions['log']>
   private readonly itemListeners = new Set<(botId: string) => void>()
+  private readonly sessionListeners = new Set<(botId: string) => void>()
   /** Cuts what the searched bot's memory keeps apart: a word only found there matches nothing. */
   private searchCut: (text: string) => string = (text) => text
 
@@ -422,10 +424,26 @@ export class BotMemoryStore {
     return () => { this.itemListeners.delete(listener) }
   }
 
+  /** Runs `listener` once a Forget or a wipe that ended the bot's private conversations is committed. */
+  onSessionsEnded(listener: (botId: string) => void): () => void {
+    this.sessionListeners.add(listener)
+    return () => { this.sessionListeners.delete(listener) }
+  }
+
+  /** In the transaction that removes the source: every private conversation that may hold it ends (`sessionGeneration.ts`). */
+  private endSessions(botId: string, scope: 'source' | 'history'): void {
+    endSessionsInTx(this.db, botId, scope)
+    this.notify(this.sessionListeners, botId)
+  }
+
   private notifyItemsChanged(botId: string): void {
-    if (!this.itemListeners.size || !botId) return
+    this.notify(this.itemListeners, botId)
+  }
+
+  private notify(listeners: ReadonlySet<(botId: string) => void>, botId: string): void {
+    if (!listeners.size || !botId) return
     const fire = () => {
-      for (const listener of this.itemListeners) {
+      for (const listener of listeners) {
         try { listener(botId) } catch { /* a listener never breaks a committed write */ }
       }
     }
@@ -1168,8 +1186,11 @@ export class BotMemoryStore {
           .map(journalRowOf)
       // The cited rows and their copies first: a memory citing any of them goes too.
       const cited = new Set(seqs)
+      // What was named itself, without the longer rows that only hold it.
+      const named: string[] = []
       for (const seq of seqs) {
         const row = this.journalRow(botId, seq)!
+        if (!row.redactedAt) named.push(row.text)
         const copies = row.redactedAt ? [] : copiesOf(row.text, seq)
         for (const copy of copies) cited.add(copy.seq)
       }
@@ -1242,6 +1263,7 @@ export class BotMemoryStore {
         for (const op of this.all("SELECT * FROM bot_journal WHERE bot_id = ? AND kind = 'memory_op' AND json_extract(json, '$.memId') = ?", botId, id))
           redact(journalRowOf(op))
         forgottenTexts.push(...texts)
+        named.push(...texts)
         for (const text of texts) {
           copiesOf(text).forEach(redact)
           this.memoryCallsOf(botId, id, text).forEach(redact)
@@ -1295,6 +1317,7 @@ export class BotMemoryStore {
       } while (changed)
       for (const id of removedItems) this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?", botId, `review:*:${id}`)
       if (removedItems.size) this.notifyItemsChanged(botId)
+      this.cutWork(botId, named)
       this.dropForgotten(botId, new Set([...redactedSeqs, ...cutSeqs]), { holds: matches, redact })
       for (const seq of cutSeqs) if (!redactedSeqs.has(seq)) redacted.push(`j${seq}`)
       const memIds = [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
@@ -1311,6 +1334,31 @@ export class BotMemoryStore {
       }, at)
       return { ...(memIds.length ? { forgotten: memIds.join(', ') } : {}), redacted }
     })
+  }
+
+  /**
+   * What work that has not ended was asked is given to it again once its conversation is gone, so the forgotten words
+   * leave its request, its prompts and its notes too. The rest of each stays: the work goes on with it.
+   */
+  private cutWork(botId: string, forgotten: readonly string[]): void {
+    const words = [...new Set(forgotten.map((text) => text.trim()).filter((text) => text.length >= MIN_COPY_CHARS))].sort((a, b) => b.length - a.length)
+    if (!words.length || !this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_activations'")) return
+    const cut = (text: string) => words.reduce((left, word) => left.split(word).join('[removed at your request]'), text)
+    // What ended work found is listed to the bot again as well.
+    for (const row of this.all("SELECT id, result FROM bot_activations WHERE bot_id = ? AND lane = 'run' AND result <> ''", botId)) {
+      const left = cut(row.result as string)
+      if (left !== row.result) this.run('UPDATE bot_activations SET result = ? WHERE id = ?', left, row.id as string)
+    }
+    for (const row of this.all("SELECT id, trigger_json FROM bot_activations WHERE bot_id = ? AND lane = 'run' AND status NOT IN ('done', 'failed', 'cancelled')", botId)) {
+      const id = row.id as string
+      const trigger = cutJson(row.trigger_json as string, cut)
+      if (trigger !== row.trigger_json) this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', trigger, id)
+      for (const { table, column } of [{ table: 'bot_dispatches', column: 'prompt_json' }, { table: 'bot_work_notes', column: 'text' }])
+        for (const kept of this.all(`SELECT rowid AS row, ${column} AS words FROM ${table} WHERE activation_id = ?`, id)) {
+          const left = column === 'text' ? cut(kept.words as string) : cutJson(kept.words as string, cut)
+          if (left !== kept.words) this.run(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, left, num(kept.row)!)
+        }
+    }
   }
 
   /** Cuts forgotten passwords out of everything `bots.db` keeps of the bot. Returns the seqs of the journal rows that said one. */
@@ -1431,6 +1479,8 @@ export class BotMemoryStore {
     // and the notices', `ChatSide`) end now and each side's next chat turn starts from a cleared context
     // (docs/plans/bot-context.md §14).
     this.restartChats(botId)
+    // Its work's conversations may hold it as well.
+    this.endSessions(botId, 'source')
   }
 
   /** Drops the bot's frozen packs and both chat epochs: each side's next chat turn starts from a cleared context. */
@@ -1630,6 +1680,7 @@ export class BotMemoryStore {
       // Saved asks retain their item IDs as tombstones. A new item cannot take one after a wipe. Where each relayed owner
       // answer stands stays (`owner-reply:`, no words): what was delivered is removed from its thread, and none is reused.
       this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key NOT IN ('asks-first:introduced', 'items_next') AND substr(key, 1, 7) <> 'cursor:' AND substr(key, 1, 12) <> 'owner-reply:' AND (? = 0 OR (key NOT LIKE 'schedule-said:%' AND key NOT LIKE 'schedule-ended:%' AND key NOT LIKE 'pagecheck:%'))", botId, keepSaved ? 1 : 0)
+      this.endSessions(botId, 'history')
       if (hadItems) this.notifyItemsChanged(botId)
       return removed
     })

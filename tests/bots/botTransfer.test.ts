@@ -446,6 +446,23 @@ describe('personal bot transfer engine', () => {
     expect(() => notices(src.fixture)).not.toThrow()
   })
 
+  it("its conversations stay behind: none is bound where it goes, and one it left can't be gone on in when it comes back", async () => {
+    const [source, target] = [makeProfile(), makeProfile()]
+    const { botId } = await createBot(source.fixture)
+    const { id } = await source.fixture.bots.activate({ botId, input: 'Compare the ferries', clientRequestId: 'job' })
+    const turn = await start(source.fixture, id)
+    await finish(source.fixture, turn.payload, 'completed', { text: 'The noon one.' })
+    const { threadId } = turn.payload
+    const before = source.fixture.store.sessionStamp(botId)
+    expect(source.fixture.store.workerSession(botId, threadId)).toBeDefined()
+    await transferDirect(source.fixture, target.fixture, botId, 'trf_sessionsthere01')
+    expect(target.fixture.store.all("SELECT key FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'worker_session:%'", botId)).toEqual([])
+    expect(target.fixture.store.sessionEnded(botId, before, 'history')).toBe(true)
+    await transferDirect(target.fixture, source.fixture, botId, 'trf_sessionsback002')
+    expect(source.fixture.store.workerSession(botId, threadId)).toBeUndefined()
+    expect(source.fixture.store.runSessionEnded(botId, turn.payload.runId)).toBe(true)
+  })
+
   it('a private bot is private on the computer it moves to, before anybody lists it there; any other isn\'t', async () => {
     const [source, target] = [makeProfile(), makeProfile()]
     const [hidden, shown] = [(await createBot(source.fixture, { name: 'Diary', reply: 'Hi.' })).botId, (await createBot(source.fixture, { name: 'Notes', reply: 'Hi.' })).botId]

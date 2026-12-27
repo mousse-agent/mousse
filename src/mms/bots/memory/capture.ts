@@ -46,6 +46,11 @@ export interface BotJournalCaptureOptions {
    * for. Nothing of such a turn is journaled, so no search, summary or later turn of the bot's private chat reads it.
    */
   groupTurn?: (turn: { runId?: string; activationId?: string | null }) => boolean
+  /**
+   * Whether a source of the bot's went since the message's run started (`BotStore.runSessionEnded`): what that run said may
+   * hold it, so it is never copied, by a late sync, the startup catch-up or a transcript read again from its start.
+   */
+  endedSession?: (botId: string, runId: string | undefined) => boolean
   log?: (message: string, error?: unknown) => void
 }
 
@@ -248,12 +253,16 @@ export function createBotJournal(options: BotJournalCaptureOptions): BotJournalC
       // A notices thread holds turns of the private chat and of Groups: each message is its own turn's, never the latest's.
       let runId = messages.slice(0, start).reverse().find((message) => message.turnId)?.turnId
       const inGroup = new Map<string | undefined, boolean>()
+      const ended = new Map<string | undefined, boolean>()
       for (let index = start; index < messages.length; index++) {
         const message = messages[index]!
-        const partial = unsettled(message)
         runId = message.turnId ?? runId
+        if (!ended.has(runId)) ended.set(runId, options.endedSession?.(ref.botId, runId) === true)
+        const refused = ended.get(runId) === true
+        // One never copied has nothing left to settle: the cursor passes it.
+        const partial = !refused && unsettled(message)
         if (!inGroup.has(runId)) inGroup.set(runId, options.groupTurn?.({ runId, activationId: ref.activationId }) === true)
-        if (!inGroup.get(runId)) for (const row of capturedRows(message, ref, subagent, maskArguments, heldDigests)) {
+        if (!refused && !inGroup.get(runId)) for (const row of capturedRows(message, ref, subagent, maskArguments, heldDigests)) {
           store.putCaptured(row, partial)
           written++
         }

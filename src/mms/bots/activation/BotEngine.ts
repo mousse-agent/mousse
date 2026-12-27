@@ -180,6 +180,7 @@ import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, parseMemoryRef } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotChatWork, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
+import type { BotSessionStamp } from '../memory/sessionGeneration'
 import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { EXECUTION_THREAD_ARCHIVED } from '../../data/ThreadDataStore'
 import { GroupWordsUnreadable } from '../store/groupWords'
@@ -802,6 +803,12 @@ const REMINDER_LATE_MS = 2 * 60_000
 const HOUR_MS = 60 * 60_000
 /** How long a dispatch's reply waits for the executor's final message before it is posted without it. */
 const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS
+
+/** A bot dispatch refused because something of the bot's was forgotten since it was written (`BotEngine.restartWork`). */
+const SESSION_ENDED = 'bot_session_ended'
+const SESSION_ENDED_TEXT = 'Something was forgotten since this turn was prepared.'
+/** A work's request once the message that asked for it was forgotten (`BotMemoryStore.forget`). */
+const REQUEST_FORGOTTEN = /^\[removed at your request[^\]]*\]$/
 /** Most characters of notices one turn takes in, whole notices oldest first; the rest start the next turn at once. */
 export const NOTICE_BATCH_MAX_CHARS = 24_000
 /** What a running notice turn is told with the notices that came while it ran (`noticesToSteer`). */
@@ -852,6 +859,8 @@ interface LiveDispatch {
   checkpointMono: number
   /** The main dispatch's number; its consults attach to it. */
   n: number
+  /** The bot's session generation it runs under (`sessionGeneration.ts`). */
+  session?: BotSessionStamp
   /** Wall-clock deadline of the main dispatch, which its consults share. */
   deadline: number
   /** The main dispatch's authority scopes, which its consults share. */
@@ -4121,6 +4130,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.status !== 'running') return refuse('bot_activation_not_running', 'The activation is not running.')
     if (this.groupTurnHeld(row)) return refuse(GROUPS_OFF, GROUPS_OFF_TEXT)
     if (dispatch.startedAt !== null) return refuse('bot_dispatch_started', 'This dispatch already started.')
+    // Its pack and prompt were made before something was forgotten: the work is sent again with what is left (`advance`).
+    if (row.lane === 'run' && this.store.sessionEnded(row.botId, dispatch.session)) return refuse(SESSION_ENDED, SESSION_ENDED_TEXT)
     const grant = this.store.activeGrant(row.botId)
     // The grant the dispatch was made under must still be the active one.
     if (!grant || grant.digest !== dispatch.policyDigest || grant.digest !== row.grantDigest)
@@ -4188,6 +4199,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return this.block(row, 'bot_context_not_cleared', error instanceof Error ? error.message : String(error))
       }
     }
+    // Work goes on in its thread's conversation only when that is proven to hold nothing forgotten since. Otherwise it
+    // starts a new one, and is given what it was asked again from the records left (`workBrief`).
+    const conversation = row.lane === 'run' ? this.store.workerSession(row.botId, dispatch.threadId) : undefined
+    const anew = row.lane === 'run' && dispatch.kind === 'continue' && !conversation && this.store.dispatches(row.id).some((earlier) => earlier.kind !== 'consult' && earlier.startedAt !== null)
+    if (anew) {
+      try {
+        if (!this.host.clearContext) throw new Error('the work\'s context cannot be cleared here')
+        this.host.clearContext(dispatch.threadId)
+      } catch (error) {
+        return this.block(row, 'bot_context_not_cleared', error instanceof Error ? error.message : String(error))
+      }
+    }
     // Active time is counted before it is used: the whole window at the start, so a crash can never leave it
     // under-counted; settlement refunds what the dispatch did not use. It is a count, never a limit.
     const startedAt = this.now()
@@ -4197,6 +4220,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         startedAt, remainingMs, remainingMs, startedAt, payload.runId, row.id, dispatch.n
       )
       if (changed) {
+        if (row.lane === 'run') this.store.bindWorkerSession(row.botId, dispatch.session ?? this.store.sessionStamp(row.botId), { threadId: dispatch.threadId, activationId: row.id, n: dispatch.n, at: startedAt })
         this.store.run('UPDATE bot_counters SET active_ms = active_ms + ? WHERE activation_id = ?', remainingMs, row.id)
         // Carried/read is distinct from confirmed: late answers, Forget and compaction keep master's gates.
         const delivery = dispatch.prompt.workDelivery
@@ -4235,7 +4259,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const accounting = this.runtimeAccounting(counterScope, spendScope)
     const startedMono = this.monotonic()
     this.live.set(row.id, {
-      controller, timer, startedMono, startedAt, checkpointMono: startedMono, n: dispatch.n, deadline, counters: counterScope, spend: spendScope, dispatchId: dispatch.clientRequestId,
+      controller, timer, startedMono, startedAt, checkpointMono: startedMono, n: dispatch.n, ...(dispatch.session ? { session: dispatch.session } : {}), deadline, counters: counterScope, spend: spendScope, dispatchId: dispatch.clientRequestId,
       lastProgressMono: startedMono, workedMono: startedMono, needsInternet: this.needsInternet(row), steering: new Map(), steerSeq: 0, compactions: 0, regiven: 0,
       powers: powersOf(compiled.permissions), consultPowers: new Map(),
       held: effective, subagentStarts: new Map(), subagentsRead: new Set(),
@@ -4245,7 +4269,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.liveRuns.set(payload.runId, row.id)
     this.watchDispatch(row.id, dispatch.n)
     const authority = this.authorityFor({
-      row, mainN: dispatch.n, role: 'activation', permissions: compiled.permissions, grantDigest: grant.digest, startedWith: effective,
+      row, mainN: dispatch.n, session: dispatch.session, role: 'activation', permissions: compiled.permissions, grantDigest: grant.digest, startedWith: effective,
       controller, deadline, counters: counterScope, spend: spendScope,
       contexts: definition.context.map((thread) => ({ key: thread.key, title: thread.title })),
       dispatchId: dispatch.clientRequestId,
@@ -4281,7 +4305,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : this.withServersLine(row.botId, botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId))) }
     }, profile)
     // A leading `/` never runs a command: the trigger is text for the model.
-    const input = this.promptNow(row, dispatch)
+    const input = anew ? `${this.workBrief(row, dispatch)}\n\n${this.promptNow(row, dispatch)}` : this.promptNow(row, dispatch)
     const prompt = input.startsWith('/') ? ` ${input}` : input
     // A compact chat's system text keeps one line on turns its owner did not start: such a turn (a wake-up, a notice,
     // another bot's message: by how it started, never by what its text says) gets the whole rule here, unless the owner
@@ -4292,7 +4316,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const preamble = preambleWith(pack) || undefined
     // The conversation the turn goes on in may be gone (the runtime's session lost, or replaced because what the owner
     // allows changed): the new one gets the whole pack, never only what was new.
-    const began = dispatch.kind === 'start' ? undefined : this.store.dispatch(row.id, 1)?.startedAt
+    const first = dispatch.kind === 'start' ? undefined : this.store.dispatch(row.id, 1)?.startedAt
+    // Never the thread's words from before its conversation was started anew.
+    const began = first && row.lane === 'run' ? Math.max(first, conversation?.at ?? startedAt) : first
     const replaceChat = epoch && !cleared ? this.host.context?.chatReplaced : undefined
     const replaceWork = row.lane === 'run' && dispatch.kind !== 'start' ? this.host.context?.runPackNow : undefined
     const replaced = replaceChat || replaceWork ? () => {
@@ -4352,8 +4378,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       runtimeCounters: accounting.runtimeCounters,
       scratch,
       skills: compiled.permissions.skills,
-      history: dispatch.kind === 'start' ? (cleared ? 'cleared' : epoch ? 'thread' : 'none') : 'thread',
+      history: anew ? 'cleared' : dispatch.kind === 'start' ? (cleared ? 'cleared' : epoch ? 'thread' : 'none') : 'thread',
       lane: row.lane,
+      // Its runtime is set up (that awaits) before it binds: something forgotten meanwhile still stops it.
+      ...(row.lane === 'run' ? { beforeBind: () => this.store.sessionEnded(row.botId, dispatch.session) ? refuse(SESSION_ENDED, SESSION_ENDED_TEXT) : { policy: compiled.policy } } : {}),
       ...(ownerMessageKey ? { askedAt: row.createdAt } : {}),
       ...(preamble ? { preamble } : {}),
       ...(spoken ? { spoken: chatSpokenOn(row) } : {}),
@@ -4628,17 +4656,45 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       console.warn('bot memory could not be read after compaction', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
     pack = pack?.trim()
+    const asked = this.askedOf(row)
+    return [
+      `[Mousse] Your context was just summarised to make room. Here again is ${pack ? 'your memory and ' : ''}what you were asked, so you keep to ${pack ? 'them' : 'it'}. Nothing about the job changed; carry on where you left off, and do not do again what you already did. If you had already written your answer, it was not sent: what you write next replaces it, so write the whole answer again${pack ? ', in line with this memory' : ''}.`,
+      ...(pack ? [pack] : []),
+      ...asked
+    ].join('\n\n')
+  }
+
+  /** What an activation was asked and what was added to it since, read from `bots.db` now. */
+  private askedOf(row: BotActivationRow): string[] {
     const request = this.store.dispatch(row.id, 1)?.prompt.text.trim()
     const notes = this.store.all('SELECT text, from_message FROM bot_work_notes WHERE activation_id = ? AND applied_at IS NOT NULL ORDER BY id', row.id)
       .map((entry) => ({ text: String(entry.text).trim(), own: botAuthoredNote(entry.from_message as string | null) })).filter((entry) => entry.text)
     const added = notes.filter((note) => !note.own).map((note) => note.text)
     const passed = notes.filter((note) => note.own).map((note) => note.text)
     return [
-      `[Mousse] Your context was just summarised to make room. Here again is ${pack ? 'your memory and ' : ''}what you were asked, so you keep to ${pack ? 'them' : 'it'}. Nothing about the job changed; carry on where you left off, and do not do again what you already did. If you had already written your answer, it was not sent: what you write next replaces it, so write the whole answer again${pack ? ', in line with this memory' : ''}.`,
-      ...(pack ? [pack] : []),
       ...(request ? [`What you were asked:\n${request}`] : []),
       ...(added.length ? [`What the owner added since:\n${added.map((text) => `- ${text}`).join('\n')}`] : []),
       ...(passed.length ? [ownNotesText(passed)] : [])
+    ]
+  }
+
+  /**
+   * What work is given as its thread starts a new conversation, before why it goes on: its request, notes and answers from
+   * the records left, and which calls it already made, by name only (their arguments may say what was forgotten).
+   */
+  private workBrief(row: BotActivationRow, dispatch: BotDispatchRow): string {
+    const answered = this.store.activationQuestions(row.id).filter((question) => (question.status === 'answered' || question.status === 'defaulted') && question.readAt !== null
+      && !dispatch.prompt.workDelivery?.questions?.includes(question.id)).map((question) => `- ${this.workAnswerOf(question)}`)
+    const calls = new Map<string, number>()
+    const runs = this.host.runs()
+    for (const runId of [...this.store.dispatches(row.id).map((earlier) => earlier.runId), ...this.store.subagentRuns(row.id).map((entry) => entry.childRunId)])
+      for (const call of runId && runs ? runs.tools.listForRun(runId) : [])
+        if (!call.idempotent && call.status === 'committed') calls.set(call.tool, (calls.get(call.tool) ?? 0) + 1)
+    return [
+      '[Mousse] This job goes on in a new conversation. The earlier one is gone.',
+      ...this.askedOf(row),
+      ...(answered.length ? [`Answered already:\n${answered.join('\n')}`] : []),
+      ...(calls.size ? [`Calls this job already made (check what they did before repeating any): ${[...calls].map(([tool, n]) => n > 1 ? `${tool} ×${n}` : tool).join(', ')}.`] : [])
     ].join('\n\n')
   }
 
@@ -4761,6 +4817,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private prepareConsult(row: BotActivationRow, dispatch: BotDispatchRow, definition: BotDefinition, grant: { digest: string; manifest: BotManifest }, payload: BotTurnPayload): PreparedBotTurn | { refused: string; code: string } {
     const refuse = (code: string, refused: string) => ({ code, refused })
     const main = this.live.get(row.id)
+    if (this.store.sessionEnded(row.botId, dispatch.session)) return refuse(SESSION_ENDED, SESSION_ENDED_TEXT)
     const thread = this.store.allThreads().find((entry) => entry.threadId === dispatch.threadId && entry.role === 'context')
     const spec = thread ? definition.context.find((entry) => entry.key === contextKey(thread.key)[0]) : undefined
     if (!main || main.n !== dispatch.mainN || main.controller.signal.aborted) return refuse('bot_consult_orphaned', 'The dispatch this consult belongs to has ended.')
@@ -4788,11 +4845,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!compiled.ok) return refuse('policy_unenforceable', compiled.error.reason ?? compiled.error.message)
     const checked = this.host.harness.checkPolicy(selection.instanceId, { origin: 'bot', ...compiled.policy }, selection.model)
     if (!checked.ok) return refuse('policy_unenforceable', checked.error.reason ?? checked.error.message)
+    // A context thread serves many activations: one whose conversation may hold something forgotten starts a new one.
+    const anew = !this.store.workerSession(row.botId, dispatch.threadId) && this.store.mayHoldSession(row.botId, dispatch.threadId)
+    if (anew) {
+      try {
+        if (!this.host.clearContext) throw new Error('the context cannot be cleared here')
+        this.host.clearContext(dispatch.threadId)
+      } catch (error) {
+        return refuse('bot_context_not_cleared', error instanceof Error ? error.message : String(error))
+      }
+    }
     // The start marker, only while the main dispatch is unsettled: a consult attaches before the
     // settlement and is waited for, or is refused and starts nothing.
     const attached = this.store.db.transaction(() => {
       const open = this.store.get('SELECT 1 AS open FROM bot_dispatches WHERE activation_id = ? AND n = ? AND settled_by IS NULL', row.id, main.n)
       if (!open) return false
+      this.store.bindWorkerSession(row.botId, dispatch.session ?? this.store.sessionStamp(row.botId), { threadId: dispatch.threadId, activationId: row.id, n: dispatch.n, at: this.now() })
       return this.store.run('UPDATE bot_dispatches SET started_at = ?, run_id = COALESCE(run_id, ?) WHERE activation_id = ? AND n = ? AND started_at IS NULL', this.now(), payload.runId, row.id, dispatch.n) > 0
     })
     if (!attached) return refuse('bot_consult_orphaned', 'The dispatch this consult belongs to has ended.')
@@ -4809,7 +4877,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Its requests, tokens, cost and calls are its activation's, on the main dispatch's counters and ledger.
     const accounting = this.runtimeAccounting(main.counters, main.spend)
     const authority = this.authorityFor({
-      row, mainN: main.n, role: 'context', permissions: compiled.permissions, grantDigest: grant.digest, startedWith: effective,
+      row, mainN: main.n, session: dispatch.session, role: 'context', permissions: compiled.permissions, grantDigest: grant.digest, startedWith: effective,
       controller: main.controller, deadline: main.deadline, counters: main.counters, spend: main.spend, contexts: [],
       // A consult's calls are chips of its main dispatch's message.
       dispatchId: main.dispatchId,
@@ -4834,7 +4902,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...this.heardFrom(selection.instanceId),
       scratch,
       skills: compiled.permissions.skills,
-      history: 'thread',
+      history: anew ? 'cleared' : 'thread',
       lane: row.lane
     }
   }
@@ -5997,6 +6065,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private authorityFor(input: {
     row: BotActivationRow
     mainN: number
+    /** The session generation this turn runs under: work's calls are refused once it ended. */
+    session: BotSessionStamp | undefined
     role: BotThreadRole
     permissions: Parameters<typeof createBotAuthority>[0]['permissions']
     grantDigest: string
@@ -6076,6 +6146,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const status = current?.status
         if (status === 'paused') return { kind: 'paused' }
         if (status === 'waiting_grant') return { kind: 'waiting' }
+        // Something was forgotten while it worked (`endForgottenWork` cuts it too): nothing it asks for now runs.
+        if (row.lane === 'run' && this.store.sessionEnded(row.botId, input.session)) {
+          controller.abort(new BotReloadAbort())
+          return { kind: 'ended' }
+        }
         // A dispatch a replaced grant ended (`endUnderGrant`) says why.
         if (controller.signal.aborted || status !== 'running') return { kind: changed ? 'revoked' : 'ended' }
         // The model changes now (`use_model`, scope now): this dispatch ends and continues on it.
@@ -7011,8 +7086,41 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** After the owner forgot something: work whose question went with it ends now, with its line (`settleStrandedWork`). */
   afterForget(): void {
+    this.endForgottenWork()
     this.settleStrandedWork()
     this.forgetRelayedAnswers()
+  }
+
+  /**
+   * Cuts work that runs on a conversation a Forget, a wipe or a reset ended: its turn stops, and once its run has ended it
+   * goes on in a new conversation (`restartWork`). Only a quicker end: every call, prompt and result of it is refused by
+   * its stamp from the commit on.
+   */
+  private endForgottenWork(): void {
+    for (const [activationId, live] of [...this.live]) {
+      const row = this.store.activation(activationId)
+      if (!row || row.lane !== 'run' || live.controller.signal.aborted || !this.store.sessionEnded(row.botId, live.session)) continue
+      this.dropPack(activationId)
+      live.controller.abort(new BotReloadAbort())
+      this.changed({ botId: row.botId, activationId })
+    }
+  }
+
+  /** Whether what dispatch `dispatch` still says is refused: work's after any Forget, a chat turn's once the history went. */
+  private dispatchEnded(row: BotActivationRow, dispatch: BotDispatchRow): boolean {
+    return this.store.sessionEnded(row.botId, dispatch.session, row.lane === 'run' ? 'source' : 'history')
+  }
+
+  /** Work whose turn ran on an ended conversation: nothing that turn said or left waiting is used, and it goes on anew. */
+  private async restartWork(row: BotActivationRow, dispatch: BotDispatchRow): Promise<void> {
+    const key = `${row.id}:${dispatch.n}`
+    this.pendingReplies.get(key)?.timer.clear()
+    for (const held of [this.pendingReplies, this.lateTexts, this.replyRows, this.drained, this.drainedCalls, this.reportChips]) held.delete(key)
+    for (const held of [this.carried, this.cutReplies, this.steeredChats, this.reportStops, this.switchCuts, this.windowEnds]) held.delete(row.id)
+    this.dropPack(row.id)
+    this.host.progress?.finishProgress(row.botId, row.id, false)
+    this.store.moveActivation(row.id, ['running'], 'running', { result: '' })
+    await this.continueWith(row.id, ['running'], { anew: true })
   }
 
   /** Owner answers a bot relayed to its threads (docs/plans/owner-answer-relay.md): bots.db's side of each binding. */
@@ -8023,6 +8131,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         return this.usagePause(row, limitUntil, row.selection.instanceId)
       }
+      if (row.lane === 'run' && this.dispatchEnded(row, main)) return this.restartWork(row, main)
       // Only a turn the reload stopped continues on the new model, and only one the owner's switch stopped continues
       // without what was switched off; one that finished first is done.
       const switchCut = this.switchCuts.delete(row.id)
@@ -8274,6 +8383,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (this.store.message(`bm_${row.id}_d${dispatch.n}`)) {
       this.replyRows.delete(key)
       return
+    }
+    // Its words may say what was forgotten since. With the whole history gone nothing is owed; else work says it ended.
+    if (this.store.sessionEnded(row.botId, dispatch.session, 'history')) {
+      this.pendingReplies.get(key)?.timer.clear()
+      if (this.pendingReplies.delete(key) && row.lane === 'chat') queueMicrotask(() => this.pumpLater(row.botId))
+      for (const held of [this.lateTexts, this.replyRows, this.drained, this.drainedCalls]) held.delete(key)
+      return
+    }
+    if (this.dispatchEnded(row, dispatch)) {
+      text = ''
+      this.carried.delete(row.id)
     }
     // Work that ran out of room says so with what it had and the ask that lets it go on, once (`postRoom` may have).
     const waiting = workWaits(row) && row.endReason === 'budget_exhausted'
@@ -8698,7 +8818,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Continue) and the remaining time (under 15 s is a budget wall), then writes the dispatch; the
    * run follows through `sendWithStart`, continuing the previous main run.
    */
-  private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; browserResumed?: boolean; unanswered?: boolean; resumed?: true }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
+  private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; browserResumed?: boolean; unanswered?: boolean; resumed?: true; anew?: true }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
     const row = this.store.activation(activationId)
     if (!row || !from.includes(row.status) || this.groupTurnHeld(row)) return 'none'
     // A paused bot's chat turn answered at its wall goes on at Resume (`continueAnsweredWalls`), not now.
@@ -8728,6 +8848,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (current.lane === 'run' && current.status === 'running') return { kind: 'fail', reason: 'bot_grant_revoked' }
         this.store.moveActivation(row.id, [current.status], 'blocked', { endReason: 'bot_grant_revoked' })
         return { kind: 'blocked' }
+      }
+      // The message that asked for it was forgotten: nothing is left to do, as for work that had not started.
+      if (current.lane === 'run' && REQUEST_FORGOTTEN.test(current.trigger.input.trim())) {
+        this.store.closeEscalations(row.id, 'cancelled')
+        this.store.moveActivation(row.id, [current.status], 'cancelled', { endReason: 'forgotten' })
+        return { kind: 'gone' }
       }
       // Work never goes on while the question it asked its owner is still open (after a restart, a reload, the turn cap,
       // more room or the internet back): it waits for the answer instead, holding no run slot.
@@ -8864,7 +8990,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return 'sent'
   }
 
-  private continuationPrompt(row: BotActivationRow, input: { answers: BotEscalationRow[]; workEvents?: WorkContinuationEvent[]; actionCaused?: string; restart?: boolean; reload?: boolean; waited?: boolean; answerCaused?: boolean; network?: boolean; notes?: string; botNotesOnly?: true; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; askAgain?: string[]; questionAnswered?: boolean; browserResumed?: boolean; answered?: string; answeredLines?: string[]; unanswered?: boolean; resumed?: true }, neverRan?: string): string {
+  private continuationPrompt(row: BotActivationRow, input: { answers: BotEscalationRow[]; workEvents?: WorkContinuationEvent[]; actionCaused?: string; restart?: boolean; reload?: boolean; waited?: boolean; answerCaused?: boolean; network?: boolean; notes?: string; botNotesOnly?: true; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; askAgain?: string[]; questionAnswered?: boolean; browserResumed?: boolean; answered?: string; answeredLines?: string[]; unanswered?: boolean; resumed?: true; anew?: true }, neverRan?: string): string {
     // A chat turn whose reply after the owner's new message was the runtime's placeholder: it answers them now. What it
     // had written before that message was kept as its draft (`holdReplyBeforeSteer`), and is given back here.
     if (input.unanswered && row.lane === 'chat') {
@@ -8912,6 +9038,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ? [...input.answers.map(answerLine), ...(input.askAgain ?? []).map(askAgainLine)].join(' ')
       : input.questionAnswered && input.answered && !orderedQuestion ? input.answered
       : input.switchCut ? 'Your owner switched off a permission while you worked. Your turn stopped; carry on without it.'
+      : input.anew ? 'Your last turn was stopped.'
       : input.reload ? 'Your settings changed.'
         : input.restart ? 'Mousse restarted while you were working.'
           : input.browserResumed ? (() => {
@@ -9248,7 +9375,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** The subagent its parent (`under`, as `subagentRecords` takes it) names by its title (any case). */
   private subagentNamed(activationId: string, name: string, under: string | null): SubagentRecord | undefined {
     const wanted = name.replace(/\s+/g, ' ').trim().toLowerCase()
-    return wanted ? this.subagentRecords(activationId, under).find((record) => record.spec.title.toLowerCase() === wanted) : undefined
+    return wanted ? this.usableSubagents(activationId, under).find((record) => record.spec.title.toLowerCase() === wanted) : undefined
+  }
+
+  /**
+   * The subagents the work may still read or go on with. One whose last turn began before something of the bot was
+   * forgotten is left out: its conversation and what it returned may hold it.
+   */
+  private usableSubagents(activationId: string, under?: string | null): SubagentRecord[] {
+    const botId = this.store.activation(activationId)?.botId
+    return this.subagentRecords(activationId, under).filter((record) => botId !== undefined && !this.store.sessionEnded(botId, record.turns.at(-1)!.spec.session))
   }
 
   private subagentRunning(record: SubagentRecord): boolean {
@@ -9290,7 +9426,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * `BOT_TURN_WINDOW_MS`). There is no count of subagents at once, per work or per day, and no limit on their time.
    */
   private subagentCapped(activationId: string, under: string | null, title?: string): string | undefined {
-    const records = this.subagentRecords(activationId, under)
+    const records = this.usableSubagents(activationId, under)
     if (title !== undefined && (records.some((record) => record.spec.title.toLowerCase() === title.toLowerCase()) || this.startingSubagents.get(startingKey(activationId, under))?.has(title.toLowerCase())))
       return `You already have a subagent called "${title}". Give this one another title, or send that one more work (thread_send with its title as subagent).`
     const live = this.live.get(activationId)
@@ -9682,7 +9818,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         instanceId: input.spec.selection.instanceId,
         model: input.spec.selection.model,
         bot: { botId: current.botId, rootActivationId: current.id, readOnly: above ? above.readOnly : owned === undefined || this.handedOnlyAsk(current) !== undefined },
-        subagent: input.spec
+        subagent: { ...input.spec, session: this.store.sessionStamp(current.botId) }
       })
       this.changed({ botId: current.botId, activationId: current.id })
       return { delegationId: accepted.delegationId }
@@ -9865,7 +10001,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return refuse('bot_subagent_unknown', 'This is not a subagent of a bot\'s work.')
     if (row.status !== 'running') return refuse('bot_activation_not_running', 'The activation is not running.')
     const orphaned = () => refuse('bot_subagent_orphaned', 'The work this subagent belongs to has ended its turn.')
-    if (delegation.status !== 'running') return orphaned()
+    if (delegation.status !== 'running' || this.store.sessionEnded(row.botId, spec.session)) return orphaned()
     const grant = this.store.activeGrant(row.botId)
     if (!grant || grant.digest !== row.grantDigest) return this.block(row, 'bot_grant_revoked', 'The bot\'s permissions were revoked or changed.')
     const definition = this.host.definitions.revision(row.botId, row.revision)
@@ -9915,7 +10051,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const spend = this.wallingSpend(new BotSpendScope(this.store, row.id, payload.runId, subagentSpendHoldId(payload.runId)), row.id, main.n)
     const accounting = this.runtimeAccounting(main.counters, spend, Object.keys(spendLimits(effective)).length > 0)
     const authority = this.authorityFor({
-      row, mainN: main.n, role: 'subagent', permissions: compiled.permissions, grantDigest: grant.digest, startedWith: effective,
+      row, mainN: main.n, session: spec.session, role: 'subagent', permissions: compiled.permissions, grantDigest: grant.digest, startedWith: effective,
       controller: main.controller, deadline: main.deadline, counters: main.counters, spend, contexts: [],
       // Its calls are chips of the work's message.
       dispatchId: main.dispatchId, callDispatchId: dispatchId,
@@ -9959,7 +10095,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       beforeBind: () => {
         const now = this.store.activation(row.id)
         if (now?.status !== 'running') return refuse('bot_activation_not_running', 'The activation is not running.')
-        if (runs.delegations.get(delegation.delegationId)?.status !== 'running') return orphaned()
+        if (runs.delegations.get(delegation.delegationId)?.status !== 'running' || this.store.sessionEnded(row.botId, spec.session)) return orphaned()
         const grantNow = this.store.activeGrant(row.botId)
         if (!grantNow || grantNow.digest !== now.grantDigest || grantNow.digest !== grant.digest) return this.block(now, 'bot_grant_revoked', "The bot's permissions were revoked or changed.")
         const revision = this.host.definitions.revision(now.botId, now.revision)
@@ -10017,8 +10153,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const under = childrenOf(main)
     const named = request.subagent !== undefined ? this.subagentNamed(row.id, request.subagent, under) : undefined
     if (request.subagent !== undefined && !named) return { refused: this.unknownSubagent(row.id, request.subagent, under) }
-    const threads = named ? [named.threadId] : this.subagentRecords(row.id, under).filter((record) => this.subagentRunning(record)).map((record) => record.threadId)
-    if (!threads.length) return { subagents: this.readSubagents(row.id, this.subagentRecords(row.id, under)), note: 'None of your subagents is running.' }
+    const threads = named ? [named.threadId] : this.usableSubagents(row.id, under).filter((record) => this.subagentRunning(record)).map((record) => record.threadId)
+    if (!threads.length) return { subagents: this.readSubagents(row.id, this.usableSubagents(row.id, under)), note: 'None of your subagents is running.' }
     const until = this.now() + Math.min(Math.max(1_000, request.timeoutMs ?? BOT_SUBAGENT_WAIT_MS), BOT_SUBAGENT_WAIT_MS)
     for (;;) {
       const records = this.subagentRecords(row.id, under).filter((record) => threads.includes(record.threadId))
@@ -10032,7 +10168,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** `subagent_result`: one subagent with what it returned once it ended; without a name, each one without results. */
   private subagentResult(activationId: string, request: { subagent?: string }, under: string | null): { subagents: BotSubagentView[]; note?: string } | { refused: string } {
-    const records = this.subagentRecords(activationId, under)
+    const records = this.usableSubagents(activationId, under)
     if (request.subagent === undefined) return { subagents: records.map((record) => this.subagentView(record, false)), ...(records.length ? {} : { note: 'You have started no subagents in this work.' }) }
     const record = this.subagentNamed(activationId, request.subagent, under)
     if (!record) return { refused: this.unknownSubagent(activationId, request.subagent, under) }
@@ -10073,7 +10209,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** `BotStore.untoldSubagentRuns`; none when bots.db can't be read (the next step tries again). */
   private untoldSubagents(activationId: string): BotSubagentRunRow[] {
     try {
-      return this.store.untoldSubagentRuns(activationId)
+      const botId = this.store.activation(activationId)?.botId
+      return this.store.untoldSubagentRuns(activationId).filter((entry) => botId !== undefined && !this.store.sessionEnded(botId, entry.spec.session))
     } catch (error) {
       console.warn("a work's subagent notices could not be read", { activationId, error: error instanceof Error ? error.message : String(error) })
       return []
@@ -10123,7 +10260,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   private unknownSubagent(activationId: string, name: string, under: string | null): string {
-    const titles = this.subagentRecords(activationId, under).map((record) => `"${record.spec.title}"`)
+    const titles = this.usableSubagents(activationId, under).map((record) => `"${record.spec.title}"`)
     return `You have no subagent called "${cutText(name, MAX_SUBAGENT_TITLE_CHARS)}" in this work.${titles.length ? ` Yours: ${titles.join(', ')}.` : ''}`
   }
 
@@ -10163,7 +10300,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.lane !== 'run') return ''
     // Recorded and untold, or ended in the run database before it handed the end over (the boot after a restart ends
     // them before the bots are told): either way the work has not heard of it.
-    const untold = this.subagentRecords(row.id, null).flatMap((record) => record.turns.flatMap((turn) => {
+    const untold = this.usableSubagents(row.id, null).flatMap((record) => record.turns.flatMap((turn) => {
       if (!turn.entry || turn.entry.toldAt !== null) return []
       const end = this.subagentEnd(turn)
       return end && end.why !== SUBAGENT_STOPPED_BY_WORK_TEXT ? [{ title: `"${record.spec.title}"`, childRunId: turn.delegation.childRunId, stopped: end.state === 'stopped' }] : []
@@ -10223,7 +10360,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const dispatch = row ? this.store.dispatch(row.id, payload.dispatchN) : undefined
     if (!row || !dispatch) return
     if (dispatch.kind === 'consult') return this.settleConsult(row, dispatch, run, outcome, true)
-    if (run.status === 'completed') this.confirmWorkDelivery(row.id, dispatch.n, 'completed')
+    // Late words of an ended conversation are dropped here, whichever way they arrive, and what it was told is told again.
+    const sessionEnded = this.dispatchEnded(row, dispatch)
+    if (sessionEnded) outcome = outcome.runOnly ? { runOnly: true } : {}
+    if (run.status === 'completed' && !sessionEnded) this.confirmWorkDelivery(row.id, dispatch.n, 'completed')
     if (outcome.unanswered) this.cutReplies.set(row.id, dispatch.n)
     const key = `${row.id}:${dispatch.n}`
     // A failed turn's final message is the provider's error, never the bot's words: it is not a reply. The exception is a
@@ -11221,7 +11361,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     // Rows 8 and 9: the run ended before bots.db was updated.
     if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
-      if (run.status === 'cancelled') return end('cancelled', typeof run.outcome?.error === 'string' ? run.outcome.error : 'cancelled')
+      // One refused because something was forgotten since it was written goes on anew (`restartWork`), as when it is settled.
+      if (run.status === 'cancelled' && run.outcome?.error !== SESSION_ENDED) return end('cancelled', typeof run.outcome?.error === 'string' ? run.outcome.error : 'cancelled')
       await this.advance(row.id)
       return
     }
@@ -11333,7 +11474,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     if (this.itemMemory?.store !== memory) {
       this.itemMemory?.off()
-      this.itemMemory = { store: memory, off: memory.onItemsChanged((botId) => { this.changed({ botId }) }) }
+      const offs = [memory.onItemsChanged((botId) => { this.changed({ botId }) }), memory.onSessionsEnded(() => { this.endForgottenWork() })]
+      this.itemMemory = { store: memory, off: () => { for (const off of offs) off() } }
     }
     return memory
   }
@@ -13676,6 +13818,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.actions.forgetText(botId)
       return removed
     })
+    this.endForgottenWork()
     this.changed({ botId })
     await this.pump(botId)
     return removed
@@ -13694,6 +13837,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // source, the chat, is going. One a thread can't take now stays marked, and the next Forget, restore or start takes it.
     this.forgetAllRelayedAnswers(botId)
     await this.endAll(this.store.activationsIn(botId, [...NOT_ENDED]), 'stopped', by, () => {
+      // From here on nothing that runs or ran writes back, also when Mousse stops before the rest of this.
+      this.store.endSessions(botId)
       this.store.withdrawAsks(botId)
       this.stopWatchersOf(botId)
       this.store.cancelReminders(botId)

@@ -28,7 +28,7 @@ import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { toolArgsDigest } from '../../src/mms/run/tools/argsDigest'
 import { appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { toolNeeds } from '../../src/mms/run/mcp/appTools/authority'
-import { botFixture, chatOf, createBot, finish, flush, scriptedInternet, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, payloadOf, scriptedInternet, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
 import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
 
 /** A one-pixel PNG, as a browser screenshot hands it over. */
@@ -1452,7 +1452,12 @@ it.each(['done', 'tool_error'] as const)('C4 integration actual forget removes %
   const memory = new BotMemoryStore({ db: f.store.db })
   const seq = memory.append({ botId: t.botId, sourceKey: `bm:${a.message_id}`, kind: 'notice', who: 'bot', text: 'settled card' })!
   memory.forget(t.botId, { refs: [`j${seq}`], by: 'owner_ui' })
-  const work = await start(f, t.workId, 2)
+  // The turn written before the Forget is refused; the work goes on with the next one.
+  const refused = payloadOf(f, t.workId, 2)
+  expect(f.bots.prepare(refused)).toMatchObject({ code: 'bot_session_ended' })
+  f.runs.markTerminal(refused.runId, 'cancelled', { error: 'bot_session_ended' })
+  f.bots.settle(refused, {}); await flush()
+  const work = await start(f, t.workId, 3)
   await callForBot({ bot: work.prepared.authority, mcp: t.mcp, name: 'Mail__send', args: t.args, toolCallId: 'same-after-forget', signal: new AbortController().signal })
   const next = f.bots.actions.forWork(t.workId)!
   expect(next.args_digest).not.toBe('[forgotten]')
