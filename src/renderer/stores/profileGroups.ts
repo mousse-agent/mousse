@@ -307,7 +307,7 @@ function conversation(
     if (!allowed) return
     if (!recovers()) return outbox.listed(allowed)
     // Whose kept messages may be shown is not known yet: `identify` comes back here. What is only in this window goes out.
-    if (owner === undefined || unsure) return outbox.listed(allowed)
+    if (!owner || unsure) return outbox.listed(allowed)
     const turn = ++taking
     const known = outbox.saved()
     const whose = owner
@@ -651,7 +651,7 @@ function conversation(
       }
       saving.add(id)
       try {
-        if (whose === undefined || unsure) throw Object.assign(new Error(), { code: online() ? 'unavailable' : 'offline' })
+        if (!whose || unsure) throw Object.assign(new Error(), { code: online() ? 'unavailable' : 'offline' })
         const after = outbox.head(id)
         const { order } = await call('groups.unsent.save', {
           input: input as KeptGroupSend,

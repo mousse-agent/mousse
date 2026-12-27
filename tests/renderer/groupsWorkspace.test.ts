@@ -6068,9 +6068,9 @@ const box = () => host.querySelector('textarea')!.value
 const losing = () => useGroupsStore.getState().chat!.losing()
 const hostedBy = (account: () => string) => (): HostedGroupsState => ({ available: true, linked: true, groupsOwner: account(), recoveryScope: account(), displayName: account() })
 
-it('can still send while MMS cannot tell whose Groups these are, once the person knows it is not kept', async () => {
+it.each([['cannot tell', null], ['does not say', undefined]])('can still send while MMS %s whose Groups these are, once the person knows it is not kept', async (_, unknown) => {
   const mms = keeper()
-  let owner: string | null = null
+  let owner: string | null | undefined = unknown
   const { state, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: owner }) })
   await openDesign()
   await settle()
