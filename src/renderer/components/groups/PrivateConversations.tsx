@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useStore } from 'zustand'
 import { joinGroupHistory, type GroupHistory } from '../../../shared/groupHistory'
 import type { ApprovalCard, GroupAudience, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
@@ -14,13 +14,14 @@ import { DelayedLoader } from '../ui/DelayedLoader'
 import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './GroupAudience'
 import { readerWords } from './readerWords'
 import { GroupApprovalCard } from './GroupApprovalCard'
-import { GroupChatComposer, GroupTranscript, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
+import { formatReplyQuote, GroupChatComposer, GroupTranscript, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
 import { GroupRequestLine } from './GroupRequestLine'
 import { draftText, draftTo, selectedIds, channelBots } from './groupMentions'
 import { CANT_CONFIRM, NOT_AVAILABLE, refusedWords } from './groupNotices'
 import { onPanelEscape } from './groupPanel'
 import { PrivatePeople } from './PrivatePeople'
 
+const never = () => () => {}
 const NOBODY: PrivateWith = { memberIds: [], botIds: [] }
 const NO_REQUESTS: GroupRequest[] = []
 const names = (list: readonly { memberId: string; name: string }[]) =>
@@ -204,7 +205,7 @@ function PrivateLinks({ conversations, open }: { conversations: PrivateConversat
  * What goes under the messages of one conversation: its private conversations, where a request stands, and the card that
  * waits for this person. `rest`: the cards whose message is not on screen, so none is missed.
  */
-export function useUnderMessages(view: GroupView, conversationId: string | undefined, shown: readonly { messageId: string }[] | undefined, ask?: Asking) {
+export function useUnderMessages(view: GroupView, conversationId: string | undefined, shown: readonly { messageId: string }[] | undefined, ask?: Asking, chat?: ProfileChat) {
   const { groupId, myMemberId } = view.group
   const { channelId } = view.channel
   const offers = useOffered(groupId)
@@ -212,6 +213,12 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
   const { value: listed } = useGroupRead('groups.private.list', conversationId === undefined && offers('groups.private.list') ? { groupId, channelId } : undefined)
   const { value: asked } = useGroupRead('groups.requests.list', offers('groups.requests.list') ? { groupId, channelId, conversationId } : undefined)
   const { cards } = useApprovals()
+  // A private draft under a message is found where it was begun.
+  const drafts = useSyncExternalStore(chat?.store.subscribe ?? never, () => chat?.store.getState().drafts)
+  const begun = (messageId: string) => {
+    const draft = chat && at?.under !== messageId && drafts?.get(chat.privateKey(view, 'under:' + messageId))
+    return !!draft && !!draftText(draft).trim()
+  }
   const mine = useMemo(
     () => cards.filter((c) => c.groupId === groupId && c.channelId === channelId && c.conversationId === conversationId),
     [cards, groupId, channelId, conversationId]
@@ -236,10 +243,17 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
       const here = listed?.conversations.filter((c) => c.under === messageId && (c.unread > 0 || !states.some((r) => r.opens === c.conversationId))) ?? []
       const waiting = mine.filter((c) => (c.state === 'today' ? c.sentAs === messageId : c.messageId === messageId))
       const by = mark?.okBy && view.group.members.find((m) => m.memberId === mark.okBy)?.name
-      if (!here.length && !states.length && !waiting.length && !by) return null
+      const draft = begun(messageId)
+      if (!here.length && !states.length && !waiting.length && !by && !draft) return null
       return (
         <div className="group-under">
           {by && <p className="group-mark">Sent with {mark!.okBy === myMemberId ? 'your' : `${by}’s`} OK</p>}
+          {draft && (
+            <button type="button" className="group-private-link" onClick={() => openPrivate({ groupId, channelId, under: messageId })}>
+              <Lock size={13} aria-hidden="true" />
+              <span>Private draft</span>
+            </button>
+          )}
           {!!here.length && <PrivateLinks conversations={here} open={at?.conversationId} />}
           {states.map((request) => (
             <GroupRequestLine
@@ -256,7 +270,8 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
         </div>
       )
     },
-    [listed, requests, mine, at, view.group, myMemberId, groupId, channelId, card, ask]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `begun` reads `drafts`, `at` and `view`.
+    [listed, requests, mine, at, view, myMemberId, groupId, channelId, card, ask, drafts, chat]
   )
   const rest = mine.filter(
     (c) => c.state !== 'today' && !shown?.some((m) => m.messageId === c.messageId) && (c.state === 'open' || c.state === 'nothing' || c.state === 'void')
@@ -296,6 +311,15 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
   useEffect(() => {
     if (at && !here) openPrivate(undefined)
   }, [at, here])
+  // Closed, the keyboard goes on from where it was opened.
+  const open = !!here
+  useLayoutEffect(() => {
+    if (!open) return
+    const from = document.activeElement
+    return () => {
+      if (from instanceof HTMLElement && from.isConnected) from.focus()
+    }
+  }, [open])
   if (!here) return null
   const conversation = value?.conversations.find((c) => c.conversationId === here.conversationId)
   const close = () => openPrivate(undefined)
@@ -314,7 +338,7 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
         </button>
       </header>
       {listing ? (
-        <PrivateList view={view} conversations={value?.conversations} failed={failed} />
+        <PrivateList chat={chat} view={view} conversations={value?.conversations} failed={failed} />
       ) : here.under !== undefined && here.conversationId === undefined ? (
         <NewPrivate key={here.under} chat={chat} view={view} under={here.under} about={message(here.under)} />
       ) : conversation ? (
@@ -330,11 +354,29 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
   )
 }
 
-function PrivateList({ view, conversations, failed }: { view: GroupView; conversations?: PrivateConversation[]; failed?: string }) {
+function PrivateList({ chat, view, conversations, failed }: { chat: ProfileChat; view: GroupView; conversations?: PrivateConversation[]; failed?: string }) {
+  const drafts = useStore(chat.store, (s) => s.drafts)
+  const { groupId, myMemberId } = view.group
+  const { channelId } = view.channel
+  const begun = [...drafts].flatMap(([key, draft]) => {
+    const [group, channel, member, place] = JSON.parse(key) as string[]
+    const mine = group === groupId && channel === channelId && member === myMemberId && place?.startsWith('under:')
+    return mine && draftText(draft).trim() ? [{ under: place.slice('under:'.length), text: draftText(draft) }] : []
+  })
   if (!conversations) return failed ? <p className="group-private-none">Can’t show these right now.</p> : <DelayedLoader size="small" label="Loading" />
-  if (!conversations.length) return <p className="group-private-none">None yet. Close the lock in the message box to start one.</p>
+  if (!conversations.length && !begun.length) return <p className="group-private-none">None yet. Close the lock in the message box to start one.</p>
   return (
     <ul className="group-private-list">
+      {begun.map(({ under, text }) => (
+        <li key={under}>
+          <button type="button" onClick={() => openPrivate({ groupId, channelId, under })}>
+            <span>
+              <strong>Draft</strong>
+            </span>
+            <span dir="auto">{text}</span>
+          </button>
+        </li>
+      ))}
       {conversations.map((c) => (
         <li key={c.conversationId}>
           <button type="button" onClick={() => openPrivate({ groupId: c.groupId, channelId: c.channelId, conversationId: c.conversationId })}>
@@ -430,6 +472,22 @@ function Conversation({ chat, view, conversation, about }: { chat: ProfileChat; 
   }
   const [people, setPeople] = useState(false)
   const [readers, setReaders] = useState(false)
+  const [bringing, setBringing] = useState<{ sender: string; text: string }>()
+  // Only a person can do this, and only after the one line about who will read it.
+  const bring = useMemo(
+    () =>
+      channel.adminsOnly && group.role === 'member'
+        ? undefined
+        : { label: `Bring to #${channel.name}`, ask: (sender: string, text: string) => setBringing({ sender, text }) },
+    [channel.adminsOnly, channel.name, group.role]
+  )
+  // The channel's box is behind its own lock now: these words would go to other people than the line says.
+  const inTheWay = useStore(chat.store, (s) => !!draftTo(s.drafts.get(chat.key(view))))
+  const toChannel = () => {
+    const now = draftText(chat.store.getState().drafts.get(chat.key(view)) ?? '')
+    chat.edit(view, formatReplyQuote(bringing!.sender, bringing!.text) + now)
+    setBringing(undefined)
+  }
   const changed = usePrivate((s) => s.changed.get(id))
   const { under, rest } = useUnderMessages(view, conversationId, history?.messages)
   const send = () => {
@@ -464,6 +522,7 @@ function Conversation({ chat, view, conversation, about }: { chat: ProfileChat; 
         label="Private messages"
         busy={!page && !failed}
         under={under}
+        bring={bring}
         lead={from && <p className="chat-start-hint">{from.reason === 'new_owner' ? 'You read this from when the Group became yours.' : 'You read this from when you were added.'}</p>}
       />
       {rest}
@@ -485,6 +544,20 @@ function Conversation({ chat, view, conversation, about }: { chat: ProfileChat; 
           ),
           notices: (
             <>
+              {bringing &&
+                (inTheWay ? (
+                  <ComposerNotice tone="info" wrap title={`Send or open the private draft in #${channel.name} first.`} onDismiss={() => setBringing(undefined)} />
+                ) : (
+                  <ComposerNotice
+                    tone="warning"
+                    wrap
+                    title={`${channel.isGeneral ? 'Everyone in the Group' : `Everyone in #${channel.name}`} will be able to read this.`}
+                    actions={[
+                      { label: 'Keep private', onClick: () => setBringing(undefined) },
+                      { label: 'Put in message box', primary: true, onClick: toChannel }
+                    ]}
+                  />
+                ))}
               {changed && changedNotice(changed.before, audience, send, () => forgetChanged(id))}
               <OtherDraft chat={chat} view={view} id={id} />
             </>

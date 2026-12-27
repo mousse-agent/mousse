@@ -5,7 +5,7 @@ import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
 import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
-import { Lock, LockOpen } from '../../lib/icons'
+import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
@@ -40,6 +40,9 @@ export type GroupDisplayMessage = GroupPage['messages'][number] & {
   botRun?: GroupBotRunMeta
 }
 
+/** Takes a private message towards the channel. It is asked about first: more people would read it. */
+export type BringToChannel = { label: string; ask(sender: string, text: string): void }
+
 /** What a surface may draw under a message, such as a count of its replies. It says nothing about the message itself. */
 export type UnderMessage = (message: GroupDisplayMessage) => ReactNode
 
@@ -52,7 +55,7 @@ function sentAt({ at }: GroupDisplayMessage): string | undefined {
   return at && !Number.isNaN(Date.parse(at)) ? at : undefined
 }
 
-function formatReplyQuote(sender: string, text: string): string {
+export function formatReplyQuote(sender: string, text: string): string {
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
   return lines.map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`)).join('\n') + '\n\n'
 }
@@ -131,6 +134,7 @@ function GroupMessageRow({
   questions,
   onReply,
   onAskPrivately,
+  bring,
   rowKey,
   outgoing,
   chat,
@@ -150,6 +154,7 @@ function GroupMessageRow({
   questions: GroupQuestions
   onReply: (sender: string, text: string) => void
   onAskPrivately?: (messageId: string) => void
+  bring?: BringToChannel
   rowKey: string
   outgoing?: Outgoing
   chat: { outbox: TranscriptOutbox }
@@ -182,6 +187,11 @@ function GroupMessageRow({
       <Lock size={14} />
     </button>
   )
+  const bringIt = bring && !outgoing && (
+    <button type="button" className="bot-reply-button" title={bring.label} aria-label={bring.label} onClick={() => bring.ask(sender, text)}>
+      <ArrowUpRight size={14} />
+    </button>
+  )
 
   if (isOwn) {
     const sending = outgoing?.state === 'queued'
@@ -196,6 +206,7 @@ function GroupMessageRow({
             <CopyButton text={text} />
             {canReply && <ReplyButton onReply={() => onReply(sender, text)} />}
             {askPrivately}
+            {bringIt}
           </span>
           <div className="bot-you-content">
             <div ref={bubble} data-mousse="user-message" className="bot-you-bubble">
@@ -285,6 +296,7 @@ function GroupMessageRow({
               <CopyButton text={text} />
               {canReply && <ReplyButton onReply={() => onReply(sender, text)} />}
               {askPrivately}
+              {bringIt}
             </span>
           </span>
         </div>
@@ -551,6 +563,7 @@ export function GroupTranscript({
   empty,
   onReply,
   onAskPrivately,
+  bring,
   under,
   lead,
   label = '#' + channel.name + ' messages'
@@ -564,6 +577,7 @@ export function GroupTranscript({
   empty?: boolean
   onReply?: (sender: string, text: string) => void
   onAskPrivately?: (messageId: string) => void
+  bring?: BringToChannel
   under?: UnderMessage
   /** Before the first message. */
   lead?: ReactNode
@@ -663,6 +677,7 @@ export function GroupTranscript({
                 questions={questions}
                 onReply={onReply ?? ignoreReply}
                 onAskPrivately={onAskPrivately}
+                bring={bring}
                 under={under?.(message)}
               />
             </Fragment>
@@ -884,7 +899,7 @@ export function GroupConversation({
     }
   }, [chat, view, id])
   const ask = useAskPrivately(chat, view)
-  const own = useUnderMessages(view, undefined, history?.messages, ask)
+  const own = useUnderMessages(view, undefined, history?.messages, ask, chat)
   const privacy = useNewPrivate(chat, view)
   useKeptDrafts(chat, view)
   const askPrivately = useMemo(() => ask && ((messageId: string) => ask(messageId, { memberIds: [], botIds: [] })), [ask])

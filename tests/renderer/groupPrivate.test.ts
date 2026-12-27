@@ -261,6 +261,44 @@ it('offers nothing where the Group does not say that it works', async () => {
   expect(['Private', 'Ask privately', 'Private conversations'].filter((name) => button(name))).toEqual([])
 })
 
+it('brings a private message to the channel only after saying who will read it, and never sends it by itself', async () => {
+  await start('priya')
+  await until(() => expect(button('Open')).toBeTruthy())
+  await press('Open')
+  await until(() => expect(text()).toContain('3.60 a unit.'))
+  const bring = async () => {
+    const row = [...host.querySelectorAll('aside article')].find((a) => a.textContent!.includes('3.60 a unit.'))!
+    await act(async () => row.querySelector<HTMLElement>('[aria-label="Bring to #design"]')!.click())
+  }
+  await bring()
+  expect(text()).toContain('Everyone in #design will be able to read this.')
+  expect(box('Message #design')!.value).toBe('')
+  await press('Keep private')
+  expect(text()).not.toContain('will be able to read this')
+  await bring()
+  await press('Put in message box')
+  expect(box('Message #design')!.value).toContain('3.60 a unit.')
+  expect(open).toEqual([])
+
+  // A locked box is for other people than that line says.
+  await type('Message #design', '')
+  await press('Private')
+  await bring()
+  expect(button('Put in message box')).toBeUndefined()
+  expect(box('Ask privately')!.value).toBe('')
+})
+
+it('leads back to a private draft that was left under a message', async () => {
+  await start('priya')
+  await until(() => expect(button('Ask privately')).toBeTruthy())
+  await act(async () => [...host.querySelectorAll<HTMLElement>('[aria-label="Ask privately"]')].at(-1)!.click())
+  await type('Ask privately', 'Half a question')
+  await press('Close private conversation')
+  expect(box('Ask privately')).toBeNull()
+  await press('Private draft')
+  expect(box('Ask privately')!.value).toBe('Half a question')
+})
+
 it('gives the card to the bot’s owner alone, whole, and decides once', async () => {
   await start('ana')
   await until(() => expect(sent('groups.approvals.list').length).toBeGreaterThan(0))
