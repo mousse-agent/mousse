@@ -62,6 +62,24 @@
       "expiresAt": "2026-12-27T20:24:13.677Z"
     },
     {
+      "task": "issue-4267-desktop-send",
+      "session": "pc-0db3bc-0dca59",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4267-desktop-send",
+      "paths": [
+        "native/spaces-client/SPACES_COMMIT",
+        "src/shared/groups.ts",
+        "src/mms/groups/validation.ts",
+        "src/mms/groups/GroupService.ts",
+        "src/renderer/stores/groupOutbox.ts",
+        "src/renderer/stores/profileGroups.ts",
+        "tests/renderer/groupOutbox.test.ts",
+        "tests/mms/groups/validation.test.ts"
+      ],
+      "claimedAt": "2026-12-27T14:32:04.852Z",
+      "expiresAt": "2026-12-27T16:32:04.852Z"
+    },
+    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
