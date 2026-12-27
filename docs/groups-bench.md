@@ -8,7 +8,7 @@ node scripts/groups-bench.mjs run --managed  # the managed server, whose address
 node scripts/groups-bench.mjs run --sends    # messages and answers get lost on the way; also with --managed
 ```
 
-A run takes one to three minutes, and one with `--sends` about six. It ends with status 0 when every check held, 1 when one failed, and 2 when nothing was tested because something is missing first.
+A run takes one to three minutes, and one with `--sends` about five. It ends with status 0 when every check held, 1 when one failed, and 2 when nothing was tested because something is missing first.
 
 ## What a run does
 

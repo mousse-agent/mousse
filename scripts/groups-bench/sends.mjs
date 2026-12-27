@@ -72,7 +72,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
 
   // The two seats, used alike. `fresh` is what a person does to see what is new.
   const minas = {
-    who: 'Mina', device: 'desktop', the: 'the desktop', The: 'The desktop', seenBy: 'desktop screen', way: ways.desktop, saysIds: true,
+    app: true, who: 'Mina', device: 'desktop', the: 'the desktop', The: 'The desktop', seenBy: 'desktop screen', way: ways.desktop, saysIds: true,
     open: ({ group, channel }) => desktop.openChannel(group.name, channel),
     fresh: (place) => minas.open(place),
     look: async ({ group, channel }) => ((await desktop.shows(group.name, channel)) ? desktop.transcript() : null),
@@ -84,8 +84,9 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
       await desktop.click('Chats')
     }
   }
+  // On the managed server Jo's seat has no app. What it does with a lost message is the bench's own doing.
   const jos = {
-    who: 'Jo', device: jo.device, the: jo.called.replace(/^The /, 'the '), The: jo.called, seenBy: jo.seenBy, way: ways.jo,
+    app: jo.seenBy === 'phone screen', who: 'Jo', device: jo.device, the: jo.called.replace(/^The /, 'the '), The: jo.called, seenBy: jo.seenBy, way: ways.jo,
     open: ({ group, channel }) => jo.openChannel(channel, group.name),
     fresh: async ({ group, channel }) => (jo.reopenChannel ? jo.reopenChannel(channel, group.name) : jo.openChannel(channel, group.name)),
     look: () => jo.chat(),
@@ -110,7 +111,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
         if (row && message.seat === seat && (waiting || !twice)) (message.rows ??= new Set()).add(row)
         if (message.rows?.size > 1) throw new Failed(`on ${seat.the} ${JSON.stringify(text)} became another row while it was sent`)
         if (id && !waiting) message.shown = id
-        if (waiting && twice) remark(`While its answer was lost, ${seat.the} showed a message of its own twice: as delivered, and as "${says ?? 'on its way'}".`)
+        if (seat.app && waiting && twice) remark(`While its answer was lost, ${seat.the} showed a message of its own twice: as delivered, and as "${says ?? 'on its way'}".`)
       }
       return rows.map(({ sender, text, waiting, says }) => ({ place: place.called, sender, text, ...(waiting && { notConfirmed: says ?? 'on its way' }) }))
     })
@@ -156,7 +157,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
   const oneMessage = (tries) => {
     if (new Set(tries.map(({ id, digest }) => id + digest)).size !== 1) throw new Failed('it was sent again as another message')
   }
-  const retries = (seat, message) => step(`${seat.who} presses Retry on ${seat.the}`, seat.seenBy, () => seat.retry(message))
+  const retries = (seat, message) => step(seat.app ? `${seat.who} presses Retry on ${seat.the}` : `The bench sends it again with ${seat.the}`, seat.seenBy, () => seat.retry(message))
 
   const readAll = () => {
     const known = readGroups(server.data)
@@ -190,7 +191,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
   await opens(minas, main)
   await step(`${jos.The} opens ${other.called}`, jos.seenBy, async () => {
     // A native client runs since it joined.
-    if (jos.seenBy === 'phone screen') await jos.start()
+    if (jos.app) await jos.start()
     await open(jos, other)
   })
   await writes(minas, main)
@@ -343,7 +344,7 @@ export async function interruptedSends({ server, desktop, jo, tablet, groups, wa
       await open(seat, place)
     })
     await shows(seat, place)
-    if (part === 'request') remark(`A message that had not reached the server was gone from ${seat.the} once ${seat.device === 'native client' ? 'the client' : 'the app'} had closed, and was never sent.`)
+    if (seat.app && part === 'request') remark(`A message that had not reached the server was gone from ${seat.the} once the app had closed, and was never sent.`)
     await writes(seat, place)
     await shows(seat, place)
   }

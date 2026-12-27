@@ -172,10 +172,11 @@ describe("the phone's screen", () => {
 
   it('finds a channel in the Group that is meant', () => {
     const at = (kind: string, name: string, y: number) => `<node class="android.widget.${kind}" text="${name}" enabled="true" bounds="[0,${y}][10,${y + 2}]">`
-    const list = readScreen(['Group info for Tide bench', 'Collapse Tide bench', 'Open #general', 'Open #plans', 'Group info for Reef bench', 'Open #general'].map((name, row) => at('Button', name, row * 10)).join(''))
+    const list = readScreen(['Group info for Tide bench', 'Collapse Tide bench', 'Open #general', 'Open #plans', 'Group info for Reef bench', 'Open #general', 'Open #drafts'].map((name, row) => at('Button', name, row * 10)).join(''))
     expect(inGroup(list, 'Tide bench', 'Open #general')?.y).toBe(21)
     expect(inGroup(list, 'Reef bench', 'Open #general')?.y).toBe(51)
     expect(inGroup(list, 'Reef bench', 'Open #plans')).toBeUndefined()
+    expect(inGroup(list, 'Tide bench', 'Open #drafts')).toBeUndefined()
     expect(inGroup(list, 'Reef', 'Open #general')).toBeUndefined()
   })
 })
