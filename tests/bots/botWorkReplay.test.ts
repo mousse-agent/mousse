@@ -4,6 +4,9 @@ import { BotEngine, REPLACED_REPORT_LINE, STALE_REPORT_LINE } from '../../src/mm
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItem, saveBotItem } from '../../src/mms/bots/memory/items'
 import { decideReview, pendingReviews } from '../../src/mms/bots/memory/itemReviews'
+import { botManifestDigest } from '../../src/mms/bots/grants/compile'
+import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
+import { getDefaultSettings } from '../../src/shared/settings'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { compactDeclaration } from '../../src/mms/run/mcp/appTools/botCompactSchemas'
 import { botFixture, createBot, finish, flush, payloadOf, runDispatch, start, type BotFixture } from './botFixture'
@@ -352,6 +355,15 @@ async function read(turn: Awaited<ReturnType<typeof start>>, ref: string) {
   expect((await use(turn)('memory_read', { ref, before: 0, after: 0 })).text).toContain('£270')
 }
 
+/** A crash and a start, whose recovery reads the memory in the database it opened, as in the app. */
+const restart = async () => {
+  Object.defineProperty(f.host, 'ownerAskMemory', { configurable: true, get: () => {
+    if (memory.db !== f.host.store.db) memory = new BotMemoryStore({ db: f.host.store.db, clock: () => f.clock.now })
+    return memory
+  } })
+  await f.restart({ crashed: true })
+}
+
 describe('receiving a finding from another request', () => {
   it.each(['unread', 'failed', 'revised', 'completed'])('a worker gets a reference and acknowledges it only after reading and committing (%s)', async (outcome) => {
     const turn = await chat()
@@ -414,6 +426,276 @@ describe('receiving a finding from another request', () => {
 })
 
 /**
+ * A finding given to a request whose work waits. It starts nothing: the work gets it in the turn its own wait leads to,
+ * once, and settles it by reading it in a turn that commits. Until then the owner's chat does not take it over.
+ */
+describe('a finding that lands while the request waits', () => {
+  type Chat = Awaited<ReturnType<typeof chat>>
+  interface Waiting { turn: Chat; work: string; go: () => Promise<unknown> }
+  const HOUR = 60 * 60_000
+  const time = async (work: string) => {
+    await f.bots.tools.wakes!.wait!(botId, work, { brief: 'Check the shop again.', dueAt: new Date(f.clock.now + HOUR).toISOString() })
+    return async () => {
+      f.clock.now += 2 * HOUR
+      await f.bots.deliverDueReminders()
+    }
+  }
+  const question = (work: string) => {
+    f.bots.askOwner(botId, work, [{ spec: { question: 'Which shop?', choices: [{ label: 'A' }, { label: 'B' }] } }])
+    const questionId = f.store.workQuestion(work)!.id
+    return () => f.bots.service.answerQuestion({ botId, questionId, choice: 'A', clientRequestId: randomUUID() })
+  }
+  const WAITS: Record<string, (work: string, worker: Awaited<ReturnType<typeof start>>) => (() => Promise<unknown>) | Promise<() => Promise<unknown>>> = {
+    'a time': time,
+    'a thread': async (work) => {
+      let state: 'running' | 'idle' = 'running'
+      f.host.wakeThread = () => ({ state, lastRun: { status: 'completed' } })
+      await f.bots.tools.wakes!.wait!(botId, work, { brief: 'Read what it found.', event: { kind: 'thread', threadId: 'other' } })
+      return async () => {
+        state = 'idle'
+        f.clock.now += 3 * 60_000
+        await f.bots.maintain()
+      }
+    },
+    'an answer': question,
+    'a permission': (work) => {
+      const wall = f.store.db.transaction(() => (f.bots as any).wallInTransaction(work, ['running'], { dispatchN: 1, kind: 'escalate', permission: { tool: 'shell' }, reason: 'Run the check' }))
+      return () => f.bots.answerAsk(botId, wall.escalation.id, 'allow')
+    },
+    'Send': async (_work, worker) => {
+      await callForBot({ bot: worker.prepared.authority, mcp: f.host.mcp!, name: 'Mail__send', args: {}, toolCallId: 'send-1', signal: new AbortController().signal })
+      const held = f.store.all('SELECT id, args_digest FROM bot_actions')[0]!
+      return () => f.bots.service.answerAction({ botId, actionId: String(held.id), digest: String(held.args_digest), answer: 'not_now' })
+    },
+    'more room': (_work, worker) => {
+      for (let i = 0; i < 4; i += 1) worker.prepared.authority.counters.charge('request')
+      return () => f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow')
+    }
+  }
+  /** A mail server whose Send asks the owner first. */
+  const mail = () => {
+    const tool = { installationId: 'mail', configRevision: '1', toolName: 'send', name: 'Mail__send', providerName: 'mail_send', inputSchema: { type: 'object', properties: {} } }
+    const server = { installationId: 'mail', serverName: 'Mail', configDigest: '1', failing: false, tools: [tool] }
+    f.host.settings = { get: () => getDefaultSettings(), set: () => undefined } as never
+    f.host.mcp = new BotMcp({
+      enabled: () => true, manager: { callTool: async () => ({ content: [] }) } as never,
+      catalog: { ensure: async () => undefined, listed: () => true, listing: () => [tool], servers: () => [server] } as never
+    })
+    const manifest = { ...f.store.activeGrant(botId)!.manifest, mcp: [{ serverId: 'mail', tool: 'send', level: 'asks_first' as const }] }
+    f.store.approve(botId, botManifestDigest(manifest), manifest)
+  }
+  const dispatches = (work: string) => f.store.dispatches(work).length
+  const settled = async () => {
+    await f.bots.maintain()
+    await f.bots.deliverDueReminders()
+    await flush()
+  }
+  const go = async (waiting: Waiting) => {
+    await waiting.go()
+    await flush()
+  }
+  async function waiting(kind = 'a time'): Promise<Waiting> {
+    if (kind === 'more room') f.bots.narrowGrant(botId, (manifest) => ({ ...manifest, budget: { ...manifest.budget, maxTurns: 3 } }))
+    if (kind === 'Send') mail()
+    const turn = await chat()
+    const work = (await caller(turn)()).workId as string
+    const worker = await start(f, work)
+    const ready = await WAITS[kind]!(work, worker)
+    await finish(f, worker.payload, kind === 'more room' ? 'interrupted' : 'completed', { text: 'So far: two shops.', ...(kind === 'more room' ? { outcome: { interruptedBy: 'bot_wall' } } : {}) })
+    expect(['blocked', 'waiting_grant']).toContain(f.store.activation(work)?.status)
+    return { turn, work, go: ready }
+  }
+
+  it.each(Object.keys(WAITS))('work that waits for %s gets it once, when that wait is over', async (kind) => {
+    const wait = await waiting(kind)
+    const { turn, work } = wait
+    const { finding, pending } = send(turn)
+    await finish(f, turn.payload, 'completed', { text: 'On it.' })
+    const next = await chat()
+    expect(next.prepared.preamble ?? '').not.toContain(finding)
+    await finish(f, next.payload, 'completed', { text: 'Still on it.' })
+    const all = f.store.listActivations(botId).length
+    await settled()
+    expect(dispatches(work)).toBe(1)
+    await go(wait)
+    const worker = await start(f, work, 2)
+    worker.prepared.steer!.attached()
+    expect(worker.prepared.preamble!.split(finding)).toHaveLength(2)
+    expect(worker.prepared.steer!.peek() ?? '').not.toContain(finding)
+    expect(worker.prepared.preamble).not.toContain('£270')
+    await read(worker, finding)
+    await read(worker, finding)
+    expect(pending()).toBe(1)
+    await finish(f, worker.payload, 'completed', { text: 'The Bosch wins.\n[ASK_COMPLETE]' })
+    expect(pending()).toBe(0)
+    await settled()
+    expect(dispatches(work)).toBe(2)
+    expect(f.store.listActivations(botId)).toHaveLength(all)
+    expect(botItem(memory, botId, turn.item)?.state).toBe('done')
+    expect((await chat()).prepared.preamble ?? '').not.toContain(finding)
+  })
+
+  const offered = async (work: string, n: number) => (await start(f, work, n)).prepared.preamble ?? ''
+  const replace = (turn: Chat, old: string) => {
+    const finding = find(turn, 'The new price is £270 again.', 'Second update: £270', old)
+    return { finding, give: (items: string[]) => expect(decideReview(memory, botId, turn.otherItem, turn.otherAsk, { finding, items })).toEqual({ finding, items }) }
+  }
+  const at = (turn: Chat) => `${turn.item}@${botItem(memory, botId, turn.item)!.rev}`
+
+  it.each(['a time', 'an answer'])('a crash during a wait for %s, and one after the read, lose nothing and repeat nothing settled', async (kind) => {
+    const wait = await waiting(kind)
+    const { turn, work } = wait
+    const { finding, pending } = send(turn)
+    await finish(f, turn.payload, 'completed', { text: 'On it.' })
+    await restart()
+    await settled()
+    expect(dispatches(work)).toBe(1)
+    await go(wait)
+    const cut = await start(f, work, 2)
+    expect(cut.prepared.preamble).toContain(finding)
+    await read(cut, finding)
+    await restart()
+    await settled()
+    expect(pending()).toBe(1)
+    const n = f.store.lastMainDispatch(work)!.n
+    expect(n).toBe(3)
+    const again = await start(f, work, n)
+    expect(again.prepared.preamble).toContain(finding)
+    // The cut-off turn's callbacks come after its end: they settle nothing.
+    f.bots.settle(cut.payload, { text: 'Late.' })
+    await expect(use(cut)('memory_read', { ref: finding, before: 0, after: 0 })).rejects.toThrow('earlier turn')
+    await finish(f, again.payload, 'completed', { text: 'Not read yet.' })
+    expect(pending()).toBe(1)
+  })
+
+  it('a wait that ended while Mousse was down goes on once, with the finding', async () => {
+    const { turn, work } = await waiting()
+    const { finding } = send(turn)
+    await finish(f, turn.payload, 'completed', { text: 'On it.' })
+    f.clock.now += 2 * HOUR
+    await restart()
+    await settled()
+    expect(dispatches(work)).toBe(2)
+    expect(await offered(work, 2)).toContain(finding)
+  })
+
+  it.each([['given on', true], ['found to change nothing here', false]])('a finding replaced during the wait: only the new one counts, once it is %s', async (_name, given) => {
+    const wait = await waiting()
+    const { turn, work } = wait
+    const { finding: old, pending } = send(turn)
+    const next = replace(turn, old)
+    expect(pending()).toBe(0)
+    next.give(given ? [at(turn)] : [])
+    await go(wait)
+    const text = await offered(work, 2)
+    expect(text).not.toContain(old)
+    expect(text.includes(next.finding)).toBe(given)
+  })
+
+  it('a replacement decided only after the work went on reaches it at its next step', async () => {
+    const wait = await waiting()
+    const { turn, work } = wait
+    const { finding: old } = send(turn)
+    const next = replace(turn, old)
+    await go(wait)
+    const worker = await start(f, work, 2)
+    expect(worker.prepared.preamble ?? '').not.toContain('Recheck')
+    worker.prepared.steer!.attached()
+    next.give([at(turn)])
+    expect(worker.prepared.steer!.take()?.text).toContain(next.finding)
+  })
+
+  it('work that read one of two findings and waits again gets only the other after that', async () => {
+    const wait = await waiting()
+    const { turn, work } = wait
+    const { finding: first, pending } = send(turn)
+    const { finding: second } = send(turn)
+    await go(wait)
+    const worker = await start(f, work, 2)
+    await read(worker, first)
+    const again = await time(work)
+    await finish(f, worker.payload, 'completed', { text: 'Waiting for the shop.' })
+    expect(f.store.activation(work)).toMatchObject({ status: 'blocked', endReason: 'waiting' })
+    expect(pending()).toBe(1)
+    await again()
+    await flush()
+    const text = await offered(work, 3)
+    expect(text).toContain(second)
+    expect(text).not.toContain(`${first}.`)
+  })
+
+  it('Pause holds it past the end of the wait, until Resume', async () => {
+    const wait = await waiting()
+    const { finding } = send(wait.turn)
+    await finish(f, wait.turn.payload, 'completed', { text: 'On it.' })
+    f.bots.service.pause(botId)
+    await go(wait)
+    await settled()
+    expect(dispatches(wait.work)).toBe(1)
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(await offered(wait.work, 2)).toContain(finding)
+  })
+
+  it('names the item as the owner changed it during the wait', async () => {
+    const wait = await waiting()
+    const { finding } = send(wait.turn)
+    saveBotItem(memory, botId, { id: wait.turn.item, lane: 'chat', note: 'Compare rentals now.' })
+    await go(wait)
+    expect(await offered(wait.work, 2)).toContain(`Recheck ${at(wait.turn)} against ${finding}`)
+  })
+
+  it.each<[string, boolean, (wait: Waiting) => unknown]>([
+    ['Stop', true, ({ work }) => f.bots.service.workStop(botId, work, 'local')],
+    ['Forget of the request', true, ({ turn }) => {
+      memory.forget(botId, { refs: [`j${f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${turn.message.id}`)!.seq as number}`], by: 'owner_ui' })
+      f.bots.afterForget()
+    }],
+    ['Withdrawing the bot\'s permissions', false, () => f.bots.revoke(botId)]
+  ])('%s during the wait ends it: nothing starts when the time comes, and nobody else takes the finding', async (_name, chats, change) => {
+    const wait = await waiting()
+    const { finding } = send(wait.turn)
+    await finish(f, wait.turn.payload, 'completed', { text: 'On it.' })
+    const all = f.store.listActivations(botId).length
+    await change(wait)
+    await go(wait)
+    await settled()
+    expect(dispatches(wait.work)).toBe(1)
+    expect(f.store.listActivations(botId)).toHaveLength(all)
+    if (chats) expect((await chat()).prepared.preamble ?? '').not.toContain(finding)
+  })
+
+  it('goes on under permissions narrowed during the wait; a turn whose permissions change while it reads settles nothing', async () => {
+    const without = (gone: string) => f.bots.narrowGrant(botId, (manifest) => ({ ...manifest, tools: manifest.tools.filter((tool) => tool !== gone) }))
+    const wait = await waiting()
+    const { finding, pending } = send(wait.turn)
+    without('shell')
+    await go(wait)
+    const worker = await start(f, wait.work, 2)
+    expect(worker.prepared.preamble).toContain(finding)
+    await read(worker, finding)
+    without('write')
+    await finish(f, worker.payload, 'completed', { text: 'Updated.' })
+    expect(pending()).toBe(1)
+  })
+
+  it.each([['the finding', true], ['something else', false]])('Forget of %s during the wait', async (_name, gone) => {
+    const wait = await waiting()
+    const { finding, pending } = send(wait.turn)
+    const other = memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:other', text: 'My cat is called Tom.' })!
+    memory.forget(botId, { refs: [gone ? finding : `j${other}`], by: 'owner_ui' })
+    f.bots.afterForget()
+    await go(wait)
+    const worker = await start(f, wait.work, 2)
+    expect((worker.prepared.preamble ?? '').includes(finding)).toBe(!gone)
+    if (gone) return
+    await read(worker, finding)
+    await finish(f, worker.payload, 'completed', { text: 'Updated.' })
+    expect(pending()).toBe(0)
+  })
+})
+
+/**
  * What work did when its report says the request is done. What can make that report out of date: a finding given to it
  * (read or not, before or after its turn ended), a claim it cites (current, replaced), the owner's words (a note, a new
  * wording, taken in or not), and a newer attempt. Only a recorded one holds the request open. A report out of date by one
@@ -431,14 +713,6 @@ describe('finishing a saved request', () => {
   const turns = (work: string) => f.store.dispatches(work).filter((dispatch) => dispatch.kind !== 'consult').length
   const recent = (work: string) => f.bots.tools.work.list(botId).recent.find((item) => item.workId === work)?.report
   const listed = async (turn: Chat) => (await use(turn)('item_list', {})).text
-  /** A crash and a start, whose recovery reads the memory in the database it opened, as in the app. */
-  const restart = async () => {
-    Object.defineProperty(f.host, 'ownerAskMemory', { configurable: true, get: () => {
-      if (memory.db !== f.host.store.db) memory = new BotMemoryStore({ db: f.host.store.db, clock: () => f.clock.now })
-      return memory
-    } })
-    await f.restart({ crashed: true })
-  }
   const reports = () => f.bots.service.chatList(botId, { limit: 100 }).messages.filter((message) => message.kind === 'run_report').map((message) => message.text)
   const cite = async (turn: Chat, worker: Worker, source: string, supersedes?: string) => {
     const saved = await use(worker)('item_save', { id: turn.item, reliesOn: { claim: 'It costs what the shop says.', source, ...(supersedes ? { supersedes } : {}) } })
