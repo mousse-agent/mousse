@@ -273,6 +273,30 @@ describe('work that is not running then', () => {
     expect(f.store.workerSession(botId, first.payload.threadId)).toMatchObject({ activationId: id, n: 2, at: f.store.dispatch(id, 1)!.startedAt })
   })
 
+  it.each(['clear', 'forget', 'wipe', 'reset'] as const)('the recent work tool respects %s even after a restart', async (action) => {
+    saved()
+    const id = await work(PHRASE)
+    const first = await begin(id)
+    const report = `The noon crossing is best. ${PHRASE}`
+    await finish(f, first.payload, 'completed', { text: report })
+    const recent = () => f.bots.tools.work.list(botId).recent.find((row) => row.workId === id)
+    expect(recent()).toMatchObject({ title: PHRASE, report })
+    if (action === 'clear') await f.bots.clearChat(botId, 'local')
+    if (action === 'forget') await DELETIONS[0]!.act()
+    if (action === 'wipe') await f.bots.wipeMemory(botId, 'saved', 'local')
+    if (action === 'reset') await f.bots.resetBot(botId, 'local')
+    await f.restart({ crashed: true })
+    if (action === 'clear') expect(recent()).toMatchObject({ title: PHRASE, report })
+    else if (action === 'forget') {
+      expect(recent()?.report).toContain('The noon crossing is best.')
+      expect(JSON.stringify(recent())).not.toContain(PHRASE)
+    } else expect(recent()).toBeUndefined()
+
+    const fresh = await begin(await work(BRIEF, 'new'))
+    await finish(f, fresh.payload, 'completed', { text: 'New timetable.' })
+    expect(f.bots.tools.work.list(botId).recent).toContainEqual(expect.objectContaining({ title: BRIEF, report: 'New timetable.' }))
+  })
+
   it('done, with its last words still on their way: its report says it ended and holds none of them, also after a restart', async () => {
     saved()
     const id = await work()

@@ -15030,6 +15030,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const row = this.store.activation(entry.id as string)
       // Work that waits to go on is listed with what runs now, not as ended.
       if (!row || workWaits(row) || active.has(row.id)) return []
+      // Activation receipts survive a history wipe. Their old titles and results must not reach a new chat.
+      if (this.store.sessionEnded(botId, this.store.lastMainDispatch(row.id)?.session, 'history')) return []
       const report = row.result ? cutText(row.result, 300) : undefined
       return [{ workId: row.id, title: this.workTitle(row), status: row.status === 'done' ? 'done' as const : row.status === 'failed' ? 'failed' as const : 'stopped' as const, endedAt: row.endedAt ?? row.createdAt, ...(report ? { report } : {}) }]
     })

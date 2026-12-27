@@ -1350,15 +1350,14 @@ export class BotMemoryStore {
       const cited = short.size ? [...text.matchAll(/\bj(\d+)\b/g)].flatMap((match) => short.get(Number(match[1])) ?? []) : []
       return [...words, ...cited].reduce((left, word) => left.split(word).join('[removed at your request]'), text)
     }
-    // What ended work found is listed to the bot again as well.
-    for (const row of this.all("SELECT id, result FROM bot_activations WHERE bot_id = ? AND lane = 'run' AND result <> ''", botId)) {
-      const left = cut(row.result as string)
-      if (left !== row.result) this.run('UPDATE bot_activations SET result = ? WHERE id = ?', left, row.id as string)
-    }
-    for (const row of this.all("SELECT id, trigger_json FROM bot_activations WHERE bot_id = ? AND lane = 'run' AND status NOT IN ('done', 'failed', 'cancelled')", botId)) {
+    // Recent work exposes the title (or the first line of the request) alongside its result.
+    for (const row of this.all("SELECT id, trigger_json, result, status FROM bot_activations WHERE bot_id = ? AND lane = 'run'", botId)) {
       const id = row.id as string
       const trigger = cutJson(row.trigger_json as string, cut)
-      if (trigger !== row.trigger_json) this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', trigger, id)
+      const result = typeof row.result === 'string' ? cut(row.result) : null
+      if (trigger !== row.trigger_json || result !== row.result)
+        this.run('UPDATE bot_activations SET trigger_json = ?, result = ? WHERE id = ?', trigger, result, id)
+      if (row.status === 'done' || row.status === 'failed' || row.status === 'cancelled') continue
       for (const { table, column } of [{ table: 'bot_dispatches', column: 'prompt_json' }, { table: 'bot_work_notes', column: 'text' }])
         for (const kept of this.all(`SELECT rowid AS row, ${column} AS words FROM ${table} WHERE activation_id = ?`, id)) {
           const left = column === 'text' ? cut(kept.words as string) : cutJson(kept.words as string, cut)

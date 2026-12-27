@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Forget History and Reset now hide old titles and reports from your bot’s recent work list.
 - Personal bots can read long messages to the end and keep track of gaps in chat summaries.
 - Changing a simple preference like “always ask” to “never ask” can now replace the earlier rule.
 - Background work now picks up updated memory and recent reports when it resumes or switches models.
