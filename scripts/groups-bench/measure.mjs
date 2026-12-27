@@ -10,6 +10,12 @@ export const SHARE = 95
 const BUSY = 0
 const QUIET = 1
 const REJOIN_EVERY = 100
+const SECOND = 1_000_000
+const AWAY = 80_000
+/** Of every four quiet messages beside the busy Group the second and third are this much later. */
+const APART = 25_000
+/** The clients cut their times down to whole microseconds, each on its own. */
+const CUT = 2
 
 const GROUPS = 50, PEOPLE = 100
 /** `full` is the plan's own size. `smoke` only shows that the run and its checks work. */
@@ -46,7 +52,56 @@ export function wrongCopies({ plan, messages, listeners, rejoins }) {
   if (new Set(messages.map(({ id }) => id)).size !== messages.length) problems.push('two messages have one ID')
   const planned = Array.from({ length: Math.floor((messagesOf(plan, BUSY) - 1) / REJOIN_EVERY) }, (_, n) => `${(n % plan.people) + 1} after ${(n + 1) * REJOIN_EVERY}`)
   const came = rejoins.map(({ member, after }) => `${member} after ${after}`)
-  if (came.join() !== planned.join()) problems.push(`${came.length} listeners came back, or others than the ${planned.length} that should`)
+  if (came.join() !== planned.join()) problems.push(`${came.length} reconnects are written down, or others than the ${planned.length} that should be`)
+  for (const { group, member, rejoined } of listeners) {
+    const times = group === BUSY ? rejoins.filter((one) => one.member === member).length : 0
+    if (rejoined !== times) problems.push(`member ${member} of Group ${group} says it reconnected ${rejoined} times, and ${times} are written down`)
+  }
+  return some(problems)
+}
+
+/** When every message was due by the plan, counted from the first quiet one. The other Groups' have no fixed time. */
+function dueBy(plan, { group, i }) {
+  if (group === BUSY) return plan.alone * SECOND + (i * SECOND) / plan.rate
+  const beside = i - plan.alone
+  return i * SECOND + (beside >= 0 && beside < plan.together && [1, 2].includes(beside % 4) ? APART : 0)
+}
+
+/**
+ * What is wrong with the times themselves: a schedule that is not the plan's, or an order in which things cannot have
+ * happened. Such a run measured something else, however good its figures are. A slow server is not wrong in this sense:
+ * it makes messages begin and arrive late, and never changes when they were due.
+ */
+export function wrongTimes({ plan, messages, rejoins }) {
+  const problems = []
+  const of = Array.from({ length: plan.groups }, (_, group) => messages.filter((one) => one.group === group))
+  const start = of[QUIET][0]?.due
+  for (const [group, sent] of of.entries())
+    for (const [at, row] of sent.entries()) {
+      const name = `message ${row.i} of Group ${group}`
+      const before = sent[at - 1]
+      if (![row.due, row.sent, row.acknowledged, ...row.arrived].every((us) => Number.isSafeInteger(us) && us >= 0)) problems.push(`${name} has a time that is none`)
+      if (group <= QUIET && !(Math.abs(row.due - start - dueBy(plan, row)) <= CUT)) problems.push(`${name} was due ${round((row.due - start) / 1000)} ms after the first quiet one, not ${round(dueBy(plan, row) / 1000)}`)
+      if (row.sent < row.due) problems.push(`${name} was sent before it was due`)
+      if (row.acknowledged < row.sent) problems.push(`${name} was confirmed before it was sent`)
+      if (row.arrived.some((us) => row.due + us + CUT < row.sent)) problems.push(`${name} arrived before it was sent`)
+      if (before && row.sent < before.acknowledged) problems.push(`${name} was sent before the one ahead of it was confirmed`)
+      if (before && row.arrived.some((us, member) => row.due + us + CUT < before.due + before.arrived[member])) problems.push(`${name} arrived before the one ahead of it`)
+    }
+  // One after the other, once both the busy and the quiet Group are done.
+  let end = Math.max(...[BUSY, QUIET].map((group) => of[group].at(-1)?.acknowledged ?? 0))
+  for (const [row] of of.slice(QUIET + 1)) {
+    if (!row) continue
+    if (row.due < end) problems.push(`the message of Group ${row.group} was due before the ones ahead of it were done`)
+    end = row.acknowledged
+  }
+  for (const { member, after, left, back } of rejoins) {
+    const name = `the reconnect of member ${member} after ${after} messages`
+    const [last, next] = [of[BUSY][after - 1], of[BUSY][after]]
+    if (!(back - left + CUT >= AWAY)) problems.push(`${name} took ${round((back - left) / 1000)} ms, less than the 80 it was away`)
+    if (!(Math.abs(left - (last?.due + last?.arrived[member - 1])) <= CUT)) problems.push(`${name} did not begin when it had the last of them`)
+    if (!(next?.due + next?.arrived[member - 1] + CUT >= back)) problems.push(`${name} ended after it had got the next one`)
+  }
   return some(problems)
 }
 
@@ -94,8 +149,9 @@ function figures(rows) {
   }
 }
 
-/** The figures of a run in which nothing was wrong. */
-export function figuresOf({ plan, messages, rejoins }) {
+/** The figures of a run. `invalid` has what makes them worth nothing, and is empty when they count. */
+export function figuresOf(run) {
+  const { plan, messages, rejoins } = run
   const of = (group) => messages.filter((one) => one.group === group)
   const busy = of(BUSY)
   const quiet = of(QUIET)
@@ -115,6 +171,7 @@ export function figuresOf({ plan, messages, rejoins }) {
   })
   const without = busy.map((row, i) => ({ ...row, arrived: row.arrived.filter((_, member) => member + 1 !== returning(plan, i)) }))
   return {
+    invalid: [...wrongCopies(run), ...wrongTimes(run)],
     busy: figures(busy),
     quiet: { before: figures(quiet.slice(0, plan.alone)), during: figures(beside), after: figures(quiet.slice(plan.alone + plan.together)) },
     others: figures(messages.filter(({ group }) => group > QUIET)),
@@ -128,6 +185,8 @@ export function figuresOf({ plan, messages, rejoins }) {
     },
     reconnects: {
       count: rejoins.length,
+      /** Each of them more than once in a long run. */
+      devices: new Set(rejoins.map(({ member }) => member)).size,
       /** From losing the connection until it is there again, with the 80 ms before the client tries. */
       away: spread(rejoins.map(({ left, back }) => back - left)),
       sentMeanwhile: rejoins.reduce((sum, { left, back }) => sum + busy.filter(({ sent }) => sent > left && sent < back).length, 0),
@@ -149,27 +208,36 @@ export function tooSlow({ busy, quiet, others }) {
     .map(([name, { everyoneInTime, toLast }]) => `in ${name}, ${everyoneInTime} of 100 messages reached everyone within ${WITHIN_MS} ms (p95 ${toLast.p95} ms)`)
 }
 
-/** Whether the clients kept up their own schedule. Without that, the load was less than the run says. */
+/**
+ * Whether the clients kept up their own schedule, so that messages were sent as they were due. Without that, the load
+ * was less than the run says.
+ */
 export function behind({ plan, messages }) {
-  const late = Math.max(...messages.filter(({ group }) => group === BUSY).map(lag))
-  return late > 1_000_000 ? [`a busy message began ${round(late / 1e6)} s after it was due, so the Group did not get ${plan.rate} a second throughout`] : []
+  const late = (group) => messages.reduce((most, one) => (one.group === group ? Math.max(most, lag(one)) : most), 0)
+  return [[BUSY, 'busy', plan.rate], [QUIET, 'quiet', 1]].filter(([group]) => late(group) > SECOND)
+    .map(([group, name, rate]) => `a ${name} message began ${round(late(group) / SECOND)} s after it was due, so the Group did not get ${rate} a second throughout`)
 }
 
 /**
  * Section 7's targets, each `met`, `missed` or `not established`, with what this run saw. A smaller run than the plan's
- * establishes none.
+ * establishes none, and neither does one whose measurements are wrong. In-time messages count only under the full load.
  */
 export function targetsOf({ plan, figures, problems }) {
   const full = plan.groups === GROUPS && plan.people === PEOPLE && Object.entries(SIZES.full).every(([name, value]) => plan[name] === value)
-  const seen = (target, slow, text) => ({ target, result: !full ? 'not established' : slow.length ? 'missed' : 'met', seen: full ? text : `this run was smaller: ${text}` })
+  const seen = (target, slow, text, unless = []) => {
+    if (figures.invalid.length) return open(target, `the measurements are wrong: ${figures.invalid[0]}`)
+    if (!full) return open(target, `this run was smaller: ${text}`)
+    if (!slow.length && unless.length) return open(target, `${unless[0]}. ${text}`)
+    return { target, result: slow.length ? 'missed' : 'met', seen: text }
+  }
   const open = (target, why) => ({ target, result: 'not established', seen: why })
   const { busy, quiet, quietBesideBusy: beside } = figures
   return [
     seen('5,000 devices connected to one server, 100,000 messages in a channel', [], `${plan.groups * plan.people} devices in ${plan.groups} Groups, ${plan.history} earlier messages in one channel`),
-    seen('20 messages a second for half an hour, with devices coming back', problems.behind, `${plan.rate} a second for ${plan.together} s, ${figures.reconnects.count} devices came back`),
-    seen('95 of 100 messages reach everyone online within 300 ms', problems.slow, `${busy.everyoneInTime} of 100 in the busy Group, ${quiet.during.everyoneInTime} in the quiet one beside it`),
+    seen('20 messages a second for half an hour, with devices coming back', problems.behind, `${plan.rate} a second for ${plan.together} s, ${figures.reconnects.devices} devices came back ${figures.reconnects.count} times`),
+    seen('95 of 100 messages reach everyone online within 300 ms', problems.slow, `${busy.everyoneInTime} of 100 in the busy Group, ${quiet.during.everyoneInTime} in the quiet one beside it`, problems.behind),
     open('A quiet Group on the same server does not notice', `the plan gives no number for this. p95 to everyone was ${quiet.before.toLast.p95} ms before, ${quiet.during.toLast.p95} beside the busy Group and ${quiet.after.toLast.p95} after. Sent together with a busy message it took ${beside.medianDifferenceMs} ms longer than between two (median). That does not rule out an influence`),
-    open('4 cores and 8 GB', 'the server had 4 cores of a larger, shared computer and could use 8 GiB of addresses, which is not a computer with 8 GB'),
+    open('4 cores and 8 GB', 'the server had some cores of a larger, shared computer and could use 8 GiB of addresses, which is not a computer with 4 cores and 8 GB'),
     open('With encrypted messages', 'Groups do not encrypt messages yet: these were signed and went over TLS'),
     open('With files going through', 'no files were sent'),
     open('A Group of 100 works as well as one of 5', 'every Group in this run had the same size'),

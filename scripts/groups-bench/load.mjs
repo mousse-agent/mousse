@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { needSpace, preparedBuilds, revision, root, withBuilds } from './builds.mjs'
 import { Failed, Missing, own, plainEnv, run as call, sleep, until, within } from './lib.mjs'
 import { allowed, computer, coresHere, cpuList, hardOpenFiles, inMemory, shareCores, used, Watch } from './machine.mjs'
-import { allMessages, behind, figuresOf, SIZES, strayWords, targetsOf, tooSlow, wrongCopies, wrongRows } from './measure.mjs'
+import { allMessages, behind, figuresOf, SIZES, strayWords, targetsOf, tooSlow, wrongCopies, wrongRows, wrongTimes } from './measure.mjs'
 import { readRecord } from './record.mjs'
 import { openRun } from './report.mjs'
 import { Server } from './server.mjs'
@@ -154,6 +154,7 @@ async function bench({ size, fault }) {
       if (problems.length) throw new Failed(problems.join('; '))
     }
     await step('Every client has every message of its Group and nothing else', 'native clients', () => must(wrongCopies(run)))
+    await step("Every message was due when the plan says, and every time is possible", 'native clients', () => must(wrongTimes(run)))
     await step('The server stops, and its files hold the same messages', 'server record', async () => {
       await server.stop()
       for (const [group, [name, channel]] of groups.entries()) {

@@ -1,5 +1,6 @@
 # The people of a load run (docs/groups-bench.md, "Under load"): many native clients in one program. It is built against
 # the Spaces sources that `prepare` checks out at the pinned commit, and its lock file names the versions pinned there.
+# Its own test, here in this folder: cargo test --locked --target-dir ../../../native/spaces-client/target/cargo
 [package]
 name = "groups-load"
 version = "0.0.0"

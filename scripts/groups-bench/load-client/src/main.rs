@@ -4,7 +4,7 @@
 //!
 //! Group 0 is the busy one, Group 1 the quiet one, and the others send once at the end. In each, member 0 writes and
 //! members 1 to `people` listen.
-use spaces_client::{now, pin, Endpoint, Event, Subscription};
+use spaces_client::{now, pin, Endpoint, Error, Event, Subscription};
 use spaces_core::{wire::Message, Command, Id, PublicKey};
 use spaces_store::{GroupLimits, Service, SoftwareKey};
 use std::{
@@ -276,6 +276,18 @@ impl Listener {
     }
 }
 
+/// Whether the server refused somebody who is not in the Group, and said so. Any other error says nothing about that:
+/// a server that is busy or gone lets nobody in either.
+fn refused(answer: Result<(), Error>) -> Result<(), String> {
+    match answer {
+        Err(Error::Denied) => Ok(()),
+        Ok(()) => Err("a member of Group 1 was let into Group 0".into()),
+        Err(error) => Err(format!(
+            "a member of Group 1 was not refused in Group 0, the attempt failed: {error}"
+        )),
+    }
+}
+
 struct Sent {
     group: usize,
     id: Id,
@@ -420,9 +432,12 @@ fn run(options: &Options) {
             println!("connected {}", tasks.len());
         }
 
-        // Somebody of one Group is nobody in another.
-        if shared.server.open(&device(1, 1), list[0].id).await.is_ok() {
-            fail("a member of Group 1 was let into Group 0");
+        // Somebody of one Group is nobody in another. Everyone is connected, so the key and the Group are both good.
+        let stranger = device(1, 1);
+        let answer = shared.server.open(&stranger, list[0].id).await;
+        match refused(answer.map(|_| ())) {
+            Ok(()) => println!("refused: a member of Group 1 in Group 0"),
+            Err(problem) => fail(problem),
         }
 
         let second = Duration::from_secs(1);
@@ -599,5 +614,26 @@ fn main() {
         "make" => make(&Options(options)),
         "run" => run(&Options(options)),
         _ => fail("say make or run"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_denial_is_a_refusal() {
+        assert_eq!(refused(Err(Error::Denied)), Ok(()));
+        assert!(refused(Ok(())).unwrap_err().contains("was let into"));
+        for other in [
+            Error::Transport,
+            Error::Busy,
+            Error::Trust,
+            Error::Invalid,
+            Error::Limit,
+        ] {
+            let said = other.to_string();
+            assert!(refused(Err(other)).unwrap_err().ends_with(&said));
+        }
     }
 }

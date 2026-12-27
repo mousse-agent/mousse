@@ -134,7 +134,7 @@ There are 50 Groups with 100 listening members and one more who writes. Everybod
 | Part | Time | The busy Group | The quiet Group |
 |---|---|---|---|
 | Before | 2 min | Listens | One message a second |
-| Together | 30 min | 20 messages a second. After every hundredth, another member loses the connection for 80 ms and catches up: 359 times | One message a second. Half of them are due at the same moment as a busy one, the others 25 ms later |
+| Together | 30 min | 20 messages a second. After every hundredth, one member loses the connection for 80 ms and catches up. They take turns: 359 reconnects of 100 members | One message a second. Half of them are due at the same moment as a busy one, the others 25 ms later |
 | After | 2 min | Listens | One message a second |
 
 At the end each of the other 48 Groups gets one message. That makes 38,088 messages and 3,808,800 copies.
@@ -145,15 +145,16 @@ The server gets four processor cores and 8 GiB of addresses. The clients get fou
 
 - **Every copy arrives once, in order and in its Group.** Each client checks the number, sender and words of every message as it comes, and goes on listening for two seconds after the last. The first thing that is wrong ends the run. Afterwards the bench counts what all of them wrote down.
 - **The server's files hold the same.** The bench stops the server and reads them itself, as after every other run: each signature, sender, number and ID, also of the 100,000 earlier messages.
-- **A member of one Group is refused in another.**
+- **A member of one Group is refused in another.** The server has to say "access denied". Any other error, such as a busy or missing server, fails the run: it says nothing about who may come in.
+- **The measurement is the plan's.** The bench works out again when every message was due: the speed of the busy Group, where each part begins, and which quiet messages belong between two busy ones. It also refuses times that cannot be, such as a copy that arrived before it was sent or while its member was away. A run like that fails, and none of its figures counts for a target. A slow server does not look like this: it makes messages late, and never changes when they were due.
 - **95 of 100 messages reach everyone within 300 ms**, in the busy Group, the quiet one before, beside and after it, and the other Groups. A message's time runs from the moment it was due until the last of the 100 members has it, also when that member is just coming back. It does not start when the message was sent: a server that keeps its sender waiting would then look fast.
-- **The clients keep their schedule.** If a busy message starts more than a second late, the load was less than the run says.
+- **The clients keep their schedule.** If a busy or quiet message starts more than a second late, the load was less than the run says.
 
 If a target is missed, the run fails with status 1 and still reports every figure. The target is not changed to fit.
 
 ### What the report has
 
-- `figures`: for each Group and part, the time until everyone had a message and until the server confirmed it (the middle one, 95 and 99 of 100, and the slowest), how many messages and copies were late, and how late the clients began. `reconnects` tells how long members were away, and how often the one that came back was the last to have a message. `quietBesideBusy` compares quiet messages sent together with a busy one to those sent between two.
+- `figures`: for each Group and part, the time until everyone had a message and until the server confirmed it (the middle one, 95 and 99 of 100, and the slowest), how many messages and copies were late, and how late the clients began. `reconnects` tells how many devices came back and how often, how long they were away, and how often the one that came back was the last to have a message. `quietBesideBusy` compares quiet messages sent together with a busy one to those sent between two.
 - `resources`: the processor time, memory, threads and open files of the server and the clients, read every two seconds, and what other programs did on the server's cores meanwhile.
 - `targets`: every target of section 7 as `met`, `missed` or `not established`, and why.
 - `messages.jsonl` has the arrival of every copy, in microseconds after its message was due. `listeners.jsonl`, `rejoins.jsonl` and `resources.jsonl` have the rest. All figures come from these files.
