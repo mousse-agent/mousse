@@ -185,6 +185,22 @@
       ],
       "claimedAt": "2026-12-26T20:22:40.737Z",
       "expiresAt": "2026-12-27T04:22:40.737Z"
+    },
+    {
+      "task": "side-chat-tabs",
+      "session": "pc-0db3bc-36843a",
+      "machine": "pc-0db3bc",
+      "branch": "side-chat-tabs",
+      "paths": [
+        "src/renderer/components/sideChats",
+        "src/renderer/stores/sideChatsStore.ts",
+        "src/renderer/lib/surfaces.ts",
+        "src/renderer/components/MainViewTabs.tsx",
+        "src/renderer/components/MainViewPanel.tsx",
+        "src/renderer/components/OrchestratorChat.tsx"
+      ],
+      "claimedAt": "2026-12-27T19:44:30.743Z",
+      "expiresAt": "2026-12-27T21:44:30.743Z"
     }
   ]
 }
