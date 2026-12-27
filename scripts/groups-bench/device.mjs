@@ -65,26 +65,44 @@ export class NativeDevice {
     }
   }
 
-  /** Its only Group, with the ID this client gives it. */
-  async group() {
+  /** Its Groups, each with the ID this client gives it. */
+  async groups() {
+    const groups = []
     for (let cursor; ; ) {
       const page = await this.request('groups.list', cursor ? { cursor } : {})
-      if (page.groups.length) return page.groups[0]
-      if (!(cursor = page.next)) throw new Error('the native client lists no Group')
+      groups.push(...page.groups)
+      if (!(cursor = page.next)) return groups
     }
   }
-
-  async messages() {
-    const { groupId, channels } = await this.group()
-    const { members } = await this.request('groups.info', { groupId })
-    const { messages } = await this.request('groups.open', { groupId, channelId: channels[0].channelId })
-    const names = new Map(members.map((member) => [member.memberId, member.name]))
-    return messages.map((message) => ({ text: message.text, sender: names.get(message.memberId) }))
+  /** The one of that name, or without a name the first. */
+  async group(name) {
+    const group = (await this.groups()).find((one) => name === undefined || one.name === name)
+    if (!group) throw new Error(`the native client lists no Group${name ? ' ' + name : ''}`)
+    return group
   }
 
-  async write(text) {
-    const { groupId, channels } = await this.group()
-    await this.request('groups.send', { groupId, channelId: channels[0].channelId, clientMessageId: randomBytes(16).toString('hex'), text, mentions: [] })
+  /** Where to write and read: a channel of a Group, or #general of the first Group. */
+  async place({ group, channel = 'general' } = {}) {
+    const { groupId, channels } = await this.group(group)
+    const found = channels.find(({ name }) => name === channel)
+    if (!found) throw new Error(`the native client lists no #${channel}`)
+    return { groupId, channelId: found.channelId }
+  }
+
+  async messages(where) {
+    const { groupId, channelId } = await this.place(where)
+    const { members } = await this.request('groups.info', { groupId })
+    const { messages } = await this.request('groups.open', { groupId, channelId })
+    const names = new Map(members.map((member) => [member.memberId, member.name]))
+    return messages.map((message) => ({ id: message.messageId, text: message.text, sender: names.get(message.memberId) }))
+  }
+
+  async write(text, where) {
+    await this.send({ ...(await this.place(where)), clientMessageId: randomBytes(16).toString('hex'), text, mentions: [] })
+  }
+  /** Sends exactly this. Given again it is the same message, as an app does that got no answer. */
+  send(message) {
+    return this.request('groups.send', message)
   }
 
   async stop() {
@@ -109,14 +127,43 @@ export class NativeSeat {
   openApp() {
     this.client = new NativeDevice(this.options)
   }
-  openChannel() {
-    return this.client.group()
+  /** `group` and `channel`: where it reads and writes from now on. */
+  async openChannel(channel, group) {
+    this.where = { group, channel }
+    await this.client.place(this.where)
   }
   write(text) {
-    return this.client.write(text)
+    return this.client.write(text, this.where)
+  }
+  /**
+   * A message this client could not send. The client does nothing by itself, so the bench keeps the words with the ID of
+   * the first try, also while the client is closed, and sends them again when it is asked to. That is what an app around
+   * it has to do. It says nothing about what the phone app does.
+   */
+  async tryToWrite(text) {
+    await this.send({ ...(await this.client.place(this.where)), clientMessageId: randomBytes(16).toString('hex'), text, mentions: [] })
+  }
+  async send(message) {
+    this.unsent = undefined
+    await this.client.send(message).catch((error) => {
+      if (error.code !== 'unavailable') throw error
+      this.unsent = message
+    })
+  }
+  retry() {
+    return this.send(this.unsent)
   }
   transcript() {
-    return this.client.messages()
+    return this.client.messages(this.where)
+  }
+  async chat() {
+    const rows = await this.transcript()
+    const here = this.unsent && (await this.client.place(this.where))
+    if (!here || here.groupId !== this.unsent.groupId || here.channelId !== this.unsent.channelId) return rows
+    const { text } = this.unsent
+    const waiting = { waiting: true, says: 'no answer' }
+    // One row for it, also when the server has it. The words are enough to know it by: the bench never writes them twice.
+    return rows.some((row) => row.text === text) ? rows.map((row) => (row.text === text ? { ...row, ...waiting } : row)) : [...rows, { sender: 'Jo', text, ...waiting }]
   }
   async closeApp() {
     await this.client?.stop()
@@ -134,16 +181,24 @@ export async function askToJoin(device, { link, name }) {
   return { comparison, finish: () => device.request('groups.join.status', { operationId }) }
 }
 
-/** Tells a client which hosted Groups its person is in, as Plus lists them, and gives the one there is. */
+/** Tells a client which hosted Groups its person is in, as Plus lists them, and looks into each. */
 export async function findHosted(device, spaces) {
   await device.request('groups.hosted.sync', { spaces: spaces.map((space) => ({ spaceId: space.get(1).toString('hex'), state: space.get(2), epoch: 1, owned: space.get(3) === 'owner' })), complete: true })
-  // Its first look at the Group is what lets the device in.
-  await device.request('groups.info', { groupId: (await device.group()).groupId })
+  // Its first look at a Group is what lets the device in.
+  await device.group()
+  for (const { groupId } of await device.groups()) await device.request('groups.info', { groupId })
 }
 
-/** Adds the device of `added` to the person whose device `approver` is, as the apps' "Your devices" do. */
-export async function addDevice({ approver, added }) {
-  const { groupId, revision } = await approver.group()
+/** Makes a channel for everybody in the Group. */
+export async function makeChannel(device, { group, channel }) {
+  const { groupId } = await device.group(group)
+  const { revision, members } = await device.request('groups.info', { groupId })
+  await device.request('groups.channels.create', { groupId, opId: randomBytes(16).toString('hex'), expectedRevision: revision, name: channel, memberIds: members.map(({ memberId }) => memberId), botIds: [] })
+}
+
+/** Adds the device of `added` to the person whose device `approver` is, in one Group, as the apps' "Your devices" do. */
+export async function addDevice({ approver, added, group: name }) {
+  const { groupId, revision } = await approver.group(name)
   const { group, memberId } = await approver.request('groups.devices', { action: 'list', groupId })
   const ask = { action: 'add', operationId: randomBytes(16).toString('hex'), group, memberId }
   const pending = await added.request('groups.devices', ask)

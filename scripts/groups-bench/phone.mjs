@@ -8,7 +8,6 @@ import { announce, Failed, listens, Missing, own, plainEnv, portFree, run, sleep
 
 const APP = 'com.ryspa.mousse.client'
 const KEYS = 'com.ryspa.mousse.benchkeys'
-const KEY_ALIAS = 'groups-bench'
 /** Emulators on one computer at a time, everyone's counted. */
 const MOST = 3
 
@@ -48,6 +47,28 @@ export function readChat(nodes) {
     // The composer's own buttons come after the last message.
     text: words.filter((word) => word !== ':' && word !== 'Emoji').join('\n').replace(/^: /, '')
   }))
+}
+
+/**
+ * The same with the message that is not confirmed, if there is one, as a last row that is `waiting`, and what the app
+ * `says` of it. The app keeps at most one and shows it last: "You:" without the control before a delivered message.
+ */
+export function readWhole(nodes) {
+  const start = nodes.findIndex((node) => node.name === 'Messages')
+  const at = start < 0 ? -1 : nodes.findLastIndex((node, index) => index > start && /^You\s*:$/.test(node.name.trim()) && nodes[index - 1].name !== 'Select message')
+  if (at < 0) return readChat(nodes)
+  const end = nodes.findIndex((node, index) => index > at && node.kind === 'EditText')
+  if (end < 0) return undefined
+  const says = nodes.slice(at + 2, end).find((node) => /sent/.test(node.name))?.name
+  return [...readChat([...nodes.slice(0, at), ...nodes.slice(end)]), { sender: 'You', text: nodes[at + 1].name.trim(), waiting: true, says: says?.replace(/\s*·.*$/, '') }]
+}
+
+/** The control named `name` in the part of the list of Groups that is about `group`. */
+export function inGroup(nodes, group, name) {
+  const start = nodes.findIndex((node) => node.name === 'Group info for ' + group)
+  const rest = start < 0 ? [] : nodes.slice(start + 1)
+  const end = rest.findIndex((node) => node.name.startsWith('Group info for '))
+  return rest.slice(0, end < 0 ? undefined : end).find((node) => node.name === name && node.enabled)
 }
 
 /** A name that is reserved for never being one. */
@@ -236,25 +257,28 @@ export class Phone {
     await this.adb(['install', app], { timeout: 180_000 })
   }
 
-  /** A device key in the app's Keystore. Gives its public half. */
-  async makeKey(keys) {
+  /** A device key in the app's Keystore, under this name. Gives its public half. */
+  async makeKey(keys, alias) {
     await this.adb(['install', '-t', keys])
-    const said = await this.shell(`am instrument -w -r -e alias ${KEY_ALIAS} ${KEYS}/.MakeKey`)
+    const said = await this.shell(`am instrument -w -r -e alias ${alias} ${KEYS}/.MakeKey`)
     await this.adb(['uninstall', KEYS])
     const key = /publicKey=(04[0-9a-f]{128})/.exec(said)?.[1]
     if (!key) throw new Failed('the phone made no device key: ' + said.trim().split('\n').slice(-2).join(' '))
     return key
   }
 
-  /** The app's private Groups profile, as its enrollment will write it, and the way to the server's port. */
-  async provision({ server, profileId, group, publicKey }) {
+  /**
+   * The app's private Groups profile, as its enrollment will write it, and the way to the server's port, or to the one
+   * of a relay before it. `enrollments`: each Group's ID with the name and public half of the key for it.
+   */
+  async provision({ server, port = server.port, profileId, enrollments }) {
     const base64 = (value) => Buffer.from(value, 'hex').toString('base64')
     const profile = {
-      profileId, address: server.address, caDer: server.ca.toString('base64'), spkiSha256: base64(server.spki), serverPublicKey: base64(server.key),
-      enrollments: [{ groupId: group, devicePublicKey: base64(publicKey), keyAlias: KEY_ALIAS }]
+      profileId, address: `127.0.0.1:${port}`, caDer: server.ca.toString('base64'), spkiSha256: base64(server.spki), serverPublicKey: base64(server.key),
+      enrollments: enrollments.map(({ group, publicKey, alias }) => ({ groupId: group, devicePublicKey: base64(publicKey), keyAlias: alias }))
     }
     await this.adb(['shell', '-T', `run-as ${APP} sh -c 'umask 077; mkdir -p no_backup/mousse-groups; cat > no_backup/mousse-groups/profile.json'`], { input: JSON.stringify(profile) })
-    this.port = server.port
+    this.port = port
     await this.reach(this.port)
   }
 
@@ -349,15 +373,29 @@ export class Phone {
     })
   }
 
-  async openChannel(channel) {
-    await this.tap('Open Groups')
-    await this.tap('Open #' + channel)
-    await until('the channel opens on the phone', 30_000, () => this.transcript())
+  /** `group`: which one, when there are more. An open chat is left first. */
+  async openChannel(channel, group) {
+    if (!group) {
+      await this.tap('Open Groups')
+      await this.tap('Open #' + channel)
+      return until('the channel opens on the phone', 30_000, () => this.transcript())
+    }
+    // Each look at the screen decides anew what to touch, as the list of Groups is still coming in.
+    await until(`#${channel} of ${group} opens on the phone`, 40_000, async () => {
+      const screen = await this.screen()
+      const shown = (name) => screen.findLast((node) => node.name === name && node.enabled)
+      if (readChat(screen)) {
+        const above = screen.slice(0, screen.findIndex((node) => node.name === 'Messages')).map((node) => node.name)
+        if (above.includes('#' + channel) && above.includes(group)) return true
+      }
+      const next = inGroup(screen, group, 'Open #' + channel) ?? inGroup(screen, group, 'Expand ' + group) ?? shown('Back') ?? shown('Open Groups')
+      if (next) await this.touch(next)
+    }, 400)
   }
   /** Leaves the channel and opens it again: how a person on a private server sees what is new. */
-  async reopenChannel(channel) {
+  async reopenChannel(channel, group) {
     await this.tap('Back')
-    await this.tap('Open #' + channel)
+    await (group ? this.openChannel(channel, group) : this.tap('Open #' + channel))
   }
 
   async write(text) {
@@ -368,6 +406,16 @@ export class Phone {
     await this.shell(`input text '${text.replaceAll(' ', '%s')}'`)
     await until('the words are in the box', 10_000, async () => (await this.screen()).some((node) => node.kind === 'EditText' && node.name === text) || undefined)
     await this.tap('Send')
+  }
+  /** The same with a message that will not get through: the app says that by itself. */
+  tryToWrite(text) {
+    return this.write(text)
+  }
+  retry() {
+    return this.tap('Retry')
+  }
+  async chat() {
+    return readWhole(await this.screen())
   }
 
   async transcript() {

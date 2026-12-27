@@ -11,9 +11,11 @@ import { ManagedServer } from './managed.mjs'
 import { findSdk, Phone } from './phone.mjs'
 import { Plus } from './plus.mjs'
 import { readRecord } from './record.mjs'
+import { Relay } from './relay.mjs'
 import { conversation, FAULTS } from './scenario.mjs'
+import { interruptedSends, lostSends } from './sends.mjs'
 import { Server } from './server.mjs'
-import { outcome, session } from './session.mjs'
+import { outcome, session, summary } from './session.mjs'
 import { managedGroup, privateGroup } from './setup.mjs'
 
 /** A run that takes longer than this has hung somewhere no step noticed. */
@@ -43,12 +45,15 @@ async function prerequisites({ avd, managed }) {
   return { ...builds, sdk, avd: avd ?? avds[0] }
 }
 
-/** `managed`: against the managed server with the Plus stand-in, not a private one. */
-export function runBench({ fault, avd, managed = false }) {
-  const possible = Object.keys(FAULTS).filter((name) => FAULTS[name].on.includes(managed ? 'managed' : 'private'))
-  if (fault !== undefined && !possible.includes(fault)) throw new Missing(`--fault takes ${possible.join(' or ')} on a ${managed ? 'managed' : 'private'} server`)
+/**
+ * `managed`: against the managed server with the Plus stand-in, not a private one. `sends`: with interrupted sends and
+ * two Groups, not the conversation.
+ */
+export function runBench({ fault, avd, managed = false, sends = false }) {
+  const possible = Object.keys(FAULTS).filter((name) => FAULTS[name].on.includes(managed ? 'managed' : 'private') && !!FAULTS[name].sends === sends)
+  if (fault !== undefined && !possible.includes(fault)) throw new Missing(`--fault takes ${possible.join(' or ')} on a ${managed ? 'managed' : 'private'} server${sends ? ' with --sends' : ''}`)
   // From before the builds are checked until everything that uses them is gone.
-  return withBuilds('use', () => bench({ fault, avd, managed }))
+  return withBuilds('use', () => bench({ fault, avd, managed, sends }))
 }
 
 /** Who was in the run, and with what. A place without an app says so. */
@@ -92,7 +97,7 @@ export function checkPaths(paths) {
   if (problems.length) throw new Failed(problems.join('; '))
 }
 
-async function bench({ fault, avd, managed }) {
+async function bench({ fault, avd, managed, sends }) {
   const kind = managed ? 'managed' : 'private'
   const needs = await prerequisites({ avd, managed })
   const id = randomBytes(3).toString('hex')
@@ -109,14 +114,14 @@ async function bench({ fault, avd, managed }) {
   const logTo = (name) => (text) => (logs[name] += text)
 
   const report = {
-    version: 2, run: id, server: kind, result: 'failed', fault: fault ?? null, started: started.toISOString(), seconds: 0,
+    version: 4, run: id, server: kind, scenario: sends ? 'interrupted sends' : 'conversation', result: 'failed', fault: fault ?? null, started: started.toISOString(), seconds: 0,
     problem: null, messages: null,
     tested, android: { avd: needs.avd, version: null },
-    people: PEOPLE[kind], ...(managed && { connections: {}, paths: [] }),
+    people: PEOPLE[kind], ...(managed && { connections: {}, paths: [] }), ...(sends && { arrived: null, unmet: [], lostSends: [] }),
     steps: [], record: [], cleanedUp: false
   }
   const say = (line) => console.log(line)
-  say(`Groups bench ${id}, ${kind} server${fault ? `, with a fault: ${FAULTS[fault].what}` : ''}`)
+  say(`Groups bench ${id}, ${kind} server${sends ? ', interrupted sends' : ''}${fault ? `, with a fault: ${FAULTS[fault].what}` : ''}`)
 
   /** Runs one step and reports it: what it was, how it was seen, how long it took and what was there. */
   async function step(name, seenBy, act) {
@@ -147,7 +152,8 @@ async function bench({ fault, avd, managed }) {
   up.server = new (managed ? ManagedServer : Server)({ binary: needs.server, folder: place('server'), log: logTo('server') })
   up.desktop = new Desktop({ home: place('desktop'), log: logTo('desktop'), managed: managed && { client: needs.client, helper: needs.helper } })
   up.phone = new Phone({ sdk: needs.sdk, avd: needs.avd, run: id, home: place('phone'), log: logTo('emulator') })
-  const { server, desktop, phone, plus } = up
+  if (sends) up.ways = { desktop: new Relay({ device: 'desktop app', server: up.server }), jo: new Relay({ device: managed ? "Jo's native client" : 'phone app', server: up.server }) }
+  const { server, desktop, phone, plus, ways } = up
   let pictures = 0
   const picture = async (name, of = ['desktop', 'phone']) => {
     const file = (from) => join(out, `${pictures}-${name}-${from}.png`)
@@ -157,12 +163,15 @@ async function bench({ fault, avd, managed }) {
   }
 
   async function whole() {
-    const { group, jo, devices } = await (managed ? managedGroup : privateGroup)({ up, step, needs, place, fault, connections: report.connections, started: () => (report.android.version = phone.android) })
+    const { group, groups, jo, devices } = await (managed ? managedGroup : privateGroup)({ up, step, needs, place, fault, connections: report.connections, started: () => (report.android.version = phone.android) })
     const record = () => readRecord(server.data, group.group, group.general)
+    const shared = { server, desktop, jo, tablet: up.tablet, run: id, fault, step, picture }
     try {
-      report.messages = await conversation({ server, plus, desktop, jo, tablet: up.tablet, devices, run: id, fault, step, picture, record })
+      if (sends) ({ written: report.messages, arrived: report.arrived } = await interruptedSends({ ...shared, groups, ways, unmet: report.unmet }))
+      else report.messages = await conversation({ ...shared, plus, devices, record })
     } finally {
-      if (managed) report.paths = pathsOf({ plus, record: record(), members: server.devicesOf(group) })
+      if (sends) report.lostSends = lostSends(ways)
+      if (managed) report.paths = pathsOf({ plus, record: groups.flatMap(({ group, channels }) => Object.values(channels).flatMap((channel) => readRecord(server.data, group, channel))), members: groups.flatMap((one) => server.devicesOf(one)) })
     }
     if (managed) await step('Each app went the way the report says', 'server record', () => checkPaths(report.paths))
     const crashes = await phone.crashes()
@@ -180,6 +189,7 @@ async function bench({ fault, avd, managed }) {
       'the desktop app': () => desktop.stop(),
       'the emulator': () => phone.stop(),
       'the server': () => server.stop(),
+      ...Object.fromEntries(Object.values(ways ?? {}).map((way) => [`the relay of the ${way.device}`, () => way.stop()])),
       'the Plus stand-in': () => plus?.stop()
     }
   })
@@ -191,15 +201,14 @@ async function bench({ fault, avd, managed }) {
   } catch (failed) {
     trouble.push(`the run's folder ${basename(folder)} could not be removed (${failed.code})`)
   }
-  Object.assign(report, outcome({ error, trouble: trouble.map((text) => redact(text, folder)), fault: FAULTS[fault]?.what }))
+  Object.assign(report, outcome({ error, trouble: trouble.map((text) => redact(text, folder)), fault: FAULTS[fault]?.what, unmet: report.unmet }))
   report.problem &&= redact(report.problem, folder)
   report.seconds = Math.round((Date.now() - started) / 1000)
   for (const step of report.steps) if (step.problem) step.problem = redact(step.problem, folder)
   for (const [name, text] of Object.entries(logs)) if (text) appendFileSync(join(out, name + '.log'), redact(text, folder))
   writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n')
 
-  say(report.result === 'passed' ? `PASSED in ${report.seconds} s: ${report.messages} messages, each once, in order, under its sender` : `${report.result.toUpperCase()}: ${report.problem}`)
-  if (managed && report.result === 'passed') say("The phone app only signed in and found the Group. Jo's messages went through a native client, not through an app.")
+  for (const line of summary(report)) say(line)
   say(`Report: ${relative(process.cwd(), join(out, 'report.json'))}`)
   return { passed: 0, failed: 1, 'not run': 2 }[report.result]
 }

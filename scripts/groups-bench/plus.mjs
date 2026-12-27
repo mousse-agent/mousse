@@ -61,6 +61,8 @@ export class Plus {
     /** Every request over HTTP and every pass it gave, with the device that asked: what the report counts. */
     this.requests = []
     this.passes = []
+    /** The port at which a device finds the server, by the device's name, when a relay is in between. */
+    this.ports = new Map()
   }
 
   /** `server`: the managed server it is the parent of. */
@@ -251,7 +253,7 @@ export class Plus {
       creation: purpose === 'initialize' ? space.creation : undefined, invite: purpose === 'join' ? request.get(7) : undefined
     }
     this.passes.push({ to: name, over, purpose, deviceKey: deviceKey.toString('hex'), boot: pass.boot.toString('hex') })
-    return map({ 1: `wss://localhost:${this.server.port}`, 2: Buffer.from(this.server.key, 'hex'), 3: 1, 4: signPass({ issuer: this.issuer, ...pass }), 5: pass.expires })
+    return map({ 1: `wss://localhost:${this.ports.get(name) ?? this.server.port}`, 2: Buffer.from(this.server.key, 'hex'), 3: 1, 4: signPass({ issuer: this.issuer, ...pass }), 5: pass.expires })
   }
 
   /**
@@ -278,10 +280,10 @@ export class Plus {
     this.staleBoot = this.server.boot
   }
 
-  /** The one Group of the run, once its owner's device has begun it. */
-  group() {
+  /** The Group that is not among `known`, IDs in hex, once its owner's device has begun it. */
+  group(known = []) {
     return until('the Group begins on the managed server', 60_000, async () => {
-      for (const space of this.spaces.values()) if ((await this.stateOf(space)) === 'active') return space
+      for (const space of this.spaces.values()) if (!known.includes(space.id.toString('hex')) && (await this.stateOf(space)) === 'active') return space
     })
   }
 }

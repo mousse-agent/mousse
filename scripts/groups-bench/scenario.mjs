@@ -8,11 +8,28 @@ import { Failed, sleep, until } from './lib.mjs'
 
 export const GROUP = 'Tide bench'
 export const CHANNEL = 'general'
-/** Each with the kinds of server it is for. */
+/** Each with the kinds of server it is for. `sends`: it belongs to the scenario of interrupted sends (sends.mjs). */
 export const FAULTS = {
   'phone-cut-off': { what: 'the phone cannot reach the server when the first message is sent', on: ['private'] },
   'lost-history': { what: 'the server comes back with the files it had before the first message', on: ['private', 'managed'] },
-  'old-passes': { what: 'when the server starts again, Plus still gives passes for its earlier start', on: ['managed'] }
+  'old-passes': { what: 'when the server starts again, Plus still gives passes for its earlier start', on: ['managed'] },
+  'never-mended': { what: "the desktop's messages go on being lost when the bench takes the way for mended", on: ['private', 'managed'], sends: true },
+  'sent-twice': { what: 'words whose answer was lost are sent again as a new message', on: ['private', 'managed'], sends: true },
+  'other-group': { what: 'the words of a message for one Group are written in the other', on: ['private', 'managed'], sends: true }
+}
+
+/** Waits until `look` gives rows with which `wrong` finds no problem, then gives them. */
+export async function seen(where, ms, look, wrong) {
+  let rows
+  let problems
+  await until(where, ms, async () => {
+    rows = await look()
+    problems = rows ? wrong(rows) : ['no chat is open']
+    return problems.length ? undefined : true
+  }, 300).catch((error) => {
+    throw new Failed(problems?.length ? `${where}: ${problems.join('; ')}` : error.message)
+  })
+  return rows
 }
 
 /**
@@ -26,15 +43,10 @@ export async function conversation({ server, plus, desktop, jo, tablet, devices,
 
   /** Waits until a place shows exactly what was sent so far, then gives what it showed. */
   async function shows(where, ms, look) {
-    let rows
-    let problems
-    await until(where, ms, async () => {
-      rows = await look()
-      problems = rows ? differences(sent, rows) : ['no chat is open']
-      for (const row of rows ?? []) if (row.waiting || row.visible === false) problems.push(`${JSON.stringify(row.text)} is ${row.waiting ? 'not confirmed' : 'out of sight'}`)
-      return problems.length ? undefined : true
-    }, 300).catch((error) => {
-      throw new Failed(problems?.length ? `${where}: ${problems.join('; ')}` : error.message)
+    const rows = await seen(where, ms, look, (rows) => {
+      const problems = differences(sent, rows)
+      for (const row of rows) if (row.waiting || row.visible === false) problems.push(`${JSON.stringify(row.text)} is ${row.waiting ? 'not confirmed' : 'out of sight'}`)
+      return problems
     })
     return rows.map(({ sender, text }) => ({ sender, text }))
   }
