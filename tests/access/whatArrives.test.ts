@@ -10,6 +10,7 @@ import type { MousseMainService } from '../../src/mms/MousseMainService'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { botTag } from '../../src/shared/botLink'
 import type { NodeId } from '../../src/shared/net'
+import { DEFAULT_PERMISSION_MODE } from '../../src/shared/permissionMode'
 import { qualifyId } from '../../src/shared/threadRef'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { PI } from '../run/phase6Fixture'
@@ -102,13 +103,15 @@ describe('what arrives at a third computer', () => {
   afterEach(() => { for (const end of held.values()) end() })
   afterAll(async () => { await fabric.close() }, 60_000)
 
+  // Threads here are made listed (`started`): one found empty when the list is read again waits for a window's first
+  // message, which has to name the settings it shows.
   const heard = async (word: string): Promise<Told> => {
     await vi.waitFor(() => expect(told.has(word)).toBe(true), { timeout: 20_000 })
     return told.get(word)!
   }
 
   it('from a thread: the PC’s own message, and nothing of the laptop’s', async () => {
-    const [mine, theirs] = ['Mine', 'The laptop’s'].map((name) => pc.mms.threads.createThread(name).id) as [string, string]
+    const [mine, theirs] = ['Mine', 'The laptop’s'].map((name) => pc.mms.threads.createThread(name, undefined, undefined, { started: true }).id) as [string, string]
     for (const id of [mine, theirs]) pc.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
     await laptop.dispatch('orchestrator.send', { threadId: qualifyId(pcOnLaptop, theirs), content: 'tell-lap1 the thread', mode: 'agent', clientRequestId: `send-${++n}` })
     expect((await heard('tell-lap1')).text).toContain(CAME)
@@ -125,7 +128,7 @@ describe('what arrives at a third computer', () => {
   }, 60_000)
 
   it('from a thread the PC’s started on the laptop: its question, whose answer goes back; from one opened there: nothing', async () => {
-    const mine = pc.mms.threads.createThread('Starts one').id
+    const mine = pc.mms.threads.createThread('Starts one', undefined, undefined, { started: true }).id
     pc.mms.threads.updateThreadMeta(mine, { permissionMode: 'full' })
     await pc.dispatch('orchestrator.send', { threadId: mine, content: 'tell-start', mode: 'agent', clientRequestId: `send-${++n}` })
     expect(JSON.parse((await heard('tell-start')).text)).toMatchObject({ firstMessage: 'sent' })
@@ -136,7 +139,7 @@ describe('what arrives at a third computer', () => {
     expect(pc.mms.runEngine.listRuns(mine, { limit: 5 }).map((run) => run.starter)).toEqual(['local', 'local'])
 
     // The laptop's own thread, and its own turn in the thread the PC's started.
-    const theirs = laptop.mms.threads.createThread('Its own').id
+    const theirs = laptop.mms.threads.createThread('Its own', undefined, undefined, { started: true }).id
     const started = laptop.mms.threads.listAllThreads().find((thread) => thread.name === 'On the laptop')!.id
     for (const [threadId, word] of [[theirs, 'tell-ask2'], [started, 'tell-ask3']] as const) {
       await laptop.dispatch('orchestrator.send', { threadId, content: word, mode: 'agent', clientRequestId: `send-${++n}` })
@@ -153,8 +156,9 @@ describe('what arrives at a third computer', () => {
     const there = qualifyId(macOnPc, mac.mms.threads.listAllThreads().find((one) => one.name === 'By hand')!.id)
     expect(thread.id).toBe(there)
     pcThread = pc.mms.threads.createThread('Written to').id
-    const say = (content: string) => pc.dispatch('orchestrator.send', { threadId: there, content, mode: 'agent', clientRequestId: `send-${++n}` })
-    await say('tell-mac1')
+    const say = (content: string, shown = {}) => pc.dispatch('orchestrator.send', { threadId: there, content, mode: 'agent', clientRequestId: `send-${++n}`, ...shown })
+    // Its first message names the mode the window shows, as a window's does.
+    await say('tell-mac1', { expect: { permissionMode: thread.permissionMode ?? DEFAULT_PERMISSION_MODE } })
     const { text } = await heard('tell-mac1')
     expect(text).toContain('This thread was opened by hand from pc computer, so no thread there started it. If you need one there, message it with thread_send.')
     await say('tell-mac2')

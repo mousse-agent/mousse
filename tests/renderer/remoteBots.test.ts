@@ -9,6 +9,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChatMessage, BotSummary } from '../../src/shared/bots/personal/chat'
 import { plainCards, type BotChatCard } from '../../src/shared/bots/personal/cards'
+import { resetBotFileImages } from '../../src/renderer/components/bots/fileImageCache'
+import { resetRemotePictures } from '../../src/renderer/lib/remotePictures'
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
 import { startDragOut } from '../../src/renderer/lib/fileDragOut'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
@@ -96,9 +98,13 @@ beforeEach(() => {
 
 afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount())
   host.remove()
+  // A picture that could not be read is tried again after a wait, which would read through the next test's files.
+  await settle()
+  resetBotFileImages()
+  resetRemotePictures()
   vi.restoreAllMocks()
   setBotsClient(null)
   clearBotLiveReplies()
@@ -1503,9 +1509,7 @@ describe('a picture a bot of another computer names in its words by its full pat
   const picture = () => host.querySelector<HTMLImageElement>('.bot-reply-media img')
   let readAsset: ReturnType<typeof vi.fn>
 
-  beforeEach(async () => {
-    const { resetRemotePictures } = await import('../../src/renderer/lib/remotePictures')
-    resetRemotePictures()
+  beforeEach(() => {
     readAsset = vi.fn(async () => ({ data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png', size: 4 }))
     installPreload(fake, { fs: { readAsset, assetStamp: vi.fn(async () => ({ size: 4, mtimeMs: 1 })) } })
   })

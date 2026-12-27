@@ -50,6 +50,17 @@ async function main() {
     const { x, y } = await execute<{ x: number; y: number }>('qa.middle()')
     await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY })
   }
+  /**
+   * Turns the wheel while the chat scrolls smoothly after `start`, and returns where the chat was as the wheel reached
+   * it: it goes on scrolling between any look from here and the wheel's arrival.
+   */
+  const wheelOnTheWay = async (deltaY: number, start: () => Promise<unknown>) => {
+    const moves = execute('qa.moves()')
+    await start()
+    await moves
+    await wheel(deltaY)
+    return execute<View>('qa.wheeled()')
+  }
   try {
     // Motion on, against the test app's reduced motion, so Go to latest and a landing scroll smoothly over frames.
     await window.loadURL(`http://127.0.0.1:${(server.address() as { port: number }).port}`)
@@ -90,12 +101,9 @@ async function main() {
     const foldedLater = await execute<{ same: boolean; top: number | null }>('qa.posted()')
 
     // Go to latest scrolls smoothly; a wheel turn on the way stops it where the reader is, and it stays there.
-await execute('qa.scroll(1500)')
+    await execute('qa.scroll(1500)')
     await settle()
-        await click('.bot-jump')
-    await execute('qa.frames(2)')
-    const heading = await view()
-    await wheel(-200)
+    const heading = await wheelOnTheWay(-200, () => click('.bot-jump'))
     await settle()
     await delay(400)
     const stoppedEnd = await view()
@@ -114,11 +122,7 @@ await execute('qa.scroll(1500)')
     const both = await view()
 
     // A landing on a message far below: a wheel turn while it scrolls there stops it, and the message is not lit.
-    await execute('qa.open("m158")')
-    const startTop = both.top
-    for (let index = 0; index < 60 && (await view()).top === startTop; index++) await execute('qa.frames(1)')
-    const jumping = await view()
-    await wheel(-200)
+    const jumping = await wheelOnTheWay(-200, () => execute('qa.open("m158")'))
     // Whether it lit at any moment after the wheel.
     let lit = false
     for (let index = 0; index < 90; index++) {
