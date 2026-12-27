@@ -1,5 +1,4 @@
 import { createContext, useContext, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from "react";
-import { botFileImageUrl, useFileImage } from "../../../components/bots/BotImages";
 import { botImageSource, fileNameOf } from "../../../components/bots/imageSources";
 import { safeMarkdownUrl } from "../../../utils/chatLinks";
 import { isQualifiedId, parseQualifiedId } from "../../../../shared/threadRef";
@@ -20,9 +19,9 @@ export const TranscriptThread = createContext<string | null>(null);
 export const ReplyImageMessage = createContext<string | null>(null);
 
 /**
- * Images in a thread's reply. An image file written as a full path or a `file:` URL shows from wherever it is: in a
- * thread of this computer it is read through the Files panel's preview path (`fs.readAsset`); in a thread of another
- * computer that computer reads it, for the reply that shows it (`thread.replyImage`). Only PNG, JPEG, GIF and WebP
+ * Images in a thread's reply. An image file written as a full path or a `file:` URL shows from wherever it is: the
+ * thread's computer, this one or another, reads it for the reply that shows it (`thread.replyImage`), from the copy it
+ * kept with the thread, else where the file is. Only PNG, JPEG, GIF and WebP
  * become a picture, never SVG. A `data:` image of those types shows as it is. A picture from the web (`https:`) is
  * fetched and kept by the thread's computer, for the reply that shows it (`thread.replyImage` again), never by the
  * window; an `http:` one shows as a link. Anything else shows its alt text, marked as not shown.
@@ -32,8 +31,7 @@ export function ThreadMarkdownImage({ src, alt }: { src?: string; alt?: string }
   const messageId = useContext(ReplyImageMessage);
   const source = botImageSource(src);
   if (source.kind === "file") {
-    if (!isQualifiedId(threadId)) return <ThreadFileImage path={source.path} alt={alt} />;
-    if (src && messageId) return <RemoteReplyImage threadId={threadId} messageId={messageId} src={src} path={source.path} alt={alt} />;
+    if (src && threadId && messageId) return <ReplyFileImage threadId={threadId} messageId={messageId} src={src} path={source.path} alt={alt} />;
     return <PictureNotShown label={alt?.trim() || fileNameOf(source.path)} title={source.path} />;
   }
   if (source.kind === "data") return <MessageImage src={source.url} alt={alt} />;
@@ -117,24 +115,8 @@ function ThreadWebImage({ threadId, messageId, src, alt }: { threadId: string; m
   return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
 }
 
-/** An image file of this computer a reply shows: read once near the view; its box says it is coming until then. */
-function ThreadFileImage({ path, alt }: { path: string; alt?: string }) {
-  const [box, setBox] = useState<HTMLElement | null>(null);
-  const near = useNearViewport(box);
-  const frame = usePictureFrame(`file:${path}`);
-  const image = useFileImage(path, near);
-  const label = alt?.trim() || fileNameOf(path);
-  // Bytes that don't draw say so in the same box.
-  const [brokenUrl, setBrokenUrl] = useState<string>();
-  if (image?.url && brokenUrl !== image.url) {
-    return <PictureFrame state="shown" style={frame.style} label={label}><MessageImage framed src={image.url} alt={label} title={path} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
-  }
-  if (image?.failed || image?.url) return <PictureFrame state="failed" style={frame.style} label={label}><PictureNotShown label={label} title={path} /></PictureFrame>;
-  return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
-}
-
 /**
- * Why a picture file of another computer's thread can't be shown, in a few words. One over the most that computer hands
+ * Why a picture file a reply shows can't be shown, in a few words. One over the most that computer hands
  * over says so and where it can be seen. An update says which Mousse is too old: that computer's (it can't hand over a
  * picture the reply shows in HTML, or was cut off for its version), or this one's; "Update needed" when that is not known.
  */
@@ -146,10 +128,10 @@ function replyPictureFailureLine(reason: PictureFailure, computer: string): stri
 }
 
 /**
- * An image file of another computer's thread a reply shows: read from there once near the view. Its box is watched in
+ * An image file a reply shows: read from the thread's computer once near the view. Its box is watched in
  * every state, so a shown picture is checked again each time it comes back into view (`useReplyImage`).
  */
-function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: string; messageId: string; src: string; path: string; alt?: string }) {
+function ReplyFileImage({ threadId, messageId, src, path, alt }: { threadId: string; messageId: string; src: string; path: string; alt?: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const near = useNearViewport(box);
   // In view itself, no margin, leaving and coming back: a picture scrolled just out of view and back is checked again.
@@ -173,14 +155,13 @@ function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: s
 export const THREAD_IMAGES: MarkdownImages = { Image: ThreadMarkdownImage };
 
 /**
- * What an image's `src` in a reply opens as in the thread's preview: a file's picture once read, else the URL. A
- * picture of another computer's thread is found by the reply that shows it.
+ * What an image's `src` in a reply opens as in the thread's preview: a file's picture once read, else the URL. A file
+ * is found by the reply that shows it.
  */
 export function threadImageUrl(src: string, messageId?: string, threadId?: string | null): string | null | undefined {
   const source = botImageSource(src);
   if (source.kind === "file") {
-    if (!isQualifiedId(threadId)) return botFileImageUrl(source.path);
-    return messageId ? replyImageUrl(threadId, messageId, src) : undefined;
+    return messageId && threadId ? replyImageUrl(threadId, messageId, src) : undefined;
   }
   if (source.kind === "data") return source.url;
   // A picture from the web opens as the bytes its thread's computer handed over, once they are here.

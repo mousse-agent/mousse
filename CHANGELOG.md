@@ -731,6 +731,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings, Devices: the devices on your Mousse ID have their own row again, and going from one device to another moves smoothly again.
 - A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
 - What another device may do on your computer is now one setting for each device: Off, Read-only or Full, on its card in Settings, Devices. Read-only can be limited to the projects you tick. Devices you have keep what they have, and a new one starts at Off until you pick, also on your Mousse ID.
+- A picture an agent shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

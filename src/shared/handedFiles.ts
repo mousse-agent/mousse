@@ -17,9 +17,11 @@ export const HANDED_FILE_LARGE_PIECE_BYTES = 1024 * 1024
 /** What a handed file is, from its first bytes and then its extension: the chip's icon. */
 export type HandedFileType = 'image' | 'pdf' | 'text' | 'document' | 'other'
 
-export interface HandedFile {
-  /** `hf_<uuid>`, unique in its thread. */
-  id: string
+/**
+ * A file of a reply as it was when the reply was written: one its agent handed over (`HandedFile`), or a picture the
+ * reply shows by its path (`ChatMessage.shownPictures`). `handedFiles/read.ts` reads both.
+ */
+export interface FileRecord {
   /** What the chip reads: the file's name, or a short label the model gave. */
   name: string
   /** The full path on the computer that ran the turn. */
@@ -27,8 +29,6 @@ export interface HandedFile {
   size: number
   /** With `size`, what tells a later read that the file changed, and so to read the kept copy. */
   modifiedAt: string
-  type: HandedFileType
-  caption?: string
   /**
    * Where `path` led when it was handed, every link followed. A later read refuses the path once it leads elsewhere
    * (a link put in its place, or in place of a folder on the way). Absent on records written before it was kept.
@@ -41,6 +41,13 @@ export interface HandedFile {
   kept?: string
   /** The person's own last save of the file at `path`, through Mousse: read there while it is that version. */
   edited?: { size: number; modifiedAt: string }
+}
+
+export interface HandedFile extends FileRecord {
+  /** `hf_<uuid>`, unique in its thread. */
+  id: string
+  type: HandedFileType
+  caption?: string
 }
 
 /** Where in a thread's own folder the copies of files its agent handed over are, one folder per content. */
@@ -105,22 +112,33 @@ export function handedFileType(name: string, head: Uint8Array): HandedFileType {
 
 const TYPES: readonly HandedFileType[] = ['image', 'pdf', 'text', 'document', 'other']
 
-/** One handed file as stored, or undefined for anything else (a reply written by an older or damaged store). */
-function asHandedFile(value: unknown): HandedFile | undefined {
+/** One record as stored, or undefined for anything else (a reply written by an older or damaged store). */
+function asFileRecord(value: unknown): FileRecord | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const file = value as Record<string, unknown>
-  if (typeof file.id !== 'string' || typeof file.name !== 'string' || !file.name || typeof file.path !== 'string' || !file.path) return undefined
+  if (typeof file.name !== 'string' || !file.name || typeof file.path !== 'string' || !file.path) return undefined
   if (typeof file.size !== 'number' || !Number.isFinite(file.size) || file.size < 0 || typeof file.modifiedAt !== 'string') return undefined
   const edited = file.edited as HandedFile['edited'] | null
-  const type = TYPES.includes(file.type as HandedFileType) ? (file.type as HandedFileType) : 'other'
   return {
-    id: file.id, name: file.name, path: file.path, size: file.size, modifiedAt: file.modifiedAt, type,
-    ...(typeof file.caption === 'string' && file.caption ? { caption: file.caption } : {}),
+    name: file.name, path: file.path, size: file.size, modifiedAt: file.modifiedAt,
     ...(typeof file.realPath === 'string' && file.realPath ? { realPath: file.realPath } : {}),
     ...(typeof file.kept === 'string' && KEPT.test(file.kept) ? { kept: file.kept } : {}),
     ...(typeof edited?.size === 'number' && typeof edited.modifiedAt === 'string' ? { edited: { size: edited.size, modifiedAt: edited.modifiedAt } } : {})
   }
 }
+
+function asHandedFile(value: unknown): HandedFile | undefined {
+  const record = asFileRecord(value)
+  const file = value as Record<string, unknown>
+  if (!record || typeof file.id !== 'string') return undefined
+  return {
+    id: file.id, ...record, type: TYPES.includes(file.type as HandedFileType) ? (file.type as HandedFileType) : 'other',
+    ...(typeof file.caption === 'string' && file.caption ? { caption: file.caption } : {})
+  }
+}
+
+/** The pictures kept with a reply (`ChatMessage.shownPictures`), each well-formed one. */
+export const shownPicturesOf = (value: unknown): FileRecord[] => (Array.isArray(value) ? value.flatMap((item) => asFileRecord(item) ?? []) : [])
 
 /** The handed files of a reply as the window shows them: each well-formed one, at most `MAX_HANDED_FILES`. */
 export function handedFilesOf(value: unknown): HandedFile[] {

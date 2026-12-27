@@ -1,7 +1,7 @@
 import { lstat, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import { FILES_REMOVED_MARK, fileRemovedText } from '../../shared/bridge/threadFiles'
-import { handedFileGoneText, HANDED_FILE_LARGE_PIECE_BYTES, HANDED_FILE_PREVIEW_BYTES, SHOWN_FILES_FOLDER, type HandedFile, type HandedFileNow } from '../../shared/handedFiles'
+import { handedFileGoneText, HANDED_FILE_LARGE_PIECE_BYTES, HANDED_FILE_PREVIEW_BYTES, SHOWN_FILES_FOLDER, type FileRecord, type HandedFile, type HandedFileNow } from '../../shared/handedFiles'
 import { sniffImage } from '../bridge/remote/botFiles'
 import type { PathGuard } from '../files/pathGuard'
 import { PathContainmentError } from '../files/realPath'
@@ -9,7 +9,8 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 import { keptFile, openPlain } from '../threadFiles/keepCopy'
 
 /**
- * Reading a file a reply hands the person (`thread.handedFile`, docs/plans/handed-files.md), only by its record. The file
+ * Reading a file a reply hands the person (`thread.handedFile`, docs/plans/handed-files.md), or a picture it shows by its
+ * path (`thread.replyImage`), only by its record. The file
  * is read where it was handed while it is unchanged there, but for the person's own saves; once it changed, is gone, or
  * its path leads elsewhere (`realPath`), the copy kept with the thread is read instead. One with no copy is read as it is
  * now, or said to be gone.
@@ -27,15 +28,15 @@ export interface HandedFilePiece {
 }
 
 /** Whether the copy of a file that is gone was removed to free space (`archivedFiles.ts`). */
-const wasRemoved = async (file: HandedFile, threadDir: string): Promise<boolean> =>
+const wasRemoved = async (file: FileRecord, threadDir: string): Promise<boolean> =>
   Boolean(file.kept && await keptFile(threadDir, [SHOWN_FILES_FOLDER, FILES_REMOVED_MARK]))
 
-const gone = async (file: HandedFile, threadDir: string): Promise<DomainRpcError> => await wasRemoved(file, threadDir)
+const gone = async (file: FileRecord, threadDir: string): Promise<DomainRpcError> => await wasRemoved(file, threadDir)
   ? new DomainRpcError('file_gone', fileRemovedText(file.name), { reason: 'removed' })
   : new DomainRpcError('file_gone', handedFileGoneText(`${file.name} is no longer there.`, file.size), { reason: 'gone' })
 
 /** Where the record's path leads now, when that is still where it led when the file was handed. */
-async function located(file: HandedFile): Promise<string | undefined> {
+async function located(file: FileRecord): Promise<string | undefined> {
   let real: string
   try {
     real = await realpath(file.path)
@@ -46,7 +47,7 @@ async function located(file: HandedFile): Promise<string | undefined> {
 }
 
 /** Whether the file is still a version of the record: the one handed over, or the person's own last save. */
-const unchanged = (file: HandedFile, size: number, mtime: Date): boolean =>
+const unchanged = (file: FileRecord, size: number, mtime: Date): boolean =>
   [file, file.edited].some((version) => version?.size === size && version.modifiedAt === mtime.toISOString())
 
 /**
@@ -108,7 +109,7 @@ async function openCopy(threadDir: string, kept: string): Promise<OpenedFile | u
  * `threadDir` is the thread's own folder. For a call from another computer (`guard`), a file in a place that computer may
  * never read is refused, whatever is there and wherever the path leads; such a file has no copy either.
  */
-async function openHanded(file: HandedFile, threadDir: string, guard?: PathGuard): Promise<OpenedFile | undefined> {
+async function openHanded(file: FileRecord, threadDir: string, guard?: PathGuard): Promise<OpenedFile | undefined> {
   const refused = protectedFrom(guard, file.path)
   if (refused) throw refused
   const real = await located(file)
@@ -148,7 +149,7 @@ const isPdf = (head: Buffer): boolean => head.subarray(0, 5).toString('latin1') 
  * another computer, refuses what that computer may not read even so (`openHanded`), and a record from before `realPath`
  * was kept, whose path can't be told from one a link now leads elsewhere.
  */
-export async function readHandedFilePiece(file: HandedFile, threadDir: string, offset: number, length: number, guard?: PathGuard): Promise<HandedFilePiece> {
+export async function readHandedFilePiece(file: FileRecord, threadDir: string, offset: number, length: number, guard?: PathGuard): Promise<HandedFilePiece> {
   if (guard && !file.realPath)
     throw new DomainRpcError('file_refused', `${file.name} was handed over before Mousse kept where its path leads, so it opens only on its own computer.`, { reason: 'unchecked' })
   const opened = await openHanded(file, threadDir, guard)
