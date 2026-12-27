@@ -33,6 +33,20 @@
       "expiresAt": "2026-12-27T10:35:28.216Z"
     },
     {
+      "task": "groups-send-faults",
+      "session": "pc-0db3bc-778ad9",
+      "machine": "pc-0db3bc",
+      "branch": "groups-send-faults",
+      "paths": [
+        "scripts/groups-bench",
+        "scripts/groups-bench.mjs",
+        "tests/groupsBench.test.ts",
+        "docs/groups-bench.md"
+      ],
+      "claimedAt": "2026-12-27T10:07:03.932Z",
+      "expiresAt": "2026-12-27T12:07:03.932Z"
+    },
+    {
       "task": "issue-4264-single-group-row",
       "session": "pc-0db3bc-9c8f45",
       "machine": "pc-0db3bc",
