@@ -156,6 +156,35 @@ it.each(rows)('one %s goes to no model without Groups, crashed: %s, and the botâ
   expect([f.store.activation(turn.id)!.status, askedOf('canary-asked')]).toEqual([after, after === 'done' ? 1 : 0])
 })
 
+// Two saved mentions wait behind the first. While held, they leave room for a personal message.
+// If they count again after a restart, the queue is over its limit before the next message even arrives.
+it.each([false, true])('keeps a personal message accepted with Groups off and refuses only the next one, preview restored: %s', async (restore) => {
+  await states['waiting for its place']()
+  await mention('another-word', '3')
+  await flush()
+  build.groups = false
+  await f.restart({ crashed: true })
+  f.host.maxQueuedActivations = 1
+  await early()
+  await flush()
+  f.clock.now += 1000
+  await send('node-1', 'accepted-word', hex('6'))
+  await flush()
+  const accepted = () => f.store.listActivations(bot).find((row) => row.idempotencyKey.endsWith(hex('6')))
+  expect(accepted()?.status).toBe('queued')
+
+  if (restore) {
+    build.groups = true
+    await f.restart({ crashed: true })
+  }
+  f.clock.now += 1000
+  await f.bots.service.chatSend({ botId: bot, text: 'over-ceiling', clientRequestId: 'extra' })
+  expect(f.store.activationByKey('chat:extra')).toMatchObject({ status: 'cancelled', endReason: 'queue_full' })
+  await drain()
+  expect(askedOf('accepted-word')).toBe(1)
+  expect(groupTurns().filter((row) => row.endReason === 'queue_full')).toHaveLength(0)
+})
+
 it('takes no mention without Groups, and writes nothing of it', async () => {
   build.groups = false
   await expect(mention('canary-asked', '1')).rejects.toMatchObject({ code: 'groups_off' })
@@ -269,6 +298,9 @@ it.each((['queued', 'running', 'failed'] as const).flatMap((status) => [[status,
   build.groups = groups
   await f.restart({ crashed: true })
   await resume()
+  // A queued copy must leave the last place free even with Groups on.
+  f.host.maxQueuedActivations = 1
+  f.clock.now += 1000
   await send('node-1', 'paired-word', hex('6'))
   await flush()
   await drain()
