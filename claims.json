@@ -82,6 +82,27 @@
       "expiresAt": "2026-12-27T21:27:44.522Z"
     },
     {
+      "task": "groups-join-continuity",
+      "session": "pc-0db3bc-b9d286",
+      "machine": "pc-0db3bc",
+      "branch": "groups-join-continuity",
+      "paths": [
+        "src/renderer/components/groups/GroupJoinDialog.tsx",
+        "src/renderer/components/groups/CreateOrJoinDialog.tsx",
+        "src/renderer/components/groups/useGroupJoin.ts",
+        "src/renderer/stores/chatGroupJoin.ts",
+        "src/renderer/stores/groupsNetworking.ts",
+        "src/renderer/stores/groupsStore.ts",
+        "src/renderer/stores/profileGroups.ts",
+        "src/renderer/stores/hostedGroupCreation.ts",
+        "tests/renderer/hostedGroupCreation.test.ts",
+        "tests/renderer/chatGroupsPort.test.ts",
+        "CHANGELOG.md"
+      ],
+      "claimedAt": "2026-12-27T19:28:21.264Z",
+      "expiresAt": "2026-12-27T21:28:21.264Z"
+    },
+    {
       "task": "groups-nightly-bots",
       "session": "pc-0db3bc-21a8ff",
       "machine": "pc-0db3bc",
