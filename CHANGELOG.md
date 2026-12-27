@@ -707,6 +707,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A profile you just made now opens with a new chat of its own. Before, it said "Could not load workspace" until you clicked Retry.
 - With a bot's Sandbox on, Blocked, Public web and Direct now all work whichever provider the bot runs on, on Linux and macOS. Before, a bot on Antigravity could run no commands, and some choices did nothing on the others. When a command fails because the network is Blocked, the bot says it is your setting and where to change it.
 - Mousse now starts faster after an update or a restart when you have long bot chats.
+- The message box is ready for your next message as soon as a reply ends. Before, it kept Stop and "Sends after this reply" for 8 more seconds.
 - When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 - Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
 - You can have many more threads, terminals and web pages of another computer open at once, and a thread you open no longer waits behind pictures that are still loading. Before, after about a dozen threads with a terminal the next one stayed empty.
