@@ -189,9 +189,9 @@ describe('private desktop handlers', () => {
       attempts++
       throw new Error(send.text)
     }
-    const result = handlers['groups.private.send'](send)
-    await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
-    await expect(result).rejects.not.toThrow(send.text)
+    const result = await handlers['groups.private.send'](send).catch((error: unknown) => error)
+    expect(result).toMatchObject({ code: 'cannot_check' })
+    expect(String(result).includes(send.text)).toBe(false)
     expect(attempts).toBe(1)
   })
 
