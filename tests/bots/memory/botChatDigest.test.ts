@@ -237,6 +237,24 @@ describe('the standing constraints in force', () => {
     for (const query of ['Park Row', 'locker green']) expect(fx.store.search('ada', { query })[0]).toMatchObject({ kind: 'chat digest' })
   })
 
+  it('a digest written again from constraints a second forget takes back meanwhile is not kept', async () => {
+    const { fx, calls, fold, turn, settle, summary } = chat()
+    const { first } = await fold('- Ring only after lunch.')
+    await fold('Could not tell.')
+    const later = first + 2
+    fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
+    await turn('w1')
+    await calls.at(-1)!.answer(answer('Again', { constraint: 'Ring only after lunch.' }))
+    await settle('w1')
+    await turn('w2')
+    expect(calls.at(-1)!.prompt).toContain('Ring only after lunch.')
+    fx.store.forget('ada', { refs: [`j${later}`], by: 'owner_ui' })
+    await calls.at(-1)!.answer(answer('Again too', { constraint: 'Call during the afternoon only.' }))
+    expect(summary()!.digests!.map((digest) => digest.stale)).toEqual([true, true])
+    expect(fx.store.search('ada', { query: 'afternoon' })).toEqual([])
+    await settle('w2')
+  })
+
   it('are found again after a forget reaches several digests: the oldest is written again first, and each carries them on', async () => {
     const { fx, calls, size, fold, read, everywhere, turn, settle } = chat()
     const refs: string[] = []

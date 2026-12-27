@@ -1043,12 +1043,15 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // An older build's digest may span more than one call reads: its range stays, and it says which rows were left out.
     const left = rows[read.rows.length]
     const unread = [read.unread, left && `j${left.seq}–j${target.throughSeq}`].filter(Boolean).join(', ')
-    const prompt = digestPrompt({ transcript: read.text, carried: digestConstraints(digests[index - 1]?.text, store.hiding(botId)), from: dayLabel(target.firstAt, zone()), to: dayLabel(target.lastAt, zone()) })
+    const carriedInto = (all: readonly ChatDigest[]) => digestConstraints(all[all.findIndex((digest) => digest.id === target.id) - 1]?.text, store.hiding(botId))
+    const carried = carriedInto(digests)
+    const prompt = digestPrompt({ transcript: read.text, carried, from: dayLabel(target.firstAt, zone()), to: dayLabel(target.lastAt, zone()) })
     call(botId, selection, prompt, (parsed) => store.write(() => {
       const state = summary(botId)
       const current = state?.digests?.find((digest) => digest.id === target.id)
-      // Its rows changed again meanwhile (another forget): it stays stale and is written again later.
+      // Its rows, or the constraints it goes on from, changed again meanwhile (another forget): it stays stale and is written again later.
       if (!parsed || !state || !current?.stale || chatFingerprint(store.digestRows(botId, target)) !== fingerprint) return
+      if (carriedInto(state.digests ?? []).join('\n') !== carried.join('\n')) return
       const { stale: _stale, seq: replaced, ...rest } = current
       const digest: Omit<ChatDigest, 'seq'> = { ...rest, fingerprint, headline: parsed.headline, text: parsed.text, ...(unread ? { unread } : {}) }
       const seq = journalDigest(botId, digest, replaced)

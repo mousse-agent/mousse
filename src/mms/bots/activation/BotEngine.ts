@@ -3480,8 +3480,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const home = row.threadId
     // From the requests, not the runs: a frequent schedule would push the workers out, and make each chat turn slower.
     return this.store.all(
-      // Newest first by row, never through an index: it stops at the sixth however many requests there were.
-      'SELECT work_id FROM bot_owner_ask_launches NOT INDEXED WHERE bot_id = ? AND work_id IS NOT NULL ORDER BY rowid DESC LIMIT 6', row.botId
+      // By row, not `created_at`: the index alone answers it, without reading each request.
+      'SELECT work_id FROM bot_owner_ask_launches WHERE bot_id = ? AND work_id IS NOT NULL ORDER BY rowid DESC LIMIT 6', row.botId
     ).flatMap(({ work_id }) => {
       const prior = this.store.activation(String(work_id))
       if (!prior?.selection || prior.trigger.starter !== row.trigger.starter || prior.revision !== row.revision) return []
