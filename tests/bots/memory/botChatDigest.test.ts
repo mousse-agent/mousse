@@ -9,7 +9,7 @@ import { disposeFixtures, memoryFixture, type MemoryFixture } from './memoryFixt
 
 /**
  * The digest of a fold (docs/plans/bot-context.md §14), at the pack with the model call scripted: written in the
- * background, adopted only when an epoch starts and only while the chat it summarised is unchanged, never waited for,
+ * background, adopted at an epoch start or before the next batch if the chat is unchanged, never waited for,
  * kept as three tiers, searchable, and written again after a forget. When the epoch ends is `chatEpochEnd`'s table in
  * botChatEpochPack.test.ts; the engine's side (the fold point from real sizes, the fold's line) is in
  * tests/bots/botChatEpochs.test.ts.
@@ -324,6 +324,24 @@ describe('a digest covers only the chat it read', () => {
     fx.clock.now += BOT_CHAT_DIGEST.retryMs
     await next()
     expect(refs(calls[2]!.prompt)).toEqual(left)
+  })
+
+  it('keeps the gap visible before the first digest and when the last digest fills the work brief', async () => {
+    const { calls, size, next, say, packs, summary } = await near()
+    say('owner', long(60_000))
+    say('bot', 'Done.')
+    size.now = 'hard'
+    const brief = (activationId: string) => packs.runPreamble({ botId: 'ada', activationId, input: '' })
+    const folded = await next()
+    for (const text of [folded.text, await brief('early')])
+      expect(text).toContain(`through j${summary()!.throughSeq}, in no digest yet`)
+    await calls[0]!.answer(answer('First', { constraint: 'Keep the original.', fact: 'More detail. '.repeat(190) }))
+    const left = say('owner', long(60_000))
+    say('bot', 'Next.')
+    await next()
+    const work = await brief('late')
+    expect(work).toContain('Keep the original.')
+    expect(work).toContain(`j${left}–j${summary()!.throughSeq}`)
   })
 
   it('a fold whose digest left much of the folded chat asks for the next one at once', async () => {

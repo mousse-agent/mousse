@@ -803,11 +803,11 @@ export class BotMemoryStore {
    * (`m12`), or one activation's rows page by page. A page holds about 8k tokens at most; a
    * redacted row shows its tombstone. An entry's passwords are given only with `secrets`: every version's, or the current one alone.
    */
-  read(botId: string, input: { ref: string; before?: number; after?: number; secrets?: 'all' | 'current' } | { activationId: string; cursor?: string }): { rows: BotMemoryRow[]; cursor?: string; guidance?: string } | { error: string } {
+  read(botId: string, input: { ref: string; before?: number; after?: number; cursor?: string; secrets?: 'all' | 'current' } | { activationId: string; cursor?: string }): { rows: BotMemoryRow[]; cursor?: string; guidance?: string } | { error: string } {
     const budget = BOT_MEMORY_READ_PAGE_TOKENS * 4
     const hide = this.hiding(botId)
-    const rowOf = (row: BotJournalRow, max: number): BotMemoryRow => {
-      const text = maskMemoryCredentials(hide(row.text))
+    const safeText = (row: BotJournalRow) => maskMemoryCredentials(hide(row.text))
+    const rowOf = (row: BotJournalRow, max: number, text = safeText(row)): BotMemoryRow => {
       return {
         ref: `j${row.seq}`,
         at: row.at,
@@ -834,6 +834,7 @@ export class BotMemoryStore {
     }
     const memory = parseMemoryRef(input.ref)
     if (memory) {
+      if (input.cursor) return { error: 'A memory entry has no more pages.' }
       const versions = this.versions(botId, memory.id)
       if (!versions.length) return { error: `There is no memory entry ${input.ref}.` }
       const guidance = this.copyAdvice(botId, versions.at(-1)!)
@@ -855,15 +856,26 @@ export class BotMemoryStore {
     const seq = Number(/^j(\d+)$/.exec(input.ref.trim())?.[1] ?? NaN)
     const hit = Number.isFinite(seq) ? this.journalRow(botId, seq) : undefined
     if (!hit || hit.kind === 'model_change') return { error: `There is no row ${input.ref}.` }
+    // Offsets refer to the masked text. Re-read the row on every page so Forget takes effect immediately.
+    const text = safeText(hit)
+    const page = input.cursor && /^j(\d+):([1-9]\d*)$/.exec(input.cursor)
+    const offset = page ? Number(page[2]) : 0
+    if (input.cursor && (!page || Number(page[1]) !== seq || offset >= text.length || hit.redactedAt))
+      return { error: 'That cursor does not match the current row.' }
     const around = (n: number | undefined) => Math.min(Math.max(0, Math.floor(n ?? 3)), MAX_BOT_MEMORY_READ_AROUND)
-    const before = this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq < ? AND kind NOT IN (${HIDDEN_KINDS}) ORDER BY seq DESC LIMIT ?`,
+    const before = offset ? [] : this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq < ? AND kind NOT IN (${HIDDEN_KINDS}) ORDER BY seq DESC LIMIT ?`,
       botId, seq, around(input.before)).map(journalRowOf).reverse()
-    const after = this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq > ? AND kind NOT IN (${HIDDEN_KINDS}) ORDER BY seq LIMIT ?`,
+    const after = offset ? [] : this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq > ? AND kind NOT IN (${HIDDEN_KINDS}) ORDER BY seq LIMIT ?`,
       botId, seq, around(input.after)).map(journalRowOf)
     const neighbours = before.length + after.length
     // The hit gets half the page; its neighbours share the rest.
     const each = neighbours ? Math.max(400, Math.floor(budget / 2 / neighbours)) : budget
-    return { rows: [...before.map((row) => rowOf(row, each)), rowOf(hit, neighbours ? budget / 2 : budget), ...after.map((row) => rowOf(row, each))] }
+    let end = offset + (neighbours ? budget / 2 : budget)
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--
+    return {
+      rows: [...before.map((row) => rowOf(row, each)), rowOf(hit, budget, text.slice(offset, end)), ...after.map((row) => rowOf(row, each))],
+      ...(end < text.length ? { cursor: `j${seq}:${end}`, guidance: `Read the rest with ref j${seq} and this cursor.` } : {})
+    }
   }
 
   // -- Memory entries ---------------------------------------------------------------------------

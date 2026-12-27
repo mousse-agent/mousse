@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Personal bots can read long messages to the end and keep track of gaps in chat summaries.
+- Changing a simple preference like “always ask” to “never ask” can now replace the earlier rule.
 - Background work now picks up updated memory and recent reports when it resumes or switches models.
 - Personal bots now get updated memory when a saved note expires during a conversation.
 - Personal bots use more of the context they already have before asking you to decide routine details.

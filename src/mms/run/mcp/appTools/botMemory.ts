@@ -205,9 +205,10 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
       const ref = str(args.ref)
       const activationId = str(args.activationId)
       if (!ref && !activationId) return error('memory_read needs a ref (j123, m12) or an activationId.')
+      const cursor = str(args.cursor)
       const result = ref
-        ? store.read(botId, { ref, ...(!outside ? { secrets: 'all' as const } : passwords.includes(parseMemoryRef(ref)?.id ?? '') ? { secrets: 'current' as const } : {}), ...(int(args.before) !== undefined ? { before: int(args.before)! } : {}), ...(int(args.after) !== undefined ? { after: int(args.after)! } : {}) })
-        : store.read(botId, { activationId: activationId!, ...(str(args.cursor) ? { cursor: str(args.cursor)! } : {}) })
+        ? store.read(botId, { ref, ...(cursor ? { cursor } : {}), ...(!outside ? { secrets: 'all' as const } : passwords.includes(parseMemoryRef(ref)?.id ?? '') ? { secrets: 'current' as const } : {}), ...(int(args.before) !== undefined ? { before: int(args.before)! } : {}), ...(int(args.after) !== undefined ? { after: int(args.after)! } : {}) })
+        : store.read(botId, { activationId: activationId!, ...(cursor ? { cursor } : {}) })
       if ('error' in result) return error(result.error)
       if (result.rows.some((row) => row.secret)) store.endNoticesConversation(botId, turn)
       const stats = runStats(ctx.caller.runId)

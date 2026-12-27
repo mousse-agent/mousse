@@ -439,8 +439,8 @@ not its update.
   only when the rows it summarised are unchanged (a hash of their seqs and text) and are the first in no digest. Otherwise it is dropped and asked
   for again. Chat never waits: at the fold point the epoch folds with today's deterministic lines, and a digest that
   arrives later is used at the next fold.
-- Tiers: the summary keeps the newest three digests in full (only the newest that lists standing constraints shows them:
-  each digest carries the earlier ones over, so older copies only repeat them), older ones as one dated timeline line each (about 500
+- Tiers: the summary keeps the newest three digests in full (the latest explicit list of standing constraints wins,
+  including an empty list), older ones as one dated timeline line each (about 500
   tokens, oldest lines fall off), then lines for chat folded since the last digest, under the range of rows in none, about 3k tokens in all. Every
   adopted digest is a journal notice (`digest:<id>:<hash>`), so `memory_search` finds it as a `chat digest` hit.
 - Forget: a digest whose rows were redacted, or which holds the forgotten words, is redacted in the journal, kept as

@@ -56,7 +56,7 @@ export const CHAT_DIGEST_KEY = 'digest:'
 /** Most digests the summary state keeps (as timeline lines); older ones are only in the journal. */
 const DIGESTS_KEPT = 200
 
-export const SUMMARY_HEADER = 'Chat summary (older chat, newest first; memory_search finds the full rows):'
+const summaryHeader = (through: number) => `Chat summary (older chat through j${through}, in no digest yet, newest first; memory_search finds more):`
 export const DIGEST_SUMMARY_HEADER = 'Chat summary (older chat, oldest first; memory_search finds the full rows and every digest):'
 
 export const OUTSIDE_SPEAKER = 'Mousse, about something outside (data)'
@@ -171,12 +171,13 @@ export function foldChatSummary(
   const old = (previous?.lines ?? []).map((line, index) => ({ line, seq: previous?.sources?.[index] ?? 0 }))
   const seen = new Set<string>()
   const unique = [...fresh, ...old].filter((entry) => !seen.has(entry.line) && Boolean(seen.add(entry.line)))
-  const lines = withinBudget(unique.map((entry) => entry.line), BOT_CHAT_PACK_BUDGET.summary - estimateTokens(SUMMARY_HEADER) - 1)
+  const throughSeq = dropped.at(-1)?.seq ?? 0
+  const lines = withinBudget(unique.map((entry) => entry.line), BOT_CHAT_PACK_BUDGET.summary - estimateTokens(summaryHeader(throughSeq)) - 1)
   return withText({
     text: '',
     lines,
     sources: unique.slice(0, lines.length).map((entry) => entry.seq),
-    throughSeq: dropped.length ? dropped[dropped.length - 1]!.seq : 0,
+    throughSeq,
     at,
     ...(digests.length ? { digests } : {})
   }, zone)
@@ -216,7 +217,7 @@ function timelineLine(digest: ChatDigest, zone: string | undefined): string {
  */
 export function renderChatSummary(state: Pick<ChatSummaryState, 'lines' | 'digests' | 'throughSeq'>, zone: string | undefined): string {
   const digests = state.digests ?? []
-  if (!digests.length) return [SUMMARY_HEADER, ...state.lines].join('\n')
+  if (!digests.length) return [summaryHeader(state.throughSeq), ...state.lines].join('\n')
   const full = digests.slice(-BOT_CHAT_DIGEST.full)
   const older = digests.slice(0, Math.max(0, digests.length - BOT_CHAT_DIGEST.full))
   const blocks: string[] = [DIGEST_SUMMARY_HEADER]
@@ -261,8 +262,10 @@ export function withText(state: ChatSummaryState, zone: string | undefined): Cha
 export function summaryHead(state: ChatSummaryState, budget: number): string {
   const newest = state.digests?.length ? state.digests[state.digests.length - 1]! : undefined
   if (!newest?.text) return withinBudget(state.text.split('\n'), budget).join('\n')
-  const since = sinceHeading(state)
-  return withinBudget([`Chat summary (my latest digest of the chat, ${digestRange(newest)}; memory_search finds more):`, ...constraintsFirst(newest.text), ...(since ? [since, ...state.lines] : [])], budget).join('\n')
+  // Keep the coverage in the header even when the digest alone would fill the brief.
+  const gap = state.throughSeq > newest.throughSeq ? `, j${newest.throughSeq + 1}–j${state.throughSeq} in no digest yet` : ''
+  const header = `Chat summary (my latest digest of the chat, ${digestRange(newest)}${gap}; memory_search finds more):`
+  return withinBudget([header, ...constraintsFirst(newest.text), ...(gap && state.lines.length ? ['Later chat (newest first):', ...state.lines] : [])], budget).join('\n')
 }
 
 /** The chat rows a digest summarises, as one hash: a redacted or removed row changes it. */
