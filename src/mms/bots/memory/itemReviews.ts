@@ -100,7 +100,7 @@ export function relatedItems(store: BotMemoryStore, botId: string, id: string): 
       if (ownRefs.has(claim.source)) why.add(`its j${claim.seq} cites your j${claim.source}`)
       for (const mine of ownCurrent) {
         if (mine.source === claim.seq) why.add(`your j${mine.seq} cites its j${claim.seq}`)
-        else if (mine.source === claim.source) why.add(`same source j${claim.source}`)
+        else if (mine.source > 0 && mine.source === claim.source) why.add(`same source j${claim.source}`)
       }
       if (ownPages.size && ownPages.has(pageOf(store, botId, claim.source) ?? '')) why.add('read the same page')
     }

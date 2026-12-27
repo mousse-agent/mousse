@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
+import { evidenceFor } from '../../src/mms/bots/memory/itemEvidence'
 import { decideReview, pendingReviews, relatedItems } from '../../src/mms/bots/memory/itemReviews'
 import { botItem, saveBotItem } from '../../src/mms/bots/memory/items'
 import { BotPrivacyStore } from '../../src/mms/bots/definitions/BotSwitchStore'
@@ -555,6 +556,9 @@ describe('personal bot transfer engine', () => {
       expect(newer!.json).not.toHaveProperty('supersedes')
       expect(second!.json).not.toHaveProperty('itemSource')
       expect(botItem(dst.memory, botId, pricing.item)!.source).toBeUndefined()
+      const refs = evidenceFor(dst.memory, botId, botItem(dst.memory, botId, pricing.item)!)
+      expect(refs).toMatchObject([{ ref: `j${second!.seq}`, unverified: true }])
+      expect(refs[0]).not.toHaveProperty('source')
       // Two lost sources are not one shared source.
       expect(relatedItems(dst.memory, botId, research.item).items.map((entry) => entry.why)).toEqual([['recent, no recorded link']])
       // The findings themselves are here, still to settle.

@@ -102,7 +102,10 @@ export function evidenceFor(store: BotMemoryStore, botId: string, item: BotItem)
     AND redacted_at IS NULL AND json_extract(json, '$.item') = ? AND json_extract(json, '$.ask') = ?
     ORDER BY seq DESC LIMIT 12`).all(botId, item.id, item.ownerAsk).flatMap((row) => {
     const data = JSON.parse(String(row.json))
-    if (data.v !== 1 || !kinds.includes(data.op) || !Number.isSafeInteger(data.source)) return []
-    return [{ ref: `j${row.seq}`, kind: data.op, revision: data.rev, source: `j${data.source}`, ...(data.supersedes ? { supersedes: `j${data.supersedes}` } : {}) }]
+    if (data.v !== 1 || !kinds.includes(data.op)) return []
+    const source = Number.isSafeInteger(data.source) && data.source > 0 && store.db.statement(
+      'SELECT 1 FROM bot_journal WHERE bot_id = ? AND seq = ? AND redacted_at IS NULL'
+    ).get(botId, data.source)
+    return [{ ref: `j${row.seq}`, kind: data.op, revision: data.rev, ...(source ? { source: `j${data.source}` } : { unverified: true }), ...(data.supersedes ? { supersedes: `j${data.supersedes}` } : {}) }]
   })
 }
