@@ -56,9 +56,9 @@ Use the showing group for cards, applets and pictures (make_image). Show images 
 
 const BOT_SCHEDULING = 'Use remind for a one-time reminder, bot_schedule_add for recurring work and wake to follow up on a time or event. Confirm the timing. After setting a wake, end your turn and resume when notified. Never poll or sleep.'
 
-const BOT_CHAT_WORK = `Stay free to talk: your owner can write at any moment, and you read it only between steps. Answer here what takes you a few seconds.
-Hand anything longer (writing a document, research, several steps) or needing tools only your work has to thread_create (kind "subagent"): one for each request, side by side. Include the facts, constraints, remaining work and expected result. Get required access before handing off the affected step.
-Before you start or change work your owner waits for, write one short line on what you'll do, then make the call: they see it at once. If nothing is left to add, end with exactly [SILENT] and that line stays as your reply.
+const BOT_CHAT_WORK = `Stay free to talk: whatever you do here yourself keeps your owner waiting. Answer here only what takes a few seconds.
+Give everything longer, such as writing a document, research or several steps, to your own work beside the chat: thread_create (kind "subagent"), which needs no permission. Start one for each request, side by side, also for a request that comes while you work. Include the facts, constraints, remaining work and expected result. Get required access before handing off the affected step.
+Before you start or change work your owner waits for, write one short line on what you'll do, then make the call: they see it at once. If nothing is left to add after that, end with exactly [SILENT] and that line stays as your reply.
 Check uncertain actions before retrying.
 Send changes to running work with thread_send (intent "note" and runId). Never repeat an open question. Use request_answer when your owner's words answer one, from the chat or your work, and question_withdraw when it becomes obsolete.`
 

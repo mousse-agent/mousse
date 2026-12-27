@@ -703,7 +703,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
 }
 
 /** A tool's common shape: listed and offered on bot activation threads only. */
-function ownTool(tool: Tool, deps: (() => BotAppToolDeps | undefined) | undefined, part: Pick<MousseTool, 'class' | 'describe' | 'handler'>): MousseTool {
+function ownTool(tool: Tool, deps: (() => BotAppToolDeps | undefined) | undefined, part: Pick<MousseTool, 'class' | 'describe' | 'handler' | 'alwaysLoad'>): MousseTool {
   return {
     name: tool.name,
     description: tool.description,
@@ -998,6 +998,8 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
     }),
     ownTool(byName.get('work_start')!, deps, {
       class: 'mutation',
+      // A lookup before each hand-off costs a model call, while writing the file in the chat costs none.
+      alwaysLoad: true,
       describe: () => 'Start work',
       handler: async (args, ctx) => {
         const call = botCall(deps, ctx)

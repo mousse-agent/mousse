@@ -18978,7 +18978,7 @@ function withQuestions(body: string, questions: readonly Pick<BotQuestionRow, 's
  * conversation, answered in the one reply the turn is writing, never as a separate request.
  */
 export function chatSteerText(messages: readonly string[]): string {
-  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering. What you wrote since your last tool call has not been sent, and what you write next replaces it: answer everything in one fresh reply.`
+  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering. What you wrote since your last tool call has not been sent, and what you write next replaces it: answer everything in one fresh reply. They are waiting for it, so give what is still left to do to your own work first.`
 }
 
 /** Keeps `key` in a small in-memory set, dropping the oldest past 512 (a restart forgets: the reply is then written as typed). */

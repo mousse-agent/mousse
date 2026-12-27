@@ -341,6 +341,10 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     // Listed once, with what its kind "subagent" does here and that kind's arguments.
     const listed = registry.listForThread('home', runId).find((tool) => tool.name === 'thread_create')!
     expect(listed.description).toMatch(/With kind "subagent": /)
+    // Its own work is never a lookup away; an agent's thread still finds the tool by searching.
+    expect(listed.alwaysLoad).toBe(true)
+    expect(registry.listForThread('mine').find((tool) => tool.name === 'thread_create')).toMatchObject({ name: 'thread_create' })
+    expect(registry.listForThread('mine').find((tool) => tool.name === 'thread_create')!.alwaysLoad).toBeUndefined()
     expect(Object.keys((listed.inputSchema as { properties: object }).properties)).toEqual(expect.arrayContaining(['kind', 'title', 'brief', 'projectId']))
     // Each kind's own calls fit it: a thread (kind named or not) and work on a model from model_list.
     const fits = new Ajv({ strict: false }).compile(listed.inputSchema)
