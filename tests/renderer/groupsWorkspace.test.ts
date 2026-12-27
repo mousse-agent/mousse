@@ -7534,4 +7534,3 @@ it('does not give a bot its channel back when it was removed while access was ed
   await settle()
   expect(update.mock.lastCall![0]).toMatchObject({ memberIds: ['mina', 'jo', 'sam'], botIds: [] })
 })
-
