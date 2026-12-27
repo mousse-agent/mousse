@@ -4559,16 +4559,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * job that wrote it, and both to their request (`jobRoot`).
    */
   private chatWork(row: BotActivationRow): BotChatWork {
+    const jobs = this.store.openJobsOf(row.botId)
+    const active = this.standingWork(row.botId)
+    if (!jobs.length && !active.length) return { jobs, replyTo: [], related: [], words: '', touched: {} }
     const messages = this.store.all("SELECT text, reply_to FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' ORDER BY seq DESC", row.botId, row.id)
     const sources = messages.flatMap((message) => {
       const target = message.reply_to ? this.store.message(String(message.reply_to)) : undefined
       return target?.botId === row.botId && target.activationId ? [target.activationId] : []
     })
-    const jobs = this.store.openJobsOf(row.botId)
     const memo = new Map<string, string>()
     const roots = new Set([row.id, ...sources].map((id) => this.jobRoot(id, memo)))
-    const turns = [...jobs.map((job) => ({ id: job.id, from: job.activationId })), ...this.standingWork(row.botId).map((work) => ({ id: work.id, from: work.id }))]
-    const touched = this.store.all('SELECT activation_id, MAX(at) AS at FROM bot_work_notes WHERE bot_id = ? GROUP BY activation_id', row.botId)
+    const turns = [...jobs.map((job) => ({ id: job.id, from: job.activationId })), ...active.map((work) => ({ id: work.id, from: work.id }))]
+    const touched = active.length ? this.store.all(
+      `SELECT activation_id, MAX(at) AS at FROM bot_work_notes
+       WHERE bot_id = ? AND activation_id IN (${active.map(() => '?').join(',')}) GROUP BY activation_id`,
+      row.botId, ...active.map((work) => work.id)
+    ) : []
     return {
       jobs,
       replyTo: sources.map((id) => /^job:([^:]+)/.exec(this.store.activation(id)?.idempotencyKey ?? '')?.[1] ?? id),

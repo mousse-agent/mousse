@@ -80,6 +80,7 @@ const wordsOf = (text: string): Set<string> =>
  * them cover the most of the owner's words come first, so one subject never crowds out another of the same message.
  */
 function workViewOrder(entries: readonly WorkViewEntry[], work: BotChatWork | undefined): WorkViewEntry[] {
+  if (entries.length < 2) return [...entries]
   const asked = wordsOf(work?.words ?? '')
   const named = entries.map((entry) => ({ id: entry.id, words: [...wordsOf(entry.words)].filter((word) => asked.has(word)) })).filter((entry) => entry.words.length)
   const cover: string[] = []
