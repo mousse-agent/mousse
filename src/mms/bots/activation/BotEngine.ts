@@ -3378,11 +3378,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** The grant digest alone misses local file access, prompt edits and the owner's switches. */
   private workerScope(row: BotActivationRow, definition: BotDefinition, selection: ProviderSelection): string | undefined {
-    if (this.host.workerPilot !== row.botId || row.provenance !== 'work' || row.trigger.kind !== 'work' ||
+    if (row.provenance !== 'work' || row.trigger.kind !== 'work' ||
         !row.trigger.managedAsk || row.trigger.starter === 'unknown' || row.modelOverride || row.trigger.slot) return undefined
     const origin = this.store.activation(row.trigger.from)
     const grant = this.store.activeGrant(row.botId)
-    if (!origin || origin.botId !== row.botId || !this.canChooseWorker(origin) || !grant || grant.digest !== row.grantDigest) return undefined
+    if (!origin || origin.botId !== row.botId || !this.privateWorkerOrigin(origin) || !grant || grant.digest !== row.grantDigest) return undefined
     const defaults = this.defaultsOff(row.botId)
     const grantId = this.store.get('SELECT grant_id FROM bot_grants WHERE bot_id = ? AND revoked_at IS NULL ORDER BY grant_id DESC LIMIT 1', row.botId)?.grant_id
     return createHash('sha256').update(JSON.stringify([
@@ -3434,7 +3434,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Transfer the exact holder inside the writer transaction that inserts the new start. */
   private claimWorker(row: BotActivationRow, definition: BotDefinition, homeThreadId: string, selection: ProviderSelection) {
     const { botId, trigger } = row
-    if (trigger.kind !== 'work' || !trigger.worker || !trigger.managedAsk) return
+    if (this.host.workerPilot !== botId || trigger.kind !== 'work' || !trigger.worker || !trigger.managedAsk) return
     const prior = this.store.activation(trigger.worker)
     if (!prior || prior.botId !== botId || prior.trigger.kind !== 'work' || prior.trigger.managedAsk === trigger.managedAsk ||
         prior.grantDigest !== row.grantDigest || prior.revision !== row.revision || prior.trigger.starter !== trigger.starter) return
@@ -4448,8 +4448,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // starts a new one, and is given what it was asked again from the records left (`workBrief`).
     const conversation = row.lane === 'run' ? this.store.workerSession(row.botId, dispatch.threadId) : undefined
     const start = dispatch.kind === 'start' ? dispatch : this.store.dispatch(row.id, 1)
-    const scope = this.workerScope(row, definition, selection)
     const shared = row.lane === 'run' && start?.prompt.continuedFrom && !this.store.sessionEnded(row.botId, start.session) ? start.prompt : undefined
+    // Turning the pilot off stops new claims. Already claimed work still has to match its original access.
+    const scope = shared || this.host.workerPilot === row.botId ? this.workerScope(row, definition, selection) : undefined
     const workerPredecessorRunId = shared?.continuedRun
     // The orchestrator checks the account excluding this turn, whose binding does not exist until after beforeBind.
     if (shared && (!workerPredecessorRunId || !scope || scope !== shared.workerScope || !conversation ||
@@ -15575,7 +15576,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   private canChooseWorker(row: BotActivationRow): boolean {
-    return this.host.workerPilot === row.botId && row.lane === 'chat' && row.provenance === 'owner_message'
+    return this.host.workerPilot === row.botId && this.privateWorkerOrigin(row)
+  }
+
+  private privateWorkerOrigin(row: BotActivationRow): boolean {
+    return row.lane === 'chat' && row.provenance === 'owner_message'
       && ownerChatTurn(row) && !isGroupTurn(row) && !this.ownerBotOf(row)
   }
 

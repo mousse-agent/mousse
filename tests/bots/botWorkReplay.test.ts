@@ -172,6 +172,33 @@ describe('private worker admission', () => {
     expect(await call({ ...next, worker: 'fresh' })).toMatchObject({ workId: second.workId, worker: prior, replayed: true })
   })
 
+  it('drains a claimed worker after rollback but keeps later requests separate', async () => {
+    const { turn, call, prior, a, next } = await available('Compare the warranty terms.')
+    const second = await call(next)
+    expect(second.worker).toBe(prior)
+    delete f.host.workerPilot
+    const b = await start(f, second.workId)
+    expect(b.payload.threadId).toBe(a.payload.threadId)
+    expect(b.prepared.workerPredecessorRunId).toBe(a.payload.runId)
+    expect(b.prepared.beforeBind!()).toHaveProperty('policy')
+    await finish(f, b.payload, 'completed', { text: 'Comparison done.\n[ASK_COMPLETE]' })
+    expect(botItem(memory, botId, turn.otherItem)?.state).toBe('done')
+    const third = await call({ ...next, ask: turn.thirdAsk!, worker: second.workId })
+    expect(third.worker).toBeUndefined()
+    expect((await start(f, third.workId)).prepared.history).toBe('none')
+    expect(f.store.activation(third.workId)?.threadId).not.toBe(a.payload.threadId)
+  })
+
+  it('still checks access at binding when draining a claimed worker', async () => {
+    const { call, prior, next } = await available()
+    const second = await call(next)
+    expect(second.worker).toBe(prior)
+    delete f.host.workerPilot
+    const b = await start(f, second.workId)
+    f.store.run('UPDATE bot_sandbox SET revision = revision + 1 WHERE bot_id = ?', botId)
+    expect(b.prepared.beforeBind!()).toMatchObject({ code: 'bot_worker_changed' })
+  })
+
   it('admits one of two competing asks and never changes either binding on replay', async () => {
     const { turn, call, prior, a, next } = await available('Compare the warranty terms.')
     const inputs = [next, { ...next, ask: turn.thirdAsk!, brief: 'Check the warranties.' }]
