@@ -15790,12 +15790,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         workId: row.id,
         title: this.workTitle(row),
         status,
-        ...(workWaitLine(row, this.workWaitLookups).detail ? { doing: `waiting on you · ${workWaitLine(row, this.workWaitLookups).detail}`, waitsFor: 'answer' as const } : {}),
+        ...(line.waitsFor ? { waitsFor: line.waitsFor } : {}),
+        ...(line.detail ? { doing: `waiting on you · ${line.detail}` } : {}),
         ...(line.wait ? { wait: line.wait } : {}),
         startedAt: row.createdAt,
-        ...(chip && !question ? { doing: `${chip.text}${chip.highlight ? ` ${chip.highlight}` : ''}` } : {}),
+        ...(chip && !line.waitsFor ? { doing: `${chip.text}${chip.highlight ? ` ${chip.highlight}` : ''}` } : {}),
         kind: row.trigger.kind === 'schedule' ? 'schedule' as const : 'work' as const,
-        ...(question ? { waitsFor: 'answer' as const, question: { questionId: question.id, question: question.spec.question } } : {})
+        ...(question ? { question: { questionId: question.id, question: question.spec.question } } : {})
       }
     })
     const active = new Set(now.map((row) => row.workId))

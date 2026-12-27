@@ -57,6 +57,13 @@ describe('a new bot runs commands in auto mode', () => {
 
   it('work that hit a destructive command is carried on by Allow once in the same thread, and the command runs once', async () => {
     const work = await heldAt('Clean up', 'm1')
+    const other = await workStarted('Check dates', 'm2')
+    const states = () => f.bots.service.get(botId).summary.work
+    expect(states()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: work.workId, status: 'paused', waitsFor: 'answer' }),
+      expect.objectContaining({ id: other.workId, status: 'running' })
+    ]))
+    expect(f.bots.tools.work.list(botId).now.find(row => row.workId === work.workId)).toMatchObject({ status: 'paused', waitsFor: 'answer' })
     const digest = f.store.activeGrant(botId)!.digest
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
     // The grant is as it was: no Full commands.
@@ -65,6 +72,7 @@ describe('a new bot runs commands in auto mode', () => {
     expect(cards()[0]!.ask).toMatchObject({ status: 'allowed', allowedOnce: true })
     // The answer carries the same work on, in its thread, told what was allowed.
     expect(f.store.activation(work.workId)!.status).toBe('running')
+    expect(states()?.find(row => row.id === work.workId)).toMatchObject({ status: 'running' })
     const continued = await start(f, work.workId, 2)
     expect(continued.payload.threadId).toBe(work.payload.threadId)
     expect(continued.prepared.prompt).toContain(outside('project'))

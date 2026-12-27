@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Your bot shows which jobs are waiting for your permission while others keep running.
 - Your bot no longer adds its own introduction to its to-do list.
 - Your bot withdraws an old Send card when you change or drop the request it belongs to.
 - Your bot can add requests from the same message without losing earlier ones or marking the wrong one done.
