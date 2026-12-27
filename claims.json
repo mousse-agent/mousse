@@ -98,20 +98,6 @@
       "expiresAt": "2026-12-27T04:22:40.737Z"
     },
     {
-      "task": "reply-survives-restart",
-      "session": "pc-0db3bc-cd80d7",
-      "machine": "pc-0db3bc",
-      "branch": "reply-survives-restart",
-      "paths": [
-        "src/mms/harness",
-        "src/mms/run/RunEngine.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "scripts/bot-e2e.mjs"
-      ],
-      "claimedAt": "2026-12-26T19:14:26.363Z",
-      "expiresAt": "2026-12-27T05:51:25.359Z"
-    },
-    {
       "task": "stopped-recording-not-resent",
       "session": "pc-edd4ed-2f8228",
       "machine": "pc-edd4ed",
