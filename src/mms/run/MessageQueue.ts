@@ -2,7 +2,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Starter } from '../../shared/access'
 import type { QueuedMessage } from '../../shared/types'
 import type { ProfileDatabase } from './db/ProfileDatabase'
-import { isResumeSource } from './delegation/sources'
 import { stableStringify } from './json'
 import { heldByStop, normalizeQueuedMessages, QueueConflictError, sortQueue } from '../queue/ThreadMessageQueue'
 import {
@@ -419,11 +418,17 @@ export class MessageQueue {
     })
   }
 
-  /** `dispatched` or `provider_owned` → `uncertain`: the outcome of this attempt cannot be established. */
+  /**
+   * `dispatched` or `provider_owned` → `uncertain`: whether the provider read this attempt cannot be established, so a
+   * person decides. Nobody is shown a hidden message (a notice), so it is queued again: its agent may be told twice, as
+   * after any cut-off delivery of a notice, but is never left untold.
+   */
   markUncertain(messageId: string, token: string): boolean {
     return this.db.transaction(() => {
       const row = this.ownedRow(messageId, token, ['dispatched', 'provider_owned'])
-      return row ? this.transition(row, 'uncertain', token, undefined, ['dispatched', 'provider_owned']) : false
+      if (!row) return false
+      if (this.toItem(row, false)?.internal) return this.requeue(messageId, token)
+      return this.transition(row, 'uncertain', token, undefined, ['dispatched', 'provider_owned'])
     })
   }
 
@@ -507,20 +512,20 @@ export class MessageQueue {
   }
 
   /**
-   * Boot: every row a crashed daemon left `dispatched` or `provider_owned` becomes `uncertain` (its outcome is
-   * unknown: it is neither sent again nor dropped), except a pause's continue message still `dispatched`: its turn
-   * consumes it before a provider sees it, and no screen shows it for a person to resend, so it is queued again.
-   * Returns the ids of the uncertain ones.
+   * Boot: the rows a stopped daemon left `dispatched` or `provider_owned`. A message that opens a turn is consumed before
+   * its turn calls the provider (`acceptTurnUserInput`), so one still `dispatched` was never sent: it is queued again, in
+   * its place (held, when a Stop reached it). A provider may have read any other: `markUncertain`. Returns how many wait
+   * for a person.
    */
-  recoverInFlight(): string[] {
+  recoverInFlight(): number {
     return this.db.transaction(() => {
       const rows = this.db.statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE state IN ('dispatched','provider_owned') ORDER BY created_at`).all() as unknown as Row[]
-      const marked: string[] = []
       for (const row of rows) {
-        if (row.state === 'dispatched' && isResumeSource(this.toItem(row, false)?.source) && this.requeue(row.message_id, row.dispatch_token!)) continue
-        if (this.transition(row, 'uncertain', row.dispatch_token, undefined, ['dispatched', 'provider_owned'])) marked.push(row.message_id)
+        const unsent = row.state === 'dispatched' && row.intent === 'next_turn'
+        if (unsent) this.requeue(row.message_id, row.dispatch_token!)
+        else this.markUncertain(row.message_id, row.dispatch_token!)
       }
-      return marked
+      return rows.filter((row) => this.ownership(row.message_id)?.state === 'uncertain').length
     })
   }
 
@@ -528,7 +533,7 @@ export class MessageQueue {
    * A person's answer to an uncertain message: `resend` queues it again (a fresh attempt with a fresh run; a steer goes
    * as a turn of its own, since the turn it was meant for may be gone), `dismiss` deletes it. Recorded with its
    * receipt. `effects` runs inside the same transaction with the message as it was: the side effects of the answer
-   * (the run it owned, the notice rows it holds, a workflow command it was), so they commit with it or not at all.
+   * (the run it owned, a workflow command it was), so they commit with it or not at all.
    */
   resolveUncertain(
     threadId: string,

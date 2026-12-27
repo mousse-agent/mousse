@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { HELD_BACK_ERROR } from '../../src/mms/queue/ThreadMessageQueue'
-import { holdTurnStarts, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
+import { holdTurnStarts, kill, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -61,12 +61,13 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 300))
 
   /** Starts the daemon again on the same home and runs startup recovery, both ways the profile can. */
-  const restart = async (dir: string, crashed: Phase6Daemon, holds: string[] = []) => {
+  const restart = async (dir: string, crashed: Phase6Daemon, holds: string[] = [], prepare?: (d: Phase6Daemon) => void) => {
     await crashed.crash()
     daemons.splice(daemons.indexOf(crashed), 1)
     const adapter = piAdapter(script(new Set(holds)))
     const d = phase6Daemon(dir, [adapter], { pid: 2, orchestratorBoot: true })
     daemons.push(d)
+    prepare?.(d)
     d.orch.scheduleStartupQueueRecovery()
     d.orch.recoverAndDrainPendingQueues()
     await settle()
@@ -283,7 +284,7 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     expect(saved(w.d, w.thread.id)).toEqual([['A', true], ['B', true]])
   })
 
-  it('a message stopped while its turn is set up does not run after a crash: it waits, uncertain, until the person resends it', async () => {
+  it('a message stopped while its turn is set up does not run after a crash: it waits, held, until the person sends it', async () => {
     const w = setup()
     const { first } = await queuedBehindTurn(w)
     await stop(w, first)
@@ -303,10 +304,46 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     const { d, adapter } = await restarted
     expect(prompts(adapter)).toEqual([])
     const [a, b, sent] = d.engine.queue.list(w.thread.id)
-    expect([a, b, sent].map((item) => [item!.content, item!.state])).toEqual([['A', 'pending'], ['B', 'pending'], ['new', 'uncertain']])
+    expect([a, b, sent].map((item) => [item!.content, item!.state, item!.heldAfterStop])).toEqual([['A', 'pending', true], ['B', 'pending', true], ['new', 'pending', true]])
 
-    d.orch.resolveUncertainQueueItem(w.thread.id, sent!.id, 'resend', 'resend-1')
+    d.orch.promoteQueueItem(w.thread.id, sent!.id)
     await idle(d, w.thread.id, 'the queue to drain')
     expect(prompts(adapter)).toEqual(['new', 'A', 'B'])
+  })
+
+  it('a message whose turn is killed before it takes it runs once after the restart, ahead of what waited behind it', async () => {
+    const w = setup()
+    const { first } = await queuedBehindTurn(w)
+    await kill(w.dir, w.d, 'waitForThreadFolders', () => w.release('first'))
+    await first.catch(() => undefined)
+
+    const { d, adapter } = await restart(w.dir, w.d)
+    await idle(d, w.thread.id, 'the queue to drain')
+    expect(prompts(adapter)).toEqual(['A', 'B'])
+    expect(d.orch.getMessages(w.thread.id).filter((message) => message.role === 'user').map((message) => message.content)).toEqual(['A', 'B'])
+  })
+
+  it('a queued workflow command killed after its workflow started, before its message was in the chat, keeps the message and starts no second one', async () => {
+    const w = setup()
+    const invocationId = '00000000-0000-4000-8000-000000000001'
+    const started: string[] = []
+    // As the real one: the same invocation answers with the same run, which it starts once.
+    const workflows = (d: Phase6Daemon) => d.orch.setWorkflowChatExecutor({
+      execute: async () => {
+        if (!started.length) started.push('run-1')
+        return { invocationId, profileId: 'p', threadId: w.thread.id, definitionId: 'd', revisionId: 'r', runId: started[0], title: 'Review', state: 'running' }
+      }
+    } as never)
+    workflows(w.d)
+    const first = w.send('first')
+    await waitFor(() => prompts(w.adapter).includes('first'), 'the first turn')
+    await w.d.orch.send({ content: '/review', workflowInvocationId: invocationId }, false, { starter: 'local', threadId: w.thread.id, clientRequestId: 'review', forceQueue: true })
+    await kill(w.dir, w.d, 'acceptTurnUserInput', () => w.release('first'))
+    await first.catch(() => undefined)
+
+    const { d } = await restart(w.dir, w.d, [], workflows)
+    await idle(d, w.thread.id, 'the queue to drain')
+    expect(started).toEqual(['run-1'])
+    expect(d.orch.getMessages(w.thread.id).filter((message) => message.workflowInvocationId || message.workflowRun).map((message) => [message.role, message.workflowRun?.runId ?? message.content])).toEqual([['user', '/review'], ['assistant', 'run-1']])
   })
 })

@@ -5,7 +5,7 @@
  * the pause; `reachReset` makes the timer due, and one test waits for a real one. A restart is a second daemon over the
  * same profile home, which recovers as the profile does (`restart`).
  */
-import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -20,7 +20,7 @@ import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import type { EffectRecord, RunRecord } from '../../src/mms/run/types'
 import { AppError } from '../../src/shared/errors'
 import type { RunSettings } from '../../src/shared/settings'
-import { CLAUDE, PI, ScriptedAdapter, claudeAdapter, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { CLAUDE, PI, ScriptedAdapter, claudeAdapter, kill, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -530,18 +530,7 @@ describe('a usage limit pauses the run', () => {
       const home = newHome()
       const pi = scripted([{ fail: () => limit() }])
       const { d: first, thread, run } = await pausedWithRow(home, pi, () => undefined)
-      // What is on the disk at that moment is all a killed process leaves: the next daemon starts on that.
-      const atKill = `${home}-at-kill`
-      homes.push(atKill)
-      vi.spyOn(first.orch as any, at).mockImplementation(() => {
-        if (!existsSync(atKill)) cpSync(home, atKill, { recursive: true })
-        throw new Error('killed')
-      })
-      reachReset(first, run.runId)
-      await waitFor(() => existsSync(atKill), 'the kill')
-      await first.crash()
-      rmSync(home, { recursive: true, force: true })
-      cpSync(atKill, home, { recursive: true })
+      await kill(home, first, at, () => reachReset(first, run.runId))
 
       const second = restart(home, [pi])
       expect(second.engine.getRun(run.runId)!.status).toBe(status)

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as executionLease from '../../src/mms/queue/ThreadExecutionLease'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import type { EffectRecord } from '../../src/mms/run/types'
-import { holdTurnStarts, phase6Daemon, waitFor } from './phase6Fixture'
+import { holdTurnStarts, kill, phase6Daemon, waitFor } from './phase6Fixture'
 import { useSubagentWorld } from './subagentWorld'
 
 describe('durable delivery of a queued subagent result (issue #142)', () => {
@@ -99,6 +99,31 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     w.reconciler.runOnce()
     expect(w.noticeTurns()).toHaveLength(1)
     expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toEqual([])
+  })
+
+  it.each([
+    // Its rows are still the item's: only the item can deliver them.
+    { step: 'before its turn is recorded', at: 'startTurn', rows: 'delivered' },
+    // Its rows went with the dead start: rule 4 delivers them, and the item, with nothing left to say, goes.
+    { step: 'as its turn takes the message', at: 'acceptTurnUserInput', rows: 'pending' }
+  ])('killed with the item claimed, $step: the result reaches the parent once after the restart', async ({ at, rows }) => {
+    const w = await queued()
+    const home = dirname(w.d.engine.store.db.directory)
+    await kill(home, w.d, at, () => { void w.drain() })
+
+    const restarted = phase6Daemon(home, [w.adapter], { pid: 2, orchestratorBoot: true })
+    try {
+      expect(restarted.engine.queue.list(w.parent.id).map((item) => item.state)).toEqual(['pending'])
+      expect(restarted.engine.inbox.get(w.row.inboxId)!.status).toBe(rows)
+      restarted.orch.scheduleStartupQueueRecovery()
+      new Reconciler({ store: restarted.engine.store, outbox: restarted.engine.outbox, tools: restarted.engine.tools, capabilitiesFor: (id) => restarted.orch.capabilitiesForThread(id) }).runOnce()
+      await waitFor(() => restarted.engine.inbox.get(w.row.inboxId)!.status === 'acknowledged' && restarted.engine.queue.list(w.parent.id).length === 0, 'the result to be read')
+      expect(w.noticeTurns()).toHaveLength(1)
+      expect(restarted.engine.delegations.get(w.out.first.delegationId)!.status).toBe('acknowledged')
+      expect(restarted.engine.listRuns(w.parent.id).filter((run) => run.status === 'queued')).toEqual([])
+    } finally {
+      await restarted.stop()
+    }
   })
 
   it('a turn cut off by a shutdown gives the rows back, and rule 4 delivers them once after boot', async () => {
