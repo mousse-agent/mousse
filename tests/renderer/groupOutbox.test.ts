@@ -267,39 +267,41 @@ it('shows a refusal at once and goes on with the next message', async () => {
   ])
 })
 
-it('keeps the row of a message through its echo and its confirmation, in either order', async () => {
+it.each(['answered', 'refused', 'failed', 'interrupted'])('keeps the row of a message found on a page before its attempt is %s, and sends the next one', async (end) => {
   const answer = Promise.withResolvers<GroupReceipt>()
   deliver = () => answer.promise
   outbox.add('c', input(1, 'Same'))
   outbox.add('c', input(2, 'Same'))
   const keys = shown().map((r) => r.key)
   expect(keys).toEqual(['id-1', 'id-2'])
-  // The channel shows the first before its answer came. The second, not sent yet, stays its own row.
-  const echo = [history(11, 'Same', 'server-id-1')]
-  expect(shown(echo).map((r) => r.key)).toEqual(keys)
-  expect(shown(echo).map((r) => !!r.outgoing)).toEqual([true, true])
+  // Only the first went out, so only that one can have arrived.
+  expect(outbox.unsure('c')).toEqual(['id-1'])
+  const page = [history(11, 'Same', 'server-id-1')]
+  outbox.arrived('c', page.map((m) => ({ ...m, clientMessageId: 'id-1' })))
+  expect(shown(page).map((r) => [r.key, !!r.outgoing])).toEqual([['id-1', false], ['id-2', true]])
+  expect(outbox.unsure('c')).toEqual([])
   deliver = async (sent) => accept(sent)
-  answer.resolve(accept(input(1)))
+  const first = accept(input(1))
+  if (end === 'answered') answer.resolve(first)
+  else if (end === 'interrupted') {
+    outbox.interrupt()
+    outbox.listed(new Set(['c']))
+  } else answer.reject(refuse(end === 'refused' ? 'access_denied' : 'unavailable'))
   await pass(0)
-  expect(shown(echo).map((r) => r.key)).toEqual(keys)
-  expect(shown(echo)[0]!.outgoing).toBeUndefined()
-  const both = [...echo, history(12, 'Same', 'server-id-2')]
+  expect(states()).toEqual(['sent', 'sent'])
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-1', 'id-2'])
+  expect(failedIn).not.toHaveBeenCalled()
+  const both = [...page, history(12, 'Same', 'server-id-2')]
   expect(shown(both).map((r) => r.key)).toEqual(keys)
   outbox.settle('c', '12')
   expect(queue()).toEqual([])
   expect(shown(both).map((r) => r.key)).toEqual(keys)
 })
 
-it('does not take an older or someone else’s message with the same text for the echo', () => {
+it('never takes a message for one written here by its words, its author or its place', () => {
   const waiting: Outgoing = { input: input(1, 'ok'), state: 'queued', since: 0, after: '10', maybe: true }
-  const rows = (message: Parameters<typeof groupTimeline>[0][number]) => groupTimeline([message], [waiting], new Map(), 'me')
-  expect(rows(history(10, 'ok'))).toHaveLength(2)
-  expect(rows(history(11, 'ok', 'x', 'jo'))).toHaveLength(2)
-  expect(rows({ ...history(11, 'ok'), botId: 'bot' })).toHaveLength(2)
-  expect(rows(history(11, 'ok'))).toHaveLength(1)
-  // The same text from another device never hides that this message failed.
-  const failed = groupTimeline([history(11, 'ok')], [{ ...waiting, state: 'failed' }], new Map(), 'me')
-  expect(failed.map((r) => r.outgoing?.state)).toEqual([undefined, 'failed'])
+  for (const state of ['queued', 'failed'] as const)
+    expect(groupTimeline([history(11, 'ok')], [{ ...waiting, state }], new Map(), 'me').map((r) => r.outgoing?.state)).toEqual([undefined, state])
 })
 
 it('puts a confirmed message where the server put it', async () => {

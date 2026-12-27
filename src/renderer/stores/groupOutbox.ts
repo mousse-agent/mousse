@@ -12,7 +12,7 @@ export type Outgoing = {
   state: 'queued' | 'failed' | 'sent'
   /** When it was sent, or tried again by hand: it fails visibly once this is too long ago. */
   since: number
-  /** The channel's newest sequence known when it was written: its echo comes after it. */
+  /** The channel's newest sequence known when it was written: the server's copy comes after it. */
   after?: string
   /** An attempt went out without a clear answer, so the message may have arrived. */
   maybe?: boolean
@@ -132,7 +132,7 @@ export function createGroupOutbox(
         .finally(() => wakes.delete(end))
     })
   }
-  function confirm(channel: string, input: GroupSend, { messageId, sequence }: GroupReceipt) {
+  function confirm(channel: string, input: GroupSend, { messageId, sequence }: Pick<GroupReceipt, 'messageId' | 'sequence'>) {
     const written = note(messageId, input)
     let passed = false
     const messages = list(channel).map((m): Outgoing => {
@@ -143,7 +143,6 @@ export function createGroupOutbox(
       return !passed && m.state === 'failed' && !m.before ? { ...m, before: sequence } : m
     })
     store.setState({ written, channels: new Map(store.getState().channels).set(channel, messages) })
-    port.sent(channel)
   }
   /** Who wrote it is known by the server's ID from now on. */
   function note(messageId: string, input: GroupSend) {
@@ -168,13 +167,14 @@ export function createGroupOutbox(
           const started = Date.now()
           try {
             const receipt = await attempt(input)
-            if (!find(channel, id)) continue
+            if (find(channel, id)?.state !== 'queued') continue
             if (
               receipt.clientMessageId === id &&
               receipt.groupId === input.groupId &&
               receipt.channelId === input.channelId
             ) {
               confirm(channel, input, receipt)
+              port.sent(channel)
               tries = 0
               continue
             }
@@ -184,7 +184,11 @@ export function createGroupOutbox(
             // However it ended, no attempt takes this long: the computer slept meanwhile.
             if (Date.now() - started >= 2 * GIVE_UP_MS) waitedAll(channel)
           }
-          if (!find(channel, id)) continue
+          // Found on a page meanwhile (`arrived`): it stays confirmed, however this attempt ended.
+          if (find(channel, id)?.state !== 'queued') {
+            tries = 0
+            continue
+          }
           if (NOT_TAKEN.has(code) || !TRANSIENT.has(code)) change(channel, id, { maybe })
         }
         if (!TRANSIENT.has(code) || expired()) {
@@ -235,6 +239,27 @@ export function createGroupOutbox(
           list(channel).filter((m) => m.input.clientMessageId !== id)
         )
     },
+    /** The messages that may have arrived without an answer, for the Group's client to look for on a page it reads. */
+    unsure: (channel: string) => list(channel).filter(isUnsure).map((m) => m.input.clientMessageId),
+    /** The Group's client found these on a page the server gave it. Its word is final, as a receipt is. */
+    arrived(channel: string, page: readonly Message[]) {
+      for (const { clientMessageId, messageId, sequence } of page) {
+        const message = clientMessageId === undefined ? undefined : find(channel, clientMessageId)
+        if (message && message.state !== 'sent') confirm(channel, message.input, { messageId, sequence })
+      }
+    },
+    /** The messages that can be one of `unsure`, as far as a window can tell. Which one is for the client to say. */
+    doubtful<M extends Message>(channel: string, messages: readonly M[], myMemberId: string): M[] {
+      const waiting = list(channel).filter(isUnsure)
+      const { written } = store.getState()
+      return messages.filter(
+        (m) =>
+          m.memberId === myMemberId &&
+          !m.botId &&
+          !written.has(m.messageId) &&
+          waiting.some(({ after }) => after === undefined || BigInt(m.sequence) > BigInt(after))
+      )
+    },
     /** The channel was read up to `head`. */
     read(channel: string, head: string) {
       heads.set(channel, head)
@@ -283,6 +308,7 @@ export function createGroupOutbox(
     }
   }
 }
+const isUnsure = (m: Outgoing) => !!m.maybe && m.state !== 'sent'
 /** Messages not delivered when their profile was left, by channel. In memory only. */
 export type ParkedMessages = ReadonlyMap<string, readonly Outgoing[]>
 export const unsent = (messages: ParkedMessages) => [...messages.values()].flat().some((m) => m.state === 'queued')
@@ -297,7 +323,7 @@ export type TimelineRow<M extends Message = Message> = {
   outgoing?: Outgoing
 }
 
-/** The channel's history with the messages written here in place, each shown once. */
+/** The channel's history with the messages written here in place. One is the server's copy only by the ID it was confirmed with. */
 export function groupTimeline<M extends Message>(
   history: readonly M[],
   outgoing: readonly Outgoing[],
@@ -313,23 +339,6 @@ export function groupTimeline<M extends Message>(
     }
   })
   const shown = new Set(history.map((m) => m.messageId))
-  // A message read back before its answer came: the same text from this member, newer than when it was written, that
-  // no confirmed message accounts for. Only its answer confirms it; until then it is one row instead of two. A failed
-  // one is never matched: the same text may have come from another device, and would hide that this one was not sent.
-  const echoed = new Set<TimelineRow>()
-  const echo = (m: Outgoing) =>
-    m.state === 'queued' && m.maybe && m.after !== undefined
-      ? rows.find(
-          (r) =>
-            !echoed.has(r) &&
-            !r.outgoing &&
-            !written.has(r.message.messageId) &&
-            !r.message.botId &&
-            r.message.memberId === myMemberId &&
-            r.message.text === m.input.text &&
-            BigInt(r.message.sequence) > BigInt(m.after!)
-        )
-      : undefined
   const at = (sequence: string) => {
     const index = rows.findIndex((r) => r.message.sequence && BigInt(r.message.sequence) >= BigInt(sequence))
     return index < 0 ? rows.length : index
@@ -340,14 +349,6 @@ export function groupTimeline<M extends Message>(
       if (shown.has(m.messageId!)) continue
       const message = { messageId: m.messageId!, sequence: m.sequence!, memberId: myMemberId, text }
       rows.splice(at(m.sequence!), 0, { key, message, mentions })
-      continue
-    }
-    const copy = echo(m)
-    if (copy) {
-      echoed.add(copy)
-      copy.key = key
-      copy.outgoing = m
-      copy.mentions ??= mentions
       continue
     }
     const row = { key, message: { messageId: key, sequence: '', memberId: myMemberId, text }, mentions, outgoing: m }

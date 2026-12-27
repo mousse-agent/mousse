@@ -120,6 +120,38 @@ describe('Groups v1 validation', () => {
   })
 })
 
+describe('Sends found on a page', () => {
+  const id = (n: number) => n.toString(16).padStart(32, '0')
+  const ids = (count: number) => Array.from({ length: count }, (_, i) => id(i + 1))
+  const reads = [['groups.open', {}], ['groups.history', { before: '3' }]] as const
+
+  it.each(reads)('%s asks about at most 64 different sends', (method, more) => {
+    for (const [clientMessageIds, valid] of [
+      [[], true], [ids(1), true], [ids(64), true], [ids(65), false], [[id(1), id(1)], false], [['x'], false], [null, false], [id(1), false]
+    ])
+      expect(validInput(method, { ...channel, ...more, clientMessageIds }), JSON.stringify(clientMessageIds)?.slice(0, 80)).toBe(valid)
+  })
+
+  it.each(reads)('%s names only what was asked, once, and never a message of a bot', (method, more) => {
+    const page = (...named: object[]) => ({
+      ...channel, head: '2', messages: named.map((extra, i) => ({ ...message, messageId: id(100 + i), sequence: String(i + 1), ...extra }))
+    })
+    const asking = { ...channel, ...more, clientMessageIds: ids(2) }
+    const one = { clientMessageId: id(1) }
+    for (const [name, input, reply, valid] of [
+      ['one of them', asking, page(one, {}), true],
+      ['both', asking, page(one, { clientMessageId: id(2) }), true],
+      ['none', asking, page({}, {}), true],
+      ['the same one twice', asking, page(one, one), false],
+      ['another one', asking, page({ clientMessageId: id(3) }, {}), false],
+      ['without a question', { ...channel, ...more }, page(one, {}), false],
+      ['a bot', asking, page({ ...one, botId: botA }, {}), false],
+      ['no ID', asking, page({ clientMessageId: null }, {}), false]
+    ] as const)
+      expect(validReply(method, input as never, reply), name).toBe(valid)
+  })
+})
+
 describe('Multi-device & read-sync validation', () => {
   it('accepts optional addedAt on devices, optional maxRead, read watch events, discovered rows, and hosted sync', () => {
     // Devices with and without addedAt.

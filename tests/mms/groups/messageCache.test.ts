@@ -47,7 +47,7 @@ import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
-import { GROUP_CHAT_METHODS, type GroupForgotten } from '../../../src/shared/groups'
+import { GROUP_CHAT_METHODS, type GroupForgotten, type GroupPage } from '../../../src/shared/groups'
 
 // The inputs that decide what is kept and shown again:
 // - order: an answer to a call made before access or the account was lost
@@ -115,7 +115,11 @@ function reply(s: Server, op: string, input: Record<string, string>): unknown {
   const head = all.length
   const kept = all.slice(s.floor)
   const floor = s.floor ? { floor: String(s.floor) } : {}
-  const page = (messages: typeof all) => ({ result: { groupId: input.groupId, channelId: input.channelId, head: String(head), ...floor, messages } })
+  // The newest message is the first send asked about.
+  const [sent] = (input.clientMessageIds as string[] | undefined) ?? []
+  const page = (messages: typeof all) => ({
+    result: { groupId: input.groupId, channelId: input.channelId, head: String(head), ...floor, messages: messages.map((m, i) => (sent && i === messages.length - 1 ? { ...m, clientMessageId: sent } : m)) }
+  })
   if (op === 'groups.history') return page(kept.filter((m) => Number(m.sequence) < Number(input.before)).slice(-12))
   if (input.after === undefined) return page(kept.slice(-12))
   if (Number(input.after) > head) return refuse('invalid_request')
@@ -207,6 +211,16 @@ describe('kept Group messages', () => {
     expect(s.asked).toEqual(['groups.list', 'groups.list'])
     // Someone who wrote nothing here is not written to disk.
     expect(readableNow().map((file) => file.text).join()).not.toContain('Silent')
+  })
+
+  it.each(['groups.open', 'groups.history'] as const)('tell only the window that asked which send a message of %s was', async (method) => {
+    const app = await readAll(server())
+    const sent = hex(0x5e)
+    const page = await app.groups.call(method, { groupId: G, channelId: GENERAL, clientMessageIds: [sent], ...(method === 'groups.history' ? { before: '4' } : {}) } as never)
+    expect((page as GroupPage).messages.map((m) => m.clientMessageId)).toEqual([undefined, undefined, sent])
+    expect(app.texts()).toEqual(['m1', 'm2', 'm3'])
+    expect(JSON.stringify(app.groups.cached({ groupId: G, channelId: GENERAL }))).not.toContain(sent)
+    expect(readableNow().map((file) => file.text).join()).not.toContain(sent)
   })
 
   const loseGroup = { [G]: null, [G2]: ['x1'] }

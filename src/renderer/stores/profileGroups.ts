@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
-import { GROUP_CACHED, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
+import { GROUP_CACHED, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCachedInput,
   GroupCachedReply,
@@ -69,6 +69,8 @@ function conversation(
   includeMeta: () => boolean = () => false,
   online: () => boolean = () => true,
   readsOlder: () => boolean = () => false,
+  /** Whether the Group's client can say which of the messages it reads are sends of ours that got no answer. */
+  findsSent: () => boolean = () => false,
   parked?: ParkedMessages,
   /** Until MMS knows that the window shows again: it would refuse what is asked before. */
   shown: () => Promise<unknown> | undefined = () => undefined
@@ -160,8 +162,14 @@ function conversation(
       store.getState().history.has(id)
     )
       return
-    show(id, page, page)
-    outbox.read(id, page.head)
+    // A kept message is no proof that a send without an answer arrived, and beside that send it may be there twice. What
+    // is kept is shown up to the first such message, and the server is asked for the rest.
+    const doubtful = outbox.doubtful(id, page.messages, page.myMemberId)[0]
+    const messages = doubtful ? page.messages.slice(0, page.messages.indexOf(doubtful)) : page.messages
+    if (doubtful && !messages.length) return
+    const head = doubtful ? messages.at(-1)!.sequence : page.head
+    show(id, { ...page, head, messages }, page)
+    outbox.read(id, head)
   }
   function markRead(page: GroupPage) {
     const { groupId, channelId } = page
@@ -193,15 +201,41 @@ function conversation(
     }
   }
   /**
-   * One request of a read that began at `since`. Once access or the account is lost that read shows nothing more and
-   * asks for nothing more, whether its last request was answered or failed.
+   * One page of a read that began at `since`. Once access or the account is lost that read shows nothing more and asks
+   * for nothing more, whether its last request was answered or failed.
+   *
+   * The Group's client is asked which messages are sends of ours that got no answer. Those are confirmed before the page
+   * is given back, so none is shown beside itself, and what it said goes no further.
    */
   async function ask<M extends 'groups.open' | 'groups.history'>(view: GroupView, method: M, input: Calls[M][0], since: string) {
-    const stopped = () => !current(view) || since !== holds(view.group.groupId, view.channel.channelId)
-    if (stopped()) throw offline()
-    const page = await call(method, input)
-    if (stopped()) throw offline()
-    return page
+    const { groupId, myMemberId } = view.group
+    const { channelId } = view.channel
+    const id = key(view)
+    const asked = new Set<string>()
+    const unasked = () => (findsSent() ? outbox.unsure(id).filter((one) => !asked.has(one)).slice(0, GROUP_SENT_IDS) : [])
+    async function once<N extends 'groups.open' | 'groups.history'>(method: N, input: Calls[N][0], clientMessageIds: string[]) {
+      const stopped = () => !current(view) || since !== holds(groupId, channelId)
+      if (stopped()) throw offline()
+      for (const one of clientMessageIds) asked.add(one)
+      const page: GroupPage = await call(method, clientMessageIds.length ? { ...input, clientMessageIds } : input)
+      if (stopped()) throw offline()
+      outbox.arrived(id, page.messages)
+      return page
+    }
+    const page = await once(method, input, unasked())
+    // More of them than one request may ask about, or one sent while it was on its way: these messages are looked at
+    // again for the rest. That does not mark anything as read.
+    for (let rest = unasked(); rest.length; rest = unasked()) {
+      const doubtful = outbox.doubtful(id, page.messages, myMemberId)
+      if (!doubtful.length) break
+      const from = BigInt(doubtful[0].sequence)
+      for (let before = BigInt(doubtful.at(-1)!.sequence) + 1n; before > from; ) {
+        const { messages } = await once('groups.history', { groupId, channelId, before: String(before) }, rest)
+        if (!messages.length) break
+        before = BigInt(messages[0].sequence)
+      }
+    }
+    return { ...page, messages: page.messages.map(({ clientMessageId: _, ...message }) => message) }
   }
   async function read(view: GroupView, since: string, after?: string) {
     const groupId = view.group.groupId,
@@ -599,7 +633,8 @@ export function profileGroups(profile: string) {
   let showAgain = false
   let messageMeta = false
   let olderPages = false
-  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile), beforeRead)
+  let sentNames = false
+  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, () => sentNames, parked.get(profile), beforeRead)
   parked.delete(profile)
   // Closing would lose a message on its way: say so once, then let the person close anyway.
   let warnedAt = 0
@@ -1113,6 +1148,7 @@ export function profileGroups(profile: string) {
     port.edits = edits
     messageMeta = has('groups.messages.meta')
     olderPages = has('groups.history')
+    sentNames = olderPages && has('groups.messages.sent')
     for (const method of CHAT_EDIT_METHODS)
       if (edits.has(method)) port[method] = ((input: never) => call(CHAT_EDIT_OPS[method], input)) as never
       else delete port[method]
