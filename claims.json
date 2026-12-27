@@ -13,6 +13,21 @@
       "expiresAt": "2026-12-26T22:22:21.166Z"
     },
     {
+      "task": "bot-persistent-workers",
+      "session": "pc-0db3bc-f783c5",
+      "machine": "pc-0db3bc",
+      "branch": "bot-persistent-workers",
+      "paths": [
+        "src/mms/bots/memory",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/ownerAsks.ts",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "scripts/bot-concurrency.mjs"
+      ],
+      "claimedAt": "2026-12-27T03:44:25.393Z",
+      "expiresAt": "2026-12-27T05:44:25.393Z"
+    },
+    {
       "task": "devices-mousse-id-row",
       "session": "pc-0db3bc-e0714c",
       "machine": "pc-0db3bc",
