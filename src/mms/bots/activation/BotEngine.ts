@@ -3902,11 +3902,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return ["Work can't run now: the model picked for it can't be used. Work won't start, and schedules are skipped. If the owner asks for work, tell them plainly to pick a model in About → Runs on."]
   }
 
+  /** narrowGrant moves waiting work immediately, but a running turn keeps its original grant until it parks. */
+  private narrowOnPark(row: BotActivationRow): void {
+    const { botId, grantDigest } = row
+    const active = this.store.activeGrant(botId)
+    if (!active || active.digest === grantDigest) return
+    const previous = this.store.grantByDigest(botId, grantDigest)
+    if (!previous || !manifestSubset(active.manifest, previous.manifest)) return
+    const revision = this.store.registry(botId)?.revision
+    const next = revision && this.host.definitions.revision(botId, revision)
+    const prior = this.host.definitions.revision(botId, row.revision)
+    if (!revision || !next || !prior || !manifestSubset(next.permissions, prior.permissions) ||
+        !this.holdsWithin(botId, next.permissions, active.manifest)) return
+    this.store.regrant(botId, grantDigest, active.digest, revision, row.id)
+  }
+
   /** The only transition that parks work and releases its run slot; called in the source's transaction. */
   private park(row: BotActivationRow, reason: WorkWaitReason, from: readonly BotActivationRow['status'][] = [row.status], marker: string = reason): boolean {
     if (!WORK_WAIT_RULES[reason].allows(row)) throw new Error(`Cannot park ${row.id} (${row.lane}/${row.trigger.kind}) for ${reason}`)
     return this.store.db.transaction(() => {
       const parked = this.store.moveActivation(row.id, from, 'blocked', { endReason: marker })
+      if (parked && row.status === 'running' && row.lane === 'run') this.narrowOnPark(row)
       if (parked && reason === 'waiting') {
         const wait = this.store.workWait(row.id)
         if (wait && Date.parse(wait.dueAt) <= this.now() && !this.readsAtDeadline(wait)) this.deliverWorkWaitInTx(wait)

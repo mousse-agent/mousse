@@ -3022,7 +3022,7 @@ export class BotStore {
   }
 
   /**
-   * Moves a bot's unfinished activations from one grant to its wider successor ("Allow for this bot"); with `only`, just
+   * Moves a bot's unfinished activations from one grant to its successor; with `only`, just
    * that activation, and the others on the old grant stay where they are.
    */
   regrant(botId: string, fromDigest: string, toDigest: string, revision: string, only?: string): void {

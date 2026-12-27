@@ -665,6 +665,33 @@ describe('a finding that lands while the request waits', () => {
     if (chats) expect((await chat()).prepared.preamble ?? '').not.toContain(finding)
   })
 
+  it.each(['a time', 'an answer'])('a narrower grant arrives just before work parks for %s', async (kind) => {
+    const turn = await chat()
+    const work = (await caller(turn)()).workId
+    const worker = await start(f, work)
+    const ready = await WAITS[kind]!(work, worker)
+    const original = f.store.activeGrant(botId)!
+    f.bots.narrowGrant(botId, manifest => ({ ...manifest, tools: manifest.tools.filter(tool => tool !== 'write') }))
+    const current = f.store.activeGrant(botId)!
+    expect(current.digest).not.toBe(original.digest)
+    expect(f.store.activation(work)?.grantDigest).toBe(original.digest)
+    await finish(f, worker.payload, 'completed', { text: 'Waiting.' })
+    const { finding, pending } = send(turn)
+    await settled()
+    expect(dispatches(work)).toBe(1)
+    await ready()
+    await flush()
+    expect(f.store.activation(work)).toMatchObject({ status: 'running', grantDigest: current.digest })
+    expect(f.store.dispatch(work, 1)?.policyDigest).toBe(original.digest)
+    expect(f.store.dispatch(work, 2)?.policyDigest).toBe(current.digest)
+    const resumed = await start(f, work, 2)
+    expect(resumed.prepared.policy.tools!.allow).not.toContain('write')
+    expect(resumed.prepared.preamble).toContain(finding)
+    await read(resumed, finding)
+    await finish(f, resumed.payload, 'completed', { text: 'Rechecked.' })
+    expect(pending()).toBe(0)
+  })
+
   it('goes on under permissions narrowed during the wait; a turn whose permissions change while it reads settles nothing', async () => {
     const without = (gone: string) => f.bots.narrowGrant(botId, (manifest) => ({ ...manifest, tools: manifest.tools.filter((tool) => tool !== gone) }))
     const wait = await waiting()

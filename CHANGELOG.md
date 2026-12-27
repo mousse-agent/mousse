@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Bot work can resume if you remove a permission just before it starts waiting.
 - Your bot can start work quietly and post the result directly in chat.
 - Your bot keeps a request open when a correction or a finding from related work still needs checking.
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
