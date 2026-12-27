@@ -83,7 +83,7 @@ const onDisk = (word: string) => files(home).filter((path) => readFileSync(path)
 const done = (id: string) => vi.waitFor(() => expect(store.activation(id)?.status).toBe('done'), { timeout: 15_000 })
 /** A person mentioned the bot in a Group, in an earlier version. */
 let sent = 0
-const mention = (word: string) => earlierMention({ bots, store }, 'inv', `Where is ${word}?`, `${hex('b')}-${(++sent).toString(16).padStart(32, 'd')}`)
+const mention = (word: string) => earlierMention({ bots, store, threads: main.threads }, 'inv', `Where is ${word}?`, `${hex('b')}-${(++sent).toString(16).padStart(32, 'd')}`)
 /** And that turn was under way when Mousse stopped. */
 async function interrupted(word: string): Promise<string> {
   vi.mocked(main.claudeSubscription.chat).mockImplementationOnce((input) => new Promise((_resolve, reject) => { seen.push(input); input.signal?.addEventListener('abort', () => reject(new Error('stopped'))) }))
