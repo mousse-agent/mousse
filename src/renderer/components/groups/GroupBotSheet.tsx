@@ -345,6 +345,8 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
     settle(await changePermissions('groups.rights.agree', agreementId, { groupId, botId, expectedVersion: rights!.version, agreementId, yes }), false)
   }
   const roles = listed?.roles ?? []
+  // The record is for the bot's owner and the Group owner.
+  const mayAudit = offers('groups.receipts.list') && (bot.ownerMemberId === view.group.myMemberId || rights?.groupOwner === view.group.myMemberId)
   return (
     <SheetFrame
       title={bot.name}
@@ -400,7 +402,7 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
           ) : (
             <SheetToRead form={form} owner={rights.personal && bot.ownerMemberId !== view.group.myMemberId ? view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name : undefined} />
           )}
-          {offers('groups.receipts.list') && (
+          {mayAudit && (
             <section className="group-sheet-part">
               <button type="button" className="group-approval-quiet" aria-expanded={record} onClick={() => setRecord((open) => !open)}>
                 Record

@@ -118,7 +118,8 @@ it('shows somebody who may not change it what they can use, and not who else can
   await until(() => expect(dialog()!.textContent).toContain('Answer questions'))
   expect(dialog()!.textContent).toContain('This is Sam’s bot')
   expect(dialog()!.textContent).not.toMatch(/Design|Priya|See when I’m free|Create events|private notes/)
-  expect([find('Save'), dialog()!.querySelector('[role="radiogroup"]')]).toEqual([undefined, null])
+  expect([find('Save'), find('Record'), dialog()!.querySelector('[role="radiogroup"]')]).toEqual([undefined, undefined, null])
+  expect(service.calls.some((c) => c.method === 'groups.receipts.list')).toBe(false)
 })
 
 it('does not save a role over a newer one, and offers no change to a member', async () => {
