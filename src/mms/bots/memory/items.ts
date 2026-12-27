@@ -369,7 +369,7 @@ const PROMISE_REPLIES_PER_PASS = 50
  * says the bot will still do (`replyPromises`). A promise no open item names becomes an item marked as from that reply
  * (`by: 'promise'`, the reply as its source), which the next chat turn is told of with the other changes made outside
  * its conversation, to reword, merge or drop. No model is called, and nothing is posted, so a check never starts another.
- * A turn that handed work off speaks of that work: what it handed (`namedBy`, the job's title and request) names a
+ * A turn that handed work off speaks of that work: what it handed (`namedBy`, its title and request, and notes) names a
  * promise as an item would, so the hand-off's own item (`linkHandoffs`) is not listed twice. An item the reply's own
  * turn saved is the bot's wording of what it promised, and names it with a word in common. An item closed after the
  * reply (done, or dropped by the owner) still names it: a late read never reopens it. A pass's items and its read mark

@@ -2727,6 +2727,14 @@ export class BotStore {
     return this.all('SELECT * FROM bot_jobs WHERE ended_at IS NULL ORDER BY created_at LIMIT ?', limit).map(jobOf)
   }
 
+  /** What chat turn `activationId` gave its own work: the title and brief of each it started, and the notes it passed on. */
+  workGiven(botId: string, activationId: string): string[] {
+    return this.all(`SELECT json_extract(trigger_json, '$.title') || ' ' || json_extract(trigger_json, '$.input') AS text FROM bot_activations
+        WHERE bot_id = ? AND lane = 'run' AND json_extract(trigger_json, '$.kind') = 'work' AND json_extract(trigger_json, '$.from') = ?
+      UNION ALL SELECT note.text FROM bot_work_notes note JOIN bot_messages said ON said.id = note.from_message
+        WHERE note.bot_id = ? AND said.activation_id = ?`, botId, activationId, botId, activationId).map((row) => String(row.text))
+  }
+
   /** The bot's newest jobs, by when they last changed; `since`: only those changed after it. */
   recentJobs(botId: string, limit: number, since?: string): BotJob[] {
     return (since

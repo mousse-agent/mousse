@@ -210,6 +210,8 @@ export interface BotContextPackOptions {
   scopedTurn?: (botId: string, activationId: string) => boolean
   /** The creation prompt asks what the bot can do. No owner request joins that turn. */
   isIntroduction?: (activationId: string) => boolean
+  /** What a chat turn gave its own work (`BotStore.workGiven`). */
+  workGiven?: (botId: string, activationId: string) => string[]
   asksFirstEnabled?: () => boolean
   /** Alternate changelog for context-pack fixtures; production uses BOT_CHANGELOG. */
   changelog?: readonly BotChangelogEntry[]
@@ -1275,12 +1277,12 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
 
   /**
    * The promises of the bot's replies not read yet (`trackReplyPromises`). What a turn handed to a thread (its jobs' titles
-   * and requests) names the promises its reply makes about that work.
+   * and requests) or to its own work names the promises its reply makes about that work.
    */
   const readPromises = (botId: string, activationId?: string): void => {
     try {
       let jobs: BotJob[] | undefined
-      const namedBy = (turn: string) => (jobs ??= options.jobs?.(botId, HANDOFF_JOBS) ?? []).filter((job) => job.activationId === turn).flatMap((job) => [job.title, job.request])
+      const namedBy = (turn: string) => (jobs ??= options.jobs?.(botId, HANDOFF_JOBS) ?? []).filter((job) => job.activationId === turn).flatMap((job) => [job.title, job.request]).concat(options.workGiven?.(botId, turn) ?? [])
       trackReplyPromises(store, botId, { ...(activationId ? { activationId } : {}), isIntroduction: options.isIntroduction, namedBy })
     } catch (error) {
       // A missed read is caught up on by the next one: the list shows, and the chat goes on.

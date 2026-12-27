@@ -9,12 +9,12 @@ import { createBotContextProvider, type BotContextPackOptions } from './contextP
 export function createProfileBotMemory(options: {
   memory: Omit<BotMemoryStoreOptions, 'timeZone'>
   journal: Omit<BotJournalCaptureOptions, 'store'>
-  context?: Omit<BotContextPackOptions, 'store' | 'journal' | 'timeZone' | 'answeredElsewhere' | 'rowsHanded' | 'isIntroduction'>
+  context?: Omit<BotContextPackOptions, 'store' | 'journal' | 'timeZone' | 'answeredElsewhere' | 'rowsHanded' | 'isIntroduction' | 'workGiven'>
   /**
    * The bot activations: a chat turn's pack leaves out what another chat turn still answers (`chatRowAnsweredElsewhere`),
    * as the owner's turns and notice turns run side by side.
    */
-  activations?: Parameters<typeof chatRowAnsweredElsewhere>[0] & Pick<BotStore, 'dispatchByRun' | 'markReadOutside'> & Partial<Pick<BotStore, 'cutGroupWords' | 'runSessionEnded' | 'workerRuns'>>
+  activations?: Parameters<typeof chatRowAnsweredElsewhere>[0] & Pick<BotStore, 'dispatchByRun' | 'markReadOutside'> & Partial<Pick<BotStore, 'cutGroupWords' | 'runSessionEnded' | 'workerRuns' | 'workGiven'>>
 }) {
   // Named, not left unset: a bot's tool results are written in its zone only when one is known (`localizeIsoTimes`).
   const memory = new BotMemoryStore({ ...options.memory, ...(options.activations?.cutGroupWords ? { cutGroupWords: (botId: string, cut: (text: string) => string) => options.activations!.cutGroupWords!(botId, cut) } : {}), timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone })
@@ -34,6 +34,7 @@ export function createProfileBotMemory(options: {
     ? { scopedTurn: (_botId: string, activationId: string) => inGroup(activationId) }
     : {}
   const isIntroduction = (activationId: string) => activations?.activation(activationId)?.provenance === 'first_message'
-  const pack = createBotContextProvider({ ...options.context, ...answeredElsewhere, ...rowsHanded, ...scoped, isIntroduction, store: memory, journal })
+  const workGiven = (botId: string, activationId: string) => activations?.workGiven?.(botId, activationId) ?? []
+  const pack = createBotContextProvider({ ...options.context, ...answeredElsewhere, ...rowsHanded, ...scoped, isIntroduction, workGiven, store: memory, journal })
   return { memory, journal, pack }
 }

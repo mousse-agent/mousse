@@ -243,6 +243,21 @@ describe('a new promise beside work the same turn handed off', () => {
     expect((await chat('Any news?')).turn.prepared.preamble).not.toContain('Possible separate promise')
   })
 
+  it('what it says as it starts its own work, or passes on a note, is that work', async () => {
+    const first = await chat('Find three headphones that suit me.')
+    const started = await first.call('thread_create', { kind: 'subagent', title: 'Headphones', brief: 'Compare prices and reviews, pick the best three and save them as a list.' })
+    await finish(f, first.turn.payload, 'completed', { text: "I'll compare prices and reviews, pick the best three and save them as a list." })
+    await flush()
+    expect(listed()).toHaveLength(1)
+    await start(f, started.data.runId)
+    const second = await chat('They must work wired too.')
+    const noted = await second.call('thread_send', { intent: 'note', runId: started.data.runId, content: 'Every pick must also work wired, on a plane.' })
+    expect(noted.isError, noted.text).toBeFalsy()
+    await finish(f, second.turn.payload, 'completed', { text: "Got it, I'll only pick ones that work wired from here on. I'll also call the dentist tomorrow." })
+    await flush()
+    expect(listed().map(([text]) => text)).toEqual(['Headphones', "I'll also call the dentist tomorrow."])
+  })
+
   it('a promise already covered by the handoff needs no review', async () => {
     expect(await promised("I'll fix the stop labels on the city map.")).toHaveLength(1)
     expect((await chat('Thanks.')).turn.prepared.preamble).not.toContain('Possible separate promise')
