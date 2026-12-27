@@ -507,28 +507,15 @@ describe('a bot\'s settings tools', () => {
   })
 })
 
-/** The setting is there by build (`GROUPS_PREVIEW`), so the tools load anew for each. */
-describe.each([['without', false], ['with', true]])('the Group notifications setting in a build %s Groups', (_which, groups) => {
-  afterEach(() => { vi.doUnmock('../../src/shared/groupsPreview'); vi.resetModules() })
+it('tells a bot of the Group notifications setting and lets it be changed', async () => {
+  let now = { ...getDefaultSettings(), notifications: { ...getDefaultSettings().notifications, groupMessages: false } }
+  const set = (patch: { notifications?: object }) => (now = { ...now, notifications: { ...now.notifications, ...patch.notifications } })
+  const tools = settingsTools({ settings: () => ({ get: () => now, set }) } as never)
+  const call = async (name: string, args: object) => (await tools.find((tool) => tool.name === name)!.handler(args as never, { caller: { threadId: 'home' } } as never)) as { text: string }
 
-  it(groups ? 'is told and can be changed' : 'is not told, and a change to it is refused', async () => {
-    vi.resetModules()
-    vi.doMock('../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: groups }))
-    const { settingsTools } = await import('../../src/mms/run/mcp/appTools/settings')
-    // The owner switched it off in an earlier build.
-    let now = { ...getDefaultSettings(), notifications: { ...getDefaultSettings().notifications, groupMessages: false } }
-    const set = (patch: { notifications?: object }) => (now = { ...now, notifications: { ...now.notifications, ...patch.notifications } })
-    const tools = settingsTools({ settings: () => ({ get: () => now, set }) } as never)
-    const call = async (name: string, args: object) => (await tools.find((tool) => tool.name === name)!.handler(args as never, { caller: { threadId: 'home' } } as never)) as { text: string; isError?: boolean }
-
-    const told = JSON.parse((await call('settings_read', { group: 'notifications' })).text) as { settings: { setting: string; value: unknown }[]; yourOwnerChanges?: unknown[] }
-    expect(told.settings.map((row) => row.setting)).toContain('notifications.botThreads')
-    expect(told.settings.filter((row) => /group/i.test(row.setting))).toEqual(groups ? [{ setting: 'notifications.groupMessages', name: 'Group messages', value: false }] : [])
-    expect(told.yourOwnerChanges).toBeUndefined()
-
-    const changed = await call('settings_set', { changes: { 'notifications.groupMessages': true } })
-    if (groups) expect(JSON.parse(changed.text)).toEqual({ changed: [{ setting: 'notifications.groupMessages', name: 'Group messages', before: false, now: true }] })
-    else expect(changed).toMatchObject({ isError: true, text: expect.stringMatching(/no setting.*Nothing was changed/i) })
-    expect(now.notifications.groupMessages).toBe(groups)
-  })
+  const told = JSON.parse((await call('settings_read', { group: 'notifications' })).text) as { settings: { setting: string }[] }
+  expect(told.settings.filter((row) => /group/i.test(row.setting))).toEqual([{ setting: 'notifications.groupMessages', name: 'Group messages', value: false }])
+  const changed = await call('settings_set', { changes: { 'notifications.groupMessages': true } })
+  expect(JSON.parse(changed.text)).toEqual({ changed: [{ setting: 'notifications.groupMessages', name: 'Group messages', before: false, now: true }] })
+  expect(now.notifications.groupMessages).toBe(true)
 })

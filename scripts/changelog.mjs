@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { changeWithoutGroups, groupsPreviewOn } from './groups-preview.mjs'
 
 /**
  * The app's changelog, read from CHANGELOG.md at build time and bundled into the renderer, so "What's new" and
@@ -14,8 +13,6 @@ import { changeWithoutGroups, groupsPreviewOn } from './groups-preview.mjs'
  *
  * A nightly build lists every version. A stable build lists stable versions only: a nightly's lines fold into the
  * stable version it led to (`0.2.1-nightly.*` into `0.2.1`).
- *
- * A build without Groups leaves their lines out (`changeWithoutGroups`); CHANGELOG.md keeps them all.
  */
 
 const HEADING = /^##\s+(.+?)\s*$/
@@ -150,12 +147,11 @@ function runGit(cwd) {
 
 /**
  * The changelog a build of `version` bundles: newest version first, only versions up to `version`, each with its date
- * when known and its lines. `strict` refuses to guess when git history is missing (release builds). `groups`: whether
- * the build has Groups.
- * @param {{ root: string, version: string, today?: string, strict?: boolean, groups?: boolean, git?: (args: string[]) => string }} options
+ * when known and its lines. `strict` refuses to guess when git history is missing (release builds).
+ * @param {{ root: string, version: string, today?: string, strict?: boolean, git?: (args: string[]) => string }} options
  * @returns {{ version: string, date?: string, items: string[] }[]}
  */
-export function buildChangelog({ root, version, today = new Date().toISOString().slice(0, 10), strict = false, groups = groupsPreviewOn(), git = runGit(root) }) {
+export function buildChangelog({ root, version, today = new Date().toISOString().slice(0, 10), strict = false, git = runGit(root) }) {
   const file = 'CHANGELOG.md'
   const { unreleased, releases } = parseChangelog(readFileSync(resolve(root, file), 'utf8'))
   const nightly = isPrerelease(version)
@@ -202,6 +198,5 @@ export function buildChangelog({ root, version, today = new Date().toISOString()
     section(nightly ? release.version : stableOf(release.version), release.date).items.push(...release.items)
   }
   // Newer nightlies come first within a folded stable version because `releases` is newest first.
-  if (!groups) for (const entry of byVersion.values()) entry.items = entry.items.flatMap((item) => changeWithoutGroups(item) ?? [])
   return [...byVersion.values()].filter((entry) => entry.items.length).sort((a, b) => compareVersions(b.version, a.version))
 }

@@ -28,9 +28,9 @@ Four rules shape everything:
 
 ## 2. The first release
 
-Nothing is released until all of this works, **on the desktop and on the phone, self-hosted and on Plus, in light and dark.** The only things left for later are optimizations (section 7) and the short list in section 12.
+The first release is complete when all of this works, **on the desktop and on the phone, self-hosted and on Plus, in light and dark.** The only things left for later are optimizations (section 7) and the short list in section 12.
 
-**Until then Groups is hidden.** A nightly is made from `master` every day, so finished pieces would reach people one by one. A switch keeps Groups out of sight in both apps. It is off for everybody, and on for the team and the test bench. The release turns it on.
+**Groups is in every build of both apps already.** The owner decided on 27 December 2026 ([#4253](https://github.com/mousse-agent/mousse/issues/4253)) to remove the switch that hid it. Finished pieces reach people as they land, and nothing in this list has to be done first. What a person can see and do still depends on their account, their Groups and their channels.
 
 ### Messages
 
@@ -414,7 +414,7 @@ Before anything on Plus is deleted, the Groups there are counted and the owner o
 
 | | Package | Repositories | Needs | Ends when |
 |---|---|---|---|---|
-| 1 | **Clear the ground.** The switch that hides Groups in both apps (section 2). Then remove personal bots from Groups and support for old versions. Add the licence | `mousse`, `mousse-client`, `mousse-spaces` | Nothing | A nightly shows no Groups with the switch off, and nothing else changed. None of the old bot code is left; personal bots work as before |
+| 1 | **Clear the ground.** Remove the switch that hid Groups in both apps (section 2). Remove personal bots from Groups and support for old versions. Add the licence | `mousse`, `mousse-client`, `mousse-spaces` | Nothing | Both apps show Groups in a normal build, with no switch left. None of the old bot code is left; personal bots work as before |
 | 2 | **One complete path, and the foundation.** The path of week one. The design: ledger, encryption, message format for all of section 2, joins, a bot, a Group computer and a program as members, moving, restoring, trusted services, versions; with room for calls, guests and imported history (section 12) | All | Nothing | The path works on real devices, section 11 is answered, and the design is written into this document |
 | 3 | **One shared chat.** Make the bot chat's parts usable by both chats. Show the main chat, the channel list and the replies on made-up data, on desktop and phone. Every other screen is made by the package that owns it | `mousse`, `mousse-client` | Nothing | The lead has seen it and says it is as good as the bot chat |
 | 4 | **The test bench.** Two people, several devices, a self-hosted server and a Plus-like one, with real apps; failures, and the load of section 7 | All | Nothing | One command runs it |
@@ -435,7 +435,7 @@ Before anything on Plus is deleted, the Groups there are counted and the owner o
 | 19 | **Work on your own machine,** and taking a discussion into your own work | `mousse`, `mousse-client` | 18 | Rules 8 and 9 hold, on two computers of two people |
 | 20 | **Shared threads.** Reading, control, and the end of both | `mousse`, `mousse-client`, `mousse-spaces` | 9, 10 | Somebody opens a shared thread, gets control, leaves the channel, and has neither |
 | 21 | **Other programs in a channel,** GitHub ready-made | `mousse`, `mousse-spaces` | 10, 17 | A failed build shows in a channel, and the server never saw its words |
-| 22 | **The release** | All | All | Section 10 passes. Our own team works in it for a week **(default)**. What they find is fixed. Then it is released, all at once |
+| 22 | **The release** | All | All | Section 10 passes. Our own team works in it for a week **(default)**. What they find is fixed. Groups is in both apps before that (section 2) |
 
 ### Work that is under way
 
@@ -582,7 +582,7 @@ With 30 ms added per network round trip on each link, median time to acknowledge
 3. `groups-bench devices` repeats on physical phones, including locked delivery, two profiles and a week offline. Check provider and folder isolation on Linux and macOS. Use a test push project for delivery. Ask before any production change.
 4. `groups-bench load` measures section 7 with encryption, including the first message after a membership change, interrupted uploads and a quiet neighbouring Group. Record the observed results even when a target is missed.
 
-**Transition.** Build behind `VITE_MOUSSE_GROUPS_PREVIEW=1` for the team and bench. Keep separate store identities and paths. Leave earlier files intact and refuse incompatible versions. Move the desktop service and phone bridge to the same client before retiring their separate retries and watches. Retire the personal bot bridge before adding the new bots. Inventory any hosted data and get approval before deletion. After package 22 passes, enable both apps together and remove the build switch. Version negotiation and self-hosting stay.
+**Transition.** Both apps include Groups in every build, with no switch. Keep separate store identities and paths. Leave earlier files intact and refuse incompatible versions. Move the desktop service and phone bridge to the same client before retiring their separate retries and watches. Retire the personal bot bridge before adding the new bots. Inventory any hosted data and get approval before deletion. Version negotiation and self-hosting stay.
 
 ## 12. Left out, and still open
 
