@@ -16,7 +16,7 @@ import { decodeCbor, encodeCbor, signedBy, signRecord } from '../scripts/groups-
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { NativeDevice } from '../scripts/groups-bench/device.mjs'
 import { cancellable, connected, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
-import { Phone, readChat, readScreen, refusal, refusedRow } from '../scripts/groups-bench/phone.mjs'
+import { namesCut, Phone, readChat, readScreen } from '../scripts/groups-bench/phone.mjs'
 import { makeIssuer, Plus, signPass } from '../scripts/groups-bench/plus.mjs'
 import { differences, readRecord } from '../scripts/groups-bench/record.mjs'
 import { checkPaths, pathsOf, redact } from '../scripts/groups-bench/run.mjs'
@@ -174,7 +174,9 @@ function computer({ others = 0, listedAfter = 0, booted = true, owned = true, id
     return adb
   }
   const mine = (device: Device) => device.id.startsWith('groups-bench-')
-  const world = { shared: adbServer(true), privates: new Map<string, Adb>(), before: (_command: string) => {} }
+  const world = { shared: adbServer(true), privates: new Map<string, Adb>(), before: (_command: string) => {},
+    /** What `uiautomator` says is on the screen. */
+    screen: () => '<node class="android.widget.Button" text="Send" enabled="true" bounds="[0,0][9,9]">' }
   /** An emulator comes, in the place of one that had its name, and tells the shared server. */
   const appear = (serial: string, id: string) => {
     leave(serial)
@@ -257,7 +259,7 @@ function computer({ others = 0, listedAfter = 0, booted = true, owned = true, id
       if (command.includes('boot_completed')) return booted ? '1\n' : '\n'
       if (command.startsWith('shell pm list packages')) return 'package:' + command.split(' ').at(-1)
       if (command.includes('MakeKey')) return 'publicKey=04' + 'ab'.repeat(64)
-      if (command.startsWith('exec-out uiautomator')) return '<node class="android.widget.Button" text="Send" enabled="true" bounds="[0,0][9,9]">'
+      if (command.startsWith('exec-out uiautomator')) return world.screen()
       return ''
     }
   }
@@ -275,19 +277,100 @@ const useOf = (phone: Phone) => [() => phone.picture('/nowhere/picture.png'), ()
 
 describe('a Group the phone app does not open', () => {
   const SPACE = 'e012c8e33634a47190a3b5597087e6da'
-  // The app's rows and words, before and after it has read its list again.
-  it.each([
-    ['Group info for Unnamed Group', 'Unnamed Group can’t be opened. Something went wrong (invalid_request). Try again.'],
-    ['Group info for Group e012c8, not reachable right now: Not reachable', 'Group e012c8 can’t be opened right now. Something went wrong (invalid_request). Try again.']
-  ])('is known by "%s"', (row, words) => {
-    expect(refusedRow(row, SPACE)).toBe(true)
-    expect(refusal(words)).toBe('invalid_request')
+  const [UNNAMED, OWN, OTHER] = ['Group info for Unnamed Group', ...['e012c8', '00c2e6'].map((id) => `Group info for Group ${id}, not reachable right now: Not reachable`)]
+  const refused = (name: string, code = 'invalid_request') => `${name} can’t be opened. Something went wrong (${code}). Try again. If this stays, update the app.`
+  const list = (...rows: string[]) => ['Groups', 'Search Groups', ...rows, 'Groups', 'Add a Group']
+  const sheet = (row: string, words: string) => [...list(row), 'Group info', 'Close', words]
+
+  /**
+   * The real `refusedGroup` on this run's own made-up emulator, by a made-up clock. `app` is what the screen shows after
+   * so many looks and touches; a name that starts with "off:" cannot be touched. Gives the code and everything touched.
+   */
+  async function look(app: (looks: number, touched: string[]) => string[]) {
+    const at = computer()
+    const mine = at.phone()
+    await mine.start()
+    const touched: string[] = []
+    let looks = 0
+    let shown: string[] = []
+    at.world.screen = () => {
+      shown = app(++looks, touched)
+      return shown.map((name, y) => `<node class="android.widget.Button" text="${name.replace('off:', '')}" enabled="${!name.startsWith('off:')}" bounds="[0,${y * 10}][8,${y * 10 + 8}]">`).join('')
+    }
+    at.world.before = (command) => {
+      const y = /^shell input tap \d+ (\d+)$/.exec(command)?.[1]
+      if (y) touched.push(shown[(Number(y) - 4) / 10])
+    }
+    vi.useFakeTimers()
+    onTestFinished(() => void vi.useRealTimers())
+    const code = mine.refusedGroup(SPACE).catch((error: Error) => error)
+    await vi.advanceTimersByTimeAsync(100_000)
+    expect(at.strayed).toEqual([])
+    return { code: await code, touched }
+  }
+
+  it.each<[string, string[], string]>([
+    ['by the name it has once it was tried', [OWN], 'Group e012c8'],
+    ['as long as it has no name', [UNNAMED], 'Unnamed Group'],
+    // The list is read again just after the first look.
+    ['when it gets that name between two looks', [UNNAMED, OWN], 'Group e012c8']
+  ])('is touched %s', async (_, rows, name) => {
+    const { code, touched } = await look((looks, touched) => (touched.length && looks > 2 ? sheet(rows.at(-1)!, refused(name)) : list(rows[Math.min(looks, rows.length) - 1])))
+    expect(code).toBe('invalid_request')
+    expect(touched).toHaveLength(1)
+    expect(rows).toContain(touched[0])
   })
 
-  it('is neither another Group nor one that is open', () => {
-    for (const row of ['Group info for Group 00c2e6, not reachable right now: Not reachable', 'Group info for Tide bench', 'Unnamed Group']) expect(refusedRow(row, SPACE)).toBe(false)
-    for (const words of ['Unnamed Group can’t be opened. The server does not answer right now.', 'Something went wrong (invalid_request).', 'Group info']) expect(refusal(words)).toBeUndefined()
+  it('is found behind what is new in the app and on another tab', async () => {
+    const { code, touched } = await look((_, touched) => {
+      if (!touched.includes('Close')) return ['Threads', 'Groups', "What's new in Mousse", 'Close']
+      if (!touched.includes('Groups')) return ['Threads', 'Groups']
+      return touched.includes(OWN) ? sheet(OWN, refused('Group e012c8')) : list(OWN)
+    })
+    expect([code, touched]).toEqual(['invalid_request', ['Close', 'Groups', OWN]])
   })
+
+  it('is not touched again while it is open and says nothing yet, also when its name changes behind it', async () => {
+    const { code, touched } = await look((looks, touched) => {
+      if (!touched.length) return list(UNNAMED)
+      return looks < 60 ? sheet(looks < 30 ? UNNAMED : OWN, 'Loading') : sheet(OWN, refused('Group e012c8'))
+    })
+    expect([code, touched]).toEqual(['invalid_request', [UNNAMED]])
+  })
+
+  it('is touched again when nothing came of it', async () => {
+    const { code, touched } = await look((_, touched) => (touched.length < 2 ? list(OWN) : sheet(OWN, refused('Group e012c8'))))
+    expect([code, touched]).toEqual(['invalid_request', [OWN, OWN]])
+  })
+
+  it.each<[string, string[]]>([
+    ['another Group', [OTHER]],
+    ['one of two without a name', [UNNAMED, UNNAMED]],
+    ['a row that cannot be touched', ['off:' + OWN]],
+    ['an open Group', ['Group info for Tide bench']]
+  ])('is not %s', async (_, rows) => {
+    const { code, touched } = await look(() => list(...rows))
+    expect(code).toBeInstanceOf(Failed)
+    expect(touched).toEqual([])
+  })
+
+  it.each([
+    ['another Group', refused('Group 00c2e6')],
+    ['no code', 'Group e012c8 can’t be opened right now. The server does not answer right now.'],
+    ['no Group', 'Something went wrong (invalid_request).']
+  ])('has not answered with words that name %s', async (_, words) => {
+    const { code, touched } = await look((_, touched) => (touched.length ? sheet(OWN, words) : list(OWN)))
+    expect(code).toBeInstanceOf(Failed)
+    expect(touched).toEqual([OWN])
+  })
+})
+
+it('the phone looks no name up once every network has the DNS server that is not there', () => {
+  // Shortened from `dumpsys connectivity --short` on Android 15.
+  const network = (id: number, dns: string) => `  NetworkAgentInfo{network{${id}}  lp{{InterfaceName: eth0 DnsAddresses: [ /10.0.2.3 ] ${dns}Domains: null MTU: 1500 ]}}}`
+  const cut = 'UsePrivateDns: true PrivateDnsServerName: nowhere.invalid '
+  expect(namesCut([network(100, cut), network(101, cut)].join('\n'))).toBe(true)
+  for (const said of ['', network(100, ''), [network(100, cut), network(101, '')].join('\n'), network(100, 'UsePrivateDns: true PrivateDnsServerName: dns.example ')]) expect(namesCut(said)).toBe(false)
 })
 
 describe("the run's own emulator", () => {

@@ -4,7 +4,7 @@ One command runs the real desktop app and the real Android app against one Space
 
 ```sh
 node scripts/groups-bench.mjs run            # a private server, both apps
-node scripts/groups-bench.mjs run --managed  # the managed server, which the phone app cannot use here
+node scripts/groups-bench.mjs run --managed  # the managed server, whose address the phone app refuses
 ```
 
 A run takes two to three minutes; about half of it is the emulator's start. It ends with status 0 when every check held, 1 when one failed, and 2 when nothing was tested because something is missing first.
@@ -46,29 +46,36 @@ The report says how each step was seen:
 
 `run --managed` starts the same server program as a managed node, as Mousse's own servers run it. It takes nobody without a pass signed by its parent, Mousse Plus. A small stand-in for Plus (`scripts/groups-bench/plus.mjs`) runs inside the bench, on loopback only. No private server is started.
 
-**The phone app cannot use this server, so Jo's messages do not go through an app.** A native client has that seat, and the report calls it that. What passes through each app:
+**The phone app refuses this server's address, so Jo's messages do not go through an app.** A native client has that seat, and the report calls it that. What passes through each app:
 
 | | Real, through the built app | Not real |
 |---|---|---|
-| Desktop app | Mina sets a name, turns on networking, signs in, makes the Group, invites, compares Jo's code and lets Jo in, all in the window. The app's own networking helper asks the stand-in for every pass, and its own Groups client connects to the server, writes and reads. After the server's restart it gets a new pass and connects by itself | The person's approval of the sign-in on the website |
-| Phone app | Jo signs in on the screen. The app makes its key, lists the Group and gets a pass for it. Then it refuses the server | The same approval. The bench also sets the address of the stand-in in the app's storage, as the app's own setting takes `https` addresses only |
+| Desktop app | Mina sets a name, turns on networking, signs in, makes the Group, invites, compares Jo's code and lets Jo in, all in the window. The app's own networking helper asks the stand-in for every pass, and its own Groups client connects to the server, writes and reads. After the server's restart it gets a new pass, as each is for one start of the server, and connects by itself | The person's approval of the sign-in on the website |
+| Phone app | Jo signs in on the screen. The app makes its key, lists the Group, asks for a pass and is given one. Then its Groups client refuses the server's address, so that pass is never used | The same approval. The bench also sets the address of the stand-in in the app's storage, as the app's own setting takes `https` addresses only |
 | Jo's native client, Mina's second device | Joining, writing and reading on the managed server, and a restart as a new process. No app is involved | The bench gets their passes from the stand-in, as an app would |
 
 The messages, the restart and the checks after each message are those of a run on a private server, with Jo's native client in place of the phone. The bench proves the ways in the table with these readings:
 
-- **Passes and keys.** The stand-in counts every request it got over HTTP and every pass it gave, by the device that signed in. The server's record says which key signed each message. The desktop app must have made the Group with a pass it asked for itself, have a pass for both starts of the server, and have signed messages there with the same key. The phone app must have asked for a pass itself, and its key must not be in the Group. All this is in `paths` in the report.
-- **Connections.** Once the phone has refused, the kernel's table must show the desktop app's Groups client connected to the server, and nothing from the phone.
-- **A control.** A native client without the run's root certificate must refuse the server with the same code as the phone app (`invalid_request`). The other native clients have that certificate, get the same kind of pass, and connect.
+- **Passes and keys.** The stand-in counts every request it got over HTTP and every pass it gave, by the device that signed in. The server's record says which key signed each message. The desktop app must have made the Group with a pass it asked for itself, have been given a pass for both starts of the server, and have signed messages there with the same key. The phone app must have asked for a pass itself, and its key must not be in the Group. This shows that the stand-in gave the phone a pass, not that the server would take it: the server never sees it. All this is in `paths` in the report.
+- **Connections.** Once the phone has refused, the bench looks one time at the kernel's table of IPv4 connections on loopback. It must show the desktop app's Groups client connected to the server, and nothing from the phone. A short connection before that moment would not be seen.
+- **A control.** A native client without the run's root certificate must refuse that address with the same code as the phone app (`invalid_request`). The other native clients have that certificate, get the same kind of pass, and connect.
 
 ### Why the phone app stops there
 
-A managed server must prove itself with a certificate. The phone app's Groups code opens hosted Groups with public root certificates only (`hosted_session` in mousse-client's `native/mousse-phone-net/src/spaces.rs`) and refuses an address on this computer unless it was given a root of its own. The library has such a setting for debug builds, but the phone app never uses it. Installing a certificate in Android does not help, since the public roots are compiled in. A real run on the phone needs either a small debug-only setting in the phone app or a test server with a public name and certificate. The bench does neither, and it does not loosen the check. If the phone app ever does get into the Group, the run fails and says that the bench must be changed.
+The address of the server is refused before any connection, so its certificate is never looked at. This is the gate, in the pinned mousse-spaces, `crates/mousse-spaces-client/src/groups/hosted.rs`:
+
+- `supply()` takes a pass from the app together with the server's address, and first asks `node()` about the address.
+- `node()` takes `https://localhost:PORT` only in a debug build that was given root certificates for tests (`hosted_roots`), and never a bare address. Otherwise the answer is `invalid_request`. `supply()` ends there and has not read the pass.
+
+The phone app opens its hosted profile with `Profile::open_hosted` (`hosted_session` in mousse-client's `native/mousse-phone-net/src/spaces.rs`) and never sets such roots. The desktop's client reads them from its `profile.json`, which the bench writes. A certificate installed in Android changes nothing, since the client does not read Android's.
+
+For a real run on the phone, the phone app needs a debug-only way to set those roots. The other way is a server with a public name. A public certificate alone is not enough for that: the name must also lead the phone to the server, and the bench cuts the phone off from names. Neither has been tried. If the phone app ever does get into the Group, the run fails and says that the bench must be changed.
 
 ### What the stand-in is not
 
-It answers only the sign-in, the account, and what Groups need: list them, reserve one, say where one is and give a pass. Passes last two minutes. Everything else (relays, the device directory, mail, change events) gets "not found". It has no plan limits beyond fixed numbers, never renews the server's lease, does not stop or move a server, and holds everything in memory. So a run says that the apps and the server work with passes, not that Mousse Plus gives the right ones.
+It answers only the sign-in, the account, and what Groups need: list them, reserve one, say where one is and give a pass. A pass lasts two minutes, and most runs are over sooner. So a run shows a new pass after the server's restart, not the renewal of one that runs out. Everything else (relays, the device directory, mail, change events) gets "not found". It has no plan limits beyond fixed numbers, never renews the server's lease, does not stop or move a server, and holds everything in memory. So a run says that the apps and the server work with passes, not that Mousse Plus gives the right ones.
 
-The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. A run has no system keyring, so the app keeps its made-up keys as plain files in the run's folder. The phone finds no name of the internet during the run, and the desktop's networking helper is told only the stand-in's address. So a run does not reach the real Mousse Plus.
+The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. A run has no system keyring, so the app keeps its made-up keys as plain files in the run's folder. Neither app is pointed at the real Mousse Plus. The desktop's networking helper is told only the stand-in's address, and the phone's page must hold that address before the bench starts the sign-in. Also, before the phone app is installed, Android is set to look names up only at a private DNS server that does not exist, and the bench checks that every network of the phone has taken this.
 
 ## Prepare
 
@@ -113,7 +120,7 @@ If no check notices the fault, the run fails and says that.
 
 ## What it leaves alone
 
-Every run has its own temporary folder, server, keys, ports, Mousse home and emulator. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display. It finds no name of the internet either, so it asks nobody for new versions. The emulator's own Android does go online.
+Every run has its own temporary folder, server, keys, ports, Mousse home and emulator. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display. Its window and its service find no name of the internet, so they ask nobody for new versions. That is about names and is no firewall: a connection to a bare address would go through, and other programs are not covered. The emulator's own Android goes online like any phone.
 
 - **The emulator** starts read-only, so nothing is written to your AVD.
 - **Commands to it** (installing, tapping, taking pictures) go through an adb server of the run's own, on a socket in the run's folder. That server looks for no device on USB, in the network or among other emulators. It knows only the one emulator the bench tells it of, after checking that the bench's own child is what listens on that port and that it answers with the run's name. The connection is never made again to anything else. So a command that is already on its way reaches this emulator or nothing, also when everybody's adb server starts anew and numbers its devices again, when the run's own ends, or when another emulator takes the port. The same check runs before every command, and a lost connection fails the run.

@@ -171,7 +171,10 @@ export function listens(pid, ports) {
   return ports.every((port) => mine.some(({ from }) => from === port))
 }
 
-/** The programs that are connected to a loopback port now, among `pid`, a child of the bench, and what it started. */
+/**
+ * The programs that are connected to a loopback port over IPv4 at this moment, among `pid`, a child of the bench, and
+ * what it started. A connection that came and went before is not seen.
+ */
 export function connected(pid, port) {
   const there = loopback().filter(({ state, to }) => state === '01' && to === port)
   const programs = []

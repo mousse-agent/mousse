@@ -59,7 +59,8 @@ const PEOPLE = {
 
 /**
  * What passed through which program on the managed server, counted where it arrived and not where it was sent: requests
- * and passes at the Plus stand-in, messages in the server's own files by the key that signed them.
+ * and passes at the Plus stand-in, messages in the server's own files by the key that signed them. A pass counts when it
+ * was given. Only a message or a place in the Group shows that the server took one.
  */
 export function pathsOf({ plus, record, members }) {
   const count = (names) => Object.fromEntries([...new Set(names)].sort().map((name) => [name, names.filter((one) => one === name).length]))

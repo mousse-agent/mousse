@@ -10,7 +10,7 @@ import { createServer } from 'node:http'
 import { decodeCbor, encodeCbor, signedBy, signRecord } from './cbor.mjs'
 import { Failed, until } from './lib.mjs'
 
-/** A pass lasts this long, so that a run sees passes renewed too. Plus gives at most five minutes. */
+/** How long a pass lasts. Plus gives at most five minutes. A run that passes is mostly over before one has run out. */
 const PASS_MS = 120_000
 /** The Free plan's limits. */
 export const LIMITS = { groups: 3, members: 3, bytes: 100_000_000, historyDays: 0 }

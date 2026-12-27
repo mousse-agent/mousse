@@ -50,10 +50,32 @@ export function readChat(nodes) {
   }))
 }
 
-/** Whether a control is the row of a hosted Group, whose ID is `space`, that the app has never been inside. */
-export const refusedRow = (name, space) => name === 'Group info for Unnamed Group' || name.startsWith(`Group info for Group ${space.slice(0, 6)}, not reachable right now`)
-/** The code in the app's words about a Group it does not open, if these are such words. */
-export const refusal = (words) => /^(?:Unnamed Group|Group [0-9a-f]{6}) can’t be opened(?: right now)?\. .*\((\w+)\)/.exec(words)?.[1]
+/** A name that is reserved for never being one. */
+const NO_DNS = 'nowhere.invalid'
+/** Whether each network in what `dumpsys connectivity` says looks names up there alone, and there is a network at all. */
+export function namesCut(said) {
+  const networks = said.split('\n').filter((line) => line.includes('NetworkAgentInfo{'))
+  return networks.length > 0 && networks.every((line) => line.includes(` UsePrivateDns: true PrivateDnsServerName: ${NO_DNS} `))
+}
+
+const UNNAMED = 'Unnamed Group'
+/** What the app calls a hosted Group, whose ID is `space`, that it has never been inside, once it has tried it. */
+const nameless = (space) => 'Group ' + space.slice(0, 6)
+
+/**
+ * The control that opens that Group on this screen now, if there is one. A Group without any name could be another one,
+ * so it counts only when it is alone.
+ */
+export function refusedRow(nodes, space) {
+  const rows = nodes.filter((node) => node.enabled)
+  const unnamed = rows.filter((node) => node.name === 'Group info for ' + UNNAMED)
+  return rows.find((node) => node.name.startsWith(`Group info for ${nameless(space)}, not reachable right now`)) ?? (unnamed.length === 1 ? unnamed[0] : undefined)
+}
+/** The code in the app's words about that Group when it does not open it, if these are such words. */
+export function refusal(words, space) {
+  const [, name, code] = /^(.+?) can’t be opened(?: right now)?\. .*\((\w+)\)/.exec(words) ?? []
+  return [UNNAMED, nameless(space)].includes(name) ? code : undefined
+}
 
 /** Runs `expression` in the page behind a WebView's DevTools `socket`, and gives what it is. */
 async function evaluate(socket, expression) {
@@ -249,7 +271,10 @@ export class Phone {
   }
   async tap(name, ms = 30_000) {
     const { x, y } = await until(`"${name}" is on the phone`, ms, async () => (await this.screen()).findLast((node) => node.name === name && node.enabled))
-    await this.shell(`input tap ${x} ${y}`)
+    await this.touch({ x, y })
+  }
+  touch({ x, y }) {
+    return this.shell(`input tap ${x} ${y}`)
   }
 
   async openApp() {
@@ -259,10 +284,13 @@ export class Phone {
     return this.shell(`am force-stop ${APP}`)
   }
 
-  /** From here on no name of the internet leads anywhere for the phone: it asks for each at a place that is not there. */
+  /**
+   * From here on Android looks up every name through a private DNS server that cannot exist, and falls back to no other.
+   * That is read from its own state, without asking for any name. It says nothing of a connection to a bare address.
+   */
   async cutNames() {
-    await this.shell('settings put global private_dns_specifier nowhere.invalid; settings put global private_dns_mode hostname')
-    await until('the phone finds no name of the internet', 20_000, async () => /unknown host/i.test(await this.shell('ping -c 1 -W 1 example.com 2>&1; true')) || undefined)
+    await this.shell(`settings put global private_dns_specifier ${NO_DNS}; settings put global private_dns_mode hostname`)
+    await until('every network of the phone has the DNS server that is not there', 20_000, async () => namesCut(await this.shell('dumpsys connectivity --short')) || undefined)
   }
 
   /**
@@ -291,20 +319,34 @@ export class Phone {
   }
 
   /**
-   * Why the app does not open the only Group it lists, a hosted one with this ID: the code in what it says after a tap
-   * on it. The app has tried the Group by itself before. Its row says so only once the list has been read again since;
-   * until then it is a Group without a name.
+   * Why the app does not open the hosted Group with this ID: the code in what it says after a tap on it. The app tries
+   * the Group by itself too, and gives its row another name at any moment. So each look at the screen decides anew what
+   * to touch, and only at what that same look has shown.
    */
-  async refusedGroup(space) {
-    const row = await until('the phone lists the Group', 60_000, async () => {
+  refusedGroup(space) {
+    let tapped = -Infinity
+    return until('the phone says why it does not open the Group', 90_000, async () => {
       const screen = await this.screen()
-      // After its first sign-in the app shows what is new in it.
-      if (screen.some((node) => node.name === "What's new in Mousse")) await this.tap('Close')
-      else if (!screen.some((node) => node.name === 'Search Groups' || node.name === 'Add a Group')) await this.tap('Groups')
-      return screen.find((node) => refusedRow(node.name, space))
+      const shown = (name) => screen.findLast((node) => node.name === name && node.enabled)
+      const code = tapped > 0 ? screen.map((node) => refusal(node.name, space)).find(Boolean) : undefined
+      if (code) return code
+      // After its first sign-in the app shows what is new in it, over everything else.
+      if (shown("What's new in Mousse")) {
+        const close = shown('Close')
+        if (close) await this.touch(close)
+        return
+      }
+      // The Group is open and says nothing yet. Its row can still be read behind that, but not touched.
+      if (shown('Group info')) return
+      const row = refusedRow(screen, space)
+      if (!row) {
+        const tab = !shown('Add a Group') && shown('Groups')
+        if (tab) await this.touch(tab)
+      } else if (Date.now() - tapped > 5000) {
+        tapped = Date.now()
+        await this.touch(row)
+      }
     })
-    await this.tap(row.name)
-    return until('the phone says why it does not open the Group', 30_000, async () => (await this.screen()).map((node) => refusal(node.name)).find(Boolean))
   }
 
   async openChannel(channel) {

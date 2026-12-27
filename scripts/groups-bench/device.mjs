@@ -57,7 +57,7 @@ export class NativeDevice {
       } catch (failed) {
         error = failed
       }
-      // The client also says it early, while the pass it has still works.
+      // The client also asks some time before a pass runs out, while it still works.
       const needs = this.needs.splice(0)
       if (this.passFor) for (const need of needs) await this.ask('groups.pass.supply', await this.passFor(need))
       if (!error) return answer

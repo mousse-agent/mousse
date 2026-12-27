@@ -21,7 +21,8 @@ app.disableHardwareAcceleration()
 app.commandLine.appendSwitch('disable-gpu')
 app.commandLine.appendSwitch('force-prefers-reduced-motion')
 // A run needs nothing beyond this computer, so no name of the internet leads anywhere: not for Chromium, which asks its
-// maker's servers for this and that, and not for the app and its service, which look for new versions of agents.
+// maker's servers for this and that, and not for the app and its service, which look for new versions of agents. This is
+// about names alone: it stops no connection to a bare address, and no other program.
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1')
 const here = (host) => !host || host === 'localhost' || isIP(host) !== 0
 const nowhere = (host) => Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: host })

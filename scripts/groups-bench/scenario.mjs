@@ -2,7 +2,7 @@
 // along, the server and Jo's app restart, and they write again.
 //
 // Who is who: Mina has the desktop app and a second device (the native client, no app). Jo has the phone app, or on the
-// managed server, which the phone app cannot reach here, a native client in its place (setup.mjs).
+// managed server, whose address the phone app refuses, a native client in its place (setup.mjs).
 import { differences } from './record.mjs'
 import { Failed, sleep, until } from './lib.mjs'
 

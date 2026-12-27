@@ -100,7 +100,7 @@ export class ManagedServer extends Server {
 
   /**
    * What a native client needs for hosted Groups: whose passes to take and, in a debug build, which root certificate to
-   * trust. Without `root` it trusts public ones alone, as the apps do.
+   * trust. Without `root` it refuses an address on this computer, as the phone app does.
    */
   provision(folder, { profileId, issuer, root = true }) {
     mkdirSync(folder, { recursive: true, mode: 0o700 })

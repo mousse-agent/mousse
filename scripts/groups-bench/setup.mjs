@@ -7,7 +7,10 @@ import { connected, Failed, until } from './lib.mjs'
 import { readGeneral } from './record.mjs'
 import { GROUP } from './scenario.mjs'
 
-/** What the Groups client says of a server on this computer when it does not know the run's root certificate. */
+/**
+ * What the Groups client says when it is given an address on this computer but was given no root certificate for tests:
+ * `node()` in mousse-spaces-client (src/groups/hosted.rs) refuses the address before it reads the pass or connects.
+ */
 const REFUSED = 'invalid_request'
 
 const profileId = () => randomBytes(16).toString('hex')
@@ -69,8 +72,8 @@ export async function privateGroup({ up, step, needs, place, fault, started }) {
 
 /**
  * The managed server, with the Plus stand-in as its parent. Mina makes the Group, invites and lets in through the desktop
- * app. The phone app goes as far as it can: it signs in, finds the Group and gets a pass for it. It then does not
- * connect, since it takes no certificate but a public one, so a native client has Jo's seat in the conversation.
+ * app. The phone app goes as far as it can: it signs in, finds the Group and is given a pass for it. Its Groups
+ * client then refuses the server's address and never connects, so a native client has Jo's seat in the conversation.
  * `connections`: gets which programs were connected to the server.
  */
 export async function managedGroup({ up, step, needs, place, fault, started, connections }) {
@@ -151,15 +154,16 @@ export async function managedGroup({ up, step, needs, place, fault, started, con
     await phone.usePlus(plus.url)
     await phone.signIn((code) => plus.approve({ person: 'Jo', device: 'phone app', code }))
   })
-  await step('The phone app finds the Group, gets a pass for it, and refuses the server', 'phone screen', async () => {
+  await step('The phone app finds the Group, is given a pass, and refuses the address of the server', 'phone screen', async () => {
     const code = await phone.refusedGroup(group.group)
     if (code !== REFUSED) throw new Failed(`the phone says ${code}, not ${REFUSED}`)
     const pass = plus.passes.find(({ to }) => to === 'phone app')
-    if (!pass) throw new Failed('the phone app got no pass')
+    if (!pass) throw new Failed('the phone app was given no pass')
     if (server.devicesOf(group).includes(pass.deviceKey)) throw new Failed('the phone app is in the Group on the managed server after all')
   })
-  // The other clients are the same library with the same passes. So it is the certificate that makes the difference.
-  await step("CONTROL: a native client without the run's root certificate refuses it too", 'native client', async () => {
+  // The other native clients are the same program with the same kind of pass. The one difference is that they were given
+  // the run's root certificate.
+  await step("CONTROL: a native client without the run's root certificate refuses that address too", 'native client', async () => {
     const control = client('Jo', 'control without the root certificate', 'control', false)
     const device = new NativeDevice(control.options)
     try {
@@ -170,7 +174,7 @@ export async function managedGroup({ up, step, needs, place, fault, started, con
     }
   })
 
-  await step('The desktop app is connected to the managed server itself, and the phone app is not', 'connections', () => {
+  await step('At this moment the desktop app is connected to the managed server, and the phone app is not', 'connections', () => {
     // The desktop app's are of its service and what that started. All of the phone's come out of the run's own adb.
     connections['desktop app'] = connected(desktop.service.child.pid, server.port)
     connections['phone app'] = connected(phone.server.child.pid, server.port)
