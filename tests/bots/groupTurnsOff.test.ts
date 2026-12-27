@@ -156,6 +156,26 @@ it.each(rows)('one %s goes to no model without Groups, crashed: %s, and the botâ
   expect([f.store.activation(turn.id)!.status, askedOf('canary-asked')]).toEqual([after, after === 'done' ? 1 : 0])
 })
 
+// At the chat queue ceiling, a held Group mention takes no place. A real waiting message still takes one.
+it('keeps the last place for a personal message after restarting without Groups', async () => {
+  await states['waiting for its place']()
+  build.groups = false
+  await f.restart({ crashed: true })
+  f.host.maxQueuedActivations = 1
+  await early()
+  await flush()
+  f.clock.now += 1000
+  await send('node-1', 'paired-word', hex('6'))
+  f.clock.now += 1000
+  await f.bots.service.chatSend({ botId: bot, text: 'over-ceiling', clientRequestId: 'extra' })
+  await flush()
+  await drain()
+
+  expect([askedOf('paired-early'), askedOf('paired-word'), askedOf('canary-asked')]).toEqual([1, 1, 0])
+  expect(f.store.activationByKey('chat:extra')).toMatchObject({ status: 'cancelled', endReason: 'queue_full' })
+  expect(groupTurns().filter((row) => row.status === 'queued')).toHaveLength(1)
+})
+
 it('takes no mention without Groups, and writes nothing of it', async () => {
   build.groups = false
   await expect(mention('canary-asked', '1')).rejects.toMatchObject({ code: 'groups_off' })
@@ -269,6 +289,9 @@ it.each((['queued', 'running', 'failed'] as const).flatMap((status) => [[status,
   build.groups = groups
   await f.restart({ crashed: true })
   await resume()
+  // A queued copy must leave the last place free even with Groups on.
+  f.host.maxQueuedActivations = 1
+  f.clock.now += 1000
   await send('node-1', 'paired-word', hex('6'))
   await flush()
   await drain()

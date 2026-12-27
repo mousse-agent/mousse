@@ -2551,7 +2551,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * work waiting on a card. Running work is never refused, nor counted.
    */
   private refuseOverQueue(botId: string, lane: BotLane = 'run'): number {
-    const queued = this.store.laneActivations(botId, lane, ['queued'])
+    const queued = this.store.laneActivations(botId, lane, ['queued']).filter((row) => !this.groupTurnHeld(row))
     const waiting = lane === 'run' ? this.store.laneActivations(botId, 'run', ['blocked']).filter(row => workWaits(row) && workWaitRule(row) !== WORK_WAIT_RULES.approval) : []
     const ceiling = this.host.maxQueuedActivations ?? MAX_QUEUED_ACTIVATIONS
     if (queued.length + waiting.length <= ceiling) return 0
