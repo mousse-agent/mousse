@@ -33,6 +33,35 @@
       "expiresAt": "2026-12-27T16:23:44.220Z"
     },
     {
+      "task": "issue-4253-groups-desktop",
+      "session": "pc-0db3bc-692203",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4253-groups-desktop",
+      "paths": [
+        "src/shared/groupsPreview.ts",
+        "scripts/groups-preview.mjs",
+        "scripts/groups-preview.d.mts",
+        "scripts/changelog.mjs",
+        "scripts/changelog.d.mts",
+        "scripts/build-cli.mjs",
+        "electron.vite.config.ts",
+        "docs/group-chats.md",
+        "docs/releases.md",
+        "docs/groups-bench.md",
+        "docs/plans/groups-where-teams-work.md",
+        "src/mms/MmsProfileServices.ts",
+        "src/renderer/App.tsx",
+        "src/renderer/components/chats/ChatsSidebar.tsx",
+        "src/renderer/components/settings/NotificationSettingsGroup.tsx",
+        "src/renderer/lib/settingsSearch.ts",
+        "src/shared/bots/personal/mousseSettings.ts",
+        "tests/mms/groups/groupsPreview.test.ts",
+        "tests/changelogGroups.test.ts"
+      ],
+      "claimedAt": "2026-12-27T14:24:13.677Z",
+      "expiresAt": "2026-12-27T20:24:13.677Z"
+    },
+    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
