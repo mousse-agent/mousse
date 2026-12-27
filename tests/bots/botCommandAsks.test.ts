@@ -87,6 +87,16 @@ describe('a new bot runs commands in auto mode', () => {
     expect(continued.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
   })
 
+  it('Allow once ends with the permissions it was given under: allowed again, the bot asks again', async () => {
+    await heldAt('Clean up', 'm1')
+    const { digest } = f.store.activeGrant(botId)!
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
+    f.bots.revoke(botId)
+    f.bots.approve(botId, digest)
+    const next = await workStarted('Clean up again', 'm2')
+    expect(next.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false, wall: { kind: 'escalated' } })
+  })
+
   it('Allow once lets through the whole command it was asked for, not another that only starts the same way', async () => {
     const long = `${outside('project')} ${'a'.repeat(5000)}`
     const work = await heldAt('Clean up', 'm1', long)

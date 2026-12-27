@@ -3,7 +3,9 @@
  * docs/plans/bot-persistent-workers.md §2), and that a turn there is held to it until its runtime is reached
  * (`PreparedBotTurn.workerPredecessorRunId`). Asked of the real orchestrator, run engine and provider gateway, with a
  * runtime that is scripted and an account each test signs in. What counts throughout: no turn that is refused ever
- * reaches the runtime, so nothing of the thread's history leaves.
+ * reaches the runtime, so nothing of the thread's history leaves. The same world shows work on such a thread keeping its
+ * whole task or splitting off a part (§2): inputs are a child's brief, a correction, an owner's message meanwhile, a late
+ * Stop for the work before it, and a revoked grant with an old card and late results.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,6 +24,7 @@ import type { ProviderSelection } from '../../src/shared/harness/types'
 import type { TurnInput } from '../../src/mms/harness/adapter'
 import type { Harness } from '../../src/mms/harness/gateway'
 import { adapterDriver } from '../../src/mms/run/testkit/harness'
+import type { ThreadEvent } from '../../src/mms/run/types'
 import { CLAUDE, claudeAdapter, holdTurnStarts, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 30_000 })
@@ -237,7 +240,7 @@ const pilot = async () => {
 }
 
 it('admits and runs a second saved ask through the bot, journal, orchestrator and gateway together', async () => {
-  const { f, chat, worked, workTurns } = await pilot()
+  const { f, botId, chat, worked, workTurns } = await pilot()
   try {
     await chat('Compare drills and check the top choice.', async ({ save, create }) => {
       const [first, second] = save('Compare drills.', 'Check the top choice.')
@@ -248,9 +251,172 @@ it('admits and runs a second saved ask through the bot, journal, orchestrator an
       expect(await worked(b.workId)).toMatchObject({ threadId })
       expect(workTurns()[1]?.priorHistory).toContain('The cordless one.')
       expect(workTurns()[1]?.cwd).not.toBe(workTurns()[0]?.cwd)
+      // It kept the whole of it: no child, and one report of its own.
+      expect(d.engine.delegations.listForRootActivation(b.workId)).toEqual([])
+      expect(chatOf(f, botId).filter((message) => message.activationId === b.workId)).toHaveLength(1)
     })
   } finally {
     f.close()
+  }
+})
+
+/**
+ * A pilot bot's work and its children by script. `work(run)` waits for the turn of that work or child to be with the
+ * runtime: `sent` is all the runtime was given for it, `call` its tools as the bots gave them to it, `heard` what
+ * Mousse handed it while it works, and `say` ends it with its last words.
+ */
+const scripted = (p: Awaited<ReturnType<typeof pilot>>) => {
+  const rest = onPi
+  type Live = { sent: string; heard: string[]; signal: AbortSignal; call: (tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>; say: (text: string) => void }
+  const live = new Map<string, Live>()
+  const heard = new Map<string, string[]>()
+  const app = appToolRegistry(d.engine, fakeAppToolHost({ botRole: (id) => p.f.bots.roleOf(id) }).host, { bots: () => ({ host: p.f.bots.tools }) })
+  // As the profile does (`MmsProfileServices`): a child's result goes to its work once it is published.
+  d.engine.on('event', (event: ThreadEvent) => {
+    if (event.type === 'delegation.status' && (event.payload as { status?: unknown }).status !== 'running') setImmediate(() => { d.engine.deliverBotResults() })
+  })
+  const start = pi.startTurn.bind(pi)
+  vi.spyOn(pi, 'startTurn').mockImplementation((input, sink, ctl, host) => {
+    const got: string[] = []
+    heard.set(input.runId, got)
+    ctl.delivery.register({ offer: (batch) => { got.push(JSON.stringify(batch)); ctl.delivery.consumed(batch.token) } })
+    return start(input, sink, ctl, host)
+  })
+  onPi = (input) => {
+    if (input.threadId === p.chatThread) return rest(input)
+    const bot = p.turns.get(input.runId)!
+    app.turns.register(appTurn({ threadId: input.threadId, runId: input.runId, bot: bot.authority }))
+    return new Promise<string>((say) => {
+      const { signal, ...sent } = input
+      live.set(input.runId, {
+        sent: JSON.stringify([sent, bot.prompt, bot.preamble, bot.instructions]), heard: heard.get(input.runId)!, signal, say,
+        call: (tool, args) => app.registry.call(tool, args, app.request({ threadId: input.threadId, runId: input.runId, toolCallId: `mcp:${sends += 1}` }))
+      })
+    })
+  }
+  const turn = async (runId: () => string | undefined | null) => {
+    await waitFor(() => live.has(runId() ?? ''), 'the turn to reach its runtime')
+    return { runId: runId()!, ...live.get(runId()!)! }
+  }
+  return {
+    work: (workId: string) => turn(() => p.f.store.lastMainDispatch(workId)?.runId),
+    child: (workId: string) => turn(() => d.engine.delegations.listForRootActivation(workId).at(-1)?.childRunId),
+    /** Ends every turn still held and the bots, so a test that failed midway leaves the daemon free to stop. */
+    close: () => {
+      for (const { say } of live.values()) say('')
+      p.f.close()
+    }
+  }
+}
+
+const SPLIT_ASKS = ['Compare drills.', 'Check the top choice.', 'Remember the gate code 4711.']
+/** The first of three saved asks done, and the second on its worker, both with the runtime by `scripted`. */
+const splitting = async () => {
+  const p = await pilot()
+  const { work, child, close } = scripted(p)
+  const { a, second, third } = await p.chat(SPLIT_ASKS.join(' '), async ({ save, create }) => {
+    const [first, second, third] = save(...SPLIT_ASKS) as [string, string, string]
+    return { a: await create({ ask: first, title: 'Compare drills', brief: 'Compare drills.' }), second, third }
+  })
+  ;(await work(a.workId)).say('The cordless one.\n[ASK_COMPLETE]')
+  const on = await p.worked(a.workId)
+  const b = await p.chat('Now the check.', ({ create }) => create({ ask: second, title: 'Check it', brief: 'Check the top choice.', worker: a.workId }))
+  expect(b.worker).toBe(a.workId)
+  const running = await work(b.workId)
+  expect(p.f.store.activation(b.workId)!.threadId).toBe(on.threadId)
+  expect(running.sent).toContain('The cordless one.')
+  const started = await running.call('thread_create', { kind: 'subagent', title: 'Stock', brief: 'Is model X9 in stock at Toolhouse?' })
+  expect(started.isError, started.text).toBeFalsy()
+  return { ...p, work, close, a, b, second, third, on, running, helper: await child(b.workId) }
+}
+
+it('work on a reused worker splits off one part, corrects it, and reports once, whatever a late Stop for the work before it says', async () => {
+  const { f, botId, chat, worked, a, b, second, third, on, running, helper, itemOf, close } = await splitting()
+  try {
+    // The child has its brief, and nothing of the worker's conversation, the work it is part of, or the owner's messages.
+    expect(helper.sent).toContain('Is model X9 in stock at Toolhouse?')
+    for (const kept of ['cordless', ...SPLIT_ASKS, '4711', 'Now the check.']) expect(helper.sent).not.toContain(kept)
+
+    // What the owner writes meanwhile goes to neither: the work decides what its child hears.
+    await chat('The shed key is under the pot.', async () => {})
+    expect([running.heard, helper.heard]).toEqual([[], []])
+
+    // The Stop of the work before it, pressed on the thread they share.
+    expect(await d.orch.abortRun(on.runId, 'late-stop', on.threadId, 'local')).toMatchObject({ status: 'ignored' })
+    expect(await f.bots.stopBotWork({ threadId: on.threadId, runId: on.runId, activationId: a.workId }, 'local')).toBe('changed')
+    expect([running.signal.aborted, helper.signal.aborted]).toEqual([false, false])
+
+    const corrected = await running.call('thread_send', { subagent: 'Stock', content: 'It is model X10, not X9.' })
+    expect(corrected.isError, corrected.text).toBeFalsy()
+    await waitFor(() => helper.heard.length > 0, 'the correction')
+    expect(helper.heard).toEqual([expect.stringContaining('It is model X10, not X9.')])
+    expect(helper.heard[0]).not.toContain('shed key')
+
+    helper.say('X10 is in stock: 4 left.')
+    const result = await running.call('thread_wait', { subagent: 'Stock' })
+    expect(result.isError, result.text).toBeFalsy()
+    expect(result.text).toContain('X10 is in stock: 4 left.')
+    // Nothing of it is the owner's until the work reports it.
+    expect(JSON.stringify(chatOf(f, botId))).not.toContain('X10')
+    running.say('The X10 is in stock, 4 left.\n[ASK_COMPLETE]')
+    await worked(b.workId)
+    expect(chatOf(f, botId).filter((message) => JSON.stringify(message).includes('X10'))).toEqual([expect.objectContaining({ activationId: b.workId, text: 'The X10 is in stock, 4 left.' })])
+    expect(itemOf(second).state).toBe('done')
+    expect(f.store.activation(a.workId)!.status).toBe('done')
+    expect(f.store.dispatches(b.workId)).toHaveLength(1)
+
+    // Work that had a child hands its thread to no other: the next starts on its own.
+    const c = await chat('And the gate code.', ({ create }) => create({ ask: third, title: 'Gate code', brief: 'Remember the gate code.', worker: b.workId }))
+    expect(c.worker).toBe('fresh')
+  } finally {
+    close()
+  }
+})
+
+it('a grant revoked while the child works ends both, and neither its late result nor the old approval reaches the work asked for next', async () => {
+  const { f, botId, chat, ended, work, b, second, third, running, helper, itemOf, close } = await splitting()
+  try {
+    const asked = await running.call('permission_ask', { permission: { tool: 'threads' }, reason: 'To look in your threads.' })
+    expect(asked.isError, asked.text).toBeFalsy()
+    const card = f.store.escalations({ activationId: b.workId })[0]!
+    expect(card.status).toBe('open')
+    const { digest } = f.store.activeGrant(botId)!
+    f.bots.revoke(botId)
+    expect((await running.call('thread_send', { subagent: 'Stock', content: 'Hurry.' })).isError).toBe(true)
+    await waitFor(() => running.signal.aborted && helper.signal.aborted, 'both turns to be stopped')
+    expect(await ended(b.workId)).toMatchObject({ status: 'cancelled', endReason: 'grant_revoked' })
+
+    // Its card can't give back what the owner took.
+    await expect(f.bots.answerAsk(botId, card.id, 'allow')).rejects.toMatchObject({ code: 'bot_approval_required' })
+    expect(f.store.activeGrant(botId)).toBeUndefined()
+
+    // The owner allows the very same permissions again and asks for the next thing.
+    expect(f.bots.approve(botId, digest).digest).toBe(digest)
+    const c = await chat('Go on with the gate code.', ({ create }) => create({ ask: third, title: 'Gate code', brief: 'Remember the gate code.', worker: b.workId }))
+    expect(c.worker).toBe('fresh')
+    const next = await work(c.workId)
+    expect(next.sent).not.toContain('cordless')
+
+    helper.say('X9 is sold out.')
+    running.say('X9 is sold out, I think.\n[ASK_COMPLETE]')
+    await waitFor(() => d.engine.getRun(helper.runId)!.status === 'interrupted' && d.engine.getRun(running.runId)!.status === 'interrupted', 'the old turns to end')
+    await flush()
+    // The old card, answered now, is the owner's word on the bot's permissions: it brings nothing of the ended work back.
+    await f.bots.answerAsk(botId, card.id, 'allow')
+    await flush()
+
+    expect(next.heard).toEqual([])
+    // The next work knows no such child.
+    expect((await next.call('thread_wait', { subagent: 'Stock' })).isError).toBe(true)
+    expect(f.store.activation(b.workId)!.status).toBe('cancelled')
+    expect(f.store.dispatches(b.workId)).toHaveLength(1)
+    next.say('Noted.\n[ASK_COMPLETE]')
+    expect((await ended(c.workId)).status).toBe('done')
+    expect(JSON.stringify(chatOf(f, botId))).not.toContain('sold out')
+    expect(itemOf(second).state).toBe('building')
+    expect(itemOf(third).state).toBe('done')
+  } finally {
+    close()
   }
 })
 

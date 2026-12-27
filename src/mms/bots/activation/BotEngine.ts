@@ -2285,11 +2285,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.changed({ botId })
   }
 
-  /** Withdraws the grant: its running dispatch is stopped, and nothing of the bot runs until it is approved again. */
+  /**
+   * Withdraws the grant: its running dispatch is stopped, and nothing of the bot runs until it is approved again. What the
+   * owner allowed once and no call used goes with it: the same permissions allowed again never bring it back.
+   */
   revoke(botId: string): boolean {
     this.entry(botId)
     const revoked = this.store.revoke(botId)
     this.alone.clear(botId)
+    this.approvedCommands.delete(botId)
     this.endUnderGrant(botId, 'grant_revoked', 'local')
     this.changed({ botId })
     return revoked
