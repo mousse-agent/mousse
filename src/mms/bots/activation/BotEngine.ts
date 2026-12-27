@@ -12952,6 +12952,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           this.stepJob(job, { status, title: job.title, runId, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
       }
     },
+    evidence: (botId, from, runId, item) => {
+      const row = this.store.activation(from)
+      const live = this.live.get(from)
+      if (!row || row.botId !== botId || row.status !== 'running' || isGroupTurn(row) || !live || live.controller.signal.aborted
+        || this.liveMain(from)?.parentRunId !== runId || !this.grantHolds(row)) return undefined
+      const ask = this.ownerAsks.askForItem(botId, item)
+      if (!ask || this.ownerAsks.assignee(ask) !== botId) return undefined
+      const attempt = this.ownerAsks.currentAttempt(ask)
+      if (row.lane === 'chat') {
+        if (!ownerChatTurn(row)) return undefined
+      } else if (!attempt || row.trigger.kind !== 'work' || !this.store.get(
+        "SELECT 1 FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? AND request_key = ? AND work_id = ? AND state = 'launched'",
+        botId, ask, attempt, from)) return undefined
+      return { ask, ...(attempt ? { attempt } : {}), outside: this.hasReadOutside(row) }
+    },
     item: (botId, from, input) => {
       const scope = this.assignedOwnerWork(botId, from)
       const ask = input.ask ?? (input.id ? this.ownerAsks.askForItem(botId, input.id) : undefined)

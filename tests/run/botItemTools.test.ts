@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { botItems, saveBotItem } from '../../src/mms/bots/memory/items'
 import { botItemTools } from '../../src/mms/run/mcp/appTools/botItems'
 import type { BotMemoryToolHost } from '../../src/mms/run/mcp/appTools/botMemory'
 import type { AppToolTurn, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
@@ -54,6 +55,43 @@ describe('the open items tools', () => {
     // And another bot's id names nothing of its own.
     expect((await call('item_save', 'bob-home', { id: 'i1', state: 'done' })).isError).toBe(true)
     expect((await call('item_list', 'ada-run', {})).value.items).toHaveLength(1)
+  })
+
+  it('requires the current main run even if a caller knows the exact item, source and ask', async () => {
+    const fx = memoryFixture()
+    const seq = fx.message({ botId: 'ada', id: 'message', author: 'owner', text: 'Check the total.' })
+    saveBotItem(fx.store, 'ada', { lane: 'chat', text: 'Check total', ownerAsk: 'ask1', source: seq })
+    const [item] = botItems(fx.store, 'ada')
+    let current = false
+    let scoped = false
+    let role: 'activation' | 'context' | 'subagent' = 'activation'
+    const host: BotMemoryToolHost = {
+      activationOf: () => ({ ...activations['ada-run']!, role, starter: 'local' }),
+      memory: fx.store,
+      scopedTurn: () => scoped,
+      ownerAsks: {
+        item: () => item!.id, attempt: () => 'a1',
+        evidence: (_bot, _from, runId) => current && runId === 'r' ? { ask: 'ask1', attempt: 'a1', outside: true } : undefined
+      } as BotMemoryToolHost['ownerAsks']
+    }
+    const tools = new Map(botItemTools(host).map((tool) => [tool.name, tool]))
+    const ctx = context('ada-run', 'act-run')
+    const save = () => tools.get('item_save')!.handler({ id: item!.id, note: 'Checking', found: { claim: 'Two tickets', source: `j${seq}` } }, ctx)
+    const list = () => tools.get('item_list')!.handler({ query: item!.id }, ctx)
+    expect((await save()).isError).toBe(true)
+    current = true
+    scoped = true
+    expect((await save()).isError).toBe(true)
+    expect((await list()).isError).toBe(true)
+    scoped = false
+    for (role of ['context', 'subagent'] as const) expect((await save()).isError).toBe(true)
+    expect(botItems(fx.store, 'ada')).toEqual([item])
+    role = 'activation'
+    expect((await save()).text).toContain('evidence')
+    expect(fx.store.journal('ada').at(-1)).toMatchObject({ external: true, who: 'bot' })
+    expect((await list()).text).toContain('evidence')
+    current = false
+    expect((await list()).text).not.toContain('evidence')
   })
 
   it('refuses invalid argument types, empty update text, and oversize link lists with invalid_arguments before writing', async () => {

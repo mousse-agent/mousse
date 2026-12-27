@@ -273,6 +273,9 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     let workId: string | undefined
     let ask: string | undefined
     let item: string | undefined
+    let receipt: ToolCallResult | undefined
+    let listed: ToolCallResult | undefined
+    let source: string | undefined
     let premature: ToolCallResult | undefined
     let workerStarted = false
     let releasesWork!: () => void
@@ -284,12 +287,17 @@ describe('a saved local work result reaches its owner through the bot chat', () 
         expect(input.prompt).toContain('[ASK_COMPLETE]')
         // Only its report closes the request, never the work before it lands.
         premature = await callTool(mcp, 'item_save', { id: item, state: 'done' })
+        if (scenario === 'partial') {
+          receipt = await callTool(mcp, 'item_save', { id: item, reliesOn: { claim: 'A successful launch is required.', source } })
+          listed = await callTool(mcp, 'item_list', { query: item })
+        }
         if (scenario === 'clear during work') await workWait
         return scenario === 'partial' ? partial : `${answer}\n[ASK_COMPLETE]`
       }
       if (input.prompt.includes(request) && !workId) {
         const saved = await callTool(mcp, 'asks_save', { asks: [request] })
         ;({ ask, item } = (JSON.parse(saved.text!) as { asks: Array<{ ask: string; item: string }> }).asks[0]!)
+        source = `j${daemon.store.get("SELECT seq FROM bot_journal WHERE bot_id = ? AND kind = 'owner_msg' ORDER BY seq DESC LIMIT 1", BOT)?.seq}`
         const created = await callTool(mcp, 'thread_create', { kind: 'subagent', ask, title: 'Install folder', brief })
         workId = (JSON.parse(created.text!) as { workId: string }).workId
         return 'I started the Work item. I will send the result when it comes back.'
@@ -312,6 +320,16 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     const expected = scenario === 'partial' ? partial : answer
     await vi.waitFor(() => expect(replies().filter((entry) => entry.text === expected)).toHaveLength(1), { timeout: 30_000 })
     expect(premature?.text).toContain('closes this item when its report lands')
+    if (scenario === 'partial') {
+      expect(receipt?.text).toContain('reliesOn')
+      const ref = JSON.parse(receipt!.text!).evidence.reliesOn
+      const launch = daemon.store.get('SELECT request_key FROM bot_owner_ask_launches WHERE work_id = ?', workId!)
+      expect(JSON.parse(listed!.text!).asks[0].evidence).toMatchObject([{ ref, source, kind: 'reliesOn' }])
+      expect(listed?.text).not.toContain('A successful launch')
+      const row = daemon.store.get('SELECT json, activation_id FROM bot_journal WHERE seq = ?', Number(ref.slice(1)))
+      expect(row?.activation_id).toBe(workId)
+      expect(JSON.parse(String(row?.json))).toMatchObject({ ask, item, attempt: launch!.request_key })
+    }
     // One message from each turn: the handoff's short line, then the work's report under the owner's request.
     const report = replies().find((entry) => entry.text === expected)!
     expect(report).toMatchObject({ kind: 'run_report', activationId: workId })

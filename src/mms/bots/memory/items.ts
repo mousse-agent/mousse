@@ -8,6 +8,7 @@ import type { BotJob } from '../../../shared/bots/personal/jobs'
 import { namesPromise, promiseParts, replyPromises } from '../../../shared/bots/personal/promises'
 import { threadLink } from '../../../shared/threadLink'
 import type { BotMemoryStore } from './BotMemoryStore'
+import { prepareEvidence, type EvidenceRefs, type ItemEvidence } from './itemEvidence'
 import { guardMemoryText } from './guard'
 
 /**
@@ -81,10 +82,11 @@ export interface BotItemSave {
   ownerAsk?: string
   /** A tool saving its own promise does not use an owner message as the source. */
   ownPromise?: boolean
+  evidence?: ItemEvidence
 }
 
 export type BotItemSaveResult =
-  | { item: BotItem; added: boolean; open: number }
+  | { item: BotItem; added: boolean; open: number; evidence?: EvidenceRefs }
   | { error: 'refused' | 'not_found'; reason: string }
 
 const refuse = (reason: string): BotItemSaveResult => ({ error: 'refused', reason })
@@ -146,7 +148,9 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
     const conversation = input.inConversation && input.activationId ? { activationId: input.activationId } : {}
     let item: BotItem
     let added = false
+    let commitEvidence: ((item: BotItem) => EvidenceRefs) | undefined
     if (input.id === undefined) {
+      if (input.evidence) return refuse('Evidence needs an existing assigned item.')
       if (!text) return refuse('A new item needs its text: what was asked or promised, in one line.')
       const same = input.ownerAsk ? undefined : all.find((entry) => !BOT_ITEM_CLOSED.has(entry.state) && sameText(entry.text, text))
       if (same) return { item: same, added: false, open: openItems(all).length }
@@ -165,8 +169,19 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       const id = parseItemRef(input.id)
       const current = id ? all.find((entry) => entry.id === id) : undefined
       if (!current) return { error: 'not_found', reason: `There is no item ${input.id}. item_list shows your items.` }
+      if (input.evidence) {
+        const prepared = prepareEvidence(store, botId, current, input, input.evidence)
+        if ('error' in prepared) return refuse(prepared.error)
+        if ('replay' in prepared) {
+          if ((text !== undefined && text !== current.text) || (note !== undefined && note !== (current.note ?? ''))
+            || (input.state && input.state !== current.state) || links.some((link) => !current.links.includes(link)))
+            return refuse('The evidence is already recorded. Send any new item changes separately.')
+          return { item: current, added: false, open: openItems(all).length, evidence: prepared.replay }
+        }
+        commitEvidence = prepared.commit
+      }
       if (text === '') return refuse('An item text cannot be empty; omit text to keep the current wording.')
-      if (text === undefined && note === undefined && input.state === undefined && !links.length && source === undefined)
+      if (text === undefined && note === undefined && input.state === undefined && !links.length && source === undefined && !commitEvidence)
         return refuse('Say what changes: text, state, note, links or source.')
       const merged = [...current.links, ...links.filter((link) => !current.links.includes(link))]
       if (merged.length > MAX_BOT_ITEM_LINKS) return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links (currently ${current.links.length}, total would be ${merged.length}).`)
@@ -186,7 +201,7 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
     put(store, botId, item)
     store.setState(botId, BOT_ITEM_REV_KEY, rev)
     const open = openItems(all.filter((entry) => entry.id !== item.id).concat(item)).length
-    return { item, added, open }
+    return { item, added, open, ...(commitEvidence ? { evidence: commitEvidence(item) } : {}) }
   })
 }
 
@@ -203,9 +218,11 @@ export function listBotItems(store: BotMemoryStore, botId: string, input: BotIte
   const all = botItems(store, botId)
   const state = input.state ?? 'open'
   const words = oneLine(input.query ?? '').toLowerCase().split(' ').filter(Boolean)
+  const exact = words.length === 1 && parseItemRef(words[0]!) === words[0] ? words[0] : undefined
   const matching = all.filter((item) => {
     const closed = BOT_ITEM_CLOSED.has(item.state)
     if (state === 'open' ? closed : state === 'closed' ? !closed : state !== 'all' && item.state !== state) return false
+    if (exact) return item.id === exact
     if (!words.length) return true
     const hay = `${item.id} ${item.text} ${item.note ?? ''} ${item.links.join(' ')}`.toLowerCase()
     return words.every((word) => hay.includes(word))

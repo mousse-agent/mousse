@@ -133,6 +133,10 @@ function botRows(message: ChatMessage, ref: BotThreadRef, maskArguments = false,
       const { leftOff: _leftOff, ...report } = input as Record<string, unknown>
       input = report
     }
+    // Claims belong only to their redactable journal entries, including when the call was refused.
+    const wrappedItem = /(?:^|__)use_tool$/.test(tool) && (input as { tool?: unknown } | undefined)?.tool === 'item_save'
+    if (wrappedItem || (/(?:^|__)item_save$/.test(tool) && input && typeof input === 'object' && ('found' in input || 'reliesOn' in input)))
+      return [{ ...base, kind: 'tool_call', sourceKey: key, who: 'bot', text: 'item_save', json: { tool: 'item_save' } }]
     const memory = memoryToolOf(tool)
     if (memory) {
       // A memory call is kept by its refs alone: its text, query or reason restates what a forget

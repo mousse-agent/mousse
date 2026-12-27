@@ -5,6 +5,7 @@ import {
   BOT_ITEM_CLOSED, BOT_ITEM_LIST_LIMIT, BOT_ITEM_STATES, MAX_BOT_ITEM_LINK_CHARS, MAX_BOT_ITEM_LINKS, MAX_BOT_ITEM_LIST_LIMIT, MAX_BOT_ITEM_NOTE_CHARS, MAX_BOT_ITEM_TEXT_CHARS, itemLine, type BotItemState, type BotItemTool
 } from '../../../../shared/bots/personal/items'
 import { BotJournalError, type BotMemoryStore } from '../../../bots/memory/BotMemoryStore'
+import { evidenceFor } from '../../../bots/memory/itemEvidence'
 import { listBotItems, saveBotItem } from '../../../bots/memory/items'
 import { dayLabel } from '../../../bots/memory/render'
 import type { BotMemoryToolHost } from './botMemory'
@@ -23,6 +24,12 @@ export const CLOSED_WITH_NOTE = 'Closed: it no longer shows as open. If its note
 const STATES: readonly string[] = [...BOT_ITEM_STATES]
 const LIST_STATES: readonly string[] = ['open', 'closed', 'all', ...BOT_ITEM_STATES]
 
+const evidenceEntry = Type.Object({
+  claim: Type.String({ maxLength: MAX_BOT_ITEM_NOTE_CHARS }),
+  source: Type.String({ description: 'Journal ref (j123).' }),
+  supersedes: Type.Optional(Type.String({ description: 'Earlier claim ref.' }))
+})
+
 export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
   asks_save: {
     name: 'asks_save',
@@ -33,7 +40,7 @@ export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
   },
   item_save: {
     name: 'item_save',
-    description: 'Update an existing item. Use its saved ask or item ID for owner work. For a separate promise, give its chat source. For code, done means merged or shipped.',
+    description: 'Update an existing item. Use its saved ask or item ID for owner work. Record a key assumption (reliesOn) or finding (found) with its source. Give a separate promise its chat source. For code, done means merged or shipped.',
     parameters: Type.Object({
       id: Type.Optional(Type.String({ description: 'The item to change (i12).' })),
       ask: Type.Optional(Type.String({ description: 'The saved ask for the item you want to update.' })),
@@ -41,12 +48,14 @@ export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
       state: Type.Optional(Type.Union(BOT_ITEM_STATES.map((state) => Type.Literal(state)), { description: 'Its stage: todo (default), investigating, building, in_dev (built, awaits review), approved, waiting (on your owner), done (for code: merged or shipped), dropped.' })),
       note: Type.Optional(Type.String({ description: `Where it is now, one line of at most ${MAX_BOT_ITEM_NOTE_CHARS} characters: "built, in the dev app, not shipped". Empty clears it.` })),
       links: Type.Optional(Type.Array(Type.String(), { description: `Links to add (at most ${MAX_BOT_ITEM_LINKS} total per item, each at most ${MAX_BOT_ITEM_LINK_CHARS} characters): a thread, a pull request, a page, a file.` })),
+      reliesOn: Type.Optional(evidenceEntry),
+      found: Type.Optional(evidenceEntry),
       source: Type.Optional(Type.String({ description: 'The chat row a separate promise comes from, if it has one (j123; owner_msg, bot_msg, ask or run_report).' }))
     })
   },
   item_list: {
     name: 'item_list',
-    description: 'Your items as they stand now, latest change first, with a count per stage: the open ones by default, state closed or all for finished and dropped ones, query for words.',
+    description: 'Your items as they stand now, latest change first, with a count per stage: the open ones by default, state closed or all for finished and dropped ones, query for words or an item ID to get evidence refs.',
     parameters: Type.Object({
       state: Type.Optional(Type.Union(LIST_STATES.map((state) => Type.Literal(state)), { description: 'open (default), closed, all, or one state.' })),
       query: Type.Optional(Type.String({ description: 'Words every listed item holds.' })),
@@ -59,6 +68,7 @@ const error = (text: string): ToolOutcome => ({ text, isError: true })
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
 
 interface ItemScope {
+  mainRun?: string
   botId: string
   activationId: string
   /** `chat`: a chat turn the owner's message or tap started; anything else has a run's rights. */
@@ -75,8 +85,10 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
     const activation = host.activationOf(ctx.caller.threadId)
     if (!activation) return 'Only a bot has a memory.'
     if (ctx.turn.bot && ctx.turn.bot.activationId !== activation.activationId) return 'This turn does not belong to that bot.'
-    const aside = activation.role === 'context' || activation.role === 'subagent'
+    if (host.scopedTurn?.(activation.activationId) || activation.role === 'subagent') return 'Only a private bot turn has this list.'
+    const aside = activation.role === 'context'
     return {
+      ...(!aside && ctx.turn.bot && !ctx.signal.aborted ? { mainRun: ctx.caller.runId } : {}),
       botId: activation.botId,
       activationId: activation.activationId,
       lane: aside || activation.lane === 'run' ? 'run' : activation.memoryLane ?? 'run',
@@ -144,8 +156,14 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
           return refused('invalid_arguments', failure instanceof Error ? failure.message : String(failure))
         }
       }
+      const recording = args.reliesOn !== undefined || args.found !== undefined
+      const binding = recording && id && activation.mainRun
+        ? host.ownerAsks?.evidence?.(activation.botId, activation.activationId, activation.mainRun, id)
+        : undefined
+      if (recording && !binding) return refused('invalid_arguments', 'Evidence needs an open ask assigned to this turn.')
       const result = saveBotItem(store, activation.botId, {
         ...(id ? { id } : {}),
+        ...(binding ? { evidence: { ...binding, found: args.found, reliesOn: args.reliesOn } } : {}),
         ...(host.ownerAsks && !id ? { ownPromise: true } : {}),
         ...(str(args.text) ? { text: str(args.text)! } : {}),
         ...(args.state !== undefined ? { state: args.state as BotItemState } : {}),
@@ -162,7 +180,8 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         id: result.item.id,
         item: itemLine(result.item, { day: (iso) => dayLabel(iso, zone) }),
         open: result.open,
-        ...(!result.added && !str(args.id) ? { note: 'That item is already on your list.' } : {}),
+        ...(result.evidence ? { evidence: result.evidence } : {}),
+        ...(!result.added && !id ? { note: 'That item is already on your list.' } : {}),
         // A closed item's note tracks nothing: what it says is left needs an item of its own.
         ...(str(args.id) && typeof args.note === 'string' && args.note.trim() && BOT_ITEM_CLOSED.has(result.item.state) ? { closed: CLOSED_WITH_NOTE } : {})
       })
@@ -181,7 +200,10 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
       const asks = listing.items.flatMap((item) => {
         if (!item.ownerAsk) return []
         const attempt = host.ownerAsks?.attempt(activation.botId, item.ownerAsk)
-        return [{ item: item.id, ask: item.ownerAsk, ...(attempt ? { attempt } : {}) }]
+        const evidence = item.id === str(args.query) && activation.mainRun
+          && host.ownerAsks?.evidence?.(activation.botId, activation.activationId, activation.mainRun, item.id)
+          ? evidenceFor(store, activation.botId, item) : []
+        return [{ item: item.id, ask: item.ownerAsk, ...(attempt ? { attempt } : {}), ...(evidence.length ? { evidence } : {}) }]
       })
       return json({
         note: ITEMS_NOTE,

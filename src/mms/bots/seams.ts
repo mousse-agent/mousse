@@ -107,6 +107,8 @@ export interface BotToolHost {
     trackedThread(botId: string, threadId: string): string | undefined
     /** A job's thread on another computer ended (`thread_wait` there); `stoppedBy`: who or what stopped it, when known. */
     remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
+    /** Only a live owner chat or the principal worker for the current attempt may record claims. */
+    evidence?(botId: string, from: string, runId: string, item: string): { ask: string; attempt?: string; outside: boolean } | undefined
     item(botId: string, from: string, input: { ask?: string; id?: string; source?: string; state?: string }): string | undefined
     attempt(botId: string, ask: string): string | undefined
   }

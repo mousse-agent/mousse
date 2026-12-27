@@ -109,7 +109,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     keep: { ref: '', before: '', after: '', activationId: '', cursor: '' }
   },
   item_list: {
-    description: () => 'Your items as they stand now: open by default, state closed or all, query for words.',
+    description: () => 'Your items as they stand now: open by default, state closed or all, query for words or an item ID to get evidence refs.',
     keep: { state: { loose: { type: 'string', description: 'open, closed, all, or one state.' } }, query: '', limit: '' }
   },
   asks_save: {

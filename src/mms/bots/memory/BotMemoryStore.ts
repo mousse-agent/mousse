@@ -1173,6 +1173,19 @@ export class BotMemoryStore {
         const copies = row.redactedAt ? [] : copiesOf(row.text, seq)
         for (const copy of copies) cited.add(copy.seq)
       }
+      // A finding can support another claim. Follow those links before resolving memory holders,
+      // while all the source ids are still present. The journal is append-only, so sources precede claims.
+      const evidence = this.all("SELECT * FROM bot_journal WHERE bot_id = ? AND source_key GLOB 'evidence:*' AND redacted_at IS NULL ORDER BY seq", botId).map(journalRowOf)
+      const claimCopies = (row: BotJournalRow) => row.text.length >= MIN_COPY_CHARS ? copiesOf(row.text, row.seq)
+        : this.all("SELECT * FROM bot_journal WHERE bot_id = ? AND redacted_at IS NULL AND kind <> 'redaction' AND instr(text, ?) AND instr(text, ?)",
+          botId, row.text, `j${row.seq}`).map(journalRowOf).filter((copy) => [...copy.text.matchAll(/\bj(\d+)\b/g)].some((match) => Number(match[1]) === row.seq))
+      const dependsOn = (row: BotJournalRow, gone: ReadonlySet<number>) =>
+        [row.json?.source, row.json?.itemSource, row.json?.supersedes].some((seq) => typeof seq === 'number' && gone.has(seq))
+      for (const row of evidence) {
+        if (!cited.has(row.seq) && !dependsOn(row, cited)) continue
+        cited.add(row.seq)
+        for (const copy of claimCopies(row)) cited.add(copy.seq)
+      }
       for (const seq of cited)
         for (const memory of this.all('SELECT DISTINCT id FROM bot_memories WHERE bot_id = ? AND source_seq = ?', botId, seq)) ids.add(memory.id as string)
       // Require upward holders through every historical version. Downward retirement
@@ -1238,33 +1251,50 @@ export class BotMemoryStore {
       const progressRows = this.all("SELECT * FROM bot_journal WHERE bot_id = ? AND json_extract(json, '$.op') = 'progress' AND redacted_at IS NULL", botId).map(journalRowOf)
       const matches = (text: string) => [...text.matchAll(/\bj(\d+)\b/g)].some((match) => redactedSeqs.has(Number(match[1])))
         || forgottenTexts.some((forgotten) => forgotten.trim().length >= MIN_COPY_CHARS && text.includes(forgotten.trim().replace(/\s+/g, ' ')))
-      // All versions matter: the latest value may no longer cite what an older note still holds.
-      for (const row of progressRows) if (matches(row.text) || redactedSeqs.has(row.seq)) redact(row)
-      for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key LIKE 'progress:%' OR key LIKE 'progress_pending:%')", botId)) {
-        const progress = parseJson(row.value) as { text?: string; seq?: number } | undefined
-        if (!progress?.text) continue
-        if (matches(progress.text) || (progress.seq !== undefined && redactedSeqs.has(progress.seq))) {
-          this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
-          if (progress.seq !== undefined) {
-            const source = this.journalRow(botId, progress.seq)
-            if (source) redact(source)
+      const removedItems = new Set<string>()
+      // An item, a progress update or a copy may itself be a source of evidence.
+      const cleared = new Set<number>()
+      let changed: boolean
+      do {
+        const before = redactedSeqs.size + removedItems.size
+        for (const row of evidence) {
+          if (cleared.has(row.seq)) continue
+          if (!redactedSeqs.has(row.seq) && !cutSeqs.has(row.seq) && !dependsOn(row, redactedSeqs) && !dependsOn(row, cutSeqs)
+            && !removedItems.has(String(row.json?.item)) && !matches(row.text)) continue
+          cleared.add(row.seq)
+          redact(row)
+          claimCopies(row).forEach(redact)
+          this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?", botId, `review:${row.seq}:*`)
+        }
+        // All versions matter: the latest value may no longer cite what an older note still holds.
+        for (const row of progressRows) if (matches(row.text) || redactedSeqs.has(row.seq)) redact(row)
+        for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key LIKE 'progress:%' OR key LIKE 'progress_pending:%')", botId)) {
+          const progress = parseJson(row.value) as { text?: string; seq?: number } | undefined
+          if (!progress?.text) continue
+          if (matches(progress.text) || (progress.seq !== undefined && redactedSeqs.has(progress.seq))) {
+            this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
+            if (progress.seq !== undefined) {
+              const source = this.journalRow(botId, progress.seq)
+              if (source) redact(source)
+            }
           }
         }
-      }
-      // An open item that came from a redacted row, or says what was forgotten, goes with it, and so do the rows that
-      // repeat its words (the call that listed it).
-      let itemsRemoved = false
-      for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;'", botId)) {
-        const item = parseJson(row.value) as { text?: string; note?: string; links?: string[]; source?: number; ownerAsk?: string } | undefined
-        if (!item) continue
-        const words = [item.text, item.note, ...(Array.isArray(item.links) ? item.links : [])].filter((part): part is string => typeof part === 'string' && Boolean(part))
-        if (!(typeof item.source === 'number' && redactedSeqs.has(item.source)) && !matches(words.join('\n'))) continue
-        this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
-        itemsRemoved = true
-        if (item.ownerAsk) this.forgetAskPayloads(botId, item.ownerAsk)
-        if (item.text) copiesOf(item.text).forEach(redact)
-      }
-      if (itemsRemoved) this.notifyItemsChanged(botId)
+        // An open item that came from a redacted row, or says what was forgotten, goes with it, and so do the rows that
+        // repeat its words (the call that listed it).
+        for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;'", botId)) {
+          const item = parseJson(row.value) as { text?: string; note?: string; links?: string[]; source?: number; ownerAsk?: string } | undefined
+          if (!item) continue
+          const words = [item.text, item.note, ...(Array.isArray(item.links) ? item.links : [])].filter((part): part is string => typeof part === 'string' && Boolean(part))
+          if (!(typeof item.source === 'number' && redactedSeqs.has(item.source)) && !matches(words.join('\n'))) continue
+          this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
+          removedItems.add(`i${String(row.key).slice(BOT_ITEM_KEY.length)}`)
+          if (item.ownerAsk) this.forgetAskPayloads(botId, item.ownerAsk)
+          if (item.text) copiesOf(item.text).forEach(redact)
+        }
+        changed = evidence.length > cleared.size && before !== redactedSeqs.size + removedItems.size
+      } while (changed)
+      for (const id of removedItems) this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?", botId, `review:*:${id}`)
+      if (removedItems.size) this.notifyItemsChanged(botId)
       this.dropForgotten(botId, new Set([...redactedSeqs, ...cutSeqs]), { holds: matches, redact })
       for (const seq of cutSeqs) if (!redactedSeqs.has(seq)) redacted.push(`j${seq}`)
       const memIds = [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
