@@ -125,6 +125,19 @@
       "expiresAt": "2026-12-26T21:41:58.390Z"
     },
     {
+      "task": "new-chat-at-once",
+      "session": "pc-0db3bc-ce3b87",
+      "machine": "pc-0db3bc",
+      "branch": "new-chat-at-once",
+      "paths": [
+        "src/renderer/lib/threadActions.ts",
+        "src/renderer/stores/appStore.ts",
+        "src/renderer/components/OrchestratorChat.tsx"
+      ],
+      "claimedAt": "2026-12-27T21:25:24.321Z",
+      "expiresAt": "2026-12-27T23:25:24.321Z"
+    },
+    {
       "task": "remote-devices-activity-2",
       "session": "pc-0db3bc-6bcf22",
       "machine": "pc-0db3bc",
