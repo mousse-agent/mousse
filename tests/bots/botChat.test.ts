@@ -133,7 +133,7 @@ describe('bots.chat.send', () => {
     steer.attached()
     const second = await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: `hetzner-${_label}` })
     const read = steer.take()!
-    expect(read.text).toContain('has not been sent, and what you write next replaces it')
+    expect(read.text).toContain('Only your last reply this turn stays in the chat')
     steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
     const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
     expect(posted()).toEqual([])
