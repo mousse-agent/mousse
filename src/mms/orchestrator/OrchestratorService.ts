@@ -5419,8 +5419,9 @@ export class OrchestratorService extends EventEmitter {
       // when no newer run on it is active or queued (a Stop aimed at an old run must not end the process a
       // newer one is using).
       const stale = engine.getRun(runId)
-      // A replay of that Stop already did this once; it does not do it again for what has started since.
-      if (!result.replayed && stale?.threadId === target && !engine.listRuns(target).some((run) => !TERMINAL_RUN_STATUSES.has(run.status) && !this.isWaitingContinuation(run, engine))) await this.stopProviderWork(target)
+      // A replay of that Stop already did this once; it does not do it again for what has started since. Nor does a Stop
+      // for other work than the bot's now on the thread, whose process this is, turn or no turn.
+      if (!result.replayed && !result.otherBotWork && stale?.threadId === target && !engine.listRuns(target).some((run) => !TERMINAL_RUN_STATUSES.has(run.status) && !this.isWaitingContinuation(run, engine))) await this.stopProviderWork(target)
       return {
         status: 'ignored',
         reason: result.reason ?? 'run_not_active',
@@ -5627,12 +5628,16 @@ export class OrchestratorService extends EventEmitter {
       return { ok: stopped.stopped, status: stopped.stopped ? 'stopped' : 'rejected', reason: stopped.message, replayed: false, threadId, threads: [threadId], activeRuns: [], cancelledRuns: [], delegations: [] }
     }
     // A bot work's row in the thread tree: a person's or an agent's Stop goes to the bots through the bot port, which stop
-    // the work as `work_stop` does (and its thread with it). Work that has ended already, as when the bots' own Stop
+    // the work as `work_stop` does (and its thread with it), and whatever they answer is the answer: it never goes on
+    // below, where it would end whatever the thread runs now. Work that has ended already, as when the bots' own Stop
     // reaches its thread, is stopped below as any thread is, in the same step as the call: whoever ends the turn right
     // after asking for its Stop (`RemoteApi`) finds the queue held.
     if (reason === 'user' || reason === 'agent' || reason === 'remote') {
-      if (this.runEngine.runningBotWork(threadId) && await this.runEngine.stopBotWork(threadId, { starter, runId: opts.runId, clientRequestId: opts.clientRequestId }) === 'stopped')
-        return { ok: true, status: 'stopped', replayed: false, threadId, threads: [threadId], activeRuns: [], cancelledRuns: [], delegations: [] }
+      const botWork = this.runEngine.stopBotWork(threadId, { starter, runId: opts.runId, clientRequestId: opts.clientRequestId })
+      if (botWork) {
+        const stopped = await botWork
+        return { ok: stopped.status === 'stopped', ...stopped }
+      }
     }
     // A `/compact` the thread runs stops with it; the full history stays. A goal stops with its thread, and the goal turn
     // waiting in the queue goes. With a run engine, only once it took the Stop: a Stop it refuses (a run that already

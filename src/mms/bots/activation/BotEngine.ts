@@ -162,7 +162,7 @@ import { SPOKEN_REPLY_PREAMBLE } from '../../run/spokenReply'
 import { spokenOn, type SpokenOn } from '../../run/voiceAsk'
 import { runStopGeneration } from '../../run/stopGeneration'
 import { TERMINAL_RUN_STATUSES, isAgentNoteRow, type AgentNotePayload, type BotTurnPayload, type DelegationRecord, type RunRecord } from '../../run/types'
-import type { BotSubagentOutcome } from '../../run/delegation/botPort'
+import type { BotSubagentOutcome, BotWorkHold, BotWorkTarget } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
 import { readRunResultText } from '../../run/delegation/hold'
 import { inboxCauses, rootedInWebhook, runEngineTreeFacts, startingRows } from '../../run/webhookProvenance'
@@ -2971,6 +2971,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (run?.status !== 'queued') continue
       try { runs!.markTerminal(run.runId, 'cancelled', { error: 'bot_activation_ended' }) } catch { /* it started meanwhile */ }
     }
+    // Its thread runs other work by now: that work's turn is not this Stop's.
+    if (row.lane === 'run' && (this.store.workThread(row.threadId)?.activationId ?? row.id) !== row.id) return
     try {
       // A chat turn's Stop reaches the jobs it handed off: those it recorded, and a launch since it began whose job is
       // not recorded yet. The bot's jobs from other turns go on.
@@ -11030,10 +11032,46 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /**
+   * `BotExecutionPort.botWorkOn`: the work a thread runs now, from bots.db alone. The thread's row names its one holder;
+   * a holder on another thread, or other unfinished work on this one, is `unclear`, and so is a thread known as a work's
+   * while bots.db can't be read. Throws when it can't and nothing is known of the thread.
+   */
+  botWorkOn(threadId: string, runId?: string): BotWorkHold | undefined {
+    try {
+      return this.readWorkOn(threadId, runId)
+    } catch (error) {
+      if (this.known.get(threadId)?.role !== 'activation') throw error
+      return { state: 'unclear' }
+    }
+  }
+
+  private readWorkOn(threadId: string, runId?: string): BotWorkHold | undefined {
+    const thread = this.store.workThread(threadId)
+    if (!thread) return undefined
+    const row = thread.activationId ? this.store.activation(thread.activationId) : undefined
+    const going = this.store.unfinishedWorkOn(thread.botId, threadId)
+    if (!row && !going.length) return { state: 'ended' }
+    if (!row || row.botId !== thread.botId || row.lane !== 'run' || (row.threadId ?? threadId) !== threadId || going.some((id) => id !== row.id)) return { state: 'unclear' }
+    if (ENDED_ACTIVATION_STATUSES.has(row.status)) return { state: 'ended' }
+    const homeThreadId = this.store.registry(row.botId)?.homeThreadId
+    if (!homeThreadId) return { state: 'unclear' }
+    // A run whose id was not written on its dispatch yet is found by its receipt (`sendOnly`).
+    const ownsRun = runId === undefined || this.store.dispatches(row.id)
+      .some((dispatch) => dispatch.threadId === threadId && (dispatch.runId ?? this.receiptRun(dispatch.clientRequestId)) === runId)
+    return { state: 'held', activationId: row.id, homeThreadId, ownsRun }
+  }
+
+  /** The target's work while it holds its thread and the run it names is its own; undefined for any other (`BotWorkTarget`). */
+  private boundWork(target: BotWorkTarget): BotActivationRow | undefined {
+    const hold = this.botWorkOn(target.threadId, target.runId)
+    return hold?.state === 'held' && hold.activationId === target.activationId && hold.ownsRun ? this.store.activation(target.activationId) : undefined
+  }
+
   /** `BotExecutionPort.stopBotWork`: a Stop of the work's row in the thread tree stops the work as `work_stop` does. */
-  async stopBotWork(activationId: string, by: Starter): Promise<'stopped' | 'ended' | 'not_found'> {
-    const row = this.store.activation(activationId)
-    return row ? this.stopWork(row.botId, activationId, by) : 'not_found'
+  async stopBotWork(target: BotWorkTarget, by: Starter): Promise<'stopped' | 'ended' | 'not_found' | 'changed'> {
+    const row = this.boundWork(target)
+    return row ? this.stopWork(row.botId, row.id, by) : 'changed'
   }
 
   /**
@@ -11041,9 +11079,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * turn that sent it (`from`: only a turn its owner started speaks for the owner, and never a note the bot sends as its
    * own, `own`), once per request (`requestKey`).
    */
-  noteBotWork(activationId: string, text: string, options: { from?: string; requestKey?: string; own?: boolean } = {}): ReturnType<BotEngine['noteWork']> {
-    const row = this.store.activation(activationId)
-    return row ? this.noteWork(row.botId, activationId, text, options.from, options.requestKey, options.own) : 'not_found'
+  noteBotWork(target: BotWorkTarget, text: string, options: { from?: string; requestKey?: string; own?: boolean } = {}): ReturnType<BotEngine['noteWork']> | 'changed' {
+    const row = this.boundWork(target)
+    return row ? this.noteWork(row.botId, row.id, text, options.from, options.requestKey, options.own) : 'changed'
   }
 
   private async reconcileAll(): Promise<void> {

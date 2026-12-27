@@ -2450,15 +2450,22 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   /**
    * A bot's chat reaching its own running work, its child in the thread tree (`delegation/botWork.ts`): a message is the
    * owner's note to the work (a note, intent "note", is the bot's own, never the owner's words) and a Stop stops it, both through the bot port (`RunEngine.noteBotWork`, `stopBotWork`),
-   * never the work thread's inbox or runs. Any other caller or target is left to the tool's own rules.
+   * never the work thread's inbox or runs. Any other caller, or a thread that is no bot work's, is left to the tool's own
+   * rules. A bot work's thread this chat holds nothing on now (its work ended since the call was checked, say) is refused
+   * here in the words of `botThreadReach`: never an ordinary thread's action.
    */
-  const ownBotWork = (threadId: string, ctx: ToolCallContext): boolean =>
-    ctx.turn.bot !== undefined && engine.runningBotWork(threadId)?.parentThreadId === ctx.caller.threadId
+  const ownBotWork = (threadId: string, ctx: ToolCallContext): boolean => {
+    const work = ctx.turn.bot !== undefined && !isQualifiedId(threadId) ? engine.botWorkOn(threadId) : null
+    if (!work) return false
+    if (work.state !== 'held' || work.homeThreadId !== ctx.caller.threadId) throw new McpToolError('mousse_scope_denied', `Thread ${threadId} is not available to you.`)
+    return true
+  }
   const noteOwnBotWork = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext): ToolOutcome => {
     if (typeof args.content !== 'string' || !args.content.trim()) throw new Error('thread_send requires content')
     // Credited to the turn that sent it, as `work_note` is, and noted once per request.
     const activationId = ctx.turn.bot!.activationId
-    const outcome = engine.noteBotWork(threadId, args.content, { from: activationId, requestKey: `${botRequestPrefix('thread_send', ctx.caller.threadId, activationId)}${toolRequestId(args, ctx)}`, ...(args.intent === 'note' ? { own: true } : {}) })
+    const outcome = engine.noteBotWork(threadId, args.content, { from: activationId, requestKey: `${botRequestPrefix('thread_send', ctx.caller.threadId, activationId)}${toolRequestId(args, ctx)}`, ...(args.intent === 'note' ? { own: true } : {}), ...(args.runId !== undefined ? { runId: requiredId(args, 'runId') } : {}) })
+    if (outcome === 'changed') throw new McpToolError('mousse_conflict', 'The work this message was for is no longer the one on this thread, so it was not passed on. Read the thread again.', { conflict: 'bot_work_changed' })
     if (outcome === 'other_starter') throw new McpToolError('mousse_conflict', 'Somebody else started this work, so the message was not added. Start a new piece of work for it, or tell them so.', { conflict: 'bot_work_other_starter' })
     if (outcome !== 'noted') throw new McpToolError('mousse_conflict', `The work did not take the message (${outcome}).`, { conflict: `bot_work_${outcome}` })
     return json({ threadId, work: 'noted' })
@@ -3770,8 +3777,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // The run it names must be the work's active turn, as for any Stop: an old turn's Stop stops nothing.
           const runId = requiredId(args, 'runId')
           const work = await engine.stopBotWork(threadId, { runId, starter: engine.store.starterOf(ctx.caller.runId) })
-          if (work === null) throw new McpToolError('mousse_conflict', `Run ${runId} is not the work's running turn, so nothing was stopped. Read the thread again and name its active run.`, { conflict: 'run_not_active', expectedRunId: runId })
-          return json({ threadId, work })
+          if (work?.status === 'rejected') throw new McpToolError('mousse_conflict', 'Which work is on this thread could not be confirmed, so nothing was stopped. Try again.', { conflict: 'bot_work_unclear' })
+          if (work?.status !== 'stopped') throw new McpToolError('mousse_conflict', `Run ${runId} is not the work's running turn, so nothing was stopped. Read the thread again and name its active run.`, { conflict: 'run_not_active', expectedRunId: runId })
+          return json({ threadId, work: 'stopped' })
         }
         const runId = requiredId(args, 'runId')
         if (!host.stopRun) return notAvailable('thread_stop')

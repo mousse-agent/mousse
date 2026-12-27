@@ -1940,6 +1940,17 @@ export class BotStore {
     return row ? roleOfRow(row) : undefined
   }
 
+  /** A work thread and the one activation that holds it (or held it last); undefined for any other thread. */
+  workThread(threadId: string): { botId: string; activationId: string | null } | undefined {
+    const row = this.get("SELECT bot_id, activation_id FROM bot_threads WHERE thread_id = ? AND role = 'activation'", threadId)
+    return row ? { botId: row.bot_id as string, activationId: str(row.activation_id) } : undefined
+  }
+
+  /** The bot's activations recorded on a work thread that have not ended: at most its holder. */
+  unfinishedWorkOn(botId: string, threadId: string): string[] {
+    return this.all("SELECT id FROM bot_activations WHERE bot_id = ? AND status NOT IN ('done', 'failed', 'cancelled') AND thread_id = ?", botId, threadId).map((row) => String(row.id))
+  }
+
   /** The bot's notices thread (`NOTICES_THREAD_KEY`), once its first notice turn made it. */
   noticesThread(botId: string): string | undefined {
     return str(this.get("SELECT thread_id FROM bot_threads WHERE bot_id = ? AND role = 'home' AND key = ?", botId, NOTICES_THREAD_KEY)?.thread_id) ?? undefined
