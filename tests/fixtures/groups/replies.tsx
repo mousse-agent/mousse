@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
-import type { GroupReceipt, GroupSend } from '../../../src/shared/groups'
+import type { GroupSend } from '../../../src/shared/groups'
 import { ChatAvatar } from '../../../src/renderer/components/chats/ChatsSidebar'
 import { ChatWorkspace } from '../../../src/renderer/components/chats/ChatWorkspace'
 import { GroupChatComposer, GroupTranscript, type GroupDisplayMessage } from '../../../src/renderer/components/groups/GroupConversation'
@@ -35,15 +35,16 @@ function createThread(sample: ReturnType<typeof atlasChat>, channel: Channel, pa
   const both = new Set<string>()
   const outbox = createGroupOutbox({
     online: () => true,
-    async send({ text, clientMessageId }: GroupSend): Promise<GroupReceipt> {
-      await sample.arrive()
-      const sequence = String(arrived.length + 1)
-      const messageId = `${parent.messageId}-reply-${sequence}`
-      const memberId = useGroupsStore.getState().view!.group.myMemberId
-      arrived = [...arrived, { messageId, sequence, memberId, text, ...(sample.dated ? { at: new Date().toISOString() } : {}) }]
-      if (both.delete(clientMessageId)) sample.post(channel.groupId, channel.channelId, text, parent.messageId)
-      return { ...channel, clientMessageId, messageId, sequence }
-    },
+    send: (message: GroupSend) =>
+      sample.take(message, () => {
+        const { text, clientMessageId } = message
+        const sequence = String(arrived.length + 1)
+        const messageId = `${parent.messageId}-reply-${sequence}`
+        const memberId = sample.me(channel.groupId)
+        arrived = [...arrived, { messageId, sequence, memberId, text, ...(sample.dated ? { at: new Date().toISOString() } : {}) }]
+        if (both.delete(clientMessageId)) sample.post(channel.groupId, channel.channelId, text, parent.messageId)
+        return { messageId, sequence }
+      }),
     sent() {
       store.setState({ messages: arrived })
       // The open channel is read again, as after word of a new message.

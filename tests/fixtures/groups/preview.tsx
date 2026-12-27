@@ -52,7 +52,7 @@ if (mode === 'requests') {
   api['groups.commands.status'] = async ({ opId }) => ({ opId, state: 'committed', result: { revision: '1' } })
 }
 // A conversation in #design through the app's own store and outbox. `times=none` as a real Group sends it today;
-// `sending=waits` (until `sampleChat.release()`) or `fails` for a message written here.
+// `sending=waits` (each until a `sampleChat.release()`) or `fails` for a message written here.
 const sending = params.get('sending')
 const now = Date.now()
 const timed = (messages: ReturnType<typeof posterChat>) =>
@@ -147,7 +147,7 @@ if (creating) {
     creation['groups.prepare'] = async (input) => (await wait(ms('prepare')), prepare(input))
     creation['groups.create'] = async (input) => (await wait(ms('create')), create(input))
     for (const method of ['groups.info', 'groups.channels.info'] as const) {
-      const read = api[method] as (input: never) => Promise<never>
+      const read = api[method] as unknown as (input: never) => Promise<never>
       api[method] = (async (input: never) => (await wait(ms('read')), read(input))) as never
     }
   }

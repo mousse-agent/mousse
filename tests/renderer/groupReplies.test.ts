@@ -2,7 +2,8 @@
 /**
  * The sample replies in the Atlas preview, in the app's own Group page: a reply that lands in the wrong place, twice, or
  * a draft that turns up in another conversation would make the sample a wrong example. Inputs: a reply with and without
- * "Also send to channel", one refused and tried again, a close, another channel, another Group, and a quote Reply.
+ * "Also send to channel", one refused and tried again, one that lands while another Group or none is open, two on their
+ * way at once, the same one sent twice, a close, another channel, another Group, and a quote Reply.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -38,11 +39,17 @@ const type = (label: string, text: string) =>
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box(label), text)
     box(label).dispatchEvent(new Event('input', { bubbles: true }))
   })
+const enter = (label: string) =>
+  act(async () => box(label).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
 const reply = async (text: string, also = false) => {
   await type('Reply', text)
   if (also) await press(panel()!.querySelector('input[type="checkbox"]')!)
-  await act(async () => box('Reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  await enter('Reply')
 }
+/** Whether each message with these words shows as one's own. */
+const own = (label: string, text: string) =>
+  [...host.querySelectorAll(`[role="log"][aria-label="${label}"] article`)].filter((row) => row.textContent!.includes(text)).map((row) => !!row.querySelector('[data-mousse="user-message"]'))
+const onTheirWay = () => host.querySelectorAll('[role="log"] [aria-label="Sending"]').length
 const until = (check: () => void) => act(() => vi.waitFor(check))
 
 beforeEach(async () => {
@@ -125,4 +132,41 @@ it('leaves a quote Reply in the channel’s own box', async () => {
   await press(row.querySelector('.bot-reply-button')!)
   expect(box('Message #design').value).toBe(`> Sam: ${QUESTION}\n\n`)
   expect(box('Reply').value).toBe('to Sam')
+})
+
+it.each<[string, () => Promise<void>]>([
+  ['another Group is open', () => open('second', 'general')],
+  ['no channel is open', () => act(async () => useGroupsStore.getState().leave())]
+])('keeps a reply one’s own when it lands while %s', async (_, away) => {
+  sample.sending = 'waits'
+  await reply('We print the crane.', true)
+  await away()
+  await act(async () => sample.release())
+  await open('atlas', 'design')
+  await until(() => expect(own('#design messages', 'We print the crane.')).toEqual([true]))
+  await press(link())
+  await until(() => expect(own('Replies', 'We print the crane.')).toEqual([true]))
+  expect(link().textContent).toContain('4 replies')
+})
+
+it('lets a reply and a channel message on their way at once both land, once each', async () => {
+  sample.sending = 'waits'
+  await reply('We print the crane.', true)
+  await type('Message #design', 'Lunch?')
+  await enter('Message #design')
+  expect(onTheirWay()).toBe(2)
+  await act(async () => sample.release())
+  await until(() => expect(onTheirWay()).toBe(1))
+  await act(async () => sample.release())
+  await until(() => expect(onTheirWay()).toBe(0))
+  expect([times('Replies', 'We print the crane.'), times('#design messages', 'We print the crane.')]).toEqual([1, 1])
+  expect([times('Replies', 'Lunch?'), times('#design messages', 'Lunch?')]).toEqual([0, 1])
+})
+
+it('takes the same message sent again only once, and signs it with this person’s ID in that Group', async () => {
+  const message = { groupId: 'second', channelId: 'general', clientMessageId: 'c'.repeat(32), text: 'Hello', mentions: [] }
+  const answers = [await sample.request('groups.send', message as never), await sample.request('groups.send', message as never)]
+  expect(answers[1]).toEqual(answers[0])
+  await open('second', 'general')
+  await until(() => expect(own('#general messages', 'Hello')).toEqual([true]))
 })
