@@ -4,7 +4,7 @@
  * the same time. For "Release evidence" in docs/plans/bot-persistent-workers.md; `bot-e2e.mjs` is for one turn at a time.
  *
  *   node scripts/bot-concurrency.mjs --home <throwaway home> --scenario <file.json> [--repo <checkout>] [--build]
- *        [--model haiku] [--instance claude] [--effort <level>] [--local-model http://127.0.0.1:<port>] [--bot <id> [--worker-pilot]]
+ *        [--model haiku] [--instance claude] [--effort <level>] [--local-model http://127.0.0.1:<port>] [--bot <id>]
  *        [--timeout 900] [--idle-watch 0] [--out report.json] [--keep-running]
  *
  * The scenario. Every message is invented: no real people, accounts or data. `"synthetic": true` says so.
@@ -31,15 +31,14 @@
  * A baseline. Run the same scenario, model, effort and instance on another checkout with a home of its own, then compare
  * the two reports. `conditions` must match apart from `commit` and `dirty`:
  *
- *   node scripts/bot-concurrency.mjs --home /tmp/pilot/new  --scenario s.json --build --out /tmp/pilot/new.json
- *   node scripts/bot-concurrency.mjs --home /tmp/pilot/base --scenario s.json --build --out /tmp/pilot/base.json --repo <master checkout>
+ *   node scripts/bot-concurrency.mjs --home /tmp/bot-comparison/new  --scenario s.json --build --out /tmp/bot-comparison/new.json
+ *   node scripts/bot-concurrency.mjs --home /tmp/bot-comparison/base --scenario s.json --build --out /tmp/bot-comparison/base.json --repo <master checkout>
  *
  * - It spends real tokens on `--instance`'s own sign-in, except with `--local-model`: a model server on this computer that
  *   answers as Ollama does (`XDEV_MODEL_PORT=<port> node scripts/xdev-e2e/fake-model.mjs` is a free one for a rehearsal).
  * - The home is new, empty, or one this script made for the same checkout (`--bot` goes on with a bot there, for a second
  *   scenario after a restart). Any other folder is refused, and so are the real `~/.mousse`, what is in it and `$MOUSSE_HOME`.
- * - With --worker-pilot, give the id of a bot already created in this home. A temporary CLI enables private worker
- *   reuse for that bot alone. The work spans name the requested and actual worker, even when admission fell back.
+ * - The work spans name the requested and actual worker, including when the bot had to start fresh.
  * - The service is started for the run and stopped after it, unless `--keep-running`. The home stays; delete it yourself.
  * - `--idle-watch <seconds>` watches after everything ended and counts the turns that start then, with no new message.
  * - `waiting_on_owner` means a new question or approval stayed open when activity stopped. `waitsOnOwner` includes
@@ -57,8 +56,8 @@
  * refused home or bad arguments.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -177,19 +176,8 @@ export function serviceEnv(home, env = process.env) {
   return { ...kept, MOUSSE_HOME: home, MOUSSE_ELECTRON_USER_DATA: join(home, 'electron-user-data'), MOUSSE_BROWSER_ROOT: join(home, 'browser'), MOUSSE_ARTIFACT_ROOT: join(home, 'artifacts') }
 }
 
-/** Build beside the normal CLI so it can use the same worker binaries. Never replace the normal service. */
-async function buildPilot(repo, home, botId, outfile) {
-  const profiles = readdirSync(join(home, 'profiles'), { withFileTypes: true }).filter(entry => entry.isDirectory())
-  if (profiles.length !== 1) throw new Error('--worker-pilot requires one disposable profile')
-  const profile = join(home, 'profiles', profiles[0].name)
-  if (realPath(profile) !== profile) throw new Error('the disposable profile must be inside the test home')
-  const { getCliBuildOptions } = await import(pathToFileURL(join(repo, 'scripts', 'build-cli.mjs')).href)
-  const options = getCliBuildOptions(repo)
-  const { build } = createRequire(join(repo, 'package.json'))('esbuild')
-  await build({ ...options, outfile, sourcemap: false, define: { ...options.define, __MOUSSE_WORKER_PILOT__: JSON.stringify({ profile, botId }) } })
-}
-
-async function startService({ home, repo, api, cli = join(repo, 'out', 'cli', 'index.js') }) {
+async function startService({ home, repo, api }) {
+  const cli = join(repo, 'out', 'cli', 'index.js')
   if (ownerAlive(home, api)) throw new Error('a service already runs on that home: stop it first, so that the build measured is the one named')
   if (!existsSync(cli)) throw new Error('that checkout has no CLI build: run with --build')
   const electron = createRequire(join(repo, 'package.json'))('electron')
@@ -233,7 +221,7 @@ export async function makeBot(client, { instance, model, effort, description, lo
   const offered = async () => (await client.request('bots.model.choices')).providers.some((entry) => entry.instanceId === instance && entry.models.some((one) => one.id === model))
   for (const until = Date.now() + 30_000; !(await offered()) && Date.now() < until;) await sleep(500)
   const { bot } = await client.request('bots.create', {
-    look: { colour: 'blue', accessory: 'none' }, name: 'Pilot', description,
+    look: { colour: 'blue', accessory: 'none' }, name: 'Comparison', description,
     clientRequestId: `bot-concurrency-${Date.now()}`, slots: { talk: { instanceId: instance, model, ...(effort ? { effort } : {}) }, work: null }
   })
   for (const until = Date.now() + 120_000; ;) {
@@ -795,11 +783,9 @@ async function main() {
   try {
     const { values } = parseArgs({ options: {
       home: { type: 'string' }, scenario: { type: 'string' }, repo: { type: 'string', default: HERE }, build: { type: 'boolean' }, model: { type: 'string', default: 'haiku' }, instance: { type: 'string' },
-      effort: { type: 'string' }, 'local-model': { type: 'string' }, bot: { type: 'string' }, 'worker-pilot': { type: 'boolean' }, timeout: { type: 'string', default: '900' }, 'idle-watch': { type: 'string', default: '0' }, out: { type: 'string' }, 'keep-running': { type: 'boolean' }, help: { type: 'boolean' }
+      effort: { type: 'string' }, 'local-model': { type: 'string' }, bot: { type: 'string' }, timeout: { type: 'string', default: '900' }, 'idle-watch': { type: 'string', default: '0' }, out: { type: 'string' }, 'keep-running': { type: 'boolean' }, help: { type: 'boolean' }
     } })
     if (values.help || !values.home || !values.scenario) throw new Error('usage: node scripts/bot-concurrency.mjs --home <throwaway home> --scenario <file.json> [...]; the options are at the top of the script')
-    if (values['worker-pilot'] && (!/^bot-[0-9a-f]{12}$/.test(values.bot ?? '') || values['keep-running']))
-      throw new Error('--worker-pilot requires --bot from a previous run and stops its temporary service on exit')
     const seconds = (name) => { const value = Number(values[name]); if (!Number.isFinite(value) || value < 0) throw new Error(`--${name} takes seconds`); return value * 1000 }
     const scenario = readScenario(readFileSync(values.scenario, 'utf8'))
     const limits = { timeoutMs: seconds('timeout'), idleWatchMs: seconds('idle-watch') }
@@ -816,19 +802,16 @@ async function main() {
   }
   let clean = cleaner({ home })
   let service
-  const pilotCli = values['worker-pilot'] ? join(repo, 'out', 'cli', `pilot-${randomUUID()}.js`) : undefined
-  if (pilotCli) process.once('exit', () => rmSync(pilotCli, { force: true }))
   // The service is its own process group, so Ctrl+C here would leave it running.
   for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => void Promise.resolve(service?.stop()).finally(() => process.exit(code)))
   try {
     // The client is the measured checkout's own, so an older service is spoken to as it expects.
-    if (pilotCli) await buildPilot(repo, home, values.bot, pilotCli)
-    service = await startService({ home, repo, cli: pilotCli, api: await loadLocalMmsClient(repo) })
+    service = await startService({ home, repo, api: await loadLocalMmsClient(repo) })
     const { client } = service
     clean = cleaner({ home, secrets: [client.token] })
     const botId = values.bot ?? await makeBot(client, { instance, model: values.model, effort: values.effort, description: scenario.description, localModel: values['local-model'] })
     const { slots } = await client.request('bots.model.get', { botId })
-    const conditions = { ...commitOf(repo), scenario: scenario.sha256, instance: slots.talk?.instanceId ?? null, model: slots.talk?.model ?? null, effort: slots.talk?.effort ?? null, workModel: slots.work?.model ?? null, continuedBot: Boolean(values.bot), workerPilot: Boolean(pilotCli), platform: process.platform }
+    const conditions = { ...commitOf(repo), scenario: scenario.sha256, instance: slots.talk?.instanceId ?? null, model: slots.talk?.model ?? null, effort: slots.talk?.effort ?? null, workModel: slots.work?.model ?? null, continuedBot: Boolean(values.bot), platform: process.platform }
     const filesBefore = filesOf(join(client.profileDir, 'bots', 'files', botId))
     const spendBefore = spendOf(client.profileDir, botId)
     console.error(`bot ${botId}: sending ${scenario.messages.length} messages`)

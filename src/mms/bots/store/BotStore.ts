@@ -1994,7 +1994,7 @@ export class BotStore {
     return this.all("SELECT id FROM bot_activations WHERE bot_id = ? AND status NOT IN ('done', 'failed', 'cancelled') AND thread_id = ?", botId, threadId).map((row) => String(row.id))
   }
 
-  /** The pilot only takes over work whose side effects and continuations are known to be settled. */
+  /** Only reuse a worker once its side effects and continuations are settled. */
   workerSettled(id: string): boolean {
     return !this.unknownCalls(id).length && !this.unreadWorkNotes(id).length && !this.unreadWorkWaits(id).length &&
       !this.get(`SELECT 1 FROM bot_activations a WHERE a.id = ? AND (

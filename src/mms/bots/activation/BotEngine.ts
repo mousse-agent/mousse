@@ -422,8 +422,6 @@ export class BotFileAccessRefusal extends BotEngineError {
 }
 
 export interface BotEngineHost {
-  /** Disposable pilot bot id only. Absent in ordinary profiles. */
-  workerPilot?: string
   /** The chat's quick-call budgets (`BOT_CHAT_CALL_MS`, `BOT_CHAT_TOOL_MS`) when not the defaults: tests only. */
   chatCallLimits?: Pick<ChatQuickCallsOptions, 'callMs' | 'turnMs'> & { actionMs?: number }
   profileHome: string
@@ -3458,7 +3456,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Transfer the exact holder inside the writer transaction that inserts the new start. */
   private claimWorker(row: BotActivationRow, definition: BotDefinition, homeThreadId: string, selection: ProviderSelection) {
     const { botId, trigger } = row
-    if (this.host.workerPilot !== botId || trigger.kind !== 'work' || !trigger.worker || !trigger.managedAsk) return
+    if (trigger.kind !== 'work' || !trigger.worker || !trigger.managedAsk) return
     const prior = this.store.activation(trigger.worker)
     if (!prior || prior.botId !== botId || prior.trigger.kind !== 'work' || prior.trigger.managedAsk === trigger.managedAsk ||
         prior.grantDigest !== row.grantDigest || prior.revision !== row.revision || prior.trigger.starter !== trigger.starter) return
@@ -3472,7 +3470,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   private recentWorkers(row: BotActivationRow) {
-    if (!this.canChooseWorker(row) || !row.threadId) return []
+    if (!this.personalOwnerChat(row) || !row.threadId) return []
     const definition = this.host.definitions.revision(row.botId, row.revision)
     if (!definition) return []
     const home = row.threadId
@@ -3488,7 +3486,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The activation's thread and scratch folder, its model and context pack, then its first
    * dispatch: the intent in `bots.db` first, then the run, receipt and `turn.start` in one run-DB
    * transaction. The owner's chat turns run on the bot's home thread, the notices' on its notices thread (`ChatSide`); a
-   * run gets a private thread, optionally continuing an eligible worker in the pilot.
+   * run gets a private thread, optionally continuing an eligible worker.
    */
   private async startActivation(row: BotActivationRow): Promise<void> {
     try {
@@ -3498,7 +3496,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       let threadId = home
       if (row.lane === 'chat' && chatSideOf(row) === 'notices')
         threadId = this.ensureNotices(row.botId, definition.name, home)
-      const candidate = row.trigger.kind === 'work' && row.trigger.worker && row.trigger.worker !== 'fresh' && this.host.workerPilot === row.botId
+      const candidate = row.trigger.kind === 'work' && row.trigger.worker && row.trigger.worker !== 'fresh'
       const grant = candidate && this.store.activeGrant(row.botId)
       // Only a requested handoff needs the model before the dispatch exists. No claim spans this await.
       let resolved = grant ? await this.resolveModel(row, definition, grant.manifest, turnModelOf(definition.main, row)) : undefined
@@ -4489,8 +4487,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const conversation = row.lane === 'run' ? this.store.workerSession(row.botId, dispatch.threadId) : undefined
     const start = dispatch.kind === 'start' ? dispatch : this.store.dispatch(row.id, 1)
     const shared = row.lane === 'run' && start?.prompt.continuedFrom && !this.store.sessionEnded(row.botId, start.session) ? start.prompt : undefined
-    // Turning the pilot off stops new claims. Already claimed work still has to match its original access.
-    const scope = shared || this.host.workerPilot === row.botId ? this.workerScope(row, definition, selection) : undefined
+    const scope = this.workerScope(row, definition, selection)
     const workerPredecessorRunId = shared?.continuedRun
     // The orchestrator checks the account excluding this turn, whose binding does not exist until after beforeBind.
     if (shared && (!workerPredecessorRunId || !scope || scope !== shared.workerScope || !conversation ||
@@ -6612,7 +6609,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const readOnly = input.threadsReadOnly ? 'not_owner' as const : this.threadsActFor(row) ? undefined : 'not_owner' as const
     const authority: BotAuthority = {
       ...base,
-      ...(input.role === 'activation' && this.canChooseWorker(row) ? { workerChoice: true as const } : {}),
+      ...(input.role === 'activation' && this.personalOwnerChat(row) ? { workerChoice: true as const } : {}),
       // A bound service's read: work, a scheduled run, and the chat's own turns (a quick call, within the chat's budgets).
       ...(input.role === 'activation' && (row.lane === 'chat' || row.trigger.kind === 'work' || row.trigger.kind === 'schedule') ? {
         secretFetch: (
@@ -15694,10 +15691,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return summarise(row.trigger.input)
   }
 
-  private canChooseWorker(row: BotActivationRow): boolean {
-    return this.host.workerPilot === row.botId && this.personalOwnerChat(row)
-  }
-
   private personalOwnerChat(row: BotActivationRow): boolean {
     return row.lane === 'chat' && row.provenance === 'owner_message'
       && ownerChatTurn(row) && !isGroupTurn(row) && !this.ownerBotOf(row)
@@ -15735,7 +15728,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const source = managedAsk && read.length > 1 ? this.ownerAsks.messageFor(botId, managedAsk) : undefined
     const replyTo = source && read.includes(source) ? source : latest
     const trigger: Extract<BotActivationTrigger, { kind: 'work' }> = { starter: setting.trigger.starter, kind: 'work', input: brief, title, ...(replyTo ? { replyTo } : {}), ...(managedAsk ? { managedAsk } : {}), from, ...(slot ? { slot } : {}) }
-    if (input.worker && managedAsk && this.canChooseWorker(setting)) trigger.worker = input.worker
+    if (input.worker && managedAsk && this.personalOwnerChat(setting)) trigger.worker = input.worker
     // A model the owner asked for this work alone is its own pick for good, kept on its activation; the work line names
     // it when it is not the row's.
     let own: BotModelOverride | undefined

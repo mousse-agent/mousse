@@ -72,8 +72,7 @@ describe('bot work through thread_create in the production registry', () => {
     expect(card?.replyTo?.id).toBe(message.id)
   })
 
-  it.each([false, true])('only a pilot owner chat can request a private worker in either profile (pilot %s)', async (pilot) => {
-    if (pilot) f.host.workerPilot = botId
+  it('only the owner chat can request a private worker in either profile', async () => {
     const turn = await chat()
     const schema = ({ payload, prepared }: Awaited<ReturnType<typeof start>>, role: 'chat' | 'work') => {
       const app = appToolRegistry(f.runs, fakeAppToolHost({ botRole: () => 'activation' }).host, { bots: () => ({ host: f.bots.tools }) })
@@ -81,7 +80,7 @@ describe('bot work through thread_create in the production registry', () => {
       const tool = app.registry.listForThread(payload.threadId, payload.runId).find((tool) => tool.name === 'thread_create')!
       expect(tool).toBeDefined()
       for (const { inputSchema } of [tool, compactDeclaration(tool)!]) {
-        expect(Object.hasOwn(inputSchema.properties!, 'worker')).toBe(pilot && role === 'chat')
+        expect(Object.hasOwn(inputSchema.properties!, 'worker')).toBe(role === 'chat')
       }
     }
     schema(turn, 'chat')
@@ -90,7 +89,6 @@ describe('bot work through thread_create in the production registry', () => {
   })
 
   it('freezes the requested worker but reports the actual fresh fallback on every retry', async () => {
-    f.host.workerPilot = botId
     const turn = await chat()
     const call = caller(turn)
     const prior = (await call()).workId
@@ -153,7 +151,6 @@ describe('bot work through thread_create in the production registry', () => {
 
 describe('private worker admission', () => {
   async function available(...more: string[]) {
-    f.host.workerPilot = botId
     f.host.workerIdle = () => true
     f.host.workerCompatible = () => true
     f.host.journal!.workerCaptured = ({ threadId, activationId }) => {
@@ -212,11 +209,10 @@ describe('private worker admission', () => {
     expect(f.store.activation(prior)?.status).toBe('done')
   })
 
-  it('drains a claimed worker after rollback but keeps later requests separate', async () => {
+  it('continues the same worker across three separate requests', async () => {
     const { turn, call, prior, a, next } = await available('Compare the warranty terms.')
     const second = await call(next)
     expect(second.worker).toBe(prior)
-    delete f.host.workerPilot
     const b = await start(f, second.workId)
     expect(b.payload.threadId).toBe(a.payload.threadId)
     expect(b.prepared.workerPredecessorRunId).toBe(a.payload.runId)
@@ -224,16 +220,18 @@ describe('private worker admission', () => {
     await finish(f, b.payload, 'completed', { text: 'Comparison done.\n[ASK_COMPLETE]' })
     expect(botItem(memory, botId, turn.otherItem)?.state).toBe('done')
     const third = await call({ ...next, ask: turn.thirdAsk!, worker: second.workId })
-    expect(third.worker).toBeUndefined()
-    expect((await start(f, third.workId)).prepared.history).toBe('none')
-    expect(f.store.activation(third.workId)?.threadId).not.toBe(a.payload.threadId)
+    expect(third.worker).toBe(second.workId)
+    const c = await start(f, third.workId)
+    expect(c.prepared.workerPredecessorRunId).toBe(b.payload.runId)
+    expect(c.prepared.history).toBe('thread')
+    expect(c.payload.threadId).toBe(a.payload.threadId)
+    expect(new Set([prior, second.workId, third.workId]).size).toBe(3)
   })
 
-  it('still checks access at binding when draining a claimed worker', async () => {
+  it('checks access again when binding a claimed worker', async () => {
     const { call, prior, next } = await available()
     const second = await call(next)
     expect(second.worker).toBe(prior)
-    delete f.host.workerPilot
     const b = await start(f, second.workId)
     f.store.run('UPDATE bot_sandbox SET revision = revision + 1 WHERE bot_id = ?', botId)
     expect(b.prepared.beforeBind!()).toMatchObject({ code: 'bot_worker_changed' })
@@ -266,7 +264,7 @@ describe('private worker admission', () => {
     }
   })
 
-  it.each(['fresh', 'capturing', 'busy', 'account', 'forget', 'sandbox', 'unsettled', 'missing report', 'changed model'])('isolates the request when reuse is unsafe or unwanted (%s)', async (why) => {
+  it.each(['fresh', 'capturing', 'busy', 'account', 'forget', 'sandbox', 'unsettled', 'missing report', 'missing scope', 'changed model'])('isolates the request when reuse is unsafe or unwanted (%s)', async (why) => {
     const { call, prior, a, next } = await available()
     if (why === 'fresh') next.worker = 'fresh'
     if (why === 'capturing') f.host.journal!.workerCaptured = () => undefined
@@ -276,6 +274,7 @@ describe('private worker admission', () => {
     if (why === 'sandbox') f.store.run('UPDATE bot_sandbox SET revision = revision + 1 WHERE bot_id = ?', botId)
     if (why === 'unsettled') f.store.run('UPDATE bot_dispatches SET child_group = 42, exit_at = NULL WHERE activation_id = ?', prior)
     if (why === 'missing report') f.store.run('DELETE FROM bot_messages WHERE id = ?', `bm_${prior}_d1`)
+    if (why === 'missing scope') f.store.run("UPDATE bot_dispatches SET prompt_json = json_remove(prompt_json, '$.workerScope') WHERE activation_id = ?", prior)
     if (why === 'changed model') f.candidates[0] = { ...pick, model: 'another/model' }
     const second = await call(next)
     expect(second.worker).toBe('fresh')

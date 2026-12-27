@@ -6,8 +6,7 @@
  * A message with `replyToAnswer` alone waits, and quotes the bot's real answer: never a hand-off line, a question or a
  * reply that could be another message's, and never after the deadline.
  *
- * What a scenario cost decides whether the pilot goes on, so a sum with a part missing must say so: shown on the service's
- * own stores, written as it writes them.
+ * Check that partial costs stay out of comparisons using the service's own stores.
  *
  * Also here, because a mistake in them is silent and costly: which homes it refuses, how overlap is counted, and that a
  * message nobody answered is reported.
@@ -46,10 +45,10 @@ function temp(): string {
 }
 
 const MODEL = { instanceId: 'pi:openai', model: 'gpt-scripted' }
-const BOT = 'pilot-bot'
+const BOT = 'comparison-bot'
 const SECRET = 'invented-sign-in-value'
 const definition: BotDefinition = {
-  format: 2, id: BOT, name: 'Pilot', description: 'test', look: { colour: 'coral', accessory: 'none' },
+  format: 2, id: BOT, name: 'Comparison', description: 'test', look: { colour: 'coral', accessory: 'none' },
   owner: { kind: 'person', id: 'self' }, placement: { kind: 'this_computer' }, role: 'test',
   main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto' } },
   context: [], triggers: { manual: true },
@@ -95,7 +94,6 @@ async function service(script: ConstructorParameters<typeof ScriptedRuntime>[0])
   mms.harness = harness
   mms.orchestrator.setHarness(harness)
   const host = (mms.personalBots as unknown as { host: BotEngineHost }).host
-  host.workerPilot = BOT
   host.models = { resolve: async () => ({ selection: MODEL }), markLimited: () => {} }
   host.harness = harness
   mms.settings.set({ provider: { instanceId: MODEL.instanceId, llmProvider: 'openai', model: MODEL.model } })
@@ -152,7 +150,7 @@ describe('scripts/bot-concurrency.mjs', () => {
     ] }))
 
     const run = await drive(world.client, BOT, scenario.messages, { timeoutMs: 15_000, pollMs: 20, quietMs: 200, idleWatchMs: 100 })
-    const report = measure({ profileDir: world.client.profileDir, botId: BOT, run, conditions: {}, clean: cleaner({ home: world.home, env: { PILOT_TOKEN: SECRET } }) })
+    const report = measure({ profileDir: world.client.profileDir, botId: BOT, run, conditions: {}, clean: cleaner({ home: world.home, env: { TEST_TOKEN: SECRET } }) })
 
     expect(report.outcome).toBe('answered')
     expect(report.messages.map((message) => message.unansweredBefore)).toEqual([0, 1, 2])

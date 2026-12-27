@@ -130,10 +130,10 @@ afterEach(async () => {
 })
 
 /**
- * A pilot bot over this test's daemon: its real engine, journal and memory, its owner's chat turns and its work all run
+ * A personal bot over this test's daemon: its real engine, journal and memory, its owner's chat turns and its work all run
  * by the orchestrator. `chat` sends the owner's message and gives what the bot does in that turn its tools.
  */
-const pilot = async () => {
+const personalBot = async () => {
   const f = botFixture()
   f.host.threads.ensureExecutionThread = (key, name, project, ownership) => d.store.ensureExecutionThread(key, name, project, ownership, { botOwned: true })
   const { memory, journal, pack } = createProfileBotMemory({
@@ -147,7 +147,6 @@ const pilot = async () => {
   f.host.ownerAskMemory = memory
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hi.' })
-  f.host.workerPilot = botId
   f.candidates[0] = SELECTION
   f.host.runs = () => d.engine
   f.host.journal = journal
@@ -240,7 +239,7 @@ const pilot = async () => {
 }
 
 it('admits and runs a second saved ask through the bot, journal, orchestrator and gateway together', async () => {
-  const { f, botId, chat, worked, workTurns } = await pilot()
+  const { f, botId, chat, worked, workTurns } = await personalBot()
   try {
     await chat('Compare drills and check the top choice.', async ({ save, create }) => {
       const [first, second] = save('Compare drills.', 'Check the top choice.')
@@ -261,11 +260,11 @@ it('admits and runs a second saved ask through the bot, journal, orchestrator an
 })
 
 /**
- * A pilot bot's work and its children by script. `work(run)` waits for the turn of that work or child to be with the
+ * A personal bot's work and its children by script. `work(run)` waits for the turn of that work or child to be with the
  * runtime: `sent` is all the runtime was given for it, `call` its tools as the bots gave them to it, `heard` what
  * Mousse handed it while it works, and `say` ends it with its last words.
  */
-const scripted = (p: Awaited<ReturnType<typeof pilot>>) => {
+const scripted = (p: Awaited<ReturnType<typeof personalBot>>) => {
   const rest = onPi
   type Live = { sent: string; heard: string[]; signal: AbortSignal; call: (tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>; say: (text: string) => void }
   const live = new Map<string, Live>()
@@ -317,7 +316,7 @@ const scripted = (p: Awaited<ReturnType<typeof pilot>>) => {
 const SPLIT_ASKS = ['Compare drills.', 'Check the top choice.', 'Remember the gate code 4711.']
 /** The first of three saved asks done, and the second on its worker, both with the runtime by `scripted`. */
 const splitting = async () => {
-  const p = await pilot()
+  const p = await personalBot()
   const { work, child, close } = scripted(p)
   const { a, second, third } = await p.chat(SPLIT_ASKS.join(' '), async ({ save, create }) => {
     const [first, second, third] = save(...SPLIT_ASKS) as [string, string, string]
@@ -433,7 +432,7 @@ it.each([
   ['of account while its turn is set up', 'bot_worker_changed'],
   ['of account once its turn is bound', 'binding_stale']
 ])('a change %s ends the claimed work unsent, and only a new request for it runs, on a thread of its own', async (when, code) => {
-  const { f, botId, chat, ended, worked, workTurns, hooks, itemOf } = await pilot()
+  const { f, botId, chat, ended, worked, workTurns, hooks, itemOf } = await personalBot()
   try {
     const change = () => { account = 'someone else' }
     const claimed = await chat('Compare drills and check the top choice.', async ({ save, create }) => {
@@ -504,7 +503,7 @@ it.each([
 })
 
 it.each(['owner', 'someone else'])('claimed work that Mousse stopped before its turn began keeps its worker after a restart signed in as %s, and is held to its account', async (now) => {
-  const { f, chat, ended, worked, workTurns, turns, itemOf, restart } = await pilot()
+  const { f, chat, ended, worked, workTurns, turns, itemOf, restart } = await personalBot()
   try {
     const { a, b, second, threadId, runId } = await chat('Compare drills and check the top choice.', async ({ save, create }) => {
       const [first, second] = save('Compare drills.', 'Check the top choice.') as [string, string]
