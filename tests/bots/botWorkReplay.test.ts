@@ -204,6 +204,7 @@ describe('finishing a saved request', () => {
   const shown = () => f.bots.service.chatList(botId, { limit: 100 }).messages.filter((message) => message.kind === 'run_report' || message.text.includes(REPORT)).map((message) => message.text)
   const notFinal = `${STALE_REPORT_LINE}\n\n${REPORT}`
   const turns = (work: string) => f.store.dispatches(work).filter((dispatch) => dispatch.kind !== 'consult').length
+  const recent = (work: string) => f.bots.tools.work.list(botId).recent.find((item) => item.workId === work)?.report
   const listed = async (turn: Chat) => (await use(turn)('item_list', {})).text
   /** A crash and a start, whose recovery reads the memory in the database it opened, as in the app. */
   const restart = async () => {
@@ -292,11 +293,13 @@ describe('finishing a saved request', () => {
     const prompt = f.store.dispatch(work, 2)!.prompt.text
     expect(prompt).toContain('was not sent to the owner')
     expect(prompt).not.toContain('already sent')
+    expect(prompt).not.toContain('Your own chat passed on')
     const again = await start(f, work, 2)
     await finish(f, again.payload, 'completed', { text: done })
     // A change nobody dealt with never starts a third turn.
     expect(turns(work)).toBe(2)
     expect(shown()).toEqual([then === 'open' ? notFinal : REPORT])
+    expect(recent(work)).toBe(shown()[0]!.replace(/\s+/g, ' '))
     expect(state(turn)).toBe(then === 'open' ? 'building' : 'done')
     if (then === 'open') expect(await listed(turn)).toContain('recheck it before you close it')
     await restart()
@@ -455,10 +458,12 @@ describe('finishing a saved request', () => {
   }
 
   it.each(['WebSearch', 'mcp__mousse__item_save'])('leaves out the late report of an attempt a newer one replaced (it ran %s)', async (tool) => {
-    const { turn, worker, second } = await replaced(ranTool(tool))
+    const { turn, worker, work, second } = await replaced(ranTool(tool))
+    const next = await start(f, second)
     await lastWords(worker)
     expect(shown()).toEqual([])
-    await finish(f, (await start(f, second)).payload, 'completed', { text: 'The Bosch wins.\n[ASK_COMPLETE]' })
+    expect(recent(work)).toBeUndefined()
+    await finish(f, next.payload, 'completed', { text: 'The Bosch wins.\n[ASK_COMPLETE]' })
     expect(shown()).toEqual(['The Bosch wins.'])
     expect(state(turn)).toBe('done')
     // Said again once the request is closed, it still is not its answer.
@@ -468,7 +473,9 @@ describe('finishing a saved request', () => {
   })
 
   it.each<[string, (worker: Worker) => void, (second: string) => unknown]>([
-    ['it may have changed something', ranTool('Bash'), () => {}],
+    ['it may have changed something', ranTool('Bash'), (second) => start(f, second)],
+    ['a connected service saved an item', ranTool('mcp__mousse-relay__shop__item_save'), (second) => start(f, second)],
+    ['the newer work was admitted but its turn has not started', () => {}, () => {}],
     ['the newer one is not known to have started', () => {}, (second) => f.store.run("UPDATE bot_owner_ask_launches SET state = 'uncertain' WHERE work_id = ?", second)],
     ['the newer one failed', () => {}, async (second) => finish(f, (await start(f, second)).payload, 'failed')]
   ])('posts a replaced attempt\'s report as from an earlier try when %s', async (_name, during, after) => {
@@ -479,6 +486,16 @@ describe('finishing a saved request', () => {
     expect(state(turn)).toBe('building')
     await restart()
     expect(shown()).toHaveLength(1)
+  })
+
+  it('does not automatically rerun work that may already have acted just to revise a stale report', async () => {
+    const { turn, worker, work } = await working()
+    ranTool('Bash')(worker)
+    send(turn)
+    await finish(f, worker.payload, 'completed', { text: done })
+    expect(turns(work)).toBe(1)
+    expect(shown()).toEqual([notFinal])
+    expect(state(turn)).toBe('building')
   })
 
   it('the chat closes it itself only once it read what is open, and is not asked again', async () => {

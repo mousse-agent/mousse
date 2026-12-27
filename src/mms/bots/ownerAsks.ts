@@ -572,8 +572,9 @@ export class OwnerAsks {
   reportHold(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }): OwnerAskReportHold | undefined {
     const attempt = this.currentAttemptRow(ask)
     if (attempt && work.idempotencyKey !== `work:${attempt.request_key}`) {
-      const next = typeof attempt.work_id === 'string' ? this.store.activation(attempt.work_id)?.status : undefined
-      return { replaced: true, running: attempt.state === 'launched' && next !== 'failed' && next !== 'cancelled' }
+      const next = typeof attempt.work_id === 'string' ? this.store.activation(attempt.work_id) : undefined
+      return { replaced: true, running: attempt.state === 'launched' && !!next && next.status !== 'failed' && next.status !== 'cancelled'
+        && this.store.dispatch(next.id, 1)?.startedAt != null }
     }
     const id = this.item(botId, ask)
     const item = id && botItem(memory, botId, id)

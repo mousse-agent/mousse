@@ -179,7 +179,8 @@ import { shortModelName } from '../../../shared/modelNames'
 import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
 import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
-import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, memoryToolOf, parseMemoryRef } from '../../../shared/bots/personal/memory'
+import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, BOT_MEMORY_TOOLS, parseMemoryRef } from '../../../shared/bots/personal/memory'
+import { mousseServerToolOf } from '../../../shared/harness/mcpNames'
 import { stopCost } from '../../run/tools/idempotency'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotChatWork, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
@@ -4112,8 +4113,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...this.store.dispatches(row.id).map((dispatch) => dispatch.runId ?? this.receiptRun(dispatch.clientRequestId)),
       ...runs.delegations.listForRootActivation(row.id).map((delegation) => delegation.childRunId)
     ]
-    return ids.some((id) => id !== undefined && runs.tools.listForRun(id).some((call) => !call.idempotent && stopCost({ toolName: call.tool }) === 'acts' &&
-      !memoryToolOf(call.tool) && !/(?:^|__)item_(?:save|list)$/.test(call.tool)))
+    return ids.some((id) => !id || runs.tools.listForRun(id).some((call) => {
+      if (call.idempotent || stopCost({ toolName: call.tool }) !== 'acts') return false
+      // A connected service can also name a tool item_save or memory_save.
+      const served = mousseServerToolOf(call.tool)
+      if (served && served.server !== 'mousse') return true
+      const name = served?.tool ?? call.tool
+      return name !== 'item_save' && name !== 'item_list' && !BOT_MEMORY_TOOLS.some((tool) => tool === name)
+    }))
   }
 
   /** What follows any end of an activation: its scratch and pack go, the lane moves on. */
@@ -4800,7 +4807,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** What an activation was asked and what was added to it since, read from `bots.db` now. */
   private askedOf(row: BotActivationRow): string[] {
     const request = this.store.dispatch(row.id, 1)?.prompt.text.trim()
-    const notes = this.store.all('SELECT text, from_message FROM bot_work_notes WHERE activation_id = ? AND applied_at IS NOT NULL ORDER BY id', row.id)
+    // A delivery check is specific to the held report, never part of the original request after a fold.
+    const notes = this.store.all(`SELECT text, from_message FROM bot_work_notes WHERE activation_id = ? AND applied_at IS NOT NULL
+      AND (from_message IS NULL OR from_message NOT GLOB ?) ORDER BY id`, row.id, `${BOT_NOTE_SOURCE_PREFIX}${row.id}:d*`)
       .map((entry) => ({ text: String(entry.text).trim(), own: botAuthoredNote(entry.from_message as string | null) })).filter((entry) => entry.text)
     const added = notes.filter((note) => !note.own).map((note) => note.text)
     const passed = notes.filter((note) => note.own).map((note) => note.text)
@@ -8342,7 +8351,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const stale = !reload && run.status === 'completed' ? this.reportHold(row) : undefined
       const heldBack = this.heldReport(row)
       const holdReport = !reload && run.status === 'completed' && (heldBack?.n === main.n ||
-        (stale !== undefined && 'reason' in stale && (this.store.pendingWorkNotes(row.id).length > 0 || (!stale.matching && !this.heldBefore(row)))))
+        (stale !== undefined && 'reason' in stale && (this.store.pendingWorkNotes(row.id).length > 0 ||
+          (!stale.matching && !this.heldBefore(row) && !this.mayHaveActed(row)))))
       // The executor can deliver its final words, and whether a steer cut them, after the terminal event. Wait before
       // making the continuation, so its request and the durable draft contain those words too; and before posting the
       // reply of a turn that read the owner's messages as it answered, so a cut reply is never posted as it stands.
@@ -15520,8 +15530,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Work that waits to go on is listed with what runs now, not as ended.
       if (!row || workWaits(row) || active.has(row.id)) return []
       // Activation receipts survive a history wipe. Their old titles and results must not reach a new chat.
-      if (this.store.sessionEnded(botId, this.store.lastMainDispatch(row.id)?.session, 'history')) return []
-      const report = row.result ? cutText(row.result, 300) : undefined
+      const last = this.store.lastMainDispatch(row.id)
+      if (this.store.sessionEnded(botId, last?.session, 'history')) return []
+      // A managed request's result can be an unsent draft. Use only what reached chat, with its delivery warning.
+      const text = row.trigger.kind === 'work' && row.trigger.managedAsk
+        ? last && !this.store.sessionEnded(botId, last.session) ? this.store.message(`bm_${row.id}_d${last.n}`)?.text : undefined
+        : row.result
+      const report = text ? cutText(text, 300) : undefined
       return [{ workId: row.id, title: this.workTitle(row), status: row.status === 'done' ? 'done' as const : row.status === 'failed' ? 'failed' as const : 'stopped' as const, endedAt: row.endedAt ?? row.createdAt, ...(report ? { report } : {}) }]
     })
     return { now, recent }
@@ -15622,11 +15637,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const own = notes.map((note) => botAuthoredNote(note.fromMessage))
     const section = (texts: readonly string[], fromBot: boolean): string => fromBot ? ownNotesText(texts) : `The owner added while you worked:\n${texts.map((text) => `- ${text}`).join('\n')}`
     const ownerTexts = marked.filter((_, index) => !own[index])
-    const ownTexts = marked.filter((_, index) => own[index])
-    const sections = [...(ownerTexts.length ? [section(ownerTexts, false)] : []), ...(ownTexts.length ? [section(ownTexts, true)] : [])]
+    const held = notes.map((note) => note.fromMessage?.startsWith(`${BOT_NOTE_SOURCE_PREFIX}${row.id}:d`))
+    const ownTexts = marked.filter((_, index) => own[index] && !held[index])
+    const sections = [...(ownerTexts.length ? [section(ownerTexts, false)] : []), ...(ownTexts.length ? [section(ownTexts, true)] : []),
+      ...marked.filter((_, index) => held[index]).map(reportNotice)]
     return {
       text: `${sections.join('\n')}${repeats ? `\n${NOTE_REPEAT_LINE}` : ''}`,
-      events: notes.map((note, index) => ({ at: note.at, text: `${section([marked[index]!], own[index]!)}${repeated[index] ? `\n${NOTE_REPEAT_LINE}` : ''}` })),
+      events: notes.map((note, index) => ({ at: note.at, text: `${held[index] ? reportNotice(marked[index]!) : section([marked[index]!], own[index]!)}${repeated[index] ? `\n${NOTE_REPEAT_LINE}` : ''}` })),
       ids,
       fromOwner: own.some((fromBot) => !fromBot)
     }
@@ -18812,9 +18829,13 @@ function replacedReportText(text: string): string {
   return [REPLACED_REPORT_LINE, withoutStaleLine(text)].filter(Boolean).join('\n\n')
 }
 
+function reportNotice(text: string): string {
+  return mousseNotice({ kind: 'work_note' }, [quoted('Mousse delivery check', text)])
+}
+
 /** What work is told when its report was held back (`advance`): why, by reference only, and that it writes it again. */
 function heldReportNote(reason: string): string {
-  return `Your last report was not sent to the owner: something changed before it went out. To do first: ${reason}. Then write the whole report again, with everything you already did. Do not do any of it again.`
+  return `Your last report was not sent to the owner. First, ${reason}. Revise the full report without repeating actions.`
 }
 
 /** The line for work refused because the bot already has `MAX_QUEUED_ACTIVATIONS` waiting. */
