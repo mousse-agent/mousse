@@ -18,6 +18,7 @@ import { BotFace } from '../bots/face/BotFace'
 import { placeMessages } from '../bots/messageGroups'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
+import { draftMentions, draftText, MAX_MENTIONS, mentionChoices, selectedIds, type GroupEdit } from './groupMentions'
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
@@ -365,16 +366,57 @@ export function GroupChatComposer({
   disabled: boolean
   label?: string
 }) {
-  const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
+  const message = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
+  const draft = draftText(message)
+  const { active, bots } = useMemo(() => mentionChoices(view), [view])
+  const selected = selectedIds(message, active)
+  const tooMany = selected.size > MAX_MENTIONS
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
     [composerArea]
   )
   const notKept = useStore(chat.store, (s) => s.notKept.get(chat.key(view)))
-  const valid = isGroupMessageText(draft)
+  const valid = !tooMany && isGroupMessageText(draft)
   const tooLong = !valid && groupMessageTooLong(draft)
 
-  const handleInputChange = useCallback((value: string) => chat.edit(view, value), [chat, view])
+  // Capture the old range before the browser changes it. Replacing a selection with identical text fires
+  // input but no React change, so that case also has to clear the picks that were replaced.
+  const replacing = useRef<GroupEdit | undefined>(undefined)
+  const hasPicks = typeof message !== 'string'
+  useLayoutEffect(() => {
+    const field = composerField()
+    if (!field || !hasPicks) return
+    let beforeText: string
+    const before = () => {
+      beforeText = field.value
+      replacing.current = { start: field.selectionStart, end: field.selectionEnd }
+    }
+    const input = () => {
+      if (!replacing.current) return
+      // A backwards deletion begins before the old caret.
+      replacing.current.start = Math.min(replacing.current.start, field.selectionStart)
+      if (field.value === beforeText) {
+        chat.edit(view, beforeText, replacing.current)
+        replacing.current = undefined
+      }
+    }
+    field.addEventListener('beforeinput', before)
+    field.addEventListener('input', input)
+    return () => {
+      replacing.current = undefined
+      field.removeEventListener('beforeinput', before)
+      field.removeEventListener('input', input)
+    }
+  }, [composerField, hasPicks, chat, view])
+  const handleInputChange = useCallback((value: string) => {
+    chat.edit(view, value, replacing.current)
+    replacing.current = undefined
+  }, [chat, view])
+  const groupMentions = {
+    bots,
+    picked: draftMentions(message),
+    pick: (value: string, edit: GroupEdit) => chat.edit(view, value, edit)
+  }
   const send = useCallback((anyway?: boolean) => {
     if (valid && !disabled) void chat.send(view, draft, anyway)
   }, [valid, disabled, chat, view, draft])
@@ -383,6 +425,15 @@ export function GroupChatComposer({
   const notices = (
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
+      {selected.size > 0 && (
+        <ComposerNotice
+          tone={tooMany ? 'error' : 'info'}
+          title={tooMany ? `Mention up to ${MAX_MENTIONS} bots.` : 'Mentioning ' + bots
+            .filter((bot) => selected.has(bot.id))
+            .map((bot) => bot.description ? `@${bot.name} (${bot.description})` : `@${bot.name}`).join(', ')}
+          actions={[{ label: 'Keep as text', disabled, onClick: () => chat.edit(view, draft, { start: 0, end: draft.length }) }]}
+        />
+      )}
       {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
       {valid && notKept && (
         <ComposerNotice
@@ -410,7 +461,8 @@ export function GroupChatComposer({
         ariaLabel={label}
         placeholder={label}
         allowAttachments={false}
-        isTextValid={isGroupMessageText}
+        groupMentions={groupMentions}
+        isTextValid={tooMany ? () => false : isGroupMessageText}
         onSend={handleSend}
       />
     </div>
@@ -601,7 +653,7 @@ export function GroupChannelPreview({
 }) {
   const id = chat.channelKey(group, channel.channelId)
   const history = useStore(chat.store, (s) => s.history.get(id))
-  const draft = useStore(chat.store, (s) => s.drafts.get(id)) ?? ''
+  const draft = useStore(chat.store, (s) => draftText(s.drafts.get(id) ?? ''))
   useEffect(() => {
     void chat.restore(group, channel.channelId)
     // Each open of a channel asks once; a refreshed list row is the same channel.
@@ -766,7 +818,7 @@ export function GroupConversation({
   }, [chat, view, id])
   const handleReply = (sender: string, text: string) => {
     const quote = formatReplyQuote(sender, text)
-    const current = chat.store.getState().drafts.get(id) ?? ''
+    const current = draftText(chat.store.getState().drafts.get(id) ?? '')
     const next = current.trim() ? `${quote}${current}` : quote
     chat.edit(view, next)
     requestAnimationFrame(() => {

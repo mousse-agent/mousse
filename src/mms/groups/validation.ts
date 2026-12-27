@@ -355,8 +355,16 @@ const sendFields = {
   ...channel,
   clientMessageId: id,
   text,
-  // A mention only ever called a bot, and none answers: what a person types is words.
-  mentions: (v: unknown) => Array.isArray(v) && Reflect.ownKeys(v).length === 1
+  mentions: (v: unknown) => {
+    if (!Array.isArray(v) || v.length > 32 || Reflect.ownKeys(v).length !== v.length + 1) return false
+    const seen = new Set<string>()
+    for (let i = 0; i < v.length; i++) {
+      const field = Object.getOwnPropertyDescriptor(v, i)
+      if (!field?.enumerable || !id(field.value) || seen.has(field.value)) return false
+      seen.add(field.value)
+    }
+    return true
+  }
 }
 /** When a message was written (Unix ms). */
 const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1

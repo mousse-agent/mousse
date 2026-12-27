@@ -336,6 +336,12 @@ export interface ChatComposerProps {
    * by Up becomes its chip too.
    */
   mentionBots?: readonly TaggableBot[]
+  /** A Group pick inserts plain text and records its ID separately. Pasting or typing a name never picks it. */
+  groupMentions?: {
+    bots: readonly TaggableBot[]
+    picked: readonly { start: number; end: number }[]
+    pick(value: string, edit: { start: number; end: number; botId: string }): void
+  }
   /** A bot's chat: `@Name` typed for one of `mentionBots`, then a space or a new line, becomes its chip as a pick would. */
   chipTypedBots?: boolean
   /**
@@ -514,6 +520,7 @@ export function ChatComposer({
   banner,
   keyHint,
   mentionBots,
+  groupMentions,
   chipTypedBots = false,
   searchMentions,
   mentionScope,
@@ -920,7 +927,12 @@ export function ChatComposer({
     ? fileMentionSuggestions(mentionResult.results, { limit: MENTION_ROW_LIMIT })
     : []
   // Bots to tag come first, when this composer offers any (a bot's chat, a thread's).
-  const botMentions = mentionQuery && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
+  // Moving back over a choice (or deleting its trailing space) must not pick another bot with the same name.
+  const picked = mentionQuery && groupMentions?.picked.some((span) => mentionQuery.index >= span.start && mentionQuery.index < span.end)
+  const offeredBots = groupMentions?.bots ?? mentionBots
+  const botMentions = mentionQuery && !picked && offeredBots?.length
+    ? matchTaggableBots(offeredBots, mentionQuery.query, groupMentions?.bots.length)
+    : []
   // Models to review with come first, where the thread offers reviews (Favorites and Recent ones before the rest); a
   // model with several accounts opens to them with Right or its chevron, or when the query names one.
   const [modelMentionsOpen, setModelMentionsOpen] = useState<ReadonlySet<string>>(() => new Set())
@@ -1497,8 +1509,8 @@ export function ChatComposer({
   }
 
   // Put the text box at `edit`: new value, caret after the inserted text, focus kept.
-  const commitEdit = (edit: { value: string; caret: number }) => {
-    onInputChange(edit.value)
+  const commitEdit = (edit: { value: string; caret: number }, change = onInputChange) => {
+    change(edit.value)
     setCaret(edit.caret, edit.value)
     requestAnimationFrame(() => {
       const target = composerInputRef.current
@@ -1736,7 +1748,13 @@ export function ChatComposer({
     // A bot leaves its chip in place of the `@query`, and a space after it unless the text goes on with one.
     if (item.kind === 'bot') {
       const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
-      commitEdit(applyMentionPick(input, range, `${registerBotChip({ botId: item.bot.id, name: item.bot.name })}${gap}`))
+      if (groupMentions) {
+        const next = applyMentionPick(input, range, `@${item.bot.name}${gap}`)
+        if (input[range.end] === ' ') next.caret++
+        commitEdit(next, (value) => groupMentions.pick(value, { start: range.index, end: range.end, botId: item.bot.id }))
+      } else {
+        commitEdit(applyMentionPick(input, range, `${registerBotChip({ botId: item.bot.id, name: item.bot.name })}${gap}`))
+      }
       setSuggestionsDismissed(true)
       setSelectedSuggestion(0)
       return
@@ -2471,12 +2489,12 @@ export function ChatComposer({
           // On an attachment chip the pointer shows where its file is.
           title={chipHover?.kind === 'attachment' && attachmentChips[chipHover.index] ? attachmentChipTitle(attachmentChips[chipHover.index]!) : undefined}
           onChange={(e) => {
-            setSuggestionsDismissed(false)
+            const typed = e.nativeEvent as InputEvent
+            setSuggestionsDismissed(!!groupMentions && (typed.inputType === 'insertFromPaste' || typed.inputType === 'insertFromDrop'))
             setSelectedSuggestion(0)
             setCaret(readCaret(e.target), e.target.value)
             nativeValueRef.current = e.target.value
             // A space or new line typed after a thread link, or a drop, may make a chip (see the effect above).
-            const typed = e.nativeEvent as InputEvent
             if (!selfEditRef.current) {
               const at = e.target.selectionStart - (typed.data?.length ?? 1)
               if (typed.inputType === 'insertFromDrop') pendingChipRef.current = { start: 0, end: e.target.value.length }
@@ -2514,7 +2532,10 @@ export function ChatComposer({
           onScroll={handleInputScroll}
           onPaste={handlePaste}
           onFocus={resizeDraft}
-          onBlur={flushDraft}
+          onBlur={() => {
+            flushDraft()
+            if (groupMentions) setSuggestionsDismissed(true)
+          }}
           // Voice chat sends its words as the message, never leaving them in the draft. The box cannot be typed in until
           // it ends.
           readOnly={voiceActive || readOnly}
@@ -2534,6 +2555,7 @@ export function ChatComposer({
           rows={3}
           disabled={disabled}
           {...(review ? { [REVIEW_COMPOSER_ATTRIBUTE]: '' } : {})}
+          aria-autocomplete={groupMentions ? 'list' : undefined}
           aria-expanded={pickerOpen}
           aria-controls={pickerOpen ? 'composer-command-suggestions' : undefined}
           aria-activedescendant={
@@ -2546,7 +2568,7 @@ export function ChatComposer({
 
       {showMentionPicker && (
         <ComposerSuggestionList
-          ariaLabel={modelMentions.length ? 'Models, bots and files' : botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
+          ariaLabel={groupMentions ? 'Mention a bot' : modelMentions.length ? 'Models, bots and files' : botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
           rows={mentionItems.map(
             (item): SuggestionRow => item.kind === 'model'
               ? item.row.kind === 'model'
