@@ -2691,10 +2691,12 @@ export class MmsProfileServices {
    * Deletes the side chats nobody wrote in: older versions made one with every press of New side chat, and a first message
    * that could not be sent leaves one. Kept: any in `keep` (the asking window has a draft for it), with a message or a run
    * of its own, renamed, shown in a window, or made moments ago (its first message may be on its way). One that is busy
-   * is left for the next start.
+   * is left for the next start. None goes while another device works with this computer, or while that is not known yet:
+   * its window may hold a draft for one that this service never hears of.
    */
   async discardUnusedSideChats(keep: ReadonlySet<string>): Promise<void> {
     await this.startupLifecycleDone
+    if (!this.netEngine.settled() || this.netEngine.peerRows().length) return
     const madeBefore = Date.now() - UNUSED_SIDE_CHAT_MIN_AGE_MS
     const unused = (thread: Thread | undefined): boolean => Boolean(thread && isSideChatThread(thread) && !keep.has(thread.id)
       && isDefaultThreadName(thread.name) && thread.titleSource !== 'user' && !thread.lastReply

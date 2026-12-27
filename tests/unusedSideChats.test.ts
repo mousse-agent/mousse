@@ -4,7 +4,8 @@
  *
  * What a side chat can be, and whether it goes: untouched (goes, whether or not it still has `firstSendPending`, which
  * the first ones never had); with a message of its own, with a turn, named by the person, kept by the window, shown in
- * a window, or made moments ago (stays). Any thread that is not a side chat stays.
+ * a window, or made moments ago (stays). Any thread that is not a side chat stays. All stay while another device works
+ * with this computer: its window may hold a draft for one.
  *
  * Also the id a window gives a side chat it already shows (`thread.fork` `forkId`).
  */
@@ -92,6 +93,21 @@ describe('unused side chats', () => {
     expect([...listed()].sort()).toEqual([...keep].sort())
     await mms.deletesSettled()
     expect(existsSync(folder)).toBe(false)
+  }, 60_000)
+
+  it('all stay while another device works with this computer, or while that is not known yet', async () => {
+    const parent = await parentThread()
+    const untouched = await sideChat(parent)
+    later(11)
+    const peers = vi.spyOn(mms.netEngine, 'peerRows').mockReturnValue([{}] as unknown as ReturnType<typeof mms.netEngine.peerRows>)
+    await ask('threads.discardUnusedSideChats', { keep: [] })
+    peers.mockReturnValue([])
+    const known = vi.spyOn(mms.netEngine, 'settled').mockReturnValue(false)
+    await ask('threads.discardUnusedSideChats', { keep: [] })
+    expect(listed().has(untouched)).toBe(true)
+    known.mockReturnValue(true)
+    await ask('threads.discardUnusedSideChats', { keep: [] })
+    expect(listed().has(untouched)).toBe(false)
   }, 60_000)
 
   it('go only when a window of this computer asks', async () => {
