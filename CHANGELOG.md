@@ -729,6 +729,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or lower what it may do there, and says who can undo it.
 - There you can also let in a device that computer only used: pick what it may do.
 - With Full on another of your computers, you can now see in Settings → Devices what was done there lately from each device and what may run from it without asking, and clear that.
+- Every side chat now opens in a tab of its own, at once, so you can switch between several. New side chat opens the one you have not written in yet, and side chats nobody wrote in are no longer listed or kept.
 - In Settings → Devices of another of your computers you can now choose which way it uses for a device, try again, and turn a way off or on. A device's last way, and the ways to the computer you are using, can't be turned off from there.
 - Settings, Devices: the devices on your Mousse ID have their own row again, and going from one device to another moves smoothly again.
 - A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.

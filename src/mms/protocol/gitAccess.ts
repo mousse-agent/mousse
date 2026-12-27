@@ -68,6 +68,7 @@ export const GIT_ACCESS = {
   'threads.setHide': 'none',
   'threads.archive': 'owned',
   'threads.dismissArchiveKept': 'none',
+  'threads.discardUnusedSideChats': 'owned',
   'threads.focus': 'owned',
   'bots.focus': 'none',
   'bots.remote.list': 'none',

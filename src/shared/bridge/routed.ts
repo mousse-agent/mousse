@@ -815,10 +815,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 5: `agent` as `orchestrator.send` version 15.
   // Version 6: `permissionMode` and `model`, a person's, which the fork has instead of its source's. A mode the model's agent
   // doesn't have is refused (`permission_mode_unenforceable`) and no fork is made. Neither key is ever dropped.
+  // Version 7: `forkId`, the id a window gave a side chat it already shows. Without it that window would look for the chat
+  // under an id nothing has.
   'thread.fork': write(
     'thread',
-    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', 'permissionMode', 'model', ROUTED_AGENT_KEY], { keys: 'routed', result: { threads: ['thread.id', 'fork.id'] } },
-    { threadIds: ['sourceThreadId'], version: ROUTED_AGENT_FORK_SINCE, since: { sideChat: 2, permissionMode: 6, model: 6, [ROUTED_AGENT_KEY]: ROUTED_AGENT_FORK_SINCE } }
+    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', 'forkId', 'permissionMode', 'model', ROUTED_AGENT_KEY], { keys: 'routed', result: { threads: ['thread.id', 'fork.id'] } },
+    { threadIds: ['sourceThreadId'], version: 7, since: { sideChat: 2, forkId: 7, permissionMode: 6, model: 6, [ROUTED_AGENT_KEY]: ROUTED_AGENT_FORK_SINCE } }
   ),
   'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], { keys: 'routed', result: { threads: ['thread.id'] } }, {
     threadIds: ['forkThreadId']

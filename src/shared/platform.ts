@@ -44,7 +44,7 @@ export type PlatformRequestMethod = keyof import('./groupResponders').ResponderC
   | 'mcp.create' | 'mcp.update' | 'mcp.read' | 'mcp.enable' | 'mcp.delete'
   | 'mcp.testConnection' | 'mcp.beginAuth' | 'mcp.cancelAuth' | 'mcp.revokeAuth'
   | 'orchestrator.sendAccepted' | 'threads.noteHeard' | 'threads.voiceAnswer' | 'computers.threadFiles' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.setMute' | 'threads.setHide' | 'threads.chainHold' | 'threads.senders'
-  | 'threads.dismissArchiveKept'
+  | 'threads.dismissArchiveKept' | 'threads.discardUnusedSideChats'
   | 'ownerAddress.set' | 'ownerAddress.shown'
 
 export type PlatformRequestErrorShape = import('./errors').AppErrorShape

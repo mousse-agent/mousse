@@ -1,5 +1,5 @@
 import { qualifyId } from './threadRef'
-import type { Thread, ThreadActivitySnapshot, ThreadActivityState } from './types'
+import type { ChatMessage, Thread, ThreadActivitySnapshot, ThreadActivityState } from './types'
 
 type LineageThread = Pick<Thread, 'id' | 'lineage'>
 
@@ -73,6 +73,14 @@ export function isNativeHelperThread(thread: Pick<Thread, 'lineage'>): boolean {
 /** True for a side chat (`ThreadLineage.relationship: 'side'`): a fork that lives in its parent's side panel only. */
 export function isSideChatThread(thread: Pick<Thread, 'lineage'>): boolean {
   return thread.lineage?.relationship === 'side'
+}
+
+/**
+ * Whether a message of a side chat is its own: not one it carries from its parent (an inherited copy), nor the marker
+ * where the fork starts.
+ */
+export function isSideChatsOwnMessage(message: Pick<ChatMessage, 'inherited' | 'kind' | 'contextHandoff'>): boolean {
+  return !message.inherited && !(message.kind === 'context_handoff' && message.contextHandoff?.transfer === 'fork')
 }
 
 /** The side chats of `parentThreadId` that are not archived, newest first. */

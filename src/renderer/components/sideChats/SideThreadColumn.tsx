@@ -4,7 +4,7 @@ import type { SubagentSummary } from '../../../shared/subagents'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { NodeId } from '../../../shared/net'
 import { useAppStore } from '../../stores/appStore'
-import { followSideThread, refreshSideChat, sideChatMessages, useSideChatsStore } from '../../stores/sideChatsStore'
+import { followSideThread, isUnmadeSideChat, refreshSideChat, sideChatMessages, useSideChatsStore } from '../../stores/sideChatsStore'
 import { ArrowUpRight, RefreshCw, X } from '../../lib/icons'
 import { setThreadHidden } from '../../lib/threadActions'
 import { readUnlistedThread } from '../../lib/unlistedThreads'
@@ -63,7 +63,9 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
     return () => { active = false }
   }, [threadId, thread])
 
-  useEffect(() => followSideThread(threadId), [threadId])
+  // Made with its first message, a new side chat is followed from then on.
+  const unmade = useAppStore((state) => isUnmadeSideChat(state, threadId))
+  useEffect(() => followSideThread(threadId, unmade), [threadId, unmade])
   const loadError = useSideChatsStore((state) => state.loadErrors[threadId])
   // What the pane shows: a side chat's inherited rows are its parent's (`sideChatMessages`).
   const hasMessages = useSideChatsStore((state) => {

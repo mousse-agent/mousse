@@ -162,7 +162,8 @@ import { permissionModeAllows } from '../shared/permissionMode'
 import type { ExtensionPanelDomainServices } from './extensions/registerPanelMethods'
 import { isRecordRunning } from './extensions/ExtensionInstallerService'
 import { bindExtensionToolHost, isPersonMessage, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
-import { ownBotOfFamily } from '../shared/threadLineage'
+import { isSideChatsOwnMessage, isSideChatThread, ownBotOfFamily } from '../shared/threadLineage'
+import { isDefaultThreadName } from '../shared/threadTitle'
 import { EXTENSION_ACCOUNT_CHECK_METHOD, type ExtensionsChangedEventData, type InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
 import type { SshRecordView } from '../shared/net/local'
@@ -276,11 +277,16 @@ const LIFECYCLE_EXEMPT_METHODS = new Set([
   'storage.worktrees',
   'storage.usage',
   // Deleting a bot archives its threads once its runs stopped; its own request is not other work.
-  'bots.delete'
+  'bots.delete',
+  // Its deletes each wait for the work they touch.
+  'threads.discardUnusedSideChats'
 ])
 
 /** How often deleted bots past their 30 days are purged. */
 const BOT_SWEEP_EVERY_MS = 24 * 60 * 60_000
+
+/** How old an unused side chat is before it is deleted: another window may have just made it for its first message. */
+const UNUSED_SIDE_CHAT_MIN_AGE_MS = 10 * 60_000
 
 /** Long-poll requests that sit open while nothing happens; they are not owned profile work. */
 const IDLE_WAIT_METHODS = new Set(['speech.host.wait', 'speech.host.audio'])
@@ -2679,6 +2685,34 @@ export class MmsProfileServices {
     const record = await this.deleteThreadForGood(taskId, { expiry: true })
     if (record.state !== 'deleting' && record.state !== 'purged') throw new Error(record.blockedReason ?? `The delete stopped with the thread ${record.state}`)
     this.events.emit({ channel: 'threads:updated', data: this.threads.listAllThreads() })
+  }
+
+  /**
+   * Deletes the side chats nobody wrote in: older versions made one with every press of New side chat, and a first message
+   * that could not be sent leaves one. Kept: any in `keep` (the asking window has a draft for it), with a message or a run
+   * of its own, renamed, shown in a window, or made moments ago (its first message may be on its way). One that is busy
+   * is left for the next start.
+   */
+  async discardUnusedSideChats(keep: ReadonlySet<string>): Promise<void> {
+    await this.startupLifecycleDone
+    const madeBefore = Date.now() - UNUSED_SIDE_CHAT_MIN_AGE_MS
+    const unused = (thread: Thread | undefined): boolean => Boolean(thread && isSideChatThread(thread) && !keep.has(thread.id)
+      && isDefaultThreadName(thread.name) && thread.titleSource !== 'user' && !thread.lastReply
+      && Date.parse(thread.createdAt) < madeBefore
+      && !this.orchestrator.residency.isViewed(thread.id)
+      && this.runEngine.store.listRuns(thread.id, { limit: 1 }).length === 0
+      && !this.threads.loadThreadData(thread.id).messages.some(isSideChatsOwnMessage))
+    let discarded = false
+    for (const { id } of this.threads.listAllThreads().filter(isSideChatThread)) {
+      try {
+        if (!unused(this.threads.getThread(id))) continue
+        await this.deleteThreadForGood(id, { expiry: true, allowed: () => unused(this.threads.getThread(id)) })
+        discarded = true
+      } catch (error) {
+        console.warn('an unused side chat was kept', { threadId: id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    if (discarded) this.events.emit({ channel: 'threads:updated', data: this.threads.listAllThreads() })
   }
 
   /**

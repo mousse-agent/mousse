@@ -28,7 +28,7 @@ import type { SubagentSummary } from '../../shared/subagents'
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { AppletReference } from '../../shared/applets'
 import type { ViewedPullRequest } from '../../shared/pullRequests'
-import type { ChatMode } from '../../shared/types'
+import type { ChatMode, ThreadForkOptions } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { workspacePendingKey } from '../lib/newThread'
 import { EMPTY_NEW_THREAD_PICKS, readNewThreadPicks, withNewThreadPick, type NewThreadPick, type NewThreadPicks } from '../lib/newThreadPicks'
@@ -567,6 +567,8 @@ export interface AppState {
   /** Each bot's durable side panel state (open, durable view, width) in this profile. */
   botPanelById: Record<string, SavedBotPanel>
   setBotPanel: (botId: string, patch: Partial<SavedBotPanel>) => void
+  /** Each thread's side chat tabs, by parent thread (`sideChatsStore`). */
+  sideChatTabs: Record<string, SideChatTabs>
   /** Thread side card preference, persisted per profile and thread. */
   sideCardOn: boolean
   setSideCardOn: (sideCardOn: boolean) => void
@@ -1008,7 +1010,7 @@ const personalWorkspaceKeys = [
   'mainView',
   'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'botPanelById', 'chatMode',
   'openedSurfaceKinds', 'viewedPullRequest', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
-  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
+  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'sideChatTabs', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent'
 ] as const
@@ -1029,6 +1031,20 @@ export interface SavedBotPanel {
   active?: number
   width?: number | null
 }
+
+/** The side chats a thread has open in its panel, each in a tab beside the Side chats list. */
+export interface SideChatTabs {
+  /** By id, in tab order. */
+  open: string[]
+  /** The one shown; null: the list. */
+  shown: string | null
+  /**
+   * Side chats the thread list does not have: one is made with its first message (`makeSideChat`) under the id it has
+   * here, with what was picked for it. `made`: the service has it, and its row is on its way.
+   */
+  unlisted: Record<string, SideChatPicks & { made?: true }>
+}
+export type SideChatPicks = Pick<ThreadForkOptions, 'permissionMode' | 'model'>
 
 const DURABLE_BOT_PANEL_VIEWS: ReadonlySet<string> = new Set<SavedBotPanelView>(['browser', 'files', 'settings'])
 
@@ -1095,9 +1111,14 @@ export function registerComposerDraftFlush(flush: () => void): () => void {
   return () => { composerDraftFlushes.delete(flush) }
 }
 
+/** The composers give the text typed so far to the store. */
+export function flushComposerDrafts(): void {
+  for (const flush of [...composerDraftFlushes]) flush()
+}
+
 /** Closing or hiding the window: the composers give their text to the store, then the waiting save is written. */
 function saveWorkspaceBeforeLeaving(): void {
-  for (const flush of [...composerDraftFlushes]) flush()
+  flushComposerDrafts()
   flushPersonalWorkspaceSave()
   saveWarmDrafts()
 }
@@ -1223,6 +1244,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     mainAreaOpen: false,
     panelByThread: {} as Record<string, SavedThreadPanel>,
     botPanelById: {} as Record<string, SavedBotPanel>,
+    sideChatTabs: {} as Record<string, SideChatTabs>,
     sideCardOn: true,
     sideCardCollapsed: {} as Record<string, boolean>,
     chatsSidebarCollapsed: {} as Record<string, boolean>,
@@ -1289,6 +1311,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
       }))
       if (!next.botPanelById || typeof next.botPanelById !== 'object' || Array.isArray(next.botPanelById)) next.botPanelById = {}
       next.botPanelById = serializeBotPanels(next.botPanelById)
+      if (!next.sideChatTabs || typeof next.sideChatTabs !== 'object') next.sideChatTabs = {}
       next.queueEditDrafts = queueEditDraftsFromStorage(next.queueEditDrafts)
     } catch { /* malformed profile-local state is discarded */ }
   }
@@ -1443,6 +1466,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       ...(active ? { mainAreaOpen: false, mainAreaWidth: null, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null, sideCardOn: true } : {})
     }
   }),
+  sideChatTabs: {},
   botPanelById: {},
   setBotPanel: (botId, patch) => set((state) => {
     const prev = state.botPanelById[botId]

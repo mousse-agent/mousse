@@ -46,6 +46,8 @@ export interface DeleteOptions {
   internal?: boolean
   /** The thread's expiry passed, or an incognito chat nobody shows (`IncognitoThreadReaper`): it goes where it is, never archived first. */
   expiry?: boolean
+  /** Asked once more as the delete is recorded, after any wait: false refuses it. */
+  allowed?: () => boolean
   operationId?: string
   expectedGeneration?: number
   /** Who deletes it: what it started on other computers is stopped there only as theirs. */
@@ -242,6 +244,7 @@ export class ThreadDeleter {
         if (state !== 'active' && state !== 'deleting') throw new DomainRpcError('thread_delete_pending', 'This thread is being moved; try again in a moment.', { threadId: id })
       }
       this.deps.assertIdle(members)
+      if (options.allowed && !options.allowed()) throw new DomainRpcError('stale', 'The thread changed since this delete was asked for.', { threadId })
       this.record(members)
     }))
     const owner: DeletedThread = { threadId, name: listed.name || threadId }
