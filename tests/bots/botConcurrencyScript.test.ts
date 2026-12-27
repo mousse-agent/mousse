@@ -183,6 +183,23 @@ describe('scripts/bot-concurrency.mjs', () => {
     }
   })
 
+  it('counts a file reply but leaves a handoff with just an activity chip unanswered', async () => {
+    const list: Array<Record<string, unknown>> = []
+    const request = async (method: string, params: { text?: string }) => {
+      if (method === 'bots.get') return { summary: {} }
+      if (method === 'bots.chat.list') return { messages: [...list] }
+      const message = { id: 'owner', author: 'owner', kind: 'text', activationId: 'turn', text: params.text }
+      list.push(message, { id: 'chip', author: 'bot', kind: 'text', activationId: 'turn', text: '', chips: [{ icon: 'think', text: 'started', highlight: 'Fares' }] })
+      if (params.text === 'file') list.push({ id: 'file', author: 'bot', kind: 'run_report', replyTo: { id: message.id }, text: '', attachments: [{ name: 'fares.csv' }] })
+      return { message }
+    }
+    for (const text of ['chip', 'file']) {
+      list.length = 0
+      const run = await drive({ request }, BOT, [{ id: 'ask', atMs: 0, text }], { pollMs: 1, quietMs: 5, unansweredMs: 20 })
+      expect(run.outcome).toBe(text === 'file' ? 'answered' : 'quiet_with_unanswered')
+    }
+  })
+
   it('reports a message nobody answered', async () => {
     const list: Array<Record<string, unknown>> = []
     const request = async (method: string, params: { text?: string }) => {
@@ -191,8 +208,8 @@ describe('scripts/bot-concurrency.mjs', () => {
       const message = { id: `m${list.length}`, author: 'owner', kind: 'text', activationId: `turn-${params.text}` }
       list.push(message)
       if (params.text === 'one') {
-        list.push({ id: 'reply', author: 'bot', kind: 'text', activationId: 'turn-one' })
-        list.push({ id: 'earlier', author: 'bot', kind: 'text', activationId: 'turn-two', at: new Date(0).toISOString() })
+        list.push({ id: 'reply', author: 'bot', kind: 'text', text: 'One.', activationId: 'turn-one' })
+        list.push({ id: 'earlier', author: 'bot', kind: 'text', text: 'Earlier.', activationId: 'turn-two', at: new Date(0).toISOString() })
       } else list.push({ id: 'error', author: 'bot', kind: 'error', activationId: 'turn-two' })
       return { message }
     }

@@ -302,11 +302,17 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
   return { sends: sends.map((entry) => entry.send), rows, startedAt, endedAt, outcome, waitsOnOwner, maxPollGapMs, failedPolls, idleWatchedMs: outcome !== 'timed_out' && idleWatchMs ? Date.now() - endedAt : null }
 }
 
+/** A handoff chip alone shows as a reaction. Count the report when it arrives. */
+function hasReplyContent(row) {
+  return row.text?.trim() || row.attachments?.length || row.applets?.length || row.cards?.length ||
+    row.question || row.questions?.length || row.ask || row.browserAsk || row.action
+}
+
 /** The bot's rows that answer `send`: they quote it, or come from the turn that took it. */
 function answersTo(send, rows) {
   const turn = rows.get(send.serverId)?.row.activationId
   return [...rows.values()].filter(({ row, seenAt }) => row.author === 'bot' && ['text', 'run_report'].includes(row.kind) &&
-    send.submittedAt !== null && (time(row.at) ?? seenAt) >= send.submittedAt &&
+    hasReplyContent(row) && send.submittedAt !== null && (time(row.at) ?? seenAt) >= send.submittedAt &&
     send.serverId !== null && (row.replyTo?.id === send.serverId || (turn !== undefined && row.activationId === turn)))
 }
 
