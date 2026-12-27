@@ -87,20 +87,6 @@
       ],
       "claimedAt": "2026-12-26T20:22:40.737Z",
       "expiresAt": "2026-12-27T04:22:40.737Z"
-    },
-    {
-      "task": "replies-leave-out-undefined",
-      "session": "pc-0db3bc-e42bcf",
-      "machine": "pc-0db3bc",
-      "branch": "replies-leave-out-undefined",
-      "paths": [
-        "src/mms/net/sync/rpcDispatcher.ts",
-        "src/mms/net/sync/codec.ts",
-        "tests/net/bridge/artifacts.test.ts",
-        "src/mms/providers/local/LocalConnections.ts"
-      ],
-      "claimedAt": "2026-12-27T19:20:31.190Z",
-      "expiresAt": "2026-12-27T21:20:31.190Z"
     }
   ]
 }
