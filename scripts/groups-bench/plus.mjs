@@ -29,11 +29,13 @@ class Refused extends Error {
 
 /** The pass that lets one device use one Space on this start of the server, `{1: record, 2: signature}`. */
 export function signPass({ issuer, limits = LIMITS, ...pass }) {
+  const hash = sha256(pass.deviceKey)
   return signRecord(
     map({
       1: 'mousse-spaces-pass-v1', 2: issuer.id, 3: pass.passId, 4: pass.space, 5: pass.nodeId, 6: pass.epoch, 7: pass.personRef,
-      8: sha256(pass.deviceKey), 9: pass.purpose, 10: pass.issuedAt, 11: pass.expires, 12: 'full',
-      13: map({ 1: limits.members, 2: limits.bytes, 3: limits.historyDays }), 14: 1, 15: pass.creation, 16: pass.endpointRef, 17: pass.boot, 18: pass.invite
+      8: hash, 9: pass.purpose, 10: pass.issuedAt, 11: pass.expires, 12: 'full',
+      13: map({ 1: limits.members, 2: limits.bytes, 3: limits.historyDays }), 14: 1, 15: pass.creation, 16: pass.endpointRef, 17: pass.boot, 18: pass.invite,
+      19: pass.purpose === 'bot' ? hash : undefined
     }),
     issuer.key
   )
@@ -242,13 +244,26 @@ export class Plus {
     const space = [...this.spaces.values()].find(({ id }) => id.equals(request.get(2)))
     if (!space) throw new Refused(404, 'not_found')
     if (!this.server.running()) throw new Refused(503, 'no_capacity')
-    const role = await this.roleIn(space, account)
     const active = (await this.stateOf(space)) === 'active'
-    if (purpose === 'initialize' ? role !== 'owner' || !deviceKey.equals(space.deviceKey) || !request.get(5)?.equals(space.creation) : purpose !== 'join' && (purpose !== 'open' || !role)) throw new Refused(404, 'not_found')
-    if (purpose === 'join' ? role : (purpose === 'open') !== active) throw new Refused(409, 'conflict')
+    const personRef = this.ref(account.personRefs, space)
+    if (purpose === 'bot') {
+      if (!active) throw new Refused(409, 'conflict')
+      if (!Buffer.isBuffer(deviceKey) || deviceKey.length !== 65 || deviceKey[0] !== 4 || request.has(5) || request.has(7))
+        throw new Refused(400, 'invalid')
+      // Look up the bot and its owner in the same live roster, including on renewal after removal.
+      const roster = await this.server.ask('settle', space.id, 1, 'roster')
+      const hash = sha256(deviceKey)
+      const member = space.owner === account || roster.get(5).some((row) => row.get(1).equals(personRef))
+      if (!member || !roster.get(6).some((row) => row.get(1).equals(hash) && row.get(2).equals(personRef)))
+        throw new Refused(404, 'not_found')
+    } else {
+      const role = await this.roleIn(space, account)
+      if (purpose === 'initialize' ? role !== 'owner' || !deviceKey.equals(space.deviceKey) || !request.get(5)?.equals(space.creation) : purpose !== 'join' && (purpose !== 'open' || !role)) throw new Refused(404, 'not_found')
+      if (purpose === 'join' ? role : (purpose === 'open') !== active) throw new Refused(409, 'conflict')
+    }
     const issuedAt = Date.now()
     const pass = {
-      passId: randomBytes(16), space: space.id, nodeId: this.server.nodeId, epoch: 1, personRef: this.ref(account.personRefs, space), deviceKey, purpose,
+      passId: randomBytes(16), space: space.id, nodeId: this.server.nodeId, epoch: 1, personRef, deviceKey, purpose,
       issuedAt, expires: issuedAt + PASS_MS, endpointRef: this.ref(endpoint.refs, space), boot: this.staleBoot ?? this.server.boot,
       creation: purpose === 'initialize' ? space.creation : undefined, invite: purpose === 'join' ? request.get(7) : undefined
     }
@@ -262,8 +277,11 @@ export class Plus {
    */
   passFor(endpoint) {
     const bytes = (hex) => hex && Buffer.from(hex, 'hex')
-    const ask = ({ spaceId, devicePublicKey, inviteId }, purpose) =>
-      this.resolve(endpoint, map({ 1: randomBytes(16), 2: bytes(spaceId), 3: bytes(devicePublicKey), 4: purpose, 7: purpose === 'join' ? bytes(inviteId) : undefined }))
+    const ask = async ({ spaceId, devicePublicKey, botPublicKey, botKeyHash, inviteId }, purpose) => {
+      const key = bytes(purpose === 'bot' ? botPublicKey : devicePublicKey)
+      if (purpose === 'bot' && (!key || sha256(key).toString('hex') !== botKeyHash)) throw new Refused(400, 'invalid')
+      return this.resolve(endpoint, map({ 1: randomBytes(16), 2: bytes(spaceId), 3: key, 4: purpose, 7: purpose === 'join' ? bytes(inviteId) : undefined }))
+    }
     return async (need) => {
       let purpose = need.purpose
       const answer = await ask(need, purpose).catch((refused) => {
@@ -271,7 +289,10 @@ export class Plus {
         return ask(need, (purpose = 'open'))
       })
       const [origin, serverKey, , pass, expires] = [1, 2, 3, 4, 5].map((key) => answer.get(key))
-      return { spaceId: need.spaceId, purpose, origin: origin.replace('wss:', 'https:'), serverKey: serverKey.toString('hex'), pass: pass.toString('hex'), expires, ...(need.joinOpId && { joinOpId: need.joinOpId }) }
+      return {
+        spaceId: need.spaceId, purpose, origin: origin.replace('wss:', 'https:'), serverKey: serverKey.toString('hex'), pass: pass.toString('hex'), expires,
+        ...(purpose === 'bot' ? { botKeyHash: need.botKeyHash } : need.joinOpId && { joinOpId: need.joinOpId })
+      }
     }
   }
 
