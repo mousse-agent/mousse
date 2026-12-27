@@ -24,8 +24,10 @@ const sameSend = (a: KeptGroupSend, b: KeptGroupSend) =>
  * The messages written here that no server confirmed yet, each in a file of its own until then, so that closing or
  * losing Mousse loses none.
  *
- * - A file holds the whole request, which never changes, and whose it is. It is written through to the disk before the
- *   window clears its message box, as the OS vault encrypted it. Without a vault (`osProtected`) nothing is written.
+ * - A file holds the whole request, which never changes, and whose it is. It is written before the window clears its
+ *   message box, as the OS vault encrypted it, and outlives this process. A power cut can still take the last ones: not
+ *   every system says whether a folder reached the disk (`fsyncDirectorySync`). Without a vault (`osProtected`) nothing
+ *   is written.
  * - Nothing here is deleted but a message that was confirmed, or that its owner removed. A file that can't be read
  *   (a locked keyring, a damaged file) stays where it is and is tried again. Unlike `MessageVault` there is no key that
  *   could be lost for all of them.
@@ -81,7 +83,10 @@ export class UnsentMessages {
       .sort((a, b) => a.order - b.order)
     for (const { input } of messages) this.hold(input.clientMessageId, window)
     return {
-      messages: messages.map(({ v: _v, profile: _profile, owner: _owner, ...message }) => structuredClone(message)),
+      messages: messages.map(({ v: _v, profile: _profile, owner: _owner, ...message }) => ({
+        ...structuredClone(message),
+        ...(this.unwritten.has(message.input.clientMessageId) ? { unwritten: true as const } : {})
+      })),
       unreadable: this.unreadable
     }
   }
@@ -162,13 +167,13 @@ export class UnsentMessages {
     if (!this.unlink(id)) this.over.add(id)
   }
 
-  /** The window closed: any other may have its messages. Whether one still waits to be sent. */
+  /** The window closed: any other may have its messages. Whether one still waits to be sent, or to be kept as given up. */
   release(window: string): boolean {
     let waiting = false
     for (const [id, holder] of [...this.holders]) {
       if (holder !== window) continue
       this.holders.delete(id)
-      waiting ||= this.entries?.get(id)?.state === 'queued'
+      waiting ||= this.entries?.get(id)?.state === 'queued' || this.unwritten.has(id)
     }
     return waiting
   }
@@ -273,7 +278,7 @@ export class UnsentMessages {
     }
   }
 
-  /** Whether it is gone from the disk, also after a power cut. */
+  /** Whether its file is gone. */
   private unlink(id: string): boolean {
     try {
       fs.rmSync(this.path(id), { force: true, maxRetries: 3, retryDelay: 20 })

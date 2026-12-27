@@ -35,12 +35,16 @@ os.environ['PAM_KWALLET5_LOGIN'] = path
 os.execv('/usr/bin/ksecretd', ['ksecretd', '--pam-login', str(read), str(door.fileno())])
 `
 
+/** A socket's path as a D-Bus address says it. What is left of the path needs no escaping in XML either. */
+export const busAddress = (path) =>
+  `unix:path=${Buffer.from(path).toString('latin1').replace(/[^\w/.-]/g, (byte) => `%${byte.charCodeAt(0).toString(16).padStart(2, '0')}`)}`
+
 export class Keyring {
   /** `home`: a private folder of the run, with a short path, as its sockets are in it. */
   constructor({ home, log }) {
     this.home = home
     this.log = log
-    this.address = `unix:path=${join(home, 'bus')}`
+    this.address = busAddress(join(home, 'bus'))
   }
 
   async start() {

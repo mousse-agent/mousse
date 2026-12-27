@@ -6010,6 +6010,8 @@ it('does not take the same words from another device for a message that never ar
 function keeper(owner: () => string = () => 'mina') {
   const entries = new Map<string, GroupUnsent & { owner: string }>()
   const calls: string[] = []
+  /** Refused, but the disk still says that they wait. */
+  const unwritten = new Set<string>()
   const state = { refuse: undefined as string | undefined, unreadable: [] as string[], stuck: false, full: false, before: async (_method: string) => {} }
   let order = 0
   return {
@@ -6032,7 +6034,7 @@ function keeper(owner: () => string = () => 'mina') {
       if (method === 'groups.unsent.list') {
         if ((input as { owner: string }).owner !== owner()) throw coded('stale_revision')
         const messages = [...entries.values()].filter((m) => m.owner === owner()).sort((a, b) => a.order - b.order)
-        return { messages: messages.map(({ owner: _, ...m }) => structuredClone(m)), unreadable: state.unreadable }
+        return { messages: messages.map(({ owner: _, ...m }) => ({ ...structuredClone(m), ...(unwritten.has(m.input.clientMessageId) ? { unwritten: true as const } : {}) })), unreadable: state.unreadable }
       }
       const entry = entries.get(id)
       if (!entry) throw coded('not_found')
@@ -6040,6 +6042,7 @@ function keeper(owner: () => string = () => 'mina') {
       if (method === 'groups.unsent.mark') {
         const { state: next, maybe } = input as { state: 'queued' | 'failed'; maybe: boolean }
         if (state.full) throw coded('storage_unavailable')
+        unwritten.delete(id)
         entries.set(id, { ...entry, state: next, maybe, order: next === 'queued' ? ++order : entry.order })
         return { order }
       }
@@ -6051,7 +6054,10 @@ function keeper(owner: () => string = () => 'mina') {
       if (entry.state !== 'queued') throw coded('held')
       const receipt = await send(entry.input).catch((error) => {
         // A refusal is kept before the window hears of it.
-        if (!GROUP_SEND_PASSING.has(error.code)) entries.set(id, { ...entry, state: 'failed', maybe: error.code === 'id_conflict' })
+        if (!GROUP_SEND_PASSING.has(error.code)) {
+          entries.set(id, { ...entry, state: 'failed', maybe: error.code === 'id_conflict' })
+          if (state.full) unwritten.add(id)
+        }
         throw error
       })
       entries.delete(id)
@@ -6367,6 +6373,109 @@ it.each(['its Group is gone', 'its Group goes while this window lists it', 'its 
   }
   expect(all).toHaveLength(there ? 4 : 3)
   expect(!!find('Unsent messages1')).toBe(!there)
+})
+
+it('sends nothing by itself that was written while no account was ever known, once its window is back in the profile', async () => {
+  const mms = keeper()
+  const { state, send } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: null }) })
+  await openDesign()
+  await settle()
+  state.way = 'request'
+  await composeMessage('Whose')
+  await click('Send anyway')
+  expect(said()).toEqual(['Whose: on its way'])
+  send.mockClear()
+  state.way = 'good'
+  await restart()
+  expect([said(), send.mock.calls]).toEqual([['Whose: not sent'], []])
+  await click('Retry')
+  await settle()
+  expect(said()).toEqual(['Whose: sent'])
+})
+
+it.each(['its save', 'the list of what waits'])('sends nothing to a Group that the newest list lacks while %s is on its way, and goes on once it is back', async (what) => {
+  const mms = keeper()
+  const { all, gone, state, relist, send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  const answer = held<void>()
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await pass(50)
+    state.way = 'request'
+    if (what === 'its save') mms.state.before = (method) => (method === 'groups.unsent.save' ? answer.promise : Promise.resolve())
+    await composeMessage('No longer allowed')
+    await pass(50)
+    send.mockClear()
+    gone.add('atlas')
+    if (what !== 'its save') mms.state.before = (method) => (method === 'groups.unsent.list' ? answer.promise : Promise.resolve())
+    const asked = mms.calls.length
+    await relist()
+    await pass(50)
+    expect(mms.calls.slice(asked)).toContain('list')
+    state.way = 'good'
+    if (what === 'its save') await answer.release()
+    await pass(10_000)
+    expect([send.mock.calls, all.length]).toEqual([[], 3])
+    await answer.release()
+    await pass(1000)
+    expect([send.mock.calls, mms.texts()]).toEqual([[], ['No longer allowed: queued']])
+    gone.delete('atlas')
+    await relist()
+    await pass(9000)
+    expect(all.slice(3).map((m) => m.text)).toEqual(['No longer allowed'])
+    expect(mms.entries.size).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('has the next window keep a refusal that the disk did not take, and warns until it is kept', async () => {
+  const mms = keeper()
+  const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  mms.state.full = true
+  send.mockRejectedValue(coded('access_denied'))
+  await composeMessage('Refused')
+  await settle()
+  send.mockClear()
+  toasts.length = 0
+  await restart()
+  const warned = () => toasts.filter((toast) => toast.includes('may be sent by itself after a restart')).length
+  expect([said(), losing(), warned()]).toEqual([['Refused: not sent'], true, 1])
+  // Said once, also when it fails again.
+  await click('Refresh Groups')
+  await settle()
+  expect([losing(), warned()]).toEqual([true, 1])
+  mms.state.full = false
+  await click('Refresh Groups')
+  await settle()
+  expect([said(), losing(), mms.texts()]).toEqual([['Refused: not sent'], false, ['Refused: failed']])
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('sends nothing from the notice of a box that is closed, and keeps its text', async () => {
+  const mms = keeper()
+  const { all, open, reread } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  mms.state.refuse = 'storage_unavailable'
+  await composeMessage('Not safe')
+  const works = open.getMockImplementation()!
+  open.mockRejectedValue(coded('access_denied'))
+  await reread()
+  await settle()
+  expect([host.querySelector('textarea')!.disabled, box()]).toEqual([true, 'Not safe'])
+  expect(button('Send anyway').disabled).toBe(true)
+  await act(async () => button('Send anyway').click())
+  await settle()
+  expect([box(), said(), all.length, losing()]).toEqual(['Not safe', [], 3, false])
+  open.mockImplementation(works)
+  await click('Retry')
+  await settle()
+  await click('Send anyway')
+  await settle()
+  expect([box(), all.slice(3).map((m) => m.text)]).toEqual(['', ['Not safe']])
 })
 
 it('says so when it can not be kept that a message was given up, and closing is no quiet way out', async () => {

@@ -375,9 +375,10 @@ export function GroupChatComposer({
   const tooLong = !valid && groupMessageTooLong(draft)
 
   const handleInputChange = useCallback((value: string) => chat.edit(view, value), [chat, view])
-  const handleSend = useCallback(() => {
-    if (valid) void chat.send(view, draft)
-  }, [valid, chat, view, draft])
+  const send = useCallback((anyway?: boolean) => {
+    if (valid && !disabled) void chat.send(view, draft, anyway)
+  }, [valid, disabled, chat, view, draft])
+  const handleSend = useCallback(() => send(), [send])
 
   const notices = (
     <div className="group-composer-notices">
@@ -390,7 +391,7 @@ export function GroupChatComposer({
           {...NOT_KEPT[notKept]}
           actions={
             notKept === 'unprotected' || notKept === 'unsaved'
-              ? [{ label: 'Send anyway', primary: true, onClick: () => void chat.send(view, draft, true) }]
+              ? [{ label: 'Send anyway', primary: true, disabled, onClick: () => send(true) }]
               : []
           }
         />

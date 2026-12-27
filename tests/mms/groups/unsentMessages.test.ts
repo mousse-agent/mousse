@@ -292,6 +292,24 @@ it('gives a message up here also when the disk does not take that, and says so u
   expect(kept().list(MINA, 'w').messages.map((m) => m.state)).toEqual(['failed'])
 })
 
+it('tells the next window of a refusal that the disk did not take, until that one has it kept', () => {
+  const store = kept()
+  store.save(message(1), 'one')
+  disk.full = true
+  store.answered(hex(1), 'access_denied')
+  // Another window is told to look.
+  expect(store.release('one')).toBe(true)
+  const told = () => store.list(MINA, 'two').messages.map((m) => [m.state, m.unwritten])
+  expect(told()).toEqual([['failed', true]])
+  expect(codeOf(() => store.mark(hex(1), 'failed', false, 'two'))).toBe('storage_unavailable')
+  expect(told()).toEqual([['failed', true]])
+  disk.full = false
+  store.mark(hex(1), 'failed', false, 'two')
+  expect(told()).toEqual([['failed', undefined]])
+  expect(store.release('two')).toBe(false)
+  expect(kept().list(MINA, 'three').messages.map((m) => [m.state, 'unwritten' in m])).toEqual([['failed', false]])
+})
+
 it('forgets a removed message only when it is gone from the disk', () => {
   const store = kept()
   store.save(message(1), 'w')
@@ -474,6 +492,29 @@ it('hands the messages of a closed window to another one, and says so', async ()
   one.close()
   expect(changed).toHaveBeenCalledWith('list')
   expect(await two.waiting()).toEqual([request(1)])
+  await run.stop()
+})
+
+it('leaves nothing with a window that closed while its call came in', async () => {
+  const run = service().start()
+  const two = run.window('two')
+  await two.save(99)
+  // The call has looked at the connection once by then, and not yet a second time or just so.
+  for (let ticks = 0; ticks < 12; ticks++) {
+    const one = run.window('one')
+    const save = one.save(ticks + 1).catch(() => {})
+    const closing = (async () => {
+      for (let n = 0; n < ticks; n++) await null
+      one.close()
+    })()
+    await Promise.all([save, closing])
+    expect((await two.waiting()).length, `closed after ${ticks} ticks`).toBe(files().length)
+  }
+  // The same connection is watched again after that.
+  const again = run.window('one')
+  await again.save(20)
+  again.close()
+  expect(await two.waiting()).toContainEqual(request(20))
   await run.stop()
 })
 

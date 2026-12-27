@@ -17,6 +17,7 @@ import { cargo, disagreeing, withBuilds } from '../scripts/groups-bench/builds.m
 import { decodeCbor, encodeCbor, signedBy, signRecord } from '../scripts/groups-bench/cbor.mjs'
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { NativeDevice } from '../scripts/groups-bench/device.mjs'
+import { busAddress } from '../scripts/groups-bench/keyring.mjs'
 import { cancellable, connected, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
 import { Clients, loadSummary, watchOver } from '../scripts/groups-bench/load.mjs'
 import { shareCores, used } from '../scripts/groups-bench/machine.mjs'
@@ -821,6 +822,11 @@ it('the phone looks no name up once every network has the DNS server that is not
   const cut = 'UsePrivateDns: true PrivateDnsServerName: nowhere.invalid '
   expect(namesCut([network(100, cut), network(101, cut)].join('\n'))).toBe(true)
   for (const said of ['', network(100, ''), [network(100, cut), network(101, '')].join('\n'), network(100, 'UsePrivateDns: true PrivateDnsServerName: dns.example ')]) expect(namesCut(said)).toBe(false)
+})
+
+it('a D-Bus address says any folder, and is plain text in the configuration of the bus', () => {
+  expect(busAddress('/tmp/groups-1/k_a.b/bus')).toBe('unix:path=/tmp/groups-1/k_a.b/bus')
+  expect(busAddress('/tmp/a b&<c>,;=%"é/bus')).toBe('unix:path=/tmp/a%20b%26%3cc%3e%2c%3b%3d%25%22%c3%a9/bus')
 })
 
 describe('under load', () => {

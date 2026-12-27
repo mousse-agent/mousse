@@ -243,8 +243,10 @@ export function registerGroupWatch(
     if (connection.lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
     return { connection, groups }
   }
-  /** Forgets the window once it closes. */
+  /** Forgets the window once it closes. Fails when it has. */
   const track = (groups: GroupService, connection: string, lifetime?: AbortSignal) => {
+    // It closed since `local` looked: this signal says so no more, so nothing would forget the window later.
+    if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
     const key = `${groups.profileId}\n${connection}`
     if (tracked.has(key)) return
     tracked.add(key)
@@ -278,7 +280,6 @@ export function registerGroupWatch(
       const { connection, groups } = await local(context, binding?.profileId)
       const lifetime = connection.lifetime
       track(groups, connection.id, lifetime)
-      if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
       const reply = await groups.watch(
         params,
         connection.id,

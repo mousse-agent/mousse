@@ -620,7 +620,8 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   margin: 0;
   color: var(--text-secondary);
 }
-.group-transcript .group-message-text {
+.group-transcript .group-message-text,
+.group-unsent .group-message-text {
   white-space: pre-wrap;
   user-select: text;
   -webkit-user-select: text;

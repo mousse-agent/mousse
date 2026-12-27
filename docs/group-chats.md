@@ -115,8 +115,9 @@ loopback address still cannot issue a link.
   same message again. **Remove** takes it off the screen and cannot retract one that
   arrived.
 - After a disconnect, a restart of the Group's client or an account change, nothing is
-  sent until the Groups were listed again. Messages for a channel that list leaves out
-  wait, and go out only if it is listed again in time. Each window has to list them itself.
+  sent until the Groups were listed again. Messages for a channel that the newest list leaves
+  out wait from that moment on, and go out only if it is listed again in time. Each window has to
+  list them itself.
   Until then, and after they left or lost the Group, their writer finds them under **Unsent
   messages** below the Groups, to copy or remove. They never move to another Group, nor to
   a new membership in the same one.
@@ -125,14 +126,16 @@ loopback address still cannot issue a link.
   the Groups client checks the messages it reads against the IDs it saved before sending.
   A match confirms delivery even if the original send later times out. The same words
   from the same person on another device stay separate.
-- A saved message outlives the window, the app and its service. It is sent again, with its
-  first ID and time, once the Groups were listed. When that takes longer than about 30
-  seconds it needs **Retry**. One that was given up before stays so.
-- A message that could not be saved is held in memory for this window, profile and account.
-  After signing out or in as someone else it waits, unseen, until that account is back. Closing
-  the window with one still on its way asks once to close again; closing then loses it.
-  After a switch to another profile it waits in memory until this window is back in the
-  profile. After 30 seconds it needs **Retry**.
+- A saved message outlives the window, the app and its service. A new window takes it over once the
+  Groups were listed, and sends it again with its first ID and time. It tries for about 30
+  seconds, counted from then: waiting for the list does not count. After that it needs **Retry**. One
+  that was refused or given up before is not sent again without it.
+- A message that was not saved (**Send anyway**, or an older Groups client) is held in memory for
+  this window, profile and account. After signing out or in as someone else it waits, unseen,
+  until that account is back. Closing the window with one still on its way asks once to close
+  again; closing then loses it. After a switch to another profile it waits in memory until this
+  window is back in the profile. 30 seconds after it was sent it needs **Retry**, and at once when
+  it was never known whose Groups these are.
 - The Group's client (mousse-spaces) keeps what it needs to answer a repeated ID with the
   first receipt, and none of the text ("What sending leaves on disk" below).
 
@@ -144,7 +147,9 @@ safely (`groups.send.recoverable`). With an older client messages stay in memory
 
 - Each is a file of its own in the profile's `groups/unsent` folder: the whole request (ID,
   time, words, Group and channel), the membership, the account and the order. The OS vault encrypts it,
-  and it is written through to the disk before the composer lets go of the words.
+  and it is written before the composer lets go of the words. That keeps it when a window, the app or
+  its service ends, however that happens. A power cut or a crash of the system can still take the
+  last changes: not every system lets Mousse see that a folder reached the disk.
 - A file is deleted only when the message was confirmed (a receipt, or the client found its
   ID in the history it read) or its writer pressed **Remove**. Nothing expires. One account
   can have 100 waiting; the next stays in the composer.
@@ -152,7 +157,9 @@ safely (`groups.send.recoverable`). With an older client messages stay in memory
   given up before the window hears of the refusal, so no restart sends it again: only **Retry**
   does. After `access_denied` the rest of its channel waits until the channel can be read
   again. When the disk does not take that a message was given up, the app says that it may be
-  sent after a restart, and closing the window asks first.
+  sent after a restart, and closing the window asks first. The window tries again every 30 seconds
+  and with each list. When it closes, the next window is told (`unwritten`) and does the same. If the
+  service ends before the disk took it, the message counts as waiting and is sent again.
 - Only a window on this computer, in the same profile and with the same account's Groups,
   is told of a message. After signing out or in as someone else it stays on the disk,
   unmentioned, until that account is back. What was written before signing in belongs to
@@ -170,8 +177,8 @@ safely (`groups.send.recoverable`). With an older client messages stay in memory
   window and account. When a write fails, or it is not known whose Groups these are, it asks
   each time.
 - What was sent while it was not known whose Groups these are belongs to the account from
-  before if that one is back, and to nobody otherwise: the app then says that a message may not
-  have been sent. After a lost connection such a message needs **Retry**.
+  before if that one is back, also after a switch of profile, and to nobody otherwise: the app then
+  says that a message may not have been sent. After a lost connection such a message needs **Retry**.
 
 ## Bots in a Group
 

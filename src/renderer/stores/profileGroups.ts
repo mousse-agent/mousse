@@ -34,7 +34,7 @@ import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './g
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
 import { showToast } from '../components/ui/Toast'
-import { createGroupOutbox, unsent, type ParkedMessages } from './groupOutbox'
+import { createGroupOutbox, nobodys, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
 import { hostedCreation } from './hostedGroupCreation'
 import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
@@ -274,14 +274,16 @@ function conversation(
     markRead(page)
     return page
   }
+  const toldUnmarked = new Set<string>()
   const outbox = createGroupOutbox({
     online,
     send: (input, saved) => (saved ? call('groups.unsent.send', { clientMessageId: input.clientMessageId }) : call('groups.send', input)),
     mark: (clientMessageId, state, maybe) => call('groups.unsent.mark', { clientMessageId, state, maybe }),
-    unmarked: (state, error) => {
+    unmarked: (state, error, clientMessageId) => {
       if (state === 'queued') return showToast({ key: 'groups.unmarked', tone: 'attention', message: 'Mousse can’t send this just now. Try again in a moment.' })
-      // Without the service it is tried again with the next list. Until then closing the window warns.
-      if (PASSING.has((error as { code?: unknown } | null)?.code)) return
+      // It is tried again soon, and with the next list. Until it is kept, closing the window warns.
+      if (toldUnmarked.has(clientMessageId) || PASSING.has((error as { code?: unknown } | null)?.code)) return
+      toldUnmarked.add(clientMessageId)
       showToast({ key: 'groups.unmarked', tone: 'attention', message: 'Mousse couldn’t save that a Group message was not sent. It may be sent by itself after a restart. Remove it if it should not be.' })
     },
     remove: (clientMessageId) => call('groups.unsent.remove', { clientMessageId }),
@@ -314,9 +316,11 @@ function conversation(
   async function goOn() {
     const allowed = listedNow
     if (!allowed) return
-    if (!recovers()) return outbox.listed(allowed)
+    // At once: the answer below can take long, and what is tried again meanwhile goes by this list too.
+    outbox.allow(allowed, saving)
+    if (!recovers()) return outbox.listed()
     // Whose kept messages may be shown is not known yet: `identify` comes back here. What is only in this window goes out.
-    if (!owner || unsure) return outbox.listed(allowed)
+    if (!owner || unsure) return outbox.listed()
     const turn = ++taking
     const known = outbox.saved()
     const whose = owner
@@ -326,8 +330,7 @@ function conversation(
       outbox.restore(
         messages.map((m) => ({ ...m, channel: JSON.stringify([m.input.groupId, m.input.channelId, m.myMemberId]) })),
         unreadable,
-        known,
-        allowed
+        known
       )
       // One was saved although its answer was lost: it is not in its box any more.
       for (const { input } of messages) for (const id of [...tried.keys()]) kept(id, input)
@@ -347,7 +350,7 @@ function conversation(
         return askOwner()
       }
     }
-    outbox.listed(allowed)
+    outbox.listed()
   }
   /** Whose Groups these are is not known now: the text and the messages wait, out of reach, until it is. */
   function holdDrafts() {
@@ -763,8 +766,12 @@ const PASSING = new Set<unknown>(['unavailable', 'busy', 'offline'])
 const parked = new Map<string, ParkedMessages>()
 function park(profile: string, messages: ParkedMessages) {
   parked.delete(profile)
-  // What MMS keeps comes back from there.
-  const here = new Map([...messages].map(([id, all]) => [id, all.filter((m) => !m.saved)] as const).filter(([, left]) => left.length))
+  // What MMS keeps comes back from there. What was written while no account was ever known goes out only with Retry.
+  const here = new Map(
+    [...messages]
+      .map(([id, all]) => [id, all.filter((m) => !m.saved).map((m) => (m.state === 'queued' && nobodys(m) ? { ...m, state: 'failed' as const } : m))] as const)
+      .filter(([, left]) => left.length)
+  )
   if (here.size) parked.set(profile, here)
   if ([...messages.values()].flat().some((m) => m.state === 'queued'))
     showToast({ key: 'groups.unsent', tone: 'attention', message: 'A Group message is not sent yet. Go back to that profile to send it.' })

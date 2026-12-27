@@ -1,5 +1,5 @@
 import { createStore } from 'zustand/vanilla'
-import { GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupPage, type GroupReceipt, type GroupSend, type GroupUnsent } from '../../shared/groups'
+import { GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupPage, type GroupReceipt, type GroupSend, type GroupUnsentList } from '../../shared/groups'
 
 type Message = GroupPage['messages'][number]
 
@@ -34,6 +34,8 @@ export type Outgoing = {
   order: number
   /** Whose Groups these were when it was written, and what its Group and channel were called. */
   owner?: string
+  /** Written while that was not known: whose they were when it last was. Nobody else gets it. */
+  from?: string
   groupName?: string
   channelName?: string
 }
@@ -43,6 +45,8 @@ export type Written = Pick<Outgoing, 'groupName' | 'channelName'> & { saved?: nu
 /** Tried again quietly for this long before the message says it was not sent. */
 export const GIVE_UP_MS = 30_000
 const RETRY_MS = [1000, 2000, 4000, 8000]
+/** How long until MMS is asked once more to keep that a message was given up. */
+const REMARK_MS = 30_000
 const WRITTEN_LIMIT = 500
 
 /**
@@ -62,7 +66,7 @@ export function createGroupOutbox(
     /** A saved message was given up, or its owner sends it again: it counts once this worked. */
     mark?(id: string, state: 'queued' | 'failed', maybe: boolean): Promise<unknown>
     /** That could not be kept: a message given up (`failed`) may be sent after a restart, or one is not sent again. */
-    unmarked?(state: 'queued' | 'failed', error: unknown): void
+    unmarked?(state: 'queued' | 'failed', error: unknown, clientMessageId: string): void
     /** Its owner takes a saved message back. It is gone once this worked. */
     remove?(id: string): Promise<unknown>
   },
@@ -83,17 +87,22 @@ export function createGroupOutbox(
     for (const { channel, message } of all) channels.set(channel, [...(channels.get(channel) ?? []), message])
     return channels
   }
-  const first = aside.filter(({ message }) => message.owner === undefined)
-  aside = aside.filter(({ message }) => message.owner !== undefined)
+  const first = aside.filter(({ message }) => nobodys(message))
+  aside = aside.filter(({ message }) => !nobodys(message))
   const store = createStore(() => ({
     channels: byChannel(first) as Map<string, readonly Outgoing[]>,
     /** The messages this window sent, by the server's ID: their rows and mentions stay the same once read back. */
     written: new Map<string, GroupSend>(),
-    /** Channels the last complete list left out. Their messages wait: a Group can be missing from one list and be back. */
+    /**
+     * Channels known before that the newest complete list left out. Their messages wait: a Group can be missing from one
+     * list and be back. A channel that no list had yet is not one of them: it can be new.
+     */
     missing: new Set<string>() as ReadonlySet<string>
   }))
   const running = new Set<string>()
   const heads = new Map<string, string>()
+  /** The channels of the newest complete list. */
+  let allowed: ReadonlySet<string> = new Set()
   /** Ends what each channel waits for now: an answer, or the pause before the next attempt. */
   const wakes = new Set<() => void>()
   // After an interruption nothing goes out until the Groups were listed again: access or the account may have changed.
@@ -122,17 +131,33 @@ export function createGroupOutbox(
     )
   // Saved messages whose owner sends them again, until MMS knows.
   const again = new Set<string>()
-  /** Has MMS keep that a saved message was given up. It would send it after a restart otherwise. */
+  const remarks = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Has MMS keep that a saved message was given up, until it is: it would send it after a restart otherwise. */
   function giveUp(channel: string, id: string, maybe: boolean) {
     if (!port.mark) return
+    clearTimeout(remarks.get(id))
+    remarks.delete(id)
     change(channel, id, { loose: true })
     port.mark(id, 'failed', maybe).then(
       () => change(channel, id, { loose: undefined }),
       (error) => {
         if ((error as { code?: string } | null)?.code === 'not_found') lost(channel, id)
-        else port.unmarked?.('failed', error)
+        else {
+          port.unmarked?.('failed', error, id)
+          remark(channel, id, maybe)
+        }
       }
     )
+  }
+  function remark(channel: string, id: string, maybe: boolean) {
+    clearTimeout(remarks.get(id))
+    const timer = setTimeout(() => {
+      remarks.delete(id)
+      if (!find(channel, id)?.loose) return
+      if (again.has(id)) remark(channel, id, maybe)
+      else giveUp(channel, id, maybe)
+    }, REMARK_MS)
+    remarks.set(id, timer)
   }
   /** Confirmed or removed meanwhile, or another window has it now: the channel's own history says which. */
   function lost(channel: string, id: string) {
@@ -140,6 +165,8 @@ export function createGroupOutbox(
     drop(channel, id)
     port.sent(channel)
   }
+  /** Of the channels known before and these, those the newest list lacks. */
+  const without = (channels: Iterable<string>) => new Set([...store.getState().missing, ...channels].filter((id) => !allowed.has(id)))
   const waitedAll = (channel: string) =>
     put(
       channel,
@@ -268,7 +295,7 @@ export function createGroupOutbox(
     add(channel: string, input: GroupSend, { saved, ...written }: Written = {}) {
       if (stopped || find(channel, input.clientMessageId)) return
       const place = saved === undefined ? { order: Date.now() } : { order: saved, saved: true as const }
-      put(channel, [...list(channel), { ...written, ...place, owner: whose, input, state: 'queued', since: Date.now(), after: heads.get(channel) }])
+      put(channel, [...list(channel), { ...written, ...place, owner: whose, ...(whose === undefined && last !== undefined ? { from: last } : {}), input, state: 'queued', since: Date.now(), after: heads.get(channel) }])
       void run(channel)
     },
     /** The channel's newest sequence known here. */
@@ -279,9 +306,9 @@ export function createGroupOutbox(
     /**
      * What MMS keeps for this account and window: messages of an earlier window, or from before a restart, take their
      * places. `known`: what was kept here when it was asked. Those it does not have any more were confirmed or removed,
-     * or another window has them, so they are not sent from here. `allowed`: as for `listed`, before any of them can go out.
+     * or another window has them, so they are not sent from here. The newest list decides which of them can go out.
      */
-    restore(messages: readonly (GroupUnsent & { channel: string })[], unreadable: readonly string[], known: readonly string[], allowed: ReadonlySet<string>) {
+    restore(messages: readonly (GroupUnsentList['messages'][number] & { channel: string })[], unreadable: readonly string[], known: readonly string[]) {
       const kept = new Set([...messages.map((m) => m.input.clientMessageId), ...unreadable])
       const gone = new Set(known.filter((id) => !kept.has(id)))
       const channels = new Map(store.getState().channels)
@@ -292,14 +319,16 @@ export function createGroupOutbox(
       }
       const back = new Set<string>()
       const unkept: Outgoing[] = []
-      for (const { channel, input, order, state, maybe, after, groupName, channelName } of messages) {
+      for (const { channel, input, order, state, maybe, after, groupName, channelName, unwritten } of messages) {
         const waiting = channels.get(channel) ?? []
         const here = waiting.find((m) => m.input.clientMessageId === input.clientMessageId)
         if (here && (here.saved || here.state === 'sent')) {
           // Given up there, in an attempt whose answer did not come here. Or given up here, which did not get there.
-          if (here.state === 'queued' && state === 'failed')
-            channels.set(channel, waiting.map((m) => (m === here ? { ...m, state, maybe: maybe || m.maybe } : m)))
-          else if (here.state === 'failed' && (state === 'queued' || here.loose) && !again.has(input.clientMessageId)) unkept.push(here)
+          if (here.state === 'queued' && state === 'failed') {
+            const held = { ...here, state, maybe: maybe || here.maybe }
+            channels.set(channel, waiting.map((m) => (m === here ? held : m)))
+            if (unwritten) unkept.push(held)
+          } else if (here.state === 'failed' && (state === 'queued' || here.loose || unwritten) && !again.has(input.clientMessageId)) unkept.push(here)
           continue
         }
         // A run that ended does not tell how far its last attempt came.
@@ -313,9 +342,11 @@ export function createGroupOutbox(
           channel,
           [...waiting.filter((m) => m.input.clientMessageId !== input.clientMessageId), message].sort((a, b) => a.order - b.order)
         )
+        // The window that had it could not have that kept either.
+        if (unwritten) unkept.push(message)
         back.add(channel)
       }
-      store.setState({ channels, missing: new Set([...channels.keys()].filter((id) => !allowed.has(id))) })
+      store.setState({ channels, missing: without(channels.keys()) })
       for (const { input, maybe } of unkept)
         for (const [channel, all] of channels) if (all.some((m) => m.input === input)) giveUp(channel, input.clientMessageId, !!maybe)
       for (const channel of back) void run(channel)
@@ -337,7 +368,7 @@ export function createGroupOutbox(
         )
       ].flatMap((one) => {
         if (next === undefined || one.message.owner !== undefined) return [one]
-        if (next === '' || next === last) return [{ ...one, message: { ...one.message, owner: next } }]
+        if (next === one.message.from || (next === '' && one.message.from === undefined)) return [{ ...one, message: { ...one.message, owner: next } }]
         kept &&= one.message.state === 'sent'
         return []
       })
@@ -378,7 +409,7 @@ export function createGroupOutbox(
         .mark(id, 'queued', !!message.maybe)
         .then(requeue, (error) => {
           if ((error as { code?: string } | null)?.code === 'not_found') lost(channel, id)
-          else port.unmarked?.('queued', error)
+          else port.unmarked?.('queued', error, id)
         })
         .finally(() => again.delete(id))
     },
@@ -457,11 +488,19 @@ export function createGroupOutbox(
           }
       wake()
     },
-    /** The channels this member still has, from a complete list. Nothing goes out to any other. */
-    listed(allowed: ReadonlySet<string>) {
-      const { channels } = store.getState()
-      store.setState({ missing: new Set([...channels.keys()].filter((id) => !allowed.has(id))) })
+    /**
+     * The channels this member still has, from a complete list. From now on nothing goes out to any other that was known,
+     * nor to one of `saving`, whose message is added later. What an interruption holds still waits for `listed`.
+     */
+    allow(now: ReadonlySet<string>, saving: Iterable<string> = []) {
+      const known = [...allowed, ...store.getState().channels.keys(), ...saving]
+      allowed = now
+      store.setState({ missing: without(known) })
       for (const id of heads.keys()) if (!allowed.has(id)) heads.delete(id)
+    },
+    /** What an interruption held goes out, by the list last `allow`ed. */
+    listed(now?: ReadonlySet<string>) {
+      if (now) this.allow(now)
       if (!held) return
       held = false
       wake()
@@ -486,6 +525,8 @@ export const unreachable = ({ channels, missing }: { channels: ParkedMessages; m
   [...channels].flatMap(([channel, messages]) =>
     missing.has(channel) ? messages.filter((m) => m.state !== 'sent' && m.owner === owner).map((message) => ({ channel, message })) : []
   )
+/** Written while no account was known, nor any before. */
+export const nobodys = (m: Outgoing) => m.owner === undefined && m.from === undefined
 const isUnsure = (m: Outgoing) => !!m.maybe && m.state !== 'sent'
 /** Messages not delivered when their profile was left, by channel. In memory only. */
 export type ParkedMessages = ReadonlyMap<string, readonly Outgoing[]>

@@ -126,8 +126,11 @@ type UnsentMessage = {
 export type GroupSaveUnsent = UnsentMessage & { owner: string }
 /** `failed`: it waits for its owner to send it again or remove it. `maybe`: it may have arrived. */
 export type GroupUnsent = UnsentMessage & { order: number; state: 'queued' | 'failed'; maybe: boolean }
-/** `unreadable`: the IDs of messages that are kept but can't be read now, of whichever account. */
-export type GroupUnsentList = { messages: GroupUnsent[]; unreadable: string[] }
+/**
+ * `unwritten`: given up, but the disk still says it waits, so a restart would send it. The window has it kept (`mark`).
+ * `unreadable`: the IDs of messages that are kept but can't be read now, of whichever account.
+ */
+export type GroupUnsentList = { messages: (GroupUnsent & { unwritten?: true })[]; unreadable: string[] }
 /**
  * The messages of this computer that no server confirmed yet (MMS only). `save` answers once the message is on disk,
  * encrypted: `unprotected` without an OS vault, `storage_unavailable` when it could not be written.
