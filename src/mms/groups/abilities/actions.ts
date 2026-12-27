@@ -4,7 +4,7 @@ import { grantFor, operators } from '../permissions/provenance'
 import { freeBusy, type Slot } from './calendar'
 import { digest, exactCall, fields, type CalendarCall, type EventInput } from './inputs'
 import {
-  done, fenceFor, hold, Operation, refused, routeFor, sourceItem,
+  done, fenceFor, hold, Operation, record, refused, routeFor, sourceItem,
   type AnswerWork, type Fence, type GroupWork, type Outcome, type Snapshot
 } from './execute'
 
@@ -129,7 +129,7 @@ export async function receiveAbility(work: AbilityWork, requestId: string, signa
       const fence = fenceFor(snapshot, destination)
       if (stage === 'read') {
         data = projected(call, await response.open(fence))
-        work.record(requestId, call.ability, 'read')
+        record(work, passed, call.ability, 'read')
         if (digest(data) !== content) return refused
       } else if (data) {
         await work.deliver(fence, data, expected)
@@ -149,14 +149,14 @@ export async function receiveAbility(work: AbilityWork, requestId: string, signa
 export async function runAbility(work: AbilityWork, requestId: string, signal: AbortSignal,
   proposal: CalendarCall, to?: string): Promise<Result> {
   const op = new Operation(work, requestId, signal)
-  let attempted = false
+  let attempted: Snapshot | undefined
   try {
     const call = exactCall(proposal)
     const snapshot = await op.check()
     if (!snapshot) return hold
     const route = authorize(work, snapshot, call, to)
     if (route.do !== 'go') {
-      if (route.do === 'refuse') work.record(requestId, call.ability, 'refused')
+      if (route.do === 'refuse') record(work, snapshot, call.ability, 'refused')
       return route
     }
     const fence = fenceFor(snapshot, route)
@@ -180,7 +180,7 @@ export async function runAbility(work: AbilityWork, requestId: string, signal: A
     if (call.ability === 'free_busy') {
       if (!snapshot.request.steps.some(step => step.kind === 'pass')) return refused
       const events = await work.busy(fence, call.resource, { ...call.input }, signal)
-      work.record(requestId, call.ability, 'read')
+      record(work, snapshot, call.ability, 'read')
       data = { slots: freeBusy(call.input, events) }
     } else {
       const key = { group: fence.group, requestId, digest: digest([fence, snapshot.localBot, call]) }
@@ -189,12 +189,12 @@ export async function runAbility(work: AbilityWork, requestId: string, signal: A
       if (prior === 'unknown') return { do: 'unknown' }
       if (prior === 'new') {
         if (!await stillAllowed()) return hold
-        attempted = true
+        attempted = snapshot
         const created = await work.create(fence, call.resource, structuredClone(call.input), signal)
         data = { eventId: eventId(created.eventId) }
         await work.finish(key, data.eventId)
-        attempted = false
-        work.record(requestId, call.ability, 'done')
+        attempted = undefined
+        record(work, snapshot, call.ability, 'done')
       } else data = { eventId: eventId(prior.eventId) }
     }
     if (!await stillAllowed()) return hold
@@ -202,7 +202,7 @@ export async function runAbility(work: AbilityWork, requestId: string, signal: A
     return done
   } catch {
     if (!attempted) return hold
-    work.record(requestId, 'create_event', 'unknown')
+    record(work, attempted, 'create_event', 'unknown')
     return { do: 'unknown' }
   }
 }

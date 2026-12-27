@@ -135,4 +135,8 @@ it('passes only exact arguments, checks the chain again on the receiver and carr
   state.rightsVersion = 'r1'
   expect(await receiveBack()).toEqual({ do: 'done' })
   expect(deliver.mock.calls[1][2]).toEqual(item)
+  expect(deps.record).toHaveBeenLastCalledWith({
+    group: 'g', requestId: 'req', asker: 'pat', step: 'next', botIds: ['bot', 'target'],
+    audienceVersion: 1, rightsVersion: 'r1', sourceVersion: 's1', ability: 'free_busy', result: 'read'
+  })
 })
