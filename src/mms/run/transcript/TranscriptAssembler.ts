@@ -63,6 +63,8 @@ export interface TranscriptHooks {
   persist(force: boolean): void
   /** The Run Engine run the current turn executes, stamped on each activity item. */
   currentRunId?(): string | undefined
+  /** The reply's text is whole: its last streamed update went out, or the turn's end rewrote it. */
+  replyClosed?(id: string): void
   /** `blockedOnWait`: every running tool call is a wait tool (see `WAIT_TOOL_NAMES`). */
   setPhase(phase: TurnPhase, patch?: { activeMessageId?: string; blockedOnWait?: boolean }): void
 }
@@ -703,6 +705,7 @@ export class TranscriptAssembler {
     this.hooks.updateMessage(updated)
     this.emitText(updated, streaming)
     this.hooks.persist(!streaming)
+    if (!streaming) this.hooks.replyClosed?.(messageId)
   }
 
   /**

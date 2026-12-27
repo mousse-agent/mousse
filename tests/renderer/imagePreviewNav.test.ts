@@ -50,7 +50,7 @@ const counter = () => dialog()!.querySelector('.image-preview-counter')?.textCon
 const next = () => dialog()!.querySelector<HTMLButtonElement>('button[aria-label="Next image (→)"]')
 const click = (element: Element | null | undefined) => act(() => { (element as HTMLElement).click() })
 
-describe("an image file a reply of another computer's thread shows", () => {
+describe('an image file a reply shows', () => {
   const REMOTE = 'nod_1aj4yqjf4c1dce9m4hysce1c5h:thread-1'
   const PATH = 'C:\\Users\\me\\shots\\page.png'
   const reply = (text: string) => [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
@@ -70,13 +70,13 @@ describe("an image file a reply of another computer's thread shows", () => {
 
   afterEach(() => { delete (window as unknown as { mousse?: unknown }).mousse })
 
-  it('is read by that computer, for the reply that shows it, never from this computer’s disk, and steps on in the preview', async () => {
+  it.each([['another computer’s', REMOTE], ['this computer’s', 'thread-1']])('is read by the computer of the thread, %s, for the reply that shows it, never by its path, and steps on in the preview', async (_whose, id) => {
     const text = `The page: ![page](${PATH}) and ![spaced](<C:/Users/me/my shots/two.png>)`
-    await act(async () => root.render(createElement(MessageList, { messages: reply(text), status: 'ready', threadId: REMOTE })))
+    await act(async () => root.render(createElement(MessageList, { messages: reply(text), status: 'ready', threadId: id })))
     expect(readAsset).not.toHaveBeenCalled()
     expect(replyImage).toHaveBeenCalledTimes(2)
     const [threadId, messageId, src] = replyImage.mock.calls[0]!
-    expect([threadId, messageId, decodeURIComponent(String(src))]).toEqual([REMOTE, 'a1', PATH])
+    expect([threadId, messageId, decodeURIComponent(String(src))]).toEqual([id, 'a1', PATH])
     // A backslashed path and one with spaces reach the window spelled differently from the reply's text: both are
     // still part of the thread's preview.
     click(host.querySelector('button[aria-label="Open image: page"]'))
@@ -84,6 +84,12 @@ describe("an image file a reply of another computer's thread shows", () => {
     expect(counter()).toBe('1 / 2')
     click(next())
     expect(counter()).toBe('2 / 2')
+  })
+
+  it('says so when it was removed to free space', async () => {
+    replyImage.mockRejectedValue(Object.assign(new Error('gone'), { code: 'file_gone', details: { reason: 'removed' } }))
+    await act(async () => root.render(createElement(MessageList, { messages: reply(`![page](${PATH})`), status: 'ready', threadId: 'thread-1' })))
+    expect(host.querySelector('.an-md-picture')!.textContent).toBe('pageRemoved to free space')
   })
 })
 

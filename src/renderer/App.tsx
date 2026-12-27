@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useCallback, useState, startTransiti
 
 import { useChatsStore } from './stores/chatsStore'
 import { useProfileGroups, useViewedGroup } from './stores/profileGroups'
+import { useGroupsStore } from './stores/groupsStore'
 import { followPushedList } from './lib/followPushedList'
 import { OrchestratorChat } from './components/OrchestratorChat'
 
@@ -196,7 +197,9 @@ export default function App() {
   const botTarget = useBotPanelTarget()
   const [botPanelWidth, setBotPanelWidth] = useBotPanelWidth(botTarget?.botId ?? null)
   const botFullScreen = Boolean(botTarget?.open && botTarget.fullScreen)
-  useViewedGroup(layoutMode === 'chats' && !botThread && !botFullScreen && !railPageOpen && !overlayOpen)
+  // Group settings covers the messages, so a new one is still told.
+  const groupSettings = useGroupsStore((s) => s.panel === 'group')
+  useViewedGroup(layoutMode === 'chats' && !groupSettings && !botThread && !botFullScreen && !railPageOpen && !overlayOpen)
   const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botTarget !== null
   const panelOpen = botTarget ? botTarget.open : mainAreaOpen && panelAvailable
   const panelClosing = usePanelClosing(panelOpen) && panelAvailable

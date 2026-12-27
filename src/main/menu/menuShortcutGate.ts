@@ -46,8 +46,8 @@ function bindingTable(overrides: ShortcutOverrides, platform: string): BindingTa
 /**
  * Keeps the native menu from acting on a registry chord. Electron hands a key to the menu
  * accelerators after `before-input-event`; `setIgnoreMenuShortcuts` suppresses only that path, so the
- * page still receives the key and the renderer decides whether the command runs. Role chords (Edit,
- * zoom) are not registry bindings and keep reaching the menu. Until the window's settings are known
+ * page still receives the key and the renderer decides whether the command runs. The Edit and
+ * zoom chords are not registry bindings and keep reaching the menu. Until the window's settings are known
  * the default bindings apply.
  */
 export function attachMenuShortcutGate(

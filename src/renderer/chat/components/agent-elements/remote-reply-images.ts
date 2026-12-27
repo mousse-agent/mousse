@@ -4,7 +4,7 @@ import { checkPicture, lookAgain, pictureUrl, resetRemotePictures, usePicture, t
 import type { PictureLoad } from "../../../lib/pictureLoad";
 
 /**
- * Pictures a reply of another computer's thread shows by a file's path. That computer reads the file
+ * Pictures a reply shows by a file's path. The thread's computer, this one or another, reads the file
  * (`thread.replyImage`) and hands it over only when the reply names it; each picture's state is kept for the window
  * (`remotePictures.ts`), with why it can't be shown when it can't.
  */
@@ -30,7 +30,7 @@ export function replyImageUrl(threadId: string, messageId: string, src: string):
 }
 
 /**
- * The picture of `src` in a reply of another computer's thread, read once it is `near` the view, and checked again
+ * The picture of `src` in a reply, read once it is `near` the view, and checked again
  * (`checkPicture`) each time it comes `inView` once shown: its thread opened again, or scrolled back to.
  */
 export function useReplyImage(threadId: string, messageId: string, src: string, near = true, inView = near): PictureLoad {

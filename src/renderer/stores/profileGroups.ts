@@ -33,6 +33,9 @@ import type {
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
+import {
+  afterSave, channelBots, draftText, editDraft, joinDrafts, MAX_MENTIONS, selectedIds, type GroupDraft, type GroupEdit
+} from '../components/groups/groupMentions'
 import { showToast } from '../components/ui/Toast'
 import { createGroupOutbox, nobodys, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -91,7 +94,7 @@ function conversation(
   askOwner: () => void = () => undefined
 ) {
   const store = createStore(() => ({
-    drafts: new Map<string, string>(),
+    drafts: new Map<string, GroupDraft>(),
     // The messages of the channels shown lately, least recently first.
     history: new Map<string, ShownHistory>(),
     // Live-arrived mention IDs per channel and message sequence, with the ID of the message they were verified
@@ -116,8 +119,7 @@ function conversation(
   // Unsent text nobody can reach now, by channel and member: its Group is not listed, or it is not known whose Groups
   // these are. In memory only. It comes back when they are the same account's and a new list shows that Group, channel
   // and membership.
-  const held = new Map<string, string>()
-  const join = (first: string | undefined, then: string) => (first ? first + '\n' + then : then)
+  const held = new Map<string, GroupDraft>()
   // Whose text that is, as MMS says whose Groups these are. `unsure`: it could not say since.
   let owner: string | undefined
   let unsure = false
@@ -355,25 +357,28 @@ function conversation(
   /** Whose Groups these are is not known now: the text and the messages wait, out of reach, until it is. */
   function holdDrafts() {
     unsure = true
-    for (const [id, text] of store.getState().drafts) held.set(id, join(held.get(id), text))
+    for (const [id, text] of store.getState().drafts) held.set(id, joinDrafts(held.get(id), text))
     store.setState({ drafts: new Map(), owner: undefined })
     outbox.own(undefined)
     void goOn()
   }
-  // The last message of each box that is not kept yet. The same words are the same message when sent again.
-  const tried = new Map<string, GroupSend>()
+  // Only the same words addressed to the same bots can reuse a send ID.
+  const tried = new Map<string, { input: GroupSend; draft: GroupDraft }>()
   const saving = new Set<string>()
   /** The person sends without a vault here, now that they know. */
   let unprotected = false
   /** That message is on its way: the box has only what was written after it. */
-  function kept(id: string, { clientMessageId, text }: GroupSend) {
-    if (tried.get(id)?.clientMessageId !== clientMessageId) return
+  function kept(id: string, { clientMessageId }: GroupSend) {
+    const attempt = tried.get(id)
+    if (attempt?.input.clientMessageId !== clientMessageId) return
     tried.delete(id)
     const drafts = new Map(store.getState().drafts)
     for (const texts of [drafts, held]) {
       const now = texts.get(id)
-      if (now === text) texts.delete(id)
-      else if (now?.startsWith(text)) texts.set(id, now.slice(text.length))
+      if (!now) continue
+      const rest = afterSave(now, attempt.draft)
+      if (rest) texts.set(id, rest)
+      else texts.delete(id)
     }
     store.setState({ drafts })
     say(id)
@@ -397,7 +402,7 @@ function conversation(
       place = at && target ? { target, at } : undefined
     },
     restore,
-    edit(view: GroupView, text: string) {
+    edit(view: GroupView, text: string, edit?: GroupEdit) {
       const id = key(view)
       if (
         !current(view) ||
@@ -405,7 +410,7 @@ function conversation(
       )
         return
       const drafts = new Map(store.getState().drafts)
-      if (text) drafts.set(id, text)
+      if (text) drafts.set(id, editDraft(view, drafts.get(id) ?? '', text, edit))
       else drafts.delete(id)
       store.setState({ drafts })
       say(id)
@@ -536,11 +541,11 @@ function conversation(
       // A Group that is not listed can be back. One listed without the channel, or with another membership, says it is gone.
       // One without any channel says nothing: it is only offered, or cannot be read right now.
       const listed = new Set(groups.filter((g) => g.channels.length).map((g) => g.groupId))
-      for (const [id, text] of drafts) if (!listed.has(JSON.parse(id)[0])) held.set(id, join(held.get(id), text))
+      for (const [id, text] of drafts) if (!listed.has(JSON.parse(id)[0])) held.set(id, joinDrafts(held.get(id), text))
       for (const [id, text] of [...held]) {
         if (!listed.has(JSON.parse(id)[0]) || (allowed.has(id) && unsure)) continue
         held.delete(id)
-        if (allowed.has(id)) kept.set(id, kept.has(id) ? join(text, kept.get(id)!) : text)
+        if (allowed.has(id)) kept.set(id, kept.has(id) ? joinDrafts(text, kept.get(id)!) : text)
       }
       store.setState({
         drafts: kept,
@@ -658,16 +663,20 @@ function conversation(
       const id = key(view)
       // Pressed twice, or while the last one is still being saved.
       if (saving.has(id)) return
-      const before = tried.get(id)
-      const input: GroupSend = before?.text === text ? before : {
+      const draft = store.getState().drafts.get(id) ?? text
+      if (draftText(draft) !== text) return
+      const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
+      if (mentions.length > MAX_MENTIONS) return
+      const before = tried.get(id)?.input
+      const input: GroupSend = before?.text === text && before.mentions.join() === mentions.join() ? before : {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: messageId(),
         text,
-        mentions: [],
+        mentions,
         ...(recovers() ? { createdAt: Date.now() } : {})
       }
-      tried.set(id, input)
+      tried.set(id, { input, draft })
       const known = () => (unsure ? undefined : owner)
       const whose = known()
       const written = { groupName: group.name, channelName: channel.name }

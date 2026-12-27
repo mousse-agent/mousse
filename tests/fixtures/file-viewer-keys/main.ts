@@ -41,7 +41,7 @@ async function main() {
     webPreferences: { offscreen: true, backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: false, preload: join(directory, 'preload.cjs') }
   })
   const contents = window.webContents
-  attachZoomShortcuts(contents)
+  attachZoomShortcuts(contents, join(directory, 'window-zoom.json'))
   attachFileFullScreen(window, { displayBounds: (bounds) => screen.getDisplayMatching(bounds).bounds, settleMs: 400 })
   const bounds = () => window.getBounds()
   const execute = <T,>(code: string): Promise<T> => contents.executeJavaScript(code)

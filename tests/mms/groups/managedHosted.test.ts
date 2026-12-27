@@ -1050,13 +1050,112 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     second.dispose()
   })
 
-  it('asks Plus for no pass for a bot, whatever the client says it needs', async () => {
-    const botPub = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
-    const { plus, groups, managed } = setup(() => ({
-      events: [{ ev: 'pass.needed', purpose: 'bot', groupId: GROUP, spaceId: SPACE, botKeyHash: createHash('sha256').update(Buffer.from(botPub, 'hex')).digest('hex'), botPublicKey: botPub }],
-      error: 'pass_required'
-    }))
-    await expect(groups.call('groups.bots.pending', { groupId: GROUP })).rejects.toBeDefined()
+  // The pinned client can ask before a refusal, beside a successful reply or between requests.
+  // Exercise the pipe through an existing bot read, independently of which operations a window may use.
+  const botPublicKey = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
+  const fingerprint = (key: string) => createHash('sha256').update(Buffer.from(key, 'hex')).digest('hex')
+  const botKeyHash = fingerprint(botPublicKey)
+  const need = { ev: 'pass.needed', purpose: 'bot', groupId: GROUP, spaceId: SPACE, botKeyHash, botPublicKey }
+  async function botSetup(answer: ConstructorParameters<typeof Child>[0]) {
+    const run = setup(answer)
+    const link = { gen: 1, account: createHash('sha256').update('acct').digest('hex').slice(0, 32) }
+    Object.assign(run.plus.transport, { linkGeneration: () => link.gen, account: () => link.account })
+    await run.managed.onLinkChanged(link.gen, true, 'acct')
+    return { ...run, link }
+  }
+
+  it('supplies a hosted bot pass, retries the read and renews the pass beside its result', async () => {
+    const supplies: Frame[] = []
+    const result = { groupId: GROUP, bots: [] }
+    const { groups, plus, managed } = await botSetup((req) => {
+      if (req.op === 'groups.pass.supply') {
+        supplies.push(req.input)
+        return { result: {} }
+      }
+      return supplies.length ? { events: [need], result } : { events: [need], error: 'pass_required' }
+    })
+    await expect(groups.call('groups.bots.pending', { groupId: GROUP })).resolves.toEqual(result)
+    await vi.waitFor(() => expect(supplies).toHaveLength(2))
+    const requests = plus.posted.filter((p) => p.route === 'resolve')
+    expect(requests).toHaveLength(2)
+    for (const { body } of requests) {
+      expect([...body.keys()]).toEqual([1, 2, 3, 4])
+      expect(Buffer.from(body.get(2) as Uint8Array).toString('hex')).toBe(SPACE)
+      expect(Buffer.from(body.get(3) as Uint8Array).toString('hex')).toBe(botPublicKey)
+      expect(body.get(4)).toBe('bot')
+    }
+    for (const supply of supplies) expect(supply).toEqual({
+      purpose: 'bot', spaceId: SPACE, botKeyHash, origin: 'https://node.example:8443',
+      serverKey: SERVER, pass: PASS, expires: 1_900_000_000_000
+    })
+    managed.dispose()
+  })
+
+  it.each([
+    ['a different hash', { botKeyHash: '0'.repeat(64) }],
+    ['a malformed key', { botPublicKey: DEVICE, botKeyHash: fingerprint(DEVICE) }],
+    ['no Group', { groupId: undefined }],
+    ['no Space', { spaceId: undefined }],
+    ['a device key too', { devicePublicKey: DEVICE }],
+    ['a creation', { creationOpId: OP }],
+    ['an invitation', { inviteId: OP }],
+    ['a join', { joinOpId: OP }],
+    ['bot fields on an open', { purpose: 'open', devicePublicKey: DEVICE }],
+    ['an unknown field', { generation: 1 }]
+  ])('asks Plus for nothing on a bot event with %s', async (_, change) => {
+    const { plus, groups, managed } = await botSetup(() => ({ events: [{ ...need, ...change }], error: 'pass_required' }))
+    await expect(groups.call('groups.bots.pending', { groupId: GROUP })).rejects.toMatchObject({ code: 'pass_required' })
+    expect(plus.posted).toHaveLength(0)
+    managed.dispose()
+  })
+
+  it('discards both an in-flight and a queued idle bot renewal when the link generation changes', async () => {
+    const { child, plus, managed, link } = await botSetup(() => ({ result: {} }))
+    const post = plus.transport.post
+    vi.spyOn(plus.transport, 'post').mockImplementationOnce(async (...args) => {
+      const reply = await post(...args)
+      link.gen++
+      return reply
+    })
+    for (let i = 0; i < 2; i++) child.stdout.emit('data', Buffer.from(jsonFrame(need)))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(plus.posted.filter((p) => p.route === 'resolve')).toHaveLength(1)
+    expect(child.ops()).not.toContain('groups.pass.supply')
+    managed.dispose()
+  })
+
+  it('drops a bot renewal that waited for the child across a change of account', async () => {
+    const { groups, child, plus, managed, link } = await botSetup(() => ({ result: {} }))
+    let waiting = true
+    groups.setGate(() => {
+      if (!waiting) return
+      waiting = false
+      return Promise.resolve().then(() => { link.gen++ })
+    })
+    child.stdout.emit('data', Buffer.from(jsonFrame(need)))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(plus.posted.filter((p) => p.route === 'resolve')).toHaveLength(1)
+    expect(child.ops()).not.toContain('groups.pass.supply')
+    managed.dispose()
+  })
+
+  it('does not retry a refused bot read across a change of account during pass supply', async () => {
+    const { groups, child, managed, link } = await botSetup((req) => {
+      if (req.op === 'groups.pass.supply') {
+        link.gen++
+        return { result: {} }
+      }
+      return { events: [need], error: 'pass_required' }
+    })
+    await expect(groups.call('groups.bots.pending', { groupId: GROUP })).rejects.toMatchObject({ code: 'stale_generation' })
+    expect(child.ops().filter((op) => op === 'groups.bots.pending')).toHaveLength(1)
+    managed.dispose()
+  })
+
+  it('refuses a hosted bot pass when the linked account differs from the account holding the Groups', async () => {
+    const { plus, groups, managed, link } = await botSetup(() => ({ events: [need], error: 'pass_required' }))
+    link.account = 'other'
+    await expect(groups.call('groups.bots.pending', { groupId: GROUP })).rejects.toMatchObject({ code: 'stale_generation' })
     expect(plus.posted).toHaveLength(0)
     managed.dispose()
   })
