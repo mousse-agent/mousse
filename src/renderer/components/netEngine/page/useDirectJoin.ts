@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { directAddress, directCode, groupedId, isDirectName, splitDirectAddress, type NetEngineDirectJoin, type NetEngineStatus } from '../../../../shared/netEngine/local'
-import type { Whose } from '../../../../shared/people'
+import type { GivenAccess } from '../../../../shared/access'
 import { useDaemonCall } from '../../devices/useDaemonCall'
 import { directJoinText } from '../directJoinText'
 
@@ -44,7 +44,7 @@ export function useDirectJoin(status: NetEngineStatus) {
     setError('')
     if (join?.error) setCleared(join.join)
   }
-  const connect = async (address: string, code: string, whose: Whose) => {
+  const connect = async (address: string, code: string, access: GivenAccess) => {
     clear()
     if (join?.error)
       void window.mousse.platformRequest.request('netEngine.join.direct.dismiss', { join: join.join }).catch(() => undefined)
@@ -53,7 +53,7 @@ export function useDirectJoin(status: NetEngineStatus) {
     const named = directAddress(address, '')
     const read = 'error' in named ? directAddress(address, USUAL_PORT) : named
     if ('error' in read) return setError(read.error)
-    const answer = await call<{ join: string }>('netEngine.join.direct', { address: read.address, code: typed, whose })
+    const answer = await call<{ join: string }>('netEngine.join.direct', { address: read.address, code: typed, access })
     if (answer) setStarted(answer.value.join)
   }
   return {

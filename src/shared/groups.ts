@@ -21,7 +21,10 @@ export type GroupSummary = {
   discovered?: true
   /** Why the Group cannot be read right now (a code). From the client it then has no more than its last known name. */
   unreachable?: string
+  /** The Space of a hosted Group: the same on its own row and on a discovered one. */
   spaceId?: string
+  /** On a discovered row, when this device joined that Space: the id of the Group. Its server refuses this device for now. */
+  joinedId?: string
   owned?: boolean
   epoch?: number
 }
@@ -56,8 +59,16 @@ export type GroupPage = Channel & {
     text: string
     botId?: string
     mentions?: string[]
+    /** One of the `clientMessageIds` asked about: the client matched this message to its own record of that send. */
+    clientMessageId?: string
   }[]
 }
+/**
+ * Sends of this window that may have arrived, at most `GROUP_SENT_IDS`. The Groups client alone compares them with the
+ * messages it reads, on this computer. A message without a name says nothing about them.
+ */
+type AskSent = { clientMessageIds?: string[] }
+export const GROUP_SENT_IDS = 64
 /** Reads the messages of a channel this computer kept from earlier reads (MMS only; the Group's client is not asked). */
 export const GROUP_CACHED = 'groups.cached'
 export type GroupCachedInput = Channel & { includeMeta?: true }
@@ -90,19 +101,79 @@ export function isGroupMessageText(value: unknown): value is string {
   )
 }
 
-export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: string[] }
+/**
+ * `createdAt` (Unix ms) makes a send recoverable (`groups.send.recoverable`): repeated unchanged, the client knows it
+ * again even after it lost its own record. It is there from the first attempt on, or never.
+ */
+export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: string[]; createdAt?: number }
+/** A send that is kept on this computer until it is confirmed. */
+export type KeptGroupSend = GroupSend & { createdAt: number }
 export type GroupReceipt = Channel & {
   clientMessageId: string
   messageId: string
   sequence: string
 }
+/** A message kept until it is confirmed. The names say where it was written once its Group is not listed any more. */
+type UnsentMessage = {
+  input: KeptGroupSend
+  myMemberId: string
+  groupName: string
+  channelName: string
+  /** The channel's newest sequence known when it was written. */
+  after?: string
+}
+/** `owner`: whose Groups these are, as `groupsOwner` said it. Another account's window is refused (`stale_revision`). */
+export type GroupSaveUnsent = UnsentMessage & { owner: string }
+/** `failed`: it waits for its owner to send it again or remove it. `maybe`: it may have arrived. */
+export type GroupUnsent = UnsentMessage & { order: number; state: 'queued' | 'failed'; maybe: boolean }
+/**
+ * `unwritten`: given up, but the disk still says it waits, so a restart would send it. The window has it kept (`mark`).
+ * `unreadable`: the IDs of messages that are kept but can't be read now, of whichever account.
+ */
+export type GroupUnsentList = { messages: (GroupUnsent & { unwritten?: true })[]; unreadable: string[] }
+/**
+ * The messages of this computer that no server confirmed yet (MMS only). `save` answers once the message is on disk,
+ * encrypted: `unprotected` without an OS vault, `storage_unavailable` when it could not be written.
+ */
+export type GroupUnsentCalls = {
+  'groups.unsent.save': [GroupSaveUnsent, { order: number }]
+  'groups.unsent.list': [{ owner: string }, GroupUnsentList]
+  'groups.unsent.send': [{ clientMessageId: string }, GroupReceipt]
+  'groups.unsent.mark': [{ clientMessageId: string; state: 'queued' | 'failed'; maybe: boolean }, { order: number }]
+  'groups.unsent.remove': [{ clientMessageId: string }, Record<string, never>]
+}
+export type GroupUnsentMethod = keyof GroupUnsentCalls
+/** Answers to a send that say nothing about the message itself: it is tried again. Any other one is a refusal. */
+export const GROUP_SEND_PASSING: ReadonlySet<unknown> = new Set([
+  undefined,
+  'offline',
+  'disconnected',
+  'timeout',
+  'busy',
+  'rate_limited',
+  'unavailable',
+  'uncertain',
+  'storage_unavailable',
+  'pass_required',
+  'pass_expired',
+  'pass_invalid'
+])
+/** Refused before the message was handed on: it cannot have arrived. */
+export const GROUP_SEND_NOT_TAKEN: ReadonlySet<unknown> = new Set(['busy', 'rate_limited'])
+export const GROUP_UNSENT_METHODS = [
+  'groups.unsent.save',
+  'groups.unsent.list',
+  'groups.unsent.send',
+  'groups.unsent.mark',
+  'groups.unsent.remove'
+] as const satisfies readonly GroupUnsentMethod[]
 export type GroupCalls = {
   // `chatUnavailable`: only hosted Groups are listed because the local chat client did not answer.
   // Plus keys can arrive after the window asked which methods the client offers.
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true; hostedInvites?: true }]
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
-  'groups.open': [Channel & { after?: string; includeMeta?: true }, GroupPage]
+  'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, GroupPage]
   'groups.send': [GroupSend, GroupReceipt]
 } & GroupEditCalls &
   GroupBotCalls &
@@ -163,7 +234,7 @@ export type GroupEditCalls = {
   ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
-  'groups.history': [Channel & { before: string; includeMeta?: true }, GroupPage]
+  'groups.history': [Channel & AskSent & { before: string; includeMeta?: true }, GroupPage]
   'groups.permissions': [PermissionsInput, Revision]
   // Group management (mousse-spaces #62, #63). A leave or delete revokes this device once it commits.
   'groups.retention': [Edit & { retentionDays: number }, Revision]
@@ -288,6 +359,8 @@ export type GroupCapability =
   | GroupMethod
   | typeof GROUP_WATCH
   | 'groups.messages.meta'
+  | 'groups.messages.sent'
+  | 'groups.send.recoverable'
 /** `shown`: the first channel is on screen. A server that can't watch them all then watches that one before others. */
 export type GroupWatchInput = Group & { channelIds: string[]; shown?: true }
 /** Channels without live updates, as the Group's server takes only 8 in a watch until it is updated. */

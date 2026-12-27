@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import { starterOfCaller } from '../protocol/threadVisibility'
 import { SecretBindingUnavailableError } from './SecretBindings'
 import { PastedKeyError, checkPastedKey, keepPastedKey, type PastedKeyHomes } from './keepPasted'

@@ -1,6 +1,6 @@
 /**
  * A computer that runs the threads (the target) and one other computer that calls it over the newer networking (the
- * caller). The target is a real profile with a dispatcher, stores and people of its own, on which a test
+ * caller). The target is a real profile with a dispatcher, stores and modes of its own, on which a test
  * registers the methods it is about; the caller is a real `EngineClient`, whose calls cross an in-memory link to the
  * target's `EngineHost`. The two are not paired: tests of two whole daemons use `linked` of `../routed/routerFixture`.
  */
@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { BridgeArtifacts } from '../../../../src/mms/bridge/artifacts'
 import { BridgeHub, type BridgeHubOptions } from '../../../../src/mms/bridge/hub'
-import { PersonAccess } from '../../../../src/mms/access/PersonAccess'
+import { AccessGate } from '../../../../src/mms/access/AccessGate'
 import { systemClock } from '../../../../src/mms/net/clock'
 import type { EngineCaller } from '../../../../src/mms/net/contracts'
 import { FileKeyStore, NetIdentityService } from '../../../../src/mms/net/identity'
@@ -18,14 +18,14 @@ import { FileBlobStore } from '../../../../src/mms/net/store/blobs'
 import { NetDatabase } from '../../../../src/mms/net/store/database'
 import { SqliteExecutionLedger } from '../../../../src/mms/net/store/executions'
 import { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
-import { SqlitePeople } from '../../../../src/mms/net/store/people'
+import { SqliteDeviceAccess } from '../../../../src/mms/net/store/deviceAccess'
 import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { DurableRpcDispatcher } from '../../../../src/mms/net/sync/rpcDispatcher'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost, type EngineHostPort } from '../../../../src/mms/netEngine/session/host'
 import { newId, type NodeId } from '../../../../src/shared/net'
 import { NetError } from '../../../../src/shared/net/errors'
-import { mine } from '../../../access/people'
+import { allow } from '../../../access/modes'
 import { fakeLink } from '../../../netEngine/fakeLink'
 
 export const resources: Array<() => void | Promise<void>> = []
@@ -56,8 +56,8 @@ export async function fixture() {
   await targetIdentity.bootstrapAuthority('Hub target')
   const targetStore = new SqliteStreamStore(targetDb),
     targetBlobs = new FileBlobStore(targetDb),
-    people = new SqlitePeople(targetDb),
-    access = new PersonAccess({ people, audit: new SqliteBridgeAudit(targetDb, systemClock) })
+    devices = new SqliteDeviceAccess(targetDb),
+    access = new AccessGate({ devices, audit: new SqliteBridgeAudit(targetDb, systemClock) })
   resources.push(
     () => targetStore.close(),
     () => targetBlobs.close()
@@ -65,7 +65,7 @@ export async function fixture() {
   /** Each computer's own id for the other, as a pairing gives them. */
   const callerNode = newId('node') as NodeId,
     targetNode = newId('node') as NodeId
-  mine(people, callerNode)
+  allow(devices, callerNode, 'full')
   /** The caller as the target's checks see it on each of its calls. */
   const caller: EngineCaller = {
     source: 'engine',
@@ -79,8 +79,8 @@ export async function fixture() {
     executions: new SqliteExecutionLedger(targetDb),
     identity: targetIdentity,
     clock: systemClock,
-    gate: (name, from) => access.gate(from.node, name, 'engine'),
-    authorizeEngine: (name, from) => access.check(from.node, name, 'engine')
+    gate: (name, from) => access.gate(from, name, 'engine'),
+    authorizeEngine: (name, from) => access.check(from, name, 'engine')
   })
   const targetArtifacts = new BridgeArtifacts({
     db: targetDb,
@@ -92,9 +92,9 @@ export async function fixture() {
     clock: systemClock
   })
   const port: Partial<EngineHostPort> = {
-    gate: (from, name) => access.gate(from.node, name, 'engine'),
-    allowed: (from) => ({ level: people.personOf(from.node).level, isMe: people.personOf(from.node).id === 'me' }),
-    check: (from, name) => access.check(from.node, name, 'engine'),
+    gate: (from, name) => access.gate(from, name, 'engine'),
+    level: (from) => access.of(from).level,
+    check: (from, name) => access.check(from, name, 'engine'),
     rpc: targetRpc,
     blobs: targetBlobs,
     now: () => Date.now(),
@@ -123,8 +123,9 @@ export async function fixture() {
     targetStore,
     targetBlobs,
     targetRpc,
-    /** Whose the caller is on the target: one of its owner's own. */
-    people,
+    /** What the caller may do on the target: Full. */
+    devices,
+    access,
     targetNode,
     callerNode,
     /** The caller's connection to the target now. */

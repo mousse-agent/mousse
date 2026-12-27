@@ -2,7 +2,7 @@ import { isRunning } from '../../shared/bridge/workRunning'
 import { AppError } from '../../shared/errors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import { isId, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
-import { isLevel, isProjectScope, isWhose } from '../../shared/people'
+import { isGivenAccess } from '../../shared/access'
 import {
   DEVICE_WAYS,
   DIRECT_ADDRESS_MAX,
@@ -24,15 +24,13 @@ const RUNNING_METHODS: ReadonlySet<NetEngineLocalMethod> = new Set([
   'netEngine.remove'
 ])
 
-/** Those that let a device in or join a computer, and say whose it is. */
-const WHOSE_METHODS: ReadonlySet<NetEngineLocalMethod> = new Set([
+/** Those that let a device in or join a computer, with what it may do here (`access`). */
+const ACCESS_TAKERS: ReadonlySet<NetEngineLocalMethod> = new Set([
   'netEngine.join',
   'netEngine.join.direct',
-  'netEngine.ssh.connect',
   'netEngine.approve',
   'netEngine.account.answer',
-  'netEngine.access.answer',
-  'netEngine.access.let'
+  'netEngine.access.answer'
 ])
 
 /** The string fields each method needs. */
@@ -76,7 +74,6 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.access.ask': ['node'],
   'netEngine.access.cancel': ['node'],
   'netEngine.access.answer': ['node', 'request'],
-  'netEngine.access.let': ['node'],
   'netEngine.versionNotice.claim': ['node'],
   'netEngine.accountPhoneNotice.claim': ['id'],
   'netEngine.account.answer': ['request', 'choice'],
@@ -179,13 +176,12 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} needs on`)
   if (method === 'netEngine.way.set' && fields.force !== undefined && typeof fields.force !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} takes force as true or false`)
-  if (method === 'netEngine.invite' && fields.whose !== undefined && (fields.kind !== 'link' || !isWhose(fields.whose)))
-    throw new DomainRpcError('bad_request', `${method} takes whose with kind "link"`)
-  if (WHOSE_METHODS.has(method) && fields.whose !== undefined && !isWhose(fields.whose))
-    throw new DomainRpcError('bad_request', `${method} takes whose as a person, or as a new one`)
+  if (method === 'netEngine.invite' && fields.access !== undefined && (fields.kind !== 'link' || !isGivenAccess(fields.access)))
+    throw new DomainRpcError('bad_request', `${method} takes access with kind "link"`)
+  if (ACCESS_TAKERS.has(method) && fields.access !== undefined && !isGivenAccess(fields.access))
+    throw new DomainRpcError('bad_request', `${method} takes access: a level (off, read or full), and projects with read`)
   if (method === 'netEngine.account.answer' && !['allow', 'not_now', 'block'].includes(String(fields.choice)))
     throw new DomainRpcError('bad_request', `${method} takes choice allow, not_now or block`)
-  // An account phone is let in at the level the owner saw: Allow always names it.
   // "Also allow on": the other computers' memberships (hex), only with allow, at most the 63 an approval names.
   if (
     method === 'netEngine.account.answer' &&
@@ -199,12 +195,6 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} needs on`)
   if (method === 'netEngine.access.answer' && typeof fields.yes !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs yes`)
-  // A level is for the person who has it already; somebody new comes with theirs.
-  if (method === 'netEngine.access.answer' && (fields.level !== undefined || fields.projects !== undefined)) {
-    if (!fields.yes || fields.whose !== undefined) throw new DomainRpcError('bad_request', `${method} takes level with yes, and without whose`)
-    if (!isLevel(fields.level)) throw new DomainRpcError('bad_request', `${method} takes level off, read or full`)
-    if (fields.projects !== undefined && !isProjectScope(fields.projects)) throw new DomainRpcError('bad_request', `${method} takes projects, or null for all`)
-  }
   if (method === 'netEngine.join' && fields.share !== undefined && !strings(fields.share))
     throw new DomainRpcError('bad_request', `${method} takes share as a list of addresses`)
   if (
@@ -278,7 +268,7 @@ export function registerNetEngineMethods(
               if (p.kind === 'direct') return await engine.pairing().inviteDirect(p.way)
               return await engine
                 .pairing()
-                .invite(engine.ownName(), p.kind === 'link' ? 'link' : undefined, p.way, p.whose)
+                .invite(engine.ownName(), p.kind === 'link' ? 'link' : undefined, p.way, p.access)
             }
             case 'netEngine.invite.cancel':
               // Revoke: Cancel in a dialog, or Revoke in Active invites.
@@ -292,14 +282,14 @@ export function registerNetEngineMethods(
             }
             case 'netEngine.approve':
               await engine.tellName()
-              await engine.pairing().approve(p.request, p.yes, p.whose)
+              await engine.pairing().approve(p.request, p.yes, p.access)
               return engine.status()
             case 'netEngine.join': {
               const row = await engine.join(p.ticket, {
                 share: p.share ?? [],
                 ...(p.arrival === 'link' ? { arrival: 'link' as const } : {}),
                 confirmed: p.confirmed,
-                whose: p.whose
+                access: p.access
               })
               return { node: row.localId, status: engine.status() }
             }
@@ -321,7 +311,7 @@ export function registerNetEngineMethods(
               await engine.pairing().submitCode(p.invitation, p.code)
               return engine.status()
             case 'netEngine.join.direct':
-              return { join: await engine.joinDirect(p.address, p.code, p.whose) }
+              return { join: await engine.joinDirect(p.address, p.code, p.access) }
             case 'netEngine.join.direct.cancel':
               await engine.pairing().cancelDirect(p.join)
               return engine.status()
@@ -441,7 +431,6 @@ export function registerNetEngineMethods(
                 target: p.target,
                 host: p.host,
                 user: text(p.user) ?? '',
-                whose: p.whose,
                 // The owner picks a profile or names a new one: none is ever made unasked.
                 ...sshProfileChoice(p)
               })
@@ -471,11 +460,7 @@ export function registerNetEngineMethods(
               engine.access().cancel(p.node)
               return engine.status()
             case 'netEngine.access.answer':
-              await engine.access().answer(p.node, p.request, p.yes, p.whose, p.level && { level: p.level, projects: p.projects })
-              return engine.status()
-            case 'netEngine.access.let':
-              engine.refuseCutOff(p.node)
-              await engine.access().let(p.node, p.whose)
+              await engine.access().answer(p.node, p.request, p.yes, p.access)
               return engine.status()
             case 'netEngine.keyNotice.dismiss':
               engine.dismissKeyNotice()
@@ -484,7 +469,7 @@ export function registerNetEngineMethods(
               await engine.plus.account.answer(
                 p.request,
                 p.choice,
-                p.choice === 'allow' ? p.whose : undefined,
+                p.choice === 'allow' ? p.access : undefined,
                 p.choice === 'allow' ? p.computers : undefined
               )
               return engine.status()

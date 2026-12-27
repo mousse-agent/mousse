@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetService } from '../../../../src/mms/net/NetService'
 import { forbiddenReason, newId, type NodeId } from '../../../../src/shared/net'
 import { routedVersions } from '../../../../src/shared/bridge/routed'
-import { letThem, mine } from '../../../access/people'
+import { allow } from '../../../access/modes'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -42,8 +42,7 @@ async function authority() {
       () => expect(device.status().peers).toContainEqual({ node: self.node, state: 'open' }),
       { timeout: 10_000 }
     )
-    // One of the owner's own.
-    mine(a.runtime().people, joined.node)
+    allow(a.runtime().devices, joined.node, 'full')
     return { net: device, node: joined.node }
   }
   return { a, self, join }
@@ -112,20 +111,20 @@ describe('who may call a routed method', () => {
     expect(await refusedWith(call(phone.net, a, WRITE, 'w-1'))).toBe('capability')
   }, 60_000)
 
-  it('is refused to somebody who is Off, the result of an earlier call too, and answered once they have Full', async () => {
+  it('is refused to a device that is Off, the result of an earlier call too, and answered once it has Full', async () => {
     const { a, join } = await authority()
     registerRows(a)
-    const { people } = a.runtime()
+    const { devices } = a.runtime()
     const laptop = await join(await inviteText(a), 'laptop')
     const written = newId('rpc')
     expect(await call(laptop.net, a, WRITE, 'w-1', written)).toEqual({ writes: 1 })
-    letThem(people, laptop.node, 'off')
+    allow(devices, laptop.node, 'off')
     expect(await refusedWith(call(laptop.net, a, READ))).toBe('off')
     expect(await refusedWith(laptop.net.session(a.runtime().identity.self()!.node).rpcResult(written, { deadlineMs: 5000 }))).toBe('off')
-    letThem(people, laptop.node, 'read')
+    allow(devices, laptop.node, 'read')
     expect(await call(laptop.net, a, READ)).toEqual({ row: 'read' })
     for (const [method, idem] of [[TERMINAL], [WRITE, 'w-2']] as const) expect(await refusedWith(call(laptop.net, a, method, idem)), method).toBe('read_only')
-    letThem(people, laptop.node, 'full')
+    allow(devices, laptop.node, 'full')
     expect(await call(laptop.net, a, TERMINAL)).toEqual({ row: 'terminal' })
   }, 60_000)
 
@@ -178,10 +177,10 @@ describe('who may call a routed method', () => {
           { id: newId('rpc'), ...(idem ? { idem } : {}), deadlineMs: 5000 }
         )
     // The same checks as any routed method.
-    const { people } = a.runtime()
-    letThem(people, laptop.node, 'read')
+    const { devices } = a.runtime()
+    allow(devices, laptop.node, 'read')
     expect(await refusedWith(send(1))).toBe('read_only')
-    letThem(people, laptop.node, 'full')
+    allow(devices, laptop.node, 'full')
     const ledger = () =>
       Number(
         a.runtime().db.database.prepare('SELECT count(*) AS n FROM net_executions').get()!.n
@@ -194,7 +193,7 @@ describe('who may call a routed method', () => {
     // A key would suggest a ledger that is not there.
     await expect(send(4, 'a-key')).rejects.toMatchObject({ code: 'bad_request' })
     // Off refuses it like any other.
-    letThem(people, laptop.node, 'off')
+    allow(devices, laptop.node, 'off')
     expect(await refusedWith(send(5))).toBe('off')
     expect(applied).toEqual([1, 2, 3])
 

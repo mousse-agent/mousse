@@ -4,7 +4,7 @@
  * (`access.changed`) says when to ask again.
  */
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { letThem, peopleOf } from '../access/people'
+import { allow, modesOf } from '../access/modes'
 import { eventually, pairProfiles, type Pair } from './checks/harness'
 
 let pair: Pair
@@ -39,14 +39,14 @@ afterAll(() => pair?.close(), 60_000)
 
 it.each(['full', 'read'] as const)('goes on by itself once the device is Off and then %s', async (level) => {
   const before = connection()
-  letThem(peopleOf(pair.owner), pair.callerOnOwner, 'off')
+  allow(modesOf(pair.owner), pair.callerOnOwner, 'off')
   await eventually(() => expect(listed()).toBe('not shared'))
   const from = pair.events.length
   say(`while off, ${level}`)
   await new Promise((resolve) => setTimeout(resolve, 200))
   expect(shown(from)).not.toContain('Text of')
 
-  letThem(peopleOf(pair.owner), pair.callerOnOwner, level)
+  allow(modesOf(pair.owner), pair.callerOnOwner, level)
   await eventually(() => {
     expect(listed()).toBe('shared')
     expect(shown(from)).toContain(`Text of while off, ${level}`)

@@ -6,7 +6,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { Channel } from '../../src/mms/netEngine/session/transport'
 import { newId, type NodeId } from '../../src/shared/net'
-import { personHere } from '../access/people'
+import { allow, modeHere } from '../access/modes'
 import { Fabric, REAL_HELPER, approveAll, eventually, rowFor, type Computer } from './checks/harness'
 
 const limits = vi.hoisted(() => {
@@ -103,8 +103,8 @@ describe('asking for the other direction of a one-way pairing', () => {
       caller = await computer(fabric, 'ask-caller')
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
     const there = () => device(owner, callerOnOwner)?.access.there
-    await eventually(() => expect(there()).toEqual({ kind: 'level', level: 'off', isMe: false, raise: ['read', 'full'], ask: { state: 'none' } }))
-    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'off', change: 'now' })
+    await eventually(() => expect(there()).toEqual({ kind: 'level', level: 'off', raise: ['read', 'full'], ask: { state: 'none' } }))
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ fresh: true, level: 'off', change: 'now' })
 
     await owner.dispatch('netEngine.access.ask', { node: callerOnOwner, level: 'full' }, true)
     expect(there()?.ask).toEqual({ state: 'waiting', level: 'full' })
@@ -118,11 +118,11 @@ describe('asking for the other direction of a one-way pairing', () => {
     // Nothing is granted by the request itself.
     if (!REAL_HELPER) expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(false)
 
-    // Whose the device was here when the helper was asked to grant.
+    // What the device could do here when the helper was asked to grant.
     let atGrant: unknown
     const request = caller.engine.request.bind(caller.engine)
     caller.engine.request = ((op: string, ...rest: unknown[]) => {
-      if (op === 'grant.add_connected') atGrant = personHere(caller, ownerOnCaller)
+      if (op === 'grant.add_connected') atGrant = modeHere(caller, ownerOnCaller)
       return (request as (...args: unknown[]) => Promise<Record<string, unknown>>)(op, ...rest)
     }) as typeof caller.engine.request
     // Every connection the owner asks its helper to dial from here on.
@@ -131,13 +131,13 @@ describe('asking for the other direction of a one-way pairing', () => {
       .channel
     const toHelper = channel.request.bind(channel)
     channel.request = (op, ...rest) => (op === 'dial' && dials.push(rest[0]), toHelper(op, ...rest))
-    const kim = { name: 'Kim', level: 'read' }
+    const read = { level: 'read' }
     await caller.dispatch(
       'netEngine.access.answer',
-      { node: ownerOnCaller, request: ask.request, yes: true, whose: kim },
+      { node: ownerOnCaller, request: ask.request, yes: true, access: read },
       true
     )
-    expect(atGrant).toMatchObject(kim)
+    expect(atGrant).toMatchObject(read)
     if (!REAL_HELPER) {
       const [granted] = sent(caller, 'grant.add_connected')
       expect(Object.keys(granted!).sort()).toEqual(['conn', 'id', 'name', 'op', 'role'])
@@ -156,8 +156,8 @@ describe('asking for the other direction of a one-way pairing', () => {
       expect(device(caller, ownerOnCaller)?.direction).toBeUndefined()
       expect(owner.mms.netEngine.online(callerOnOwner)).toBe(true)
       // It asked for more than it got: that is answered, and it can ask again.
-      expect(there()).toEqual({ kind: 'level', level: 'read', isMe: false, raise: ['full'], ask: { state: 'none' } })
-      expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'read', change: 'now', person: personHere(caller, ownerOnCaller).id })
+      expect(there()).toEqual({ kind: 'level', level: 'read', raise: ['full'], ask: { state: 'none' } })
+      expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'read', change: 'now' })
     })
     expect(await accessThere(owner, callerOnOwner)).toMatchObject({ level: 'read' })
     expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ level: 'full' })
@@ -184,7 +184,7 @@ describe('asking for the other direction of a one-way pairing', () => {
   }
 
   const allow = (on: Computer, ask: { node: NodeId; request: string }) =>
-    on.dispatch('netEngine.access.answer', { node: ask.node, request: ask.request, yes: true, whose: 'me' }, true)
+    on.dispatch('netEngine.access.answer', { node: ask.node, request: ask.request, yes: true, access: { level: 'full' } }, true)
 
   it('asks again on the next exchange when the request went with the one it was sent on', async () => {
     const owner = await computer(fabric, 'lost-owner'),
@@ -234,16 +234,16 @@ describe('asking for the other direction of a one-way pairing', () => {
     await eventually(() => expect(owner.mms.netEngine.online(callerOnOwner)).toBe(true))
   }, 60_000)
 
-  it('saves whose it is before the grant and writes the row after a stop in between', async () => {
+  it('saves the mode before the grant and writes the row after a stop in between', async () => {
     const owner = await computer(fabric, 'stop-owner'),
       caller = await computer(fabric, 'stop-caller')
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
-    await eventually(() => expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'off', change: 'now' }))
-    const kim = { name: 'Kim', level: 'read' }
+    await eventually(() => expect(device(caller, ownerOnCaller)?.access.here).toEqual({ fresh: true, level: 'off', change: 'now' }))
+    const read = { level: 'read' }
     // The helper's first save fails: the grant is in effect and the repeat saves it.
     fabric.network.storeFailing.set(caller.endpoint, 1)
     const stopped = crashOnce(caller, 'let-in')
-    await expect(caller.dispatch('netEngine.access.let', { node: ownerOnCaller, whose: kim }, true)).rejects.toBeDefined()
+    await expect(caller.dispatch('deviceAccess.set', { device: ownerOnCaller, level: 'read' }, true)).rejects.toBeDefined()
     expect(stopped()).toBe(true)
     expect(sent(caller, 'grant.add_connected')).toHaveLength(2)
     expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(true)
@@ -253,7 +253,7 @@ describe('asking for the other direction of a one-way pairing', () => {
     await fabric.restartEngine(caller)
     await eventually(() => expect(rowFor(caller, owner)?.grant).not.toBe(''))
     expect(rowFor(caller, owner)?.ways).toBeUndefined()
-    expect(personHere(caller, ownerOnCaller)).toMatchObject(kim)
+    expect(modeHere(caller, ownerOnCaller)).toMatchObject(read)
     await fabric.connect(caller, ownerOnCaller)
     await eventually(() => expect(owner.mms.netEngine.status().devices.find((row) => row.node === callerOnOwner)).toBeDefined())
     // The owner hears it was let in, and is served under the level saved first.
@@ -270,11 +270,11 @@ describe('asking for the other direction of a one-way pairing', () => {
     ownerAccess.features = () => ['one-way']
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller, { exchange: false })
     await sleep(300)
-    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'off', change: 'offline' })
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ fresh: true, level: 'off', change: 'offline' })
     expect(() => openExchange(caller, ownerOnCaller)).toThrow()
     expect(() => openExchange(owner, callerOnOwner)).toThrow()
     await expect(
-      caller.dispatch('netEngine.access.let', { node: ownerOnCaller, whose: 'me' }, true)
+      caller.dispatch('deviceAccess.set', { device: ownerOnCaller, level: 'full' }, true)
     ).rejects.toThrow()
     expect(sent(caller, 'grant.add_connected')).toEqual([])
 

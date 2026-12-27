@@ -620,9 +620,9 @@ describe('a change that answers after the thread changed', () => {
   })
 
   it('says who sent a message that waits, as a sent one does', async () => {
-    await show([queued('theirs', 'From Sam'), queued('mine', 'Mine')])
-    act(() => root.render(createElement(ComposerNoticeProvider, null, createElement(Chat, { senders: { theirs: { device: "Sam's laptop", person: 'Sam' } } }))))
-    expect(rows().map((item) => item.querySelector('.chat-user-sent-from')?.textContent)).toEqual(['from Sam', undefined])
+    await show([queued('theirs', 'Sent there'), queued('here', 'Sent here')])
+    act(() => root.render(createElement(ComposerNoticeProvider, null, createElement(Chat, { senders: { theirs: { device: 'Travel laptop' } } }))))
+    expect(rows().map((item) => item.querySelector('.chat-user-sent-from')?.textContent)).toEqual(['from Travel laptop', undefined])
   })
 
   it('keeps an unsaved edit open with its draft across a switch to another thread and back', async () => {

@@ -944,7 +944,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   // Deterministic agent-elements adapter: sorted transcript -> UIMessage[]
   // No custom coalesce/grouping — MessageList handles turn grouping internally with stable keys.
-  // A message sent on another device says whose it is, or which of mine.
+  // A message sent on another device says which one.
   const userMessages = useMemo(() => messages.reduce((count, message) => count + (message.role === 'user' && (message.turnId || message.steered) ? 1 : 0), 0), [messages])
   // One that waits says it too, by whoever edited it last.
   const waiting = [...queue.items, ...queue.steers]
@@ -1865,7 +1865,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const resendBusy = turnBusy
   // An approval request waits (read at the click; set below once the requests are known).
   const approvalWaitingNow = useRef(false)
-  const watchOnly = isWatchOnlyThread(activeThread) || Boolean(cannotWrite)
+  const readOnlyThere = Boolean(cannotWrite)
+  const watchOnly = isWatchOnlyThread(activeThread) || readOnlyThere
   // Direct reviews fork this thread after a finished turn: only a local agent thread of this window's own pane, not a
   // new chat, an incognito chat, a bot's thread or one only watched (`reviewEligible`).
   // A reply that is not the running turn's (any reply, with none running): `hasFinishedReply`.
@@ -1881,6 +1882,19 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   })
   const turnActions = useMemo<TurnActions | null>(() => {
     if (!activeThreadId) return null
+    // A reply's quote of an older message of a long thread loads the pages before the loaded ones, one at a time.
+    // The thread pane's store keeps no pages of its own.
+    const reading: TurnActions = pane === useAppStore ? {
+      loadEarlier: async () => {
+        const state = useAppStore.getState()
+        const earlier = state.activeThreadId === activeThreadId ? state.earlierByThread[activeThreadId] : undefined
+        if (!earlier) return false
+        await loadEarlierPage(activeThreadId, earlier.before)
+        return true
+      }
+    } : {}
+    // All else changes the thread where it is: on a computer that doesn't let this one, none of it is offered.
+    if (readOnlyThere) return reading
     const actions = createTurnActions({
       // Read at use: depending on the transcript would rebuild this on every streamed token.
       prompt: (promptId) => {
@@ -1957,6 +1971,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
     })
     return {
+      ...reading,
       ...actions,
       stopCompaction: () => void window.mousse.threads.stopCompaction(activeThreadId).catch(() => undefined),
       ...(rollback ? { rollback } : {}),
@@ -1978,19 +1993,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           setReplyFocusKey((count) => count + 1)
         }
       } satisfies Pick<TurnActions, 'reviewWith'> : {}),
-      // A reply's quote of an older message of a long thread loads the pages before the loaded ones, one at a time.
-      // The thread pane's store keeps no pages of its own.
-      ...(pane === useAppStore ? {
-        loadEarlier: async () => {
-          const state = useAppStore.getState()
-          const earlier = state.activeThreadId === activeThreadId ? state.earlierByThread[activeThreadId] : undefined
-          if (!earlier) return false
-          await loadEarlierPage(activeThreadId, earlier.before)
-          return true
-        }
-      } : {})
     }
-  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback, watchOnly, reviewOn, pane, profileId, flushComposerDraft, onQueueDraftToComposer])
+  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback, watchOnly, readOnlyThere, reviewOn, pane, profileId, flushComposerDraft, onQueueDraftToComposer])
 
   // Compact now (the composer's chip, the context popover): it starts at once and runs while the person types.
   // Until the daemon's compaction row arrives, and while the request is out, the chip reads Compacting….
@@ -3212,7 +3216,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <ReconnectingSendNotice waiting={shownReconnectingSends.length > 0} onCancel={() => shownReconnectingSends.forEach((entry) => entry.cancel())} />
         <ApprovalNotice
           request={approvalRequest}
-          from={approvalRequest?.runId ? turnSenders?.[approvalRequest.runId]?.person : undefined}
+          from={approvalRequest?.runId ? turnSenders?.[approvalRequest.runId]?.device : undefined}
           composerHasText={composerHasContent}
           placed={approvalPlaced}
           isShown={() => !inputAreaRef.current?.closest('[inert]')}

@@ -322,7 +322,7 @@ export class ExtensionInstallerService {
         manifest,
         ignoredContributions,
         approvedAuthority: resolved.artifact.effectiveAuthority,
-        threadPolicy: 'all',
+        threadPolicy: this.keptThreadPolicy(manifest.id),
         autoUpdate: true,
         installedAt: now,
         updatedAt: now
@@ -472,7 +472,7 @@ export class ExtensionInstallerService {
           manifest,
           ignoredContributions: inspected.ignoredContributions,
           approvedAuthority: inspected.effectiveAuthority,
-          threadPolicy: current?.threadPolicy ?? 'all',
+          threadPolicy: current?.threadPolicy ?? this.keptThreadPolicy(manifest.id),
           autoUpdate: false,
           installedAt: current?.installedAt ?? now,
           updatedAt: now,
@@ -636,8 +636,12 @@ export class ExtensionInstallerService {
       if (request.removeData) {
         await this.hooks.deleteSessions?.(current.extensionId)
         this.hooks.forgetInBots?.(current.extensionId)
-        await this.store.removeExtensionData(current.extensionId)
+        // Before the data: that holds who may use which account, which must not go while an account is still saved.
         this.hooks.deleteSecrets?.(current.extensionId)
+        await this.store.removeExtensionData(current.extensionId)
+      } else {
+        // The accounts stay, so where threads may use them stays too (`keptThreadPolicy`).
+        await this.store.updateAccess(current.extensionId, (access) => ((access.threadPolicy ?? 'all') === current.threadPolicy ? access : { ...access, threadPolicy: current.threadPolicy }))
       }
       await this.store.publishRecord(current.extensionId, undefined)
       await this.hooks.reconcile?.('uninstalled', [current.extensionId])
@@ -679,6 +683,11 @@ export class ExtensionInstallerService {
   // -------------------------------------------------------------------------------------------------------------------
   // Lifecycle helpers
   // -------------------------------------------------------------------------------------------------------------------
+
+  /** The thread choice of an extension being installed: as it was when it was uninstalled without its data. */
+  private keptThreadPolicy(extensionId: string): InstalledExtensionRecord['threadPolicy'] {
+    return this.store.readAccess(extensionId).threadPolicy ?? 'all'
+  }
 
   private requireRecord(extensionId: string): InstalledExtensionRecord {
     assertExtensionId(extensionId)

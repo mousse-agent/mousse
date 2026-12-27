@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { SQLOutputValue } from 'node:sqlite'
-import { commonStarter, readStarter, type Starter } from '../../shared/accessByPerson'
+import { commonStarter, readStarter, type Starter } from '../../shared/access'
 import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
 import type { PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
@@ -77,14 +77,14 @@ import {
   type TransferType
 } from './types'
 
-/** Why text can't go into a running turn: somebody else started it (`RunStore.sharesRun`). */
+/** Why text can't go into a running turn: it isn't known where one of them came from (`RunStore.sharesRun`). */
 const OTHER_STARTER = 'other_starter'
 
 export type RunCommand =
   | {
       kind: 'send'
       threadId: string
-      /** Who started it: whoever sent it, or for work a run makes, who started that run. */
+      /** The devices it came from: the one that sent it, or for work a run makes, those of that run. */
       starter: Starter
       clientRequestId: string
       source: string
@@ -1349,7 +1349,7 @@ un_time_limits). */
     }
     const run = store.createRun({
       threadId,
-      // Which run started the background work a restart cut off isn't recorded: it has a starter only where all runs have the same.
+      // Which run started the background work a restart cut off isn't recorded: it may be any of the thread's.
       starter: cutOff ? cutOff.starter : commonStarter(store.listRuns(threadId).map((entry) => entry.starter)),
       source: RESTART_SOURCE,
       clientRequestId: `restart:${continuationOf ?? `${threadId}:epoch:${epoch}`}`,
@@ -3062,7 +3062,7 @@ un_time_limits). */
           ...(command.prompt !== undefined ? { length: command.prompt.length } : {})
         })
       // An agent's message joins the running reply only when it may; otherwise it is the ordinary send it was before.
-      // Neither an agent's nor a person's goes into a turn somebody else started.
+      // Neither an agent's nor a person's goes into a turn of which it isn't known where it came from.
       const notJoined = command.steer && (!store.sharesRun(command.steer.runId, command.starter) ? OTHER_STARTER
         : command.agentJoin ? this.agentJoinRefusal(command.threadId, command.steer.runId, command.agentJoin) : undefined)
       const steer = notJoined ? undefined : command.steer

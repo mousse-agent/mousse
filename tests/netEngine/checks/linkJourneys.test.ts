@@ -8,7 +8,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
 import { linkState } from '../../../src/shared/netEngine/deviceState'
-import { own } from '../../access/people'
+import { allow, give } from '../../access/modes'
 import { approveAll, eventually as waitFor, inviteWay, REAL_HELPER, type Computer } from './harness'
 import { computer, fabricOf, sleep, stopsLettingIn } from '../linkStateKit'
 
@@ -82,11 +82,11 @@ describe('journeys of two computers', () => {
   it('is connected both ways on both computers within moments of Allow', async () => {
     const [a, b] = await Promise.all([computer(fabric, 'allow-a'), computer(fabric, 'allow-b')])
     const invite = await a!.dispatch('netEngine.invite', { way: inviteWay() }, true)
-    const joining = b!.dispatch('netEngine.join', { ticket: invite.uri, whose: 'me' }, true)
+    const joining = b!.dispatch('netEngine.join', { ticket: invite.uri, access: { level: 'full' } }, true)
     await eventually(() => expect(a!.mms.netEngine.status().approvals).toHaveLength(1))
-    await a!.dispatch('netEngine.approve', { request: a!.mms.netEngine.status().approvals[0]!.request, yes: true, whose: 'me' }, true)
+    await a!.dispatch('netEngine.approve', { request: a!.mms.netEngine.status().approvals[0]!.request, yes: true, access: { level: 'full' } }, true)
     const allowed = Date.now()
-    own(b!, ((await joining) as { node: NodeId }).node)
+    give(b!, ((await joining) as { node: NodeId }).node, 'full')
     const states = () => [a!, b!].map((on) => on.mms.netEngine.status().devices.map((row) => `${linkState(row).kind} ${row.direction ?? 'both'}`))
     await eventually(() => expect(states()).toEqual([['connected both'], ['connected both']]))
     // Under one `pairingRetryMs` (5 s): a last step that was cut off does not leave it half paired for that long.
@@ -166,8 +166,8 @@ describe('journeys of two computers', () => {
       const { a, b, bOnA, aOnB } = await paired(link ? 'late-l' : 'late-s')
       fabric.decide = (row) => (row.from === a.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
       await remove(a, bOnA)
-      const invite = await a.dispatch('netEngine.invite', { way: inviteWay(), ...(link ? { kind: 'link', whose: 'me' } : {}) }, true)
-      const joining = b.dispatch('netEngine.join', { ticket: invite.uri, ...(link ? { arrival: 'link' } : {}), whose: 'me' }, true) as Promise<unknown>
+      const invite = await a.dispatch('netEngine.invite', { way: inviteWay(), ...(link ? { kind: 'link', access: { level: 'full' } } : {}) }, true)
+      const joining = b.dispatch('netEngine.join', { ticket: invite.uri, ...(link ? { arrival: 'link' } : {}), access: { level: 'full' } }, true) as Promise<unknown>
       joining.catch(() => undefined)
       await eventually(() =>
         link
@@ -185,7 +185,7 @@ describe('journeys of two computers', () => {
           const { code } = a.mms.netEngine.pairing().inviteShare(invite.invitation)
           await b.dispatch('netEngine.join.code', { invitation: invite.invitation, code }, true)
         }
-        own(b, ((await joining) as { node: NodeId }).node)
+        give(b, ((await joining) as { node: NodeId }).node, 'full')
       } finally {
         stop()
       }
@@ -229,7 +229,7 @@ describe('journeys of two computers', () => {
     const invite = await a.dispatch('netEngine.invite', { way: 'tailnet' }, true)
     const stop = approveAll(a)
     try {
-      await b.dispatch('netEngine.join', { ticket: invite.uri, whose: { name: 'Lee', level: 'off' } }, true)
+      await b.dispatch('netEngine.join', { ticket: invite.uri, access: { level: 'off' } }, true)
     } finally {
       stop()
     }

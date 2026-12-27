@@ -1,35 +1,6 @@
 # Group channels in desktop Chats
 
-## Groups are hidden for now
-
-Groups stay out of sight until their first release is complete
-([the plan](plans/groups-where-teams-work.md), section 2). Nightly and stable builds don't have them. To see them,
-build with the switch on:
-
-```sh
-VITE_MOUSSE_GROUPS_PREVIEW=1 npm run dev                   # development, in this checkout's own home
-VITE_MOUSSE_GROUPS_PREVIEW=1 npm run dist:linux            # an app for the team; dist:win and dist:mac take it too
-```
-
-- Only `1` turns it on. It is an environment variable of the build, not of the running app, and not read from a `.env`
-  file. The phone app takes the same name.
-- One value is built into the app and the service (`scripts/groups-preview.mjs`, read as `GROUPS_PREVIEW` in
-  `src/shared/groupsPreview.ts`). Restart the service after changing it: a window and a service from different builds
-  don't agree.
-- Off, the Chats sidebar has no Groups, and Settings, its search and the bots' settings tools don't name the Group
-  notification setting. The changelog and "What's new" leave out what is about Groups. No window lists, reads or watches a Group, so there are no notifications either. The service
-  doesn't ask Plus for Groups.
-- Off, nothing saved is removed: Groups and half-made Groups are there again in a build with the switch on. Two things go on as before, on this computer only: kept messages are deleted when
-  their time is over, and signing out of Mousse ID takes that account's Groups off this computer.
-- A test sees what people get, so Groups are off in it. One that is about Groups in the window mocks
-  `src/shared/groupsPreview`, as `tests/renderer/groupsWorkspace.test.ts` does.
-
-`CHANGELOG.md` itself keeps every line, and a build with the switch on shows them all. Write the feature with a capital
-there ("a Group", "Groups"): that is how a line is known to be about it (`changeWithoutGroups` in
-`scripts/groups-preview.mjs`). A line that is also about something else needs its wording without Groups in that file, or
-it is left out whole.
-
-The rest of this page describes a build with the switch on.
+Groups are part of every desktop build: nothing turns them on or off.
 
 ## Opening a channel
 
@@ -131,8 +102,8 @@ loopback address still cannot issue a link.
 - **Refresh Groups** and switching channels keep unsent drafts in memory for
   the same window, profile, Group, member and channel. Losing access or posting
   rights clears the affected draft. Restoring access does not bring it back.
-- A sent message shows in the channel at once and leaves the composer free for the
-  next one. The outbox (`src/renderer/stores/groupOutbox.ts`) delivers each
+- A sent message shows in the channel, and leaves the composer, once this computer has
+  saved it ([Unsent messages](#unsent-messages)). The outbox (`src/renderer/stores/groupOutbox.ts`) delivers each
   channel's messages in order, one at a time, also after switching channels.
 - A small clock in the bubble's corner shows that a message is on its way, as in bot
   chats. It goes when the server confirms the message. When an attempt gets no clear
@@ -144,19 +115,70 @@ loopback address still cannot issue a link.
   same message again. **Remove** takes it off the screen and cannot retract one that
   arrived.
 - After a disconnect, a restart of the Group's client or an account change, nothing is
-  sent until the Groups were listed again. Messages for a channel that list leaves out
-  wait, and go out only if it is listed again in time. Each window has to list them itself.
+  sent until the Groups were listed again. Messages for a channel that the newest list leaves
+  out wait from that moment on, and go out only if it is listed again in time. Each window has to
+  list them itself.
+  Until then, and after they left or lost the Group, their writer finds them under **Unsent
+  messages** below the Groups, to copy or remove. They never move to another Group, nor to
+  a new membership in the same one.
   A message given up in a channel that is not open shows a notice.
-- The server's copy replaces the message by its ID from the receipt. Read back before
-  the receipt, it is matched by its text, sender and a later sequence than when it was
-  written, for display only: the message still counts as unconfirmed, and one that failed
-  is always shown.
-- The outbox is held in memory for this window and profile and is never written to
-  disk. Closing the window with a message still on its way asks once to close again;
-  closing then loses it. After a switch to another profile its messages wait in memory
-  until this window is back in the profile. After 30 seconds they need **Retry**.
+- The server's copy replaces a pending message by its message ID. If the receipt is lost,
+  the Groups client checks the messages it reads against the IDs it saved before sending.
+  A match confirms delivery even if the original send later times out. The same words
+  from the same person on another device stay separate.
+- A saved message outlives the window, the app and its service. A new window takes it over once the
+  Groups were listed, and sends it again with its first ID and time. It tries for about 30
+  seconds, counted from then: waiting for the list does not count. After that it needs **Retry**. One
+  that was refused or given up before is not sent again without it.
+- A message that was not saved (**Send anyway**, or an older Groups client) is held in memory for
+  this window, profile and account. After signing out or in as someone else it waits, unseen,
+  until that account is back. Closing the window with one still on its way asks once to close
+  again; closing then loses it. After a switch to another profile it waits in memory until this
+  window is back in the profile. 30 seconds after it was sent it needs **Retry**, and at once when
+  it was never known whose Groups these are.
 - The Group's client (mousse-spaces) keeps what it needs to answer a repeated ID with the
   first receipt, and none of the text ("What sending leaves on disk" below).
+
+### Unsent messages
+
+MMS keeps every message from before its first attempt until it is confirmed
+(`src/mms/groups/unsentMessages.ts`), when the Groups client can send a late message
+safely (`groups.send.recoverable`). With an older client messages stay in memory only.
+
+- Each is a file of its own in the profile's `groups/unsent` folder: the whole request (ID,
+  time, words, Group and channel), the membership, the account and the order. The OS vault encrypts it,
+  and it is written before the composer lets go of the words. That keeps it when a window, the app or
+  its service ends, however that happens. A power cut or a crash of the system can still take the
+  last changes: not every system lets Mousse see that a folder reached the disk.
+- A file is deleted only when the message was confirmed (a receipt, or the client found its
+  ID in the history it read) or its writer pressed **Remove**. Nothing expires. One account
+  can have 100 waiting; the next stays in the composer.
+- `id_conflict`, `access_denied` and other refusals confirm nothing. MMS keeps the message as
+  given up before the window hears of the refusal, so no restart sends it again: only **Retry**
+  does. After `access_denied` the rest of its channel waits until the channel can be read
+  again. When the disk does not take that a message was given up, the app says that it may be
+  sent after a restart, and closing the window asks first. The window tries again every 30 seconds
+  and with each list. When it closes, the next window is told (`unwritten`) and does the same. If the
+  service ends before the disk took it, the message counts as waiting and is sent again.
+- Only a window on this computer, in the same profile and with the same account's Groups,
+  is told of a message. After signing out or in as someone else it stays on the disk,
+  unmentioned, until that account is back. What was written before signing in belongs to
+  the signed-out state in the same way.
+- One window at a time has a message. When it closes, another open window goes on with it.
+  The messages of a channel go out in their order, whichever window has them. A later one
+  waits until every earlier one was confirmed, given up or removed; after about 30 seconds it
+  needs **Retry** itself. Other channels do not wait. A file that does not open can't hold
+  others back, as nothing says which channel it is for.
+- A file that does not open, because the keyring is locked or the file is damaged, stays
+  where it is. The app says so once and tries again whenever it lists the messages.
+- **Without an OS vault nothing is written.** That is so on Linux without a keyring, in an
+  unsigned Mac build and when the service runs outside Electron. The words stay in the
+  composer with a notice, and **Send anyway** sends them from memory. The app asks once per
+  window and account. When a write fails, or it is not known whose Groups these are, it asks
+  each time.
+- What was sent while it was not known whose Groups these are belongs to the account from
+  before if that one is back, also after a switch of profile, and to nobody otherwise: the app then
+  says that a message may not have been sent. After a lost connection such a message needs **Retry**.
 
 ## Bots in a Group
 
@@ -262,6 +284,9 @@ until Mousse restarts.
   send the same one again when Mousse repeats it with its text. Text an earlier version
   stored is wiped from its database when the client starts. If that fails the client does
   not start, and tries again the next time. No OS vault is needed for this.
+- Until a message is confirmed, its words are in a file that the OS vault encrypted
+  ([Unsent messages](#unsent-messages)). What the vault does and does not protect from is the
+  same as for received messages, above.
 - Copies elsewhere, such as backups, are not reached.
 
 ## Checking the integration

@@ -1,3 +1,4 @@
+import type { Starter } from '../../../shared/access'
 import type { NodeId } from '../../../shared/net'
 import { BOT_OUTBOX_METHOD, BOT_OUTBOX_OUTCOME_METHOD, type BotOutboxItem, type BotOutboxOutcome } from '../../../shared/bots/personal/botOutbox'
 import type { RemoteBotRow } from './RemoteBotRegistry'
@@ -21,7 +22,9 @@ function itemOf(value: unknown): BotOutboxItem | undefined {
   if (!isRecord(from) || typeof from.botId !== 'string' || typeof from.name !== 'string') return undefined
   if (value.kind === 'reply' && (typeof value.replyTo !== 'string' || typeof value.to !== 'string')) return undefined
   if (value.kind === 'thread_reply' && (typeof value.replyTo !== 'string' || typeof value.thread !== 'string')) return undefined
-  const base = { id: value.id, from: { botId: from.botId, name: from.name.slice(0, 120) }, text: value.text, at: value.at }
+  const { startedFrom } = value
+  if (startedFrom !== undefined && !(Array.isArray(startedFrom) && startedFrom.length <= 64 && startedFrom.every((name) => typeof name === 'string'))) return undefined
+  const base = { id: value.id, from: { botId: from.botId, name: from.name.slice(0, 120) }, text: value.text, at: value.at, ...(startedFrom ? { startedFrom } : {}) }
   if (value.kind === 'thread_reply') return { ...base, kind: 'thread_reply', replyTo: value.replyTo as string, thread: value.thread as string }
   return {
     ...base, kind: value.kind,
@@ -51,8 +54,10 @@ export class RemoteBotOutbox {
   constructor(private readonly options: {
     registry: { rows(): RemoteBotRow[]; onChange(listener: () => void): () => void }
     callBot(node: NodeId, method: string, params: Record<string, unknown>, options: { write: boolean; idem?: string; deadlineMs: number }): Promise<unknown>
+    /** The devices a message pulled from `node` came from; undefined when one of those it names has no Full here. */
+    starterOf(node: NodeId, startedFrom: readonly string[]): Starter | undefined
     /** Hands one pulled message to the bots here (`BotEngine.receiveOutboxItem`); undefined while they are not up. */
-    receive(input: { node: string; from: { botId: string; name: string }; item: BotOutboxItem }): Promise<{ state: BotOutboxOutcome; name?: string }> | undefined
+    receive(input: { node: string; from: { botId: string; name: string }; item: BotOutboxItem; starter: Starter }): Promise<{ state: BotOutboxOutcome; name?: string }> | undefined
     /**
      * Carries one that no bot here takes on to a bot this computer lists on a third computer (`BotCarrier`): a reply to a
      * route of this computer's, or a tag no bot here has. Undefined: nothing to carry. Throws while that computer is away.
@@ -104,7 +109,7 @@ export class RemoteBotOutbox {
     this.running.add(key)
     try {
       for (let pulls = 0; pulls < MAX_PULLS && !this.closed; pulls += 1) {
-        const page = await this.options.callBot(node, BOT_OUTBOX_METHOD, { botId }, { write: false, deadlineMs: CALL_DEADLINE_MS })
+        const page = await this.options.callBot(node, BOT_OUTBOX_METHOD, { botId, readsStarters: true }, { write: false, deadlineMs: CALL_DEADLINE_MS })
         const items = isRecord(page) && Array.isArray(page.items) ? page.items.map(itemOf).filter((item): item is BotOutboxItem => !!item) : []
         for (const item of items) {
           // Only the bot pulled from speaks: a message naming another sender is not taken.
@@ -113,13 +118,14 @@ export class RemoteBotOutbox {
           // An answer to a bot this computer carried a message from goes back the way it came, never to a bot here; and a
           // bot's message to a name follows the owner's tag this computer carried to a bot of that name elsewhere.
           const carried = Boolean(carrier && (item.kind === 'reply' ? carrier.isRoute(item.to) : item.kind === 'tag' && item.toName !== undefined && carrier.follows(node, item.from.botId, item.toName, item.messageId)))
-          const received = carried ? undefined : this.options.receive({ node, from: item.from, item })
-          if (!received && !carried) return
+          const starter = this.options.starterOf(node, item.startedFrom ?? [])
+          const received = carried || !starter ? undefined : this.options.receive({ node, from: item.from, item, starter })
+          if (starter && !received && !carried) return
           let outcome: { state: BotOutboxOutcome; name?: string }
           try {
-            outcome = received ? await received : { state: 'not_here' }
+            outcome = received ? await received : { state: starter ? 'not_here' : 'refused' }
             // No bot here takes it: a bot of a third computer this one lists may (`BotCarrier`).
-            if (carrier && (carried || (item.kind === 'tag' && outcome.state === 'not_here'))) outcome = (await carrier.carry({ node, from: item.from, item })) ?? (carried ? { state: 'refused' } : outcome)
+            if (carrier && starter && (carried || (item.kind === 'tag' && outcome.state === 'not_here'))) outcome = (await carrier.carry({ node, from: item.from, item, starter })) ?? (carried ? { state: 'refused' } : outcome)
           } catch {
             // Not taken now (a full queue, a store that can't be written, the other computer away): it stays waiting
             // there, tried again later.

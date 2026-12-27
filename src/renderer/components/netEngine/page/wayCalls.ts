@@ -1,6 +1,6 @@
 import type { WayStep } from '../../../../shared/bridge/remoteDevices'
 import { usableWays, type PairWay, type RemoteWay, type WayToAdd } from '../../../../shared/netEngine/pairWays'
-import { deviceOf } from '../../../lib/people'
+import { rowOf } from '../../../lib/access'
 import type { DeviceView } from './deviceView'
 import type { PageApi, PageCall } from './pageApi'
 
@@ -14,14 +14,14 @@ type OneWay = Pick<PairWay | WayToAdd, 'way'> & Partial<Pick<PairWay, 'key' | 'a
  * page names a route by its key. Another computer's page names only the kind of way, and offers nothing that could cut a
  * device off from afar: not the last way, and no way of this computer itself (`DevicesHost.change` refuses both).
  */
-export function wayCall(page: Pick<PageApi, 'place' | 'can' | 'people'>, view: DeviceView, step: WayStep, one?: OneWay): PageCall | undefined {
+export function wayCall(page: Pick<PageApi, 'place' | 'can' | 'access'>, view: DeviceView, step: WayStep, one?: OneWay): PageCall | undefined {
   const { node } = view
   if (!changesWays(page) || (step === 'off' && one?.always)) return undefined
   if (page.place.node) {
     if (step === 'use' && !one?.pick) return undefined
     if (step === 'retry' && view.state?.kind === 'pairing') return undefined
     const another = usableWays(view.ways).some(({ way }) => way !== one?.way)
-    if (step === 'off' && (!another || deviceOf(page.people, [node, ...view.others])?.caller)) return undefined
+    if (step === 'off' && (!another || rowOf(page.access, [node, ...view.others])?.caller)) return undefined
     return { method: 'devices.way', params: { node: page.place.node, device: node, do: step, ...(one ? { way: one.way } : {}) } }
   }
   if (step === 'retry') return { method: 'netEngine.retry', params: { node } }

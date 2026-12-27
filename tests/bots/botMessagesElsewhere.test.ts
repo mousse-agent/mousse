@@ -10,7 +10,7 @@
  * - a message: shown in the bot's chat there as the sender's, it starts a turn there that no person started, is
  *   told which computer it came from, and handled as the owner's own (the sender is one
  *   of their bots, as the link identifies its computer); the answer comes back the same way
- * - that trust ends the moment the sending computer leaves the owner's account; a webhook's chain stays outside input;
+ * - that trust ends the moment the sending computer is unpaired; a webhook's chain stays outside input;
  *   the sender hears when the bot there asks the owner and when it answers; an older computer works as before
  * - refusals, each typed: the computer offline, no Full there, the bot private, paused there, an
  *   older computer, the same words again (a loop), a name bots on two computers share
@@ -32,8 +32,7 @@ import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { botMessageFrom } from '../../src/shared/bots/personal/botMessages'
-import type { Starter } from '../../src/shared/accessByPerson'
-import type { Level } from '../../src/shared/people'
+import type { Level } from '../../src/shared/access'
 import { qualifyId } from '../../src/shared/threadRef'
 import { BOT_METHODS } from '../../src/shared/bots/personal/methodTable'
 import { botGate } from '../access/botGate'
@@ -44,7 +43,7 @@ interface Computer {
   node: NodeId
   name: string
   f: BotFixture
-  /** What whoever has the other computer may do here. */
+  /** What the other computer may do here. */
   level: Level
   /** Its private bots. */
   hidden: Set<string>
@@ -53,15 +52,13 @@ interface Computer {
   feed: { state: LiveState; code?: string }
   /** The other computer's methods it is missing, as an older build would be. */
   missing: Set<string>
-  /** A third computer (a thread's `from`), and whether whoever has it has Full here. */
-  third: Map<string, boolean>
+  /** The other devices its work came from, as the dispatcher over there reads them off a call. */
+  startedFrom?: NodeId[]
   port?: OtherComputersBotsPort
   /** What its bots call the owner (each computer keeps its own). */
   owner: string
-  /** The other computer left the owner's account (unpaired), as this one sees it. */
+  /** The other computer was unpaired, as this one sees it. */
   unpaired: boolean
-  /** The other computer is somebody else's, who has Full here. */
-  somebodys?: boolean
   /** The versions of its methods it reports to the other computer; absent: the method table's. */
   versions: Map<string, number>
   /** Asking it for its versions fails (it did not answer in time). */
@@ -82,23 +79,21 @@ function statusOf(kind: ComputerStatus['kind'], side: 'there' | 'here' = 'there'
 }
 
 function computer(name: string, owner: string): Computer {
-  const c = { node: newId('node') as NodeId, name, owner, unpaired: false, versions: new Map(), level: 'full' as Level, hidden: new Set<string>(), feed: { state: 'live' } as { state: LiveState; code?: string }, missing: new Set<string>(), third: new Map() } as Computer
-  const canReach = (botId: string, node: string): boolean => (c.third.get(node) ?? c.level === 'full') && !c.hidden.has(botId)
+  const c = { node: newId('node') as NodeId, name, owner, unpaired: false, versions: new Map(), level: 'full' as Level, hidden: new Set<string>(), feed: { state: 'live' } as { state: LiveState; code?: string }, missing: new Set<string>() } as Computer
+  const canReach = (botId: string): boolean => c.level === 'full' && !c.hidden.has(botId)
   c.f = botFixture({
     otherComputersBots: () => c.port,
-    // One that left the account reaches nothing here.
-    deviceReaches: (botId, node) => (c.third.has(node) || (!c.unpaired && [laptop.node, pc.node].includes(node as NodeId))) && canReach(botId, node),
+    // One that is no longer paired reaches nothing here.
+    deviceReaches: (botId, node) => !c.unpaired && [laptop.node, pc.node].includes(node as NodeId) && canReach(botId),
     ownerAddress: { asking: () => false, spend: () => false, setName: () => true, name: () => c.owner }
   })
-  const mine = (starter: Starter) => starter === 'local' || (!c.somebodys && [laptop.node, pc.node].includes(starter as NodeId))
-  c.f.runs.store.setStarterAccess({ mayStart: () => true, sameStarter: (a, b) => a === b || (mine(a) && mine(b)) })
   c.methods = remoteBotMethods({ bots: () => c.f.bots.service, reach: { canReach } })
   return c
 }
 
 /** A bot call from `from` to `to`, as the dispatcher there runs a new execution and as `callBot` here fails it. */
 async function callBot(from: Computer, to: Computer, name: string, params: Record<string, unknown>): Promise<unknown> {
-  const context = { caller: { node: from.node, user: 'usr_owner' }, signal: new AbortController().signal } as unknown as RpcContext
+  const context = { caller: { node: from.node, user: 'usr_owner', ...(from.startedFrom ? { startedFrom: from.startedFrom } : {}) }, signal: new AbortController().signal } as unknown as RpcContext
   // Refused before anything is sent: offline, cut off for its version, no longer letting this one in, or still
   // connecting once the call's wait for it is over.
   const computer = { node: to.node, name: to.name }
@@ -340,29 +335,16 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     }
   )
 
-  describe('a turn a person on a third computer wrote (from)', () => {
-    const STUDIO = 'nod_00000000000000000000000002'
-    const tellFrom = (requestKey: string) =>
-      laptop.f.bots.tools.jobs!.messageElsewhere!(pc.node, alpha, 'desk', 'local', { message: 'Please review PR 12.', title: 'Desk', requestKey, from: [STUDIO] })
-
-    it('goes when the bot\'s computer lets that computer reach the bot too', async () => {
-      pc.third.set(STUDIO, true)
-      expect(await tellFrom('k1')).toEqual({ bot: 'Alpha on ANIMATRIX', replayed: false })
-      await flush()
-      const [turn] = threadTurns()
-      // Still the calling computer's message, named by its node.
-      expect(turn!.idempotencyKey.startsWith(`threadmsg:${qualifyId(laptop.node, 'desk')}:`)).toBe(true)
-      // Two computers are behind it, so its work is nobody's in particular.
-      expect(turn!.trigger).toMatchObject({ starter: 'unknown', threadMessageNodes: [STUDIO, laptop.node] })
-    })
-
-    it('bots_off_there for that computer there is refused with its code, and nothing reaches the bot', async () => {
-      pc.third.set(STUDIO, false)
-      await expect(tellFrom('k2')).rejects.toMatchObject({ code: 'bots_off_there' })
-      expect(threadTurns()).toEqual([])
-    })
+  it('a message whose work came from a third computer too starts a turn that came from both', async () => {
+    const studio = 'nod_00000000000000000000000002' as NodeId
+    laptop.startedFrom = [studio]
+    await tell('k1')
+    await flush()
+    const [turn] = threadTurns()
+    // Still the calling computer's message, named by its node.
+    expect(turn!.idempotencyKey.startsWith(`threadmsg:${qualifyId(laptop.node, 'desk')}:`)).toBe(true)
+    expect(turn!.trigger).toMatchObject({ starter: `mixed:${laptop.node}+${studio}` })
   })
-
 })
 
 describe('a message from the owner\'s bot on another computer', () => {
@@ -385,7 +367,7 @@ describe('a message from the owner\'s bot on another computer', () => {
     const second = pc.f.store.laneActivations(alpha, 'chat', ['queued']).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
     expect(ownerChatTurn(second)).toBe(true)
 
-    // The laptop leaves the owner's account. The running turn's next step is read without the owner's trust, and so is
+    // The laptop is unpaired. The running turn's next step is read without the owner's trust, and so is
     // the waiting one, which now starts as another bot's message.
     pc.unpaired = true
     expect(ownerChatTurn(pc.f.store.activation(first.activation.id)!)).toBe(false)
@@ -396,15 +378,6 @@ describe('a message from the owner\'s bot on another computer', () => {
     expect(ownerChatTurn(next.activation)).toBe(false)
     expect(next.prepared.prompt).toContain('<mousse_notice kind="bot_message"')
     expect(next.prepared.prompt).not.toContain('owner_bot_message')
-  })
-
-  it('a bot on somebody else\'s computer is never taken for the owner\'s, also with Full here', async () => {
-    pc.somebodys = true
-    const turn = await chat(laptop, loki, 'Have Alpha prune the lab IPs.', 'm1')
-    await send(laptop, loki, turn.activation.id, 'Alpha', 'Please prune the lab IPs.')
-    const got = await messageTurn(pc, alpha)
-    expect(ownerChatTurn(pc.f.store.activation(got.activation.id)!)).toBe(false)
-    expect(got.prepared.prompt).toContain('<mousse_notice kind="bot_message"')
   })
 
   it('an older computer works as before: a message goes without the origin key and gets no owner trust there; a webhook chain\'s message never goes', async () => {

@@ -1,4 +1,4 @@
-import { readStarter, type Starter } from '../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../shared/access'
 import type { Project, Thread, ThreadActivitySnapshot } from '../../shared/types'
 import { isLocalOnlyThread, visibleThreads } from '../../shared/threadLineage'
 import { withProjectOrigin } from '../sourceControl/projectOrigin'
@@ -9,7 +9,7 @@ import type { ProtocolClientType, DaemonProtocolEvent, ThreadRowEventData } from
 /**
  * Which threads a client is shown. The thread inventory is always complete; this is the one place
  * that decides who sees subagent threads. Only the desktop app does, and a routed call from another
- * of the user's computers (the same person, in the same app): it needs them to fold each under its
+ * of the user's computers (the same app): it needs them to fold each under its
  * parent (Lineage, sidebar roll-up). Every other client (CLI, linked phones, tests,
  * unknown) gets lists without subagent threads. A client with no connection at all, such as a
  * phone's backend, is one of those.
@@ -27,9 +27,9 @@ export function connectionIsLocal(connection: { readonly clientType?: ProtocolCl
   return connection?.clientType === 'gui' || connection?.clientType === 'cli'
 }
 
-/** Who starts what a request asks for: the computer it came from, or this one. */
-export function starterOfCaller(connection: { readonly clientType?: ProtocolClientType; readonly bridgeCaller?: { readonly node: string } } | undefined): Starter {
-  if (connection?.bridgeCaller) return readStarter(connection.bridgeCaller.node)
+/** Which devices start what a request asks for: the computer it came from and those it named, or this one. */
+export function starterOfCaller(connection: { readonly clientType?: ProtocolClientType; readonly bridgeCaller?: { readonly node: string; readonly starter?: Starter } } | undefined): Starter {
+  if (connection?.bridgeCaller) return connection.bridgeCaller.starter ?? readStarter(connection.bridgeCaller.node)
   return connectionIsLocal(connection) ? 'local' : 'unknown'
 }
 

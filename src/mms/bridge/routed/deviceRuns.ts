@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { WORK_RUNNING, type Running } from '../../../shared/bridge/workRunning'
 import type { NodeId } from '../../../shared/net'
+import { startedBy } from '../../access/revokeDevice'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RunRecord } from '../../run/types'
@@ -9,8 +10,8 @@ import type { RunRecord } from '../../run/types'
 const LIVE = new Set(['starting', 'running', 'finalizing', 'paused'])
 
 /** The turns at work now that the device `nodes` are the pairings of started, or that came of what it started. */
-export const runsOfDevice = ({ runEngine }: Pick<MmsProfileServices, 'runEngine'>, nodes: readonly string[]): RunRecord[] =>
-  runEngine.store.listNonTerminalRuns().filter((run) => LIVE.has(run.status) && nodes.includes(run.starter))
+export const runsOfDevice = ({ runEngine }: Pick<MmsProfileServices, 'runEngine'>, nodes: readonly NodeId[]): RunRecord[] =>
+  runEngine.store.listNonTerminalRuns().filter((run) => LIVE.has(run.status) && startedBy(nodes)(run.starter))
 
 /** The thread a person knows the work of `threadId` by: the one its subagents belong to. */
 function leadOf({ runEngine }: MmsProfileServices, threadId: string): string {
@@ -61,7 +62,7 @@ export interface DeviceRemoval {
 }
 
 /**
- * Removes a device, asking first about what it runs here when `running` says so, and takes away what it leaves here (`revokePerson`). Also when
+ * Removes a device, asking first about what it runs here when `running` says so, and takes away what it leaves here (`revokeDevice`). Also when
  * the removal has started and could not finish: the device is served nothing from then on.
  */
 export async function removeDevice(
@@ -70,7 +71,7 @@ export async function removeDevice(
 ): Promise<void> {
   const nodes = pairingsOf(services, node)
   const { access } = services.net.runtime()
-  const before = access.personOf(node)
+  const before = access.of({ node })
   const ask = (): void => {
     if (running) requireAnswer(services, runsOfDevice(services, nodes), running)
   }
@@ -87,6 +88,6 @@ export async function removeDevice(
   await revoke()
 
   async function revoke(): Promise<void> {
-    await access.revokePerson({ before, after: null, nodes })
+    await access.revokeDevice({ before, after: null, nodes })
   }
 }

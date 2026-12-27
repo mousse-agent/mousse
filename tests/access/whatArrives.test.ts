@@ -1,11 +1,11 @@
 /**
- * What work started on the PC brings to a third computer, seen there (docs/plans/access-by-person.md, rule 3). Three real
- * daemons over the engine: the PC, Sam's laptop and the owner's Mac. The laptop and the Mac know nothing of each other,
- * and everything enters through the calls of a window or of an agent's tools: nothing here asks the way out itself.
+ * What work started on the PC brings to a third computer, seen there (docs/plans/access-by-device.md, section 2). Three
+ * real daemons over the engine: the PC, a laptop and a Mac. The laptop and the Mac know nothing of each other, and
+ * everything enters through the calls of a window or of an agent's tools: nothing here asks the way out itself.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
-import type { Starter } from '../../src/shared/accessByPerson'
+import type { Starter } from '../../src/shared/access'
 import type { MousseMainService } from '../../src/mms/MousseMainService'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { botTag } from '../../src/shared/botLink'
@@ -14,14 +14,16 @@ import { qualifyId } from '../../src/shared/threadRef'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { PI } from '../run/phase6Fixture'
 import { ScriptedPi } from '../run/subagentWorld'
-import { give, own } from './people'
+import { give } from './modes'
 
 type Told = { text: string; isError?: boolean }
+/** What the Mac says to work of the laptop, which it doesn't know. */
+const CAME = 'This work also came from a device that may not do that'
 
 describe('what arrives at a third computer', () => {
   const fabric = new Fabric()
   let pc: Computer, mac: Computer, laptop: Computer
-  let sam: NodeId, pcOnLaptop: NodeId, pcOnMac: NodeId, macOnPc: NodeId
+  let lap: NodeId, pcOnLaptop: NodeId, pcOnMac: NodeId, macOnPc: NodeId
   /** Alpha is on the PC, Beta on the Mac, Loki on the laptop. */
   let alpha: string, beta: string, loki: string
   let macThread: string
@@ -52,7 +54,7 @@ describe('what arrives at a third computer', () => {
       const [tool, args] = asks ? ['message_parent', { content: 'Which branch? tell-reply' }]
         : word === 'tell-mac1' ? ['message_parent', { content: 'Which branch?' }]
         : word === 'tell-mac2' ? ['thread_send', { threadId: qualifyId(pcOnMac, pcThread), content: 'Said from the Mac.' }]
-        : word === 'tell-start' ? ['thread_create', { kind: 'thread', computer: sam, title: 'On the laptop', message: 'tell-ask1' }]
+        : word === 'tell-start' ? ['thread_create', { kind: 'thread', computer: lap, title: 'On the laptop', message: 'tell-ask1' }]
         : word === 'tell-reply' ? ['thread_send', { threadId: JSON.parse(told.get('tell-start')!.text).threadId, content: 'Use main.' }]
         : ['thread_send', { ...to, content: `Said for ${word}.` }]
       const out = await mms.orchestrator.mcpToolRegistry().call(tool as string, { ...(args as object), clientRequestId: `req-${word}` }, {
@@ -68,14 +70,14 @@ describe('what arrives at a third computer', () => {
 
   beforeAll(async () => {
     ;[pc, mac, laptop] = [await fabric.computer('pc'), await fabric.computer('mac'), await fabric.computer('laptop')]
-    ;({ callerOnOwner: sam, ownerOnCaller: pcOnLaptop } = await fabric.pair(pc, laptop))
+    ;({ callerOnOwner: lap, ownerOnCaller: pcOnLaptop } = await fabric.pair(pc, laptop))
     ;({ callerOnOwner: pcOnMac, ownerOnCaller: macOnPc } = await fabric.pair(mac, pc))
     await fabric.settle()
     await fabric.connect(laptop, pcOnLaptop)
-    await fabric.connect(pc, sam)
+    await fabric.connect(pc, lap)
     await fabric.connect(pc, macOnPc)
-    give(pc, sam, 'full')
-    own(mac, pcOnMac)
+    give(pc, lap, 'full')
+    give(mac, pcOnMac, 'full')
     give(laptop, pcOnLaptop, 'full')
     for (const c of [pc, mac, laptop]) {
       await c.mms.start()
@@ -105,24 +107,24 @@ describe('what arrives at a third computer', () => {
     return told.get(word)!
   }
 
-  it('from a thread: the owner’s message, and nothing of Sam’s', async () => {
-    const [mine, theirs] = ['Mine', 'Sam’s'].map((name) => pc.mms.threads.createThread(name).id) as [string, string]
+  it('from a thread: the PC’s own message, and nothing of the laptop’s', async () => {
+    const [mine, theirs] = ['Mine', 'The laptop’s'].map((name) => pc.mms.threads.createThread(name).id) as [string, string]
     for (const id of [mine, theirs]) pc.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
-    await laptop.dispatch('orchestrator.send', { threadId: qualifyId(pcOnLaptop, theirs), content: 'tell-sam1 the thread', mode: 'agent', clientRequestId: `send-${++n}` })
-    expect((await heard('tell-sam1')).text).toContain('Start this from a thread on laptop')
+    await laptop.dispatch('orchestrator.send', { threadId: qualifyId(pcOnLaptop, theirs), content: 'tell-lap1 the thread', mode: 'agent', clientRequestId: `send-${++n}` })
+    expect((await heard('tell-lap1')).text).toContain(CAME)
     await pc.dispatch('orchestrator.send', { threadId: mine, content: 'tell-me1 the thread', mode: 'agent', clientRequestId: `send-${++n}` })
     await heard('tell-me1')
     await vi.waitFor(() => expect(arrived).toContain('Said for tell-me1.'), { timeout: 15_000 })
     // A tag of Beta in the thread's message, passed on by its agent.
     const chip = botTag(qualifyId(macOnPc, beta), 'Beta')
-    await laptop.dispatch('orchestrator.send', { threadId: qualifyId(pcOnLaptop, theirs), content: `${chip} tell-sam5 the bot`, mode: 'agent', clientRequestId: `send-${++n}` })
-    expect((await heard('tell-sam5')).text).toContain('Start this from a thread on laptop')
+    await laptop.dispatch('orchestrator.send', { threadId: qualifyId(pcOnLaptop, theirs), content: `${chip} tell-lap5 the bot`, mode: 'agent', clientRequestId: `send-${++n}` })
+    expect((await heard('tell-lap5')).text).toContain(CAME)
     await pc.dispatch('orchestrator.send', { threadId: mine, content: `${chip} tell-me5 the bot`, mode: 'agent', clientRequestId: `send-${++n}` })
     await vi.waitFor(() => expect(arrived).toContain('Said for tell-me5.'), { timeout: 15_000 })
-    expect(arrived).not.toMatch(/tell-sam[15]/)
+    expect(arrived).not.toMatch(/tell-lap[15]/)
   }, 60_000)
 
-  it('from a thread the owner’s started on Sam’s laptop: its question, whose answer goes back; from one Sam opened there: nothing', async () => {
+  it('from a thread the PC’s started on the laptop: its question, whose answer goes back; from one opened there: nothing', async () => {
     const mine = pc.mms.threads.createThread('Starts one').id
     pc.mms.threads.updateThreadMeta(mine, { permissionMode: 'full' })
     await pc.dispatch('orchestrator.send', { threadId: mine, content: 'tell-start', mode: 'agent', clientRequestId: `send-${++n}` })
@@ -130,11 +132,11 @@ describe('what arrives at a third computer', () => {
     expect((await heard('tell-ask1')).text).toContain('"to":"thread"')
     expect(JSON.parse((await heard('tell-reply')).text)).toMatchObject({ runId: expect.any(String) })
     await vi.waitFor(() => expect(onLaptop).toContain('Use main.'), { timeout: 15_000 })
-    // The turn the question woke is the owner's, as the run that started the thread was.
+    // The turn the question woke is the PC's, as the run that started the thread was.
     expect(pc.mms.runEngine.listRuns(mine, { limit: 5 }).map((run) => run.starter)).toEqual(['local', 'local'])
 
-    // Sam's own thread, and Sam's own turn in the thread the owner's started.
-    const theirs = laptop.mms.threads.createThread('Sam’s own').id
+    // The laptop's own thread, and its own turn in the thread the PC's started.
+    const theirs = laptop.mms.threads.createThread('Its own').id
     const started = laptop.mms.threads.listAllThreads().find((thread) => thread.name === 'On the laptop')!.id
     for (const [threadId, word] of [[theirs, 'tell-ask2'], [started, 'tell-ask3']] as const) {
       await laptop.dispatch('orchestrator.send', { threadId, content: word, mode: 'agent', clientRequestId: `send-${++n}` })
@@ -144,8 +146,8 @@ describe('what arrives at a third computer', () => {
     expect(pc.mms.runEngine.listRuns(mine, { limit: 5 })).toHaveLength(2)
   }, 60_000)
 
-  it('from a thread the owner opened on the Mac by hand: it is told to write to the PC itself, and the PC takes that', async () => {
-    own(pc, macOnPc)
+  it('from a thread opened on the Mac from the PC by hand: it is told to write to the PC itself, and the PC takes that', async () => {
+    give(pc, macOnPc, 'full')
     await fabric.connect(mac, pcOnMac)
     const { thread } = await pc.dispatch('threads.create', { node: macOnPc, name: 'By hand' })
     const there = qualifyId(macOnPc, mac.mms.threads.listAllThreads().find((one) => one.name === 'By hand')!.id)
@@ -154,41 +156,41 @@ describe('what arrives at a third computer', () => {
     const say = (content: string) => pc.dispatch('orchestrator.send', { threadId: there, content, mode: 'agent', clientRequestId: `send-${++n}` })
     await say('tell-mac1')
     const { text } = await heard('tell-mac1')
-    expect(text).toContain('The user opened this thread from pc computer, so no thread there started it. If you need one there, message it with thread_send.')
+    expect(text).toContain('This thread was opened by hand from pc computer, so no thread there started it. If you need one there, message it with thread_send.')
     await say('tell-mac2')
     expect(JSON.parse((await heard('tell-mac2')).text)).toMatchObject({ runId: expect.any(String) })
     await vi.waitFor(() => expect(onPc).toContain('Said from the Mac.'), { timeout: 15_000 })
   }, 60_000)
 
-  it('from a bot: the owner’s message, and nothing of Sam’s', async () => {
+  it('from a bot: the PC’s own message, and nothing of the laptop’s', async () => {
     // Named or tagged, Beta is refused in the same words at once: nothing says that a message waits for the Mac.
     const says = (text: string) => laptop.dispatch('bots.chat.send', { botId: qualifyId(pcOnLaptop, alpha), text, clientRequestId: `send-${++n}` })
-    for (const [word, text] of [['tell-sam2', 'tell-sam2 the bot'], ['tell-sam4', `${botTag(qualifyId(macOnPc, beta), 'Beta')} tell-sam4 the bot`]] as const) {
+    for (const [word, text] of [['tell-lap2', 'tell-lap2 the bot'], ['tell-lap4', `${botTag(qualifyId(macOnPc, beta), 'Beta')} tell-lap4 the bot`]] as const) {
       await says(text)
-      expect((await heard(word)).text, word).toContain('Start this from a thread on laptop')
+      expect((await heard(word)).text, word).toContain(CAME)
     }
-    // Were Beta listed to Sam's turn, the message itself is held.
+    // Were Beta listed to the laptop's turn, the message itself is held.
     const bots = pc.mms.personalBots as unknown as { elsewhereNow(starter: Starter): unknown }
     const asOwner = bots.elsewhereNow.bind(bots, 'local')
     const listed = vi.spyOn(bots, 'elsewhereNow').mockImplementation(asOwner)
-    await laptop.dispatch('bots.chat.send', { botId: qualifyId(pcOnLaptop, alpha), text: 'tell-sam3 the bot', clientRequestId: `send-${++n}` })
-    expect((await heard('tell-sam3')).text).toContain('Start this from a thread on laptop')
+    await laptop.dispatch('bots.chat.send', { botId: qualifyId(pcOnLaptop, alpha), text: 'tell-lap3 the bot', clientRequestId: `send-${++n}` })
+    expect((await heard('tell-lap3')).text).toContain(CAME)
     listed.mockRestore()
     await pc.dispatch('bots.chat.send', { botId: alpha, text: 'tell-me2 the bot', clientRequestId: `send-${++n}` })
     await heard('tell-me2')
     await vi.waitFor(() => expect(arrived).toContain('Said for tell-me2.'), { timeout: 15_000 })
-    expect(arrived).not.toMatch(/tell-sam[234]/)
+    expect(arrived).not.toMatch(/tell-lap[234]/)
   }, 60_000)
 
-  it('from a chat of a bot on the laptop: the tag the owner wrote there from the PC, and not one written on the laptop', async () => {
+  it('from a chat of a bot on the laptop: the tag written there from the PC, and not one written on the laptop', async () => {
     const chip = botTag(qualifyId(macOnPc, beta), 'Beta')
     await laptop.dispatch('bots.chat.send', { botId: loki, text: `${chip} from the laptop`, clientRequestId: `send-${++n}` })
-    await pc.dispatch('bots.chat.send', { botId: qualifyId(sam, loki), text: `${chip} from the PC`, clientRequestId: `send-${++n}` })
+    await pc.dispatch('bots.chat.send', { botId: qualifyId(lap, loki), text: `${chip} from the PC`, clientRequestId: `send-${++n}` })
     await vi.waitFor(() => expect(arrived).toContain('from the PC'), { timeout: 20_000 })
     expect(arrived).not.toContain('from the laptop')
   }, 60_000)
 
-  it('whatever ends the bot’s turns does it as whoever asked, so nothing the owner’s turn has on the Mac is stopped as theirs', async () => {
+  it('whatever ends the bot’s turns does it as the device that asked, so nothing the PC’s turn has on the Mac is stopped as its own', async () => {
     const { bot } = await pc.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Gamma', description: 'Helps.', clientRequestId: 'make-Gamma' })
     const stopped = vi.spyOn(pc.mms.orchestrator, 'stopThread')
     for (const [method, params] of [['bots.chat.clear', {}], ['bots.memory.wipe', { keep: 'saved' }], ['bots.reset', {}], ['bots.delete', {}]] as const) {
@@ -202,7 +204,7 @@ describe('what arrives at a third computer', () => {
       stopped.mockClear()
       const done = laptop.dispatch(method, { botId: qualifyId(pcOnLaptop, bot.id), ...params })
       await vi.waitFor(() => expect(stopped, method).toHaveBeenCalled(), { timeout: 15_000 })
-      expect(stopped.mock.calls.map(([, , options]) => options?.starter), method).toEqual([sam])
+      expect(stopped.mock.calls.map(([, , options]) => options?.starter), method).toEqual([lap])
       // This agent notices a stop only when it answers.
       held.get(runId)!()
       await done

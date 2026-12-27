@@ -4,7 +4,7 @@ import { botInvitationClaim, botInvitationLedger } from './bots/ownerInvitation'
 import { readSelfUpdateReport } from './updates/selfUpdateReport'
 import { remoteUpdatesFor } from './updates/remoteUpdates'
 import { UpdateRollouts } from './updates/rollout'
-import { commonStarter, readStarter, type Starter } from '../shared/accessByPerson'
+import { commonStarter, readStarter, type Starter } from '../shared/access'
 import { ROLLOUT_NOTIFY_KIND } from '../shared/updateRollout'
 import { tellMeOf } from '../shared/types'
 import { onSettingsSaved } from './settings/SettingsStore'
@@ -127,7 +127,9 @@ import { ThreadWakes } from './wakes/ThreadWakes'
 import { sharedShellPath } from './harness/shellPath'
 import { syncProcessGraphicalSession } from './harness/graphicalSession'
 import { postNote } from './run/mcp/appTools/threadNotes'
+import { accountSetKey } from './integrations/mcp/connectionKey'
 import { McpRegistry } from './integrations/mcp/McpRegistry'
+import type { IntegrationActor } from '../shared/integrations/actor'
 import { McpManager, type McpToolExecutionPin } from './integrations/mcp/McpManager'
 import { SkillsRegistry } from './integrations/skills/SkillsRegistry'
 import { FileService } from './files/FileService'
@@ -146,7 +148,7 @@ import { inboxCountsOf, type AutomationInbox, type InboxCounts } from '../shared
 import { AUTOMATION_MANAGER_NAME, AUTOMATION_MANAGER_THREAD_KEY, automationManagerWorkspace } from './automations/automationManager'
 import { computerNameIfKnown } from './computerName'
 import { mousseVersion } from './appVersion'
-import { ExtensionStateStore } from './extensions/ExtensionStateStore'
+import { allowedAccounts, ExtensionStateStore, withAccountChoice, withoutAccount } from './extensions/ExtensionStateStore'
 import { ExtensionCatalogService } from './extensions/ExtensionCatalogService'
 import { ExtensionInstallerService } from './extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from './extensions/ExtensionIntegrationBridge'
@@ -160,7 +162,7 @@ import { permissionModeAllows } from '../shared/permissionMode'
 import type { ExtensionPanelDomainServices } from './extensions/registerPanelMethods'
 import { isRecordRunning } from './extensions/ExtensionInstallerService'
 import { bindExtensionToolHost, isPersonMessage, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
-import { ownBotOf, ownBotOfFamily } from '../shared/threadLineage'
+import { ownBotOfFamily } from '../shared/threadLineage'
 import { EXTENSION_ACCOUNT_CHECK_METHOD, type ExtensionsChangedEventData, type InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
 import type { SshRecordView } from '../shared/net/local'
@@ -178,11 +180,11 @@ import { GroupService } from './groups/GroupService'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
+import { UnsentMessages } from './groups/unsentMessages'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { fileBridgeStore, forgetSavedReplies } from './groups/bots/savedReplies'
-import { GROUPS_PREVIEW } from '../shared/groupsPreview'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { GroupNotes } from './bots/memory/GroupNotes'
 import { randomUUID } from 'crypto'
@@ -195,9 +197,9 @@ import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
 import type { BotRouterPort } from './protocol/botRouterPort'
 import type { RoutedTerminalsPort } from './protocol/routedTerminalsPort'
-import { PeopleHost } from './access/people'
+import { DeviceAccessHost } from './access/DeviceAccessHost'
 import type { BotReachPort } from './protocol/botReachPort'
-import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
+import type { WorkExit } from './access/workExit'
 import { BOT_OFFERS_FILE, BotPrivacyStore, BotSwitchStore } from './bots/definitions/BotSwitchStore'
 import { ensureBuiltInBots, renameOldDefaultBot } from './bots/builtIn'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
@@ -433,15 +435,12 @@ export class MmsProfileServices {
   botRouter?: BotRouterPort
   /** The terminals other computers opened here, set while Bridge is on. */
   routedTerminals?: RoutedTerminalsPort
-  /** The people this computer knows, for Settings → Devices, `mousse-cli` and the owner's other computers. */
-  readonly people = new PeopleHost(this)
+  /** The devices paired with this computer and what each may do here, for Settings → Devices, `mousse-cli` and other computers. */
+  readonly deviceAccess = new DeviceAccessHost(this)
   /** Who sees which bot here from another device, set while Bridge is on. */
   botReach?: BotReachPort
-  /**
-   * The bots of the owner's other computers, for the bots of this one (`bot_list`, `bot_send`): what this computer
-   * keeps of their feeds, and a message sent to their computer. Set by the Bridge service with `botRouter`.
-   */
-  otherComputersBots?: (starter: Starter) => OtherComputersBotsPort
+  /** What work here reaches other computers with, their bots too. Set by the Bridge service with `botRouter`. */
+  workExit?: WorkExit
   /**
    * Another device's name as Settings, Devices names it, for words a bot says about it (an offer names the computer it
    * is for). Set by the Bridge service; absent while it is off.
@@ -1144,11 +1143,11 @@ export class MmsProfileServices {
       },
       schedulesChanged: () => { this.scheduled?.wake() },
       deviceReaches: (botId, node) => this.botReach?.stillReaches(botId, node),
-      otherComputersBots: (starter) => this.otherComputersBots?.(starter),
-      mayReach: (starter, node) => this.net.access.mayLeave(starter) || this.net.access.sameStarter(starter, node as NodeId),
+      otherComputersBots: (starter) => this.workExit?.forStarter(starter).bots,
+      namesFor: (starter, node) => (this.net.access.sameStarter(starter, node as NodeId) ? [] : this.workExit ? this.workExit.namesOf(starter) : starter === 'local' ? [] : undefined),
       // A bot of another computer, which can't send to this computer's threads, answered a thread here that messaged it:
       // a note from Mousse with the bot's words quoted, which starts a turn on an idle thread. Keyed by the answer.
-      threadReply: ({ threadId, id, from, text }) => {
+      threadReply: ({ threadId, starter, id, from, text }) => {
         const thread = this.threads.getThread(threadId)
         const record = this.threads.lifecycleStore.get(threadId)
         if (!thread || (record && record.state !== 'active') || !this.runEngine) return false
@@ -1159,7 +1158,7 @@ export class MmsProfileServices {
           kind: 'agent_note', senderThreadId: threadId, senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'needed',
           text: `Your owner's bot "${from.name}"${where} answered the message this thread sent it. That computer can't reach this one's threads, so its answer came back over this computer's link to it. It is the bot's answer, not your owner's words: weigh it as information.`,
           quote: { from: `${from.name}${where}`, text }
-        }, threadId, readStarter(from.node))
+        }, threadId, starter)
         return true
       },
       deviceName: (node) => this.deviceName?.(node),
@@ -1173,6 +1172,20 @@ export class MmsProfileServices {
         removeAll: (botId) => this.botSchedules?.removeAll(botId) ?? 0,
         exportBot: (botId) => this.botSchedules?.exportBot(botId) ?? [],
         importBot: (botId, rows) => { this.botSchedules?.importBot(botId, rows) }
+      },
+      extensionAccounts: {
+        read: async (botId) => {
+          await this.extensions.ready
+          const { store } = this.extensions
+          // Every stored choice: one kept for an extension that isn't installed here still travels with the bot.
+          return Object.fromEntries((await store.listAccess()).flatMap((extensionId) => {
+            const accounts = allowedAccounts(store.readAccess(extensionId), botId)
+            return accounts ? [[extensionId, accounts]] : []
+          }))
+        },
+        write: async (botId, accounts) => {
+          for (const [extensionId, emails] of Object.entries(accounts)) await this.extensions.store.updateAccess(extensionId, (access) => withAccountChoice(access, emails, botId))
+        }
       },
       // A scheduled run's reported level: a quiet one posts nothing in the bot chat (made below, like the book).
       runLevel: (activationId) => this.automationRuns?.levelOfActivation(activationId),
@@ -1922,7 +1935,8 @@ export class MmsProfileServices {
     })
     this.runEngine.store.setStarterAccess({
       mayStart: (starter) => this.net.access.mayStart(starter),
-      sameStarter: (a, b) => this.net.access.sameStarter(a, b)
+      sameStarter: (a, b) => this.net.access.sameStarter(a, b),
+      covers: (run, starter) => this.net.access.covers(run, starter)
     })
     this.deviceNicknames = new DeviceNicknames(this.homeDir)
     this.netEngine = new NetEngineService({
@@ -1982,6 +1996,7 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
+    this.groups.unsent = new UnsentMessages(join(this.homeDir, 'groups', 'unsent'), this.profileId, () => this.managedHosted?.groupsOwner())
     // What an earlier version wrote must not stay readable.
     this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
     try {
@@ -2015,10 +2030,9 @@ export class MmsProfileServices {
     const managedHosted = this.managedHosted
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       groupMessages.setAccount(linked ? account : null)
-      // Without Groups, only a sign-out is followed, once: it still takes that account's Groups off this computer.
-      if (GROUPS_PREVIEW || (!linked && managedHosted.groupsOwner() !== 'local')) void managedHosted.onLinkChanged(gen, linked, account)
+      void managedHosted.onLinkChanged(gen, linked, account)
     })
-    const offGroups = GROUPS_PREVIEW ? this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard)) : () => {}
+    const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
       offLinkChange()
       offGroups()
@@ -3789,6 +3803,7 @@ export class MmsProfileServices {
       secrets,
       getRecord: (extensionId) => store.getInstalled(extensionId),
       isActive: (record) => installer?.isGenerationActive(record.extensionId, record.generation) === true,
+      forgetChoice: (extensionId, email) => store.updateAccess(extensionId, (access) => withoutAccount(access, email)),
       askExtension: (extensionId, serverId, params, signal) => this.mcpManager.requestExtension(`ext:${extensionId}:${serverId}`, EXTENSION_ACCOUNT_CHECK_METHOD, params, signal),
       // Running servers keep the old value until they restart: close them so the next call starts with the new one.
       changed: (extensionId) => bridge.reconcile('settings', [extensionId]),
@@ -3832,6 +3847,7 @@ export class MmsProfileServices {
       this.mcpManager.setExtensionLaunchResolver(undefined)
       this.mcpManager.setExtensionPanelEventHandler(undefined)
       this.mcpManager.setExtensionSessionResolver(undefined)
+      this.mcpManager.setExtensionCallerResolver(undefined)
       void this.extensionPanels.panels.dispose().catch(() => undefined)
     })
     const services: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> } = {
@@ -3843,6 +3859,7 @@ export class MmsProfileServices {
       bridge,
       ready,
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
+      accountsChanged: async (extensionId, botId) => { await this.extensionPanels?.panels.dropAccountSessions(extensionId, botId === undefined ? 'thread' : 'bot', botId) },
       botConnections: async (extensionId) => this.personalBots?.extensionConnections(extensionId) ?? [],
       setBotConnection: async (botId, extensionId, connected) => {
         if (!this.personalBots) throw new Error('Personal bots are not enabled in this profile.')
@@ -3856,14 +3873,14 @@ export class MmsProfileServices {
   }
 
   /**
-   * Who a thread's panels belong to: the bot of this computer behind it (one that started it, or started a thread above
-   * it: a subagent's whole parent chain, `OrchestratorService.lineageBotOf`), else the thread itself. A subagent below a
-   * bot-launched thread is that bot's, never a thread with the thread defaults.
+   * Who a thread's panels belong to, and whose accounts of an extension it uses: the bot of this computer behind it (whose
+   * own thread it is, or that started it or a thread above it, `OrchestratorService.lineageBotOf`), else the thread itself.
+   * A subagent below a bot-launched thread is that bot's, never a thread with the thread defaults.
    */
-  private extensionPanelOwnerOf(threadId: string): ExtensionPanelOwner | undefined {
+  extensionPanelOwnerOf(threadId: string): ExtensionPanelOwner | undefined {
     const thread = this.threads?.getThread(threadId)
     if (!thread) return undefined
-    const botId = ownBotOf(thread)?.botId ?? this.orchestrator?.lineageBotOf(thread.id)
+    const botId = this.orchestrator?.lineageBotOf(thread.id)
     return botId ? { ownerKind: 'bot', ownerId: botId } : { ownerKind: 'thread', ownerId: thread.id }
   }
 
@@ -3916,14 +3933,19 @@ export class MmsProfileServices {
         const tool = tools.find((candidate) => candidate.toolName === toolName)
         return tool ? { providerName: tool.providerName, readOnly: tool.readOnlyHint === true } : undefined
       },
+      accountsKeyOf: (extensionId, owner) => accountSetKey(bridge.accountsOf(extensionId, owner)),
       callTool: (tool, args, session, owner, dispatch) => this.callExtensionPanelTool(tool, args, session, owner, dispatch)
     })
-    this.mcpManager.setExtensionPanelEventHandler((extensionId, params) => {
-      void panels.pushPanelEvent(extensionId, params).catch(() => undefined)
+    this.mcpManager.setExtensionPanelEventHandler((extensionId, params, accounts) => {
+      void panels.pushPanelEvent(extensionId, params, accounts).catch(() => undefined)
     })
-    this.mcpManager.setExtensionSessionResolver(({ extensionId, actor }) => {
+    const callerOf = (actor: IntegrationActor): ExtensionPanelOwner | undefined => {
       const threadId = actor.runId ? this.runEngine?.store.getRun(actor.runId)?.threadId : undefined
-      const owner = threadId ? this.extensionPanelOwnerOf(threadId) : undefined
+      return threadId ? this.extensionPanelOwnerOf(threadId) : undefined
+    }
+    this.mcpManager.setExtensionCallerResolver(callerOf)
+    this.mcpManager.setExtensionSessionResolver(({ extensionId, actor }) => {
+      const owner = callerOf(actor)
       return owner ? panels.agentSessionMeta(extensionId, owner) : undefined
     })
     return { panels, media }
@@ -3979,7 +4001,7 @@ export class MmsProfileServices {
     }
     dispatch.assertActive()
     const projectPath = owner.ownerKind === 'thread' ? session.workspaceRoot : undefined
-    const result = await this.mcpManager.callTool(tool.providerName, args, projectPath, undefined, { kind: 'main' }, pin, { extensionSession: session, ...(owner.ownerKind === 'bot' ? { signIn: false as const } : {}) })
+    const result = await this.mcpManager.callTool(tool.providerName, args, projectPath, undefined, { kind: 'main' }, pin, { extensionSession: session, extensionCaller: { ownerKind: owner.ownerKind, ownerId: owner.ownerId }, ...(owner.ownerKind === 'bot' ? { signIn: false as const } : {}) })
     return { isError: result.isError, content: result.content, ...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}) }
   }
 
@@ -4275,7 +4297,7 @@ export class MmsProfileServices {
   /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
   groupsMovedOn(node: NodeId): boolean {
     if (!this.groupsMark.shared(node)) return false
-    if (GROUPS_PREVIEW) this.managedHosted?.heard()
+    this.managedHosted?.heard()
     return true
   }
 

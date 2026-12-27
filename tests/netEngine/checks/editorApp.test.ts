@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import type { NodeId } from '../../../src/shared/net'
 import type { EditorEndpointPort } from '../../../src/mms/net/editor/endpoint/port'
 import { KEY_B } from '../../net/ssh/bed'
-import { give, own, personHere } from '../../access/people'
+import { give, modeHere } from '../../access/modes'
 import { eventually, Fabric, refused, step, type Computer } from './harness'
 
 // Mousse's editor settings must not read the real ssh: the check that `~/.ssh/config` can still be read always passes.
@@ -130,7 +130,7 @@ describe('phase1b.editor-app', () => {
     const call = (method: string) => () =>
       owner.mms.netEngine.authorizeEngine(method, who)
     await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'forbidden' })))
-    own(owner, four.onOwner)
+    give(owner, four.onOwner, 'full')
     expect(call('routed.editor.folder')).not.toThrow()
     // A grant that is not the pairing's live one is refused before any of this.
     expect(() => owner.mms.netEngine.authorizeEngine('routed.editor.folder', { ...who, grant: 'stale' })).toThrow()
@@ -160,51 +160,24 @@ describe('phase1b.editor-app', () => {
     })
   }, 120_000)
 
-  it('given to somebody else with Full, closes that device’s tunnel, which the page counts first; a rename closes none, and nobody else’s closes', async () => {
-    const [given, other] = [await caller('given', 'full'), await caller('other', 'full')]
-    const place = (whose: unknown) => owner.dispatch('people.place', { device: given.onOwner, whose }, true)
-    const ends = (whose: unknown) => owner.dispatch('people.ends', { change: { device: given.onOwner, whose } }, true)
-    const theirs = await open(given.computer, given.ownerOn)
+  it('Full set again closes no tunnel; below it the page counts the tunnel first, and no other device’s closes', async () => {
+    const [lowered, other] = [await caller('lowered', 'full'), await caller('other', 'full')]
+    const set = (level: string) => owner.dispatch('deviceAccess.set', { device: lowered.onOwner, level }, true)
+    const ends = (level: string) => owner.dispatch('deviceAccess.ends', { device: lowered.onOwner, level }, true)
+    const { tunnel } = await open(lowered.computer, lowered.ownerOn)
+    const served = far.served.at(-1)!
     const kept = await open(other.computer, other.ownerOn)
-    const before = far.killed.length
     let keptEnded = false
     void kept.tunnel.closed.then(() => (keptEnded = true))
-    const servedTheirs = far.served.at(-2)!
 
-    const { id } = personHere(owner, given.onOwner)
-    await owner.dispatch('people.change', { person: id, name: 'Kim L' }, true)
-    await place(id)
-    expect(servedTheirs.forced).toEqual([])
-    // For each next person: the owner, then a guest.
-    let mine = theirs
-    for (const whose of ['me', { name: 'Sam', level: 'full' }]) {
-      expect(await ends(whose)).toMatchObject({ editors: 1, terminals: 0 })
-      const killed = far.killed.length
-      await place(whose)
-      expect(await mine.tunnel.closed).toBe('access_lost')
-      expect(far.killed.slice(killed)).toContain(given.onOwner)
-      expect(await ends('me')).not.toHaveProperty('editors')
-      // The next person's own, and what it does not end: another connection of the same person.
-      mine = await open(given.computer, given.ownerOn)
-    }
-    expect(far.killed.slice(before)).not.toContain(other.onOwner)
+    expect(await ends('full')).not.toHaveProperty('editors')
+    await set('full')
+    expect(served.forced).toEqual([])
+    expect(await ends('read')).toMatchObject({ editors: 1, terminals: 0 })
+    await set('read')
+    expect(['access_lost', 'offline']).toContain(await tunnel.closed)
+    expect(await ends('off')).not.toHaveProperty('editors')
     expect(keptEnded).toBe(false)
     kept.tunnel.close()
-    mine.tunnel.close()
-  }, 120_000)
-
-  it('saying for the first time whose a device is closes nothing', async () => {
-    const one = await caller('unplaced', 'full')
-    const people = owner.mms.net.runtime().people
-    const { db } = people as unknown as { db: { database: { exec(sql: string): void } } }
-    // As a device paired before there were people.
-    people.forget([one.onOwner])
-    db.database.exec(`INSERT INTO net_person(id,name,level) VALUES('${one.onOwner}','','full'); INSERT INTO net_node_person(node,person) VALUES('${one.onOwner}','${one.onOwner}')`)
-    people.reread()
-    const { tunnel } = await open(one.computer, one.ownerOn)
-    const served = far.served.at(-1)!
-    await owner.dispatch('people.place', { device: one.onOwner, whose: { name: 'Asha', level: 'full' } }, true)
-    expect([served.node, served.forced]).toEqual([one.onOwner, []])
-    tunnel.close()
   }, 120_000)
 })

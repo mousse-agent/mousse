@@ -27,6 +27,7 @@ import {
 } from '../../../shared/bots/personal/definition'
 import { BOT_SANDBOX_DEFAULT, isBotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
 import { canonicalManifest, manifestProblem } from '../../../shared/bots/personal/manifest'
+import { EXTENSION_ID_PATTERN } from '../../../shared/extensions/manifest'
 import type { BotModelOption } from '../../../shared/bots/personal/methods'
 import { copyPick, isPinned } from '../../../shared/bots/personal/modelSlots'
 import {
@@ -52,7 +53,7 @@ import {
 } from '../../../shared/bots/personal/transfer'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
-import type { Starter } from '../../../shared/accessByPerson'
+import type { Starter } from '../../../shared/access'
 import type { BotPrivacyStore } from '../definitions/BotSwitchStore'
 import { GROUP_WORDS_PREFIX, JOB_BINDING_KEY, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
@@ -116,6 +117,11 @@ export interface BotTransferHost {
   notifyBotImported(botId: string): void
   exportSchedules(botId: string): BotTransferScheduleRow[]
   importSchedules(botId: string, schedules: readonly BotTransferScheduleRow[]): void
+  /** The accounts the bot is limited to, by extension id (`ExtensionStateStore.readAccess`). */
+  extensionAccounts?: {
+    read(botId: string): Promise<Record<string, string[]>>
+    write(botId: string, accounts: Readonly<Record<string, string[]>>): Promise<void>
+  }
   modelOptions?(): Promise<BotModelOption[]>
   imageOptions?(): Promise<BotImageOption[]>
   now(): number
@@ -473,6 +479,10 @@ function assertValidBundle(raw: unknown, expectedTransferId: string): BotTransfe
       throw new BotTransferError('transfer_invalid', 'The transferred bot permissions are invalid.')
     }
   }
+  if (b.extensionAccounts !== undefined && !(b.extensionAccounts && typeof b.extensionAccounts === 'object' && Object.entries(b.extensionAccounts).every(([id, emails]) =>
+    EXTENSION_ID_PATTERN.test(id) && Array.isArray(emails) && emails.every((email) => typeof email === 'string')))) {
+    throw new BotTransferError('transfer_invalid', 'The accounts the transferred bot may use are invalid.')
+  }
   if (!Array.isArray(b.files) || b.files.length > BOT_TRANSFER_MAX_FILES) {
     throw new BotTransferError('transfer_invalid', 'The transferred file manifest is invalid.')
   }
@@ -566,7 +576,9 @@ export class BotTransferService {
     let priorPause: { priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null } | undefined
     try {
       priorPause = await this.host.quiesceForTransfer(botId, by)
+      const extensionAccounts = await this.host.extensionAccounts?.read(botId)
       const { bundle, files, byPath } = this.buildExportBundle(botId, transferId, priorPause.priorPausedReason)
+      if (extensionAccounts) bundle.extensionAccounts = extensionAccounts
       const bundleBytes = Buffer.from(JSON.stringify(bundle), 'utf8')
       if (bundleBytes.length > BOT_TRANSFER_MAX_BUNDLE_BYTES) {
         throw new BotTransferError('transfer_too_large', 'This bot’s history is too large to transfer.')
@@ -1204,6 +1216,9 @@ export class BotTransferService {
         this.host.privacy.set(botId, input.private === true)
         wroteAccess = true
       }
+
+      // Its account limits hold before its permissions do, for the same reason.
+      if (bundle.extensionAccounts) await this.host.extensionAccounts?.write(botId, bundle.extensionAccounts)
 
       // 3. Publish definition revision and save draft.
       const published = this.host.definitions.publishRevision(stampedDef)

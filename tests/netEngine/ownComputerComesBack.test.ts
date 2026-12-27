@@ -6,7 +6,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import { give, own, personHere } from '../access/people'
+import { give, modeHere } from '../access/modes'
 import { accountReservation, type EnginePeerStore } from '../../src/mms/netEngine/store'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
 import { Account, computer, fabricOf, sleep } from './linkStateKit'
@@ -56,7 +56,7 @@ async function bothWork(a: Computer, b: Computer): Promise<void> {
 /** The owner of `on` lets `other` in, which the Mousse ID only links. */
 async function lets(on: Computer, other: Computer): Promise<void> {
   await eventually(() => expect(rowFor(on, other)).toMatchObject({ state: 'connected' }))
-  own(on, nodeOf(on, other))
+  give(on, nodeOf(on, other), 'full')
 }
 
 /** `desk` let `attic` in by an Allow and uses it too: the row such a pairing has, and the helper's record for it. */
@@ -110,7 +110,7 @@ describe('a computer of the Mousse ID that signs out and in again', { timeout: 6
       account.signIn(attic)
       // That version dropped whose it was.
       await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
-      expect(personHere(desk, nodeOf(desk, attic))).toMatchObject({ name: '', level: 'off' })
+      expect(modeHere(desk, nodeOf(desk, attic))).toMatchObject({ level: 'off' })
       await lets(desk, attic)
       await bothWork(desk, attic)
     }
@@ -128,7 +128,7 @@ describe('a computer of the Mousse ID that signs out and in again', { timeout: 6
     await bothWork(desk, attic)
   })
 
-  it('that was Off here before comes back Off, and is let in once its owner says so', async () => {
+  it('that was Off here before comes back Off, and is let in once a mode is picked', async () => {
     const { desk, attic, account } = await signedOutTheOldWay('blocked', async (on, node) => give(on, node, 'off'))
     await fabric.restartEngine(desk)
     account.answers()
@@ -136,23 +136,23 @@ describe('a computer of the Mousse ID that signs out and in again', { timeout: 6
     await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
     const node = nodeOf(desk, attic)
     await sleep(500)
-    expect(personHere(desk, node).level).toBe('off')
+    expect(modeHere(desk, node).level).toBe('off')
     await expect(opens(attic, desk)).rejects.toBeDefined()
-    own(desk, node)
+    give(desk, node, 'full')
     await bothWork(desk, attic)
   })
 
   it.each(['off', 'read', 'full'] as const)('let in by an Allow for somebody who has %s, it comes back as that person\'s', async (level) => {
     const { desk, attic, account } = await allowedAndUsed(`level-${level}`)
     give(desk, nodeOf(desk, attic), level)
-    const kim = personHere(desk, nodeOf(desk, attic))
+    const kim = modeHere(desk, nodeOf(desk, attic))
     account.signOut(attic)
     await eventually(() => expect(rowFor(desk, attic)).toBeUndefined())
     await fabric.restartEngine(desk)
     account.answers()
     account.signIn(attic)
     await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
-    expect(personHere(desk, nodeOf(desk, attic))).toEqual(kim)
+    expect(modeHere(desk, nodeOf(desk, attic))).toEqual(kim)
   })
 
   it('whose an Allow not used yet said it is still holds', async () => {
@@ -161,7 +161,7 @@ describe('a computer of the Mousse ID that signs out and in again', { timeout: 6
     give(desk, kept, 'read')
     account.signIn(attic)
     await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
-    expect(personHere(desk, nodeOf(desk, attic))).toMatchObject({ name: 'Kim', level: 'read' })
+    expect(modeHere(desk, nodeOf(desk, attic))).toMatchObject({ level: 'read' })
     expect(peersOf(desk).reserved(accountReservation(attic.endpoint))).toBeUndefined()
   })
 })

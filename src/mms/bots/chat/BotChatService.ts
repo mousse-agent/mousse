@@ -37,7 +37,7 @@ import type { HeardPart } from '../../../shared/heardReply'
 import type { VoiceValues } from '../../../shared/voiceAsk'
 import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
-import type { Starter } from '../../../shared/accessByPerson'
+import { devicesOf, type Starter } from '../../../shared/access'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import type { Enforceability, RunPolicy } from '../../../shared/harness/types'
@@ -346,8 +346,6 @@ interface BotChatSendInput {
   questionId?: string
   spoken?: true
   from?: BotOwnerTurn
-  /** Whether the device it came from went to somebody else since: it is then not sent. Asked once its files are copied. */
-  given?(): boolean
 }
 
 export class BotChatService {
@@ -1091,8 +1089,8 @@ export class BotChatService {
    * `bots.botMessage.send` from another computer: a message from one of the owner's bots there to bot `botId` here
    * (`BotEngine.receiveBotMessage`). Answered once the message is kept.
    */
-  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; origin?: 'webhook' | 'bot'; replyChannel?: true }): Promise<{ replayed?: true }> {
-    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), ...(input.origin ? { origin: input.origin } : {}), ...(input.replyChannel ? { replyChannel: true as const } : {}) })
+  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; starter: Starter; message: string; messageId: string; since?: string; origin?: 'webhook' | 'bot'; replyChannel?: true }): Promise<{ replayed?: true }> {
+    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, starter: input.starter, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), ...(input.origin ? { origin: input.origin } : {}), ...(input.replyChannel ? { replyChannel: true as const } : {}) })
   }
 
   /** `bots.reach.list`: bots of other computers the owner may tag in bot `botId`'s chat here (`BotEngine.reachable`). */
@@ -1101,8 +1099,8 @@ export class BotChatService {
   }
 
   /** `bots.botMessage.outbox` from another computer: what bot `botId` keeps waiting for it (`BotEngine.outboxFor`). */
-  async botOutbox(input: { botId: string; node: string }): Promise<{ items: BotOutboxItem[]; more?: true }> {
-    return this.engine.outboxFor(input.botId, input.node)
+  async botOutbox(input: { botId: string; node: string; readsStarters: boolean }): Promise<{ items: BotOutboxItem[]; more?: true }> {
+    return this.engine.outboxFor(input.botId, input.node, input.readsStarters)
   }
 
   /** `bots.botMessage.outboxOutcome` from another computer: what became of one it pulled (`BotEngine.outboxOutcome`). */
@@ -1115,7 +1113,7 @@ export class BotChatService {
    * `bots.botMessage.carry` from another computer: a message it carries to bot `botId` here from a bot of a third
    * computer (`BotEngine.receiveCarried`). Answers what became of it, with why when refused (`BotCarryRefusal`).
    */
-  async botCarryAccept(input: { botId: string; node: string; message: BotCarriedMessage }): ReturnType<BotEngine['receiveCarried']> {
+  async botCarryAccept(input: { botId: string; node: string; starter: Starter; message: BotCarriedMessage }): ReturnType<BotEngine['receiveCarried']> {
     return this.engine.receiveCarried(input)
   }
 
@@ -1123,17 +1121,17 @@ export class BotChatService {
    * `bots.botMessage.news` from another computer: the bot there that bot `botId` here messaged asked the owner or
    * answered (`BotEngine.receiveRelayNews`). Answered once its turn is queued.
    */
-  async botNewsAccept(input: { botId: string; from: { node: string; botId: string; name: string }; messageId: string; newsId: string; news: BotRelayNews }): Promise<{ replayed?: true }> {
+  async botNewsAccept(input: { botId: string; from: { node: string; botId: string; name: string }; starter: Starter; messageId: string; newsId: string; news: BotRelayNews }): Promise<{ replayed?: true }> {
     return this.engine.receiveRelayNews(input)
   }
 
   /**
-   * `bots.threadMessage.send` from another computer: a thread's agent there, whose person tagged bot `botId`, sends it a
+   * `bots.threadMessage.send` from another computer: a thread's agent there, in a thread that tags bot `botId`, sends it a
    * message (`BotEngine.threadMessage` with `tagged`), named by that computer's node and the thread's id there. Answered once the turn is queued; a retry under the same id is `replayed`.
    */
-  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; from: BotOwnerTurn & { checkedWriters?: readonly string[] }; webhookRooted?: true }): Promise<{ replayed?: true }> {
+  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; starter: Starter; webhookRooted?: true }): Promise<{ replayed?: true }> {
     const sent = await this.engine.threadMessage(input.botId, qualifyId(input.thread.node, input.thread.threadId), {
-      message: input.message, title: input.thread.title, requestKey: input.messageId, tagged: true, device: input.from,
+      message: input.message, title: input.thread.title, requestKey: input.messageId, tagged: true, node: input.thread.node, starter: input.starter,
       ...(input.webhookRooted ? { webhookRooted: input.webhookRooted } : {})
     })
     return sent.replayed ? { replayed: true } : {}
@@ -1400,12 +1398,8 @@ export class BotChatService {
     const workQuestion = onWork?.botId === input.botId && onWork.author === 'bot' ? this.repliedQuestion(onWork, input.questionId) : undefined
     const workMode = workQuestion ? this.workAnswerMode(workQuestion) : undefined
     // The files are copied into the bot's files folder first: the bot reads its copies, so its grant needs nothing more.
-    const copyFiles = async (): Promise<SavedBotAttachment[]> => {
-      const copied = input.attachments?.length ? await copyBotAttachments(this.engine.filesFolder(input.botId), input.attachments, this.options.now()) : []
-      if (!input.given?.()) return copied
-      removeBotAttachments(copied)
-      throw new BotEngineError('device_given', 'This device went to somebody else before this was sent.')
-    }
+    const copyFiles = async (): Promise<SavedBotAttachment[]> =>
+      input.attachments?.length ? copyBotAttachments(this.engine.filesFolder(input.botId), input.attachments, this.options.now()) : []
     let workSaved: SavedBotAttachment[] | undefined
     if (workQuestion && (workMode === 'answer' || workMode === 'late')) {
       workSaved = await copyFiles()
@@ -1428,7 +1422,7 @@ export class BotChatService {
     // run token of a message from the window that holds that chat's grant.
     const owner = input.from
     const starter = starterOfOwner(owner)
-    const spoken = input.spoken && this.engine.isOwners(starter) ? { spoken: true as const } : {}
+    const spoken = input.spoken ? { spoken: true as const } : {}
     let messageId: string
     let prompt = ''
     let refused: BotEngineError | undefined
@@ -1550,8 +1544,8 @@ export class BotChatService {
   /**
    * Messages from another device whose chat turn has not started, from a device that can no longer reach the bot
    * (`lost`, read now): none is delivered. Its turn is cancelled and the chat says so in one line. A turn already running
-   * carries on without the ones that joined it unread, and so does the bot's work, unless whoever has the device lost
-   * Full (`revokePerson`).
+   * carries on without the ones that joined it unread, and so does the bot's work, unless the device lost
+   * Full (`revokeDevice`).
    */
   async withdrawQueued(lost: (botId: string, node: string) => boolean): Promise<number> {
     const cancellations: Promise<boolean>[] = []
@@ -1586,9 +1580,7 @@ export class BotChatService {
     return this.engine.botIds().map((botId) => {
       const theirs = this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant', 'paused', 'blocked']).filter((row) => {
         if (row.trigger.kind !== 'manual') return false
-        const { starter } = row.trigger
-        const nodes = row.trigger.threadMessageNodes ?? (memoryLaneOf(row) === 'chat' && starter !== 'local' && starter !== 'unknown' ? [starter] : [])
-        return nodes.some((node) => lost(botId, node))
+        return (row.trigger.fromThread || memoryLaneOf(row) === 'chat') && devicesOf(row.trigger.starter).some((node) => lost(botId, node))
       })
       return {
         botId,

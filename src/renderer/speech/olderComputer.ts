@@ -4,9 +4,7 @@ import type { PhoneSpeechErrorCode, PhoneSpeechOptions } from '../../shared/spee
 export class RemoteSpeechError extends Error {
   constructor(
     readonly code: PhoneSpeechErrorCode,
-    message: string,
-    /** See `PhoneSpeechRefusal`. */
-    readonly stopped = false
+    message: string
   ) {
     super(message)
     this.name = 'RemoteSpeechError'

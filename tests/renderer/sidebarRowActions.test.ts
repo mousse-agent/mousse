@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import type { Level } from '../../src/shared/people'
+import type { Level } from '../../src/shared/access'
 import type { Project, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -589,7 +589,7 @@ describe('Project settings → Checkouts', () => {
     show([])
     act(() => {
       useAppStore.setState({ projects: levels.map((_, index) => ({ ...project(`${node(index)}:p1`, 'Mousse'), node: node(index), order: index, checkoutOf: 'same' })) })
-      useComputersStore.setState({ loaded: true, routed: true, devices: levels.map((level, index) => ({ node: node(index), name: `Computer ${index}`, state: 'open', kind: 'computer', there: { kind: 'level', level, isMe: false, raise: [], ask: { state: 'none' } } }) as never) })
+      useComputersStore.setState({ loaded: true, routed: true, devices: levels.map((level, index) => ({ node: node(index), name: `Computer ${index}`, state: 'open', kind: 'computer', there: { kind: 'level', level, raise: [], ask: { state: 'none' } } }) as never) })
     })
     const plus = host.querySelector<HTMLElement>('[aria-label="New thread in Mousse"]')!
     const entry = () => menuItem('New thread')

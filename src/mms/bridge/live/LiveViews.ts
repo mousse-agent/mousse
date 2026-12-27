@@ -20,7 +20,7 @@ export interface LiveViewsOptions {
    * row says depends on the reader throughout (bots).
    */
   source(subject: LiveSubject, reader: NodeId): { source: LiveSource; key?: string; limits?: Partial<LiveViewLimits> }
-  /** Who reads, once people have levels: anyone who isn't Full gets views of their own. Absent: every device is Full. */
+  /** What the readers may do: a device without Full gets views of its own. Absent: every device is Full. */
   readers?: LiveReaders
   /** What only takes time to find out: whether a terminal belongs to the thread it is named with. */
   admit?(subject: LiveSubject, reader: NodeId): Promise<void>
@@ -57,15 +57,15 @@ export class LiveViews {
     may: () => void
   ): Promise<void> {
     const { readers } = this.options
-    const person = readers?.personOf(reader)
-    const scope = JSON.stringify([person?.id, person?.level, person?.projects])
+    const access = readers?.accessOf(reader)
+    const scope = JSON.stringify([access?.level, access?.projects])
     const check = (): void => {
       if (this.closed) throw new NetError('peer_offline')
       may()
-      if (!readers || !person) return
-      // What the person may do here changed: the device asks again, and gets the whole state of what it may read then.
-      const now = readers.personOf(reader)
-      if (JSON.stringify([now.id, now.level, now.projects]) !== scope) throw new NetError('cancelled')
+      if (!readers || !access) return
+      // What the device may do here changed: the device asks again, and gets the whole state of what it may read then.
+      const now = readers.accessOf(reader)
+      if (JSON.stringify([now.level, now.projects]) !== scope) throw new NetError('cancelled')
       if (now.level !== 'full') readers.check(now, subject)
     }
     check()
@@ -74,7 +74,7 @@ export class LiveViews {
       check()
     }
     if (!channel.isOpen()) return
-    const limited = person && person.level !== 'full' ? person : undefined
+    const limited = access && access.level !== 'full' ? access : undefined
     const { source, key: shared, limits } = limited
       ? { source: readers!.source(limited, subject), key: `${scope}\n${subjectKey(subject)}` }
       : this.options.source(subject, reader)
@@ -87,7 +87,7 @@ export class LiveViews {
       view: held.view,
       channel,
       reader,
-      // Where a reader stopped doesn't count: they may see less now, and are given the whole state.
+      // Where a reader stopped doesn't count: it may see less now, and is given the whole state.
       ...(after && !limited ? { after } : {}),
       check,
       gone: (dropped) => {

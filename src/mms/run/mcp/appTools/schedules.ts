@@ -1,4 +1,4 @@
-import { readStarter, type Starter } from '../../../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../../../shared/access'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import { opensThreads } from '../../../../shared/jobMode'
 import type { JobSchedule, ScheduledJob } from '../../../../shared/types'
@@ -444,8 +444,8 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     }))
   })
 
-  /** Who a caller's jobs and changes are from: its computer when that is another one, else whoever started its run. */
-  const starterOf = (who: JobCaller): Starter => who.node ? readStarter(who.node) : engine.store.starterOf(who.runId)
+  /** Which devices a caller's jobs and changes are from. */
+  const starterOf = (who: JobCaller): Starter => who.node ? (who.actor?.remote?.starter ?? readStarter(who.node)) : engine.store.starterOf(who.runId)
   const resume = (job: ScheduledJob, who: JobCaller): ScheduledJob => {
     const resumed = schedules.resume(job.id, starterOf(who))
     if (!resumed) throw new Error(`Job ${job.id} no longer exists.`)

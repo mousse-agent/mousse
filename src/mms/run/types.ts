@@ -4,7 +4,7 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { ComputerId } from '../../shared/ref'
 import type { AgentOrigin, ThreadSentFrom } from '../../shared/types'
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 
 export interface SteerTurnPayload {
   /** Who the text is from. */
@@ -541,6 +541,8 @@ export interface AgentActor {
    */
   remote?: {
     node: string
+    /** The devices its work came from, `node` among them. Absent: `node` alone. */
+    starter?: Starter
     computer: string
     /** Its public id, when it proved one: kept with its message (`AgentOriginFrom.computer`). */
     computerId?: ComputerId

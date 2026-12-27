@@ -215,7 +215,9 @@ export class GroupMessageCache {
     else for (const channelId of gone) this.onForgotten({ groupId: group.groupId, channelId })
   }
 
-  private keep(page: GroupPage, meta: boolean, older: boolean): void {
+  private keep(read: GroupPage, meta: boolean, older: boolean): void {
+    // Which send a message was is an answer to the window that asked, and is not kept.
+    const page = { ...read, messages: read.messages.map(({ clientMessageId: _, ...message }) => message) }
     const { groupId, channelId } = page
     const access = this.access.get(groupId)
     if (!access?.channels.has(channelId)) return

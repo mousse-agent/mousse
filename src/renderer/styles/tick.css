@@ -40,7 +40,8 @@ html[data-theme='high-contrast'] :is(.toggle-switch, .tick-box) {
 }
 
 .toggle-switch.on path,
-.tick-box :checked + .tick-mark path {
+.tick-box :checked + .tick-mark path,
+[aria-checked='true'] > .tick-box path {
   d: path('M1.5 7.5L7.5 13.5L19.5 1.5');
 }
 
@@ -163,11 +164,13 @@ html[data-theme='high-contrast'] .toggle-switch.on .switch-cap::before {
   background-image: var(--ui-focus-layer);
 }
 
-.tick-box:has(:checked, :indeterminate) {
+.tick-box:has(:checked, :indeterminate),
+[aria-checked='true'] > .tick-box {
   color: var(--tick-on);
 }
 
-.tick-box :checked + .tick-mark path {
+.tick-box :checked + .tick-mark path,
+[aria-checked='true'] > .tick-box path {
   filter: drop-shadow(0 0 4px var(--tick-glow));
 }
 

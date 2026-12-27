@@ -449,7 +449,8 @@ export function connectExtensionsStore(): () => void {
     void state.refresh()
     if (event.reason === 'catalog' || event.reason === 'registries') void state.loadCatalog(lastCatalogQuery)
     if (event.reason === 'reconnected') void state.reattachPanels()
-    if (event.reason === 'connections') {
+    // An account taken away leaves the choices it was in.
+    if (event.reason === 'connections' || event.reason === 'settings') {
       for (const id of event.extensionIds) if (state.connections[id]) void state.loadConnections(id).catch(() => undefined)
     }
     if (event.reason === 'settings') {

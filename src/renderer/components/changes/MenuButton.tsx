@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Check } from '../../lib/icons'
 import { useMenuKeyboard } from '../../hooks/useMenuKeyboard'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../../lib/floatingLayer'
+import { TickMark } from '../ui/Tick'
 import '../../styles/composer-workspace.css'
 
 export interface MenuItem {
@@ -10,6 +11,12 @@ export interface MenuItem {
   hint?: string
   /** A check-mark row (an option that stays on). Picking it keeps the menu open so the mark shows. */
   checked?: boolean
+  /** The mark is a checkbox before the label, seen when off too: for a list where several can be on. */
+  box?: boolean
+  /** It can't be changed now, and stays reachable by keyboard. */
+  locked?: boolean
+  /** A line under the row, before the next ones. */
+  lineAfter?: boolean
   disabled?: boolean
   title?: string
   onSelect: () => void
@@ -76,28 +83,31 @@ export function MenuButton({ label, items, children, className = 'changes-icon-b
       {open && (
         <FloatingPortal>
           <div ref={menuRef} id={menuId} className="composer-workspace-menu changes-menu" role="menu" aria-label={label} style={style} onKeyDown={onMenuKeyDown}>
-            {items.map((item) => (
+            {items.map((item) => (<Fragment key={item.label}>
               <button
-                key={item.label}
                 type="button"
                 role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
                 aria-checked={item.checked}
+                aria-disabled={item.locked || undefined}
                 tabIndex={-1}
-                className="composer-workspace-menu-item"
+                className={`composer-workspace-menu-item${item.box ? ' with-box' : ''}`}
                 disabled={item.disabled}
                 title={item.title}
                 onClick={() => {
+                  if (item.locked) return
                   if (item.checked === undefined) setOpen(false)
                   item.onSelect()
                 }}
               >
+                {item.box && <span className="tick-box"><TickMark /></span>}
                 <span>{item.label}</span>
                 {item.hint && <span className="composer-workspace-menu-hint">{item.hint}</span>}
-                {item.checked !== undefined && (
+                {item.checked !== undefined && !item.box && (
                   <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" style={item.checked ? undefined : { visibility: 'hidden' }} />
                 )}
               </button>
-            ))}
+              {item.lineAfter && <div className="composer-workspace-menu-separator" role="separator" />}
+            </Fragment>))}
           </div>
         </FloatingPortal>
       )}

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
 import type { LiveViews } from '../../../src/mms/bridge/live/LiveViews'
 import { watchView, type WatchedView } from '../watchedView'
-import { give } from '../../access/people'
+import { give } from '../../access/modes'
 import { Fabric, type Computer } from './harness'
 
 describe('bots read live over an engine pairing', () => {

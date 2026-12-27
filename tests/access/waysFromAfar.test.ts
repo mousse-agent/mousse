@@ -1,15 +1,16 @@
 /**
- * The ways between a computer and its devices, changed from another of its owner's computers (`devices.way`), through both
- * routers and over a real pairing: who may, that nobody is cut off from afar, and that a request names a kind of way only.
+ * The ways between a computer and its devices, changed from another computer with Full there (`devices.way`), through both
+ * routers and over a real pairing: which device may, that none is cut off from afar, and that a request names a kind of
+ * way only.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DevicesHost } from '../../src/mms/bridge/routed/devicesHost'
 import type { RemoteDevicesView, WayChange } from '../../src/shared/bridge/remoteDevices'
 import { NetError, type NodeId } from '../../src/shared/net'
 import { DEVICE_WAYS } from '../../src/shared/netEngine/local'
 import { codeOf, eventually, type Computer } from '../netEngine/checks/harness'
 import { computer, device as linkOf, fabricOf, peersOf } from '../netEngine/linkStateKit'
-import { give, own } from './people'
+import { give } from './modes'
 
 const TAILNET = 'tcp://100.101.7.9:47100'
 const TUNNEL = 'wss://studio.example.com:443/mousse-net/1'
@@ -33,25 +34,59 @@ beforeAll(async () => {
   }
 }, 60_000)
 afterAll(() => fabric.close(), 60_000)
-beforeEach(() => own(mac, pcThere))
+beforeEach(() => give(mac, pcThere, 'full'))
+afterEach(() => void vi.restoreAllMocks())
 
 const ask = (params: WayChange | Record<string, unknown>) => pc.dispatch('devices.way', { node: macHere, ...params }, true)
 const outcome = (params: WayChange | Record<string, unknown>) =>
   ask(params).then(() => 'done', (error: { details?: { reason?: string } }) => error.details?.reason ?? codeOf(error))
+const host = () => new DevicesHost(mac.mms)
+/** Runs work as the ways to one device are changed: one after another. */
+const turns = (on: Computer) => {
+  const { deviceWays } = on.mms.netEngine as unknown as { deviceWays: { turn(node: NodeId, work: () => Promise<void>): Promise<void> } }
+  return deviceWays.turn.bind(deviceWays)
+}
 const addresses = (node: NodeId) => linkOf(mac, node)?.addresses ?? []
 const helped = (op: string) => mac.fake!.requests.filter((request) => request.op === op)
 
 describe('the ways to a device, changed from another computer', () => {
-  it('is for the owner’s own computers alone, refused at the gate', async () => {
+  it('is for a computer with Full alone, refused at the gate', async () => {
     const answers = vi.spyOn(DevicesHost.prototype, 'change')
-    give(mac, pcThere, 'full')
-    expect(await outcome({ device: deskThere, do: 'off', way: 'tunnel' })).toBe('owner_only')
     give(mac, pcThere, 'read')
-    expect(await outcome({ device: deskThere, do: 'automatic' })).toBe('owner_only')
+    expect(await outcome({ device: deskThere, do: 'off', way: 'tunnel' })).toBe('read_only')
+    give(mac, pcThere, 'off')
+    expect(await outcome({ device: deskThere, do: 'automatic' })).not.toBe('done')
     expect(answers).not.toHaveBeenCalled()
     answers.mockRestore()
     // Asked again where it is done.
-    await expect(new DevicesHost(mac.mms).change(pcThere, { device: deskThere, do: 'off', way: 'tunnel' })).rejects.toMatchObject({ details: { reason: 'owner_only' } })
+    give(mac, pcThere, 'read')
+    const route = vi.spyOn(mac.mms.netEngine, 'chooseRoute')
+    for (const change of [{ do: 'off', way: 'tunnel' }, { do: 'use', way: 'tunnel' }, { do: 'automatic' }, { do: 'retry' }])
+      await expect(host().change(pcThere, { device: deskThere, ...change }), change.do).rejects.toMatchObject({ details: { reason: 'read_only' } })
+    expect(route).not.toHaveBeenCalled()
+    expect(addresses(deskThere)).toEqual(expect.arrayContaining([TAILNET, TUNNEL]))
+  }, 60_000)
+
+  it('changes nothing for a computer that lost Full before its turn came', async () => {
+    for (const step of ['off', 'on'] as const) {
+      give(mac, pcThere, 'full')
+      const before = { addresses: addresses(deskThere), off: linkOf(mac, deskThere)?.waysOff }
+      const first = Promise.withResolvers<void>()
+      // Something else is being done with that device; the change waits for it.
+      const held = turns(mac)(deskThere, () => first.promise)
+      const setWay = vi.spyOn(mac.mms.netEngine, 'setWay')
+      const answer = host().change(pcThere, { device: deskThere, do: step, way: 'tunnel' }).then(() => 'done', (error: NetError) => error.details?.reason)
+      await eventually(() => expect(setWay).toHaveBeenCalledTimes(1))
+      give(mac, pcThere, 'read')
+      first.resolve()
+      await held
+      expect(await answer, step).toBe('read_only')
+      expect({ addresses: addresses(deskThere), off: linkOf(mac, deskThere)?.waysOff }, step).toEqual(before)
+      setWay.mockRestore()
+      // Off now, for the next round: turning it on again waits the same.
+      if (step === 'off') await mac.dispatch('netEngine.way.set', { node: deskThere, way: 'tunnel', on: false }, true)
+    }
+    await mac.dispatch('netEngine.way.set', { node: deskThere, way: 'tunnel', on: true }, true)
     expect(addresses(deskThere)).toEqual(expect.arrayContaining([TAILNET, TUNNEL]))
   }, 60_000)
 
@@ -76,10 +111,10 @@ describe('the ways to a device, changed from another computer', () => {
     const setWay = vi.spyOn(mac.mms.netEngine, 'setWay').mockRejectedValue(new NetError('bad_request', 'last', { details: { reason: 'last_way' } }))
     expect(await outcome({ device: deskThere, do: 'off', way: 'tunnel' })).toBe('last_way')
     // Never forced.
-    expect(setWay.mock.calls).toEqual([[deskThere, 'tunnel', false]])
+    expect(setWay.mock.calls).toEqual([[deskThere, 'tunnel', false, false, expect.any(Function)]])
     setWay.mockRestore()
     expect(await outcome({ device: deskThere, do: 'off', way: 'tunnel', force: true })).not.toBe('done')
-    await expect(new DevicesHost(mac.mms).change(pcThere, { device: deskThere, do: 'off', way: 'tunnel', force: true })).rejects.toMatchObject({ details: { reason: 'bad_way' } })
+    await expect(host().change(pcThere, { device: deskThere, do: 'off', way: 'tunnel', force: true })).rejects.toMatchObject({ details: { reason: 'bad_way' } })
     expect(addresses(deskThere)).toContain(TUNNEL)
   }, 60_000)
 
@@ -119,5 +154,15 @@ describe('the ways to a device, changed from another computer', () => {
     ]
     for (const params of wrong) expect(await outcome({ device: deskThere, ...params }), JSON.stringify(params)).toBe('bad_way')
     expect(await outcome({ device: 'nod_unknown', do: 'retry' })).toBe('not_found')
+  }, 60_000)
+
+  // The last one: a phone stays one.
+  it('is for no phone, whatever it may do there', async () => {
+    peersOf(mac).update(pcThere, { deviceKind: 'phone' })
+    const answers = vi.spyOn(DevicesHost.prototype, 'change')
+    for (const change of [{ do: 'off', way: 'tunnel' }, { do: 'automatic' }]) expect(await outcome({ device: deskThere, ...change })).not.toBe('done')
+    expect(answers).not.toHaveBeenCalled()
+    await expect(host().change(pcThere, { device: deskThere, do: 'off', way: 'tunnel' })).rejects.toMatchObject({ details: { reason: 'read_only' } })
+    expect(addresses(deskThere)).toContain(TUNNEL)
   }, 60_000)
 })

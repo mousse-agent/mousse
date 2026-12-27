@@ -1,4 +1,4 @@
-import type { Starter } from '../../../shared/accessByPerson'
+import type { Starter } from '../../../shared/access'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -487,7 +487,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     }
   }
 
-  /** The workflows `parentRunId` started that are not over become `starter`'s with it. One at work right now stays whose it is. */
+  /** The workflows `parentRunId` started that are not over become `starter`'s with it. One at work right now keeps its own. */
   private passOn(parentRunId: string, starter: Starter): void {
     for (const id of this.store.listRunIds()) {
       let lease: RunLease | undefined

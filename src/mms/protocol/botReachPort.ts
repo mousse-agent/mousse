@@ -1,10 +1,10 @@
 /**
- * Who sees which personal bot of this computer on another one: whoever has Full here, but for a private bot, which nobody
- * sees there (`docs/bots.md`). Bridge installs it on the profile's services; everything that shows a bot to another device
+ * Which personal bots of this computer another device sees: all of them with Full here, but for a private one, which none
+ * does (`docs/bots.md`). Bridge installs it on the profile's services; everything that shows a bot to another device
  * asks it.
  */
 export interface BotReachPort {
-  /** Whether `node` sees `botId`: its person has Full here, and the bot isn't private. */
+  /** Whether `node` sees `botId`: it has Full here, and the bot isn't private. */
   canReach(botId: string, node: string): boolean
   /**
    * The same of work `node` gave the bot before, asked as it goes on: the device is still on the account too, where the
@@ -15,7 +15,7 @@ export interface BotReachPort {
   /**
    * Whether `node` is a phone by its enrollment, not by what it says of itself: a phone the account's authority enrolled
    * as one (`NetService.recordedNodeKind`, from the invite it issued, a phone's pairing or the owner's own
-   * statement), or a phone paired with this computer that is mine. A computer that proved itself as one never becomes a phone. A
+   * statement), or a phone paired with this computer that has Full. A computer that proved itself as one never becomes a phone. A
    * phone carries only its person, so it answers what only a person answers.
    */
   enrolledPhone?(node: string): boolean
@@ -24,6 +24,6 @@ export interface BotReachPort {
    * so a large result needs no looking at. For one result made now, never kept.
    */
   hiddenFor(reader?: string): ((botId: string) => boolean) | undefined
-  /** Called after a bot is made private or shown again, somebody's access or the devices on the account change, and for nothing else. */
+  /** Called after a bot is made private or shown again, a device's access or the devices on the account change, and for nothing else. */
   onChange(listener: () => void): () => void
 }

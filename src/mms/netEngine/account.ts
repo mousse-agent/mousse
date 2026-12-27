@@ -1,5 +1,5 @@
 import { NetError } from '../../shared/net'
-import type { Whose } from '../../shared/people'
+import type { GivenAccess } from '../../shared/access'
 import type {
   EngineFeature,
   NetEngineAccount,
@@ -59,8 +59,8 @@ const SETTING_TEXT: Record<string, string> = {
 
 /** What the account module asks of the rest of the daemon. */
 export interface AccountPort {
-  /** Saves whose the phone `identity` is before it is let in, under the id its row will take. */
-  place(identity: string, whose: Whose): void
+  /** Saves what the phone `identity` may do before it is let in, under the id its row will take. */
+  give(identity: string, access: GivenAccess): void
   reset?(identity: string): void
   /** Whether `identity` is a computer this one is paired with by hand. */
   paired?(identity: string): boolean
@@ -287,16 +287,16 @@ export class EngineAccount {
   }
 
   /**
-   * The owner's answer on a phone's card: `allow` lets it in as `whose`, saving that first under the id its
+   * The owner's answer on a phone's card: `allow` lets it in with `access`, saving that first under the id its
    * row will take, as an invitation's Allow does; `not_now` leaves it
    * waiting (its row can open the card again); `block` blocks it here.
    * `computers`, with `allow`: the other computers ticked under "Also allow on" (memberships), which let the phone in
-   * once the helper's approval reaches them (account trust §16), as nobody's: whose it is there, their owner says there; sent only to a helper that takes it.
+   * once the helper's approval reaches them (account trust §16), with no mode picked: what it may do there is picked there; sent only to a helper that takes it.
    */
   async answer(
     request: string,
     choice: 'allow' | 'not_now' | 'block',
-    whose?: Whose,
+    access?: GivenAccess,
     computers?: string[]
   ): Promise<void> {
     const helper = this.require()
@@ -309,7 +309,7 @@ export class EngineAccount {
       let fields: Json
       const shared = choice === 'allow' && !!computers?.length && this.shares()
       if (choice === 'allow') {
-        if (whose !== undefined) this.port?.place(card.identity, whose)
+        if (access) this.port?.give(card.identity, access)
         fields = { request, yes: true, role: GRANT_ROLE, ...(shared ? { computers } : {}) }
       } else {
         fields = choice === 'block' ? { request, yes: false, deny: true } : { request, yes: false }
@@ -450,7 +450,7 @@ export class EngineAccount {
 
   /**
    * Another computer of the account allowed a waiting phone here (`approval.ended`, reason `allowed`, with `by`): its
-   * row is written as nobody's (what an account says never sets a person here), and a window says which computer it was.
+   * row is written with no mode picked (what an account says never gives any here), and a window says which computer it was.
    */
   private allowedBy(event: Json, card: NetEngineAccountApproval | undefined): void {
     const request = event.request as string

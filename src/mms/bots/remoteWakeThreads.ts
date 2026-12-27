@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { STAYS_HERE } from '../access/workExit'
 import type { RemoteThreadAt } from '../orchestrator/RemoteLaunchedThreads'
@@ -201,7 +201,7 @@ export class RemoteWakeThreads {
     let primedBy = start.primedBy
     let firstRun = start.runId
     while (!signal.aborted && !this.stopped) {
-      // Asked at every round: the wake that waited before may be gone, and another person's left.
+      // Asked at every round: the wake that waited before may be gone, and one from another device left.
       const starter = primedBy ?? this.deps.wanted(threadId)
       primedBy = undefined
       if (!starter) {

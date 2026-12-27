@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ASK_FULL, askForFull, useAskFull } from '../lib/askAccess'
 
-/** The way on beside a refusal of another computer's owner: ask for Full, or that it was asked. */
+/** The way on beside another computer's refusal: ask for Full, or that it was asked. */
 export function AskFullButton({ node, className }: { node: string; className: string }) {
   const full = useAskFull(node)
   const [sending, setSending] = useState(false)

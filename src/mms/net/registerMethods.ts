@@ -9,7 +9,7 @@ import {
   type EditorTunnelLocalMethod
 } from '../../shared/net/editorProxy'
 import { isId, NODE_CAPABILITIES, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
-import { isWhose } from '../../shared/people'
+import { isGivenAccess } from '../../shared/access'
 import type { DeviceNicknames } from '../bridge/deviceNicknames'
 import { isRunning, type Running } from '../../shared/bridge/workRunning'
 import { isJoinVia } from '../../shared/net/via'
@@ -96,7 +96,7 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'bridge.setKind': ['node', 'kind'],
   'bridge.connect': ['node'],
   'bridge.disconnect': ['node'],
-  'bridge.allow': ['node', 'whose'],
+  'bridge.allow': ['node', 'access'],
   'bridge.access.there': ['node'],
   'net.update.there': ['node', 'step', 'version', 'rollout', 'job', 'runningTurns'],
   'bridge.editorServer': ['system']
@@ -226,8 +226,8 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
     throw new DomainRpcError('invalid_params', 'kind must be computer or phone')
   if (method === 'bridge.setCaps' && params.caps === undefined)
     throw new DomainRpcError('invalid_params', 'A capability list is required')
-  if (params.whose !== undefined && !isWhose(params.whose))
-    throw new DomainRpcError('invalid_params', 'whose must be a person, or a new one')
+  if (params.access !== undefined && !isGivenAccess(params.access))
+    throw new DomainRpcError('invalid_params', 'access is a level (off, read or full), and projects with read')
   if (
     method === 'bridge.editorServer' &&
     params.system !== undefined &&

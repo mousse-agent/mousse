@@ -3,7 +3,7 @@
  * until the agent reports it met (`goal_update`), the agent is blocked, a limit is reached or the person stops it.
  * The goal is saved on the thread (`Thread.goal`), so it survives a restart.
  */
-import type { Starter } from './accessByPerson'
+import type { Starter } from './access'
 
 /** `working`: Mousse starts the next turn after each one. The others start nothing until Continue. */
 export type ThreadGoalState = 'working' | 'met' | 'stuck' | 'stopped'

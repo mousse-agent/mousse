@@ -24,7 +24,7 @@ import {
 } from './McpOAuthProvider'
 import { TimeoutError, combineSignals, withAbortTimeout } from './abortTimeout'
 import { inferMcpAuthMode, classifyTransportError, shouldAttachOAuthProvider } from './authMode'
-import { buildConnectionKey, mcpInstallationId } from './connectionKey'
+import { accountSetKey, buildConnectionKey, mcpInstallationId } from './connectionKey'
 import { mapMcpToolResult } from './mcpResults'
 import type { IntegrationRuntimeContext } from '../profileContext'
 import { getManagedMcpOAuthDir } from '../nativePaths'
@@ -53,6 +53,7 @@ import {
   extensionSecretHeaderNames,
   ExtensionTransportError,
   resolveExtensionServerEnv,
+  type ExtensionMcpCaller,
   type ExtensionMcpLaunchResolver
 } from './extensionTransport'
 import { logWarn } from '../../log/diag'
@@ -128,6 +129,8 @@ export interface McpCallOptions {
    * other server). Absent: the extension session resolver may supply one for the actor.
    */
   extensionSession?: ExtensionMcpSession
+  /** Who the call is for, when its maker knows: decides which of an extension's accounts its server is given. */
+  extensionCaller?: ExtensionMcpCaller
   /** A synchronous fence after all asynchronous authorization and connection setup, immediately before dispatch. */
   assertDispatchActive?: () => void
 }
@@ -210,9 +213,15 @@ export interface McpManagerDependencies {
   pingTimeoutMs?: number
   /** Launch data of `source: 'extension'` servers (`ExtensionIntegrationBridge`); without it they never start. */
   extensionLaunch?: ExtensionMcpLaunchResolver
-  /** Receives `notifications/mousse/panelEvent` from extension servers, with the extension id of the connection. */
-  onExtensionPanelEvent?: (extensionId: string, params: unknown) => void
+  /**
+   * Receives `notifications/mousse/panelEvent` from extension servers, with the extension id of the connection and which
+   * accounts its server was given (`accountSetKey`).
+   */
+  onExtensionPanelEvent?: (extensionId: string, params: unknown, accounts: string) => void
 }
+
+/** The accounts an extension's server is given, read when asked: undefined for every account. */
+type Accounts = readonly string[] | undefined
 
 interface ConnectedServer {
   client: InjectedMcpClient
@@ -220,6 +229,8 @@ interface ConnectedServer {
   config: McpServerConfig
   stderr: string[]
   key: string
+  /** Which of its extension's accounts the server was given (`accountSetKey`); only their callers share it. */
+  accounts: string
   projectPath?: string
   ownedStdio: boolean
   closing?: Promise<void>
@@ -243,7 +254,8 @@ export class McpManager {
   private drainFinished = false
   private readonly discoveryListeners = new Set<() => void>()
   private extensionLaunch?: ExtensionMcpLaunchResolver
-  private extensionPanelEvent?: (extensionId: string, params: unknown) => void
+  private extensionPanelEvent?: McpManagerDependencies['onExtensionPanelEvent']
+  private extensionCallerResolver?: (actor: IntegrationActor) => ExtensionMcpCaller | undefined
   private extensionSessionResolver?: (lookup: ExtensionSessionLookup) => ExtensionMcpSession | undefined
 
   constructor(
@@ -264,8 +276,18 @@ export class McpManager {
   private get context(): IntegrationRuntimeContext { return this.registry.context }
 
   /** Wires where extension servers' live panel events go (`ExtensionPanelSessionService.pushPanelEvent`). */
-  setExtensionPanelEventHandler(handler: ((extensionId: string, params: unknown) => void) | undefined): void {
+  setExtensionPanelEventHandler(handler: McpManagerDependencies['onExtensionPanelEvent']): void {
     this.extensionPanelEvent = handler
+  }
+
+  /** Wires how the caller behind an actor is found (its run's thread, or the bot behind that thread). */
+  setExtensionCallerResolver(resolver: ((actor: IntegrationActor) => ExtensionMcpCaller | undefined) | undefined): void {
+    this.extensionCallerResolver = resolver
+  }
+
+  /** The accounts of its extension a caller may use now, as one value to compare: '' for every account. */
+  accountsOfCaller(installationId: string, caller: ExtensionMcpCaller): string {
+    return accountSetKey(this.extensionLaunch?.accountsFor({ installationId, id: installationId } as McpServerConfig, caller))
   }
 
   /** Wires how an agent's call to an extension server finds its caller's panel session (`_meta["mousse/session"]`). */
@@ -281,7 +303,7 @@ export class McpManager {
     const extensionId = extensionIdOfServer(connection.config)
     if (!extensionId || connection.closing || this.connections.get(connection.key) !== connection) return
     try {
-      this.extensionPanelEvent?.(extensionId, params)
+      this.extensionPanelEvent?.(extensionId, params, connection.accounts)
     } catch (error) {
       logWarn('McpManager', `panel event from ${extensionId} refused: ${formatError(error)}`)
     }
@@ -309,10 +331,12 @@ export class McpManager {
       const id = mcpInstallationId(config)
       return extensionIds.some((extensionId) => id.startsWith(`ext:${extensionId}:`))
     }
-    await Promise.all([...this.connecting.values()].map((pending) => pending.catch(() => undefined)))
-    const targets = [...this.connections.values()].filter((connection) => matches(connection.config))
+    const close = () => Promise.all([...this.connections.values()].filter((connection) => matches(connection.config)).map((connection) => this.closeConnected(connection)))
     try {
-      await Promise.all(targets.map((connection) => this.closeConnected(connection)))
+      // What runs now ends at once, not after some other server's slow start.
+      await close()
+      await Promise.all([...this.connecting.values()].map((pending) => pending.catch(() => undefined)))
+      await close()
     } finally {
       this.invalidateDiscoveryCache()
     }
@@ -755,7 +779,10 @@ export class McpManager {
     const assertPin = (tool: McpToolDescriptor | undefined): void => {
       if (expected && (!tool || (tool.installationId ?? tool.serverId) !== expected.installationId || tool.configRevision !== expected.configRevision || tool.toolName !== expected.toolName || (expected.schemaDigest !== undefined && sha256Bytes(canonicalJson(tool.inputSchema ?? {})) !== expected.schemaDigest))) throw Object.assign(new Error('MCP dependency changed since admission.'), { category: 'disabled', code: 'stale_revision' })
     }
-    const connection = await this.connect(server, projectPath, signal)
+    const accounts = (): Accounts => server.source === 'extension'
+      ? this.extensionLaunch?.accountsFor(server, options?.extensionCaller ?? this.extensionCallerResolver?.(actor))
+      : undefined
+    const connection = await this.connect(server, projectPath, signal, accounts)
     if (expected && (mcpInstallationId(connection.config) !== expected.installationId || connection.config.configRevision !== expected.configRevision)) throw Object.assign(new Error('MCP connection does not match the admitted revision.'), { category: 'disabled', code: 'stale_revision' })
     if (expected) {
       // Connection/auth setup may have yielded while the installation or run was revoked.
@@ -767,8 +794,10 @@ export class McpManager {
       assertPin(this.toolMap.get(providerName))
       if (!current.allowed || current.server?.configRevision !== expected.configRevision) throw Object.assign(new Error(current.reason ?? 'MCP dependency is no longer admitted.'), { category: 'disabled', code: 'stale_revision' })
       if (signal?.aborted) throw Object.assign(new Error('MCP call cancelled before dispatch.'), { category: 'cancelled' })
-      expected.assertDispatchActive?.()
     }
+    // The caller's accounts were changed while it connected: this server still holds the earlier ones.
+    if (accountSetKey(accounts()) !== connection.accounts) throw Object.assign(new Error(`The accounts of ${server.name} you may use changed, so nothing was sent. Try again.`), { category: 'disabled', code: 'stale_revision' })
+    expected?.assertDispatchActive?.()
     // Caller-aware dispatch fence (e.g. live Bot disconnect or Thread mute during connect/auth wait).
     options?.assertDispatchActive?.()
     const timeoutMs = options?.timeoutMs ?? CALL_TOOL_TIMEOUT_MS
@@ -1107,7 +1136,8 @@ export class McpManager {
     projectPath?: string,
     signal?: AbortSignal
   ): Promise<McpToolDescriptor[]> {
-    const connection = await this.connect(server, projectPath, signal)
+    // Every caller sees this list, so it comes from a server without the accounts only some of them may use.
+    const connection = await this.connect(server, projectPath, signal, () => server.source === 'extension' ? this.extensionLaunch?.accountsFor(server) : undefined)
     const installationId = mcpInstallationId(server)
     // A tool keeps the name it was given on an earlier listing of its installation, so a name a
     // runtime holds stays valid; a tool the server no longer lists loses its entry below.
@@ -1170,19 +1200,27 @@ export class McpManager {
   /**
    * The server's shared connection, opened when there is none. The connection, and its attempt to open, live as long as
    * the profile's MCP work (`owned`), never as long as the call that opened it: `signal` only ends this caller's wait,
-   * so a call that is stopped (a bot's turn ending) never closes the connection other calls use.
+   * so a call that is stopped (a bot's turn ending) never closes the connection other calls use. `accounts`: the
+   * accounts an extension's server is given; callers with other accounts get another connection. Mousse's own requests
+   * name none and reach every account.
    */
   private async connect(
     server: McpServerConfig,
     projectPath?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    accounts: () => Accounts = () => undefined
   ): Promise<ConnectedServer> {
     if (signal?.aborted) throw abortFrom(signal.reason)
-    const key = buildConnectionKey(server, this.context.profileId, projectPath)
+    let given = accounts()
+    const keyOf = () => `${buildConnectionKey(server, this.context.profileId, projectPath)}::${accountSetKey(given)}`
+    let key = keyOf()
     const existing = this.connections.get(key)
     if (existing && !existing.closing) return existing
     if (existing?.closing) {
       await untilAborted(existing.closing.catch(() => undefined), signal)
+      // It may have closed because the accounts changed.
+      given = accounts()
+      key = keyOf()
       const current = this.connections.get(key)
       if (current && !current.closing) return current
     }
@@ -1194,7 +1232,7 @@ export class McpManager {
     const attempt = observePromise(
       // A connection is shared by every thread: the profile's work, whichever turn asked for it first.
       this.owned.run('mcp-connect', async () => {
-        const connection = await this.connectWithBackoff(server, key)
+        const connection = await this.connectWithBackoff(server, key, given)
         if (this.owned.stopping) {
           await this.closeConnected(connection)
           throw abortFrom(this.owned.signal.reason)
@@ -1232,7 +1270,8 @@ export class McpManager {
 
   private async connectWithBackoff(
     server: McpServerConfig,
-    key: string
+    key: string,
+    accounts: Accounts
   ): Promise<ConnectedServer> {
     // The connection's own lifetime: the profile's MCP work, never a caller's.
     const combined = this.operationSignal()
@@ -1240,7 +1279,7 @@ export class McpManager {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (combined.aborted) throw abortFrom(combined.reason)
       try {
-        return await this.connectOnce(server, key, combined)
+        return await this.connectOnce(server, key, accounts, combined)
       } catch (err) {
         if (err instanceof TypeError) throw err
         const classified = classifyTransportError(err)
@@ -1264,6 +1303,7 @@ export class McpManager {
   private async connectOnce(
     server: McpServerConfig,
     key: string,
+    accounts: Accounts,
     signal: AbortSignal
   ): Promise<ConnectedServer> {
     if (this.clientFactory) {
@@ -1279,7 +1319,7 @@ export class McpManager {
           `Timed out starting MCP server ${server.name}`,
           signal
         )
-        const connection: ConnectedServer = { client, config: server, stderr: [], key, ownedStdio: false, inFlight: 0 }
+        const connection: ConnectedServer = { client, config: server, stderr: [], key, accounts: accountSetKey(accounts), ownedStdio: false, inFlight: 0 }
         this.listenForPanelEvents(connection)
         // An injected client has no `onclose`: closing it, by anyone, drops the connection.
         const close = client.close.bind(client)
@@ -1312,7 +1352,7 @@ export class McpManager {
     const stderrLines: string[] = []
     const oauth =
       authMode === 'oauth' ? this.oauthProviders.get(mcpInstallationId(server)) : undefined
-    const transport = await this.createTransport(server, stderrLines, oauth, signal)
+    const transport = await this.createTransport(server, stderrLines, oauth, signal, accounts)
     try {
       await withAbortTimeout(
         (callSignal) => {
@@ -1362,6 +1402,7 @@ export class McpManager {
       config: server,
       stderr: stderrLines,
       key,
+      accounts: accountSetKey(accounts),
       ownedStdio: transport instanceof OwnedStdioClientTransport,
       inFlight: 0
     }
@@ -1401,12 +1442,13 @@ export class McpManager {
     server: McpServerConfig,
     stderrLines: string[],
     authProvider: FileMcpOAuthProvider | undefined,
-    signal: AbortSignal
+    signal: AbortSignal,
+    accounts: Accounts
   ): Promise<Transport> {
     // `signal` is the connection's lifetime (`connectWithBackoff`): every request on it ends with that, never with the
     // call that opened it. A request's own signal (its timeout, a stop) reaches the SDK request, which cancels it.
     const abort = signal
-    if (server.source === 'extension') return this.createExtensionTransport(server, stderrLines, abort)
+    if (server.source === 'extension') return this.createExtensionTransport(server, stderrLines, abort, accounts)
     if (server.transport === 'stdio') {
       if (!server.command) {
         throw new Error(`MCP server ${server.name} is missing a command.`)
@@ -1459,10 +1501,11 @@ export class McpManager {
   /**
    * The restricted transport of an extension server (`extensionTransport.ts`): launch data comes from the active
    * installed record, values expand only `${extensionRoot}` and declared `${secret:<slot>}`, the child starts from a
-   * minimal environment, and remote URLs (and redirects) must be HTTPS to a declared host.
+   * minimal environment, and remote URLs (and redirects) must be HTTPS to a declared host. `accounts`: the accounts it
+   * is given.
    */
-  private createExtensionTransport(server: McpServerConfig, stderrLines: string[], abort: AbortSignal): Transport {
-    const launch = this.extensionLaunch?.resolveLaunch(server)
+  private createExtensionTransport(server: McpServerConfig, stderrLines: string[], abort: AbortSignal, accounts: Accounts): Transport {
+    const launch = this.extensionLaunch?.resolveLaunch(server, accounts)
     if (!launch) throw new ExtensionTransportError('extension_inactive', `The extension behind ${server.name} is not active.`)
     const ctx = {
       extensionId: launch.extensionId,

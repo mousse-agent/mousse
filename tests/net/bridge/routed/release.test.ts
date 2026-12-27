@@ -12,7 +12,7 @@ import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import type { RoutedStaging } from '../../../../src/mms/bridge/routed/staging'
 import { isRoutedPagedReply } from '../../../../src/shared/bridge/routed'
 import { newId } from '../../../../src/shared/net'
-import { letThem, mine } from '../../../access/people'
+import { allow } from '../../../access/modes'
 
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {
@@ -44,7 +44,7 @@ async function linked() {
   const node = target.net.runtime().identity.self()!.node
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 10000 })
   const callerNode = caller.net.runtime().identity.self()!.node
-  mine(target.net.runtime().people, callerNode)
+  allow(target.net.runtime().devices, callerNode, 'full')
   const inside = target.bridge as unknown as {
     routes: OwnerRoutes
     staging: RoutedStaging
@@ -88,9 +88,9 @@ async function linked() {
   return { target, caller, node, callerNode, hold, nothingHeld }
 }
 
-it('lets go of them when its person is turned Off', async () => {
+it('lets go of them when the device is turned Off', async () => {
   const { target, callerNode, hold, nothingHeld } = await linked()
   await hold()
-  letThem(target.net.runtime().people, callerNode, 'off')
+  allow(target.net.runtime().devices, callerNode, 'off')
   nothingHeld()
 }, 120_000)

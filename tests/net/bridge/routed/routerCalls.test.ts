@@ -337,7 +337,7 @@ describe('what a computer refused, in words', () => {
     t.may('off')
     const off = await t.refused(t.dispatch('threads.get', { threadId: id }))
     expect(off).toMatchObject({ code: 'computer_forbidden', details: { reason: 'off' } })
-    expect(off.message).toMatch(/hasn't given you access\. Ask for it, or use your own computer\.$/)
+    expect(off.message).toMatch(/^This device is Off on .*\. Ask for access, or change it there in Settings, Devices\.$/)
 
     t.may('read')
     const change = await t.refused(t.dispatch('threads.rename', { threadId: id, name: 'Changed' }))

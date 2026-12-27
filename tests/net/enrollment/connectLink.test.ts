@@ -234,9 +234,9 @@ describe('a computer that came in by a link', () => {
     })
     expect(await rejection(a.net.request('bridge.allow', { node: a.node }))).toMatchObject({ code: 'bad_request' })
 
-    await a.net.request('bridge.allow', { node: b.node, whose: { name: 'Kim', level: 'read' } })
+    await a.net.request('bridge.allow', { node: b.node, access: { level: 'read' } })
     expect(await device(a.net, b.node)).toMatchObject({ connection: 'connected' })
-    expect(a.net.runtime().people.personOf(b.node)).toMatchObject({ name: 'Kim', level: 'read' })
+    expect(a.net.runtime().devices.of(b.node)).toEqual({ level: 'read', projects: null })
     expect(await info(b.net, a.node)).toBeTruthy()
 
     const c = await joiner(a, 'Desk PC')

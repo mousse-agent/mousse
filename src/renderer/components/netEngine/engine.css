@@ -330,6 +330,11 @@
   margin: 0;
 }
 
+/* The id to compare is what this step is about. */
+.engine-check-id > .engine-device-id {
+  font-size: 15px;
+}
+
 .engine-ssh-effects {
   display: flex;
   flex-direction: column;

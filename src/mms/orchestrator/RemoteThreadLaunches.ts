@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import { ROUTED_AGENT_KEY } from '../../shared/bridge/routed'
 import type { WorkExit } from '../access/workExit'
 import { DomainRpcError } from '../protocol/domainRegistry'

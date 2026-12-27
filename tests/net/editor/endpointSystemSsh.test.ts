@@ -210,7 +210,7 @@ describe.skipIf(!unix)('the system ssh against the endpoint', () => {
     expect(wildcard.code).not.toBe(0)
     expect(wildcard.stderr).toMatch(/remote port forwarding failed/iu)
     // The refusal is in the owner’s audit, with the device and the kind of request, and no address.
-    const rows = b.owner.net.runtime().audit.recent(100, b.self)
+    const rows = b.owner.net.runtime().audit.recent(100, [b.self])
     expect(
       rows.filter((row) => row.method === 'editor.refused' && row.outcome === 'tcpip-forward')
     ).toHaveLength(1)

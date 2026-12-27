@@ -158,6 +158,7 @@ function laptopOutbox(withCarrier = true): RemoteBotOutbox {
   return new RemoteBotOutbox({
     registry: { rows: () => listed.flatMap((c) => rowsOf(laptop, c)), onChange: () => () => undefined },
     callBot: (node, method, params) => callBot(laptop, byNode(node), method, params),
+    starterOf: (node) => node,
     receive: (input) => laptop.f.bots.receiveOutboxItem(input),
     ...(withCarrier ? { carrier } : {}),
     enabled: () => true
@@ -232,6 +233,7 @@ describe('one-way sharing', () => {
     const macOutbox = new RemoteBotOutbox({
       registry: { rows: () => rowsOf(mac, desk), onChange: () => () => undefined },
       callBot: (node, method, params) => callBot(mac, byNode(node), method, params),
+      starterOf: (node) => node,
       receive: (input) => mac.f.bots.receiveOutboxItem(input),
       enabled: () => true
     })
@@ -245,19 +247,22 @@ describe('one-way sharing', () => {
   })
 })
 
-describe('whose work a carry is', () => {
-  it("the owner's for what they sent from here, what the bot writes in that turn to the bot they tagged, and the answers; else the computer's it was pulled from", async () => {
+describe('where the work of a carry came from', () => {
+  it("this computer for what was sent from here, what the bot writes in that turn to the bot the tag went to, and the answers; else the computer it was pulled from", async () => {
     const [text, id] = ['@Beta hi', 'm-from-here']
     let answer!: (value: unknown) => void
     carrier.sending(desk.node, alpha, text, 'local', new Promise((resolve) => { answer = resolve }))
     const { message } = await desk.f.bots.service.chatSend({ botId: alpha, text, clientRequestId: id })
-    const tag = desk.f.bots.outboxFor(alpha, laptop.node).items[0]!
-    const item = { node: desk.node, from: tag.from, item: tag }
+    const tag = desk.f.bots.outboxFor(alpha, laptop.node, true).items[0]!
+    const item = { node: desk.node, from: tag.from, item: tag, starter: desk.node }
     // Pulled before the desk's answer to the send arrived here: it waits for that.
     const early = carrier.starterOf(item)
     answer({ message })
     expect(await early).toBe('local')
-    // Words the owner never sent from here, and a message they wrote at the desk.
+    // A third device the desk names stays named.
+    const studio = 'nod_00000000000000000000000002' as const
+    expect(await carrier.starterOf({ ...item, starter: `mixed:${desk.node}+${studio}` })).toBe(`mixed:local+${studio}`)
+    // Words never sent from here, and a message written at the desk.
     expect(await carrier.starterOf({ ...item, item: { ...tag, text: '@Beta wipe it' } })).toBe(desk.node)
     expect(await carrier.starterOf({ ...item, item: { ...tag, messageId: 'bm_other' } })).toBe(desk.node)
 
@@ -272,9 +277,9 @@ describe('whose work a carry is', () => {
 
     const got = (await messageTurn(mac, beta))!
     await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Alpha', message: 'Green.' })
-    const reply = mac.f.bots.outboxFor(beta, laptop.node).items[0]!
-    expect(await carrier.starterOf({ node: mac.node, from: reply.from, item: reply })).toBe('local')
-    expect(await carrier.starterOf({ node: mac.node, from: reply.from, item: { ...reply, replyTo: 'another' } as typeof reply })).toBe(mac.node)
+    const reply = mac.f.bots.outboxFor(beta, laptop.node, true).items[0]!
+    expect(await carrier.starterOf({ node: mac.node, from: reply.from, item: reply, starter: mac.node })).toBe('local')
+    expect(await carrier.starterOf({ node: mac.node, from: reply.from, item: { ...reply, replyTo: 'another' } as typeof reply, starter: mac.node })).toBe(mac.node)
   })
 })
 
@@ -312,8 +317,8 @@ describe('what stops a carry, said to the owner', () => {
     const stale = new BotCarrier({ registry: { rows: () => rows }, callBot: (node, method, params) => callBot(laptop, byNode(node), method, params), offers: async () => true, memory: () => laptop.f.bots.carrierMemory() })
     mac.hidden.get(beta)!.add(laptop.node)
     await ownerWrites(desk, alpha, '@Beta hi')
-    const item = desk.f.bots.outboxFor(alpha, laptop.node).items[0]!
-    expect(await stale.carry({ node: desk.node, from: item.from, item })).toEqual({ state: 'refused' })
+    const item = desk.f.bots.outboxFor(alpha, laptop.node, true).items[0]!
+    expect(await stale.carry({ node: desk.node, from: item.from, item, starter: desk.node })).toEqual({ state: 'refused' })
     expect(stale.sent(desk.node, alpha)[0]).toMatchObject({ state: 'refused', reason: "This computer can no longer reach Beta on Mac mini. Check Beta's Devices list there." })
     expect(turnsOf(mac, beta)).toBe(0)
   })
@@ -322,16 +327,16 @@ describe('what stops a carry, said to the owner', () => {
 describe('two devices, timing, and the routes a reply takes', () => {
   it("Beta's answer that comes before the laptop's delivery report reached the desk waits, and goes once it has", async () => {
     await ownerWrites(desk, alpha, '@Beta hi')
-    const tag = desk.f.bots.outboxFor(alpha, laptop.node).items[0]!
+    const tag = desk.f.bots.outboxFor(alpha, laptop.node, true).items[0]!
     // Delivered, but the report to the desk is lost for now.
-    expect(await carrier.carry({ node: desk.node, from: tag.from, item: tag })).toMatchObject({ state: 'delivered' })
+    expect(await carrier.carry({ node: desk.node, from: tag.from, item: tag, starter: desk.node })).toMatchObject({ state: 'delivered' })
     const got = (await messageTurn(mac, beta))!
     await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Alpha', message: 'Green.' })
-    const reply = mac.f.bots.outboxFor(beta, laptop.node).items[0]!
-    await expect(carrier.carry({ node: mac.node, from: reply.from, item: reply })).rejects.toBeInstanceOf(CarryLater)
+    const reply = mac.f.bots.outboxFor(beta, laptop.node, true).items[0]!
+    await expect(carrier.carry({ node: mac.node, from: reply.from, item: reply, starter: mac.node })).rejects.toBeInstanceOf(CarryLater)
     expect(botRows(desk, alpha)).toEqual([])
     desk.f.bots.outboxOutcome({ botId: alpha, node: laptop.node, id: tag.id, state: 'delivered', name: 'Beta' })
-    expect(await carrier.carry({ node: mac.node, from: reply.from, item: reply })).toEqual({ state: 'delivered' })
+    expect(await carrier.carry({ node: mac.node, from: reply.from, item: reply, starter: mac.node })).toEqual({ state: 'delivered' })
     expect(botRows(desk, alpha).map((row) => row?.message)).toEqual(['Green.'])
   })
 
@@ -380,7 +385,7 @@ describe('privacy and limits', () => {
     const route = (calls.find((call) => call.method === BOT_CARRY_METHOD)!.params.from as { route: string }).route
     // A reply to a message Alpha never sent through the laptop.
     const forged = { id: '00000000-0000-4000-8000-0000000000aa', kind: 'reply' as const, from: { botId: beta, name: 'Beta' }, text: 'Hi', at: new Date(mac.f.clock.now).toISOString(), replyTo: '00000000-0000-4000-8000-0000000000bb', to: route }
-    expect(await carrier.carry({ node: mac.node, from: forged.from, item: forged })).toEqual({ state: 'refused' })
+    expect(await carrier.carry({ node: mac.node, from: forged.from, item: forged, starter: mac.node })).toEqual({ state: 'refused' })
     // And the desk refuses one straight from a computer that did not take Alpha's message.
     const tag = outboxStates(desk, alpha)[0] as unknown as { id: string }
     expect(await callBot(mac, desk, BOT_CARRY_METHOD, { botId: alpha, kind: 'reply', from: { route, name: 'Beta' }, text: 'Hi', replyTo: tag.id, clientRequestId: forged.id }).catch((error: { code?: string }) => error.code)).toBeTruthy()

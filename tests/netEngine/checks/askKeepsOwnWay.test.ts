@@ -29,7 +29,7 @@ async function allowed(other: Computer, asker: Computer): Promise<void> {
   }, 20_000)
   await other.dispatch(
     'netEngine.access.answer',
-    { node: ask.node, request: ask.request, yes: true, whose: 'me' },
+    { node: ask.node, request: ask.request, yes: true, access: { level: 'full' } },
     true
   )
   await eventually(() => expect(asker.mms.netEngine.online(node)).toBe(true), 30_000)

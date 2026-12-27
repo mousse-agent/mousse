@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'events'
 import { clockTime } from '../bots/chat/projection'

@@ -26,8 +26,8 @@ export const world = {}
 
 /** `id` on `to` as `from` names it (`<node>:<id>`). */
 const qualified = (from, to, id) => `${ids[from][to]}:${id}`
-/** On pc, laptop belongs to somebody with `level`, or for `full` to its owner as before. */
-const place = (level) => sessions.pc.must('people.place', { device: ids.pc.laptop, whose: level === 'full' ? 'me' : { name: 'Guest', level } })
+/** What laptop may do on pc. */
+const lets = (level) => sessions.pc.must('deviceAccess.set', { device: ids.pc.laptop, level })
 const local = (id) => id.slice(id.indexOf(':') + 1)
 /** One answer in a few words: `ok 12 ms`, or its kind, code and time. */
 /** A call waiting on a link that went silent says "no answer" within this: the engine's liveness bound (1 s + 13 s), plus slack. */
@@ -335,10 +335,10 @@ export const CHECKS = [
     id: 'terminal-files',
     title: "Terminal and Files on a pc thread from laptop; denied while laptop's person is Read-only on pc",
     async run() {
-      await place('read')
+      await lets('read')
       const denied = await sessions.laptop.call('pty.create', { threadId: world.thread, agentId: SHELL })
       expectKind('pty.create at Read-only', denied, ['denied'])
-      await place('full')
+      await lets('full')
       const opened = await untilWorks('laptop', 'pty.create', { threadId: world.thread, agentId: SHELL }, 15_000)
       const ptyId = opened.answer.result.ptyId
       const marker = `xdev-${randomBytes(4).toString('hex')}`
@@ -381,12 +381,12 @@ export const CHECKS = [
     title: "Bot access level on laptop's feed: Read-only, then Full",
     async run() {
       const row = async () => (await sessions.laptop.must('bots.remote.list')).bots.find((bot) => bot.id === qualified('laptop', 'pc', world.pcBot.id))
-      await place('read')
+      await lets('read')
       const atRead = await until(async () => (await row())?.lives?.level !== 'full', 20_000, 250)
       if (atRead.timedOut) fail(`at Read-only the feed row is ${JSON.stringify(await row())}`)
       const refused = await sessions.laptop.call('bots.update', { botId: qualified('laptop', 'pc', world.pcBot.id), description: 'changed at Read-only' })
       expectKind('bots.update at Read-only', refused, ['denied'])
-      await place('full')
+      await lets('full')
       const atFull = await until(async () => (await row())?.lives?.level === 'full', 20_000, 250)
       if (atFull.timedOut) fail(`at Full the feed row is ${JSON.stringify(await row())}`)
       const allowed = await sessions.laptop.call('bots.update', { botId: qualified('laptop', 'pc', world.pcBot.id), description: 'The xdev-e2e bot on pc, changed at Full.' })

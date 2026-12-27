@@ -1,4 +1,4 @@
-import { readStarter, type Starter } from '../../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../../shared/access'
 import { str, type Row } from '../db/rows'
 import type { RunStore } from '../RunStore'
 

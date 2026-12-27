@@ -23,7 +23,7 @@ import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, Subagent
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
-import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
@@ -37,7 +37,7 @@ import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automa
 import { SECRET_METHODS } from '../../shared/secretRequests'
 import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
 import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
-import { PEOPLE_METHODS } from '../../shared/people'
+import { ACCESS_METHODS } from '../../shared/access'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
 import { VOICE_LEARNING_METHODS } from '../../shared/voiceLearning'
 /**
@@ -329,6 +329,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.unwatch',
   'groups.away',
   'groups.cached',
+  ...GROUP_UNSENT_METHODS,
   ...HOSTED_GROUP_METHODS,
   ...NET_LOCAL_METHODS,
   ...NET_ENGINE_LOCAL_METHODS,
@@ -352,7 +353,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'quickActions.get',
   'quickActions.change',
   'projects.open',
-  ...PEOPLE_METHODS,
+  ...ACCESS_METHODS,
   'devices.read',
   'devices.way',
   ...BUG_REPORT_METHODS,

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 /**
- * Settings → Devices of another of the owner's computers, picked in the page's own "Applying settings for": the picker
+ * Settings → Devices of another computer, picked in the page's own "Applying settings for": the picker
  * lists the ones whose lists said that they have this page; every question and change goes to the picked computer, never
  * to this one; and a device is shown as on that computer's own page, less what can't be done from here. The page is
- * mounted as a person uses it, with only the daemon stubbed; both on real daemons is `peopleOnServices.test.ts`.
+ * mounted as a person uses it, with only the daemon stubbed; both on real daemons is `modesOnServices.test.ts`.
  */
 import { act, createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,30 +14,30 @@ import type { DeviceActivity } from '../../src/shared/bridge/deviceActivity'
 import type { RemoteDevicesView } from '../../src/shared/bridge/remoteDevices'
 import type { AccessThere } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
-import type { PeopleView } from '../../src/shared/people'
-import { askWhose, button, click, daemon, device, flush, mount, person, text, tick, unmount, whose } from './devicesHarness'
+import type { AccessRow, AccessView } from '../../src/shared/access'
+import { button, choice, click, daemon, device, flush, mount, text, tick, unmount } from './devicesHarness'
 
 const { DevicesSettings } = await import('../../src/renderer/components/netEngine/DevicesSettings')
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
-const { takeComputerStatus } = await import('../../src/renderer/lib/computers')
+const { takeComputerStatus, useComputersStore } = await import('../../src/renderer/lib/computers')
 const { useComputerProjectsStore } = await import('../../src/renderer/lib/computerProjects')
 const { dismissToastByKey, isToastShown } = await import('../../src/renderer/components/ui/Toast')
 const { useUpdateStore } = await import('../../src/renderer/stores/updateStore')
 
 const ONLINE = { kind: 'online', since: 0, revision: 1, links: { out: 'ready', in: true }, facts: { calls: true, accepted: true } }
-const COMPUTERS = [device({ node: 'nod_mac', name: 'Mac mini' }), device({ node: 'nod_old', name: 'Old PC' }), device({ node: 'nod_ravi', name: 'Ravi’s desk' })]
-COMPUTERS[2]!.access.there = { kind: 'level', level: 'read', isMe: false, raise: ['full'], ask: { state: 'none' } }
+const COMPUTERS = [device({ node: 'nod_mac', name: 'Mac mini' }), device({ node: 'nod_old', name: 'Old PC' }), device({ node: 'nod_read', name: 'Reading room' })]
+COMPUTERS[2]!.access.there = { kind: 'level', level: 'read', raise: ['full'], ask: { state: 'none' } }
 
 const LAPTOP = 'nod_laptop' as NodeId
-/** The people of Mac mini. This computer is one of its owner's. */
-const people = (): PeopleView => ({
-  people: [
-    { id: 'me', name: 'Me', level: 'full', projects: null, devices: [{ device: 'nod_pc', name: 'PC', kind: 'computer', direction: 'both', online: true, caller: true }] },
-    { ...person('p-ravi', 'Ravi', ['Laptop'], { projects: ['app'] }), devices: [{ device: LAPTOP, name: 'Laptop', kind: 'computer', direction: 'both', online: true }] }
+const row = (device: string, name: string, more: Partial<AccessRow> = {}): AccessRow => ({ device, name, kind: 'computer', direction: 'both', online: true, level: 'full', projects: null, ...more })
+/** What the devices of Mac mini may do there. This computer has Full. */
+const modes = (): AccessView => ({
+  devices: [
+    row('nod_pc', 'PC', { caller: true }),
+    row(LAPTOP, 'Laptop', { level: 'read', projects: ['app'] }),
+    row('nod_tab', 'Tablet', { kind: 'phone', direction: 'in', online: false, level: 'off', fresh: true })
   ],
-  unplaced: [{ device: 'nod_tab', name: 'Tablet', kind: 'phone', direction: 'in', online: false, level: 'read' }],
-  tickable: [{ id: 'app', name: 'App' }, { id: 'site', name: 'Site' }],
-  mayChange: true
+  tickable: [{ id: 'app', name: 'App' }, { id: 'site', name: 'Site' }]
 })
 
 /** `devices` as Mac mini has them, and as it tells this computer of them. */
@@ -56,29 +56,27 @@ const told = (devices: NetEngineDevice[], more: Partial<PeerRow> = {}): Promise<
   new DevicesHost({
     peers: { nodes: async () => ({ nodes: rowsOf(devices, more) }) },
     netEngine: { on: () => true, status: () => status(devices) },
-    net: { openedRuntime: () => ({ people: { personOf: () => ({ level: 'full' }) } }) }
+    net: { openedRuntime: () => ({ devices: { of: () => ({ level: 'full' }) } }) }
   } as never).read('nod_pc' as NodeId)
 
-let view: PeopleView
+let view: AccessView
 let links: RemoteDevicesView
 let page: ReturnType<typeof daemon>
 let activity: DeviceActivity | undefined
 const lists = (devices: string) =>
   useComputerProjectsStore.setState({
-    lists: Object.fromEntries(['nod_mac', 'nod_old', 'nod_ravi'].map((node) => [node, { node, kind: 'ready', revision: 1, live: true, ...(node === 'nod_old' ? {} : { devices }) }])) as never
+    lists: Object.fromEntries(['nod_mac', 'nod_old', 'nod_read'].map((node) => [node, { node, kind: 'ready', revision: 1, live: true, ...(node === 'nod_old' ? {} : { devices }) }])) as never
   })
 const thisOne = () => {
   const there = () => view
   page = daemon({ devices: COMPUTERS }, {
-    'people.list': (params) => (params.node ? view : { ...people(), people: people().people.slice(0, 1), unplaced: [] }),
+    'deviceAccess.list': (params) => (params.node ? view : { devices: [], tickable: [] }),
     'devices.read': () => links,
-    'people.place': () => (view = { ...view, unplaced: [] }),
-    'people.change': there,
-    'people.remove': there,
-    'people.let': there,
+    'deviceAccess.set': there,
+    'deviceAccess.remove': there,
+    'deviceAccess.activity': () => activity ?? Promise.reject(new Error('offline')),
+    'deviceAccess.clearRules': ({ ruleId }) => ({ removed: 1, rules: ruleId ? activity!.rules.filter(({ rule }) => rule.id !== ruleId) : [] }),
     'devices.way': () => ({ ok: true }),
-    'people.activity': () => activity ?? Promise.reject(new Error('offline')),
-    'people.clearRules': ({ ruleId }) => ({ removed: 1, rules: ruleId ? activity!.rules.filter(({ rule }) => rule.id !== ruleId) : [] }),
     'bridge.nodes': () => ({ nodes: COMPUTERS.map(({ node, name }) => ({ node, name, self: false, revoked: false, caps: ['read'], kind: 'computer', state: 'open', source: 'engine', computerStatus: ONLINE })) })
   })
   // What each computer's lists said: Old PC's don't name this page (older Mousse).
@@ -86,9 +84,10 @@ const thisOne = () => {
 }
 
 beforeEach(async () => {
-  view = people()
+  view = modes()
+  const mode = (level: 'off' | 'read') => ({ access: { here: { level, change: 'now' as const } } })
+  links = await told([device({ node: LAPTOP, name: 'Laptop', ...mode('read') }), device({ node: 'nod_tab', name: 'Tablet', deviceKind: 'phone', online: false, ...mode('off') })])
   activity = undefined
-  links = await told([device({ node: LAPTOP, name: 'Laptop' })])
   thisOne()
 })
 afterEach(unmount)
@@ -103,9 +102,8 @@ const pick = async () => {
 }
 const open = (node: string) => click(document.querySelector<HTMLElement>(`button[data-device-node="${node}"]`))
 const sent = (method: string) => page.called(method)
-/** The one press that says the tablet is mine. */
-const mine = () => [...(remote()?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])].find((item) => text(item) === 'Mine')
 const remote = () => document.querySelector('[data-remote-devices="nod_mac"]')
+const here = () => document.querySelector<HTMLElement>('.dp-side.here')!
 const popup = (label: string) => document.querySelector<HTMLElement>(`[role="dialog"][aria-label="${label}"]`)
 
 describe('Settings → Devices of another computer', () => {
@@ -115,97 +113,88 @@ describe('Settings → Devices of another computer', () => {
     const names = options().map((option) => text(option))
     expect(names.some((name) => name.startsWith('Mac mini'))).toBe(true)
     expect(names.find((name) => name.startsWith('Old PC'))).toContain('needs update')
-    expect(names.some((name) => name.startsWith('Ravi’s desk'))).toBe(false)
+    expect(names.some((name) => name.startsWith('Reading room'))).toBe(false)
   })
 
-  it('places, changes and removes on that computer', async () => {
+  it('picks, changes and removes on that computer', async () => {
     await pick()
-    await click(mine())
-    expect(sent('people.place')).toEqual([{ node: 'nod_mac', device: 'nod_tab', whose: 'me' }])
-
-    await click(document.querySelector<HTMLElement>('button[title^="Ravi: "]'))
-    await click(tick('Site', remote()!))
-    expect(sent('people.ends').at(-1)).toEqual({ node: 'nod_mac', change: { person: 'p-ravi', level: 'read', projects: ['app', 'site'] } })
-    await click(button('Save'))
-    expect(sent('people.change')).toEqual([{ node: 'nod_mac', person: 'p-ravi', level: 'read', projects: ['app', 'site'] }])
+    await open('nod_tab')
+    expect([...here().querySelectorAll('[aria-checked="true"]')]).toEqual([])
+    await click(choice('Full', here()))
+    await click(button('Save', here()))
+    expect(sent('deviceAccess.set')).toEqual([{ node: 'nod_mac', device: 'nod_tab', level: 'full' }])
 
     await open(LAPTOP)
-    await askWhose('Laptop')
-    await whose({ name: 'Asha', level: 'Off' }, popup('About Laptop'))
-    await click(button('Save'))
-    expect(sent('people.place').at(-1)).toEqual({ node: 'nod_mac', device: LAPTOP, whose: { name: 'Asha', level: 'off' } })
+    await click(tick('Site', here()))
+    expect(sent('deviceAccess.ends').at(-1)).toEqual({ node: 'nod_mac', device: LAPTOP, level: 'read', projects: ['app', 'site'] })
+    await click(button('Save', here()))
+    expect(sent('deviceAccess.set').at(-1)).toEqual({ node: 'nod_mac', device: LAPTOP, level: 'read', projects: ['app', 'site'] })
 
     await click(document.querySelector<HTMLElement>('button[aria-label="Remove Laptop…"]'))
-    expect(sent('people.ends').at(-1)).toEqual({ node: 'nod_mac', change: { device: LAPTOP, remove: true } })
+    expect(sent('deviceAccess.ends').at(-1)).toEqual({ node: 'nod_mac', device: LAPTOP, remove: true })
     expect(text(popup('Remove Laptop'))).toContain('It disconnects now, on Mac mini and on it.')
     await click(button('Remove', popup('Remove Laptop')))
-    expect(sent('people.remove')).toEqual([{ node: 'nod_mac', device: LAPTOP }])
+    expect(sent('deviceAccess.remove')).toEqual([{ node: 'nod_mac', device: LAPTOP }])
     expect([...sent('netEngine.remove'), ...sent('bridge.revoke')]).toEqual([])
   })
 
-  it('shows what a person did there in the words of that computer, and asks it again only when it opens', async () => {
+  it('shows what was done there from a device in the words of that computer, and asks it again only when it opens', async () => {
     const rule = (id: string) => ({ threadId: 'nod_mac:t1', threadName: 'Release notes', rule: { id, permissionKey: 'bash', action: 'command' as const, summary: `npm run ${id}`, grantedUnder: 'full' as const, active: true, createdAt: '' } })
     // Its clock is an hour behind.
     const now = Date.now() - 3_600_000
     activity = {
-      now, since: 0, uncertain: 0, refused: 0, counts: [{ method: 'people.change', count: 1 }],
-      entries: [{ at: now - 120_000, device: 'Laptop', method: 'pty.first_open', kind: 'change', outcome: 'ok', thread: { id: 'nod_mac:t1', name: 'Release notes' } }],
+      now, since: 0, uncertain: 0, refused: 0, counts: [{ method: 'deviceAccess.set', count: 1 }],
+      entries: [{ at: now - 120_000, method: 'pty.first_open', kind: 'change', outcome: 'ok', thread: { id: 'nod_mac:t1', name: 'Release notes' } }],
       reads: { calls: 3, bytes: 2048, hours: [] }, rules: [rule('build'), rule('test')]
     }
-    view.people[1]!.devices.push({ ...view.people[1]!.devices[0]!, device: 'nod_ipad', name: 'iPad' })
     await pick()
+    await open(LAPTOP)
     const timers = vi.spyOn(globalThis, 'setInterval')
-    await click(document.querySelector<HTMLElement>('button[title="Ravi: level, projects and what they did on Mac mini"]'))
-    const panel = () => document.querySelector<HTMLElement>('.pp-panel')!
-    expect(text(panel())).toContain('Last 7 days: Changed who may do what on Mac mini (2.0 KiB read)')
+    await click(button('About Laptop'))
+    const panel = () => popup('About Laptop')!
+    expect(text(panel())).toContain('Last 7 days: Changed what a device may do on Mac mini (2.0 KiB read)')
     await click(button('Show', panel()))
-    expect(text(panel())).toContain('2m agoOpened its first terminal on Mac mini in Release notes · Laptop')
+    expect(text(panel())).toContain('2m agoOpened its first terminal on Mac mini in Release notes')
     expect(text(panel())).not.toMatch(/\bhere\b|this computer/)
     expect(timers.mock.calls.filter(([, ms]) => ms === 10_000)).toEqual([])
     timers.mockRestore()
 
     await click([...panel().querySelectorAll('button')].filter((item) => text(item) === 'Clear')[1])
-    expect(sent('people.clearRules')).toEqual([{ node: 'nod_mac', person: 'p-ravi', threadId: 'nod_mac:t1', ruleId: 'test' }])
+    const asked = { node: 'nod_mac', device: LAPTOP }
+    expect(sent('deviceAccess.clearRules')).toEqual([{ ...asked, threadId: 'nod_mac:t1', ruleId: 'test' }])
     expect(text(panel())).toContain('npm run build')
     expect(text(panel())).not.toContain('npm run test')
     await click(button('Clear all', panel()))
-    expect(sent('people.clearRules').at(-1)).toEqual({ node: 'nod_mac', person: 'p-ravi' })
+    expect(sent('deviceAccess.clearRules').at(-1)).toEqual(asked)
     expect(text(panel())).not.toContain('Runs without asking')
-    expect(sent('people.activity')).toEqual([{ node: 'nod_mac', person: 'p-ravi' }])
-
-    // Somebody else's computer: its owner's devices are read, and nothing is cleared.
-    view = { ...view, mayChange: false }
-    await act(async () => lists('d2'))
-    await flush()
-    await click(document.querySelector<HTMLElement>('button[title="What its owner’s devices did on Mac mini"]'))
-    await click(button('Show', panel()))
-    expect(text(panel())).toContain('npm run build')
-    expect(['Clear', 'Clear all'].filter((label) => button(label, panel()))).toEqual([])
+    expect(sent('deviceAccess.activity')).toEqual([asked])
   })
 
-  const OTHER = { device: 'nod_ipad', name: 'Studio', kind: 'computer', direction: 'both', online: true } as const
   it.each<[string, () => void, string, string]>([
-    ['Read-only', () => void view.people[0]!.devices.push({ ...OTHER, direction: 'out' }), 'PC will lose Full on Mac mini', 'Only Mac mini itself can give it back.'],
-    ['Full', () => void view.people[0]!.devices.push({ ...OTHER }), 'PC will no longer be yours on Mac mini', 'Only Mac mini itself or another of your computers can give it back.']
-  ])('asks before it gives this computer itself to somebody else with %s', async (level, before, title, line) => {
+    ['Read-only', () => undefined, 'Read-only', 'Only Mac mini itself can give it back.'],
+    ['Off, with another computer that has Full there', () => void view.devices.push(row('nod_pad', 'Studio')), 'Off', 'Only Mac mini itself or another computer with Full there can give it back.']
+  ])('asks before it lowers this computer itself to %s, and offers no Undo for it', async (_what, before, mode, line) => {
     links = await told([device({ node: 'nod_pc', name: 'PC' }), device({ node: LAPTOP, name: 'Laptop' })])
     before()
     // The first of a few devices is open already.
     await pick()
-    await askWhose('PC')
-    await whose({ name: 'Asha', level }, popup('About PC'))
-    await click(button('Save', popup('About PC')))
-    const question = () => [...document.querySelectorAll('[role="dialog"]')].find((item) => text(item).includes(title))
+    const press = async () => {
+      await click(choice(mode, here()))
+      if (mode !== 'Off') await click(button('Save', here()))
+    }
+    const question = () => [...document.querySelectorAll('[role="dialog"]')].find((item) => text(item).includes('PC will lose Full on Mac mini'))
+    await press()
     expect(text(question())).toContain(line)
     await click(button('Cancel', question()))
     expect(question()).toBeUndefined()
-    expect(sent('people.place')).toEqual([])
+    expect(sent('deviceAccess.set')).toEqual([])
 
-    await click(button('Save', popup('About PC')))
+    await press()
     dismissToastByKey('devices-change')
     await click(button('Save', question()))
-    expect(sent('people.place')).toEqual([{ node: 'nod_mac', device: 'nod_pc', whose: expect.objectContaining({ name: 'Asha' }), confirmed: true }])
+    expect(sent('deviceAccess.set')).toEqual([{ node: 'nod_mac', device: 'nod_pc', level: mode === 'Off' ? 'off' : 'read', ...(mode === 'Off' ? {} : { projects: null }), confirmed: true }])
     expect(isToastShown('devices-change')).toBe(true)
+    expect(button('Undo')).toBeUndefined()
   })
 
   it('asks before it removes this computer itself', async () => {
@@ -215,45 +204,44 @@ describe('Settings → Devices of another computer', () => {
     for (const answer of ['Cancel', 'Remove']) {
       await click(document.querySelector<HTMLElement>('button[aria-label="Remove PC…"]'))
       await click(button('Remove', popup('Remove PC')))
-      expect(sent('people.remove')).toEqual([])
+      expect(sent('deviceAccess.remove')).toEqual([])
       expect(text(question())).toContain('Only Mac mini itself can give it back.')
       await click(button(answer, question()))
     }
-    expect(sent('people.remove')).toEqual([{ node: 'nod_mac', device: 'nod_pc', confirmed: true }])
+    expect(sent('deviceAccess.remove')).toEqual([{ node: 'nod_mac', device: 'nod_pc', confirmed: true }])
   })
 
-  it('lets in a device that computer only uses, where its owner may', async () => {
-    links = await told([device({ node: LAPTOP, name: 'Laptop', direction: 'out', access: { there: { kind: 'level', level: 'full', isMe: true, raise: [], ask: { state: 'none' } }, here: { level: 'off', change: 'now' } } })])
+  it('lets in a device that computer only uses, with the mode that is picked for it', async () => {
+    links = await told([device({ node: LAPTOP, name: 'Laptop', direction: 'out', access: { there: { kind: 'level', level: 'full', raise: [], ask: { state: 'none' } }, here: { level: 'off', change: 'now', fresh: true } } })])
+    view.devices[1] = row(LAPTOP, 'Laptop', { direction: 'out', level: 'off', fresh: true })
     await pick()
     await open(LAPTOP)
-    expect(text(document.querySelector('.dp-side.here'))).toContain('Doesn’t use it')
-    await click(button('Let it'))
-    expect(sent('people.let')).toEqual([{ node: 'nod_mac', device: LAPTOP }])
+    expect(text(here())).toContain('Off until you pick one.')
+    await click(choice('Full', here()))
+    await click(button('Save', here()))
+    expect(sent('deviceAccess.set')).toEqual([{ node: 'nod_mac', device: LAPTOP, level: 'full' }])
     expect(sent('netEngine.access.let')).toEqual([])
-    view = { ...view, mayChange: false }
-    await act(async () => lists('d2'))
-    await flush()
-    expect(button('Let it')).toBeUndefined()
   })
 
-  it.each<[string, () => void, string, string]>([
-    ['its owner alone changes it', () => { view = { ...view, mayChange: false }; lists('d2') }, 'Only its owner changes this.', 'Owner'],
-    ['it is out of reach', () => takeComputerStatus({ node: 'nod_mac', status: { ...ONLINE, kind: 'offline', revision: 2 } } as never), 'Mac mini is offline.', 'Mine']
-  ])('shows the people and changes nothing while %s', async (_what, before, line, owner) => {
+  it('goes back to this computer once this one no longer has Full there', async () => {
     await pick()
-    await act(async () => before())
+    expect(remote()).toBeTruthy()
+    const lowered: NetEngineDevice = { ...COMPUTERS[0]!, access: { ...COMPUTERS[0]!.access, there: { kind: 'level', level: 'read', raise: ['full'], ask: { state: 'none' } } } }
+    await page.change({ devices: [lowered, ...COMPUTERS.slice(1)] })
+    await act(async () => useComputersStore.setState({ devices: useComputersStore.getState().devices.map((one) => (one.node === 'nod_mac' ? { ...one, there: lowered.access.there } : one)) }))
     await flush()
-    expect(text(remote())).toContain(`You’re looking at Mac mini, not this computer. ${line}`)
-    expect(text(remote())).toContain('Ravi')
-    // Whose the first row is: not mine on a computer that belongs to somebody else.
-    expect(text(remote()!.querySelector('.pp-who'))).toBe(owner)
-    expect(mine()).toBeUndefined()
-    await click(document.querySelector<HTMLElement>('button[title^="Ravi: "]'))
-    expect(tick('Site', remote()!)?.disabled).toBe(true)
-    expect(button('Remove Ravi…')).toBeUndefined()
+    expect(remote()).toBeNull()
+  })
+
+  it('shows the modes and changes nothing while it is out of reach', async () => {
+    await pick()
     await open(LAPTOP)
-    await click(button('About Laptop'))
-    expect(button('Change')).toBeUndefined()
+    await act(async () => takeComputerStatus({ node: 'nod_mac', status: { ...ONLINE, kind: 'offline', revision: 2 } } as never))
+    await flush()
+    expect(text(remote())).toContain('You’re looking at Mac mini, not this computer. Mac mini is offline.')
+    expect(choice('Read-only', here())!.getAttribute('aria-checked')).toBe('true')
+    expect([...here().querySelectorAll<HTMLButtonElement>('[role="radio"]')].every((item) => item.disabled)).toBe(true)
+    expect(tick('Site', here())!.disabled).toBe(true)
     expect(document.querySelector('button[aria-label="Remove Laptop…"]')).toBeNull()
   })
 })
@@ -261,9 +249,9 @@ describe('Settings → Devices of another computer', () => {
 describe('a device of another computer, as that computer shows it', () => {
   const RELAY = 'relay://r1.example:443'
   const level = (kind: 'level' | 'offline' = 'level'): AccessThere =>
-    kind === 'offline' ? { kind, last: 'full', ask: { state: 'none' } } : { kind, level: 'read', isMe: false, raise: ['full'], ask: { state: 'none' } }
-  const here = { level: 'full', change: 'now' } as const
-  const pairing = (fields: Partial<NetEngineDevice>): NetEngineDevice => device({ node: LAPTOP, name: 'Laptop', access: { there: level(), here }, ...fields })
+    kind === 'offline' ? { kind, last: 'full', ask: { state: 'none' } } : { kind, level: 'read', raise: ['full'], ask: { state: 'none' } }
+  const reads = { level: 'read', change: 'now' } as const
+  const pairing = (fields: Partial<NetEngineDevice>): NetEngineDevice => device({ node: LAPTOP, name: 'Laptop', access: { there: level(), here: reads }, ...fields })
 
   /** `device` on the page of the computer that has it, then on this one's page of that computer. */
   const both = async (one: NetEngineDevice, row: Partial<PeerRow> = {}) => {
@@ -271,23 +259,24 @@ describe('a device of another computer, as that computer shows it', () => {
       const texts = (selector: string) => [...document.querySelectorAll(selector)].map((item) => (item.textContent ?? '').replace(/on Mac mini/g, 'here').replace(/Mac mini|[Tt]his computer/g, 'it'))
       return {
         needs: texts('.dp-issue p'),
-        people: texts('.pp li'),
+        rows: texts('.dp-row'),
         between: [...texts('.dp-mid .dp-slot'), ...texts('.dp-lane'), ...texts('.dp-fix b, .dp-fix p')],
         there: texts('.dp-side.there .dp-who'),
         marks: document.querySelectorAll('.dp-side.there [aria-label="On the Mousse ID"]').length,
         here: texts('.dp-side.here')
       }
     }
-    const placed = { ...view, unplaced: [], people: [{ ...view.people[0]!, devices: [] }, view.people[1]!] }
+    // The one device of that page. It may read there, as `here` of the pairing says too.
+    const only = { ...view, devices: [{ ...view.devices[1]!, kind: one.deviceKind ?? ('computer' as const), projects: null }] }
     useUpdateStore.setState({ currentVersion: '0.1.5' })
-    daemon(status([one]), { 'people.list': () => placed, 'bridge.nodes': () => ({ nodes: rowsOf([one], row) }) })
+    daemon(status([one]), { 'deviceAccess.list': () => only, 'bridge.nodes': () => ({ nodes: rowsOf([one], row) }) })
     ;(window.mousse as { platform: string }).platform = process.platform
     await mount(createElement(EngineDevicesSection))
     await flush()
     const near = drawn()
     unmount()
 
-    view = placed
+    view = only
     links = { ...(await told([one], row)), about: { version: '0.1.5', platform: process.platform } }
     thisOne()
     await pick()
@@ -302,35 +291,37 @@ describe('a device of another computer, as that computer shows it', () => {
 
   it.each<[string, NetEngineDevice, Partial<PeerRow>?]>([
     ['with several ways to it, one broken and one slow', pairing(relayed)],
-    ['that it can’t reach', pairing({ state: 'connecting', unreachable: 'out', online: false, addresses: ['tcp://100.101.7.2:47100'], access: { there: level('offline'), here } })],
-    ['that is away', pairing({ state: 'offline', online: false, access: { there: level('offline'), here } }), { lastSeenAt: Date.now() - 7_200_000 }],
+    ['that it can’t reach', pairing({ state: 'connecting', unreachable: 'out', online: false, addresses: ['tcp://100.101.7.2:47100'], access: { there: level('offline'), here: reads } })],
+    ['that is away', pairing({ state: 'offline', online: false, access: { there: level('offline'), here: reads } }), { lastSeenAt: Date.now() - 7_200_000 }],
     ['with every way off', pairing({ state: 'offline', online: false, direction: 'in', waysOff: ['lan', 'relay'] })],
     ['that was removed there', pairing({ state: 'offline', online: false, notAccepted: true })],
     ['that is on the Mousse ID, paired by hand too', pairing({ onAccount: true })],
     ['that is older', pairing({}), { version: '0.1.4', olderThanThis: true }],
-    ['that is a phone', pairing({ deviceKind: 'phone', direction: 'in', access: { here } }), { platform: 'ios' }]
+    ['that is a phone', pairing({ deviceKind: 'phone', direction: 'in', access: { here: reads } }), { platform: 'ios' }]
   ])('%s: the same is said of it', async (_, one, row) => {
     const { near, far } = await both(one, row)
     expect(far).toEqual(near)
     expect(near.between.join()).not.toBe('')
-    expect(near.people.join()).toContain('RaviRead-only')
+    expect(near.rows).toEqual(['Laptop'])
+    expect(near.here.join()).toContain('Read-only')
   })
 
   it('offers only what can be done from here, and opening a way asks nobody anything', async () => {
     await both(pairing(relayed))
-    const asked = ['netEngine.status', 'people.list', 'devices.read'].map((method) => sent(method).length)
+    const asked = ['netEngine.status', 'deviceAccess.list', 'devices.read'].map((method) => sent(method).length)
     await click(document.querySelector<HTMLElement>('[data-way="tailnet"] .dp-lane'))
     expect(text(popup('Tailscale'))).toBe('It runs through your Tailscale network.Use this oneTurn off')
     expect(['Add a way', 'Update', 'Add a device', 'Ask for Full'].filter((label) => button(label))).toEqual([])
-    expect(['netEngine.status', 'people.list', 'devices.read'].map((method) => sent(method).length)).toEqual(asked)
+    expect(['netEngine.status', 'deviceAccess.list', 'devices.read'].map((method) => sent(method).length)).toEqual(asked)
   })
 
   const labels = (label: string) => [...(popup(label)?.querySelectorAll('button') ?? [])].map(text)
   const lane = (way: string) => click(document.querySelector<HTMLElement>(`[data-way="${way}"] .dp-lane`))
-  /** Mac mini's page with `one` on it, as its owner or as somebody else sees it. */
-  const shown = async (one: NetEngineDevice, change: (view: PeopleView) => PeopleView = (view) => view) => {
+  /** Mac mini's page with `one` on it, where the devices of `callers` are this computer itself. */
+  const shown = async (one: NetEngineDevice, ...callers: string[]) => {
     unmount()
-    view = change(people())
+    view = modes()
+    for (const item of view.devices) if (callers.includes(item.device)) item.caller = true
     links = await told([one])
     thisOne()
     await pick()
@@ -375,20 +366,25 @@ describe('a device of another computer, as that computer shows it', () => {
     expect(sent('devices.way')).toEqual([{ node: 'nod_mac', device: LAPTOP, do: 'on', way: 'tailnet' }])
   })
 
-  it('offers nothing that would cut a device off from afar, and nothing at all to somebody else', async () => {
+  it('offers nothing that would cut a device off from afar, and no change while that computer is away', async () => {
     // The last way that works.
     await shown(pairing({ ...relayed, addresses: [], direction: 'in', inbound: { ways: ['relay'], route: 'relay' }, routeChoice: undefined }))
     await lane('relay')
     expect(labels('Your own relay')).toEqual([])
     // This computer itself: chosen from here, never turned off.
-    const itself = (device: string) => (view: PeopleView): PeopleView => ({ ...view, people: [{ ...view.people[0]!, devices: [{ ...view.people[0]!.devices[0]!, device }] }] })
-    await shown(pairing(relayed), itself(LAPTOP))
+    await shown(pairing(relayed), LAPTOP)
     await lane('tailnet')
     expect(labels('Tailscale')).toEqual(['Use this one'])
-    await shown(pairing(relayed), (view) => ({ ...view, mayChange: false }))
+    const away = async () => {
+      await act(async () => takeComputerStatus({ node: 'nod_mac', status: { ...ONLINE, kind: 'offline', revision: 2 } } as never))
+      await flush()
+    }
+    await shown(pairing(relayed))
+    await away()
     await lane('tailnet')
-    expect(labels('Tailscale')).toEqual([])
-    await shown(pairing({ state: 'offline', online: false, direction: 'in', waysOff: ['lan'] }), (view) => ({ ...view, mayChange: false }))
+    expect(labels('Tailscale').filter((label) => label !== 'Close')).toEqual([])
+    await shown(pairing({ state: 'offline', online: false, direction: 'in', waysOff: ['lan'] }))
+    await away()
     expect(button('Add a way')).toBeUndefined()
   })
 })

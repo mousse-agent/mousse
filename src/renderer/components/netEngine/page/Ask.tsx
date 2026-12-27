@@ -1,33 +1,29 @@
 import { useState } from 'react'
-import { ME } from '../../../../shared/accessByPerson'
+import type { AccessView, GivenAccess } from '../../../../shared/access'
 import type { NetEngineStatus } from '../../../../shared/netEngine/local'
-import type { PeopleView } from '../../../../shared/people'
-import { isMe, LEVEL_WORDS, levelWords, personOf } from '../../../lib/people'
+import { LEVEL_WORDS, levelWords, rowOf } from '../../../lib/access'
 import { errorText } from '../../devices/useDaemonCall'
 import { Checkbox } from '../../ui/Tick'
 import { showToast } from '../../ui/Toast'
 import { accountQuestion } from '../accountPhones'
 import { useShownInvitation } from '../inviteAsks'
-import { answerCall, type AskAnswer, type DeviceAsk } from './asks'
+import { answerCall, type DeviceAsk } from './asks'
 import { DeviceIcon } from './marks'
-import { levelAnswer, LevelQuestion, useWhose, type LevelDraft } from './Whose'
+import { useMode } from './Mode'
 
 /** What a device asks, in one sentence. */
-export const askTitle = (ask: DeviceAsk, people: PeopleView | undefined): string => {
+export const askTitle = (ask: DeviceAsk): string => {
   if (ask.kind === 'account') return accountQuestion({ name: ask.name, platform: ask.platform ?? '' })
-  if (!ask.wants) return `Let ${ask.name} use this computer?`
-  const person = personOf(people, [ask.node])
-  return `${person && !isMe(person.id) ? person.name : ask.name} asks for ${LEVEL_WORDS[ask.wants]}`
+  return ask.wants ? `${ask.name} asks for ${LEVEL_WORDS[ask.wants]}` : `Let ${ask.name} use this computer?`
 }
 
 /**
- * A device that waits for a yes, with the question whose it is and the two answers: in Settings, Devices and in the
- * window over the app. One on the Mousse ID is the owner's, which nobody has to say. Somebody who is here already and asks
- * for more is only asked about the level.
+ * A device that waits for a yes, or asks for more, with the question what it may do here and the two answers: in
+ * Settings, Devices and in the window over the app.
  */
 export function AskBox({
   ask,
-  people,
+  access: view,
   status,
   titled = true,
   noWords = 'Don’t allow',
@@ -35,7 +31,7 @@ export function AskBox({
   onDone
 }: {
   ask: DeviceAsk
-  people: PeopleView | undefined
+  access: AccessView | undefined
   status: NetEngineStatus | undefined
   /** False in a window that says it already. */
   titled?: boolean
@@ -46,18 +42,13 @@ export function AskBox({
 }) {
   // It is asked right here: no notification for it.
   useShownInvitation(ask.invitation)
-  const [level, setLevel] = useState<LevelDraft>({})
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const asked = useWhose(people, busy)
-  const known = ask.kind === 'access' ? personOf(people, [ask.node]) : undefined
-  const more = known && !isMe(known.id) ? known : undefined
+  const { question, access } = useMode(view?.tickable, busy)
+  const now = ask.kind === 'access' ? rowOf(view, [ask.node]) : undefined
   const computers = ask.kind === 'account' ? (status?.account?.computers ?? []) : []
-  const change = more && levelAnswer(level)
-  const whose = ask.kind === 'account' ? ME : asked.whose
-  const given = more ? change : whose ? { whose } : undefined
-  const answer = async (yes: AskAnswer) => {
+  const answer = async (yes?: GivenAccess) => {
     setBusy(true)
     setError('')
     try {
@@ -66,7 +57,7 @@ export function AskBox({
       const { identity } = ask
       showToast({
         key: 'devices-change',
-        message: yes ? (change ? `${more.name} has ${LEVEL_WORDS[change.level]} now` : `${ask.name} can use this computer`) : `${ask.name} was not let in`,
+        message: yes ? `${ask.name}: ${LEVEL_WORDS[yes.level]}` : ask.kind === 'access' ? `${ask.name} keeps what it has` : `${ask.name} was not let in`,
         ...(!yes && identity
           ? { action: { label: 'Undo', run: () => void window.mousse.platformRequest.request('netEngine.account.unblock', { id: identity }).then(() => onDone(false), () => undefined) } }
           : {})
@@ -79,38 +70,32 @@ export function AskBox({
     }
   }
   const about = [
-    more ? ask.name : ask.profile && `Profile ${ask.profile}`,
-    more && `has ${levelWords(more, people!.tickable)}`,
+    ask.profile && `Profile ${ask.profile}`,
+    now && `It has ${levelWords(now, view!.tickable)}`,
     ask.shortId && `ID ${ask.shortId}`,
     ask.kind === 'account' && 'On your Mousse ID'
   ].filter(Boolean)
   return (
-    <div className="who-box" data-mousse-decision="" data-device-node={ask.node}>
+    <div className="ask-box" data-mousse-decision="" data-device-node={ask.node}>
       {(titled || about.length > 0) && (
         <p className="ask-title">
           {titled && (
             <>
               <DeviceIcon phone={ask.phone} />
-              <b>{askTitle(ask, people)}</b>
+              <b>{askTitle(ask)}</b>
             </>
           )}
-          <span className="who-muted" title={ask.shortId && 'It shows the same ID'}>
+          <span className="ask-muted" title={ask.shortId && 'It shows the same ID'}>
             {about.join(' · ')}
           </span>
         </p>
       )}
-      {more ? (
-        <div className="who">
-          <LevelQuestion value={level} tickable={people!.tickable} disabled={busy} onChange={setLevel} />
-        </div>
-      ) : (
-        ask.kind !== 'account' && asked.question
-      )}
+      {question}
       {computers.length > 0 && (
         <fieldset className="ask-also">
-          <legend>Also allow on</legend>
+          <legend title="It is Off there until its mode is picked on that computer.">Also pair it with</legend>
           {computers.map(({ endpoint, name }) => (
-            <label key={endpoint} className="who-tick">
+            <label key={endpoint} className="mode-tick">
               <Checkbox
                 checked={!left.has(endpoint)}
                 disabled={busy}
@@ -131,15 +116,15 @@ export function AskBox({
           {error}
         </p>
       )}
-      <span className="who-actions">
-        <button type="button" className="settings-btn" disabled={busy} onClick={onNo ?? (() => void answer(false))}>
+      <span className="mode-actions">
+        <button type="button" className="settings-btn" disabled={busy} onClick={onNo ?? (() => void answer())}>
           {noWords}
         </button>
         <button
           type="button"
           className="settings-btn ui-btn-primary"
-          disabled={busy || !given}
-          onClick={() => void answer(given!)}
+          disabled={busy || !access}
+          onClick={() => void answer(access)}
         >
           Allow
         </button>

@@ -266,7 +266,7 @@ describe('with Full there', () => {
         expect(terminalEvents('pty.exit').some((event) => event.data.ptyId === one.ptyId)).toBe(true),
       { timeout: 20_000 }
     )
-    const audit = (t.owner.net.runtime().audit as { recent(n: number, node: string): Array<{ method: string; outcome: string }> }).recent(100, t.callerNode)
+    const audit = (t.owner.net.runtime().audit as { recent(n: number, nodes: readonly string[]): Array<{ method: string; outcome: string }> }).recent(100, [t.callerNode])
     expect(audit.some((row) => row.method === 'pty.close' && row.outcome.startsWith('blocked'))).toBe(true)
     t.may('full')
   }, 180_000)

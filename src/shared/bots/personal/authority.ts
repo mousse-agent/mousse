@@ -305,6 +305,8 @@ export interface BotAuthority {
   ): Promise<{ text: string; isError?: boolean }>
 
   activationId: string
+  /** The bot, for what is chosen per bot elsewhere (which of an extension's accounts it may use). */
+  botId?: string
   role: BotThreadRole
   /** The activation's lane: `chat` for the bot's chat (its consults included), `run` for its work and scheduled runs. */
   lane?: BotLane

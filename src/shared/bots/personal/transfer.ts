@@ -352,6 +352,8 @@ export interface BotTransferBundle {
   memories: BotTransferMemoryRow[]
   memoryState: BotTransferMemoryStateRow[]
   schedules: BotTransferScheduleRow[]
+  /** The accounts it was limited to, by extension id: it is limited to the same ones where it arrives. */
+  extensionAccounts?: Record<string, string[]>
   reminders: BotTransferReminderRow[]
   questions: BotTransferQuestionRow[]
   escalations: BotTransferEscalationRow[]

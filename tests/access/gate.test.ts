@@ -1,21 +1,21 @@
 /**
- * The one gate (`mms/access/PersonAccess.ts`): everything another computer can open here passes it, on both networks.
+ * The one gate (`mms/access/AccessGate.ts`): everything another computer can open here passes it, on both networks.
  * Two real daemons, and a walk through what the owner really serves: its registered methods, the engine host's table of
- * openings, the live views and the tunnels, at each level. Off opens nothing but the handshake, a reader only `READS`,
- * and nobody but the owner changes people. Each refusal is the gate's own, so a stream or a method that skips the gate,
- * or has no name there, fails here.
+ * openings, the live views and the tunnels, with each mode. Off opens nothing but the handshake, Read-only only `READS`,
+ * Full everything. Each refusal is the gate's own, so a stream or a method that skips the gate, or has no name there,
+ * fails here.
  */
 import { randomBytes } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { BridgeArtifacts } from '../../src/mms/bridge/artifacts'
 import { botSendMethod } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RoutedStaging } from '../../src/mms/bridge/routed/staging'
-import { ME, type Person } from '../../src/shared/accessByPerson'
 import { newId, type NodeId, type RpcId, type StreamId } from '../../src/shared/net'
 import { TUNNEL_KINDS } from '../../src/shared/net/tunnel'
-import type { Level } from '../../src/shared/people'
-import { PersonAccess } from '../../src/mms/access/PersonAccess'
-import { HANDSHAKE as SHAKES, OWNER_ONLY, REACHABLE, READS, TUNNEL_NAMES, VIEW_NAMES } from '../../src/mms/access/reachable'
+import { VOICE_LEARNING_REMOTE_METHODS } from '../../src/shared/voiceLearning'
+import type { Access, Level } from '../../src/shared/access'
+import { AccessGate, type AccessCaller } from '../../src/mms/access/AccessGate'
+import { HANDSHAKE as SHAKES, REACHABLE, READS, TUNNEL_NAMES, VIEW_NAMES } from '../../src/mms/access/reachable'
 import type { MousseMainService } from '../../src/mms/MousseMainService'
 import { OPENINGS } from '../../src/mms/netEngine/session/host'
 import { Channel, ENGINE_LABELS, type EngineLabel } from '../../src/mms/netEngine/session/transport'
@@ -36,11 +36,11 @@ function watchGate(owner: MousseMainService) {
   const asked = new Set<string>(),
     passed = new Set<string>()
   const real = access.gate.bind(access)
-  const spy = vi.spyOn(access, 'gate').mockImplementation((node, name, network) => {
+  const spy = vi.spyOn(access, 'gate').mockImplementation((caller, name, network) => {
     asked.add(name)
-    const person = real(node, name, network)
+    const access = real(caller, name, network)
     passed.add(name)
-    return person
+    return access
   })
   return { asked, passed, stop: () => spy.mockRestore() }
 }
@@ -55,11 +55,10 @@ function expected(name: string, level: Level, offered: ReadonlySet<string>): str
   if (HANDSHAKE.includes(name) || TRANSFER.includes(name)) return offered.has(name) ? undefined : 'not_offered'
   if (!offered.has(name)) return 'not_offered'
   if (level === 'off') return 'off'
-  if (OWNER_ONLY.has(name)) return 'owner_only'
   return level === 'full' || READS.has(name) ? undefined : 'read_only'
 }
 
-describe('a person who is Off, over the engine', () => {
+describe('a device that is Off, over the engine', () => {
   let t: Awaited<ReturnType<typeof linked>>
   let input: StreamId, stage: string, theirs: { stream: StreamId; stage: string }
   const kept = newId('rpc')
@@ -195,7 +194,7 @@ describe('a person who is Off, over the engine', () => {
 
   it('is on the record: one row for each thing it was refused, and nothing for the ones after it', async () => {
     const { audit } = t.owner.net.runtime()
-    const rows = () => audit.recent(1_000, t.callerNode).filter((row) => row.kind === 'refused' && row.method === 'git.log')
+    const rows = () => audit.recent(1_000, [t.callerNode]).filter((row) => row.kind === 'refused' && row.method === 'git.log')
     const search = () => refusal(t.session().rpc('routed.git.log', {}, { id: newId('rpc'), deadlineMs: 15_000 }))
     await search()
     expect(rows()).toMatchObject([{ outcome: 'off' }])
@@ -204,7 +203,6 @@ describe('a person who is Off, over the engine', () => {
     const before = calls()
     for (let asked = 0; asked < 5; asked++) await search()
     expect(rows()).toEqual(first)
-    expect(rows()[0]!.person).toBe(t.owner.net.runtime().people.personOf(t.callerNode).id)
     // It read nothing: a refusal is no read.
     expect(calls()).toBe(before)
   })
@@ -228,7 +226,7 @@ async function askAll(owner: MousseMainService, rpc: (method: string, params: ob
   return said
 }
 
-describe.each(['engine', 'net'] as const)('each level, over the %s networking', (network) => {
+describe.each(['engine', 'net'] as const)('each mode, over the %s networking', (network) => {
   it('opens what it may and nothing else, of everything there is', async () => {
     const t = network === 'engine' ? await linked() : await linkedOverOldNet()
     const rpc = (method: string, params: object) =>
@@ -238,13 +236,13 @@ describe.each(['engine', 'net'] as const)('each level, over the %s networking', 
     const session = network === 'engine' ? t.caller.netEngine.client(t.node) : t.caller.net.session(t.node)
     await session.rpc('routed.threads.rename', { threadId: thread.id, name: 'Plan B' }, { id: kept, idem: 'rename', deadlineMs: 15_000 })
     // What the calls below would start or change is not this test's: with Full, only the gate is asked.
-    const { access, people } = t.owner.net.runtime()
+    const { access, devices } = t.owner.net.runtime()
     for (const level of ['full', 'read', 'off'] as const) {
       t.may(level)
       for (const method of t.owner.net.runtime().rpc.methods()) {
         let why: string | undefined
         try {
-          access.check(t.callerNode, method, network)
+          access.check({ node: t.callerNode }, method, network)
         } catch (error) {
           why = (error as { why: string }).why
         }
@@ -257,32 +255,14 @@ describe.each(['engine', 'net'] as const)('each level, over the %s networking', 
       for (const [method, why] of said) expect(why, `${level} ${method}`).toBe(shown(expected(method, level, REACHABLE[network])))
       expect(await refusal(session.rpcResult(kept as RpcId, { deadlineMs: 15_000 })), level).toBe(level === 'off' ? 'off' : 'read_only')
     }
-    // Nothing the other side said or did made it anybody else, and its name for the thread is the one it gave with Full.
-    expect(people.list().map(({ id, level }) => [id === ME, level])).toEqual([[true, 'full'], [false, 'off']])
+    // Nothing the other side said or did gave it or another device more, and its name for the thread is the one it gave with Full.
+    expect(devices.nodes().map((node) => [node, devices.of(node).level])).toEqual([[t.callerNode, 'off']])
     expect(t.owner.threads.getThread(thread.id)?.name).toBe('Plan B')
   }, 180_000)
 })
 
-it('a recording begun before its device was given away and back is over, though both people have Full', async () => {
-  const t = await linked()
-  const call = (method: string, params: object) => t.session().rpc(method, params, { id: newId('rpc'), deadlineMs: 15_000 })
-  const said = { upload: 'rec_handover', mimeType: 'audio/webm' }
-  const { people } = t.owner.net.runtime()
-  people.place([t.callerNode], ME)
-  expect(await call('speech.upload', { upload: said.upload, at: 0, data: 'AQ==' })).toMatchObject({ bytes: 1 })
-  people.place([t.callerNode], { name: 'Kim', level: 'full' })
-  people.place([t.callerNode], ME)
-  const heard = call('speech.listen', said)
-  await call('speech.upload', { upload: said.upload, at: 1, data: 'Ag==', end: true })
-  expect(await heard).toMatchObject({ ok: false, stopped: true })
-  // Nor is it begun again under its name once it was thrown away.
-  await call('speech.upload', { upload: said.upload, at: 0, data: '', cancel: true })
-  await call('speech.upload', { upload: said.upload, at: 0, data: 'AQ==', end: true })
-  expect(await call('speech.listen', said)).toMatchObject({ ok: false, stopped: true })
-}, 60_000)
-
 describe('a result kept here, over the older networking', () => {
-  it('is never one of a read, and a large one is not downloaded by somebody who is Off', async () => {
+  it('is never one of a read, and a large one is not downloaded by a device that is Off', async () => {
     const t = await linkedOverOldNet()
     const session = t.caller.net.session(t.node)
     const thread = t.thread('Plan B')
@@ -309,7 +289,7 @@ describe('a result kept here, over the older networking', () => {
     t.may('off')
     // The download is refused, told to the record each time, and on it once.
     const { audit } = t.owner.net.runtime()
-    const rows = () => audit.recent(1_000, t.callerNode).filter((row) => row.kind === 'refused' && row.method === 'threads.create').length
+    const rows = () => audit.recent(1_000, [t.callerNode]).filter((row) => row.kind === 'refused' && row.method === 'threads.create').length
     const told = vi.spyOn(audit, 'refused')
     expect(await refusal(download())).toBe('forbidden')
     // `blob.get` itself, with nothing asked before it: this computer still expects that result.
@@ -321,13 +301,13 @@ describe('a result kept here, over the older networking', () => {
 })
 
 describe('what the gate decides', () => {
-  const NODE = 'node' as never
-  const answers = (person: Partial<Person>) => {
+  const NODE = newId('node')
+  const answers = (may: Partial<Access>, others: Record<string, Partial<Access>> = {}) => {
     const refused = vi.fn()
-    const access = new PersonAccess({ people: { personOf: () => ({ id: 'person_kim', name: 'Kim', level: 'full', projects: null, ...person }) }, audit: { refused } })
-    const ask = (name: string, network: 'net' | 'engine' = 'engine'): string => {
+    const access = new AccessGate({ devices: { of: (node) => ({ level: 'full', projects: null, ...(node === NODE ? may : others[node]!) }) }, audit: { refused } })
+    const ask = (name: string, network: 'net' | 'engine' = 'engine', startedFrom?: AccessCaller['startedFrom']): string => {
       try {
-        access.check(NODE, name, network)
+        access.check({ node: NODE, startedFrom }, name, network)
         return 'open'
       } catch (error) {
         return (error as { why: string }).why
@@ -336,23 +316,48 @@ describe('what the gate decides', () => {
     return { access, refused, ask }
   }
 
-  it('lets the owner change people and Voice Learning from their own computers, and nobody else, whatever their level', () => {
-    expect(OWNER_ONLY.size).toBe(9)
-    for (const name of OWNER_ONLY) {
-      expect(answers({ id: ME }).ask(name), name).toBe('open')
-      expect(answers({}).ask(name), name).toBe('owner_only')
-      expect(answers({ level: 'read' }).ask(name), name).toBe('owner_only')
-      expect(answers({ level: 'off' }).ask(name), name).toBe('off')
-    }
-    // Who is there and what each may do is for whoever may do everything else here.
-    expect([answers({}).ask('routed.people.list'), answers({ level: 'read' }).ask('routed.people.list')]).toEqual(['open', 'read_only'])
+  it('lets a device with Full, and no other, see and change what devices may do and the ways to them, and read Voice Learning', () => {
+    const names = [...REACHABLE.engine].filter((name) => /^routed\.(deviceAccess\.|devices\.way$)/.test(name) || (Object.values(VOICE_LEARNING_REMOTE_METHODS) as string[]).includes(name))
+    expect(names).toContain('routed.devices.way')
+    expect(names.length).toBeGreaterThan(8)
+    for (const name of names) expect((['full', 'read', 'off'] as const).map((level) => answers({ level }).ask(name)), name).toEqual(['open', 'read_only', 'off'])
+  })
+
+  it('lets a call do what each device it came from may, at most', () => {
+    const [FULL, READER, NOTHING] = [newId('node'), newId('node'), newId('node')]
+    const { ask, access } = answers({}, { [FULL]: {}, [READER]: { level: 'read', projects: ['one', 'two'] }, [NOTHING]: { level: 'off' } })
+    const said = (...from: Array<NodeId | undefined>) => [ask('routed.threads.list', 'engine', from), ask('routed.threads.rename', 'engine', from)]
+    expect(said()).toEqual(['open', 'open'])
+    expect(said(FULL)).toEqual(['open', 'open'])
+    expect(said(READER)).toEqual(['open', 'started_from'])
+    expect(said(FULL, READER)).toEqual(['open', 'started_from'])
+    // Off, and one this computer doesn't know.
+    expect(said(NOTHING)).toEqual(['started_from', 'started_from'])
+    expect(said(FULL, undefined)).toEqual(['started_from', 'started_from'])
+    // A reader's projects hold for it too: only those every one of them may read.
+    expect(access.of({ node: NODE, startedFrom: [READER, FULL] })).toEqual({ level: 'read', projects: ['one', 'two'] })
+    // Naming one with more never adds to what the calling device may do itself.
+    const reader = answers({ level: 'read', projects: ['two', 'three'] }, { [FULL]: {}, [READER]: { level: 'read', projects: ['one', 'two'] } })
+    expect(reader.ask('routed.threads.rename', 'engine', [FULL])).toBe('read_only')
+    expect(reader.access.of({ node: NODE, startedFrom: [READER, FULL] })).toEqual({ level: 'read', projects: ['two'] })
+  })
+
+  it('counts a phone as this computer while it has Full here, and as the phone it is below that', () => {
+    const may: Partial<Access> = { level: 'full' }
+    const { access } = answers(may)
+    const counts = () => [access.covers('local', NODE), access.sameStarter('local', NODE), access.namedFrom(NODE)]
+    expect(counts()).toEqual([false, false, [NODE]])
+    access.isPhone = (node) => node === NODE
+    expect(counts()).toEqual([true, true, []])
+    may.level = 'read'
+    expect(counts()).toEqual([false, false, [NODE]])
   })
 
   it('names nothing twice, and nothing in a list that can\'t be opened', () => {
     const all = new Set([...REACHABLE.net, ...REACHABLE.engine])
-    for (const list of [READS, SHAKES, OWNER_ONLY]) expect([...list].filter((name) => !all.has(name))).toEqual([])
-    expect([...READS].filter((name) => SHAKES.has(name) || OWNER_ONLY.has(name))).toEqual([])
-    const { ask } = answers({ id: ME })
+    for (const list of [READS, SHAKES]) expect([...list].filter((name) => !all.has(name))).toEqual([])
+    expect([...READS].filter((name) => SHAKES.has(name))).toEqual([])
+    const { ask } = answers({})
     expect(ask('routed.nothing')).toBe('unknown')
     expect(ask('toString')).toBe('unknown')
     expect(ask('threads.list')).toBe('not_offered')
@@ -361,13 +366,13 @@ describe('what the gate decides', () => {
 
   it('logs what it refuses once asked to open it, under no name the other computer made up', () => {
     const { access, refused } = answers({ level: 'read' })
-    expect(access.gate(NODE, 'routed.threads.list', 'engine')).toMatchObject({ id: 'person_kim', level: 'read' })
+    expect(access.gate({ node: NODE }, 'routed.threads.list', 'engine')).toMatchObject({ level: 'read' })
     expect(refused).not.toHaveBeenCalled()
-    expect(() => access.gate(NODE, 'routed.git.push', 'engine')).toThrow()
-    expect(() => access.gate(NODE, 'made up', 'engine')).toThrow()
+    expect(() => access.gate({ node: NODE }, 'routed.git.push', 'engine')).toThrow()
+    expect(() => access.gate({ node: NODE }, 'made up', 'engine')).toThrow()
     expect(refused.mock.calls).toEqual([
-      ['node', 'git.push', 'read_only'],
-      ['node', 'unknown', 'unknown']
+      [NODE, 'git.push', 'read_only'],
+      [NODE, 'unknown', 'unknown']
     ])
   })
 })

@@ -1,6 +1,6 @@
 import { AutomationDraftError, type AutomationDrafts, type AutomationEditor, type DraftAuthor } from '../../../automations/AutomationDrafts'
 import { RunReportError } from '../../../automations/AutomationRuns'
-import type { Starter } from '../../../../shared/accessByPerson'
+import type { Starter } from '../../../../shared/access'
 import type { RunEngine } from '../../RunEngine'
 import type { InboxRun } from '../../../../shared/automationInbox'
 import type { AppToolHost } from './host'

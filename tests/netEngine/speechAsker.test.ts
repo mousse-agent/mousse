@@ -1,4 +1,4 @@
-/** Whose speech requests this computer may pass on to the computer that runs speech for it, by what the real services say of the device. */
+/** Which speech requests this computer may pass on to the computer that runs speech for it, by what the real services say of the device. */
 import { afterAll, expect, it } from 'vitest'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { Fabric, eventually, type Computer } from './checks/harness'
@@ -6,7 +6,7 @@ import { Fabric, eventually, type Computer } from './checks/harness'
 const fabric = new Fabric()
 afterAll(() => fabric.close(), 120_000)
 
-it('takes only a phone of mine for a phone, never my other computer, so a request is passed on once at most', async () => {
+it('takes only a phone for a phone, never another computer, so a request is passed on once at most', async () => {
   const [studio, desk] = [await fabric.computer('speech-asked'), await fabric.computer('speech-asker')]
   const { callerOnOwner, ownerOnCaller } = await fabric.pair(studio, desk)
   /** Who the window of Studio is told is asking, when Desk asks for the speech settings. */
@@ -23,14 +23,10 @@ it('takes only a phone of mine for a phone, never my other computer, so a reques
     await answer
     return job.from
   }
-  expect(await asker()).toEqual({ node: callerOnOwner, computer: true, owner: true })
+  expect(await asker()).toEqual({ node: callerOnOwner, computer: true })
 
   peersOf(studio).update(callerOnOwner, { deviceKind: 'phone' })
-  expect(await asker()).toEqual({ node: callerOnOwner, computer: false, owner: true })
-
-  // Somebody else's work never leaves, their phone's either.
-  await studio.dispatch('people.place', { device: callerOnOwner, whose: { name: 'Sam', level: 'full' } }, true)
-  expect(await asker()).toEqual({ node: callerOnOwner, computer: true })
+  expect(await asker()).toEqual({ node: callerOnOwner, computer: false })
 }, 120_000)
 
 const peersOf = (computer: Computer): EnginePeerStore =>

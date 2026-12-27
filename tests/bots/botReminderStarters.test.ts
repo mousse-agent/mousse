@@ -3,10 +3,10 @@
  * also when they may again later, and everybody else's in the same bot does.
  *
  * Inputs: a reminder, one with work, a wake, and work that waits; taken away at once (`cancelRemindersOf`, as
- * `revokePerson` does), or still waiting when its time comes; a restart in between.
+ * `revokeDevice` does), or still waiting when its time comes; a restart in between.
  */
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { ONLY_ME } from '../../src/mms/access/PersonAccess'
+import { ONLY_HERE } from '../../src/mms/access/AccessGate'
 import type { BotReminderRow } from '../../src/mms/bots/store/BotStore'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 
@@ -23,7 +23,7 @@ beforeEach(async () => {
 })
 afterEach(() => f.close())
 
-const samMay = (may: boolean) => f.runs.store.setStarterAccess({ ...ONLY_ME, mayStart: (starter) => may || starter !== SAM })
+const samMay = (may: boolean) => f.runs.store.setStarterAccess({ ...ONLY_HERE, mayStart: (starter) => may || starter !== SAM })
 const inAnHour = () => new Date(f.clock.now + HOUR).toISOString()
 
 /** One of each kind, asked for by `who`: from Sam's laptop, or (none) from this computer's window. */

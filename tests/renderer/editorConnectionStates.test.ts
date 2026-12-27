@@ -98,7 +98,7 @@ describe('the editor item when the thread in view changes', () => {
     ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request }, editors: { openRemote, list: async () => [code] } }
     useAppStore.setState({ profileId: 'p1', threads: [{ id: THREAD, node: NODE, projectId: 'project-1' }] as never, activeThreadId: THREAD })
     const there = async (level: string, ask: object = { state: 'none' }) => {
-      state.devices = [state.devices[0]!, { ...state.devices[1], there: { kind: 'level', level, isMe: false, raise: level === 'full' ? [] : ['full'], ask } }]
+      state.devices = [state.devices[0]!, { ...state.devices[1], there: { kind: 'level', level, raise: level === 'full' ? [] : ['full'], ask } }]
       act(() => root.render(createElement(OpenInEditor, { key: 'same' })))
       await settle()
     }

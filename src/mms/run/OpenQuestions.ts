@@ -1,4 +1,4 @@
-import { readStarter } from '../../shared/accessByPerson'
+import { readStarter } from '../../shared/access'
 import type { AnsweredQuestion, PendingUserQuestions, UserQuestionAnswers } from '../../shared/types'
 import type { AnsweredBy } from './ThreadApprovals'
 import { json, str, type Row } from './db/rows'

@@ -9,7 +9,7 @@ import { ASK_FULL, type AskFull } from './askAccess'
  */
 
 export type EditorHelpAction =
-  /** Asks the computer's owner for Full. */
+  /** Asks the computer for Full. */
   | { kind: 'ask'; label: string }
   /** Opens the folder again. */
   | { kind: 'retry'; label: string }
@@ -86,7 +86,7 @@ export interface EditorHelpInput {
   message?: string
   /** For `key_refused`: the command that puts this computer's key on the other one. */
   command?: string
-  /** For a refusal of its owner: how it stands with asking for more. */
+  /** For a refusal of that computer: how it stands with asking for more. */
   full?: AskFull
 }
 

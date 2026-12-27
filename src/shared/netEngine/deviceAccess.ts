@@ -1,10 +1,9 @@
-import type { PersonId } from '../accessByPerson'
 import type { BridgeAccessThere } from '../net/local'
-import type { AskedLevel, Level } from '../people'
+import type { AskedLevel, Level } from '../access'
 import type { LinkKind } from './deviceState'
 
 /**
- * What one computer may do on another, for one device and each way on its own (`docs/plans/access-by-person.md`). Every
+ * What one computer may do on another, for one device and each way on its own (`docs/plans/access-by-device.md`). Every
  * case has a name here: a page never works one out from several fields.
  */
 
@@ -26,8 +25,6 @@ type AccessThereNow =
   | {
       kind: 'level'
       level: Level
-      /** This computer is one of its owner's own there. */
-      isMe: boolean
       /** The levels it can ask for (`netEngine.access.ask`): none while nothing is open to ask over. */
       raise: AskedLevel[]
     }
@@ -37,14 +34,15 @@ type AccessThereNow =
 /** What this computer may do on the other one, which only the other one decides, and what this computer asked it for. */
 export type AccessThere = AccessThereNow & { ask: AccessAsk }
 
-/** Whose the other computer (or a phone) is here, and so what it may do on this one. This computer's owner decides it. */
+/** What the other computer (or a phone) may do on this one. This computer decides it. */
 export interface AccessHere {
-  /** Absent: nobody has said whose it is. */
-  person?: PersonId
+  /** Nobody has picked a mode for it yet, so it is Off. */
+  fresh?: true
   level: Level
   /**
-   * `now`: it can be let in. The others say what stands in the way: `offline`, it was never let in and that takes a
-   * connection; `link`, the pairing itself needs something first; `one_way`, this computer added it over SSH.
+   * `now`: its mode can be changed. The others say what stands in the way of one that this computer only uses so far:
+   * `offline`, letting it in takes a connection; `link`, the pairing itself needs something first; `one_way`, this
+   * computer added it over SSH.
    */
   change: 'now' | 'offline' | 'link' | 'one_way'
   /**
@@ -83,9 +81,8 @@ export interface AccessFacts {
   granted: boolean
   /** It said it doesn't use this computer, long enough that it isn't just about to (`AccessHere.unused`). */
   unused?: boolean
-  /** Whose it is here, when somebody said so, and what they may do. */
-  person?: PersonId
-  level: Level
+  /** What it may do here, once somebody has picked a mode for it. */
+  level?: Level
   phone: boolean
 }
 
@@ -105,20 +102,21 @@ function thereOf(facts: AccessFacts): AccessThereNow {
   if (LINK_FIRST.has(facts.link)) return { kind: 'unavailable', why: 'link' }
   if (!facts.uses) {
     if (facts.ssh) return { kind: 'unavailable', why: 'one_way' }
-    return facts.open ? { kind: 'level', level: 'off', isMe: false, raise: raiseFrom('off') } : { kind: 'offline', last: 'off' }
+    return facts.open ? { kind: 'level', level: 'off', raise: raiseFrom('off') } : { kind: 'offline', last: 'off' }
   }
   const last = heard ? { last: levelHeard(heard) } : {}
   if (!facts.online) return { kind: 'offline', ...last }
   if (!heard?.fresh) return { kind: 'reading', ...last }
   const level = levelHeard(heard)
-  return { kind: 'level', level, isMe: heard.answer.state === 'known' && heard.answer.access.isMe, raise: facts.open ? raiseFrom(level) : [] }
+  return { kind: 'level', level, raise: facts.open ? raiseFrom(level) : [] }
 }
 
 function hereOf(facts: AccessFacts): AccessHere {
   const link = LINK_FIRST.has(facts.link)
-  const whose = facts.person ? { person: facts.person } : {}
-  if (facts.granted) return { ...whose, level: facts.level, change: link ? 'link' : 'now', ...(facts.unused && !link && facts.level !== 'off' ? { unused: true } : {}) }
-  return { ...whose, level: 'off', change: link ? 'link' : facts.ssh ? 'one_way' : facts.online && facts.open ? 'now' : 'offline' }
+  const { level = 'off' } = facts
+  const fresh = facts.level ? {} : { fresh: true as const }
+  if (facts.granted) return { ...fresh, level, change: 'now', ...(facts.unused && !link && level !== 'off' ? { unused: true } : {}) }
+  return { ...fresh, level: 'off', change: link ? 'link' : facts.ssh ? 'one_way' : facts.online && facts.open ? 'now' : 'offline' }
 }
 
 /** Both ways of one device. The only place that decides them. */

@@ -88,6 +88,13 @@ button.new-thread-chip:hover:not(:disabled),
 .composer-workspace-menu-item:disabled { opacity: 0.5; cursor: default; background: transparent; }
 .composer-workspace-menu-item[aria-checked='true']:not([aria-disabled='true']) { color: var(--accent); }
 .composer-workspace-menu-check { margin-left: auto; }
+/* Reduced motion gives every element a very short transition, visibility included: rows still fading in take no focus. */
+:is(.changes-menu, .changes-menu *) { transition-property: none; }
+/* A row with a checkbox (MenuButton's `box`): the box says it is on, so its text keeps its colour. */
+.composer-workspace-menu-item.with-box { padding-block: 7px; }
+.composer-workspace-menu-item.with-box[aria-checked='true'] { color: inherit; }
+.composer-workspace-menu-item.with-box > .tick-box:first-child { flex: none; overflow: visible; }
+.composer-workspace-menu-item.with-box[aria-disabled='true'] { cursor: default; }
 .composer-workspace-menu-hint { color: var(--text-secondary); font-size: 12px; }
 .composer-workspace-menu-hint + .composer-workspace-menu-check { margin-left: 8px; }
 .composer-workspace-menu-item .composer-workspace-menu-note { flex-shrink: 0; margin-left: auto; color: var(--text-secondary); }

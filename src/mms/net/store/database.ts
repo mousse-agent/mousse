@@ -143,13 +143,16 @@ export class NetDatabase {
         if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok')
           fail('storage_corrupt', 'Net database failed its integrity check; recovery is required.')
         if (found === 'empty') {
-          this.database.exec(STEP_2 + STEP_3 + STEP_3_ENDS)
+          this.database.exec(STEP_2 + STEP_3 + STEP_3_ENDS + STEP_4)
           this.database.exec(`PRAGMA user_version=${NET_SCHEMA_VERSION}`)
           this.checkpoint('database.initialize.beforeCommit')
-        } else if (found === 2) {
-          this.database.exec(STEP_3)
-          convertDevices(this.database)
-          this.database.exec(STEP_3_ENDS)
+        } else if (found !== NET_SCHEMA_VERSION) {
+          if (found === 2) {
+            this.database.exec(STEP_3)
+            convertDevices(this.database)
+            this.database.exec(STEP_3_ENDS)
+          }
+          this.database.exec(STEP_4)
           this.database.exec(`PRAGMA user_version=${NET_SCHEMA_VERSION}`)
           checkSchema(this.database, true)
           this.checkpoint('database.update.beforeCommit')
@@ -412,7 +415,7 @@ export class NetDatabase {
 }
 
 /** Layout of the current Net tables, also used by databases that still hold retired metadata. */
-export const NET_SCHEMA_VERSION = 3
+export const NET_SCHEMA_VERSION = 4
 
 /** The layout up to step 2. Never changed again: a new database is made by the steps an older one goes through. */
 const STEP_2 = `
@@ -460,6 +463,15 @@ ALTER TABLE bridge_audit ADD COLUMN person TEXT;
 /** Once the devices are converted. */
 const STEP_3_ENDS = 'DROP TABLE net_node_policy;'
 
+/** Step 4: what a device may do is said for the device itself, and nobody asks whose it is. Each keeps what it had. */
+const STEP_4 = `
+CREATE TABLE net_device_access(node TEXT PRIMARY KEY, level TEXT NOT NULL CHECK(level IN ('off','read','full')), projects TEXT CHECK(projects IS NULL OR (level='read' AND json_valid(projects) AND json_type(projects)='array'))) STRICT;
+INSERT INTO net_device_access SELECT n.node,p.level,p.projects FROM net_node_person n JOIN net_person p ON p.id=n.person;
+DROP TABLE net_node_person;
+DROP TABLE net_person;
+ALTER TABLE bridge_audit DROP COLUMN person;
+`
+
 function schemaVersion(database: DatabaseSync): number {
   return Number(database.prepare('PRAGMA user_version').get()!.user_version)
 }
@@ -488,7 +500,7 @@ function schemaDefinitions(version: number): ReadonlyMap<string, string> {
   if (!definitions) {
     const reference = new DatabaseSync(':memory:')
     try {
-      reference.exec(version === 2 ? STEP_2 : STEP_2 + STEP_3 + STEP_3_ENDS)
+      reference.exec([STEP_2, STEP_3 + STEP_3_ENDS, STEP_4].slice(0, version - 1).join(''))
       definitions = new Map(schemaObjects(reference).map((row) => [String(row.name), String(row.sql)]))
       definitionsOf.set(version, definitions)
     } finally {
@@ -499,11 +511,11 @@ function schemaDefinitions(version: number): ReadonlyMap<string, string> {
 }
 
 /** The step a database is at, its layout checked; `empty` when the caller may create it. */
-function checkSchema(database: DatabaseSync, established: boolean): 'empty' | 2 | 3 {
+function checkSchema(database: DatabaseSync, established: boolean): 'empty' | 2 | 3 | 4 {
   const version = schemaVersion(database)
   if (version > NET_SCHEMA_VERSION) fail('downgrade_unsupported', 'Net database has a newer schema.')
   if (!established && isEmptySchema(database)) return 'empty'
-  if (version !== 2 && version !== NET_SCHEMA_VERSION)
+  if (version !== 2 && version !== 3 && version !== 4)
     fail('unsupported_version', 'Net database has an unsupported schema version.')
 
   // Several services own additional tables in this file. Check the Net store's definitions without touching

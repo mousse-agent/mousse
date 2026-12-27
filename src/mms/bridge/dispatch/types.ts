@@ -1,6 +1,6 @@
 import type { AgentExecutionBudget, AgentExecutionResult } from '../../../shared/agents/execution'
 import type { ResolvedAgentDefinition } from '../../../shared/agents/types'
-import type { Starter } from '../../../shared/accessByPerson'
+import type { Starter } from '../../../shared/access'
 import type { EnvelopeAuthor, RpcArtifactRef, RpcId, Signed } from '../../../shared/net'
 import type { RpcContext } from '../../net/contracts'
 import type { WorktreeInfo } from '../../worktree/WorktreeManager'

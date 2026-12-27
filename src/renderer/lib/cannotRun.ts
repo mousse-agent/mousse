@@ -1,7 +1,7 @@
 import type { Project } from '../../shared/types'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
 import { levelThere } from './levelThere'
-import { LEVEL_WORDS } from './people'
+import { LEVEL_WORDS } from './access'
 import type { Device } from './netDevices'
 
 /** What keeps threads of this computer from running on another one it knows. */

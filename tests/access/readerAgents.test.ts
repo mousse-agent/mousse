@@ -1,5 +1,5 @@
 /**
- * What an agent on a Read-only person's computer reads here (`docs/plans/access-by-person.md`, rule 5): the real
+ * What an agent on a Read-only computer reads here (`docs/plans/access-by-device.md`): the real
  * `thread_read` between two services, over each network. It gets the messages a reader gets, page by page, and nothing
  * that tells of what was left out of them.
  */
@@ -37,7 +37,7 @@ const transcript = said.flatMap((message, n) => [
 describe.each([
   ['the engine', () => linked({ startDaemons: true })],
   ['the older networking', linkedOverOldNet]
-] as const)('an agent of somebody who may only read, over %s', (_name, link) => {
+] as const)('an agent on a computer that may only read, over %s', (_name, link) => {
   let t: Awaited<ReturnType<typeof linkedOverOldNet>>
   let read: (threadId: string, args?: Loose) => Promise<{ text: string; body: Loose; refusal?: Loose }>
   let shared: string, hidden: string, project: string, computer: string

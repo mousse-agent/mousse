@@ -8,8 +8,8 @@ import { NetService, type NetDomainComposition } from '../../../src/mms/net/NetS
 import type { SshVerifier } from '../../../src/mms/net/editor/sshConfig'
 import { TunnelError, type ClientTunnel } from '../../../src/mms/net/editor/tunnel'
 import { NetError, newId, type NodeId } from '../../../src/shared/net'
-import type { Level } from '../../../src/shared/people'
-import { letThem, mine } from '../../access/people'
+import type { Level } from '../../../src/shared/access'
+import { allow } from '../../access/modes'
 import { KEY_A } from '../ssh/bed'
 
 const cleanups: Array<() => unknown> = []
@@ -146,14 +146,13 @@ async function pair(
     () => expect(laptop.status().peers).toContainEqual({ node: self, state: 'open' }),
     { timeout: 10_000 }
   )
-  /** The laptop is one of the owner's own; from the first call on it is somebody else's. */
-  mine(owner.runtime().people, laptopNode)
-  const may = (level: Level) => letThem(owner.runtime().people, laptopNode, level)
+  allow(owner.runtime().devices, laptopNode, 'full')
+  const may = (level: Level) => allow(owner.runtime().devices, laptopNode, level)
   const open = (signal?: AbortSignal) => laptop.openEditorTunnel(self, signal)
   const closes = () =>
     owner
       .runtime()
-      .audit.recent(100, laptopNode)
+      .audit.recent(100, [laptopNode])
       .filter((row) => row.method === 'editor.close')
       .map((row) => row.outcome)
   return {
@@ -234,7 +233,7 @@ describe('editor tunnels over a real session', () => {
       expect(
         t.owner
           .runtime()
-          .audit.recent(100, t.laptopNode)
+          .audit.recent(100, [t.laptopNode])
           .filter((row) => row.method === 'editor.close')
           .map((row) => row.outcome.split(';')[0])
       ).toEqual(['net_off'])
@@ -330,6 +329,6 @@ describe('the check before an editor opens (net.editor.probe)', () => {
   const rowsOf = (t: Awaited<ReturnType<typeof pair>>, method: string) =>
     t.owner
       .runtime()
-      .audit.recent(200, t.laptopNode)
+      .audit.recent(200, [t.laptopNode])
       .filter((row) => row.method === method)
 })

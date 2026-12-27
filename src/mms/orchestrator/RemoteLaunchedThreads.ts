@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_JOIN_KEY, ROUTED_AGENT_JOIN_SINCE, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
@@ -21,7 +21,7 @@ import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shar
  * - **Which threads.** `reach` is the one place that decides. A thread `remote_launches` records as launched by the
  *   calling thread or a thread of its lineage is reached as before. Any other thread there is reached when agents here
  *   may work on that computer (`computerRefusal`): read as that computer shares it, and changed only by a marked call
- *   that computer decides by the reach its person gave this one ("Its agents can change"). A refusal names why; never
+ *   that computer decides by the mode this one has there. A refusal names why; never
  *   a bare not-found.
  * - **Calls.** Every call is a routed call through Bridge (`RoutedClient`), the writes marked as the calling agent's.
  *   The client alone decides whether it goes (the computer's status: a computer connecting is waited for, an offline one
@@ -736,7 +736,7 @@ export class RemoteLaunchedThreads {
   /**
    * `thread_archive` there: a marked `threads.archive` (`ROUTED_AGENT_ARCHIVE_SINCE`), for a thread there by its qualified
    * id or for a subagent's thread there when its stand-in here is archived (`own`). That computer decides it by the reach
-   * its person gave this one, and, as here, refuses to archive a thread that still works (`thread_running`). A computer
+   * this one has there, and, as here, refuses to archive a thread that still works (`thread_running`). A computer
    * from before the marked archive is refused here as outdated, before anything is sent: an agent's archive is never sent
    * as a person's. One `idem` per request, so a retry never acts twice there; a call the link dropped is `uncertain`.
    */
@@ -894,7 +894,7 @@ export class RemoteLaunchedThreads {
    * A person stopped these launchers, or they are deleted or expired: their threads on other computers are stopped there
    * too. Each Stop is kept before it is sent, so one that cannot be delivered now is sent once that computer answers.
    * `only`: just those it accepts (by their thread id there or qualified as `<node>:<thread id>`, and when the launch was
-   * made); the others carry on. `starter` is who asked for the Stop here: somebody else's never leaves.
+   * made); the others carry on. `starter`: the devices the Stop came from; it leaves only while each of them may (`mayLeave`).
    */
   stopLaunchedBy(launcherThreadIds: readonly string[], reason: RemoteLaunchStop['reason'], starter: Starter, only?: (threadId: string, createdAt: string | undefined) => boolean): void {
     let kept = 0

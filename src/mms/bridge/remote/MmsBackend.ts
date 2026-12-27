@@ -1,4 +1,4 @@
-import { readStarter, type Starter } from '../../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../../shared/access'
 import { PastedKeyError, checkPastedKey, keepPastedKey } from '../../secrets/keepPasted'
 import { readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
@@ -184,7 +184,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     /** Where this computer keeps credentials and settings (the user's home, the platform, tool folders). */
     private readonly folderRules: () => FolderRuleEnvironment = currentFolderEnvironment,
     /**
-     * Whether the device's person has Full here: it already has shell
+     * Whether the device has Full here: it already has shell
      * access as the owner here, so the hidden, credential, home and Mousse-data folder rules don't hold it back. The
      * network and device path refusal stays for every device. Absent: no device has it.
      */

@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import { modelFacingReplyText } from '../../shared/applets'
 import { qualifyRoutedResult, type QualifyContext } from '../../shared/bridge/routedIds'
 import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, type RoutedAgentMark } from '../../shared/bridge/routed'

@@ -2675,6 +2675,53 @@ describe('hosted Groups through the chat Group client (D3)', () => {
   })
 
   // Builds before this one let a device join while enrollment was on and kept no note of it.
+  it('says which joined Group a refused one is, by its Space and never by its name, until it is left or another account signs in', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-joined-id-'))
+    dirs.push(dir)
+    const own = {
+      groupId: GROUP, name: 'Plans', revision: '1', myMemberId: '7'.repeat(32), role: 'owner', membersCanAddChannels: true, membersCanInvite: true,
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    }
+    const found = (groupId: string, spaceId: string) => ({ groupId, spaceId, name: 'Plans', discovered: true, owned: true, epoch: 0, channels: [] })
+    // The same Space as the client lists it while its server refuses this device, and one only found here.
+    const [refusedId, newId] = ['d'.repeat(32), 'e'.repeat(32)]
+    let refused = false
+    const child = new Child((req) => {
+      if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+      if (req.op !== 'groups.list') return { result: { active: 0, pruned: 0 } }
+      const groups = [refused ? found(refusedId, SPACE) : own, found(newId, 'f'.repeat(32))]
+      // The client asks for a pass under the id of the joined Group before its server can let it in or refuse it.
+      return { events: refused ? [] : [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }], result: { groups } }
+    }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'])
+    const groups = new GroupService('p', dir, () => undefined, () => child, () => true, () => true)
+    let gen = 1
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => gen,
+      post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, []], [3, 1]])) })
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    const rows = async () => (await groups.call('groups.list', {})).groups.map((g) => [g.groupId, g.spaceId, g.joinedId])
+    const other = [newId, 'f'.repeat(32), undefined]
+    const readable = [[GROUP, SPACE, undefined], other]
+    const unknown = [[refusedId, SPACE, undefined], other]
+    await managed.onLinkChanged(gen, true, 'account-a')
+    for (const ends of ['left', 'another account']) {
+      refused = false
+      await rows()
+      expect(await rows()).toEqual(readable)
+      refused = true
+      expect(await rows()).toEqual([[refusedId, SPACE, GROUP], other])
+      if (ends === 'left') managed.left(GROUP)
+      else await managed.onLinkChanged(++gen, true, 'account-b')
+      expect(await rows()).toEqual(unknown)
+    }
+    managed.dispose()
+    await groups.close()
+  })
+
   it('after an upgrade, a joined Group the node refuses for a moment comes back by itself, and then is never hidden', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const dir = mkdtempSync(join(tmpdir(), 'hosted-upgrade-'))

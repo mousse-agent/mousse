@@ -1139,21 +1139,17 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.resolve': read('project', ['projectId', 'reference'], KEYS, { required: ['reference'] }),
 
   // ---------------------------------------------------------------- Settings → Devices of the owner
-  // The people it knows, their devices and what each person may do there, without keys, addresses, routes, SSH records or
-  // invitations (`shared/people.ts`). Full reads it; a change is taken from the owner's own computers alone (`OWNER_ONLY`).
-  // Never an agent's (not in `ROUTED_AGENT_METHODS`).
-  'people.list': read('computer', [], KEYS),
-  'people.ends': read('computer', ['change'], KEYS, { required: ['change'] }),
-  // `confirmed` (2): the caller changes itself, which it can't take back, and its person said so.
-  'people.place': write('computer', ['device', 'whose', 'confirmed', 'clientRequestId'], KEYS, { required: ['device', 'whose'], version: 2, since: { confirmed: 2 } }),
-  'people.change': write('computer', ['person', 'name', 'level', 'projects', 'clientRequestId'], KEYS, { required: ['person'] }),
-  'people.remove': write('computer', ['device', 'confirmed', 'clientRequestId'], KEYS, { required: ['device'], version: 2, since: { confirmed: 2 } }),
-  'people.let': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
-  // What a person did there and the "Always" rules they made, less anything of a private thread (`PeopleHost`).
-  'people.activity': read('computer', ['person'], KEYS, { required: ['person'] }),
-  'people.clearRules': write('computer', ['person', 'threadId', 'ruleId', 'clientRequestId'], KEYS, { required: ['person'] }),
+  // Its devices and what each may do there, without keys, addresses, routes, SSH records or invitations
+  // (`shared/access.ts`). All of it needs Full there. Never an agent's (not in `ROUTED_AGENT_METHODS`).
+  'deviceAccess.list': read('computer', [], KEYS),
+  'deviceAccess.ends': read('computer', ['device', 'level', 'projects', 'remove'], KEYS, { required: ['device'] }),
+  'deviceAccess.set': write('computer', ['device', 'level', 'projects', 'confirmed', 'clientRequestId'], KEYS, { required: ['device'] }),
+  'deviceAccess.remove': write('computer', ['device', 'confirmed', 'clientRequestId'], KEYS, { required: ['device'] }),
+  // What was done there from a device, less anything of a private thread (`deviceActivityOf`).
+  'deviceAccess.activity': read('computer', ['device'], KEYS, { required: ['device'] }),
+  'deviceAccess.clearRules': write('computer', ['device', 'threadId', 'ruleId', 'clientRequestId'], KEYS, { required: ['device'] }),
   // How that computer is connected to each of its devices, as its own Devices page draws it, without keys, addresses or
-  // SSH records (`shared/bridge/remoteDevices.ts`). Full reads it, as it does the people. Never an agent's either.
+  // SSH records (`shared/bridge/remoteDevices.ts`). Full reads it. Never an agent's either.
   'devices.read': read('computer', [], KEYS, { version: 4 }),
   // One of those ways used first, tried again, off or on: by its kind alone, no address either way (`DevicesHost.change`).
   'devices.way': write('computer', ['device', 'do', 'way', 'clientRequestId'], KEYS, { required: ['device', 'do'] }),
@@ -1712,6 +1708,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['groups.cached'],
     reason: 'Kept Group messages stay on the computer that read them; only a local window may read them.'
+  },
+  {
+    methods: ['groups.unsent.save', 'groups.unsent.list', 'groups.unsent.send', 'groups.unsent.mark', 'groups.unsent.remove'],
+    reason: 'A Group message that is not sent yet waits on the computer it was written on, for its owner; only a local window may save, read, send or remove it.'
   },
   {
     methods: ['groups.away'],

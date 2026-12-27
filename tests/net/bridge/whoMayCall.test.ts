@@ -11,7 +11,7 @@ import { NetDatabase } from '../../../src/mms/net/store/database'
 import { systemClock } from '../../../src/mms/net/clock'
 import type { Clock, StreamAuthority } from '../../../src/mms/net/contracts'
 import { type BlobId, newId, type NodeCapability, type NodeDelegation, type NodeId, type Roster, type Signed, type StoredRecord } from '../../../src/shared/net'
-import { letThem, mine } from '../../access/people'
+import { allow } from '../../access/modes'
 import type { Device } from '../../../src/renderer/lib/netDevices'
 import { carriesOwnStreams, ownStream } from '../streamAuthority'
 
@@ -40,7 +40,7 @@ async function authority(options: Partial<ConstructorParameters<typeof NetServic
   const join = async (invite: string, name: string) => {
     const device = service()
     const joined = (await device.request('bridge.join', { invite, name })) as { node: NodeId }
-    mine(a.runtime().people, joined.node)
+    allow(a.runtime().devices, joined.node, 'full')
     await vi.waitFor(
       () => expect(a.status().peers).toContainEqual({ node: joined.node, state: 'open' }),
       { timeout: 10_000 }
@@ -322,7 +322,7 @@ describe('a device whose person is Off here', () => {
     const written = newId('rpc')
     expect(await call(laptop.net, a, 'threads.rename', 'write-1', written)).toEqual({ effects: 1 })
 
-    letThem(a.runtime().people, laptop.node, 'off')
+    allow(a.runtime().devices, laptop.node, 'off')
     await expect(call(laptop.net, a, 'threads.list')).rejects.toMatchObject({ code: 'forbidden' })
     await expect(call(laptop.net, a, 'routed.threads.list')).rejects.toMatchObject({ code: 'forbidden' })
     await expect(call(laptop.net, a, 'threads.rename', 'write-2')).rejects.toMatchObject({
@@ -349,7 +349,7 @@ describe('a device whose person is Off here', () => {
       revoked: false
     })
 
-    letThem(a.runtime().people, laptop.node, 'full')
+    allow(a.runtime().devices, laptop.node, 'full')
     expect(await call(laptop.net, a, 'threads.list')).toEqual({ method: 'threads.list' })
     expect(
       await laptop.net
@@ -375,7 +375,7 @@ describe('a device whose person is Off here', () => {
     await stream.append(1)
     await vi.waitFor(() => expect(received).toHaveBeenCalledTimes(1))
 
-    letThem(a.runtime().people, laptop.node, 'off')
+    allow(a.runtime().devices, laptop.node, 'off')
     await vi.waitFor(() => expect(failed).toHaveBeenCalledWith('forbidden'))
     await stream.append(2)
     expect(received).toHaveBeenCalledTimes(1)
@@ -392,7 +392,7 @@ describe('a device whose person is Off here', () => {
     // Only that stream was refused: the connection, and what rides on it, stays up.
     expect(session().state()).toBe('open')
 
-    letThem(a.runtime().people, laptop.node, 'full')
+    allow(a.runtime().devices, laptop.node, 'full')
     const resumed = vi.fn()
     const next = session().subscribe(stream.id, {
       onRecord: resumed,
@@ -465,12 +465,12 @@ describe('a device whose person is Off here', () => {
     expect(await write()).toMatchObject({ epoch: 1, seq: 1 })
     expect(Buffer.from(await session().getBlob(stream.id, blob)).equals(bytes)).toBe(true)
 
-    letThem(a.runtime().people, laptop.node, 'off')
+    allow(a.runtime().devices, laptop.node, 'off')
     await expect(write()).rejects.toMatchObject({ code: 'forbidden' })
     await expect(session().getBlob(stream.id, blob)).rejects.toMatchObject({ code: 'forbidden' })
     expect(session().state()).toBe('open')
 
-    letThem(a.runtime().people, laptop.node, 'full')
+    allow(a.runtime().devices, laptop.node, 'full')
     expect(await write()).toMatchObject({ epoch: 1, seq: 1 })
     expect(Buffer.from(await session().getBlob(stream.id, blob)).equals(bytes)).toBe(true)
   }, 60_000)

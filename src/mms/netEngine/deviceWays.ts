@@ -89,14 +89,16 @@ export class DeviceWays {
     })
   }
 
-  set(node: NodeId, way: DeviceWay, on: boolean, force = false): Promise<void> {
+  /** `ask` is called after any wait, right before the first change, and can refuse. */
+  set(node: NodeId, way: DeviceWay, on: boolean, force = false, ask?: () => void): Promise<void> {
     return this.turn(node, async () => {
       const row = this.row(node)
       if (!row) throw new NetError('bad_request', 'Unknown device.')
       if (row.state !== 'connected' && row.state !== 'ssh_granted')
         throw refused('not_paired', `Finish pairing with ${row.name} first.`)
       if (!this.port.helper()) throw new NetError('peer_offline', 'Turn networking on first.')
-      await (on ? this.turnOn(row, way) : this.turnOff(row, way, force))
+      if (!on) return this.turnOff(row, way, force, ask)
+      await this.turnOn(row, way, ask)
     })
   }
 
@@ -222,7 +224,7 @@ export class DeviceWays {
 
   // ---------------------------------------------------------------- off
 
-  private async turnOff(row: EnginePeerRow, way: DeviceWay, force: boolean): Promise<void> {
+  private async turnOff(row: EnginePeerRow, way: DeviceWay, force: boolean, ask?: () => void): Promise<void> {
     if (way === 'lan' && uses(row))
       throw refused(
         'lan_automatic',
@@ -236,6 +238,7 @@ export class DeviceWays {
     if (live) on.add(live)
     if (!force && on.has(way) && on.size === 1)
       throw refused('last_way', `That is the only way ${row.name} and this computer reach each other.`)
+    ask?.()
     try {
       await this.takeAway(row, way, held)
     } catch (error) {
@@ -296,12 +299,13 @@ export class DeviceWays {
 
   // ---------------------------------------------------------------- on
 
-  private async turnOn(row: EnginePeerRow, way: DeviceWay): Promise<void> {
+  private async turnOn(row: EnginePeerRow, way: DeviceWay, ask?: () => void): Promise<void> {
     const off = row.waysOff?.[way]
     const { pending: _pending, ...record } = off ?? {}
     const empty = !Object.keys(record).length
     if (!off && !row.grant && !(await this.held(row)).routes.has(way) && way !== 'lan')
       throw refused('no_route', `This computer has no such way to ${row.name}. Add one first.`)
+    ask?.()
     if (off) this.record(row.localId, way, { ...record, pending: 'on' })
     try {
       if (uses(row)) await this.bringBack(row, way, record)

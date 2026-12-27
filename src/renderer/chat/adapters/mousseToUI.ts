@@ -1,6 +1,6 @@
 import { streamingAppletPresentation } from '../../components/applets/streamPresentation'
 import type { ChatMessage, TurnEnd } from '../../../shared/types'
-import type { ThreadSenders } from '../../../shared/people'
+import type { ThreadSenders } from '../../../shared/access'
 import { handedFilesOf } from '../../../shared/handedFiles'
 import { agentMessageWords, isPersonsReviewQuestion } from '../../../shared/agentMessageWords'
 import type { UIMessage } from 'ai'

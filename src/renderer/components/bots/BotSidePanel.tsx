@@ -56,7 +56,7 @@ const VIEWS: ReadonlyArray<{ view: BotSideView; label: string; icon: typeof Term
 
 /**
  * A bot of another computer: a terminal in its files folder there (for
- * somebody with Full there, and the tab says so when it is refused), its Files, read from its files folder
+ * a computer with Full there, and the tab says so when it is refused), its Files, read from its files folder
  * there (that computer answers only as far as it lets this one reach the bot), and Agent settings: to change with Full
  * there, else to read (what it does, and why it can't be changed from here). Extensions connected to it run
  * on its computer, so their panels are not offered here.

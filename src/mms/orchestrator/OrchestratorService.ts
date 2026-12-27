@@ -1,4 +1,4 @@
-import { commonStarter, readStarter, type Starter } from '../../shared/accessByPerson'
+import { commonStarter, readStarter, type Starter } from '../../shared/access'
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { agentThreadRefLink, openThreadRef, type ThreadRefPlaces } from '../refs/threadRefs'
@@ -2710,21 +2710,22 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The owner's bot on this computer behind a thread: the one that started it, or that started a thread above it (a
-   * subagent's parent chain up to its root), resolved with `ownBotOf`. Undefined for the owner's own threads.
+   * The owner's bot on this computer behind a thread: the one whose own thread it is (its chat or work), that started it,
+   * or that is behind a thread above it (a subagent's parent chain up to its root). Undefined for the owner's own threads.
    */
   lineageBotOf(threadId: string): string | undefined {
+    const botOf = (thread: Thread | undefined) => ownBotOf(thread)?.botId ?? (thread && this.botThreads?.botOf?.(thread.id)?.botId)
     try {
       let thread = this.threadStore?.getThread(threadId)
       for (let depth = 0; thread && depth < 64; depth++) {
-        const botId = ownBotOf(thread)?.botId
+        const botId = botOf(thread)
         if (botId) return botId
         const parentId = thread.lineage?.parentThreadId
         if (!parentId) break
         thread = this.threadStore?.getThread(parentId)
       }
       const root = threadId ? this.threadStore?.getThread(threadId)?.lineage?.rootThreadId : undefined
-      return root ? ownBotOf(this.threadStore?.getThread(root))?.botId : undefined
+      return root ? botOf(this.threadStore?.getThread(root)) : undefined
     } catch {
       return undefined
     }
@@ -3437,6 +3438,7 @@ export class OrchestratorService extends EventEmitter {
       // nothing goes in: a message never answers a card.
       asking: () => awaiting.size > 0 || this.questions.listPendingForThread(threadId).length > 0,
       admits: (item) => this.mayTakePromotedItem(item, runId) && !this.answeredAsSteerRefusal(threadId, item),
+      taking: (item) => this.runEngine.store.takeIn(runId, item.starter),
       refuse: (items) => this.returnRefusedSteers(session, items),
       isPerson: (item) => this.steerIsPerson(item),
       ...(deliveryBot ? { bot: deliveryBot } : {}),
@@ -3537,7 +3539,7 @@ export class OrchestratorService extends EventEmitter {
         ...((item.mode ?? mode) !== undefined ? { mode: normalizeChatMode(item.mode ?? mode) } : {}),
         ...(item.subagentNotice?.length ? { subagentNotice: item.subagentNotice } : {}),
         steered: true,
-        ...(item.spoken && origin?.kind !== 'agent' && this.isOwners(item.starter) ? { spoken: true, saidAt: item.enqueuedAt } : {}),
+        ...(item.spoken && origin?.kind !== 'agent' ? { spoken: true, saidAt: item.enqueuedAt } : {}),
         ...(origin?.kind === 'agent' ? { origin } : {})
       }
       const write = { msgId: item.id, transcript: [message] }
@@ -5750,7 +5752,7 @@ export class OrchestratorService extends EventEmitter {
    * Ends exactly these runs, whose starter may not work here any more: what others run or left waiting in the same
    * threads goes on. In a thread that has only ever been theirs, what the turn left running in its provider ends too.
    */
-  async stopRunsOf(starters: readonly Starter[], runs: readonly RunRecord[]): Promise<void> {
+  async stopRunsOf(starters: (starter: Starter) => boolean, runs: readonly RunRecord[]): Promise<void> {
     const engine = this.runEngine
     const active = new Set(engine.stopRuns(runs, 'starter_not_allowed').map((run) => run.runId))
     for (const { threadId, runId } of runs) {
@@ -5760,7 +5762,7 @@ export class OrchestratorService extends EventEmitter {
       const waiting = this.sessions.get(threadId)
       if (waiting) this.scheduleQueueDrain(waiting)
     }
-    const theirs = (threadId: string): boolean => engine.listRuns(threadId, { limit: 200 }).every((run) => starters.includes(run.starter))
+    const theirs = (threadId: string): boolean => engine.listRuns(threadId, { limit: 200 }).every((run) => starters(run.starter))
     await Promise.all([...new Set(runs.map((run) => run.threadId))].filter(theirs).map((threadId) => this.stopProviderWork(threadId)))
   }
 
@@ -6082,7 +6084,7 @@ export class OrchestratorService extends EventEmitter {
         ...(spoken && !origin ? { spoken: true } : {})
       }
     })
-    // Into somebody else's turn it never goes: it is the next one, as after a turn's last answer.
+    // Into a turn of which it isn't known where it came from it never goes: it is the next one, as after a turn's last answer.
     if (result.status === 'accepted' && !result.replayed && (this.turnInputClosed(target, runId) || !engine.store.sharesRun(runId, sender.starter)))
       return { ...result, followUp: true }
     return result
@@ -7563,9 +7565,9 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** Who an agent's message or change is from: its computer when that is another one, else whoever started its run. */
+  /** Which devices an agent's message or change is from: those its computer named with it, or those behind its run here. */
   private agentStarter(actor: AgentActor): Starter {
-    return actor.remote ? readStarter(actor.remote.node) : this.runEngine.store.starterOf(actor.runId)
+    return actor.remote ? (actor.remote.starter ?? readStarter(actor.remote.node)) : this.runEngine.store.starterOf(actor.runId)
   }
 
   /**
@@ -7601,10 +7603,10 @@ export class OrchestratorService extends EventEmitter {
     return actor.remote ? actor.remote.mode : this.runPermissionMode(actor.runId)
   }
 
-  /** The name of the computer a held message's agent is on, when this computer blocks it now. */
+  /** The name of the computer a held message's agent is on, when its work may not start here any more. */
   private blockedSender(hold: ChainHoldRecord): string | undefined {
-    const remote = hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor?.remote : undefined
-    return remote && !this.runEngine.store.mayStart(readStarter(remote.node)) ? remote.computer : undefined
+    const actor = hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor : undefined
+    return actor?.remote && !this.runEngine.store.mayStart(this.agentStarter(actor)) ? actor.remote.computer : undefined
   }
 
   /**
@@ -9853,8 +9855,8 @@ export class OrchestratorService extends EventEmitter {
       engine.updatePause(runId, { resumeItemId: itemId, resumeRequested: manual ? 'user' : 'auto' })
     })
     db.checkpoint('resume.afterPrepare')
-    // What waits for somebody else's work stays for a turn of theirs.
-    const pending = this.dropStaleQuestionRows(withoutBotParentRows(engine.store, engine.inbox.listPending(threadId)).filter((row) => engine.store.sharesRun(runId, row.starter)))
+    // What waits from other devices stays for a turn from there.
+    const pending = this.dropStaleQuestionRows(withoutBotParentRows(engine.store, engine.inbox.listPending(threadId)).filter((row) => engine.store.covers(engine.store.starterOf(runId), row.starter)))
     const planned = pending.length ? planWakeNotice(pending, this.noticeContext()) : undefined
     const written = this.enqueueForThread(
       threadId,
@@ -14501,11 +14503,11 @@ export class OrchestratorService extends EventEmitter {
       return { ok: true }
     }
     // A turn whose provider has finished takes no steer: the message goes first and runs as soon as it has ended. So
-    // does one for a turn somebody else started.
+    // does one for a turn of which it isn't known where it came from.
     const others = Boolean(current && target && !this.runEngine.store.sharesRun(target, current.starter))
     // One that names the turn is told so instead.
     if (others && opts?.expectedRunId !== undefined && opts.expectedRunId === target)
-      throw new QueueConflictError('other_starter', `Somebody else started run ${target}, so the message can't join it. It stays queued and runs as a turn of its own.`, { expectedRunId: target! })
+      throw new QueueConflictError('other_starter', `Mousse can't tell which device run ${target} came from, so the message can't join it. It stays queued and runs as a turn of its own.`, { expectedRunId: target! })
     const localActive = session.takesSteer() && !others
     // A promotion can act for a different sender than the queued text's author.
     if (opts?.sender && (localActive || session.turnAdmitted))
@@ -14800,7 +14802,7 @@ export class OrchestratorService extends EventEmitter {
       )
     }
     if (active && !engine.store.sharesRun(active.runId, item.starter))
-      throw new QueueConflictError('other_starter', `Somebody else started run ${active.runId}, so the message can't join it. It stays queued and runs as a turn of its own.`, { activeRunId: active.runId })
+      throw new QueueConflictError('other_starter', `Mousse can't tell which device run ${active.runId} came from, so the message can't join it. It stays queued and runs as a turn of its own.`, { activeRunId: active.runId })
     return active ? { steerRunId: active.runId } : {}
   }
 
@@ -14820,9 +14822,10 @@ export class OrchestratorService extends EventEmitter {
       const current = items.find((entry) => entry.id === itemId)
       const takesOver = patch.content !== undefined && current?.origin?.kind === 'agent'
       const anonymousEdit = patch.content !== undefined && !opts?.sentFrom && !opts?.localSender
-      const result = editQueuedMessage(items, itemId, { content: patch.content, mode: patch.mode, starter: opts.starter, ...(current && !this.runEngine.store.sameStarter(current.starter, opts.starter) ? { otherPerson: true } : {}), ...(anonymousEdit ? { clearSender: true } : {}), ...(takesOver ? { origin: null, dropRun: true } : {}), ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}) })
-      // The message keeps the run it was queued with, which is the editor's from now on.
-      if (result.item.runId) this.runEngine.store.setQueuedRunStarter(result.item.runId, opts.starter)
+      const starter = current ? commonStarter([current.starter, opts.starter]) : opts.starter
+      const result = editQueuedMessage(items, itemId, { content: patch.content, mode: patch.mode, starter, ...(anonymousEdit ? { clearSender: true } : {}), ...(takesOver ? { origin: null, dropRun: true } : {}), ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}) })
+      // The message keeps the run it was queued with, which came from the editor's device too from now on.
+      if (result.item.runId) this.runEngine.store.setQueuedRunStarter(result.item.runId, starter)
       edited = result.item
       droppedRun = takesOver ? current?.runId : undefined
       return result.items
@@ -16374,11 +16377,6 @@ export class OrchestratorService extends EventEmitter {
     if (state === 'dispatched') this.releaseSessionClaim(session, itemId, ownerToken)
   }
 
-  /** Whether what `starter` started is this computer's owner's own; not known is no. */
-  private isOwners(starter: Starter | undefined): boolean {
-    return starter !== undefined && this.runEngine.store.sameStarter('local', starter)
-  }
-
   /**
    * Coherently accept user input into messages + native context with a single persist.
    * On failure without durable provenance: roll back in-memory mutations and resync observers.
@@ -16439,7 +16437,7 @@ export class OrchestratorService extends EventEmitter {
     const silentNotice: ChatMessage | null = scheduled && displayUserMessage
       ? { id: uuidv4(), role: 'user', content: this.scheduledNotice(scheduled), timestamp: new Date().toISOString(), hidden: true }
       : null
-    const said = spoken && displayUserMessage && !agent && !scheduled && runId !== undefined && this.isOwners(this.runEngine.store.starterOf(runId))
+    const said = spoken && displayUserMessage && !agent && !scheduled && runId !== undefined
     const waited = said && queueItemId ? (this.queueStore?.list(session.threadId) ?? session.queue).find((item) => item.id === queueItemId) : undefined
     const addedMessage: ChatMessage = {
       id: uuidv4(),
@@ -17093,7 +17091,7 @@ export class OrchestratorService extends EventEmitter {
       return { steered: true, queued: false }
     }
     // The turn's answer is complete and it only saves it now: the text is the next turn, first in the queue.
-    // A turn somebody else started takes none of it either: the text waits its turn in the queue.
+    // Nor does a turn of which it isn't known where it came from: the text waits its turn in the queue.
     const turn = session?.activeTurn
     const closed = turn?.inputClosed === true
     if (turn && text.trim() && (closed || !this.runEngine.store.sharesRun(turn.runId ?? null, opts.starter))) {
@@ -19974,7 +19972,7 @@ export class OrchestratorService extends EventEmitter {
     return result
   }
 
-  /** A promoted item joins only the run it was checked against, of the same starter. */
+  /** A promoted item joins only the run it was checked against. */
   private mayTakePromotedItem(item: QueuedMessage, runId: string | undefined): boolean {
     return runId !== undefined && item.steerRunId === runId && this.runEngine.store.sharesRun(runId, item.starter)
   }

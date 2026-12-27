@@ -21,7 +21,7 @@ import { BOT_FULL_TRUST_PERMISSION } from '../../../src/shared/bots/personal/man
 import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
 import type { ProviderUsage } from '../../../src/shared/providerAuth'
 import { keepUsage, usageStore } from '../../../src/mms/usage/UsageStore'
-import { give } from '../../access/people'
+import { give } from '../../access/modes'
 import { Fabric, codeOf, type Computer } from './harness'
 
 describe('setting up a bot of another computer from a window', () => {

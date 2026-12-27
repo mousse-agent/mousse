@@ -200,33 +200,33 @@ describe('work that asks', () => {
     await expect(call('bots.questions.skip', { botId, questionId })).rejects.toMatchObject({ code: 'question_answered' })
   })
 
-  describe('goes on as whoever answered it', () => {
+  describe('goes on from the device it was answered on', () => {
     const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
     const PHONE = `nod_${'7'.repeat(26)}` as NodeId
     const from = (node: NodeId) => ({ node })
-    const whose = (workId: string) => f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter
+    const cameFrom = (workId: string) => f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter
     /** As the other computer's call reaches this one. */
     const remotely = (node: NodeId, method: string, params: Record<string, unknown>) =>
       Promise.resolve(remoteBotMethods({ bots: () => f.bots.service }).find((entry) => entry.method === method)!.handle({ botId, ...params }, { caller: { node, user: 'owner' } } as never))
     const answers: Array<[string, (asked: Awaited<ReturnType<typeof workThatAsks>>, node: NodeId) => Promise<unknown>]> = [
       ['a tap', ({ questionId }, node) => remotely(node, 'bots.questions.answer', { questionId, choice: 'Flat B', clientRequestId: `tap-${node}` })],
-      ['a reply in their words', ({ bubble }, node) => f.bots.service.chatSend({ botId, text: 'Neither', clientRequestId: `typed-${node}`, replyTo: bubble.id, from: from(node) })],
+      ['a reply in words', ({ bubble }, node) => f.bots.service.chatSend({ botId, text: 'Neither', clientRequestId: `typed-${node}`, replyTo: bubble.id, from: from(node) })],
       ['Skip', ({ questionId }, node) => remotely(node, 'bots.questions.skip', { questionId })]
     ]
 
     it.each(answers)('%s from another computer, also while its turn is still ending and over a restart', async (_how, answer) => {
       for (const early of [false, true]) {
         const asked = await workThatAsks('Flat hunt', `w-${early}`)
-        expect(whose(asked.workId)).toBe('local')
+        expect(cameFrom(asked.workId)).toBe('local')
         if (!early) await endTurn(asked.work)
         await answer(asked, early ? PHONE : LAPTOP)
-        // The turn that still ends stays whose it was.
+        // The turn that still ends stays as it was.
         if (early) expect(f.store.activation(asked.workId)!.trigger.starter).toBe('local')
         await restart()
         if (early) await endTurn(asked.work)
         await flush()
         expect(mainDispatches(asked.workId)).toHaveLength(2)
-        expect(whose(asked.workId)).toBe(early ? PHONE : LAPTOP)
+        expect(cameFrom(asked.workId)).toBe(early ? PHONE : LAPTOP)
         await finish(f, (await start(f, asked.workId, mainDispatches(asked.workId).at(-1)!.n)).payload, 'completed', { text: 'Booked.' })
       }
     })
@@ -239,10 +239,10 @@ describe('work that asks', () => {
       await start(f, turn.id)
       expect(f.bots.relayAnswer(botId, turn.id, questionId, 'Flat B')).toMatchObject({ ok: true })
       await flush()
-      expect(whose(workId)).toBe(LAPTOP)
+      expect(cameFrom(workId)).toBe(LAPTOP)
     })
 
-    it.each([[LAPTOP, LAPTOP, LAPTOP], [LAPTOP, PHONE, 'unknown']] as const)('two questions, answered by %s and %s: %s', async (first, second, expected) => {
+    it.each([[LAPTOP, LAPTOP, LAPTOP], [LAPTOP, PHONE, `mixed:${LAPTOP}+${PHONE}`]] as const)('two questions, answered by %s and %s: %s', async (first, second, expected) => {
       const { workId } = await handOff('Flat hunt', 'w1')
       const work = await start(f, workId)
       const { questionId } = JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, { ...FLATS, wait: false })).text) as { questionId: string }
@@ -252,11 +252,11 @@ describe('work that asks', () => {
       await f.bots.service.answerQuestion({ botId, questionId: other.questionId, choice: 'Friday', clientRequestId: 'two', from: from(second) })
       await flush()
       expect(mainDispatches(workId)).toHaveLength(2)
-      expect(whose(workId)).toBe(expected)
+      expect(cameFrom(workId)).toBe(expected)
     })
   })
 
-  it.each([['Skip', 'unknown'], ['its time running out', 'the answerer']] as const)('a default taken by %s from the laptop, then an answer here to the other question: %s', async (how, expected) => {
+  it.each([['Skip', 'from both'], ['its time running out', 'from here']] as const)('a default taken by %s from the laptop, then an answer here to the other question: %s', async (how, expected) => {
     const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
     const { workId } = await handOff('Flat hunt', 'w1')
     f.store.setStarter(workId, LAPTOP)
@@ -274,7 +274,7 @@ describe('work that asks', () => {
     await tap(other, 'Friday')
     await flush()
     expect(mainDispatches(workId)).toHaveLength(2)
-    expect(f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter).toBe(expected === 'unknown' ? 'unknown' : 'local')
+    expect(f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter).toBe(expected === 'from both' ? `mixed:${LAPTOP}+local` : 'local')
   })
 
   it('answering one piece of work’s question carries on only that one', async () => {

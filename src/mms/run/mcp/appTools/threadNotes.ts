@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Starter } from '../../../../shared/accessByPerson'
+import type { Starter } from '../../../../shared/access'
 import type { Thread, ThreadNativeHelper } from '../../../../shared/types'
 import type { HeldMessage } from '../../AgentChains'
 import type { SteerStrategy } from '../../CommandPolicy'
@@ -41,7 +41,7 @@ const NOT_JOINED: Readonly<Record<string, string>> = {
   run_stopping: 'the reply there is being stopped',
   compacting: 'the thread is compacting its context',
   started_by_webhook: 'a webhook started your work, which stays in turns of its own',
-  other_starter: 'somebody else started the running reply',
+  other_starter: "Mousse can't tell which device the running reply came from",
   bot_reach_required: 'the running reply answers as a bot this thread may not message',
   computer_outdated: 'that computer has an older version of Mousse, which queues messages'
 }

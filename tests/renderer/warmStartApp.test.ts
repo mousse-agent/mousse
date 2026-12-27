@@ -30,8 +30,6 @@ vi.mock('../../src/renderer/components/QuickActionEditor', () => ({ QuickActionE
 vi.mock('../../src/renderer/commands/useAppCommands', () => ({ useAppCommands: () => {} }))
 vi.mock('../../src/renderer/commands/useCommandShortcuts', () => ({ useCommandShortcuts: () => {} }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
-const build = vi.hoisted(() => ({ groups: false }))
-vi.mock('../../src/shared/groupsPreview', () => ({ get GROUPS_PREVIEW() { return build.groups } }))
 
 const WARM_PROFILE = 'prf_warm'
 const OTHER_PROFILE = 'prf_other'
@@ -362,18 +360,14 @@ describe('the window before the service answers', () => {
   })
 })
 
-/**
- * Groups by build (`GROUPS_PREVIEW`), for a person who had a Group and a half-made one before this build: a window asks
- * for Groups by itself then, before Chats is opened.
- */
+/** A person who had a Group and a half-made one in an earlier window: this one asks for Groups by itself, before Chats is opened. */
 describe('Groups in the window', () => {
   const GROUP = { groupId: 'a'.repeat(32), name: 'Atlas', revision: '1', myMemberId: 'e'.repeat(32), role: 'owner', membersCanAddChannels: true, membersCanInvite: true, channels: [{ channelId: 'c'.repeat(32), name: 'general', isGeneral: true, unread: 2 }] }
   const SAVED = { [`mousse.groups.had.${WARM_PROFILE}`]: '1', [`mousse-group-creation:scope:${'d'.repeat(32)}`]: JSON.stringify({ scope: 'scope', at: 1, request: { opId: 'd'.repeat(32), name: 'Half made' } }) }
   const asked = () => calls.filter((call) => call.method === 'platformRequest.request').map((call) => String(call.args[0])).filter((method) => method.startsWith('groups.'))
   const sections = () => [...host.querySelectorAll('.chats-sidebar-content > section')].map((section) => section.getAttribute('aria-label'))
 
-  async function open(groups: boolean): Promise<void> {
-    build.groups = groups
+  async function open(): Promise<void> {
     for (const [key, value] of Object.entries(SAVED)) window.localStorage.setItem(key, value)
     const answers: Record<string, unknown> = { 'groups.capabilities': { capabilities: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send'] }, 'groups.list': { groups: [GROUP] } }
     extraAnswers['platformRequest.request'] = (method) => String(method) in answers ? Promise.resolve(answers[String(method)]) : Promise.reject(new Error('offline'))
@@ -386,23 +380,9 @@ describe('Groups in the window', () => {
     await act(async () => tab.click())
     await settle()
   }
-  afterEach(() => { build.groups = false })
 
-  it('are not shown or asked for in a build without them, and what was saved of them stays', async () => {
-    await open(false)
-    await openChats()
-    expect(sections()).toEqual(['Bots'])
-    expect(asked()).toEqual([])
-    // A notification or a dialog left open from elsewhere has nothing to open either.
-    await act(async () => { listeners['app.onOpenGroup']!({ groupId: GROUP.groupId, channelId: GROUP.channels[0]!.channelId }) })
-    await settle()
-    expect(asked()).toEqual([])
-    expect(host.textContent).not.toContain('Atlas')
-    for (const [key, value] of Object.entries(SAVED)) expect(window.localStorage.getItem(key)).toBe(value)
-  })
-
-  it('are listed in a build with them, before Chats is opened', async () => {
-    await open(true)
+  it('are listed before Chats is opened', async () => {
+    await open()
     expect(asked()).toContain('groups.list')
     await openChats()
     expect(sections()).toEqual(['Bots', 'Groups'])

@@ -1,4 +1,4 @@
-import { readStarter, type Starter } from '../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../shared/access'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'

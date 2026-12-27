@@ -1,6 +1,6 @@
 import { userAction } from '../../git/gitPolicy'
 import { createHash } from 'node:crypto'
-import { readStarter } from '../../../shared/accessByPerson'
+import { readStarter } from '../../../shared/access'
 import { realpath } from 'node:fs/promises'
 import {
   NetError,

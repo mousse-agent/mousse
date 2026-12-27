@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
 import { NetService } from '../../src/mms/net/NetService'
 import { newId } from '../../src/shared/net'
-import { letThem, mine } from '../access/people'
+import { allow } from '../access/modes'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -23,18 +23,18 @@ async function profile(settings: Record<string, unknown> = {}) {
   cleanups.push(() => rmSync(path, { recursive: true, force: true }))
   const net = service(path)
   await net.request('net.init', { listen: true, port: 0 })
-  const { db, people } = net.runtime()
+  const { db, devices } = net.runtime()
   const reader = newId('node')
-  const own = newId('node')
-  letThem(people, reader, 'read', ['p1'])
-  mine(people, own)
+  const full = newId('node')
+  allow(devices, reader, 'read', ['p1'])
+  allow(devices, full, 'full')
   if (Object.keys(settings).length) {
     const row = db.database.prepare('SELECT value FROM net_service_config').get()!
     const config = { ...JSON.parse(String(row.value)), ...settings }
     db.database.prepare('UPDATE net_service_config SET value=?').run(JSON.stringify(config))
   }
   await net.shutdown()
-  return { path, reader, own }
+  return { path, reader, full }
 }
 
 function persisted(path: string) {
@@ -42,7 +42,7 @@ function persisted(path: string) {
   try {
     return {
       settings: database.prepare('SELECT value FROM net_service_config').get(),
-      people: database.prepare('SELECT * FROM net_node_person JOIN net_person ON id=person ORDER BY node').all()
+      devices: database.prepare('SELECT * FROM net_device_access ORDER BY node').all()
     }
   } finally {
     database.close()
@@ -70,34 +70,34 @@ it.each([
   ['network rollout flags', { features: { netBridge: true, netSpaces: true } }],
   ['partial network rollout flags', { features: { netBridge: false, netSpaces: true, netBridgeThreads: false } }],
   ['prepared join flag', { preparedForJoin: true }]
-] as const)('drops retired %s on load and keeps whose each device is', async (_name, settings) => {
-  const { path, reader, own } = await profile(settings)
+] as const)('drops retired %s on load and keeps what each device may do', async (_name, settings) => {
+  const { path, reader, full } = await profile(settings)
   const net = service(path)
   await net.start()
 
   expect(net.status().enabled).toBe(true)
   expect(net.status().error).toBeUndefined()
-  expect(net.runtime().people.personOf(reader)).toMatchObject({ name: 'Kim', level: 'read', projects: ['p1'] })
-  expect(net.runtime().people.personOf(own)).toMatchObject({ id: 'me', level: 'full' })
+  expect(net.runtime().devices.of(reader)).toEqual({ level: 'read', projects: ['p1'] })
+  expect(net.runtime().devices.of(full)).toEqual({ level: 'full', projects: null })
   const saved = JSON.parse(String(persisted(path).settings?.value)) as Record<string, unknown>
   expect(saved).not.toHaveProperty('features')
   expect(saved).not.toHaveProperty('preparedForJoin')
 })
 
-it('restarts with whose each device is', async () => {
-  const { path, reader, own } = await profile()
+it('restarts with what each device may do', async () => {
+  const { path, reader, full } = await profile()
   const net = service(path)
   await net.start()
 
   expect(net.status().enabled).toBe(true)
-  expect(net.runtime().people.personOf(reader)).toMatchObject({ name: 'Kim', level: 'read', projects: ['p1'] })
-  expect(net.runtime().people.personOf(own)).toMatchObject({ id: 'me', level: 'full' })
+  expect(net.runtime().devices.of(reader)).toEqual({ level: 'read', projects: ['p1'] })
+  expect(net.runtime().devices.of(full)).toEqual({ level: 'full', projects: null })
 })
 
 it('refuses a layout it does not know before either network runtime opens', async () => {
   const { path } = await profile()
   const database = new DatabaseSync(join(path, 'net', 'net.db'))
-  database.exec('ALTER TABLE net_person DROP COLUMN name')
+  database.exec('ALTER TABLE net_device_access DROP COLUMN projects')
   database.close()
   const before = persisted(path)
   const net = service(path)

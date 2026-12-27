@@ -2,6 +2,7 @@ import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
 import {
   isGroupMessageText as text,
   GROUP_CHAT_METHODS,
+  GROUP_SENT_IDS,
   type GroupBotCalls,
   type GroupCalls,
   type GroupEditCalls,
@@ -13,6 +14,9 @@ import {
   type GroupNotLive,
   type GroupWatchInput,
   type GroupCachedInput,
+  type GroupUnsent,
+  type GroupUnsentCalls,
+  type GroupUnsentMethod,
   type HostedGroupMethod
 } from '../../shared/groups'
 import type { CachedChannel } from './messageCache'
@@ -100,10 +104,10 @@ const bot = exact(
   { botId: id, name, ownerMemberId: id, online: flag },
   { look, inactive: (v) => v === true }
 )
-const message = exact(
-  { messageId: id, sequence, memberId: id, text },
-  { botId: id, mentions: list(id, undefined, 32) }
-)
+const messageFields = { messageId: id, sequence, memberId: id, text }
+const messageDetails = { botId: id, mentions: list(id, undefined, 32) }
+const message = exact(messageFields, messageDetails)
+const askSent = { clientMessageIds: list(id, undefined, GROUP_SENT_IDS) }
 // Client operation tokens: 1-128 ASCII letters, digits or `-_:.` (the child's journal key).
 const token: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(v)
 // An opaque Join locator the user pasted. Printable ASCII only; the child parses it.
@@ -124,7 +128,16 @@ const joinResult: Rule = (v) =>
   exact({ ...joinOp, state: (s) => s === 'failed', errorCode: (c) => c === 'closed' })(v) ||
   exact({ ...joinOp, state: (s) => s === 'cancelled' })(v)
 // `floor`: retention removed messages up to that sequence (newer clients send it only when there are any).
-const page = exact({ ...channel, head: count, messages: list(message, 'messageId', 12) }, { floor: count, maxRead: count })
+const page = exact(
+  { ...channel, head: count, messages: list(exact(messageFields, { ...messageDetails, clientMessageId: id }), 'messageId', 12) },
+  { floor: count, maxRead: count }
+)
+/** A page names only sends it was asked about, each once, and none of them is a bot's message. */
+function namesAsked(input: unknown, value: unknown) {
+  const { clientMessageIds: asked = [] } = input as GroupCalls['groups.open'][0]
+  const named = (value as GroupCalls['groups.open'][1]).messages.filter((m) => m.clientMessageId !== undefined)
+  return named.every((m) => !m.botId && asked.includes(m.clientMessageId!)) && new Set(named.map((m) => m.clientMessageId)).size === named.length
+}
 // A floor never passes the head, and every message returned is after it.
 function aboveFloor(value: unknown) {
   const p = value as { head: string; floor?: string; messages: { sequence: string }[] }
@@ -169,7 +182,7 @@ const editInputs = {
   // A new channel has no bots: none can be added to one.
   'groups.channels.create': exact({ ...edit, ...roster, botIds: list(id, undefined, 0) }),
   'groups.channels.update': exact({ ...edit, ...roster, channelId: id }),
-  'groups.history': exact({ ...channel, before: sequence }, { includeMeta: (v) => v === true }),
+  'groups.history': exact({ ...channel, before: sequence }, { includeMeta: (v) => v === true, ...askSent }),
   'groups.permissions': exact({ ...edit, membersCanAddChannels: flag, membersCanInvite: flag }),
   'groups.retention': exact({ ...edit, retentionDays: (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 36500 }),
   'groups.channels.posting': exact({ ...edit, channelId: id, adminsOnly: flag }),
@@ -337,6 +350,32 @@ const transferOutputs = {
   'groups.transfer.status': transferOfferResult
 } satisfies Record<keyof GroupTransferCalls, Rule>
 
+const sendFields = {
+  ...channel,
+  clientMessageId: id,
+  text,
+  // A mention only ever called a bot, and none answers: what a person types is words.
+  mentions: (v: unknown) => Array.isArray(v) && Reflect.ownKeys(v).length === 1
+}
+/** When a message was written (Unix ms). */
+const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
+const shownName: Rule = (v) => typeof v === 'string' && v.length <= 1000
+const unsentFields = { input: exact({ ...sendFields, createdAt: written }), myMemberId: id, groupName: shownName, channelName: shownName }
+const unsentState: Rule = (v) => v === 'queued' || v === 'failed'
+const unsentMessage = exact({ ...unsentFields, order: written, state: unsentState, maybe: flag }, { after: count })
+/** A message as it is kept (`UnsentMessages`). */
+export const validUnsent = (value: unknown): value is GroupUnsent => unsentMessage(value)
+const ownerName: Rule = (v) => typeof v === 'string' && /^[a-z0-9]{1,64}$/.test(v)
+const unsentInputs: Record<GroupUnsentMethod, Rule> = {
+  'groups.unsent.save': exact({ ...unsentFields, owner: ownerName }, { after: count }),
+  'groups.unsent.list': exact({ owner: ownerName }),
+  'groups.unsent.send': exact({ clientMessageId: id }),
+  'groups.unsent.mark': exact({ clientMessageId: id, state: unsentState, maybe: flag }),
+  'groups.unsent.remove': exact({ clientMessageId: id })
+}
+export const validUnsentInput = <M extends GroupUnsentMethod>(method: M, value: unknown): value is GroupUnsentCalls[M][0] =>
+  Object.hasOwn(unsentInputs, method) && unsentInputs[method](value)
+
 const inputs: Record<GroupMethod, Rule> = {
   ...editInputs,
   ...botInputs,
@@ -345,14 +384,8 @@ const inputs: Record<GroupMethod, Rule> = {
   'groups.list': exact({}, { cursor }),
   'groups.info': exact(group, { includeLook: (v) => v === true }),
   'groups.channels.info': exact(channel),
-  'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true }),
-  'groups.send': exact({
-    ...channel,
-    clientMessageId: id,
-    text,
-    // A mention only ever called a bot, and none answers: what a person types is words.
-    mentions: (v) => Array.isArray(v) && Reflect.ownKeys(v).length === 1
-  })
+  'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true, ...askSent }),
+  'groups.send': exact(sendFields, { createdAt: written })
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {
@@ -412,7 +445,7 @@ export function validReply<M extends GroupMethod>(
 ): value is GroupCalls[M][1] {
   const input = anyInput as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][0]
   if (!outputs[method](value)) return false
-  if ((method === 'groups.open' || method === 'groups.history') && !aboveFloor(value)) return false
+  if ((method === 'groups.open' || method === 'groups.history') && !(aboveFloor(value) && namesAsked(anyInput, value))) return false
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
   if (Object.hasOwn(botOutputs, method)) return !('groupId' in (value as object)) || (value as { groupId: string }).groupId === (anyInput as { groupId: string }).groupId
   if (Object.hasOwn(serverOutputs, method)) return validServer(method as keyof GroupServerCalls, anyInput, value)

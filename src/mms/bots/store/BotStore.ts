@@ -11,7 +11,7 @@ import type { BotThreadRole, BotWaitingFile } from '../../../shared/bots/persona
 import type { BotAskMode, BotAskRequest, BotEscalationStatus, BotPermissionRequest, BotWallKind } from '../../../shared/bots/personal/escalation'
 import type { BotChatApplet, BotChip, BotError, BotMessageKind } from '../../../shared/bots/personal/chat'
 import type { ProviderSelection } from '../../../shared/harness/types'
-import { readStarter, type Starter } from '../../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../../shared/access'
 import type { BotStuckRows } from '../../../shared/bots/personal/modelSlots'
 import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQuestionSpec, BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
@@ -612,7 +612,7 @@ ALTER TABLE bot_messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0 CHECK(spok
 `
   },
   {
-    // What a person may do here is theirs (`PersonAccess`), so nothing saved is held to a device's limit any more. The
+    // What a device may do here is asked on each call (`AccessGate`), so nothing saved is held to a device's limit any more. The
     // device a reminder was kept with is who started it. `bot_jobs.device_json` stays in a `bots.db` that has it, unread.
     version: 31,
     sql: `
@@ -797,7 +797,7 @@ export interface BotMessageRow {
   toldAt?: string | null
   /** Held while the owner types (v26): not in the chat yet; how it is told once it posts, `quiet` for not at all. */
   held?: 'now' | 'soon' | 'later' | 'quiet'
-  /** This computer's owner said it in voice chat (v30), not somebody else who may write here. Dictated text never carries it. */
+  /** It was said in voice chat (v30). Dictated text never carries it. */
   spoken?: true
 }
 
@@ -2185,12 +2185,12 @@ export class BotStore {
     return this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify({ ...row.trigger, owner }), id) > 0
   }
 
-  /** Work goes on for somebody else from now on (they answered it): what it does next is theirs. */
+  /** The devices the activation comes from, from now on. */
   setStarter(id: string, starter: Starter): void {
     this.run("UPDATE bot_activations SET trigger_json = json_remove(json_set(trigger_json, '$.starter', ?), '$.nextStarter') WHERE id = ?", starter, id)
   }
 
-  /** Whose the activation is from its next turn on; the turn that runs now stays its own starter's. */
+  /** The devices the activation comes from, from its next turn on; the turn that runs now keeps its own. */
   setNextStarter(id: string, starter: Starter): void {
     this.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.nextStarter', ?) WHERE id = ?", starter, id)
   }

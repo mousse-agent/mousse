@@ -10,7 +10,7 @@ import { RunEngine, type DelegationRequest } from '../../src/mms/run/RunEngine'
 import { normalizeSubagentTitle } from '../../src/mms/run/delegation/subagentAddress'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
-import type { Starter } from '../../src/shared/accessByPerson'
+import type { Starter } from '../../src/shared/access'
 
 const T0 = Date.parse('2026-10-12T00:00:00.000Z')
 

@@ -12,7 +12,7 @@ import {
 } from 'fs'
 import { basename, dirname, join } from 'path'
 import { v4 as uuidv4 } from 'uuid'
-import { readStarter, type Starter } from '../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../shared/access'
 import type {
   CreateScheduledJobInput,
   JobSchedule,

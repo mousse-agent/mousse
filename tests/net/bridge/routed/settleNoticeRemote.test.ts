@@ -22,7 +22,6 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { PlannedSettleNotice, SettleNotices } from '../../../../src/mms/orchestrator/settleNotices'
 import type { RunEngine } from '../../../../src/mms/run/RunEngine'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
@@ -45,7 +44,6 @@ const folder = (): string => {
 }
 
 const callerOrch = (): Loose => t.caller.orchestrator as unknown as Loose
-const portOf = (): RemoteComputersPort & ComputerNames => callerOrch().computerNames
 const service = (): SettleNotices => callerOrch().settleNotices
 const watchRow = (watchId: string): Loose => t.caller.runEngine.store.db.statement('SELECT * FROM thread_watches WHERE watch_id = ?').get(watchId) as Loose
 const noticesFor = (threadId: string) => delivered.filter((entry) => entry.threadId === threadId)
@@ -134,9 +132,8 @@ describe('notify on a thread launched on another computer (issue #1160)', () => 
     idle()
     // The link goes down, and this daemon restarts: the new service has only the watch's row.
     const offline = t.statusIs('offline')
-    const port = portOf()
-    const calls = vi.spyOn(port, 'call')
-    const versions = vi.spyOn(port, 'versions')
+    const calls = t.watchCalls()
+    const versions = vi.spyOn(t.client(), 'versionsOrRefusal')
     const asked = (): number => calls.mock.calls.length + versions.mock.calls.length
     const fresh = restartWatches()
     expect(fresh.remote!.following()).toContain(watchId)

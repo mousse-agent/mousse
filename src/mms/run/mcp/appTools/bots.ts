@@ -1,4 +1,4 @@
-import type { Starter } from '../../../../shared/accessByPerson'
+import type { Starter } from '../../../../shared/access'
 import { pageSetting } from '../../../bots/pageChecks'
 import { guardPackText, MEMORY_SECRET_MARKER } from '../../../bots/memory/guard'
 import { createHash } from 'node:crypto'
@@ -678,7 +678,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
       case 'approval': return `${Job} waits for the owner's Send or Not now on its held action, so this update was not added. ${notAdded}`
       case 'question': return `${Job} waits for the owner's answer to the question you asked them and takes nothing else until then, so this update was not added. It is not their answer: never pass it on with request_answer. ${notAdded}`
       case 'waiting': return `${Job} carries on by itself when its time or event comes, so this update was not added. ${notAdded}`
-      case 'other_starter': return `Somebody else started ${job}, so this update was not added. ${notAdded}`
+      case 'other_starter': return `Mousse can't tell which device ${job} came from, so this update was not added. ${notAdded}`
     }
   }
   const line = note.replace(/\s+/g, ' ').trim()
@@ -695,7 +695,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
       ? ` If the owner requested related work, thread_create (kind "subagent") with worker="${options.worker}" can reuse the worker if available.`
       : '')
     case 'waiting': return `${job} carries on by itself when its time or event comes; stop it if it is no longer needed.`
-    case 'other_starter': return `Somebody else started ${job}, so this was not added. Start a new piece of work for it, or tell them so.`
+    case 'other_starter': return `Mousse can't tell which device ${job} came from, so this was not added. Start a new piece of work for it.`
     case 'held': return `You stopped part-way on ${job} and it can't go on as it is, so this can't be used there. Tell them so as yourself, and offer to stop it and start again with this.`
     case 'approval': return `${job} waits for Send or Not now on its held action. This note was not added. Tell the owner their answer is needed there first.`
     case 'question': return `${job.charAt(0).toUpperCase()}${job.slice(1)} waits for the owner's answer to the question you asked them, and takes nothing else until then, so this was not added. If their words answer that question, pass them on with request_answer (requestId: its id, in your situation; answer: their words). Otherwise tell them, as yourself, that you need their answer to it first.`

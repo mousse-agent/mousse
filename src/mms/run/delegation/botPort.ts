@@ -1,4 +1,4 @@
-import type { Starter } from '../../../shared/accessByPerson'
+import type { Starter } from '../../../shared/access'
 import { Delegations } from '../Delegations'
 import { Inbox } from '../Inbox'
 import type { RunStore } from '../RunStore'

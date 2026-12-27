@@ -38,7 +38,7 @@ export function ApprovalNotice({
   serviceLost = false
 }: {
   request: CurrentPermissionRequest | null
-  /** Somebody else's turn asks: their name. */
+  /** The device its turn came from, when that is another one. */
   from?: string | undefined
   composerHasText: boolean
   /** The request's row is in the transcript, so the jump can reach it. */
@@ -77,7 +77,7 @@ export function ApprovalNotice({
       priority: 'approval',
       icon: <Icon size={14} strokeWidth={1.8} aria-hidden="true" />,
       // A message never answers it: what is typed waits for the answer.
-      title: composerHasText ? 'Your message waits for this' : from ? `Approval for ${from}` : 'Approval',
+      title: composerHasText ? 'Your message waits for this' : from ? `Approval for work from ${from}` : 'Approval',
       detail: `${summary.verb} ${summary.target}`,
       tooltip: request.prompt,
       label: 'Waiting approval',

@@ -142,6 +142,7 @@ it('shows the bot face and name for bot replies and mention chips from message h
   }
   const chatStore = createStore(() => ({
     drafts: new Map<string, string>(),
+    notKept: new Map(),
     liveMentions: new Map(),
     // The messages the chat read, by channel.
     history: new Map([
@@ -213,6 +214,7 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   }
   const chatStore = createStore(() => ({
     drafts: new Map<string, string>(),
+    notKept: new Map(),
     liveMentions: new Map(),
     // The messages the chat read, by channel.
     history: new Map([

@@ -29,7 +29,7 @@ export function devicesComputers(
     .filter((device) => !device.self && !device.revoked && isComputer(device))
     .filter((device) => device.computerStatus?.kind !== 'not_used' && device.computerStatus?.kind !== 'denied')
     .filter((device) => devicesSupport(lists[device.node]) !== 'denied')
-    // Its people are only for somebody with Full there.
+    // Its page is only for a device with Full there.
     .filter((device) => !device.there || ['full', undefined].includes(levelThere(device.there)))
     .map((device): PickerComputer => {
       const kind = device.computerStatus?.kind

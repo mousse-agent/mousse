@@ -4,7 +4,7 @@ import { botFixture, createBot, finish, flush, start, type BotFixture } from './
 
 /**
  * What waits for the bot is somebody's: a turn that takes several waiting notices takes only one person's, so a turn is
- * never partly another's, and ending one person's work (`revokePerson`) leaves everybody else's alone.
+ * never partly another's, and ending one person's work (`revokeDevice`) leaves everybody else's alone.
  */
 
 const PHONE = `nod_${'7'.repeat(26)}`

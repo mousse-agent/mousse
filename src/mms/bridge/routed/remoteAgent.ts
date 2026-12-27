@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { Starter } from '../../../shared/access'
 import { NetError, type NodeId } from '../../../shared/net'
 import { isPermissionMode, LOOSER_THREAD, type PermissionMode } from '../../../shared/permissionMode'
 import {
@@ -30,7 +31,7 @@ import { jobSharedWithComputers, privateThreadOf } from '../../automations/share
  * The mark only narrows. This computer cannot tell whether a call really came from an agent (a process that controls
  * the calling computer can send unmarked calls), so a marked call does strictly less than the same call from a person
  * there: it runs as an agent's (source `mcp`, never "Always" rules or `person_turn`), in the narrowest mode, with an
- * envelope this computer builds. The level of the person whose device it is, and the audit, stay the controls against a
+ * envelope this computer builds. The device's mode, and the audit, stay the controls against a
  * computer that is not trusted.
  *
  * Nothing about the sender is looked up as if it were here: the calling computer comes from the authenticated link, its
@@ -139,6 +140,8 @@ export interface RemoteAgentDeps {
 /** What a marked call runs as: the sender (the calling computer from the authenticated link, the rest from the mark). */
 export interface RemoteAgentCall {
   node: NodeId
+  /** The devices the call came from: `node`, and those its work names. */
+  starter: Starter
   mark: RoutedAgentMark & { mode: PermissionMode }
   /** Runs the call the way a person's call from the device runs (`OwnerRoutes`), for what a mark changes nothing in. */
   asPerson: (method: string, params: Record<string, unknown>) => Promise<unknown>
@@ -390,6 +393,7 @@ export class RemoteAgentCalls {
       hops,
       remote: {
         node: call.node,
+        starter: call.starter,
         computer: cleanRemoteSenderTitle(this.deps.deviceName(call.node)) || 'another computer',
         ...(computerId ? { computerId } : {}),
         title: cleanRemoteSenderTitle(call.mark.title),

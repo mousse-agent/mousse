@@ -89,7 +89,7 @@ describe('a link that leads out of the thread folder', () => {
       ).toMatchObject(refused('path_outside_folder'))
     expect(readFileSync(join(outside, 'secret.txt'), 'utf8')).toBe('topsecret\n')
     // The refusal is audited as a refused change.
-    expect(o.audit.recent(10, o.f.callerNode).filter((row) => row.kind === 'refused')).toEqual([
+    expect(o.audit.recent(10, [o.f.callerNode]).filter((row) => row.kind === 'refused')).toEqual([
       expect.objectContaining({ method: 'files.save', outcome: 'path_outside_folder' })
     ])
     // The search never offers a file it cannot read.
@@ -147,7 +147,7 @@ describe("Git's own files and Mousse's control files", () => {
     expect(existsSync(join(root, 'vendor'))).toBe(false)
     expect(readFileSync(join(root, '.git'), 'utf8')).toMatch(/^gitdir: /)
     expect(
-      o.audit.recent(10, o.f.callerNode).filter((row) => row.outcome === 'path_protected')
+      o.audit.recent(10, [o.f.callerNode]).filter((row) => row.outcome === 'path_protected')
     ).toHaveLength(6)
     // A file that only looks like one is an ordinary file.
     mkdirSync(join(root, '.mousse'))

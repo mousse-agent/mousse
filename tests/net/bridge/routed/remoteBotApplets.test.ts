@@ -15,7 +15,7 @@ import { AppletStore } from '../../../../src/mms/applets/AppletStore'
 import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { RemoteBotApplets, type RemoteAppletIds } from '../../../../src/mms/bridge/routed/remoteBotApplets'
 import type { AppletReference, AppletSubmission } from '../../../../src/shared/applets'
-import type { Level } from '../../../../src/shared/people'
+import type { Level } from '../../../../src/shared/access'
 import { botGate } from '../../../access/botGate'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
 

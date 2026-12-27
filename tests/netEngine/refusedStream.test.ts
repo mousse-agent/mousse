@@ -26,7 +26,7 @@ function pair(refuse: (label: EngineLabel) => boolean, deny: boolean | (() => Er
     link.inbound.onStream((stream) => (stream.label !== 'mousse.hello' && refuse(stream.label) ? stream.reset('refused_stream') : listener(stream)))
   new EngineHost(inbound, {
     gate: () => undefined,
-    allowed: () => ({ level: 'full', isMe: true }),
+    level: () => 'full',
     check: () => undefined,
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,

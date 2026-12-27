@@ -487,15 +487,13 @@ export const PROTOCOL_METHODS = [
   // and report through `providers.operation` events.
   'providers.snapshots',
   'providers.events',
-  // The people a computer knows and their devices (`shared/people.ts`): this one's, or with `node` another's.
-  'people.list',
-  'people.ends',
-  'people.place',
-  'people.change',
-  'people.remove',
-  'people.let',
-  'people.activity',
-  'people.clearRules',
+  // The devices paired with a computer and what each may do there (`shared/access.ts`): this one's, or with `node` another's.
+  'deviceAccess.list',
+  'deviceAccess.ends',
+  'deviceAccess.set',
+  'deviceAccess.remove',
+  'deviceAccess.activity',
+  'deviceAccess.clearRules',
   // How another computer (`node`) is connected to its devices: routed there, never answered here.
   'devices.read',
   'devices.way',

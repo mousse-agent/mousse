@@ -53,11 +53,13 @@ function archivedThreadsStay(f: BotFixture): void {
   }
 }
 
-function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
+function makeProfile(options: { modelOptions?: BotModelOption[]; extensionAccounts?: Record<string, string[]> } = {}) {
   const accessDir = mkdtempSync(join(tmpdir(), 'bot-transfer-access-'))
   const privacy = new BotPrivacyStore(accessDir)
+  const extensionAccounts = options.extensionAccounts ?? {}
   const fixture = botFixture({
     privacy,
+    extensionAccounts: { read: async () => ({ ...extensionAccounts }), write: async (_botId, accounts) => { Object.assign(extensionAccounts, accounts) } },
     realPurge: true,
     ...(options.modelOptions ? { modelOptions: async () => options.modelOptions! } : {})
   })
@@ -67,7 +69,7 @@ function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
     fixture.close()
     rmSync(accessDir, { recursive: true, force: true })
   })
-  return { fixture, privacy, memory }
+  return { fixture, privacy, memory, extensionAccounts }
 }
 
 async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown> } = {}) {
@@ -611,6 +613,16 @@ describe('personal bot transfer engine', () => {
     expect(listed.length && listed.every(Boolean)).toBe(true)
     // Nothing of it stays behind.
     expect(source.privacy.none()).toBe(true)
+  })
+
+  it("a bot limited to some of an extension's accounts stays limited on the computer it moves to", async () => {
+    const [source, target] = [makeProfile({ extensionAccounts: { 'acme.mail': ['orders@tinyteashop.example'], 'acme.notes': [] } }), makeProfile()]
+    const { botId } = await createBot(source.fixture, { name: 'Mira', reply: 'Hi.' })
+    await expect(transferDirect(source.fixture, target.fixture, botId, 'trf_accounts1', { rewrite: (bundle) => ({ ...bundle, extensionAccounts: { 'acme.mail': 'all' } }) })).rejects.toMatchObject({ code: 'transfer_invalid' })
+    await source.fixture.bots.service.transferFinalize(botId, 'trf_accounts1', 'abort', 'local')
+    expect(target.extensionAccounts).toEqual({})
+    await transferDirect(source.fixture, target.fixture, botId, 'trf_accounts2')
+    expect(target.extensionAccounts).toEqual({ 'acme.mail': ['orders@tinyteashop.example'], 'acme.notes': [] })
   })
 
   it('rolls back cleanly on corrupt checksum, preserving source pause state', async () => {

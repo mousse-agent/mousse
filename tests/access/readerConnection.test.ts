@@ -1,6 +1,6 @@
 /**
- * What somebody with Read-only gets over a real connection between two services (`docs/plans/access-by-person.md`, rules
- * 5 and 9): every message this computer sends them is kept, whatever they ask, and nothing in it is of a thread that
+ * What a Read-only device gets over a real connection between two services (`docs/plans/access-by-device.md`,
+ * Read-only): every message this computer sends it is kept, whatever it asks, and nothing in it is of a thread that
  * isn't shared, nor a field a reader has no use for. What it looks like is recorded in `reader.test.ts`.
  */
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { checkHandedFiles } from '../../src/mms/handedFiles/attach'
 import { Channel } from '../../src/mms/netEngine/session/transport'
 import { keepAttachedFile } from '../../src/mms/threadFiles/keepCopy'
-import { READER_APPLET_MIME, type ReaderLists, type ReaderMessages, type ReaderThreadState } from '../../src/shared/accessByPerson'
+import { READER_APPLET_MIME, type ReaderLists, type ReaderMessages, type ReaderThreadState } from '../../src/shared/access'
 import { formatAttachedFilesMarker } from '../../src/shared/attachedFilesMarker'
 import { routedNetMethod, type RoutedPagedReply } from '../../src/shared/bridge/routed'
 import { newId, type NodeId, type RpcId } from '../../src/shared/net'
@@ -17,12 +17,12 @@ import type { ChatMessage } from '../../src/shared/types'
 import recording from '../fixtures/reader-view/recording.json'
 import { eventually, Fabric, type Computer } from '../netEngine/checks/harness'
 import { readView, watchView } from '../netEngine/watchedView'
-import { give, own } from './people'
+import { give } from './modes'
 
 const SECRET = 'SECRET'
 const fabric = new Fabric()
 let owner: Computer, reader: Computer, node: NodeId, host: NodeId
-/** The project shared with them, the one that isn't, and a thread in each. */
+/** The project it may read, the one that isn't, and a thread in each. */
 let shared: string, other: string, fix: string, hidden: string
 let applet: string
 
@@ -92,7 +92,7 @@ function fieldsOf(value: unknown, found = new Set<string>()): Set<string> {
   return found
 }
 
-it('gets the shared project and its thread, and nothing else in any message sent to them', async () => {
+it('gets the shared project and its thread, and nothing else in any message sent to it', async () => {
   const from = fabric.crossed.length
   const lists: ReaderLists = await readView(client(), { kind: 'lists' })
   const state: ReaderThreadState = await readView(client(), { kind: 'thread', threadId: fix })
@@ -155,12 +155,12 @@ it('finds a thread that isn’t shared no more than one that isn’t there', asy
   }
 }, 60_000)
 
-it('says what they may do in the hello, and at once after every change; what they may no longer read ends', async () => {
+it('says what it may do in the hello, and at once after every change; what it may no longer read ends', async () => {
   const watch = new Channel(client().connection.open('mousse.hello'))
   const heard: Array<Record<string, unknown>> = []
-  watch.onMessage(({ header }) => heard.push({ level: header.level, isMe: header.isMe }))
+  watch.onMessage(({ header }) => heard.push({ ...header }))
   watch.send({ t: 'access.watch' })
-  await eventually(() => expect(heard).toEqual([{ level: 'read', isMe: false }]))
+  await eventually(() => expect(heard).toEqual([{ t: 'access.changed', level: 'read' }]))
   const lists = watchView(client(), { kind: 'lists' })
   const thread = watchView(client(), { kind: 'thread', threadId: fix })
   await eventually(() => expect([lists.full, thread.full].every(Boolean)).toBe(true))
@@ -168,26 +168,27 @@ it('says what they may do in the hello, and at once after every change; what the
   // Another project instead: told, with the same level.
   give(owner, node, 'read', [other])
   await eventually(() => expect(heard).toHaveLength(2))
-  expect(heard[1]).toEqual({ level: 'read', isMe: false })
+  expect(heard[1]).toEqual(heard[0])
   await eventually(() => expect([lists.error?.code, thread.error?.code]).toEqual(['cancelled', 'stream_unknown']))
   expect((await readView(client(), { kind: 'lists' })).threads.map(({ id }: { id: string }) => id)).toEqual([hidden])
 
-  own(owner, node)
+  give(owner, node, 'full')
   give(owner, node, 'off')
-  await eventually(() => expect(heard.slice(2)).toEqual([{ level: 'full', isMe: true }, { level: 'off', isMe: false }]))
+  await eventually(() => expect(heard.slice(2).map(({ level }) => level)).toEqual(['full', 'off']))
   await expect(readView(client(), { kind: 'lists' })).rejects.toMatchObject({ code: 'forbidden' })
   give(owner, node, 'read', [shared])
-  await eventually(() => expect(heard.at(-1)).toEqual({ level: 'read', isMe: false }))
+  await eventually(() => expect(heard.at(-1)).toEqual(heard[0]))
   watch.end()
 
   const from = fabric.crossed.length
   await fabric.restartEngine(reader)
   await fabric.connect(reader, host)
   const answered = fabric.crossed.slice(from).find((row) => row.from === owner.endpoint && row.label === 'mousse.hello' && row.header.t === 'hello')
-  expect(answered?.header).toMatchObject({ access: { level: 'read', isMe: false } })
+  expect(answered?.header).toMatchObject({ access: { level: 'read' } })
+  expect(Object.keys(answered!.header.access as object)).toEqual(['level'])
 }, 90_000)
 
-it('gives nobody a page of an answer from before the change', async () => {
+it('gives no page of an answer from before the change', async () => {
   const { messages } = owner.mms.orchestrator.getOrCreateSession(fix)
   // Too long for one answer: the rest is fetched page by page.
   for (let n = 0; n < 40; n++) messages.push({ id: `long-${n}`, role: 'assistant', timestamp: at(10 + n), content: 'word '.repeat(20_000) } as ChatMessage)

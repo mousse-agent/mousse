@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { plusLinked, type NetEngineRemoval, type NetEngineStatus, type NetEngineWay } from '../../../shared/netEngine/local'
 import type { SshRecordView } from '../../../shared/net/local'
+import { useAccess } from '../../lib/access'
 import { refreshComputers, useComputers } from '../../lib/computers'
 import { heldDevices, sshRecordFor } from '../../lib/netDevices'
-import { usePeople } from '../../lib/people'
 import { openSettingsSection, takePendingAddDevice, takePendingDevice } from '../../lib/settingsNavigation'
 import { useUpdateStore } from '../../stores/updateStore'
 import { UndoSetupDialog } from '../devices/SshRecordDialogs'
@@ -27,7 +27,6 @@ import { followCards } from './page/cardMotion'
 import { OldNetworking } from './page/OldNetworking'
 import { OpenLinks } from './page/OpenLinks'
 import { PageProvider, type PageApi } from './page/pageApi'
-import type { Opened } from './page/People'
 import { HERE } from './page/place'
 import { RemoveCard } from './page/RemoveCard'
 import { useDeviceUpdates } from './page/useDeviceUpdates'
@@ -60,8 +59,8 @@ function removalLine(item: NetEngineRemoval): string | undefined {
 }
 
 /**
- * Settings → Devices: my devices, then each person with theirs, and what is open under its row: a person with what they
- * may do here, or a device face to face with this computer. What needs the owner is listed above everything.
+ * Settings → Devices: the devices, and under them the one that is open, face to face with this computer. What needs the
+ * owner is listed above everything.
  */
 export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNode } = {}) {
   useAskOnPage()
@@ -71,14 +70,14 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const v1Ready = v1On && !!legacy.status?.self && legacy.status.keystore === 'unlocked'
   const { devices: nodes, listed } = useComputers(!!status?.on || v1Ready)
   const current = useUpdateStore((state) => state.currentVersion) || undefined
-  const { people, asked: peopleAsked, read: readPeople } = usePeople()
+  const { access, asked: accessAsked, read: readAccess } = useAccess()
   const reloadLegacy = legacy.reload
   const reload = useCallback(() => {
     read()
     void refreshComputers()
     void reloadLegacy().catch(() => undefined)
-    readPeople()
-  }, [read, reloadLegacy, readPeople])
+    readAccess()
+  }, [read, reloadLegacy, readAccess])
   const { views, held } = useDeviceViews({ status, legacy, nodes, listed, current })
   const { error, ...requests } = usePageRequests(reload)
   const { act, busy } = requests
@@ -90,7 +89,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   )
   const askedOn = useRef<ReadonlySet<string | undefined>>(new Set())
   askedOn.current = new Set(asks.map((ask) => ask.invitation))
-  const [chosen, setChosen] = useState<Opened>({})
+  const [chosen, setChosen] = useState<string>()
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<string>()
   const [find, setFind] = useState('')
@@ -120,7 +119,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     const pick = () => {
       const node = takePendingDevice()
       if (!node) return
-      setChosen({ device: node })
+      setChosen(node)
       setAdding(false)
       setRemoving(undefined)
     }
@@ -135,7 +134,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   }, [])
 
   const show = useCallback((node: string) => {
-    setChosen({ device: node })
+    setChosen(node)
     setAdding(false)
     setLink(undefined)
     setWay(undefined)
@@ -178,22 +177,22 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     place: HERE,
     can: () => true,
     status,
-    people,
+    access,
     current,
     platform: computerWord(window.mousse?.platform),
     ...requests,
     pair: openAdd,
     remove: (node) => {
       setAdding(false)
-      setChosen({ device: node })
+      setChosen(node)
       setRemoving(node)
     },
     thisComputer: (anchor) => openSettingsSection('this-computer', anchor),
     reload
   }
-  if ((!status && !legacy.status) || !peopleAsked) return null
+  if ((!status && !legacy.status) || !accessAsked) return null
 
-  const count = pageDevices(people, views).all.length
+  const count = pageDevices(access, views).length
   // One that waits for a yes on the old networking has no page of its own to remove it on.
   const heldRemoval = removing ? held.find((item) => item.node === removing) : undefined
   const addPage = on && !notInBuild && !!status?.on && (adding || !count)
@@ -256,7 +255,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             <section key={ask.request} className="dp-ask" aria-label={ask.name}>
               <AskBox
                 ask={ask}
-                people={people}
+                access={access}
                 status={status}
                 {...(ask.kind === 'held'
                   ? ask.joined || !legacy.status?.self?.isAuthority
@@ -288,7 +287,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
                 first={!count}
                 initialLink={link}
                 initialWay={way}
-                mine={views.filter((item) => item.fromAccount)}
+                account={views.filter((item) => item.fromAccount)}
                 asked={askedOn}
                 onOpen={show}
                 signIn={status!.plus?.configured ? <EnginePlusGroup status={status!} read={read} /> : undefined}

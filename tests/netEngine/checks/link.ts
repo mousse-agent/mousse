@@ -22,7 +22,7 @@ import { connect, createServer, type Socket } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Spawned } from '../../net/bridge/routed/terminalFixture'
-import { own } from '../../access/people'
+import { give } from '../../access/modes'
 import { approveAll, codeOf, deviceState, eventually, inviteWay, type Computer, type Fabric } from './harness'
 
 export type Role = 'host' | 'caller'
@@ -341,7 +341,7 @@ export function hostSide(
         (grant) => grant.identity
       ),
     own: ({ name, endpoint }: { name: string; endpoint: string }) =>
-      own(get(name), node(name, endpoint)),
+      give(get(name), node(name, endpoint), 'full'),
     restartHelper: ({ name }: { name: string }) => fabric.restartHelper(get(name)),
     shells: ({ name }: { name: string }) => shells.get(name)?.length ?? 0,
     /** A new project folder on the host. */

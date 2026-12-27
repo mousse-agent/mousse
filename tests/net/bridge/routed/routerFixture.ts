@@ -11,9 +11,9 @@ import type { RoutedClient, RoutedClientDeps } from '../../../../src/mms/bridge/
 import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
 import type { EngineCaller } from '../../../../src/mms/net/contracts'
-import type { ProjectScope } from '../../../../src/shared/accessByPerson'
-import type { Level } from '../../../../src/shared/people'
-import { letThem, peopleOf } from '../../../access/people'
+import type { ProjectScope } from '../../../../src/shared/access'
+import type { Level } from '../../../../src/shared/access'
+import { allow, modesOf } from '../../../access/modes'
 import type { DomainConnectionContext } from '../../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import type { NodeId } from '../../../../src/shared/net'
@@ -166,6 +166,17 @@ export function linkOf({
   const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes }
   const router = (caller.bridge as unknown as { router: ThreadRouter }).router
   const client = (): RoutedClient => router.client
+  /**
+   * Watches the calls the caller's work makes to other computers, whichever client of the work makes them. `instead`
+   * answers one itself, with `go` for the real answer; undefined lets it go there.
+   */
+  const watchCalls = (instead: (method: string, params: any, go: () => Promise<unknown>) => Promise<unknown> | undefined = () => undefined) => {
+    const real = router.client.call
+    return vi.spyOn(router.client, 'call').mockImplementation(function (this: RoutedClient, node, method, params, options) {
+      const go = () => real.call(this, node, method, params, options)
+      return instead(method, params, go) ?? go()
+    })
+  }
   /** What the caller's routed client is made with, for a client of a test that changes one part of it. */
   const clientDeps = (): RoutedClientDeps => (router.client as unknown as { deps: RoutedClientDeps }).deps
   /**
@@ -243,14 +254,15 @@ export function linkOf({
     router,
     client,
     clientDeps,
+    watchCalls,
     statusIs,
     connection,
     dispatch,
     thread,
     qualified,
     insideOwner,
-    /** The caller is somebody else's from the first time on, and they may do this much. It was the owner's own before. */
-    may: (level: Level, projects?: ProjectScope) => letThem(peopleOf(owner), callerNode, level, projects),
+    /** What the caller may do on the owner from now on. It has Full before. */
+    may: (level: Level, projects?: ProjectScope) => allow(modesOf(owner), callerNode, level, projects),
     /** Resolves with the error a call is refused with. */
     refused: async (run: Promise<unknown>): Promise<{ code: string; message: string; details?: unknown }> => {
       try {
