@@ -72,6 +72,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/mms/extensions/trust.ts']
   },
   {
+    label: 'Google sign-in for extensions',
+    kind: 'contacted',
+    hosts: ['oauth2.googleapis.com'],
+    when: 'Only when you connect a Google account to an extension with your own Google key: to finish the sign-in, to check on the Extensions page that it still works, and to end it when you disconnect, replace or delete the account.',
+    sends: 'the sign-in code or token of that account. To finish or check it, also your Google key.',
+    sources: ['src/mms/extensions/extensionAccounts.ts']
+  },
+  {
     label: 'ACP agent registry',
     kind: 'contacted',
     hosts: ['cdn.agentclientprotocol.com'],
@@ -159,6 +167,18 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     ]
   },
   {
+    label: 'Online speech providers',
+    kind: 'contacted',
+    hosts: [
+      'api.cartesia.ai', 'api.deepgram.com', 'api.elevenlabs.io', 'api.groq.com', 'api.inworld.ai',
+      'api.mistral.ai', 'api.openai.com', 'openrouter.ai', 'api.sarvam.ai', 'stt-rt.soniox.com',
+      'api.together.ai', 'ai-gateway.vercel.sh', 'api.grok.com'
+    ],
+    when: 'When you use an online listening or speaking model. While OpenRouter is connected, Mousse also checks its public model lists and prices.',
+    sends: 'your recording for transcription or the text to read aloud, along with the model, voice if selected and API key. OpenRouter and Vercel also pass the recording or text to the model provider. Model list requests contain no recording or text.',
+    sources: ['src/mms/providers/voice/speechProviders.ts', 'src/mms/providers/voice/openRouterVoices.ts']
+  },
+  {
     label: 'Bug reports (Mousse and GitHub)',
     kind: 'contacted',
     hosts: ['api.mousse.work', 'api.github.com'],
@@ -203,8 +223,8 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     kind: 'link',
     hosts: [
       'accounts.google.com', 'agentclientprotocol.com', 'antigravity.google', 'api.example.com', 'auth.x.ai', 'chatgpt.com', 'code.claude.com',
-      'dash.cloudflare.com', 'dash.mousse.work', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'name.example.com', 'plus.example.com',
-      'unavailable.invalid', 'www.apple.com', 'www.w3.org'
+      'dash.cloudflare.com', 'dash.mousse.work', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'mail.google.com', 'name.example.com', 'plus.example.com',
+      'unavailable.invalid', 'www.apple.com', 'www.googleapis.com', 'www.w3.org'
     ]
   },
   {

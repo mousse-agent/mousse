@@ -187,7 +187,6 @@ async function turn(runtime: DriverRuntime, project: string, mode: PermissionMod
     {
       tools: {},
       ...(permission ? { bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission } } : {}),
-      context: { headEntryIdAfterTurn: (text: string) => text }
     } as never
   )
 }
@@ -244,7 +243,6 @@ async function readOnlyTurn(runtime: DriverRuntime, project: string, mode: Permi
     {
       tools: {},
       bridge: { mcp, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
-      context: { headEntryIdAfterTurn: (text: string) => text }
     } as never
   )
 }
@@ -289,7 +287,7 @@ async function botTurn(runtime: DriverRuntime, project: string, prompt: string, 
     time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal },
     spend: null
   })
-  return runtime.adapter.startTurn(
+  const result = await runtime.adapter.startTurn(
     {
       runId: 'r', attemptId: 'a', threadId: 'thread:bot:live', instanceId: 'opencode:opencode', llmProvider: '',
       model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: 'ask',
@@ -301,9 +299,11 @@ async function botTurn(runtime: DriverRuntime, project: string, prompt: string, 
       tools: {},
       bot,
       bridge: { mcp: null, turnToken: 't', sessionInstructions: 'You are a bot.', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
-      context: { headEntryIdAfterTurn: (text: string) => `${history}|${text}` }
     } as never
   )
+  // As the engine does once the turn is over.
+  runtime.commitConversation?.('thread:bot:live', `${history}|${result.text}`)
+  return result
 }
 
 beforeAll(async () => {

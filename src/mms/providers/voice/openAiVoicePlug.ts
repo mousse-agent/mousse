@@ -16,7 +16,7 @@ const EXTENSIONS: Record<string, string> = {
 const mediaType = (value: string): string => value.split(';')[0]!.trim()
 
 /** The upload needs a filename whose extension matches the container, since providers sniff it. */
-function recordingName(mimeType: string): string {
+export function recordingName(mimeType: string): string {
   return `recording.${EXTENSIONS[mediaType(mimeType).toLowerCase()] ?? 'webm'}`
 }
 
@@ -34,7 +34,7 @@ function limitOf(response: Response, text: string): { retryAfterMs?: number; rea
  * and which decide whether a recording is sent again (`howAgain`). A redirect is refused: it would take the
  * person's text or recording to an address they did not choose.
  */
-async function post(connection: VoiceConnection, path: string, what: string, body: BodyInit, headers: Record<string, string> = {}): Promise<Response> {
+export async function post(connection: VoiceConnection, path: string, what: string, body: BodyInit, headers: Record<string, string> = {}): Promise<Response> {
   const url = `${connection.baseUrl.replace(/\/+$/, '')}${path}`
   const send = pinnedFetch({ origin: new URL(url).origin, keyless: false }, connection.fetch)
   const response = await send(url, {

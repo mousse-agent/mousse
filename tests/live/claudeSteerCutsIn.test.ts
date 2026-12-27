@@ -19,8 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
-import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { CLAUDE, phase6Daemon, waitFor } from '../run/phase6Fixture'
+import { CLAUDE, claudeDriverOver, phase6Daemon, waitFor } from '../run/phase6Fixture'
 
 const live = process.env.MOUSSE_LIVE_CLAUDE === '1'
 const binary = process.env.MOUSSE_CLAUDE_BINARY ||
@@ -208,7 +207,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     vi.stubEnv('MOUSSE_HOME', home)
     vi.stubEnv('CLAUDE_CONFIG_DIR', join(home, 'claude-config'))
     let service!: ClaudeSubscriptionProviderService
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: join(home, 'claude-config'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: 'sk-ant-api03-live-steer', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }
     if (scenario === 'compaction') env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '100000'
     delete env.ANTHROPIC_AUTH_TOKEN

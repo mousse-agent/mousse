@@ -16,14 +16,12 @@ describe("a Claude turn's secret masker", () => {
     const inputs: ClaudeSubscriptionChatInput[] = []
     const client = {
       chat: vi.fn(async (chat: ClaudeSubscriptionChatInput) => { inputs.push(chat); return 'done' }),
-      commitConversation: vi.fn(),
       standaloneWorkspace: vi.fn(() => '/standalone'),
       configured: () => true
     } satisfies ClaudeSubscriptionClient
     let current: ((text: string) => string) | undefined
     const host: AdapterHost = {
       tools: { secretMasker: () => current },
-      context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' }
     }
     await new ClaudeSubscriptionAdapter(() => client).startTurn(turnInput, sink(), { delivery: noDelivery(), heartbeat: noop }, host)
     const handed = inputs[0]!.secretMasker!

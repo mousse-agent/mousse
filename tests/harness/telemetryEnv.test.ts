@@ -189,7 +189,7 @@ describe('a warm connection toggled off → own setting → off', () => {
         input: { runId: `r${entered}`, attemptId: `a${entered}`, threadId: 't', cwd: null, instanceId, model: 'm', llmProvider: 'openrouter', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
         sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
         control: { delivery: noDelivery(), heartbeat: noop },
-        host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+        host: { tools: {} }
       })
     }
     try {

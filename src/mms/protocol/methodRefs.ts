@@ -251,6 +251,7 @@ const DECLARED = {
   'providers.useLimitReset': KEYS,
   'providers.setUsageProxyKey': 'none',
   'providers.clearUsageProxyKey': 'none',
+  'providers.setSpeechKey': 'none',
   'providers.synthesizeSpeech': 'none',
   'providers.transcribeAudio': 'none',
   'providers.snapshots': AS_ROUTED,

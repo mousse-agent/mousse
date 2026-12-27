@@ -64,19 +64,10 @@ function recordingSink(): TurnSink & { calls: Array<[string, unknown]> } {
   }
 }
 
-function host(context: Partial<AdapterHost['context']> = {}): AdapterHost & { committed: string[] } {
-  const committed: string[] = []
+function host(): AdapterHost {
   return {
-    committed,
     tools: {},
-    bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: 'SESSION', turnPreamble: 'PREAMBLE', userMcp: 'native' },
-    context: {
-      headEntryIdAfterTurn: (text) => {
-        committed.push(text)
-        return `history+${text}`
-      },
-      ...context
-    }
+    bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: 'SESSION', turnPreamble: 'PREAMBLE', userMcp: 'native' }
   }
 }
 
@@ -85,7 +76,6 @@ const control = (): TurnControl => ({ delivery: noDelivery(), heartbeat: () => {
 function claudeClient(chat: (input: ClaudeSubscriptionChatInput) => Promise<string>) {
   return {
     chat: vi.fn(chat),
-    commitConversation: vi.fn(),
     standaloneWorkspace: vi.fn((threadId: string) => `/standalone/${threadId}`),
     configured: () => true
   } satisfies ClaudeSubscriptionClient
@@ -107,104 +97,22 @@ describe('ClaudeSubscriptionAdapter', () => {
     expect(rejected).toEqual(['batch-1'])
   })
 
-  describe('a stopped turn (issue #142)', () => {
-    const stopped = () => {
-      const stop = new AbortController()
-      const client = { ...claudeClient(async () => { stop.abort(); throw new Error('aborted') }), commitInterrupted: vi.fn() }
-      return { stop, client }
-    }
-
-    it('fingerprints the history as the stopped turn left it, so the next turn can resume the session', async () => {
-      const { stop, client } = stopped()
-      await expect(
-        new ClaudeSubscriptionAdapter(() => client).startTurn(input({ signal: stop.signal }), recordingSink(), control(), host({ headEntryIdNow: () => 'history up to the stopped request' }))
-      ).rejects.toThrow('aborted')
-      expect(client.commitInterrupted).toHaveBeenCalledWith('thread-1', 'history up to the stopped request')
-      expect(client.commitConversation).not.toHaveBeenCalled()
-    })
-
-    it('reports the history boundary of a turn that failed without being stopped, without fingerprinting it', async () => {
-      const client = { ...claudeClient(async () => { throw new Error('boom') }), commitInterrupted: vi.fn(), commitFailed: vi.fn() }
-      await expect(
-        new ClaudeSubscriptionAdapter(() => client).startTurn(input(), recordingSink(), control(), host({ headEntryIdNow: () => 'history' }))
-      ).rejects.toThrow('boom')
-      expect(client.commitInterrupted).not.toHaveBeenCalled()
-      expect(client.commitFailed).toHaveBeenCalledExactlyOnceWith('thread-1', 'history')
-    })
-
+  describe('a failed turn', () => {
     it('says the session is kept only when the live process holds the failed turn, and a continuation carries the history as it is', async () => {
       const seen: Array<string | undefined> = []
       for (const holds of [true, false]) {
-        const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.headEntryId ?? undefined); throw new Error('boom') }), commitInterrupted: vi.fn(), commitFailed: vi.fn(() => holds) }
+        const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.headEntryId ?? undefined); throw new Error('boom') }), failedTurnKept: vi.fn(() => holds) }
         const kept = vi.fn()
         await expect(
-          new ClaudeSubscriptionAdapter(() => client).startTurn(input({ headEntryId: 'H1' }), { ...recordingSink(), sessionKept: kept }, control(), host({ headEntryIdNow: () => 'H1 + request' }))
+          new ClaudeSubscriptionAdapter(() => client).startTurn(input({ headEntryId: 'H1' }), { ...recordingSink(), sessionKept: kept }, control(), host())
         ).rejects.toThrow('boom')
         expect(kept).toHaveBeenCalledTimes(holds ? 1 : 0)
       }
-      const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.headEntryId ?? undefined); return 'done' }), commitFailed: vi.fn(() => false) }
+      const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.headEntryId ?? undefined); return 'done' }), failedTurnKept: vi.fn(() => false) }
       await new ClaudeSubscriptionAdapter(() => client).startTurn(input({ headEntryId: 'H1 + request', continuesFailedRequest: true }), recordingSink(), control(), host())
       expect(seen).toEqual(['H1', 'H1', 'H1 + request'])
     })
 
-    it('cannot fingerprint without the host\'s history or the service\'s support, and still rethrows the stop', async () => {
-      const { stop, client } = stopped()
-      await expect(
-        new ClaudeSubscriptionAdapter(() => client).startTurn(input({ signal: stop.signal }), recordingSink(), control(), host())
-      ).rejects.toThrow('aborted')
-      expect(client.commitInterrupted).not.toHaveBeenCalled()
-      const plain = new AbortController()
-      const bare = claudeClient(async () => { plain.abort(); throw new Error('aborted') })
-      await expect(
-        new ClaudeSubscriptionAdapter(() => bare).startTurn(input({ signal: plain.signal }), recordingSink(), control(), host({ headEntryIdNow: () => 'history' }))
-      ).rejects.toThrow('aborted')
-    })
-  })
-})
-
-describe('CodexAdapter', () => {
-  describe('a stopped turn (issue #142)', () => {
-    const codexClient = (chat: () => Promise<never>) =>
-      ({
-        chat: vi.fn(chat),
-        commitConversation: vi.fn(),
-        standaloneWorkspace: vi.fn((threadId: string) => `/standalone/${threadId}`),
-        configured: () => true,
-        interrupt: vi.fn(),
-        userSetup: vi.fn()
-      }) as unknown as CodexClient
-    const stopped = () => {
-      const stop = new AbortController()
-      const client = { ...codexClient(async () => { stop.abort(); throw new Error('aborted') }), commitInterrupted: vi.fn() }
-      return { stop, client }
-    }
-
-    it('fingerprints the history as the stopped turn left it, so the next turn resumes the Codex thread', async () => {
-      const { stop, client } = stopped()
-      await expect(
-        new CodexAdapter(() => client).startTurn(input({ llmProvider: 'codex', signal: stop.signal }), recordingSink(), control(), host({ headEntryIdNow: () => 'history up to the stopped request' }))
-      ).rejects.toThrow('aborted')
-      expect(client.commitInterrupted).toHaveBeenCalledExactlyOnceWith('thread-1', 'history up to the stopped request')
-      expect(client.commitConversation).not.toHaveBeenCalled()
-    })
-  })
-})
-
-describe('AntigravityAdapter', () => {
-  function client(chat: AntigravityClient['chat']) {
-    return { chat: vi.fn(chat), commitConversation: vi.fn(), configured: () => true } satisfies AntigravityClient
-  }
-
-  it('reports the history a failed or stopped turn left, so the next turn may resume the agent session', async () => {
-    const turn = { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'm' }
-    const failing = { ...client(async () => { throw new Error('quota') }), commitInterrupted: vi.fn() }
-    await expect(antigravityAdapter(() => failing).startTurn(input(turn), recordingSink(), control(), host({ headEntryIdNow: () => 'history up to the failed request' }))).rejects.toThrow('quota')
-    expect(failing.commitInterrupted).toHaveBeenCalledExactlyOnceWith('thread-1', 'history up to the failed request')
-    expect(failing.commitConversation).not.toHaveBeenCalled()
-    const stop = new AbortController()
-    const stopped = { ...client(async () => { stop.abort(); throw new Error('aborted') }), commitInterrupted: vi.fn() }
-    await expect(antigravityAdapter(() => stopped).startTurn(input({ ...turn, signal: stop.signal }), recordingSink(), control(), host({ headEntryIdNow: () => 'history up to the stopped request' }))).rejects.toThrow('aborted')
-    expect(stopped.commitInterrupted).toHaveBeenCalledExactlyOnceWith('thread-1', 'history up to the stopped request')
   })
 })
 

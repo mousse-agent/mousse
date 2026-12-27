@@ -82,7 +82,7 @@ export async function setup(cleanups: Array<() => unknown>, options: SetupOption
   const commands: string[] = []
   const catalogRevision = { value: 1 }
   const spawned: number[] = []
-  const engine = new PiRpcEngine({
+  const create = () => new PiRpcEngine({
     instanceId: 'pi:mock',
     provider: 'mock',
     label: 'Mock',
@@ -116,10 +116,16 @@ export async function setup(cleanups: Array<() => unknown>, options: SetupOption
     ...(options.credentialKind ? { credentialKind: options.credentialKind } : {}),
     ...(options.retry ? { settings: { retry: options.retry } } : { settings: { retry: { enabled: false, maxRetries: 0, baseDelayMs: 10, provider: { maxRetries: 0 } } } })
   })
-  cleanups.push(() => engine.stop())
+  /** The engine of the next daemon, over the same files. */
+  const restart = () => {
+    const engine = create()
+    cleanups.push(() => engine.stop())
+    return engine
+  }
+  const engine = restart()
   const project = join(scratch.dir, 'project')
   mkdirSync(project)
-  return { engine, recorder, commands, project, home, stateDir, catalogRevision, userHome, spawned, scratch: scratch.dir }
+  return { engine, restart, recorder, commands, project, home, stateDir, catalogRevision, userHome, spawned, scratch: scratch.dir }
 }
 
 /** One turn's input, sink, control and host, recording what the sink sees. */
@@ -146,11 +152,9 @@ export function harness(project: string, overrides: Partial<TurnInput> = {}, hos
     lineEdits: () => {}
   }
   const ctl: TurnControl = { delivery: noDelivery(), heartbeat: () => {} }
-  const committed: string[] = []
   const host: AdapterHost = {
     tools: {},
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => (committed.push(text), `user: Say hello\nassistant: ${text}`) },
     ...hostOverrides
   }
-  return { input, sink, ctl, host, events, controller, committed }
+  return { input, sink, ctl, host, events, controller }
 }

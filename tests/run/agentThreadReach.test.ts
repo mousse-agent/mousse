@@ -32,7 +32,6 @@ class ScriptedAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const text = await this.script(input, host)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.headEntryIdAfterTurn(text)
     return {
       text,
       aborted: false,

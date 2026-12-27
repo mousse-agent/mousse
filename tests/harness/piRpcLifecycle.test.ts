@@ -79,7 +79,7 @@ function turn(cwd: string, overrides: Partial<TurnInput> = {}) {
     providerRef: (ref) => void refs.push(ref), providerMetrics: noop, lineEdits: noop
   }
   const ctl: TurnControl = { delivery: noDelivery(), heartbeat: noop }
-  const host: AdapterHost = { tools: {}, context: { headEntryIdAfterTurn: (text) => text || 'h1' } }
+  const host: AdapterHost = { tools: {} }
   return { input, sink, ctl, host, controller, refs }
 }
 
@@ -89,7 +89,10 @@ function turn(cwd: string, overrides: Partial<TurnInput> = {}) {
  * awaits the turn still sees it.
  */
 const run = (engine: PiRpcEngine, t: ReturnType<typeof turn>) => {
-  const pending = engine.startTurn(t.input, t.sink, t.ctl, t.host)
+  const pending = engine.startTurn(t.input, t.sink, t.ctl, t.host).then((result) => {
+    engine.commitConversation(t.input.threadId, 'h1')
+    return result
+  })
   pending.catch(() => undefined)
   return pending
 }

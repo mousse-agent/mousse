@@ -107,7 +107,6 @@ class TalkingAdapter implements ProviderAdapter {
     unregister()
     const text = heard.length ? `answer with ${heard.length} more` : 'answer'
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.headEntryIdAfterTurn(text)
     return { text, aborted: input.signal.aborted, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
 

@@ -49,7 +49,6 @@ class ScriptedRuntime implements ProviderAdapter {
     sink.providerRef(providerRef)
     if (this.losesResume) sink.providerMetrics({ totalResponseTimeMs: 1, resumeLost: true })
     sink.text({ phase: 'complete', content: 'Reply.', contentIndex: 0 })
-    host.context.headEntryIdAfterTurn('Reply.')
     return {
       text: 'Reply.', aborted: false, modelName: 'scripted', totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextSignature: 'scripted', nativeMessages: [], providerRef
