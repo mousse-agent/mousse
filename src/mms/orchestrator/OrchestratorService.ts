@@ -24,6 +24,8 @@ import type { WebPictures } from '../webPictures/WebPictures'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
 import { checkHandedFiles } from '../handedFiles/attach'
 import type { HandedFile } from '../../shared/handedFiles'
+import { keepShownPicture } from '../threadFiles/shownPictures'
+import { replyPictureFiles } from '../webPictures/replyWebImage'
 import { APPLETS_PER_MESSAGE, AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletReference, type AppletSubmission } from '../../shared/applets'
 import { appletRevisionFromEdits, readAppletSource } from '../applets/appletSource'
 import { logDebug, logWarn } from '../log/diag'
@@ -1331,6 +1333,8 @@ function settledBackgroundEnd(activity: AgentActivityItem, end: ProviderTaskEnd)
 
 /** How long a command that was reported as ended may take to have its exit code in its output file. */
 const COMMAND_END_WAIT_MS = 1_000
+/** How long a turn's end waits for the pictures its replies show to be kept; one that takes longer is noted when it is. */
+const SHOWN_PICTURES_WAIT_MS = 10_000
 
 /** The runtime's word for an outcome read from a command's output file; `unknown` when the file has no end. */
 function commandEndStatus(end: CommandEnd | undefined): string {
@@ -3049,6 +3053,7 @@ export class OrchestratorService extends EventEmitter {
           emitUpdated: (message) => this.emitMessageUpdated(message),
           persist: (force) => this.persist(force),
           currentRunId: () => undefined,
+          replyClosed: (id) => this.keepShownPictures(session, id),
           // The runtime owns the helper's turns: its thread shows no turn phase of its own.
           setPhase: () => undefined
         },
@@ -16140,6 +16145,48 @@ export class OrchestratorService extends EventEmitter {
     this.persist()
   }
 
+  /** The pictures being kept with each session's thread (`keepShownPictures`), by their reply and path. */
+  private readonly keepingPictures = new WeakMap<ThreadSession, Map<string, Promise<void>>>()
+
+  /**
+   * Keeps the picture files the reply `messageId` shows by their path with the thread (`threadFiles/shownPictures.ts`), once
+   * its text is whole, so normally before the agent's next command can change them. One kept already, or being kept, is
+   * left. Not for a bot's thread: its chat shows its pictures, and what it is told to forget must go.
+   */
+  private keepShownPictures(session: ThreadSession, messageId: string): void {
+    const reply = session.messages.find((message) => message.id === messageId)
+    if (reply?.role !== 'assistant') return
+    const paths = replyPictureFiles(reply.content)
+    const threadDir = paths.length ? this.resolveThreadDir(session.threadId) : undefined
+    if (!threadDir || this.isBotThread(session.threadId)) return
+    const keeping = this.keepingPictures.get(session) ?? new Map<string, Promise<void>>()
+    this.keepingPictures.set(session, keeping)
+    for (const path of paths) {
+      const key = `${messageId}\n${path}`
+      if (keeping.has(key) || reply.shownPictures?.some((picture) => picture.path === path)) continue
+      keeping.set(key, keepShownPicture(threadDir, path).then((picture) => {
+        const row = picture && !session.deleted ? session.messages.find((message) => message.id === messageId) : undefined
+        if (!row) return
+        // On the row itself: the turn's end holds it while it saves.
+        row.shownPictures = [...(row.shownPictures ?? []), picture!]
+        session.noteTranscriptChanged()
+        this.sessionAls.run(session, () => this.persist())
+      }).catch((error: unknown) => logWarn('orchestrator', 'a picture of a reply could not be kept', error, { threadId: session.threadId }))
+        .finally(() => keeping.delete(key)))
+    }
+  }
+
+  /** Once the pictures of the turn's replies are kept; a disk that doesn't answer holds a turn's end only so long. */
+  private async shownPicturesKept(session: ThreadSession, rowsAtStart: ReadonlySet<ChatMessage>): Promise<void> {
+    // Again for each: a reply that never streamed closed no row, and a file may have come since.
+    for (const message of [...session.messages]) if (!rowsAtStart.has(message)) this.keepShownPictures(session, message.id)
+    const keeping = [...(this.keepingPictures.get(session)?.values() ?? [])]
+    if (!keeping.length) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([Promise.all(keeping), new Promise((resolve) => { timer = setTimeout(resolve, SHOWN_PICTURES_WAIT_MS) })])
+    clearTimeout(timer)
+  }
+
   /** The person saved these files of the thread's replies, where they were handed: they open as saved (`HandedFile.edited`). */
   noteHandedFilesEdited(threadId: string, ids: ReadonlySet<string>, edited: NonNullable<HandedFile['edited']>): void {
     const session = this.getOrCreateSession(threadId)
@@ -16408,6 +16455,7 @@ export class OrchestratorService extends EventEmitter {
           emitUpdated: (message) => this.emitMessageUpdated(message),
           persist: (force) => this.persist(force && !session.activeTurn),
           currentRunId: () => session.activeTurn?.runId,
+          replyClosed: (id) => this.keepShownPictures(session, id),
           setPhase: (phase, patch) => this.setTurnPhase(session.threadId, phase, patch)
         },
         session
@@ -18635,6 +18683,7 @@ export class OrchestratorService extends EventEmitter {
     let endAction: ThreadAction | undefined
     const checkpointTurn = async (state: 'completed' | 'stopped' | 'failed', signal?: AbortSignal, how?: { endOnly?: boolean }): Promise<void> => {
       turnBoundaryMark(session.threadId, 'finishing')
+      if (!how?.endOnly) await this.shownPicturesKept(session, rowsAtStart)
       if ((!checkpointEnabled || !turnStartSha || !checkpointCwd) && !conversationDirectory || session.threadId === '__unbound__') return
       const threadDir = this.resolveThreadDir(session.threadId)
       if (!threadDir) return

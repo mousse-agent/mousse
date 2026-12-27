@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import { attachedFilesIn, MAX_STAGED_FILE_BYTES } from '../../shared/attachedFilesMarker'
 import { attachmentFileName } from '../../shared/bots/personal/attachments'
 import { ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../shared/bridge/routed'
-import { handedFilesOf, SHOWN_FILES_FOLDER } from '../../shared/handedFiles'
+import { handedFilesOf, SHOWN_FILES_FOLDER, shownPicturesOf } from '../../shared/handedFiles'
 import { FILES_REMOVED_MARK, isThreadAttachmentPath, THREAD_ATTACHMENTS_FOLDER, THREAD_ATTACHMENTS_THREAD, THREAD_SENT_FILES_FOLDER } from '../../shared/bridge/threadFiles'
 import type { ChatMessage } from '../../shared/types'
 import { fsyncDirectorySync } from '../data/AtomicFs'
@@ -15,9 +15,9 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 
 /**
  * The files of a thread's messages, kept in its own folder: a person's in `<thread folder>/sent-files/mousse-attachments/
- * <threadId>/<hash>-<name>`, an agent's (`files_attach`) in `<thread folder>/shown-files/<hash>/<name>`. They go
- * wherever the thread's folder goes (trash, restore, delete), and a fork gets its own, so nothing has to know who uses
- * them. Only the person removes them, from archived threads (`archivedFiles.ts`). This is the one place that copies a file into a thread.
+ * <threadId>/<hash>-<name>`, an agent's (`files_attach`, and the pictures its replies show) in `<thread folder>/
+ * shown-files/<hash>/<name>`. They go wherever the thread's folder goes (trash, restore, delete), and a fork gets its own,
+ * so nothing has to know who uses them. Only the person removes them, from archived threads (`archivedFiles.ts`). This is the one place that copies a file into a thread.
  */
 
 /** How much of a file is held in memory while it is copied. */
@@ -261,7 +261,7 @@ interface ThreadPlace {
  * Only a name found in the source's own folder is ever copied, whatever path the text of a message gives.
  */
 export async function forkThreadFiles(source: ThreadPlace, fork: ThreadPlace, messages: readonly ChatMessage[]): Promise<ChatMessage[] | undefined> {
-  const kept = new Set(messages.flatMap((message) => handedFilesOf(message.handedFiles).flatMap((file) => file.kept ?? [])))
+  const kept = new Set(messages.flatMap((message) => [...handedFilesOf(message.handedFiles), ...shownPicturesOf(message.shownPictures)].flatMap((file) => file.kept ?? [])))
   const named = new Set(messages.flatMap((message) => (message.role === 'user' ? attachedFilesIn(message.content) : [])
     .flatMap(({ path }) => (path && isThreadAttachmentPath(source.threadId, path) ? path : []))))
   const give = async (names: readonly string[], into: () => Promise<string>, copy: typeof linkOrCopy): Promise<string | undefined> => {
