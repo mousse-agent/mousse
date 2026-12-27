@@ -6,6 +6,7 @@ import {
   type CommandId,
   type ShortcutOverrides
 } from '../../shared/commands'
+import type { ZoomChange } from '../zoomShortcuts'
 
 /** The registry commands the menu lists, by menu. Scoped and fixed commands are not menu items. */
 export const MENU_COMMANDS = {
@@ -23,6 +24,8 @@ export interface MenuTemplateOptions {
   appName?: string
   /** Called when a command item is chosen. Items have no `click` without it. */
   onRun?: (id: CommandId) => void
+  /** Called when a zoom item is chosen. Not Electron's zoom roles: those change the zoom without saying so. */
+  onZoom?: (change: ZoomChange) => void
 }
 
 const ACCELERATOR_NAMED_KEYS: ReadonlySet<string> = new Set([
@@ -84,9 +87,9 @@ export function buildMenuTemplate(options: MenuTemplateOptions): Electron.MenuIt
   const viewSubmenu: Electron.MenuItemConstructorOptions[] = [
     ...items(MENU_COMMANDS.View),
     { type: 'separator' },
-    { role: 'resetZoom' },
-    { role: 'zoomIn' },
-    { role: 'zoomOut' }
+    { label: 'Actual Size', accelerator: 'CommandOrControl+0', click: () => options.onZoom?.('reset') },
+    { label: 'Zoom In', accelerator: 'CommandOrControl+Plus', click: () => options.onZoom?.('in') },
+    { label: 'Zoom Out', accelerator: 'CommandOrControl+-', click: () => options.onZoom?.('out') }
   ]
 
   if (isDev) {
