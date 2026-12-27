@@ -45,14 +45,17 @@ const withMentions = (text: string, mentions: GroupMention[], to?: PrivateWith):
 /** Closes the lock on a draft, or opens it. */
 export const lockDraft = (draft: GroupDraft, to: PrivateWith | undefined): GroupDraft => withMentions(draftText(draft), draftMentions(draft), to)
 
+/** Private if either was: joining never opens the lock. For two, only those who were to read both. */
+const bothFor = (a: PrivateWith | undefined, b: PrivateWith | undefined): PrivateWith | undefined =>
+  a && b ? { memberIds: a.memberIds.filter((id) => b.memberIds.includes(id)), botIds: a.botIds.filter((id) => b.botIds.includes(id)) } : (a ?? b)
+
 export function joinDrafts(first: GroupDraft | undefined, then: GroupDraft): GroupDraft {
   if (!first) return then
   const prefix = draftText(first) + '\n'
   return withMentions(prefix + draftText(then), [
     ...draftMentions(first),
     ...draftMentions(then).map((m) => shiftMention(m, prefix.length))
-    // Private if either was: joining them never opens the lock.
-  ], draftTo(first) ?? draftTo(then))
+  ], bothFor(draftTo(first), draftTo(then)))
 }
 
 function shiftMention(mention: GroupMention, by: number): GroupMention {
