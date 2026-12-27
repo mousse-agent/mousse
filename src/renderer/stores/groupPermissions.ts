@@ -109,9 +109,14 @@ export function permissionsChanged({ groupId, what }: Pick<GroupPermissionEvent,
   const methods = new Set<string>(ABOUT[what])
   refreshPermissions((e) => methods.has(e.method) && (e.input.groupId === undefined || e.input.groupId === groupId))
 }
-/** Word may have been missed (the watch was away), or the people and bots changed. */
-export function permissionsMissed(groupId: string) {
-  refreshPermissions((e) => e.input.groupId === undefined || e.input.groupId === groupId)
+/**
+ * The people and bots changed. `away`: the watch was gone, so nobody told what came meanwhile, and what was read before
+ * is not shown until it was read again.
+ */
+export function permissionsMissed(groupId: string, away = false) {
+  const about = (e: Pick<Entry, 'input'>) => e.input.groupId === undefined || e.input.groupId === groupId
+  if (away) set((s) => ({ entries: new Map([...s.entries].filter(([, e]) => !about(e) || KEPT.has(e.method))) }))
+  refreshPermissions(about)
 }
 function refreshPermissions(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
   const entries = new Map(get().entries)

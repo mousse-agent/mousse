@@ -1,6 +1,7 @@
+import { useSyncExternalStore } from 'react'
 import type { GroupAudience, GroupReader } from '../../../shared/groupPermissions'
 import { Eye } from '../../lib/icons'
-import { useGroupRead, useOffered } from '../../stores/groupPermissions'
+import { useGroupPermissions, useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 
 export const CANT_CHECK = 'Can’t check who can read this right now.'
@@ -33,6 +34,7 @@ export function readerWords(audience: GroupAudience, me: string, { most = Infini
   return list([...kept, `${names.length - kept.length} more`])
 }
 
+const never = () => () => {}
 /**
  * Who can read the channel shown. The service says so. An older one does not: then only what the Group's own details
  * confirm is said, its members, and nothing at all when those are not complete.
@@ -40,10 +42,18 @@ export function readerWords(audience: GroupAudience, me: string, { most = Infini
 export function useChannelAudience(view: GroupView): GroupAudience | undefined {
   const { group, channel } = view
   const online = useGroupsStore((s) => s.online)
+  const chat = useGroupsStore((s) => s.chat)
+  // The Group's server is away: somebody can be added meanwhile, and no word of it comes.
+  const away = useSyncExternalStore(chat?.store.subscribe ?? never, () => chat?.store.getState().live === 'reconnecting')
   const offered = useOffered(group.groupId)('groups.audience')
+  const asks = useGroupPermissions((s) => s.offered.has('groups.audience') && s.offered.has('groups.features'))
+  const { value: features } = useGroupRead('groups.features', { groupId: group.groupId })
   const { value } = useGroupRead('groups.audience', offered ? { groupId: group.groupId, channelId: channel.channelId } : undefined)
-  if (offered) return online && !value?.unconfirmed ? value : undefined
-  if (!online || channel.revision !== group.revision || channel.groupId !== group.groupId) return undefined
+  if (!online || away) return undefined
+  // Whether this Group's service can tell is not known yet.
+  if (asks && !features) return undefined
+  if (offered) return value?.unconfirmed ? undefined : value
+  if (channel.revision !== group.revision || channel.groupId !== group.groupId) return undefined
   const readers = channel.memberIds.map((id) => group.members.find((m) => m.memberId === id))
   const bots = channel.botIds.map((id) => group.bots.find((b) => b.botId === id))
   if (readers.includes(undefined) || bots.includes(undefined)) return undefined

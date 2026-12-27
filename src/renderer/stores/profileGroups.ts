@@ -1040,7 +1040,7 @@ export function profileGroups(profile: string) {
         // the channel too, how far it was read elsewhere, and what an ownership offer came to.
         const missed = interrupted
         interrupted = false
-        if (missed) permissionsMissed(target)
+        if (missed) permissionsMissed(target, true)
         // What could not be read on the way is read now.
         opening()
         state().resumeOwed('back')
