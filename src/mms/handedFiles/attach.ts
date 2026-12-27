@@ -7,6 +7,7 @@ import {
   MAX_HANDED_FILE_NAME_CHARS,
   MAX_HANDED_FILE_PATH_CHARS,
   MAX_HANDED_FILES,
+  type FileRecord,
   type HandedFile
 } from '../../shared/handedFiles'
 import { keepShownFile, openPlain } from '../threadFiles/keepCopy'
@@ -48,8 +49,11 @@ export function wantedFiles(args: Record<string, unknown>): Wanted[] {
   })
 }
 
-/** Opened, read and kept in `threadDir`: the file's record, or why it can't be handed over. */
-async function recordOf(path: string, wanted: Wanted, newId: () => string, threadDir: string | undefined): Promise<HandedFile | string> {
+/**
+ * Opens the file at `path`, reads its first bytes and keeps it in `threadDir`: its record, or why it can't be read.
+ * `keeps` says by those bytes and its size whether it is copied; always without it.
+ */
+export async function recordFile(path: string, name: string, threadDir: string | undefined, keeps?: (head: Buffer, size: number) => boolean): Promise<{ record: FileRecord; head: Buffer } | string> {
   let handle: FileHandle
   let real: string
   try {
@@ -74,19 +78,23 @@ async function recordOf(path: string, wanted: Wanted, newId: () => string, threa
     if (!opened.isFile()) return 'That is not a regular file.'
     const head = Buffer.alloc(Math.min(HEAD_BYTES, opened.size))
     if (head.length) await handle.read(head, 0, head.length, 0)
-    const name = (wanted.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS)
-    const copy = threadDir ? await keepShownFile(threadDir, handle, path, real) : undefined
+    const copy = threadDir && (keeps?.(head, opened.size) ?? true) ? await keepShownFile(threadDir, handle, path, real) : undefined
     const { size, mtime } = copy?.was ?? opened
-    return {
-      id: newId(), name, path, size, modifiedAt: mtime.toISOString(), type: handedFileType(basename(path), head),
-      ...(wanted.caption ? { caption: wanted.caption.slice(0, MAX_HANDED_FILE_CAPTION_CHARS) } : {}),
-      realPath: real,
-      ...(copy ? { kept: copy.kept } : {})
-    }
+    return { head, record: { name, path, size, modifiedAt: mtime.toISOString(), realPath: real, ...(copy ? { kept: copy.kept } : {}) } }
   } catch {
     return 'That file can\'t be read.'
   } finally {
     await handle.close().catch(() => undefined)
+  }
+}
+
+/** The record of a file the model hands over, or why it can't be. */
+async function recordOf(path: string, wanted: Wanted, newId: () => string, threadDir: string | undefined): Promise<HandedFile | string> {
+  const kept = await recordFile(path, (wanted.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS), threadDir)
+  if (typeof kept === 'string') return kept
+  return {
+    id: newId(), ...kept.record, type: handedFileType(basename(path), kept.head),
+    ...(wanted.caption ? { caption: wanted.caption.slice(0, MAX_HANDED_FILE_CAPTION_CHARS) } : {})
   }
 }
 

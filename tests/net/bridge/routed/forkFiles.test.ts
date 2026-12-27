@@ -1,6 +1,6 @@
 /**
- * A fork keeps the files of the conversation it carries: a person's (`[Attached files: …]`) and an agent's
- * (`files_attach`), whichever thread is deleted.
+ * A fork keeps the files of the conversation it carries: a person's (`[Attached files: …]`), and an agent's (`files_attach`,
+ * and a picture its reply shows), whichever thread is deleted.
  *
  * Inputs, as the tests below:
  * - which thread is deleted: the source, the fork, the source and then the fork it was forked from again;
@@ -34,6 +34,7 @@ import { checkHandedFiles } from '../../../../src/mms/handedFiles/attach'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import { forkThreadFiles, keepAttachedFile, threadFilesFolder } from '../../../../src/mms/threadFiles/keepCopy'
+import { keepShownPicture } from '../../../../src/mms/threadFiles/shownPictures'
 import { attachedFilesIn, formatAttachedFilesMarker } from '../../../../src/shared/attachedFilesMarker'
 import type { HandedFileNow } from '../../../../src/shared/handedFiles'
 import type { ChatMessage } from '../../../../src/shared/types'
@@ -50,19 +51,22 @@ afterEach(async () => {
 
 const PLAN = 'plan, as the person sent it'
 const REPORT = 'report, as the agent made it'
+const CHART = '\x89PNG\r\n\x1a\nchart, as the agent drew it'
 
-/** `threadId` gets a message with a person's file and a reply with an agent's, both gone from where they were since. */
+/** `threadId` gets a message with a person's file and a reply with an agent's and its picture, all gone from where they were since. */
 async function conversation(threadId: string, threadDir: string): Promise<ChatMessage[]> {
   const [plan, report] = [join(folder, 'plan (v2).txt'), join(folder, 'report.md')]
   writeFileSync(plan, PLAN)
   writeFileSync(report, REPORT)
   const kept = await keepAttachedFile({ threadId, threadDir, path: plan })
   const { files } = await checkHandedFiles({ files: [{ path: report }] }, { held: [], threadDir, newId: () => 'hf_1' })
-  rmSync(plan)
-  rmSync(report)
+  const chart = join(folder, 'chart.png')
+  writeFileSync(chart, CHART, 'latin1')
+  const picture = await keepShownPicture(threadDir, chart)
+  for (const path of [plan, report, chart]) rmSync(path)
   return [
     { id: 'm-1', role: 'user', content: `Work this out\n\n${formatAttachedFilesMarker([{ name: 'plan (v2).txt', path: kept }])}` },
-    { id: 'm-2', role: 'assistant', content: `From [the plan](${kept}).`, handedFiles: files }
+    { id: 'm-2', role: 'assistant', content: `![](<${chart}>) From [the plan](${kept}).`, handedFiles: files, shownPictures: [picture] }
   ].map((message, index) => ({ ...message, timestamp: new Date(Date.UTC(2026, 11, 4, 0, index)).toISOString() })) as ChatMessage[]
 }
 
@@ -94,15 +98,16 @@ describe('a fork of a thread with files', () => {
       const states = (await dispatchMethod(local, 'thread.handedFileStates', { threadId, messageId: reply.id })) as { files: HandedFileNow[] }
       const text = async (method: string, params: Record<string, unknown>) => {
         const page = await owner.ok(method, { threadId, ...params })
-        return Buffer.from((page.dataB64 ?? page.data) as string, 'base64').toString()
+        return Buffer.from((page.dataB64 ?? page.data) as string, 'base64').toString('latin1')
       }
       return {
         here: [readFileSync(path, 'utf8'), readFileSync(states.files[0]!.path!, 'utf8')],
         there: [await text('thread.attachedFile', { path }), await text('thread.handedFile', { messageId: reply.id, fileId: 'hf_1' })],
+        picture: await text('thread.replyImage', { messageId: reply.id, src: reply.shownPictures![0]!.path }),
         linked: /\[the plan\]\((.*)\)\.$/.exec(reply.content)![1] === path
       }
     }
-    const all = { here: [PLAN, REPORT], there: [PLAN, REPORT], linked: true }
+    const all = { here: [PLAN, REPORT], there: [PLAN, REPORT], picture: CHART, linked: true }
     return { mms, pi, source, fork, send, remove, opened, all }
   }
 
@@ -160,7 +165,7 @@ describe('the files a fork gets', () => {
     const kept = messages[1]!.handedFiles![0]!.kept!
     const carried = (await forkThreadFiles(source, fork, messages))!
     const [here, there] = [source, fork].map(({ threadDir }) => join(threadDir, 'shown-files', ...kept.split('/')))
-    expect(files(fork.threadDir)).toHaveLength(2)
+    expect(files(fork.threadDir)).toHaveLength(3)
     expect(readFileSync(there!, 'utf8')).toBe(REPORT)
     // Linked, the agent's file takes no space; the two names are one file.
     expect(statSync(here!).ino === statSync(there!).ino).toBe(links)
@@ -176,7 +181,7 @@ describe('the files a fork gets', () => {
     disk.free = 0
     expect(await forkThreadFiles(source, fork, messages)).toBeUndefined()
     // The agent's needs no room.
-    expect(files(fork.threadDir).map((path) => basename(path))).toEqual(['report.md'])
+    expect(files(fork.threadDir).map((path) => basename(path)).sort()).toEqual(['chart.png', 'report.md'])
   })
 
   it('are only plain files of the source, whatever a message names', async () => {

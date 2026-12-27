@@ -960,6 +960,8 @@ export interface ChatMessage {
   presentationParts?: import('./applets').AppletPresentationPart[]
   /** Files the turn's model handed the person (`files_attach`), on the turn's last reply (docs/plans/handed-files.md). */
   handedFiles?: import('./handedFiles').HandedFile[]
+  /** The picture files the reply shows by their path, each kept with the thread as it was then (`threadFiles/shownPictures.ts`). */
+  shownPictures?: import('./handedFiles').FileRecord[]
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
