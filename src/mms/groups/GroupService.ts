@@ -62,7 +62,10 @@ function failure(code = 'unavailable') {
 
 /** The child's operations for Groups hosted by Mousse Plus. Never offered to a window. */
 export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pass.supply'] as const
+// Only the local responder service uses the bot key. None of these calls is in the window's method list.
+type ResponderOp = 'groups.bots.register' | 'groups.bots.list' | 'groups.bots.mentions' | 'groups.bots.reply' | 'groups.bots.reply.status'
 export type ManagedOp =
+  | ResponderOp
   | (typeof MANAGED_OPS)[number]
   | 'groups.issuers.set'
   | 'groups.hosted.sync'
@@ -1425,8 +1428,8 @@ export class GroupService {
     }
   }
 
-  /** A hosted-Group operation for MMS itself (creation and passes). Its input and result never reach a window. */
-  async managed(op: ManagedOp, input: Record<string, unknown>): Promise<Record<string, unknown>> {
+  /** Internal operations for hosting and bot identities. Their inputs and results never reach a window. */
+  async managed(op: ManagedOp, input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
     // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
     // so gating it behind `this.slots.active >= 8` would starve the call waiting on it.
@@ -1452,7 +1455,7 @@ export class GroupService {
         if (clear) this.discoveredIds.clear()
         return result
       }
-      return await this.passing(session, op, input, false, valid)
+      return await this.passing(session, op, input, false, valid, guard)
     } finally {
       if (!internal) slots.active--
     }
