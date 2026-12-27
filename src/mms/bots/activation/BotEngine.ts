@@ -531,6 +531,12 @@ export interface BotEngineHost {
    * it reaches on other computers is stopped there only as theirs.
    */
   stopThread?(threadId: string, starter: Starter, opts?: { onlyLaunched?: readonly string[]; launchedSince?: string }): Promise<unknown> | void
+  /**
+   * Whether private work thread `threadId` of the bot may take other work now: nothing of `runId`, the last dispatch
+   * there, still runs, waits, is unsaved or is being stopped, in Mousse or in the agent it ran on. Synchronous, so the
+   * caller admits the work in the same step. False also when that can't be told. Absent: no thread takes other work.
+   */
+  workerIdle?(input: { botId: string; threadId: string; homeThreadId: string; runId: string }): boolean
   /** `bots.changed`. */
   changed?(event: { botId?: string; activationId?: string }): void
   /**

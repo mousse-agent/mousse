@@ -26,7 +26,7 @@ import { checkHandedFiles } from '../handedFiles/attach'
 import type { HandedFile } from '../../shared/handedFiles'
 import { APPLETS_PER_MESSAGE, AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletReference, type AppletSubmission } from '../../shared/applets'
 import { appletRevisionFromEdits, readAppletSource } from '../applets/appletSource'
-import { logDebug, logWarn } from '../log/diag'
+import { logDebug, logInfo, logWarn } from '../log/diag'
 import { ConversationActionService, assertConversationBoundary } from '../actions/ConversationActionService'
 import { existsSync, mkdirSync } from 'node:fs'
 import { sha256Hex } from '../../shared/agents/hashes'
@@ -5718,19 +5718,25 @@ export class OrchestratorService extends EventEmitter {
     // A replayed Stop reaches the provider only for threads that have no work newer than the Stop: a process
     // that a later run started (and its helpers) is not the one this Stop was for.
     const providerThreads = result.replayed ? result.threads.filter((id) => !this.hasWorkAfterStop(id, result.generations[id])) : result.threads
-    const worked = await Promise.all(providerThreads.map((id) => this.stopProviderWork(id)))
-    // A person's Stop reaches the threads the stopped ones launched while they run work an agent started: a creator
-    // that is stopped leaves no fan-out running behind it (an agent's own Stop of a thread does not cascade).
-    // The cascade keeps the cause of the Stop that started it: an agent's `task_cancel` stays the agent's below.
-    // An archive stops only the thread's own work and its subagents: a thread it handed work to carries on (#2004), and
-    // so does one a Stop that names its launched threads leaves out (`onlyLaunched`).
-    if (!result.replayed && !opts.actor && reason !== 'archived') {
-      const only = launchedFilter(opts)
-      await this.stopLaunchedThreads(result.threads, opts.byAgent === true, starter, only)
-      // And the threads they launched on other computers, there (kept until it is delivered).
-      this.stopRemoteLaunches(result.threads, reason === 'deleted' || reason === 'expired' ? reason : 'stopped', starter, only)
+    let worked: boolean[]
+    const stopEnded = this.noteStopping(result.threads)
+    try {
+      worked = await Promise.all(providerThreads.map((id) => this.stopProviderWork(id)))
+      // A person's Stop reaches the threads the stopped ones launched while they run work an agent started: a creator
+      // that is stopped leaves no fan-out running behind it (an agent's own Stop of a thread does not cascade).
+      // The cascade keeps the cause of the Stop that started it: an agent's `task_cancel` stays the agent's below.
+      // An archive stops only the thread's own work and its subagents: a thread it handed work to carries on (#2004), and
+      // so does one a Stop that names its launched threads leaves out (`onlyLaunched`).
+      if (!result.replayed && !opts.actor && reason !== 'archived') {
+        const only = launchedFilter(opts)
+        await this.stopLaunchedThreads(result.threads, opts.byAgent === true, starter, only)
+        // And the threads they launched on other computers, there (kept until it is delivered).
+        this.stopRemoteLaunches(result.threads, reason === 'deleted' || reason === 'expired' ? reason : 'stopped', starter, only)
+      }
+      await setupsEnded
+    } finally {
+      stopEnded()
     }
-    await setupsEnded
     const stoppedAnything = aborted || compactionStopped || monitorsStopped > 0 || worked.some(Boolean) || result.activeRuns.length + result.cancelledRuns.length + result.delegations.length > 0
     return { ok: stoppedAnything, ...result }
   }
@@ -6000,13 +6006,34 @@ export class OrchestratorService extends EventEmitter {
    * in the thread, so it never looks stopped while something still runs. Never throws.
    */
   async stopProviderWork(threadId: string, instanceId?: string, waitForExit = false): Promise<boolean> {
+    const stopEnded = this.noteStopping([threadId])
     try {
       return (await this.harness.stopThread(threadId, instanceId, waitForExit)) === 'stopped'
     } catch (error) {
+      this.providerStopFailed.add(threadId)
       const message = error instanceof Error ? error.message : String(error)
       console.warn('provider stop failed', { threadId, error: message })
       this.noteProviderNotice(threadId, `Stop could not end everything this chat started. ${message}`)
       return false
+    } finally {
+      stopEnded()
+    }
+  }
+
+  /** How many Stops are still ending what each thread ran: a turn started there meanwhile could be ended by one. */
+  private readonly stopsInProgress = new Map<string, number>()
+  /** Threads whose agent could not be stopped: something of theirs may run until this daemon ends. */
+  private readonly providerStopFailed = new Set<string>()
+
+  /** Counts a Stop of `threadIds` as in progress until the returned function is called. */
+  private noteStopping(threadIds: readonly string[]): () => void {
+    for (const id of threadIds) this.stopsInProgress.set(id, (this.stopsInProgress.get(id) ?? 0) + 1)
+    return () => {
+      for (const id of threadIds) {
+        const left = (this.stopsInProgress.get(id) ?? 1) - 1
+        if (left > 0) this.stopsInProgress.set(id, left)
+        else this.stopsInProgress.delete(id)
+      }
     }
   }
 
@@ -13881,14 +13908,21 @@ export class OrchestratorService extends EventEmitter {
     if (this.lifecycle.stopping) return 'stopping'
     if (this.residency.isWarming(threadId)) return 'reloading'
     if (this.residency.isViewed(threadId)) return 'shown in a window'
-    // No turn.
-    if (session.isTurnRunning() || session.turnAdmitted || session.activeTurn) return 'turn running'
-    if (session.drainAfterSettle || session.abortRequested || session.stopping || session.setupStop || session.executionLease)
-      return 'turn settling'
-    if (session.deleted) return 'deleted'
-    // Nothing only memory knows.
-    if (session.failedConnectionRequest) return 'retry pending'
-    if (session.messages.some(isOpenActivityRow)) return 'open activity row'
+    return this.threadWorkReason(threadId, session, store)
+  }
+
+  /** What of the thread runs, waits or settles, or undefined when nothing does. `session`: when it is loaded. */
+  private threadWorkReason(threadId: string, session: ThreadSession | undefined, store: ThreadDataStore): string | undefined {
+    if (session) {
+      // No turn.
+      if (session.isTurnRunning() || session.turnAdmitted || session.activeTurn) return 'turn running'
+      if (session.drainAfterSettle || session.abortRequested || session.stopping || session.setupStop || session.executionLease)
+        return 'turn settling'
+      if (session.deleted) return 'deleted'
+      // Nothing only memory knows.
+      if (session.failedConnectionRequest) return 'retry pending'
+      if (session.messages.some(isOpenActivityRow)) return 'open activity row'
+    }
     // Lifecycle work of the orchestrator.
     if (this.compactions.has(threadId) || this.titleWork.has(threadId) || this.folderWaits.has(threadId) || this.definitionStops.get(threadId)?.size)
       return 'lifecycle work'
@@ -13916,6 +13950,64 @@ export class OrchestratorService extends EventEmitter {
     return undefined
   }
 
+  /** Whether the loaded thread holds something disk does not. A timed save on its way is finished first. */
+  private sessionUnsaved(session: ThreadSession, store: ThreadDataStore): boolean {
+    const { threadId } = session
+    if (store.threadDataUnsaved(threadId, { messages: session.messages })) return true
+    const contextState = this.getContextStateForSave(threadId)
+    if (contextState === undefined && !store.threadDataHasContextState(threadId)) return false
+    return store.threadDataUnsaved(threadId, { contextState: contextState ?? null })
+  }
+
+  /** `BotEngineHost.workerIdle`. Loads no session and changes nothing; a refusal is logged with its reason. */
+  workerIdle(input: { botId: string; threadId: string; homeThreadId: string; runId: string }): boolean {
+    let reason: string | undefined
+    try {
+      reason = this.workerBusyReason(input)
+    } catch (error) {
+      reason = `it could not be checked (${error instanceof Error ? error.message : String(error)})`
+    }
+    if (reason) logInfo('orchestrator', `a bot's work thread takes no other work: ${reason} ${JSON.stringify({ threadId: input.threadId, runId: input.runId })}`)
+    return reason === undefined
+  }
+
+  /** Why the bot's private work thread may not take other work, or undefined when all of it is proven over. */
+  private workerBusyReason({ botId, threadId, homeThreadId, runId }: { botId: string; threadId: string; homeThreadId: string; runId: string }): string | undefined {
+    const store = this.threadStore
+    if (!store || !this.persistFn) return 'no saver'
+    if (this.lifecycle.stopping) return 'Mousse is stopping'
+    // The bot's own private work thread, in use.
+    const thread = store.getThread(threadId)
+    const record = store.lifecycleStore.get(threadId)
+    if (!thread || record?.state !== 'active' || record.pendingFork || record.operations.length || thread.archivedAt) return 'thread unavailable'
+    const bots = this.botThreads
+    if (!thread.botOwned || thread.projectId || thread.lineage || record.parentTaskId !== homeThreadId || bots?.roleOf(threadId) !== 'activation' ||
+      bots.homeOf?.(threadId) !== homeThreadId || bots.botOf?.(threadId)?.botId !== botId) return 'not a private work thread of this bot'
+    // Its last run is the one given, and it ended, with its end saved.
+    const engine = this.runEngine
+    const last = engine.store.latestRun(threadId)
+    if (last?.runId !== runId || last.source !== 'bot') return 'another run came last'
+    if (!TERMINAL_RUN_STATUSES.has(last.status) || this.unsavedRunEnds.has(runId) || this.staleRuns.has(runId)) return 'run not ended'
+    // Nothing comes, runs, waits or settles there.
+    if (this.sendsInFlight.has(threadId) || this.leaseWaits.has(threadId) || this.turnHandoffs.has(threadId) || this.residency.isWarming(threadId)) return 'message on its way'
+    const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
+    const work = this.threadWorkReason(threadId, session, store)
+    if (work) return work
+    if (this.persistTimers.has(threadId) || (session && this.sessionUnsaved(session, store))) return 'transcript not saved'
+    // No Stop is still ending it, and what its agents ran is gone.
+    if (this.stopsInProgress.has(threadId)) return 'Stop in progress'
+    if (this.providerStopFailed.has(threadId)) return 'its agent could not be stopped'
+    if (engine.epoch === null || !engine.daemonEpochs.cleanSince(last.requestedAt, engine.epoch)) return 'Mousse ended abruptly since its last run'
+    const instances = new Set<string>()
+    for (const run of engine.listRuns(threadId, { limit: 200 })) {
+      const binding = engine.bindingForRun(run.runId)
+      if (binding) instances.add(binding.instanceId)
+      else if (run.startedAt) return 'the agent it ran on is not known'
+    }
+    if (!this.harness.threadQuiet?.(threadId, [...instances])) return 'its agent may still run something'
+    return undefined
+  }
+
   /**
    * Releases an idle thread from memory in one synchronous step: checks the rule, saves only what is owed, then drops
    * the session and the thread database cache entry. Emits nothing. A send, Steer or reload runs entirely before or
@@ -13929,12 +14021,7 @@ export class OrchestratorService extends EventEmitter {
       // Disk must have everything. A pending persist was owed anyway; otherwise a dry run says whether a save is.
       // Never an unconditional save: a save moves the thread's time and would reorder the sidebar.
       const timer = this.persistTimers.get(threadId)
-      const owed = (): boolean => {
-        if (store.threadDataUnsaved(threadId, { messages: session.messages })) return true
-        const contextState = this.getContextStateForSave(threadId)
-        if (contextState === undefined && !store.threadDataHasContextState(threadId)) return false
-        return store.threadDataUnsaved(threadId, { contextState: contextState ?? null })
-      }
+      const owed = (): boolean => this.sessionUnsaved(session, store)
       if (timer || owed()) {
         if (timer) clearTimeout(timer)
         this.persistTimers.delete(threadId)

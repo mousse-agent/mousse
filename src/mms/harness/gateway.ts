@@ -298,6 +298,11 @@ export interface HarnessGateway {
   stopNativeHelper?(instanceId: string, hostThreadId: string, agentId: string): Promise<'stopped' | 'not_active' | 'unsupported'>
   /** Whether any instance keeps a process for the thread between turns now (`ProviderAdapter.hasLiveProcess`). */
   hasLiveProcess?(threadId: string): boolean
+  /**
+   * Whether nothing any instance ran for the thread is left (`ProviderAdapter.threadQuiet`). `instanceIds`: the ones that
+   * ran its turns; each must prove it.
+   */
+  threadQuiet?(threadId: string, instanceIds: readonly string[]): boolean
   /** Closes the process a bot's chat keeps warm on the thread, on whichever instance holds it (`ProviderAdapter.releaseBotProcess`). */
   releaseBotProcess?(threadId: string): boolean
   /** Whether `instanceId`'s runtime implements native manual compaction (`DriverRuntime.compactConversation`). */
@@ -2383,6 +2388,18 @@ export class Harness implements HarnessGateway {
   hasLiveProcess(threadId: string): boolean {
     for (const record of this.records.values()) if (record.runtime.adapter.hasLiveProcess?.(threadId)) return true
     return false
+  }
+
+  threadQuiet(threadId: string, instanceIds: readonly string[]): boolean {
+    if (this.stopped) return false
+    // A runtime being stopped, or that could not be, may still run what it started.
+    if ([...this.runtimeStops.keys()].some((record) => instanceIds.includes(record.instanceId)) || instanceIds.some((id) => this.stopBarriers.has(id))) return false
+    // An instance with no runtime has run nothing since this daemon started, or its runtime was stopped.
+    return [...this.records.values(), ...this.retired].every((record) => {
+      if ([...record.turns.values()].some((turn) => turn.threadId === threadId)) return false
+      const quiet = record.runtime.adapter.threadQuiet?.(threadId)
+      return instanceIds.includes(record.instanceId) ? quiet === true : quiet !== false
+    })
   }
 
   releaseBotProcess(threadId: string): boolean {
