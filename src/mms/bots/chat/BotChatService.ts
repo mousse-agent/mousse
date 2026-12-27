@@ -47,6 +47,7 @@ import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, s
 import type { BotMemoryAdmin } from '../seams'
 import { outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
+import type { BotTransferPart } from '../../../shared/bots/personal/transfer'
 import { cardAnswersOf, cardAnswerText, lateAnsweringLine, type BotCardAnswer, type BotCardPartAnswer, type BotQuestionLateAnswer } from '../../../shared/bots/personal/questions'
 import { grantedPermissions, permissionId, starterManifest, withoutPermission } from './projection'
 import { replyWebImage } from '../../webPictures/replyWebImage'
@@ -2369,7 +2370,7 @@ export class BotChatService {
   }
 
   /** Stages a chunk of an incoming transferred bot bundle or file. */
-  transferImportStage(transferId: string, input: { kind: 'bundle' | 'file'; path?: string; size: number; offset: number; dataB64: string }) {
+  transferImportStage(transferId: string, input: BotTransferPart) {
     return this.engine.transfer.importStage(transferId, input)
   }
 

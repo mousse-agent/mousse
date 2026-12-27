@@ -104,7 +104,7 @@ describe('copyBotAttachments', () => {
     expect(readFileSync(copied!.path, 'utf8')).toBe('video')
     await expect(copyBotAttachments(files, [arrived], at, () => ROUTED_STAGE_DISK_RESERVE_BYTES + 4)).rejects.toMatchObject({
       code: 'storage_full',
-      message: "The computer has 1 GB free, which isn't enough for this. Free up some space there and send it again."
+      message: "The computer has 1 GB free, which isn't enough for this. Free up some space there and try again."
     })
     expect(readdirSync(day())).toEqual(['clip.mp4'])
   })
