@@ -235,6 +235,89 @@ it.each<[string, (botId: string) => void]>([
   expect(group.texts()).toEqual(['answer to now'])
 })
 
+const ZOE = hex(13)
+const joins = (id: string) => {
+  group.members.set(id, 'Zoe')
+  group.help.memberIds = [...group.help.memberIds, id]
+  group.changed()
+}
+
+it('answers everyone in its channel, also who joins later and after a restart, and nobody outside it', async () => {
+  const { botId } = await open().save(change({ allowed: [ME], everyone: true }))
+  running.pop()!.stop()
+  const responders = open()
+  await settled()
+  expect((await responders.list(place)).bots[0]).toMatchObject({ everyone: true, allowed: [ME] })
+  // In the Group, not in this channel.
+  group.members.set(ZOE, 'Zoe')
+  group.mention(botId, ZOE, 'from outside')
+  group.mention(botId, ANN, 'elsewhere', GENERAL)
+  await settled()
+  expect(requests).toEqual([])
+  joins(ZOE)
+  group.mention(botId, ZOE, 'joined')
+  await settled()
+  expect(group.texts()).toEqual(['answer to joined'])
+  group.help.memberIds = [ME, ANN]
+  group.mention(botId, ZOE, 'gone again')
+  await settled()
+  expect(requests).toHaveLength(1)
+})
+
+it.each<[string, (responders: GroupResponders, botId: string) => unknown]>([
+  ['they leave the channel', () => ((group.help.memberIds = [ME]), group.changed())],
+  ['it is narrowed to its owner', (responders, botId) => responders.save(change({ botId, opId: 'op-2', allowed: [ME] }))]
+])('posts nothing for someone it let in as everyone when %s during the answer', async (_, happens) => {
+  let finish = (_text: string) => {}
+  think = () => new Promise((resolve) => (finish = resolve))
+  const responders = open()
+  const { botId } = await responders.save(change({ allowed: [ME], everyone: true }))
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(requests).toHaveLength(1)
+  await happens(responders, botId)
+  finish('late')
+  await settled()
+  expect(group.texts()).toEqual([])
+})
+
+it('goes from a list to everyone and back, also after a restart', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change({ allowed: [ME] }))
+  await responders.save(change({ botId, opId: 'op-2', allowed: [ME], everyone: true }))
+  group.mention(botId, ANN, 'open')
+  await settled()
+  expect(group.texts()).toEqual(['answer to open'])
+  await responders.save(change({ botId, opId: 'op-3', allowed: [ME, OTHER_ANN] }))
+  responders.stop()
+  const again = open()
+  await settled()
+  const [bot] = (await again.list(place)).bots
+  expect(bot.allowed).toEqual([ME, OTHER_ANN])
+  expect(bot).not.toHaveProperty('everyone')
+  group.mention(botId, ANN, 'closed')
+  group.mention(botId, OTHER_ANN, 'listed')
+  await settled()
+  expect(group.texts()).toEqual(['answer to open', 'answer to listed'])
+})
+
+it('takes a repeated save for everyone as the same one, and never as the one for its owner', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change({ allowed: [ME], everyone: true }))
+  await expect(responders.save(change({ allowed: [ME], everyone: true }))).resolves.toEqual({ botId })
+  await expect(responders.save(change({ allowed: [ME] }))).rejects.toMatchObject({ code: 'id_conflict' })
+  await expect(responders.save(change({ opId: 'op-2', everyone: true }))).rejects.toMatchObject({ code: 'invalid_params' })
+  await expect(responders.save(change({ opId: 'op-2', everyone: false as never }))).rejects.toMatchObject({ code: 'invalid_params' })
+})
+
+it('knows a save for a list from before everyone could be chosen', async () => {
+  await open().save(change())
+  const [, text] = JSON.parse(vault.decrypt(readFileSync(join(root, readdirSync(root)[0])))!)
+  // As d2694dc042 wrote it. Another digest would refuse the repeat of a save whose answer was lost before an update.
+  expect(JSON.parse(text).saves[0].request).toBe('4412a8eb70ccdd933336c418e8f77b8af7bedbc0ec33bf6d168f314cffdc4abd')
+  expect(JSON.parse(text)).not.toHaveProperty('everyone')
+})
+
 it('does not answer what waited while someone was not yet allowed', async () => {
   const responders = open()
   const { botId } = await responders.save(change({ allowed: [ME] }))

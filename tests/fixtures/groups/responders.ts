@@ -37,10 +37,10 @@ export function responders(api: ReturnType<typeof atlas>) {
     let botId = done.get(change.opId)
     if (!botId) {
       if (change.expectedRevision !== api.group.revision) throw coded('stale_revision')
-      const { name, instanceId, model, instructions, allowed } = change
+      const { name, instanceId, model, instructions, allowed, everyone } = change
       botId = change.botId ?? 'made-' + (done.size + 1)
       done.set(change.opId, botId)
-      const bot: Responder = { botId, name, instanceId, model, instructions, allowed, state: 'connecting' }
+      const bot: Responder = { botId, name, instanceId, model, instructions, allowed, ...(everyone ? { everyone } : {}), state: 'connecting' }
       state.bots.set(change.channelId, [...here(change.channelId).filter((b) => b.botId !== botId), bot])
       if (!change.botId) {
         await api['groups.channels.info']({ groupId: change.groupId, channelId: change.channelId })
