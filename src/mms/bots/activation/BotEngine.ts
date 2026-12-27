@@ -3736,9 +3736,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
             pack = await this.host.context.chatPreamble({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...compact })
           } else {
             const input = this.runPackInput(row, profile)
-            pack = dispatch.kind !== 'start' && this.host.context.runPackNow
-              ? this.host.context.runPackNow(input)
-              : await this.host.context.runPreamble({ ...input, input: row.trigger.input })
+            pack = dispatch.kind === 'start'
+              ? await this.host.context.runPreamble({ ...input, input: row.trigger.input })
+              : this.host.context.runPackNow(input)
           }
           this.packs.set(row.id, pack)
           this.packProfiles.set(row.id, profile)
@@ -4974,7 +4974,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const profile = this.packProfiles.get(row.id) ?? (this.compactPack(row) ? 'compact' : 'full')
       pack = row.lane === 'chat'
         ? this.host.context?.chatPackNow?.({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...(profile === 'compact' ? { compact: true as const } : {}) })
-        : this.host.context?.runPackNow?.(this.runPackInput(row, profile))
+        : this.host.context?.runPackNow(this.runPackInput(row, profile))
     } catch (error) {
       console.warn('bot memory could not be read after compaction', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
@@ -8670,7 +8670,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (heldDraft || heldNow) {
         const key = `${row.id}:${main.n}`
         // The chips of a report held back go with the one that replaces it.
-        if (heldNow) this.carried.set(row.id, { ...withCarried(this.carried.get(row.id), this.drained.get(key) ?? [], this.drainedCalls.get(key)) })
+        if (heldNow) this.carried.set(row.id, withCarried(this.carried.get(row.id), this.drained.get(key) ?? [], this.drainedCalls.get(key)))
         this.drained.delete(key)
         this.drainedCalls.delete(key)
         if (heldNow) { this.lateTexts.delete(key); this.replyRows.delete(key) }

@@ -485,7 +485,7 @@ export interface BotContextProvider {
   /** The run brief. `scheduleId` absent: a manual run. */
   runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string; compact?: true }): Promise<string>
   /** Rebuild from current records after a compaction, continuation or session replacement. */
-  runPackNow?(input: { botId: string; activationId: string; scheduleId?: string; compact?: true }): string
+  runPackNow(input: { botId: string; activationId: string; scheduleId?: string; compact?: true }): string
   /**
    * After every dispatch, including one ended by a wall or a reload. It runs capture for the dispatch's
    * thread and moves the chat window and summary. If it throws `bot_journal_failed`, the engine fails
