@@ -1,0 +1,140 @@
+import { createHash } from 'node:crypto'
+import type { AbilityRight, GroupPermissionCalls, RightHolder } from '../../../shared/groupPermissions'
+import type { Member, Right, RoleMembership, Subject } from '../permissions/policyTypes'
+import { DomainRpcError } from '../../protocol/domainRegistry'
+import { stableStringify } from '../../run/json'
+
+type List = GroupPermissionCalls['groups.personal.list']
+type Add = GroupPermissionCalls['groups.personal.add']
+
+/** Owner-local, Group-safe catalogue. The bot's private profile is never a source of instructions. */
+export type PersonalCatalogue = {
+  current: boolean
+  groupId: string
+  owner: string // stay
+  groupOwner: string // stay
+  members: readonly Member[]
+  roles: readonly { id: string; joins: readonly RoleMembership[] }[]
+  bots: readonly { mousseBotId: string; name: string; joined: boolean }[]
+  skills: readonly { id: string; name: string; text: string }[]
+  calendars: readonly { id: string; name: string }[]
+  enabled: readonly ('answer' | 'free_busy' | 'create_event' | 'private_answers')[]
+}
+
+type Grant = Pick<Right, 'ability' | 'abilityVersion' | 'scope' | 'to' | 'agreed' | 'groupOwner' | 'alone'>
+export type PersonalAdmission = {
+  owner: string
+  name: string
+  about: string
+  skills: { id: string; text: string }[]
+  grants: Grant[]
+}
+
+export interface PersonalBotStore {
+  /** Only available to the signed-in owner with current authority to add bots. */
+  list(groupId: string): Promise<PersonalCatalogue>
+  /**
+   * Resolve identical retries first. On a new operation check the signed human choice,
+   * including current role additions, channel, operator and Group owner. Build against
+   * that exact snapshot and atomically register a fresh Group bot and its private rights.
+   * Local IDs, skills and grants stay in the owner's stream.
+   */
+  admit(key: Pick<Add[0], 'groupId' | 'channelId' | 'mousseBotId' | 'opId'> & { digest: string },
+    build: (snapshot: PersonalCatalogue) => PersonalAdmission): Promise<Add[1]>
+}
+
+function requireChoice(ok: unknown): asserts ok {
+  if (!ok) throw new DomainRpcError('not_available', 'This bot is not available.')
+}
+
+function catalogue(snapshot: PersonalCatalogue, groupId: string): AbilityRight[] {
+  const { current, owner, members, groupOwner, calendars, enabled } = snapshot
+  if (!current || snapshot.groupId !== groupId || !members.some(m => m.stay === owner) ||
+      !members.some(m => m.stay === groupOwner))
+    throw new DomainRpcError('cannot_check', 'Cannot check the readers.')
+  const choices: AbilityRight[] = []
+  if (enabled.includes('answer')) choices.push({
+    abilityId: 'answer', name: 'Answer questions', about: 'Reply using the text and skills chosen here.',
+    kind: 'answer', version: 1, to: []
+  })
+  const scope = () => calendars.map(({ id, name }) => ({ id, name, on: false }))
+  if (calendars.length && enabled.includes('free_busy')) choices.push({
+    abilityId: 'free_busy', name: "See when I’m free", about: 'Free and busy times for up to 14 days.',
+    kind: 'read', version: 1, to: [], scope: scope()
+  })
+  if (calendars.length && enabled.includes('create_event')) choices.push({
+    abilityId: 'create_event', name: 'Create an event', about: 'Create a calendar event and return its ID.',
+    kind: 'act', version: 1, to: [], scope: scope(), alone: false
+  })
+  return choices
+}
+
+function grant(snapshot: PersonalCatalogue, ability: string, to: RightHolder[], scope: string[], alone = false): Grant {
+  const agreed: RoleMembership[] = []
+  requireChoice(Array.isArray(to))
+  const subjects = to.map((holder): Subject => {
+    if (holder.kind === 'everyone') return 'everyone'
+    if (holder.kind === 'role') {
+      const role = snapshot.roles.find(r => r.id === holder.roleId)
+      requireChoice(role)
+      for (const { stay, joinId } of role.joins) agreed.push({ role: role.id, stay, joinId })
+      return { role: role.id }
+    }
+    requireChoice(holder.kind === 'person')
+    const person = snapshot.members.find(m => m.memberId === holder.memberId)
+    requireChoice(person)
+    return { person: person.memberId, stay: person.stay }
+  })
+  return { ability, abilityVersion: 1, groupOwner: snapshot.groupOwner, scope, to: subjects, agreed, alone }
+}
+
+export class GroupPersonalBots {
+  constructor(private readonly store: PersonalBotStore) {}
+
+  async list({ groupId }: List[0]): Promise<List[1]> {
+    const snapshot = await this.store.list(groupId)
+    const abilities = catalogue(snapshot, groupId)
+    return {
+      bots: snapshot.bots.map(({ mousseBotId, name, joined }) => ({ mousseBotId, name, joined, about: '' })),
+      template: {
+        groupId, personal: true, about: '', abilities, canEdit: true, agreements: [],
+        groupOwner: snapshot.members.find(m => m.stay === snapshot.groupOwner)!.memberId,
+        skills: snapshot.skills.map(({ id, name }) => ({ id, name, on: false })),
+        ...(snapshot.enabled.includes('private_answers') ? { privateAnswers: [] } : {})
+      }
+    }
+  }
+
+  async add(input: Add[0]): Promise<Add[1]> {
+    const choice = structuredClone(input)
+    const { groupId, channelId, mousseBotId, opId, about, skills, abilities, privateAnswers } = choice
+    requireChoice([groupId, channelId, mousseBotId, opId].every(id => typeof id === 'string' && id.length))
+    requireChoice(typeof about === 'string' && Array.isArray(skills) && Array.isArray(abilities))
+    requireChoice(new Set(skills).size === skills.length &&
+      new Set(abilities.map(a => a.abilityId)).size === abilities.length)
+    const digest = createHash('sha256').update(stableStringify(choice)).digest('hex')
+    return this.store.admit({ groupId, channelId, mousseBotId, opId, digest }, snapshot => {
+      const available = catalogue(snapshot, groupId)
+      const bot = snapshot.bots.find(b => b.mousseBotId === mousseBotId)
+      requireChoice(bot && !bot.joined)
+      const grants = abilities.map(({ abilityId, version, to, scope = [], alone = false }) => {
+        const entry = available.find(a => a.abilityId === abilityId)
+        requireChoice(entry && version === entry.version && typeof alone === 'boolean' && (!alone || entry.kind === 'act'))
+        requireChoice(Array.isArray(scope) && scope.every(id => entry.scope?.some(s => s.id === id)))
+        return grant(snapshot, abilityId, to, scope, alone)
+      })
+      if (privateAnswers !== undefined) {
+        requireChoice(snapshot.enabled.includes('private_answers'))
+        grants.push(grant(snapshot, 'private_answers', privateAnswers, []))
+      }
+      return {
+        owner: snapshot.owner, name: bot.name, about, grants,
+        skills: skills.map(id => {
+          const skill = snapshot.skills.find(s => s.id === id)
+          requireChoice(skill)
+          return { id, text: skill.text }
+        })
+      }
+    })
+  }
+}
