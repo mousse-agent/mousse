@@ -28,6 +28,7 @@ import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appTools
 import { callTool } from './appToolVendorFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
+import { recordingEnds } from '../harness/recordingEnds'
 
 const skill = (name: string, extra: Partial<SkillDescriptor> = {}): SkillDescriptor => ({
   id: name,
@@ -230,7 +231,6 @@ function bridged(preamble: string, instructions: string, mcp: { url: string; tok
   return {
     tools: {},
     bridge: { mcp, turnToken: 'turn-1', sessionInstructions: instructions, turnPreamble: preamble, userMcp: 'native' },
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (reply) => `history+${reply}` }
   }
 }
 
@@ -273,7 +273,7 @@ describe('resumed runtimes keep getting the turn preamble', () => {
     const questions = new UserQuestionService()
     const codex: CodexProviderService = createCodexProviderService(home, questions, { launch: replayCodexAppServer(replay) }, { env: replayCodexEnv(home), launch: () => ({ binaryPath: binary }) })
     services.push(codex, { stop: () => questions.shutdown() })
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     const input = (prompt: string, headEntryId?: string): TurnInput => ({
       runId: 'run-1', attemptId: 'attempt-1', threadId: 'thread-1', cwd: work, instanceId: 'codex', model: 'gpt-x', llmProvider: 'codex',
       modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt, messages: [], signal: new AbortController().signal, ...(headEntryId ? { headEntryId } : {})
@@ -315,7 +315,7 @@ describe('resumed runtimes keep getting the turn preamble', () => {
     const antigravity = new AntigravityProviderService(home, home, questions, undefined, { connect: launch as never })
     services.push(antigravity, { stop: () => questions.shutdown() })
     Object.assign(antigravity as unknown as Record<string, unknown>, { configured: () => true })
-    const adapter = antigravityAdapter(() => antigravity)
+    const adapter = recordingEnds(antigravityAdapter(() => antigravity), antigravity)
     const input = (prompt: string, headEntryId?: string): TurnInput => ({
       runId: 'run-1', attemptId: 'a-1', threadId: 'thread-1', cwd: workspace, instanceId: 'antigravity', model: 'm1', llmProvider: 'antigravity',
       modelPinned: true, mode: 'agent', prompt, messages: [], signal: new AbortController().signal, ...(headEntryId ? { headEntryId } : {})

@@ -247,6 +247,7 @@ export const GIT_ACCESS = {
   'providers.useLimitReset': 'none',
   'providers.setUsageProxyKey': 'none',
   'providers.clearUsageProxyKey': 'none',
+  'providers.setSpeechKey': 'none',
   'providers.synthesizeSpeech': 'none',
   'providers.transcribeAudio': 'none',
   'providers.snapshots': 'none',

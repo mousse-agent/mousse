@@ -83,15 +83,14 @@ function harness(project: string, overrides: Partial<TurnInput> = {}) {
     usage: () => {}, providerRef: () => {}, providerMetrics: () => {}, lineEdits: () => {}
   }
   const ctl: TurnControl = { delivery: noDelivery(), heartbeat: () => {} }
-  const host: AdapterHost = {
-    tools: {},
-    context: { headEntryIdAfterTurn: (text) => `${input.headEntryId ?? ''}\nuser: ${prompt}\nassistant: ${text}` }
-  }
+  const host: AdapterHost = { tools: {} }
   return { input, sink, ctl, host }
 }
 
 async function run(engine: PiRpcEngine, turn: ReturnType<typeof harness>) {
-  return engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
+  const result = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
+  engine.commitConversation(turn.input.threadId, `${turn.input.headEntryId ?? ''}\nuser: ${turn.input.prompt}\nassistant: ${result.text}`)
+  return result
 }
 
 /** The chat messages of a recorded request, as `role: text`. */

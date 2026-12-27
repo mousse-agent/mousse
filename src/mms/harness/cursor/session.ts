@@ -13,6 +13,7 @@ import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../idleCloseFromEnv'
 import { recordSessionReplaced } from '../sessionTelemetry'
 import type { McpAttachment } from '../../run/mcp/MousseMcpServer'
 import { CursorHostCallError, CursorHostExitedError, type CursorHostClient, type CursorRunListener } from './hostClient'
+import { holdsHead, withTurn, withTurnEnd, type SessionHead } from '../sessionHead'
 
 /**
  * The turn lifecycle of a Cursor instance: one SDK agent per thread, kept between turns while
@@ -24,11 +25,9 @@ import { CursorHostCallError, CursorHostExitedError, type CursorHostClient, type
  */
 
 /** What `<stateDir>/cursor.json` keeps per thread. */
-export interface SavedCursorAgent {
+export interface SavedCursorAgent extends SessionHead {
   agentId: string
   cwd: string
-  /** Immutable head entry ID the agent holds; absent until a turn commits. */
-  headEntryId?: string | null
   /** Runs Mousse started on the agent for this thread (most recent last), for active-run recovery. */
   runIds: string[]
   /** Hash of the session instructions the agent was given in its first prompt. */
@@ -354,6 +353,8 @@ interface Turn {
   stop: AbortController
   /** Resolves once the turn has ended, either way. */
   settled: Promise<void>
+  /** Cursor took a run of the turn. */
+  ran?: true
   /** Hands back the batches the turn took that no run read; called when the turn ends early. */
   handBack?: () => void
 }
@@ -390,8 +391,6 @@ export class CursorSessions {
   private readonly toPrune = new Set<string>()
   /** Reopens in flight, by agent: a late answer to an abandoned one must not close the agent another turn is reopening. */
   private readonly reopening = new Map<string, number>()
-  /** Agents closed on idle cap eviction right before `commitConversation` saves their history key. */
-  private readonly closedAfterTurn = new Map<string, string>()
   private idleSeq = 0
   private generation = 0
   /** The thread whose stuck stop or steer is ending the host. */
@@ -407,7 +406,6 @@ export class CursorSessions {
       this.generation += 1
       this.clearLiveTimers()
       this.live.clear()
-      this.closedAfterTurn.clear()
     })
   }
 
@@ -424,18 +422,14 @@ export class CursorSessions {
     return { cwd, storeDir: this.options.storeDir }
   }
 
-  /** Record the committed head entry cursor for the owning turn. */
+  /** The thread's turn ended: its agent, when it holds the turn, now holds the history up to `headEntryId`. */
   commitConversation(threadId: string, headEntryId: string | null): void {
-    const saved = this.options.store.saved(threadId)
-    const closedId = this.closedAfterTurn.get(threadId)
-    this.closedAfterTurn.delete(threadId)
-    if (!saved || (!this.live.has(threadId) && closedId !== saved.agentId)) return
-    this.options.store.setSaved(threadId, { ...saved, headEntryId })
+    const saved = withTurnEnd(this.options.store.saved(threadId), headEntryId)
+    if (saved) this.options.store.setSaved(threadId, saved)
   }
 
   /** Drops the thread's agent; its next turn starts a new one with the history in the prompt. */
   forgetConversation(threadId: string): void {
-    this.closedAfterTurn.delete(threadId)
     this.closeLive(threadId)
     const saved = this.options.store.saved(threadId)
     if (!saved) return
@@ -466,7 +460,7 @@ export class CursorSessions {
     }
   }
 
-  private closeLive(threadId: string, opts?: { preserveCommit?: boolean }): void {
+  private closeLive(threadId: string): void {
     const live = this.live.get(threadId)
     if (!live) return
     if (live.idleTimer) {
@@ -474,7 +468,6 @@ export class CursorSessions {
       live.idleTimer = undefined
     }
     this.live.delete(threadId)
-    if (opts?.preserveCommit) this.closedAfterTurn.set(threadId, live.agentId)
     if (live.generation === this.generation && this.options.host.running) {
       void this.options.host.request('close', { agentId: live.agentId }).catch(() => undefined)
     }
@@ -518,7 +511,7 @@ export class CursorSessions {
       if (Boolean(a.delegated) !== Boolean(b.delegated)) return a.delegated ? -1 : 1
       return a.idleOrder - b.idleOrder
     })
-    for (const [threadId] of idle.slice(0, idle.length - cap)) this.closeLive(threadId, { preserveCommit: true })
+    for (const [threadId] of idle.slice(0, idle.length - cap)) this.closeLive(threadId)
   }
 
   /** Whether a live agent, a turn or a reopen still uses `agentId`. */
@@ -597,12 +590,11 @@ export class CursorSessions {
     const instructionsHash = input.orchestrationInstructions ? createHash('sha256').update(input.orchestrationInstructions).digest('hex').slice(0, 32) : undefined
     // An agent reads the instructions in its first prompt only: a bot's agent given other ones is replaced.
     const stale = input.bot === true && instructionsHash !== undefined && saved?.instructionsHash !== instructionsHash
-    const matches = saved?.cwd === input.cwd && headEntryId !== null && saved.headEntryId === headEntryId && !stale
+    const matches = saved?.cwd === input.cwd && holdsHead(saved, headEntryId) && !stale
     if (saved && !matches) {
       const reason = stale ? 'bot_authority_changed' : saved.cwd !== input.cwd ? 'runtime_key_changed' : 'head_mismatch'
       recordSessionReplaced({ provider: label, threadId: input.threadId, reason, previousSessionId: saved.agentId })
     }
-    this.closedAfterTurn.delete(input.threadId)
     const live = this.live.get(input.threadId)
     if (live && live.generation === this.generation && matches && live.agentId === saved?.agentId) {
       if (live.idleTimer) {
@@ -694,15 +686,21 @@ export class CursorSessions {
     input.signal?.addEventListener('abort', onAbort, { once: true })
     const progress: Progress = { text: '' }
     const interrupted = (): CursorChatResult => ({ text: progress.text, interrupted: true, ...(progress.usage ? { usage: progress.usage } : {}) })
+    // Finished or stopped with its agent still open, which then holds the turn: the next turn resumes it.
+    const ended = (result: CursorChatResult): CursorChatResult => {
+      const saved = this.options.store.saved(input.threadId)
+      if (turn.ran && saved && this.live.has(input.threadId)) this.options.store.setSaved(input.threadId, withTurn(saved, true))
+      return result
+    }
     try {
-      return await this.runTurn(input, apiKey, turn, progress, (id) => {
+      return ended(await this.runTurn(input, apiKey, turn, progress, (id) => {
         agentId = id
         this.turns.set(id, turn)
         input.onSession?.(id)
-      })
+      }))
     } catch (error) {
       turn.handBack?.()
-      if (error instanceof TurnStopped) return interrupted()
+      if (error instanceof TurnStopped) return ended(interrupted())
       if (error instanceof CursorHostExitedError) {
         // The prompt may already have reached Cursor: the outcome is unknown, so the turn ends as
         // interrupted, its agent is not resumed, and nothing is sent again.
@@ -929,12 +927,10 @@ export class CursorSessions {
         input.onSteerRead?.()
         for (const token of read) input.delivery?.consumed(token)
       }
-      // An accepted prompt makes the saved head cursor stale until the turn commits.
+      // The agent is not resumed until the turn ends with it still open (`chat`).
       const saved = store.saved(input.threadId)
-      if (saved) {
-        const { headEntryId: _stale, ...rest } = saved
-        store.setSaved(input.threadId, { ...rest, runIds: [...rest.runIds, runId].slice(-RECORDED_RUNS) })
-      }
+      turn.ran = true
+      if (saved) store.setSaved(input.threadId, { ...withTurn(saved, false), runIds: [...saved.runIds, runId].slice(-RECORDED_RUNS) })
       const base = progress.text ? `${progress.text}\n\n` : ''
       if (base) input.onTextSeparator?.(progress.text.length, '\n\n')
       let runText = ''
@@ -1082,7 +1078,6 @@ export class CursorSessions {
     this.stopped = true
     this.clearLiveTimers()
     this.live.clear()
-    this.closedAfterTurn.clear()
     this.options.host.stop()
   }
 }

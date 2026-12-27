@@ -119,7 +119,6 @@ function steeringTurns(mms: MousseMainService, gates: Array<{ promise: Promise<v
     if (!input.signal.aborted) await control.delivery.atBoundary()
     unregister()
     if (steer) await step(steer)
-    if (!input.signal.aborted) host.context.headEntryIdAfterTurn(text)
     return { text, aborted: input.signal.aborted, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [] }
   }
   mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: mms.getProfileHomeDir() }))

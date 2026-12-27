@@ -1,3 +1,5 @@
+import { isSpeechProvider } from './speechProviders'
+
 /**
  * The one description of a voice model that dictation, read aloud and voice chat use, whoever makes the model and
  * wherever it runs. The service lists the online ones (`SettingsOptions.voiceModels`) and runs them through a plug
@@ -146,7 +148,7 @@ export function firstChatModel<T extends { id: string; speech?: true }>(models: 
 
 /** Providers whose own list says what each model does: OpenRouter, and every address the person added. */
 export function listsItsVoiceModels(providerId: string): boolean {
-  return providerId === 'openrouter' || providerId.startsWith('local-')
+  return isSpeechProvider(providerId) || providerId === 'openrouter' || providerId.startsWith('local-')
 }
 
 const told = new Map<string, VoiceAbility>()

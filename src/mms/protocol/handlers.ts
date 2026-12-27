@@ -5430,6 +5430,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const agent = (await ctx.mms.harness?.instances.usage({ kind: 'device' }))?.find((entry) => entry.id === providerId)
       return { usage: agent ? usageText(agent.label, agent) : undefined }
     }
+    case 'providers.setSpeechKey': {
+      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Manage speech keys on this computer.')
+      const p = isObject(params) ? params : {}
+      const providerId = asString(p.providerId, 'providerId', 128)
+      await ctx.mms.providerAuth.setSpeechKey(providerId, p.apiKey === null ? null : asString(p.apiKey, 'apiKey', 8192), p.replace === true)
+      return { ok: true }
+    }
     case 'providers.synthesizeSpeech': {
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)

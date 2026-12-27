@@ -21,6 +21,7 @@ import type { McpAttachment } from '../../src/mms/run/mcp/MousseMcpServer'
 import { CODEX_APP_SERVER_BOUNDARY, replayCodexAppServer, replayCodexEnv } from '../../src/mms/run/testkit/codexAppServerReplay'
 import { parseTranscript, ReplayTransport, type TranscriptFrame } from '../../src/mms/run/testkit/ReplayTransport'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
+import { recordingEnds } from '../harness/recordingEnds'
 
 const MCP = { url: 'http://127.0.0.1:4567/mcp', token: 'tok-secret' }
 const RELAY_URL = 'http://127.0.0.1:4567/mcp/relay'
@@ -180,7 +181,6 @@ describe('Codex', () => {
   const host = (mcp: McpAttachment | null): AdapterHost => ({
     tools: {},
     bridge: { mcp, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
-    context: { headEntryIdAfterTurn: (value) => `history+${value}` }
   })
   const control = () => ({ delivery: noDelivery(), heartbeat: () => {} })
 
@@ -208,7 +208,7 @@ describe('Codex', () => {
       ...reply('thr-3', 'turn-4', 'four')
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     await adapter.startTurn(input(), sink(), control(), host(MCP))
     const second = await adapter.startTurn(input({ prompt: 'two', headEntryId: 'history+one', priorHistory: 'history+one' }), sink(), control(), host(relayed('rev-1')))
     expect(second).toMatchObject({ text: 'two', providerRef: { sessionId: 'thr-2' } })

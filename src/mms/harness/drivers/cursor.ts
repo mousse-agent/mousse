@@ -364,7 +364,6 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
   const standaloneWorkspace = (threadId: string): string => ensureThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
   const client: CursorTurnClient = {
     chat: (input) => sessions.chat(input),
-    commitConversation: (threadId, history) => sessions.commitConversation(threadId, history),
     standaloneWorkspace,
     configured: () => runtime.configured(),
     interrupt: (agentId) => sessions.interrupt(agentId)
@@ -420,6 +419,7 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
       ...(context.config.env ? { entryEnv: context.config.env } : {}),
       ...(options.hostEnv ? { hostEnv: stringEnv(options.hostEnv) } : {})
     }, spec),
+    commitConversation: (threadId, headEntryId) => sessions.commitConversation(threadId, headEntryId),
     forgetConversation: (threadId) => sessions.forgetConversation(threadId),
     terminate: (ref) => sessions.terminate(ref.sessionId),
     setLiveHost: (next) => {

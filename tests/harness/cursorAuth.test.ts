@@ -116,7 +116,7 @@ describe('Cursor keys', () => {
       { threadId: 't', instanceId: 'cursor:work', llmProvider: '', model: 'default', mode: 'agent', prompt: 'hi', cwd: '/tmp', nativeHistory: '', signal: new AbortController().signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {} } as never,
       { delivery: noDelivery(), heartbeat: () => {} } as never,
-      { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+      { mcp: null } as never
     )
     expect(host.calls('create')[0]).toMatchObject({ apiKey: 'user-key' })
   })
@@ -163,7 +163,7 @@ describe('Cursor keys', () => {
       { threadId: 't', instanceId: 'cursor:work', llmProvider: '', model: 'default', mode: 'agent', prompt: 'hi', cwd: '/tmp', nativeHistory: '', signal: new AbortController().signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {} } as never,
       { delivery: noDelivery(), heartbeat: () => {} } as never,
-      { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+      { mcp: null } as never
     )).rejects.toThrow(/Sign in to Work/)
     expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_out', message: expect.stringMatching(/refused/) })
     expect(runtime.configured()).toBe(false)

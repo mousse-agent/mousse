@@ -162,12 +162,12 @@ async function botTurn(
   const hold = deliveryControl(ANTIGRAVITY_CAPS)
   cleanups.push(() => hold.close())
   const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: (event: { phase: string }) => { if (event.phase === 'start') seen.push('call') }, progress: () => {}, providerRef: () => {}, usage: () => {}, contextWindow: () => {}, compaction: (phase: string) => { seen.push(phase) } } as unknown as TurnSink)
-  const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS, contextUsage: ANTIGRAVITY_CAPS.contextUsage })
+  const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS, contextUsage: ANTIGRAVITY_CAPS.contextUsage })
   const input = { threadId: 'bot-thread', instanceId: 'antigravity', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd, permissionMode: 'ask', signal: new AbortController().signal } as unknown as TurnInput
   const bridge = mcp === false
     ? undefined
     : { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test', ...(mcp === 'relay' ? { relay: { url: 'http://127.0.0.1:1/mcp/relay', revision: 'rev-1' } } : {}) } }
-  const result = await adapter.startTurn(input, sink, hold.ctl, { bot, ...(bridge ? { bridge } : {}), context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  const result = await adapter.startTurn(input, sink, hold.ctl, { bot, ...(bridge ? { bridge } : {}) } as unknown as AdapterHost)
   return { result, asked }
 }
 
@@ -197,12 +197,12 @@ async function readOnlyChildTurn(
   const hold = deliveryControl(ANTIGRAVITY_CAPS)
   cleanups.push(() => hold.close())
   const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
-  const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
+  const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
   const input = { threadId: 'review-thread', instanceId: 'antigravity', llmProvider: '', model: 'default', mode: 'agent', prompt: 'review', cwd, permissionMode: 'full', child: { readOnly: true }, signal: new AbortController().signal } as unknown as TurnInput
   const bridge = mcp === false
     ? undefined
     : { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test', ...(mcp === 'relay' ? { relay: { url: 'http://127.0.0.1:1/mcp/relay', revision: 'rev-1' } } : {}) } }
-  const result = await adapter.startTurn(input, sink, hold.ctl, { ...(bridge ? { bridge } : {}), context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  const result = await adapter.startTurn(input, sink, hold.ctl, { ...(bridge ? { bridge } : {}) } as unknown as AdapterHost)
   return { result, asked }
 }
 

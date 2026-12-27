@@ -203,8 +203,6 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
       cleanups.push(() => release())
       recorder.respond(slowThenQuick('Done.'))
       const turn = harness(project)
-      // As the orchestrator does after a Stop: the thread's history then, which the session is saved against.
-      turn.host.context.headEntryIdNow = () => 'user: Say hello\nassistant: (stopped)'
       const record = onHold(turn)
       const running = engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
       await vi.waitFor(() => expect(record.shown.at(-1) ?? '').toMatch(/word3/), { timeout: 20_000, interval: 20 })
@@ -215,6 +213,8 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
       if (answered) setTimeout(() => release(), 300)
       const result = await running
       expect(result.aborted).toBe(true)
+      // As the engine does after a Stop: where the turn left the thread's history.
+      engine.commitConversation('t1', 'user: Say hello\nassistant: (stopped)')
       if (answered) {
         expect(record.accepted).toEqual(['use pnpm'])
         expect(record.returned).toEqual([])

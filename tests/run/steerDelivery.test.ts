@@ -111,7 +111,6 @@ class DeliveringAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.headEntryIdAfterTurn(text)
     }
     return {
       text,

@@ -68,6 +68,7 @@ import { neutralToolIdempotent, neutralToolsOf } from '../../../shared/harness/t
 import { sendWithPreparedImages } from '../steerImages'
 import { SESSION_ID } from '../sessionFiles'
 import { removeOwnedEntry } from '../../data/removeOwnedEntry'
+import { holdsHead, withTurn, withTurnEnd, type SessionHead } from '../sessionHead'
 
 /**
  * The Pi RPC engine (PR 2 §4): each thread of a `pi:*` instance runs on its own Pi process
@@ -289,10 +290,8 @@ export interface PiRpcEngineOptions {
   notice?: (threadId: string, notice: { code: 'history_injected'; message: string }) => void
 }
 
-interface SavedThread {
+interface SavedThread extends SessionHead {
   sessionId: string
-  headEntryId?: string | null
-  instructionsHash?: string
   /** The session's leaf entry after the last completed turn (the cursor of `get_entries since`). */
   leafId?: string
   /** The leaf entry each completed turn left, by the turn's key (`nativeTurnId`): a fork's branch point. */
@@ -592,6 +591,10 @@ class PiTurn {
   stopping: Promise<'interrupted' | 'not_active'> | undefined
   /** Pi acknowledged the prompt (its preflight ended); before that, Stop must kill the process. */
   promptAccepted = false
+  /** The model answered, so Pi's session holds the turn's request (`SessionHead.midTurn`). */
+  held = false
+  /** A steer Pi was given came back unanswered: whether Pi read it is not known. */
+  steerInDoubt = false
   progressed = false
   readonly startedAt = Date.now()
   readonly openTools = new Map<string, { name: string; mousse: boolean; useToolTarget?: string }>()
@@ -864,6 +867,12 @@ export class PiRpcEngine implements ProviderAdapter {
         }
       }
     }
+  }
+
+  /** The thread's turn ended, finished or not: its session, when it holds the turn, now holds the history up to `headEntryId`. */
+  commitConversation(threadId: string, headEntryId: string | null): void {
+    const saved = withTurnEnd(this.saved()[threadId], headEntryId)
+    if (saved) this.save(threadId, saved)
   }
 
   /**
@@ -1849,7 +1858,7 @@ export class PiRpcEngine implements ProviderAdapter {
       // A pending fork resumes its branch whatever the thread's history holds: every turn of the fork
       // thread since the branch was made ran here and failed or stopped (one that completed replaced
       // the mapping; one elsewhere comes back with the history handed over), and its message is resent.
-      const matches = !handedOver && headNow !== null && saved?.headEntryId === headNow
+      const matches = !handedOver && holdsHead(saved, headNow)
       let resume = saved && (saved.pendingFork || matches) ? saved.sessionId : undefined
       // A cold resume needs the session's file, in this workspace (a fork's first turn runs in its own).
       const warm = this.threads.get(input.threadId)
@@ -1978,9 +1987,11 @@ export class PiRpcEngine implements ProviderAdapter {
     starting.turn = turn
     const onAbort = () => void this.stopTurn(thread, turn)
     input.signal.addEventListener('abort', onAbort, { once: true })
+    const before = thread.ephemeral ? undefined : this.saved()[input.threadId]
     let failure: unknown
     try {
       if (input.signal.aborted) throw new Error('aborted')
+      if (before && before.sessionId === thread.sessionId) this.save(input.threadId, withTurn(before, false))
       const handoff = !resumed && history ? `Previous conversation (context only; do not repeat earlier actions):\n${history}\n\nCurrent request:\n` : ''
       // A definition's message is its own: no chat preamble (applets, the Mousse tools usable now). A catalogue turn's
       // line of tools names the person's MCP servers from the listing Pi registered, which the orchestrator never sees.
@@ -2010,6 +2021,9 @@ export class PiRpcEngine implements ProviderAdapter {
     if (thread.dead || thread.exit) await within(thread.closed, CLEANUP_DEADLINE_MS)
     turn.episode.close()
     if (thread.turn === turn) thread.turn = undefined
+    // A turn that failed leaves the thread's session saved as it was before, and so does a stopped one whose process went
+    // with a steer it may have read: the steer came back and runs again.
+    if (!thread.ephemeral && (stopped ? !thread.alive && turn.steerInDoubt : failure !== undefined) && this.saved()[input.threadId]) this.save(input.threadId, before)
     // Every ended turn, failed or not, leaves its process for the warm period only (a definition's
     // or a bot's process goes when its turn ends: `ephemeralTurn`).
     if (thread.alive && !thread.ephemeral) this.armWarm(thread)
@@ -2052,16 +2066,9 @@ export class PiRpcEngine implements ProviderAdapter {
     // A stopped or failed reply stays open: the orchestrator closes it as incomplete.
     if (!stopped) turn.reply.complete(text)
     // A definition's in-memory session is never mapped to the thread.
-    if (thread.ephemeral) {
-      // Nothing to save.
-    } else if (!stopped) {
-      const headEntryId = host.context.headEntryIdAfterTurn(text)
-      if (thread.sessionId) {
-        const leaves = await this.turnLeaf(thread, input.threadId, key)
-        this.save(input.threadId, { sessionId: thread.sessionId, headEntryId, instructionsHash: fingerprint(bridgeTexts(turn).sessionInstructions), ...leaves })
-      }
-    } else if (thread.sessionId && thread.alive && host.context.headEntryIdNow) {
-      this.save(input.threadId, { sessionId: thread.sessionId, headEntryId: host.context.headEntryIdNow(), ...this.leavesOf(input.threadId, thread.sessionId) })
+    if (!thread.ephemeral && thread.sessionId && (!stopped || thread.alive)) {
+      const leaves = stopped ? this.leavesOf(input.threadId, thread.sessionId) : await this.turnLeaf(thread, input.threadId, key)
+      this.save(input.threadId, { sessionId: thread.sessionId, midTurn: true, ...leaves })
     }
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -2165,6 +2172,7 @@ export class PiRpcEngine implements ProviderAdapter {
     const back = turn.steers.filter((steer) => !state || steer.state === state)
     for (const steer of back) turn.steers.splice(turn.steers.indexOf(steer), 1)
     for (const steer of back) this.giveBack(turn, steer)
+    if (back.length && !state) turn.steerInDoubt = true
   }
 
   async interrupt(ref: ProviderRef): Promise<'interrupted' | 'not_active'> {
@@ -2426,6 +2434,10 @@ export class PiRpcEngine implements ProviderAdapter {
       case 'message_start': {
         const message = event.message as { role?: string }
         if (message?.role === 'assistant') {
+          if (!turn.held && !thread.ephemeral && thread.sessionId) {
+            turn.held = true
+            this.save(thread.threadId, { sessionId: thread.sessionId, midTurn: true, ...this.leavesOf(thread.threadId, thread.sessionId) })
+          }
           turn.text = new Map()
           turn.thinking = ''
           turn.replyOpen = true

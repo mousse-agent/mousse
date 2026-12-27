@@ -520,6 +520,12 @@ export interface DriverRuntime {
   deleteCredentials?(): Promise<void>
   /** Validates an override path beyond "exists and runs" (throws when invalid). */
   validateOverride?(path: string): void
+  /**
+   * The thread's turn on this instance ended, however it ended (finished, stopped, failed, or cut off by a restart), with
+   * the thread's history at `headEntryId` (`latestModelHeadEntryId`). A native session that holds the turn
+   * (`SessionHead.midTurn`) is resumed by a turn that starts from there; any other is left as it is.
+   */
+  commitConversation?(threadId: string, headEntryId: string | null): void
   /** Forget the native session of a thread so its next turn hands history over instead. */
   forgetConversation?(threadId: string): void
   /**

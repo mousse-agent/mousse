@@ -551,6 +551,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
           return installing !== undefined
         },
         warm: (threadId) => service.warm(threadId),
+        commitConversation: (threadId, headEntryId) => service.commitConversation(threadId, headEntryId),
         forgetConversation: (threadId) => service.forgetConversation(threadId),
         forgetThread: (threadId, sessionIds) => service.forgetThread(threadId, sessionIds),
         compactConversation: (request) => service.compactConversation(request.threadId, request.headEntryId, request.instanceId, request.focus, request.signal, { cacheCold: request.cacheCold === true }),

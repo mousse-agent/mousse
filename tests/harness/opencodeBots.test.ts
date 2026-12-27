@@ -185,7 +185,6 @@ describe('a bot’s turn on OpenCode', () => {
         tools: {},
         bot,
         bridge: { mcp: null, turnToken: 't', sessionInstructions: 'You are Penny.', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
-        context: { headEntryIdAfterTurn: (text: string) => `${history}|${text}` }
       } as never
     )
     return { result, asked, tools }
@@ -218,7 +217,7 @@ describe('a bot’s turn on OpenCode', () => {
       { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b2', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'hi', messages: [], cwd: files, nativeHistory: '', signal: new AbortController().signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
       { delivery: noDelivery(), heartbeat: () => {} } as never,
-      { tools: {}, bot, bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' }, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+      { tools: {}, bot, bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' }, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } } } as never
     )
     const [session] = [...fake.sessions.values()]
     expect(session!.permissions).toEqual(botSessionRules(mousseServerName('thread:bot:b2')))
@@ -254,7 +253,7 @@ describe('a bot’s turn on OpenCode', () => {
       { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b3', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'read the notes', messages: [], cwd: files, nativeHistory: '', signal: stop.signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {}, compaction: () => {} } as never,
       { delivery: delivery.port, heartbeat: () => {} } as never,
-      { tools: {}, bot, bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async () => 'once' } }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+      { tools: {}, bot, bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async () => 'once' } } } as never
     )
     turn.catch(() => undefined)
     await vi.waitFor(() => expect(session).toBeDefined())

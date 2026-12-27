@@ -203,7 +203,7 @@ function turn(runtime: DriverRuntime, cwd: string, threadId = 't') {
     } as never,
     { text: () => {}, thinking: () => {}, tool: () => {}, nativeMessages: () => {}, compaction: () => {}, retry: () => {}, progress: () => {}, usage: () => {}, providerRef: () => {}, providerMetrics: () => {}, lineEdits: () => {} } as never,
     { delivery: noDelivery(), heartbeat: () => {} } as never,
-    { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } } as never
+    { tools: {} } as never
   )
 }
 

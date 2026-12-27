@@ -85,7 +85,6 @@ function turnInput(overrides: Partial<TurnInput> = {}): TurnInput {
 const host = (): AdapterHost => ({
   tools: {},
   bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
-  context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text: string) => text }
 } as unknown as AdapterHost)
 const control = (): TurnControl => ({ delivery: noDelivery(), heartbeat: () => {} })
 
@@ -107,7 +106,6 @@ async function claudeRows() {
       call('c-other', 'mcp__mousse__use_tool', { tool: 'thread_list', arguments: { query: 'design review' } }, 'Two threads.')
       return frames.text
     }),
-    commitConversation: vi.fn(),
     standaloneWorkspace: vi.fn((threadId: string) => `/standalone/${threadId}`),
     configured: () => true
   } satisfies ClaudeSubscriptionClient
@@ -132,7 +130,6 @@ async function codexRows() {
       chat.onTool?.(closeEvent({ callId: 'x-open', title: 'mousse.computer_use', toolName: 'mcp__mousse__computer_use' }, 'done'))
       return { text: '', codexThreadId: 'ct', turnId: 'tu', model: 'gpt' }
     }),
-    commitConversation: vi.fn(),
     standaloneWorkspace: vi.fn((threadId: string) => `/standalone/${threadId}`),
     configured: () => true,
     interrupt: vi.fn(),
@@ -216,7 +213,7 @@ async function cursorRows() {
     input: { threadId: 'thread', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'Fill the note', cwd: home, nativeHistory: '', signal: new AbortController().signal } as unknown as TurnInput,
     sink: { ...transcript.sink, text: () => {}, thinking: () => {} } as unknown as TurnSpec['sink'],
     control: { delivery: noDelivery(), heartbeat: () => {} } as unknown as TurnSpec['control'],
-    host: { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
+    host: {} as unknown as TurnSpec['host']
   }
   await (await harness.startTurn(spec)).result
   return transcript

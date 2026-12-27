@@ -11,9 +11,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
-import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { FakeClaudeCli, lifecycle, resultFrame, textDelta, type FakeClaudeProcess } from './fakeClaudeCli'
-import { CLAUDE, phase6Daemon, waitFor } from './phase6Fixture'
+import { CLAUDE, claudeDriverOver, phase6Daemon, waitFor } from './phase6Fixture'
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -57,7 +56,7 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
       probe: () => ({ kind: 'signed_in', account: { subject: 'test-account', credential: 'subscription' } })
     })
     stops.push(async () => service.stop())
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     stops.push(d.stop)
     const thread = d.store.createThread('Steer')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
