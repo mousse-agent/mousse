@@ -73,8 +73,8 @@ const UNREADABLE = new Set<unknown>(['storage_unavailable', 'unprotected'])
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const operation = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 /** What a save asks for. Its revision only says when. */
-const requestOf = ({ groupId, channelId, memberId, account, botId, name, instructions, instanceId, model, allowed }: ResponderChange) =>
-  operation(groupId, channelId, memberId, account, botId ?? '', name, instructions, instanceId, model, ...[...allowed].sort())
+const requestOf = ({ groupId, channelId, memberId, account, botId, name, instructions, instanceId, model, allowed, everyone }: ResponderChange) =>
+  operation(groupId, channelId, memberId, account, botId ?? '', name, instructions, instanceId, model, ...[...allowed].sort(), ...(everyone ? ['everyone'] : []))
 const savedBy = (kept: Kept | undefined, opId: string) => kept?.saves.find((one) => one.opId === opId)
 /** All that made the bot, and the latest of the others. */
 const recent = (saves: SavedAs[]) => {
@@ -85,6 +85,9 @@ const isAt = (kept: ResponderPlace, place: ResponderPlace) =>
   kept.groupId === place.groupId && kept.channelId === place.channelId && kept.memberId === place.memberId
 const mayAsk = ({ info, channel }: Access, memberId: string) =>
   !channel.adminsOnly && channel.memberIds.includes(memberId) && info.members.some((member) => member.memberId === memberId)
+
+/** Whom the owner lets ask. Whether they are in the channel now is `mayAsk`. */
+const letsAsk = ({ allowed, everyone }: Kept, memberId: string) => !!everyone || allowed.includes(memberId)
 
 /** The answer as a Group takes it: cut at a whole character when it is too long. */
 function fitted(answer: string): string {
@@ -190,7 +193,7 @@ export class GroupResponders {
     if (info.myMemberId !== at.memberId) throw refusal('access_denied')
     for (const run of known) if (this.current(run) && !info.bots.some((bot) => bot.botId === run.kept.botId)) this.forget(run)
     const bots = [...this.runs.values()].filter((run) => isAt(run.kept, at)).map((run): Responder => {
-      const { botId, name, instructions, instanceId, model, allowed } = run.kept
+      const { botId, name, instructions, instanceId, model, allowed, everyone } = run.kept
       return {
         botId,
         name,
@@ -198,6 +201,7 @@ export class GroupResponders {
         instanceId,
         model,
         allowed: allowed.filter((id) => channel.memberIds.includes(id)),
+        ...(everyone ? { everyone } : {}),
         state: this.stateOf(run)
       }
     })
@@ -295,9 +299,11 @@ export class GroupResponders {
     await this.join(change, botId, still)
     // Paused, changed again, removed or signed out meanwhile.
     if (!still() || this.runs.get(botId) !== run) throw refusal('stale_revision')
-    const { instructions, instanceId, model, allowed } = change
+    const { instructions, instanceId, model, allowed, everyone } = change
     const saves = savedBy(run.kept, opId) ? run.kept.saves : recent([...run.kept.saves, asked])
     const next: Bot = { ...run.kept, instructions, instanceId, model, allowed, saves, enabled: true }
+    if (everyone) next.everyone = true
+    else delete next.everyone
     delete next.unfinished
     delete next.cursor
     delete next.pending
@@ -627,7 +633,7 @@ export class GroupResponders {
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const { seen } = run
       const access = await this.access(run)
-      if (run.seen === seen) return run.kept.allowed.includes(memberId) && mayAsk(access, memberId) ? seen : undefined
+      if (run.seen === seen) return letsAsk(run.kept, memberId) && mayAsk(access, memberId) ? seen : undefined
     }
     throw refusal('unavailable')
   }
@@ -660,15 +666,15 @@ export class GroupResponders {
   private async answer(run: Run, mention: Mention): Promise<boolean> {
     this.mustLive(run)
     const { cursor, messageId, memberId, text } = mention
-    const { pending, channelId, allowed, name, instructions, instanceId, model } = run.kept
+    const { pending, channelId, allowed, everyone, name, instructions, instanceId, model } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
-    if (mention.channelId !== channelId || !allowed.includes(memberId) || !isGroupMessageText(text) || asks >= ASKS) return false
+    if (mention.channelId !== channelId || !letsAsk(run.kept, memberId) || !isGroupMessageText(text) || asks >= ASKS) return false
     if ((await this.permitted(run, memberId)) === undefined) return false
     if (!this.offered({ instanceId, model })) throw new NoModel()
     const current = { cursor, messageId, memberId, asks: asks + 1 }
     this.commit(run, { pending: current })
 
-    const settings: ResponderSettings = { name, instructions, instanceId, model, allowed: [...allowed] }
+    const settings: ResponderSettings = { name, instructions, instanceId, model, allowed: [...allowed], ...(everyone ? { everyone } : {}) }
     const stop = new AbortController()
     const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(ANSWER_MS)])
     run.asking = { memberId, stop }

@@ -20,7 +20,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can reverse a rule you gave your bot, such as "always ask" to "never ask". A cancelled or expired rule stays out of later chats.
 - Forget History and Reset now also hide old titles and reports from your bot's recent work.
 - Groups are now part of Mousse. Open Chats to create or join one.
-- Add a bot from Channel info, choose who can ask it and pick it with @ to get an answer in the channel.
+- Add a bot from Channel info and pick it with @ to get an answer in the channel. Only you can ask it until you add people or choose Everyone.
 - Open the menu beside a Group to invite people, review requests or change settings.
 - You can join a Group on a new computer, and your invitation stays open while you sign in.
 - Group messages saved on your computer are no longer lost when Mousse closes or crashes before sending them. They go out when Mousse is open again, or wait for Retry.
@@ -747,6 +747,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings, Devices: the devices on your Mousse ID have their own row again, and going from one device to another moves smoothly again.
 - A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
 - What another device may do on your computer is now one setting for each device: Off, Read-only or Full, on its card in Settings, Devices. Read-only can be limited to the projects you tick. Devices you have keep what they have, and a new one starts at Off until you pick, also on your Mousse ID.
+- Voice Learning now offers only models that can write. Before, it also listed ones that only listen or speak, such as Whisper.
 - A picture an agent shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
