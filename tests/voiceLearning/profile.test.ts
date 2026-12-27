@@ -46,7 +46,7 @@ function world() {
     harness: {
       oneShot,
       admitsOneShot: (_instanceId: string, model: string, op: string) => op === 'voice_learning' && model !== 'mute',
-      listedLlmProviders: () => [{ id: 'claude', instanceId: 'p1', label: 'Claude', models: [{ id: 'small', label: 'Small' }, { id: 'big', label: 'Big' }, { id: 'mute', label: 'Mute' }] }]
+      listedLlmProviders: () => [{ id: 'claude', instanceId: 'p1', label: 'Claude', models: [{ id: 'small', label: 'Small' }, { id: 'big', label: 'Big' }, { id: 'mute', label: 'Mute' }, { id: 'whisper-large-v3-turbo', label: 'Whisper' }, { id: 'ears', label: 'Ears', speech: true }] }]
     },
     threads: {
       listAllThreads: () => threads,
@@ -85,6 +85,10 @@ describe('Voice Learning over a profile', () => {
     expect(sent).toEqual([['Open moose ordinary', 'Close it ordinary'], ['Ask clawed in-bot-chat', 'Thanks in-bot-chat']])
     // The others are not even opened.
     expect(w.loaded).toEqual(['ordinary', 'typed'])
+  })
+
+  it('offers only models that can write, never one that only listens, known by its name or its server', () => {
+    expect(world().service.state().models.map((model) => model.modelId)).toEqual(['small', 'big'])
   })
 
   it('lets a phone read and change the switch and the model, and refuses an older view with what holds now', async () => {
