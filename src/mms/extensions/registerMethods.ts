@@ -224,19 +224,30 @@ async function listView(services: ExtensionDomainServices): Promise<ExtensionLis
       missingSettings: missingSettings(record, await settingsView(services, record)),
       accounts: (accountsKey && services.accounts?.view(record, accountsKey).accounts) || []
     }
-    let entryScreenshots = 0
+    let screenshotCount = 0
     let catalogIcon: string | undefined
     if (record.source.kind === 'registry') {
       const cached = await services.catalog.getCached(record.source.registryId).catch(() => undefined)
       const entry = cached?.catalog.extensions.find((item) => item.id === record.extensionId)
       const resolved = entry ? services.catalog.resolveRelease(entry) : undefined
       if (resolved && compareSemver(resolved.release.version, record.version) > 0) {
-        summary.availableUpdate = { version: resolved.release.version, authorityDiff: diffEffectiveAuthority(record.approvedAuthority, resolved.artifact.effectiveAuthority) }
+        const { version, notes } = resolved.release
+        summary.availableUpdate = { version, authorityDiff: diffEffectiveAuthority(record.approvedAuthority, resolved.artifact.effectiveAuthority), ...(notes ? { notes } : {}) }
+      }
+      // One that waits for an answer but was withdrawn or replaced since can't be approved: Update asks about the release offered now.
+      if (record.pendingUpdate && record.pendingUpdate.sha256 !== resolved?.artifact.sha256) {
+        const { pendingUpdate: _gone, ...rest } = record
+        summary.record = { ...rest, status: record.status === 'update-pending-approval' ? 'ready' : record.status }
+      }
+      if (entry) {
+        const { versions, ...listing } = entry
+        const installed = versions.find((release) => release.version === record.version)
+        summary.listing = { ...listing, ...(installed ? { publishedAt: installed.publishedAt } : {}), ...(installed?.notes ? { notes: installed.notes } : {}) }
       }
       const publisherName = cached?.catalog.publishers.find((publisher) => publisher.id === record.manifest.publisher)?.displayName
         ?? (record.source.registryId === OFFICIAL_REGISTRY_ID ? undefined : 'a source you added')
       if (publisherName) summary.publisherName = publisherName
-      entryScreenshots = entry?.screenshots?.length ?? 0
+      screenshotCount = entry?.screenshots?.length ?? 0
       catalogIcon = await services.catalog.iconDataUrl(record.source.registryId, record.extensionId).catch(() => undefined)
     }
     const packageIcon = record.manifest.icon
@@ -244,7 +255,7 @@ async function listView(services: ExtensionDomainServices): Promise<ExtensionLis
       : undefined
     const iconDataUrl = packageIcon ?? catalogIcon
     if (iconDataUrl) summary.iconDataUrl = iconDataUrl
-    const screenshotCount = (record.manifest.screenshots?.length ?? 0) || entryScreenshots
+    screenshotCount ||= record.manifest.screenshots?.length ?? 0
     if (screenshotCount > 0) summary.screenshotCount = screenshotCount
     extensions.push(summary)
   }
@@ -266,15 +277,15 @@ async function mediaView(services: ExtensionDomainServices, extensionId: string,
     ? await readPackageImageDataUrl(blobDir, record.manifest.icon, 'icon').catch(() => undefined)
     : undefined
   const screenshots: ExtensionPreviewScreenshot[] = []
-  for (const shot of record.manifest.screenshots ?? []) {
-    const dataUrl = await readPackageImageDataUrl(blobDir, shot.path, 'screenshot').catch(() => undefined)
-    if (dataUrl) screenshots.push({ dataUrl, ...(shot.alt ? { alt: shot.alt } : {}) })
-  }
+  // The listing's pictures come first: they can change without a new version.
   if (record.source.kind === 'registry') {
     if (!iconDataUrl) iconDataUrl = await services.catalog.iconDataUrl(record.source.registryId, record.extensionId).catch(() => undefined)
-    if (screenshots.length === 0) {
-      const remote = await services.catalog.screenshotDataUrls(record.source.registryId, record.extensionId).catch(() => [] as ExtensionPreviewScreenshot[])
-      screenshots.push(...remote)
+    screenshots.push(...await services.catalog.screenshotDataUrls(record.source.registryId, record.extensionId).catch(() => []))
+  }
+  if (screenshots.length === 0) {
+    for (const shot of record.manifest.screenshots ?? []) {
+      const dataUrl = await readPackageImageDataUrl(blobDir, shot.path, 'screenshot').catch(() => undefined)
+      if (dataUrl) screenshots.push({ dataUrl, ...(shot.alt ? { alt: shot.alt } : {}) })
     }
   }
   return { ...(iconDataUrl ? { iconDataUrl } : {}), screenshots }
@@ -347,9 +358,13 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     method: 'extensions.syncCatalog',
     refs: KEYS,
     write: true,
-    validate: (params) => ({ registryId: text(domainObject(params ?? {}, ['profileId', 'registryId']).registryId, 'registryId', { optional: true }) }),
+    // `due`: the page opened, nobody pressed anything (`syncDue`).
+    validate: (params) => {
+      const p = domainObject(params ?? {}, ['profileId', 'registryId', 'due'])
+      return { registryId: text(p.registryId, 'registryId', { optional: true }), due: p.due !== undefined && bool(p.due, 'due') }
+    },
     handle: async (services, params) => {
-      const results = await services.catalog.sync(params.registryId)
+      const results = params.due ? await services.catalog.syncDue() : await services.catalog.sync(params.registryId)
       return {
         results,
         synced: results.filter((result) => result.ok).map((result) => result.registryId),

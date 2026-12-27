@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { NodeId } from '../../../src/shared/net'
+import { newId, type NodeId } from '../../../src/shared/net'
 import type { EditorEndpointPort } from '../../../src/mms/net/editor/endpoint/port'
 import { KEY_B } from '../../net/ssh/bed'
 import { give, modeHere } from '../../access/modes'
@@ -107,6 +107,18 @@ describe('phase1b.editor-app', () => {
     expect(tunnel.tunnel.hostKeys).toEqual([KEY_B])
     expect(tunnel.info.hostKey).toBe('present')
     tunnel.tunnel.close()
+  }, 120_000)
+
+  it('carries sixteen editor windows at once, and calls still go through beside them', async () => {
+    const many = await caller('many', 'full')
+    const windows = await Promise.all(Array.from({ length: 16 }, () => open(many.computer, many.ownerOn)))
+    await Promise.all(windows.map(async ({ tunnel }, n) => {
+      const echoed = new Promise<string>((resolve) => tunnel.stream.once('data', (data: Buffer) => resolve(data.toString())))
+      tunnel.stream.write(`window ${n}`)
+      expect(await echoed).toBe(`window ${n}`)
+    }))
+    expect(await many.computer.mms.netEngine.client(many.ownerOn).rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 15_000 })).toBeTruthy()
+    for (const { tunnel } of windows) tunnel.close()
   }, 120_000)
 
   it('refuses an open at Read-only, and the endpoint serves nothing', async () => {

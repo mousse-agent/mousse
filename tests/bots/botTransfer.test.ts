@@ -28,7 +28,8 @@ import { BOT_TRANSFER_CHUNK_BYTES, BOT_TRANSFER_TTL_MS, botTransferParts, type B
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { qualifyId } from '../../src/shared/threadRef'
-import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
+import { replyPictureFiles } from '../../src/mms/webPictures/replyWebImage'
+import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 const cleanups: Array<() => void> = []
 
@@ -186,6 +187,25 @@ describe('personal bot transfer engine', () => {
     await transferDirect(src.fixture, dst.fixture, botId, 'trf_sandboxmoves01')
     expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 1 })
     expect((await dst.fixture.bots.service.sandboxGet(botId)).setting).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 1 })
+  })
+
+  it('shows the pictures of its messages there once their files are gone', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId, firstActivation } = await createBot(src.fixture, { name: 'Pictures' })
+    const chart = join(src.fixture.bots.filesFolder(botId), 'chart.png')
+    const bytes = Buffer.from('89504e470d0a1a0a63686172740a', 'hex')
+    mkdirSync(src.fixture.bots.filesFolder(botId), { recursive: true })
+    writeFileSync(chart, bytes)
+    const { payload } = await start(src.fixture, firstActivation)
+    await finish(src.fixture, payload, 'completed', { text: `![Chart](${chart})` })
+    const shown = (f: BotFixture) => chatOf(f, botId).flatMap((message) => replyPictureFiles(message.text))
+    await vi.waitFor(() => expect(shown(src.fixture)).not.toContain(chart))
+    rmSync(chart)
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_shownpictures1')
+    expect(shown(dst.fixture)).toHaveLength(1)
+    expect(shown(dst.fixture)[0]).toContain(dst.fixture.bots.filesFolder(botId))
+    expect(readFileSync(shown(dst.fixture)[0]!)).toEqual(bytes)
   })
 
   it('moves config, permissions, chat, memory, open items, files, schedules, and reminders cleanly and retires the source copy', async () => {

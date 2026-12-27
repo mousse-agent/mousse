@@ -150,7 +150,8 @@ describe('Local Group bot setup', () => {
     for (const bad of [
       { tools: ['files'] }, { mousseBotId: 'private' }, { allowed: ['everyone'] }, { allowed: [] },
       { allowed: [pause.botId] }, { allowed: [owner, owner] }, { everyone: false }, { everyone: undefined },
-      { everyone: true, allowed: [owner, pause.botId] }, { instructions: 'x'.repeat(2001) }
+      { everyone: true, allowed: [owner, pause.botId] },
+      { followUp: 'Notes' }, { followUp: [pause.botId] }, { followUp: undefined }, { botId: pause.botId, followUp: pause.botId }, { instructions: 'x'.repeat(2001) }
     ]) await expect(domains.dispatch(context(), 'groups.responders.save', { ...save, ...bad })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(resolve).not.toHaveBeenCalled()
     const closed = new AbortController()
@@ -160,8 +161,8 @@ describe('Local Group bot setup', () => {
     expect(service.save).not.toHaveBeenCalled()
     await expect(domains.dispatch(context(), 'groups.responders.list', place)).resolves.toEqual(choices)
     await expect(domains.dispatch(context(), 'groups.responders.save', save)).resolves.toEqual({ botId: pause.botId })
-    await domains.dispatch(context(), 'groups.responders.save', { ...save, everyone: true })
-    expect(service.save).toHaveBeenLastCalledWith({ ...save, everyone: true })
+    await domains.dispatch(context(), 'groups.responders.save', { ...save, everyone: true, followUp: pause.botId })
+    expect(service.save).toHaveBeenLastCalledWith({ ...save, everyone: true, followUp: pause.botId })
     await expect(domains.dispatch(context(), 'groups.responders.pause', pause)).resolves.toEqual({})
   })
 

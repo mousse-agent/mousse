@@ -3,7 +3,7 @@ import type { EffectiveAuthority, ExtensionCatalogListing, ExtensionSummary, Ext
 import { AlertTriangle } from '../../lib/icons'
 import { extensionErrorText, useExtensionsStore, type InspectedLocalPackage } from '../../stores/extensionsStore'
 import { Modal } from '../ui/Modal'
-import { AuthorityText, describeAuthority, describeAuthorityDiff, ExtensionLogo, MadeBy, type AuthorityLine } from './extensionUi'
+import { AuthorityText, describeAuthority, describeAuthorityDiff, ExtensionLogo, Maker, type AuthorityLine } from './extensionUi'
 
 /** What the review sheet is for: a marketplace install, a sideloaded package, or an update that asks for more. */
 export type ExtensionInstallTarget =
@@ -130,7 +130,7 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
         <ExtensionLogo src={review.iconDataUrl} size="lg" name={review.name} />
         <div className="extension-review-title">
           <span className="extension-review-name">{review.name}</span>
-          <MadeBy publisher={review.publisher} tier={review.tier} />
+          <span className="extension-made-by">Made by <Maker publisher={review.publisher} tier={review.tier} /></span>
         </div>
       </div>
       {warned && <p className="extension-review-warning" role="note"><AlertTriangle size={16} aria-hidden="true" />This can run programs on your computer. Only install it if you trust who made it.</p>}

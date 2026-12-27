@@ -34,9 +34,10 @@ export interface EffectWorkerOptions {
   pollMs?: number
   /**
    * The turn limit for the start's backlog: a turn enqueued before the worker started or within `startupMs` of it (a
-   * resumed turn, a wake or a bot run the restart left) starts only while fewer than this many turns run; the rest wait
-   * as `pending` rows, in order, and start as turns end. Every turn enqueued later starts at once, as does a person's
-   * new or queued message (`INTERACTIVE_TURN_SQL`), which is also claimed first. Default 4.
+   * resumed turn, a wake or a bot run the restart left) starts only while fewer than this many turns are starting
+   * (`begun`); the rest wait as `pending` rows, in order, and go as those get going or end. Every turn enqueued later
+   * starts at once, as does a person's new or queued message (`INTERACTIVE_TURN_SQL`), which is also claimed first.
+   * Default 4.
    */
   maxTurns?: number
   /**
@@ -45,19 +46,20 @@ export interface EffectWorkerOptions {
    */
   startupMs?: number
   /**
-   * A turn whose thread waits on a person (a question or approval) does not count toward `maxTurns`. `subscribe` is
-   * called with a wake for when a thread starts waiting (the claimer may then start a turn); it returns its removal.
+   * Whether a thread's turn has got going: its agent is up, or it waits on a person. It then no longer counts toward
+   * `maxTurns`, however long it runs. `subscribe` is called with a wake for when that may have changed (the claimer may
+   * then start a turn); it returns its removal. Absent: a turn counts until it ends.
    */
-  personWaits?: { waiting: (threadId: string) => boolean; subscribe: (onChange: () => void) => () => void }
+  begun?: { has: (threadId: string) => boolean; subscribe: (onChange: () => void) => () => void }
   /**
-   * While backlog turns are held at the limit, one more starts after this long, so turns that wait on each other (a
-   * parent on its subagent) or run for hours never hold the rest back for good. Default 30 s.
+   * While backlog turns are held at the limit, one more starts after this long, so turns whose agents never get going
+   * don't hold the rest back for good. Default 30 s.
    */
   overflowEveryMs?: number
 }
 
 const DEFAULT_POLL_MS = 30_000
-/** Turn limit for the start's backlog: a restart used to start ~18 resumed turns together (a 1.1 GB spike). */
+/** How many of the start's backlog are starting at once: a restart used to start ~18 resumed turns together (a 1.1 GB spike). */
 export const DEFAULT_MAX_TURNS = 4
 const DEFAULT_STARTUP_MS = 60_000
 const DEFAULT_OVERFLOW_EVERY_MS = 30_000
@@ -119,8 +121,8 @@ export class EffectWorker {
   private readonly now: () => string
   private readonly pollMs: number
   private readonly maxTurns: number
-  private readonly personWaits?: EffectWorkerOptions['personWaits']
-  private unsubscribePersonWaits: (() => void) | null = null
+  private readonly begun?: EffectWorkerOptions['begun']
+  private unsubscribeBegun: (() => void) | null = null
   private readonly overflowEveryMs: number
   /** When the worker started: a turn enqueued before it is a resumed one, never a person's new message. */
   private startedAt = ''
@@ -155,7 +157,7 @@ export class EffectWorker {
     this.now = options.now ?? (() => new Date().toISOString())
     this.pollMs = options.pollMs ?? DEFAULT_POLL_MS
     this.maxTurns = Math.max(1, Math.floor(options.maxTurns ?? DEFAULT_MAX_TURNS))
-    this.personWaits = options.personWaits
+    this.begun = options.begun
     this.overflowEveryMs = Math.max(1, options.overflowEveryMs ?? DEFAULT_OVERFLOW_EVERY_MS)
     this.startupMs = Math.max(0, options.startupMs ?? DEFAULT_STARTUP_MS)
   }
@@ -171,7 +173,10 @@ export class EffectWorker {
     this.startedAt = this.now()
     this.backlogUntil = addMs(this.startedAt, this.startupMs)
     this.unsubscribe = this.outbox.subscribe(() => this.notify())
-    this.unsubscribePersonWaits = this.personWaits?.subscribe(() => this.notify()) ?? null
+    // Turns change state all the time: only one that lets a held turn start wakes the claimer.
+    this.unsubscribeBegun = this.begun?.subscribe(() => {
+      if (this.heldSince !== null && this.activeTurns() < this.maxTurns) this.notify()
+    }) ?? null
     const lanes = Object.keys(this.fibres) as Array<keyof EffectWorkerFibres>
     this.loops = [
       this.turnLoop(controller.signal),
@@ -191,8 +196,8 @@ export class EffectWorker {
     this.stopController = null
     this.unsubscribe?.()
     this.unsubscribe = null
-    this.unsubscribePersonWaits?.()
-    this.unsubscribePersonWaits = null
+    this.unsubscribeBegun?.()
+    this.unsubscribeBegun = null
     this.stopping = this.drain().finally(() => { this.stopping = undefined })
     controller.abort(new WorkerStoppedError())
     this.notify()
@@ -226,26 +231,27 @@ export class EffectWorker {
     return this.running.size
   }
 
-  /** Turns running now that count toward `maxTurns`: not those whose thread waits on a person. */
+  /** Turns that count toward `maxTurns` now: those started here whose agents have not got going yet. */
   activeTurns(): number {
     let count = 0
     for (const threadId of this.turnThreads.values()) {
-      let parked = false
+      let begun = false
       try {
-        parked = this.personWaits?.waiting(threadId) ?? false
+        begun = this.begun?.has(threadId) ?? false
       } catch {
-        parked = false
+        begun = false
       }
-      if (!parked) count++
+      if (!begun) count++
     }
     return count
   }
 
   /**
    * Claims due `turn.start`s and starts each without waiting for it to end; a person's new or queued message is claimed
-   * first. A turn of the start's backlog (enqueued before `backlogUntil`) starts only while fewer than `maxTurns` run;
-   * held, it stays `pending`, in order, and is claimed as turns end, and one more starts every `overflowEveryMs`. Every
-   * other turn starts at once, however many run. A turn also waits for its own thread's lane (one turn per thread).
+   * first. A turn of the start's backlog (enqueued before `backlogUntil`) starts only while fewer than `maxTurns` are
+   * starting; held, it stays `pending`, in order, and is claimed as those get going, and one more starts every
+   * `overflowEveryMs`. Every other turn starts at once, however many run. A turn also waits for its own thread's lane
+   * (one turn per thread).
    */
   private async turnLoop(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
@@ -273,8 +279,9 @@ export class EffectWorker {
         this.startTurn(effect, signal)
         continue
       }
-      // Held at the limit: a turn's end wakes the claimer (`startTurn`); so do the overflow timer, a turn coming due
-      // and the poll. After an overflow claim found nothing, nothing is due: wait as an idle claimer does.
+      // Held at the limit: a turn that got going (`begun`) or ended (`startTurn`) wakes the claimer; so do the overflow
+      // timer, a turn coming due and the poll. After an overflow claim found nothing, nothing is due: wait as an idle
+      // claimer does.
       const held = active >= this.maxTurns && !overflow
       const delay = held ? Math.min(this.idleDelay(now), Math.max(1, this.overflowEveryMs - (Date.now() - (this.heldSince ?? Date.now())))) : this.idleDelay(now)
       await this.idle(signal, generation, delay)

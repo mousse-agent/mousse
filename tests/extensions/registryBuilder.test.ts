@@ -9,9 +9,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 // @ts-expect-error plain ESM build script without type declarations
 import { main } from '../../scripts/build-extension-registry.mjs'
-import { validateCatalogSignatureEnvelope, validateExtensionCatalog, validateExtensionManifest } from '../../src/shared/extensions/manifest'
+import { EXTENSION_LISTING_LIMITS, validateCatalogSignatureEnvelope, validateExtensionCatalog, validateExtensionManifest } from '../../src/shared/extensions/manifest'
 import { isArtifactRevoked, verifyCatalogFreshnessAndRevocations, verifyCatalogSignature } from '../../src/mms/extensions/trust'
-import type { EffectiveAuthority } from '../../src/shared/extensions/types'
+import { EXTENSION_FEATURE_ICONS, type EffectiveAuthority } from '../../src/shared/extensions/types'
 
 const NOW = '2026-12-01T00:00:00.000Z'
 const KEY_ID = 'mousse-registry-2026'
@@ -273,6 +273,71 @@ describe('build-extension-registry.mjs', () => {
     expect(result.err).toContain(message)
     expect(existsSync(join(dist, 'registry.json'))).toBe(false)
     expect((await run(['--check', '--repo', repo])).code).toBe(1)
+  })
+
+  /** A listing as long as Mousse allows, with every icon it knows. */
+  const longest = () => {
+    const max = EXTENSION_LISTING_LIMITS
+    const feature = (icon: string) => ({ title: 't'.repeat(max.featureTitle), detail: 'd'.repeat(max.featureDetail), icon })
+    return {
+      listing: (at: number) => ({
+        name: 'Studio', summary: 'S', description: 'x'.repeat(max.description),
+        features: Array.from({ length: max.features }, (_, i) => feature(EXTENSION_FEATURE_ICONS[(at + i) % EXTENSION_FEATURE_ICONS.length]!)),
+        examples: Array.from({ length: max.examples }, () => 'e'.repeat(max.example))
+      }),
+      notes: 'n'.repeat(max.notes)
+    }
+  }
+  const write = (listing: unknown, notes: string) => {
+    writeJson(join(repo, 'extensions/acme-video.studio/listing.json'), listing)
+    editReleases(repo, (releases) => { releases[1].notes = notes })
+  }
+  const built = () => {
+    const parsed = validateExtensionCatalog(JSON.parse(readFileSync(join(dist, 'registry.json'), 'utf8')))
+    if (!parsed.ok) throw new Error(parsed.errors.join('\n'))
+    return parsed.catalog.extensions.find((entry) => entry.id === 'acme-video.studio')!
+  }
+
+  it('carries what a listing says on its page, up to the same limits as Mousse', async () => {
+    const { listing, notes } = longest()
+    for (let at = 0; at < EXTENSION_FEATURE_ICONS.length; at += EXTENSION_LISTING_LIMITS.features) {
+      write(listing(at), notes)
+      expect(await build()).toMatchObject({ code: 0, err: '' })
+      expect(built()).toMatchObject({ ...listing(at), versions: [{ version: '1.4.0', notes }, { version: '1.3.0' }] })
+    }
+  })
+
+  type Entry = ReturnType<ReturnType<typeof longest>['listing']>
+  it.each<[string, (entry: Entry) => void]>([
+    ['a longer description', (entry) => { entry.description += 'x' }],
+    ['one feature more', (entry) => { entry.features.push(entry.features[0]!) }],
+    ['a longer feature title', (entry) => { entry.features[0]!.title += 't' }],
+    ['a longer feature detail', (entry) => { entry.features[0]!.detail += 'd' }],
+    ['a feature without a title', (entry) => { delete (entry.features[0] as { title?: string }).title }],
+    ['another feature field', (entry) => { Object.assign(entry.features[0]!, { html: '<b>x</b>' }) }],
+    ['one example more', (entry) => { entry.examples.push('e') }],
+    ['a longer example', (entry) => { entry.examples[0] += 'e' }]
+  ])('refuses %s, as Mousse does', async (_name, mutate) => {
+    const { listing, notes } = longest()
+    write(listing(0), notes)
+    expect((await build()).code).toBe(0)
+    const catalog = JSON.parse(readFileSync(join(dist, 'registry.json'), 'utf8'))
+    mutate(catalog.extensions.find((entry: { id: string }) => entry.id === 'acme-video.studio'))
+    expect(validateExtensionCatalog(catalog).ok).toBe(false)
+    const source = listing(0)
+    mutate(source)
+    write(source, notes)
+    expect((await build()).code).toBe(1)
+  })
+
+  it('refuses longer notes and an icon Mousse doesn’t have', async () => {
+    const { listing, notes } = longest()
+    write(listing(0), `${notes}n`)
+    expect((await build()).err).toContain('releases.json[1].notes')
+    const odd = listing(0)
+    odd.features[0]!.icon = 'rocket'
+    write(odd, notes)
+    expect((await build()).err).toContain('features[0].icon: must be one of mail,')
   })
 
   it('refuses to change an artifact that was already published', async () => {
