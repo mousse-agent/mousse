@@ -63,22 +63,24 @@
         "src/renderer/components/groups/GroupsTree.tsx",
         "src/renderer/components/groups/UnsentGroupMessages.tsx",
         "src/renderer/stores/groupOutbox.ts",
+        "src/renderer/stores/groupsStore.ts",
         "src/renderer/stores/profileGroups.ts",
         "src/renderer/styles/groups.css",
         "src/shared/bridge/routed.ts",
         "src/shared/groups.ts",
         "src/shared/platform.ts",
+        "tests/fixtures/groups/replies.tsx",
         "tests/groupsBench.test.ts",
-        "tests/mms/groups/realClient.test.ts",
-        "tests/mms/groups/unsentMessages.test.ts",
+        "tests/renderer/groupBots.test.ts",
         "tests/renderer/groupOutbox.test.ts",
         "tests/renderer/groupsWorkspace.test.ts",
+        "tests/renderer/toastAboveChatComposers.test.ts",
         "src/mms/groups",
         "scripts/groups-bench",
         "tests/mms/groups"
       ],
       "claimedAt": "2026-12-27T16:25:10.466Z",
-      "expiresAt": "2026-12-27T19:19:08.817Z"
+      "expiresAt": "2026-12-27T19:29:19.532Z"
     },
     {
       "task": "mcp-delete-bot-made",
