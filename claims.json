@@ -48,17 +48,6 @@
       "expiresAt": "2026-12-27T22:52:49.657Z"
     },
     {
-      "task": "box-after-reply",
-      "session": "pc-0db3bc-1163f3",
-      "machine": "pc-0db3bc",
-      "branch": "box-after-reply",
-      "paths": [
-        "src/renderer/components/OrchestratorChat.tsx"
-      ],
-      "claimedAt": "2026-12-27T21:16:37.742Z",
-      "expiresAt": "2026-12-27T23:16:37.742Z"
-    },
-    {
       "task": "extension-listing-pages",
       "session": "pc-0db3bc-83c817",
       "machine": "pc-0db3bc",
