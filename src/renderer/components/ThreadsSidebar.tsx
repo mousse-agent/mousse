@@ -71,6 +71,8 @@ import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
 import { ThreadAnsweredAsTag, ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
 import { hasTooltipTarget } from './AppTooltip'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers, useOfflineComputerName } from '../lib/computers'
+import { cannotRunOn, cannotStartIn } from '../lib/cannotRun'
+import { groupUnavailable } from '../lib/projectPlace'
 import { groupComputers, groupFolderMissing, groupOnSeveralComputers, groupProjects, newThreadCheckout, type ProjectGroup } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
@@ -850,6 +852,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
 
 })
 
+/** Why none of a project's computers lets a thread start in it. Not said of one that is away: a press there offers Retry. */
+function startRefused(group: ProjectGroup): string | undefined {
+  const why = groupUnavailable(group)
+  return why?.fix && why.reason
+}
+
 export function ThreadsSidebar({ className = '' }: { className?: string }) {
   countRender('ThreadsSidebar')
 
@@ -1462,7 +1470,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       const groupId = groupOf.get(checkoutId ?? projectId)
       const group = groups.find((entry) => entry.id === groupId)
       const checkout = checkoutId
-        ? group?.members.find((entry) => entry.id === checkoutId && !entry.offline && !entry.notShared)
+        ? group?.members.find((entry) => entry.id === checkoutId && !cannotStartIn(entry))
         : group && newThreadCheckout(group, threads)
       if (!group || !checkout) throw new Error(checkoutId
         ? 'The selected checkout is unavailable.'
@@ -2305,6 +2313,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     ...(draggedFeedId ? [draggedFeedId] : [])
   ]
 
+  const menuGroup = contextMenu?.target.type === 'project' ? groupById.get(contextMenu.target.id) : undefined
   const hoverCardShown = hoverCardId && !contextMenu && !tabMenu && !draftMenu && !renaming ? threads.find((thread) => thread.id === hoverCardId) : undefined
 
   return (
@@ -2397,6 +2406,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                 selfName,
                 home: homeFolder
               })
+              const refused = startRefused(group)
               // No computer of the group has its folder any more (deleted, or on a drive that is not connected).
               const folderMissing = groupFolderMissing(group)
               const projectLabel = folderMissing
@@ -2594,11 +2604,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                     <button
                       type="button"
                       className="threads-sidebar-icon-btn threads-sidebar-project-new-chat"
-                      title="New thread in project"
+                      title={refused ?? 'New thread in project'}
                       aria-label={`New thread in ${project.name}`}
+                      aria-disabled={refused ? true : undefined}
                       tabIndex={-1}
                       onClick={() => {
-                        void createProjectThread(project.id)
+                        if (!refused) void createProjectThread(project.id)
                       }}
                     >
                       <MessageSquarePlus size={14} strokeWidth={2} aria-hidden="true" />
@@ -2768,7 +2779,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           onProjectSettings={contextMenu.target.type === 'project' ? showProjectSettings : undefined}
           onTrustGitSettings={handleTrustGitSettings}
           onNewThread={handleNewProjectThread}
+          newThreadRefused={menuGroup && startRefused(menuGroup)}
           onNewThreadFromPullRequest={handleNewThreadFromPullRequest}
+          pullRequestRefused={cannotRunOn(menuGroup?.project.node)?.reason}
           reveal={projectFileManager(contextMenu.target)}
           onCopyPath={contextMenu.target.path ? handleCopyPath : undefined}
           onCopyReference={contextMenu.target.type === 'thread' ? handleCopyReference : undefined}

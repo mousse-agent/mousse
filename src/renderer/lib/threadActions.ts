@@ -2,6 +2,8 @@ import type { StartPullRequestThreadInput } from '../../shared/pullRequests'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId } from '../../shared/threadRef'
 import { expiryPresetMs } from '../../shared/threadExpiry'
+import { cannotRunOn } from './cannotRun'
+import { groupProjects, newThreadCheckout } from './projectGroups'
 import { composerWorkspaceFor, newThreadWorktree, rememberedChoiceOf, workspacePendingKey, workspaceWithPrivate, type ComposerWorkspace } from './newThread'
 import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { findUnstartedThread, isThreadStarted } from '../../shared/threadTitle'
@@ -173,21 +175,31 @@ export async function retryOpenThread(threadId: string): Promise<void> {
  * Opens the newest empty thread with nothing typed in it, or creates one, and selects it, where the last new thread
  * was picked to run: its project (`lastNewThreadProjectId`, on this computer or another) while it is still listed, else
  * the computer picked with no project (`lastNewThreadNode`) while that computer lists its projects here. The sidebar
- * stays on its tab. A private draft is never reused for it.
+ * stays on its tab. A private draft is never reused for it. A computer that does not let this one work there any more
+ * is passed over: the project opens on another one that has it, else the chat opens here with none.
  */
 export async function createAndSelectThread(): Promise<void> {
   const store = useAppStore.getState()
   const remembered = store.lastNewThreadProjectId
-  if (remembered && store.projects.some((project) => project.id === remembered)) {
-    await createAndSelectProjectThread(remembered)
+  const last = store.projects.find((project) => project.id === remembered)
+  const project = last && cannotRunOn(last.node) ? checkoutElsewhere(last, store.projects, store.threads) : last
+  if (project) {
+    await createAndSelectProjectThread(project.id)
     return
   }
   const node = store.lastNewThreadNode
-  if (!remembered && node && store.projects.some((project) => project.node === node)) {
+  if (!remembered && node && !cannotRunOn(node) && store.projects.some((project) => project.node === node)) {
     await openRemoteNoProjectDraft(node as NodeId)
     return
   }
   await openNoProjectThread()
+}
+
+/** The checkout a new thread in the same project as `project` starts in now. */
+function checkoutElsewhere(project: Project, projects: readonly Project[], threads: readonly Thread[]): Project | undefined {
+  const { groups, groupOf } = groupProjects(projects)
+  const group = groups.find((entry) => entry.id === groupOf.get(project.id))
+  return group && newThreadCheckout(group, threads)
 }
 
 /** The New thread picker's "No project": a thread on this computer without a project, remembered for the next new thread. */
@@ -405,13 +417,16 @@ function draftCandidates(store: ReturnType<typeof useAppStore.getState>): Thread
 /**
  * Opens the newest empty draft thread of a project, or creates one there with the project's remembered choices, and
  * selects it. An empty thread is reused only while it matches those choices; otherwise a new one is made with them
- * (setting them on the old one would also make its model the profile's last-used one).
+ * (setting them on the old one would also make its model the profile's last-used one). Where the project's computer
+ * does not let this one work, it fails with the reason, as that computer would.
  */
 export async function createAndSelectProjectThread(projectId: string): Promise<void> {
   // Decided from the store as it is now, with nothing awaited first.
   const store = useAppStore.getState()
-  store.setLastNewThreadProjectId(projectId)
   const project = store.projects.find((entry) => entry.id === projectId)
+  const why = cannotRunOn(project?.node)
+  if (why) throw Object.assign(new Error(why.reason), { details: { node: project?.node, reason: 'read_only' } })
+  store.setLastNewThreadProjectId(projectId)
   store.setLastNewThreadNode(project?.node ?? null)
   if (project?.node) return openRemoteProjectDraft(projectId, project.node as NodeId)
   const empty = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly), projectId)
@@ -421,7 +436,12 @@ export async function createAndSelectProjectThread(projectId: string): Promise<v
   const followsProfilePermissions = project?.threadDefaults?.permissionMode === null
   if (empty && !followsProfileModel && (!followsProfilePermissions || !empty.permissionMode) &&
       (!followsProfileCheckout || empty.worktreeEnabled === store.newThreadWorktree) &&
-      matchesRememberedChoices(empty, remembered)) return selectThread(empty.id)
+      matchesRememberedChoices(empty, remembered)) {
+    // An empty thread whose new chat was set to run on a computer that no longer lets this one work there runs here again.
+    if (cannotRunOn(store.composerWorkspaceDrafts[empty.id]?.node))
+      store.setComposerWorkspaceDraft(empty.id, { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) })
+    return selectThread(empty.id)
+  }
   await openComposerDraft(
     { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) },
     () => window.mousse.threads.create(undefined, projectId, { rememberedChoices: true })

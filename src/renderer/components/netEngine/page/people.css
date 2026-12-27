@@ -182,6 +182,16 @@
   list-style: none;
 }
 
+.dp .pp-id:has(+ .pp) {
+  margin-bottom: 5px;
+}
+
+/* The mark says it: its devices begin right beside it. */
+.pp-id .pp-who {
+  width: auto;
+  padding: 0 7px;
+}
+
 .pp > li + li {
   border-top: 1px solid var(--ui-line);
 }
@@ -294,20 +304,12 @@ button.pp-who:hover {
   right: 14px;
 }
 
+.dp-pop .pp-place {
+  padding: 0;
+}
+
 .pp-panel .dp-text {
   margin-left: 4px;
-}
-
-.pp-move {
-  position: relative;
-}
-
-.pp-move .dp-pop {
-  width: min(372px, 84cqi);
-}
-
-.pp-move .pp-place {
-  padding: 0;
 }
 
 @container devices (max-width: 560px) {

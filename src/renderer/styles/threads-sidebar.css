@@ -247,6 +247,14 @@
   color: var(--text-primary);
 }
 
+/* Greyed out where no thread can start; its tooltip says why. */
+.app .threads-sidebar-icon-btn[aria-disabled='true'],
+.app .threads-sidebar-icon-btn[aria-disabled='true']:hover {
+  background: transparent;
+  color: color-mix(in srgb, var(--ui-faint) 50%, transparent);
+  cursor: default;
+}
+
 .threads-sidebar-section-archived {
   margin-top: 12px;
 }

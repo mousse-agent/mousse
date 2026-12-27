@@ -8,6 +8,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { NodeId } from '../../src/shared/net'
+import type { Level } from '../../src/shared/people'
 import type { Project, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -31,6 +33,7 @@ const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSi
 const { TitleBar } = await import('../../src/renderer/components/TitleBar')
 const { ToastHost, TOAST_MS, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { NO_COMPUTERS, useComputersStore } = await import('../../src/renderer/lib/computers')
 const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
 const { archiveTime } = await import('../../src/renderer/lib/archiveBlockers')
 const { takePendingSettingsProject, takePendingSettingsRequest } = await import('../../src/renderer/lib/settingsNavigation')
@@ -91,6 +94,7 @@ function setStore(patch: Partial<ReturnType<typeof useAppStore.getState>>) {
 afterEach(() => {
   useSidebarOpenStore.setState({ groups: new Set(), archived: false })
   act(() => root.unmount())
+  useComputersStore.setState(NO_COMPUTERS)
   host.remove()
   act(() => dismissToast())
   document.body.innerHTML = ''
@@ -572,6 +576,33 @@ describe('Project settings → Checkouts', () => {
     click(toastButton('retry'))
     await flush()
     expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith(checkout.id)
+  })
+
+  // Reading its threads is not affected; the reason is the one Run on gives.
+  it.each<[string, Level[], boolean]>([
+    ['lets this one only read', ['read'], true],
+    ['gives this one nothing', ['off'], true],
+    ['lets this one work', ['full'], false],
+    ['lets this one only read, beside one it may work on', ['read', 'full'], false]
+  ])('greys New thread out where a computer %s', async (_name, levels, refused) => {
+    const node = (index: number) => `nod_${index}` as NodeId
+    show([])
+    act(() => {
+      useAppStore.setState({ projects: levels.map((_, index) => ({ ...project(`${node(index)}:p1`, 'Mousse'), node: node(index), order: index, checkoutOf: 'same' })) })
+      useComputersStore.setState({ loaded: true, routed: true, devices: levels.map((level, index) => ({ node: node(index), name: `Computer ${index}`, state: 'open', kind: 'computer', there: { kind: 'level', level, isMe: false, raise: [], ask: { state: 'none' } } }) as never) })
+    })
+    const plus = host.querySelector<HTMLElement>('[aria-label="New thread in Mousse"]')!
+    const entry = () => menuItem('New thread')
+    act(() => { projectToggle().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 40 })) })
+    for (const control of [plus, entry()]) {
+      expect(control.getAttribute('aria-disabled')).toBe(refused ? 'true' : null)
+      if (refused) expect(control.title).toContain('Computer 0')
+      click(control)
+    }
+    await flush()
+    // The menu closes on the press that starts one.
+    expect(actions.createAndSelectProjectThread.mock.calls).toEqual(refused ? [] : [[`${node(levels.length - 1)}:p1`], [`${node(levels.length - 1)}:p1`]])
+    expect(toast()).toBeNull()
   })
 
   it('retries the same checkout after a newer chat starts in another checkout', async () => {

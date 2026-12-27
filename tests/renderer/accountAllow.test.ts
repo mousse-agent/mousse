@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 /**
- * A phone on the Mousse ID that waits for a yes, wherever the window is: it is let in only with an answer to whose it
- * is, here and on the computers left ticked. And the switch in the Mousse ID window that lets one yes count everywhere.
+ * A phone on the Mousse ID that waits for a yes, wherever the window is: it is let in as the owner's with one press, here
+ * and on the computers left ticked, and never without one. And the switch in the Mousse ID window that lets one yes count everywhere.
  */
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NetEngineAccount, NetEngineAccountApproval, NetEngineStatus } from '../../src/shared/netEngine/local'
-import { button, click, daemon, mount, text, unmount, whose } from './devicesHarness'
+import { button, click, daemon, mount, text, unmount } from './devicesHarness'
 
 const toasts = vi.hoisted(() => [] as Array<{ message?: string; action?: { label: string } }>)
 vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
@@ -51,13 +51,13 @@ const answers = () => page.called('netEngine.account.answer')
 afterEach(unmount)
 
 describe('a phone on the Mousse ID', () => {
-  it('goes in only with whose it is', async () => {
+  it('goes in as mine with one yes, and nobody is asked whose it is', async () => {
     await open({ approvals: [CARD] })
     expect(text()).toContain('a1b2 c3d4')
-    expect(button('Allow')?.disabled).toBe(true)
-    await whose({ name: 'Ravi', level: 'Full' })
+    expect(text()).not.toContain('Whose is it?')
+    expect(answers()).toEqual([])
     await click(button('Allow'))
-    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', whose: { name: 'Ravi', level: 'full' } }])
+    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', whose: 'me' }])
   })
 
   it('a no blocks it, and can be taken back', async () => {
@@ -71,9 +71,9 @@ describe('a phone on the Mousse ID', () => {
     await open({ approvals: [CARD] })
     await click(button('Close'))
     expect(answers()).toEqual([])
-    expect(text()).not.toContain('Whose is it?')
+    expect(button('Allow')).toBeUndefined()
     await page.change({ approvals: [{ ...CARD, opened: 2 }] })
-    expect(text()).toContain('Whose is it?')
+    expect(button('Allow')).toBeTruthy()
   })
 })
 
@@ -83,7 +83,6 @@ describe('Also allow on (account trust §16)', () => {
   const boxes = () => [...document.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')]
   beforeEach(async () => {
     await open({ approvals: [CARD] }, { state: 'active', phones: [], computers: [STUDIO, LAPTOP] })
-    await whose('Mine')
   })
 
   it('names every ticked computer, and none unticked', async () => {

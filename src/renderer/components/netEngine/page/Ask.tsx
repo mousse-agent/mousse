@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ME } from '../../../../shared/accessByPerson'
 import type { NetEngineStatus } from '../../../../shared/netEngine/local'
 import type { PeopleView } from '../../../../shared/people'
 import { isMe, LEVEL_WORDS, levelWords, personOf } from '../../../lib/people'
@@ -21,7 +22,8 @@ export const askTitle = (ask: DeviceAsk, people: PeopleView | undefined): string
 
 /**
  * A device that waits for a yes, with the question whose it is and the two answers: in Settings, Devices and in the
- * window over the app. Somebody who is here already and asks for more is only asked about the level.
+ * window over the app. One on the Mousse ID is the owner's, which nobody has to say. Somebody who is here already and asks
+ * for more is only asked about the level.
  */
 export function AskBox({
   ask,
@@ -53,7 +55,8 @@ export function AskBox({
   const more = known && !isMe(known.id) ? known : undefined
   const computers = ask.kind === 'account' ? (status?.account?.computers ?? []) : []
   const change = more && levelAnswer(level)
-  const given = more ? change : asked.whose ? { whose: asked.whose } : undefined
+  const whose = ask.kind === 'account' ? ME : asked.whose
+  const given = more ? change : whose ? { whose } : undefined
   const answer = async (yes: AskAnswer) => {
     setBusy(true)
     setError('')
@@ -101,7 +104,7 @@ export function AskBox({
           <LevelQuestion value={level} tickable={people!.tickable} disabled={busy} onChange={setLevel} />
         </div>
       ) : (
-        asked.question
+        ask.kind !== 'account' && asked.question
       )}
       {computers.length > 0 && (
         <fieldset className="ask-also">

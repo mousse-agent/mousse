@@ -1,11 +1,12 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { useState } from 'react'
+import { ME } from '../../../../shared/accessByPerson'
 import type { PeopleView, PersonDevice, PersonRow, Whose } from '../../../../shared/people'
 import { askPeople, isMe, LEVEL_WORDS, levelWords, personOf, useEnds } from '../../../lib/people'
 import { ChevronDown } from '../../../lib/icons'
 import { errorText } from '../../devices/useDaemonCall'
 import { Segmented } from '../../settings/SettingsRow'
 import { showToast } from '../../ui/Toast'
-import { DeviceIcon } from './marks'
+import { DeviceIcon, MousseMark } from './marks'
 import { usePage } from './pageApi'
 import type { Tone } from './pairState'
 import { Dot } from './parts'
@@ -20,21 +21,23 @@ export interface PillState {
   status: string
 }
 
-/** What is open on the page: a person's own part, or a device. */
-export type Opened = { person: string } | { device: string }
-export const isOpen = (opened: Opened | undefined, device: string): boolean => !!opened && 'device' in opened && opened.device === device
-
-interface ListProps {
-  opened: Opened | undefined
-  onOpen: (opened: Opened | undefined) => void
-  pill: (device: PersonDevice) => PillState
-  /** The device that is open, face to face with the page's computer. */
-  duo?: ReactNode
+/** What is open on the page: a device, and a person's own part besides. */
+export interface Opened {
+  device?: string
+  person?: string
 }
 
-function DevicePill({ device, opened, onOpen, pill }: Omit<ListProps, 'duo'> & { device: PersonDevice }) {
+interface ListProps {
+  opened: Opened
+  onOpen: (opened: Opened) => void
+  pill: (device: PersonDevice) => PillState
+  /** On the owner's Mousse ID. */
+  onAccount: (device: PersonDevice) => boolean
+}
+
+function DevicePill({ device, opened, onOpen, pill }: ListProps & { device: PersonDevice }) {
   const { tone, status } = pill(device)
-  const on = isOpen(opened, device.device)
+  const on = opened.device === device.device
   return (
     <button
       type="button"
@@ -42,7 +45,7 @@ function DevicePill({ device, opened, onOpen, pill }: Omit<ListProps, 'duo'> & {
       aria-pressed={on}
       title={`${device.name}: ${status}`}
       data-device-node={device.device}
-      onClick={() => onOpen(on ? undefined : { device: device.device })}
+      onClick={() => onOpen({ ...opened, device: device.device })}
     >
       <DeviceIcon phone={device.kind === 'phone'} />
       <span>{device.name}</span>
@@ -51,63 +54,82 @@ function DevicePill({ device, opened, onOpen, pill }: Omit<ListProps, 'duo'> & {
   )
 }
 
-/** Mine, then each person as one row with their devices. What is open shows under its row: a device between two parts of the list. */
+/** One row of devices: whose they are, or the Mousse ID's mark, and what opens under it. */
+function Row({ person, devices, mark, plain, ...list }: ListProps & {
+  person: PersonRow
+  devices: readonly PersonDevice[]
+  /** The row of the Mousse ID. */
+  mark?: boolean
+  /** The person's part opens at another row. */
+  plain?: boolean
+}) {
+  const { place, people } = usePage()
+  const { opened, onOpen } = list
+  const me = isMe(person.id)
+  const open = !plain && opened.person === person.id
+  const name = me ? place.mine : person.name
+  const words = levelWords(person, people?.tickable ?? [])
+  const who = mark ? (
+    <MousseMark size={18} />
+  ) : (
+    <span>
+      <b>{name}</b>
+      {!me && <small title={words}>{words}</small>}
+    </span>
+  )
+  const its = place.node && place.mine !== 'Mine' ? 'its owner’s' : 'your'
+  const title = me ? `${mark ? 'On the Mousse ID: what' : 'What'} ${its} devices did ${place.at}` : `${name}: level, projects and what they did ${place.at}`
+  return (
+    <li className={person.level === 'off' ? 'off' : undefined}>
+      <div className="pp-row">
+        {!plain ? (
+          <button type="button" className="pp-who" aria-expanded={open} title={open ? undefined : title} aria-label={mark ? title : undefined} onClick={() => onOpen({ ...opened, person: open ? undefined : person.id })}>
+            {who}
+            {!mark && <ChevronDown size={13} aria-hidden="true" />}
+          </button>
+        ) : (
+          <span className="pp-who" title={mark ? 'On the Mousse ID' : undefined}>
+            {who}
+          </span>
+        )}
+        <div className="dp-pills">
+          {devices.map((device) => (
+            <DevicePill key={device.device} device={device} {...list} />
+          ))}
+        </div>
+      </div>
+      {open && <PersonPanel key={person.id} person={person} />}
+    </li>
+  )
+}
+
+/** My devices on the Mousse ID in a row of their own, then my others, then each person as one row with theirs. */
 export function PeopleList({ people, ...list }: ListProps & { people: readonly PersonRow[] }) {
-  const { place, people: view } = usePage()
-  const { opened, onOpen, duo } = list
-  const at = opened && 'device' in opened ? people.findIndex((person) => person.devices.some(({ device }) => device === opened.device)) : -1
-  const parts = at < 0 || !duo ? [people] : [people.slice(0, at + 1), people.slice(at + 1)]
+  const mine = people.find(({ id }) => isMe(id))
+  const account = mine?.devices.filter(list.onAccount) ?? []
+  const rows = people
+    .map((person) => ({ person, devices: person === mine ? person.devices.filter((device) => !account.includes(device)) : person.devices }))
+    .filter(({ devices }) => devices.length)
   return (
     <>
-      {parts.map((rows, index) => (
-        <Fragment key={index}>
-          {index === 1 && duo}
-          {rows.length > 0 && (
-            <ul className="pp" aria-label={index ? 'More people' : 'People'}>
-              {rows.map((person) => {
-                const open = !!opened && 'person' in opened && opened.person === person.id
-                const name = isMe(person.id) ? place.mine : person.name
-                const words = levelWords(person, view?.tickable ?? [])
-                const did = isMe(person.id) ? `What ${place.node && place.mine !== 'Mine' ? 'its owner’s' : 'your'} devices did ${place.at}` : `${name}: level, projects and what they did ${place.at}`
-                const who = (
-                  <span>
-                    <b>{name}</b>
-                    {!isMe(person.id) && <small title={words}>{words}</small>}
-                  </span>
-                )
-                return (
-                  <li key={person.id} className={person.level === 'off' ? 'off' : undefined}>
-                    <div className="pp-row">
-                      <button
-                        type="button"
-                        className="pp-who"
-                        aria-expanded={open}
-                        title={open ? undefined : did}
-                        onClick={() => onOpen(open ? undefined : { person: person.id })}
-                      >
-                        {who}
-                        <ChevronDown size={13} aria-hidden="true" />
-                      </button>
-                      <div className="dp-pills">
-                        {person.devices.map((device) => (
-                          <DevicePill key={device.device} device={device} {...list} />
-                        ))}
-                      </div>
-                    </div>
-                    {open && <PersonPanel key={person.id} person={person} />}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </Fragment>
-      ))}
+      {mine && account.length > 0 && (
+        <ul className="pp pp-id" aria-label="On the Mousse ID">
+          <Row person={mine} devices={account} mark {...list} />
+        </ul>
+      )}
+      {rows.length > 0 && (
+        <ul className="pp" aria-label="People">
+          {rows.map(({ person, devices }) => (
+            <Row key={person.id} person={person} devices={devices} plain={person === mine && account.length > 0} {...list} />
+          ))}
+        </ul>
+      )}
     </>
   )
 }
 
 /** Devices the list of people doesn't know. */
-export const LostDevices = ({ devices, ...list }: Omit<ListProps, 'duo'> & { devices: readonly PersonDevice[] }) => (
+export const LostDevices = ({ devices, ...list }: ListProps & { devices: readonly PersonDevice[] }) => (
   <ul className="pp" aria-label="Devices">
     <li>
       <div className="pp-row">
@@ -121,11 +143,14 @@ export const LostDevices = ({ devices, ...list }: Omit<ListProps, 'duo'> & { dev
   </ul>
 )
 
+/** The answer there is already. */
+const answered = ({ id, name }: PersonRow): WhoseDraft => (isMe(id) ? { side: 'mine', name: '' } : { side: 'theirs', name })
+
 /** Whose a device is, asked and saved, with what the answer ends. */
 export function PlaceBox({
   device,
   current,
-  first = NOT_ANSWERED,
+  first = current ? answered(current) : NOT_ANSWERED,
   firstLine = true,
   onClose
 }: {
@@ -217,10 +242,11 @@ async function placeDevice(
 }
 
 /**
- * Devices nobody has placed yet, each with what it may do for now: one press for mine, the rest of the question under
- * the row for somebody else's. It can be left and finished later.
+ * Devices nobody has placed yet, each with what it may do for now. One on the Mousse ID is the owner's, so it only waits
+ * for a yes. Any other is asked about: one press for mine, the rest of the question under the row for somebody else's.
+ * It can be left and finished later.
  */
-export function WhoseAreThese({ duo, ...list }: ListProps) {
+export function WhoseAreThese(list: ListProps) {
   const { people, place: { node }, reload } = usePage()
   const [asking, setAsking] = useState<string>()
   const [busy, setBusy] = useState<string>()
@@ -228,45 +254,53 @@ export function WhoseAreThese({ duo, ...list }: ListProps) {
   const mine = async (device: PersonDevice) => {
     setBusy(device.device)
     setAsking(undefined)
-    const failed = await placeDevice(device, 'me', { node, people, reload })
+    const failed = await placeDevice(device, ME, { node, people, reload })
     setBusy(undefined)
     if (failed) showToast({ key: 'devices-change', tone: 'error', message: failed })
     reload()
   }
-  return (
-    <section aria-label="Whose are these?">
-      <h3 className="pp-head">Whose are these?</h3>
-      <ul className="pp">
-        {people.unplaced.map((device) => (
-          <li key={device.device}>
-            <div className="pp-row">
-              <div className="pp-new">
-                <DevicePill device={device} {...list} />
-                <small className="who-muted">
-                  {platformWord(device.platform) && <span>{platformWord(device.platform)} · </span>}
-                  {LEVEL_WORDS[device.level]} for now
-                </small>
+  return [true, false].map((account) => {
+    const devices = people.unplaced.filter((device) => list.onAccount(device) === account)
+    if (!devices.length) return null
+    const title = account ? 'New on the Mousse ID' : 'Whose are these?'
+    return (
+      <section key={title} aria-label={title}>
+        <h3 className="pp-head">{title}</h3>
+        <ul className="pp">
+          {devices.map((device) => (
+            <li key={device.device} data-mousse-decision="">
+              <div className="pp-row">
+                <div className="pp-new">
+                  <DevicePill device={device} {...list} />
+                  <small className="who-muted">
+                    {platformWord(device.platform) && <span>{platformWord(device.platform)} · </span>}
+                    {LEVEL_WORDS[device.level]} for now
+                  </small>
+                </div>
+                {!people.mayChange ? null : account ? (
+                  <button type="button" className="settings-btn" disabled={!!busy} onClick={() => void mine(device)}>
+                    Allow
+                  </button>
+                ) : (
+                  <Segmented<'mine' | 'theirs' | ''>
+                    ariaLabel={`Whose is ${device.name}?`}
+                    value={asking === device.device ? 'theirs' : ''}
+                    options={[
+                      { value: 'mine', label: 'Mine' },
+                      { value: 'theirs', label: 'Someone else’s' }
+                    ]}
+                    disabled={!!busy}
+                    onChange={(side) => (side === 'mine' ? void mine(device) : setAsking(device.device))}
+                  />
+                )}
               </div>
-              {people.mayChange && (
-                <Segmented<'mine' | 'theirs' | ''>
-                  ariaLabel={`Whose is ${device.name}?`}
-                  value={asking === device.device ? 'theirs' : ''}
-                  options={[
-                    { value: 'mine', label: 'Mine' },
-                    { value: 'theirs', label: 'Someone else’s' }
-                  ]}
-                  disabled={!!busy}
-                  onChange={(side) => (side === 'mine' ? void mine(device) : setAsking(device.device))}
-                />
+              {asking === device.device && (
+                <PlaceBox device={device} first={{ ...NOT_ANSWERED, side: 'theirs' }} firstLine={false} onClose={() => setAsking(undefined)} />
               )}
-            </div>
-            {asking === device.device && (
-              <PlaceBox device={device} first={{ ...NOT_ANSWERED, side: 'theirs' }} firstLine={false} onClose={() => setAsking(undefined)} />
-            )}
-          </li>
-        ))}
-      </ul>
-      {duo}
-    </section>
-  )
+            </li>
+          ))}
+        </ul>
+      </section>
+    )
+  })
 }

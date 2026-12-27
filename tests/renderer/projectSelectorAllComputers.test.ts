@@ -13,6 +13,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerProjectList } from '../../src/shared/bridge/computerProjects'
+import type { Level } from '../../src/shared/people'
 import type { MousseSettings } from '../../src/shared/settings'
 import type { Project, Thread } from '../../src/shared/types'
 import type { ComposerWorkspace } from '../../src/renderer/lib/newThread'
@@ -35,7 +36,10 @@ const { groupProjects } = await import('../../src/renderer/lib/projectGroups')
 const { newThreadPlace, workspaceInProject } = await import('../../src/renderer/lib/projectPlace')
 const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
 const { DeviceSection } = await import('../../src/renderer/components/sideCard/DeviceSection')
+const { ActionsSection } = await import('../../src/renderer/components/sideCard/ActionsSection')
+const { useQuickActionsStore } = await import('../../src/renderer/stores/quickActionsStore')
 const { NewThreadPicker } = await import('../../src/renderer/components/NewThreadPicker')
+const { createAndSelectProjectThread, createAndSelectThread } = await import('../../src/renderer/lib/threadActions')
 
 const MINI = 'nod_0123456789abcdefghjkmnpqrs'
 /** A third computer, with no projects. */
@@ -146,7 +150,7 @@ const settle = async () => { for (let i = 0; i < 12; i++) await act(async () => 
 const DRAFT = 'draft-1'
 const READY: ComputerProjectList = { node: MINI, kind: 'ready', revision: 1, live: true }
 
-function setUp(workspace: ComposerWorkspace, options: { projects?: Project[]; list?: ComputerProjectList; online?: boolean; removed?: boolean } = {}): void {
+function setUp(workspace: ComposerWorkspace, options: { projects?: Project[]; list?: ComputerProjectList; online?: boolean; removed?: boolean; level?: Level } = {}): void {
   const online = options.online ?? true
   const draft: Thread = { id: DRAFT, name: 'New thread', createdAt: now, updatedAt: now, order: 0 }
   useAppStore.setState({
@@ -156,7 +160,7 @@ function setUp(workspace: ComposerWorkspace, options: { projects?: Project[]; li
     composerWorkspaceDrafts: { [DRAFT]: workspace }
   } as never)
   const computer = (node: string, name: string, online: boolean) => ({ node, name, caps: ['read', 'chat', 'write'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: online ? 'open' : 'closed' })
-  useComputersStore.setState({ loaded: true, routed: true, byNode: { [MINI]: { node: MINI, name: 'Mac mini', online }, [TOWER]: { node: TOWER, name: 'Tower', online: true } }, devices: [...(options.removed ? [] : [computer(MINI, 'Mac mini', online)]), computer(TOWER, 'Tower', true)] } as never)
+  useComputersStore.setState({ loaded: true, routed: true, byNode: { [MINI]: { node: MINI, name: 'Mac mini', online }, [TOWER]: { node: TOWER, name: 'Tower', online: true } }, devices: [...(options.removed ? [] : [{ ...computer(MINI, 'Mac mini', online), ...(options.level ? { there: { kind: 'level', level: options.level, isMe: false, raise: ['full'], ask: { state: 'none' } } } : {}) }]), computer(TOWER, 'Tower', true)] } as never)
   useProviderSnapshotsStore.setState({ scopes: {} })
   useComputerProjectsStore.setState({ service: 'unknown', lists: {}, byNode: {}, retrying: {} })
   takeComputerProjects([options.list ?? READY, { ...READY, node: TOWER }])
@@ -457,4 +461,127 @@ describe('the New thread picker', () => {
     await mountPicker({ projects: [web], list: { node: MINI, kind: 'failed', revision: 1, failure: 'error' } })
     expect(document.querySelector('[role="dialog"]')!.textContent).toContain('Couldn’t read Mac mini’s projects')
   })
+})
+
+describe('a computer this one may not work on', () => {
+  const WORDS: Record<'read' | 'off', [note: string, reason: string]> = {
+    read: ['Read-only', 'This computer is Read-only on Mac mini'],
+    off: ['No access', 'Mac mini hasn’t given this computer access']
+  }
+  const composer = () => document.querySelector<HTMLTextAreaElement>('textarea')
+  const notice = () => document.querySelector('.cannot-write')?.textContent ?? ''
+  const here = { projectId: 'web', worktreeEnabled: false }
+  const there = { projectId: infra.id, node: MINI as never, worktreeEnabled: false }
+
+  describe.each(['read', 'off'] as const)('at %s', (level) => {
+    const [note, reason] = WORDS[level]
+
+    it('is no choice in the project menu, which says why', async () => {
+      await mountChat(here, { level })
+      await openMenu()
+      expect(menuRow(infra.id).textContent).toBe(`infra${note}`)
+      expect(menuRow(infra.id).title).toBe(reason)
+      await act(async () => menuRow(infra.id).click())
+      expect(draft().projectId).toBe('web')
+      // A project this computer has too stays one to pick.
+      expect(menuRow('web').getAttribute('aria-disabled')).toBeNull()
+    }, 60_000)
+
+    it('starts nothing from the New thread picker', async () => {
+      setUp(here, { level })
+      await act(async () => root.render(createElement(NewThreadPicker, { open: true, onClose: () => {} })))
+      const card = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((element) => element.textContent?.includes('infra'))!
+      expect(card.getAttribute('aria-disabled')).toBe('true')
+      expect(card.textContent).toContain(note)
+      expect(card.title).toBe(reason)
+      await act(async () => card.click())
+      expect(draft()).toEqual(here)
+    }, 60_000)
+
+    it('refuses a start by its project’s name, in the same words', async () => {
+      setUp(here, { level })
+      await expect(createAndSelectProjectThread(infra.id)).rejects.toThrow(reason)
+      expect(draft()).toEqual(here)
+      expect(useAppStore.getState().lastNewThreadProjectId).toBeNull()
+    })
+
+    it.each<[string, Partial<ReturnType<typeof useAppStore.getState>>, string | undefined]>([
+      ['its project', { lastNewThreadProjectId: infra.id }, undefined],
+      ['a project this computer has too', { lastNewThreadProjectId: miniWeb.id }, 'web'],
+      ['the computer alone', { lastNewThreadProjectId: null, lastNewThreadNode: MINI }, undefined]
+    ])('is not where the next new thread opens after %s was used last', async (_name, last, projectId) => {
+      setUp(here, { level })
+      useAppStore.setState({ activeThreadId: null, threads: [], ...last })
+      void createAndSelectThread()
+      await settle()
+      expect(useAppStore.getState().composerWorkspaceDrafts.__blank__).toMatchObject({ worktreeEnabled: expect.any(Boolean) })
+      expect(useAppStore.getState().composerWorkspaceDrafts.__blank__?.node).toBeUndefined()
+      expect(useAppStore.getState().composerWorkspaceDrafts.__blank__?.projectId).toBe(projectId)
+    }, 60_000)
+
+    it('is not where an empty thread set to run there opens again', async () => {
+      setUp({ projectId: miniWeb.id, node: MINI as never, worktreeEnabled: false }, { level })
+      useAppStore.setState((state) => ({ threads: state.threads.map((thread) => ({ ...thread, projectId: 'web' })), activeThreadId: null, lastNewThreadProjectId: miniWeb.id }))
+      void createAndSelectThread()
+      await settle()
+      expect(useAppStore.getState().openingThreadId ?? useAppStore.getState().activeThreadId).toBe(DRAFT)
+      expect(created).toEqual([])
+      expect(draft()).toEqual({ projectId: 'web', worktreeEnabled: expect.any(Boolean) })
+    }, 60_000)
+
+    it('shows why, and no message box, in a new chat already set to run there', async () => {
+      await mountChat(there, { level })
+      useAppStore.getState().setComposerDraft(DRAFT, 'typed before')
+      await settle()
+      expect(composer()).toBeNull()
+      expect(notice()).toContain(reason)
+      // Nothing is made there for the words that wait.
+      expect(created).toEqual([])
+      // Another computer is one pick away, and the one it is set to has no tick: it can't be picked.
+      expect(labelled('Run on').disabled).toBe(false)
+      await act(async () => labelled('Run on').click())
+      const row = document.querySelector<HTMLElement>(`[role="menu"] [data-node="${MINI}"]`)!
+      expect(row.textContent).toBe(`Mac mini${note}`)
+      expect(row.querySelector('.composer-workspace-menu-check')).toBeNull()
+      expect(row.getAttribute('role')).toBe('menuitem')
+      expect(labelled('Project').disabled).toBe(false)
+    }, 60_000)
+
+    it('greys the side card’s actions that would send there, and says why', async () => {
+      setUp(there, { level })
+      const action = (id: string, kind: string) => ({ id, label: id, kind, payload: 'go', createdAt: now, updatedAt: now })
+      useQuickActionsStore.setState({ profileId: 'prf_test', runs: {}, actions: [action('here', 'send-current'), action('new', 'send-new-chat'), action('command', 'bash')] } as never)
+      await act(async () => root.render(createElement(ActionsSection, { threadId: DRAFT, projectId: null } as never)))
+      const rows = [...document.querySelectorAll<HTMLButtonElement>('.side-card-action-run')]
+      // A command from a new chat runs in a terminal here.
+      expect(rows.map((row) => [row.getAttribute('aria-disabled'), row.title])).toEqual([['true', reason], ['true', reason], [null, 'command — Run command']])
+      await act(async () => rows[0]!.click())
+      expect(useQuickActionsStore.getState().runs).toEqual({})
+    }, 60_000)
+
+    it('shows why, and no message box, in its threads, which can still be read', async () => {
+      const thread = { ...started(`${MINI}:t1`, infra.id, now), node: MINI }
+      setUp(here, { level })
+      useAppStore.setState({ activeThreadId: thread.id, threads: [thread], messages: [{ id: 'm1', role: 'user', content: 'First', timestamp: now }] } as never)
+      await act(async () => root.render(createElement(OrchestratorChat)))
+      await settle()
+      expect(composer()).toBeNull()
+      expect(notice()).toContain(reason)
+      // It opens again without a reload.
+      await act(async () => useComputersStore.setState((state) => ({
+        devices: state.devices.map((device) => ({ ...device, there: { kind: 'level', level: 'full', isMe: false, raise: [], ask: { state: 'none' } } as never }))
+      })))
+      await settle()
+      expect(composer()!.disabled).toBe(false)
+      expect(notice()).toBe('')
+    }, 60_000)
+  })
+
+  it('changes nothing at Full', async () => {
+    await mountChat(there, { level: 'full' })
+    expect(composer()!.disabled).toBe(false)
+    expect(notice()).toBe('')
+    await openMenu()
+    expect(menuRow(infra.id).getAttribute('aria-disabled')).toBeNull()
+  }, 60_000)
 })
