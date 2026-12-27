@@ -50,7 +50,7 @@ The report says how each step was seen:
 
 | | Real, through the built app | Not real |
 |---|---|---|
-| Desktop app | Mina sets a name, turns on networking, signs in, makes the Group, invites, compares Jo's code and lets Jo in, all in the window. The app's own networking helper asks the stand-in for every pass, and its own Groups client connects to the server, writes and reads. After the server's restart it gets a new pass, as each is for one start of the server, and connects by itself | The person's approval of the sign-in on the website |
+| Desktop app | Mina sets a name, turns on networking, signs in, makes the Group, invites, compares Jo's code and lets Jo in, all in the window. The app's own networking helper asks the stand-in for every pass, and its own Groups client connects to the server, writes and reads. After the server's restart it gets a new pass, as each is for one start of the server, and connects by itself | The person's approval of the sign-in on the website. The bench approves only the code that this app's own state says it waits for |
 | Phone app | Jo signs in on the screen. The app makes its key, lists the Group, asks for a pass and is given one. Then its Groups client refuses the server's address, so that pass is never used | The same approval. The bench also sets the address of the stand-in in the app's storage, as the app's own setting takes `https` addresses only |
 | Jo's native client, Mina's second device | Joining, writing and reading on the managed server, and a restart as a new process. No app is involved | The bench gets their passes from the stand-in, as an app would |
 

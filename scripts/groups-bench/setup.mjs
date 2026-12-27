@@ -110,11 +110,7 @@ export async function managedGroup({ up, step, needs, place, fault, started, con
     await desktop.giveName('Mina')
   })
   await step('Mina signs in and makes the Group in the app', 'desktop screen', async () => {
-    link = await desktop.makeHostedGroup(GROUP, async () => {
-      // The desktop opens the website with the code in its address, and shows none itself.
-      const [code] = await until('the desktop asks to sign in', 30_000, () => (plus.waiting().length ? plus.waiting() : undefined))
-      plus.approve({ person: 'Mina', device: 'desktop app', code })
-    })
+    link = await desktop.makeHostedGroup(GROUP, (code) => plus.approve({ person: 'Mina', device: 'desktop app', code }))
     const space = (await plus.group()).id.toString('hex')
     group = { group: space, general: readGeneral(server.data, space) }
     devices.desktop = newDevice()

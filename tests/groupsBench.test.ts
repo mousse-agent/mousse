@@ -11,7 +11,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { disagreeing, withBuilds } from '../scripts/groups-bench/builds.mjs'
+import { cargo, disagreeing, withBuilds } from '../scripts/groups-bench/builds.mjs'
 import { decodeCbor, encodeCbor, signedBy, signRecord } from '../scripts/groups-bench/cbor.mjs'
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { NativeDevice } from '../scripts/groups-bench/device.mjs'
@@ -725,6 +725,23 @@ describe('the result', () => {
   })
 })
 
+it.runIf(onLinux).each([[undefined], ['x86_64-unknown-linux-gnu'], ['aarch64-unknown-linux-gnu']])('a program built with CARGO_BUILD_TARGET=%s is the one that was just built', async (preset) => {
+  const folder = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+  // A made-up cargo that puts what it builds where the real one does: under the target, if any is named to it.
+  writeFileSync(join(folder, 'cargo'), `#!/bin/sh
+target=$CARGO_BUILD_TARGET
+while [ $# -gt 0 ]; do case $1 in --target) target=$2;; --target-dir) into=$2;; -p) name=$2;; esac; shift; done
+mkdir -p "$into/$target/debug" && echo new > "$into/$target/debug/$name"
+`)
+  chmodSync(join(folder, 'cargo'), 0o700)
+  mkdirSync(join(folder, 'built/debug'), { recursive: true })
+  writeFileSync(join(folder, 'built/debug/helper'), 'old\n')
+  const env = { PATH: folder + ':/usr/bin:/bin', ...(preset && { CARGO_BUILD_TARGET: preset }) }
+  const built = await cargo('helper', { source: folder, folder: join(folder, 'built'), env, log: join(folder, 'log') })
+  expect(readFileSync(built, 'utf8')).toBe('new\n')
+})
+
 it('builds of different protocol commits do not run together', () => {
   const pinned = { spaces: 'a'.repeat(64), net: 'b'.repeat(40) }
   const same = { sources: pinned }
@@ -780,18 +797,18 @@ describe('the stand-in for Mousse Plus', () => {
     return { plus, server, ask }
   }
 
+  const newKey = () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    return { privateKey, public: publicKey.export({ type: 'spki', format: 'der' }).subarray(-65) }
+  }
+
   it('lets in the device whose code was approved, by its own key, and nobody else', async () => {
     const { plus, ask } = await parent()
-    const newKey = () => {
-      const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
-      return { privateKey, public: publicKey.export({ type: 'spki', format: 'der' }).subarray(-65) }
-    }
     const [mine, other] = [newKey(), newKey()]
     const { said: link } = await ask('/v1/link/start', encodeCbor(of({ 1: mine.public })))
     const poll = (key = mine) => ask('/v1/link/poll', signRecord(of({ 1: 'mousse-plus-link-v1', 2: link.get(1) }), key.privateKey))
     expect((await poll()).said.get(1)).toBe(0)
     expect(() => plus.approve({ person: 'Mina', device: 'desktop app', code: 'AAAA-AAAA' })).toThrow(Failed)
-    expect(plus.waiting()).toEqual([link.get(2)])
     plus.approve({ person: 'Mina', device: 'desktop app', code: link.get(2) })
     expect((await poll(other)).status).toBe(401)
     const endpoint = (await poll()).said.get(2)
@@ -804,6 +821,101 @@ describe('the stand-in for Mousse Plus', () => {
     expect((await ask('/v1/relays', undefined, bearer)).status).toBe(404)
     // What nobody signed in for is nobody's request.
     expect(plus.requests).toEqual([{ from: 'desktop app', path: '/v1/account' }, { from: 'desktop app', path: '/v1/relays' }])
+  })
+
+  describe('the sign-in of the desktop app', () => {
+    /** The real `makeHostedGroup` in a window whose app waits for `link`. Its controls do nothing. */
+    async function signIn(link: (plus: { url: string }, start: () => Promise<string>) => Promise<object | undefined>) {
+      const { plus, ask } = await parent()
+      const start = async () => (await ask('/v1/link/start', encodeCbor(of({ 1: newKey().public })))).said.get(2)
+      const home = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+      onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+      const desktop = new Desktop({ home, log: () => {}, managed: { client: 'client', helper: 'helper' } })
+      desktop.env.MOUSSE_NET_PLUS_URL = plus.url
+      const status = { on: true, plus: { link: await link(plus, start) } }
+      const window = { mousse: { platformRequest: { request: async (method: string) => (method === 'netEngine.status' ? status : undefined) } } }
+      Object.assign(desktop, { click: async () => {}, fill: async () => {}, field: async () => 'an invite link', js: (expression: string) => new Function('window', 'return ' + expression)(window) })
+      const making = desktop.makeHostedGroup('Tide bench', (code: string) => plus.approve({ person: 'Mina', device: 'desktop app', code }))
+      const approved = () => [...plus.links.values()].filter((one) => one.endpoint).map(({ code, endpoint }) => [code, endpoint.name])
+      return { plus, making, approved }
+    }
+
+    it('is the one approved, whichever others wait', async () => {
+      let mine = ''
+      const { making, approved } = await signIn(async (plus, start) => {
+        await start()
+        mine = await start()
+        await start()
+        return { userCode: mine, verifyUrl: plus.url + '/link' }
+      })
+      expect(await making).toBe('an invite link')
+      expect(approved()).toEqual([[mine, 'desktop app']])
+    })
+
+    it.each<[string, Parameters<typeof signIn>[0], string]>([
+      ['the stand-in does not know its code', async (plus, start) => (await start(), { userCode: 'BBBBBBBB', verifyUrl: plus.url + '/link' }), 'no sign-ins wait'],
+      ['it waits for one somewhere else', async (_, start) => ({ userCode: await start(), verifyUrl: 'http://127.0.0.1:1/link' }), 'not at the Plus stand-in'],
+      ['it has no code', async (plus, start) => (await start(), { userCode: '', verifyUrl: plus.url + '/link' }), 'not at the Plus stand-in']
+    ])('is approved for nobody when %s', async (_, link, problem) => {
+      const { making, approved } = await signIn(link)
+      await expect(making).rejects.toThrow(problem)
+      expect(approved()).toEqual([])
+    })
+
+    it('is approved for nobody when it does not wait, or two wait with one code', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      onTestFinished(() => void vi.useRealTimers())
+      const { plus, making, approved } = await signIn(async (_, start) => (await start(), undefined))
+      const failed = expect(making).rejects.toThrow('the desktop app waits for its sign-in: not within 30 s')
+      await vi.advanceTimersByTimeAsync(31_000)
+      await failed
+      const [[id, one]] = plus.links
+      plus.links.set(id + 'another', { ...one })
+      expect(() => plus.approve({ person: 'Mina', device: 'desktop app', code: one.code })).toThrow('2 sign-ins wait')
+      expect(approved()).toEqual([])
+    })
+  })
+
+  describe('a Group that is reserved', () => {
+    /** Asks for the place of one Group, over and over the same. `fails`: the call of the server that fails once. */
+    async function reserving(fails?: 'assign' | 'stage') {
+      const { plus, server } = await parent()
+      const calls: string[] = []
+      let go = () => {}
+      const held = new Promise<void>((resolve) => (go = resolve))
+      for (const name of ['assign', 'stage'] as const)
+        server[name] = async () => {
+          calls.push(name)
+          await held
+          if (name === fails && calls.filter((one) => one === name).length === 1) throw new Error('a controlled failure')
+        }
+      const mina = plus.device({ person: 'Mina', device: 'desktop app' })
+      const [creation, deviceKey] = [randomBytes(16), Buffer.alloc(65, 4)]
+      const listed = async () => (await plus.list(mina, new Map())).get(1).length
+      return { calls, go, listed, reserve: () => plus.reserve(mina, of({ 1: creation, 2: deviceKey })) }
+    }
+
+    it('is prepared once and then the same for everyone who asks, also at the same time', async () => {
+      const { calls, go, listed, reserve } = await reserving()
+      const answered = vi.fn()
+      const both = [reserve(), reserve()].map((one) => one.then((answer) => (answered(), answer)))
+      await sleep(20)
+      expect([answered.mock.calls.length, await listed()]).toEqual([0, 0])
+      go()
+      const answers = [...(await Promise.all(both)), await reserve()]
+      expect(new Set(answers.map((answer) => answer.get(1).toString('hex'))).size).toBe(1)
+      expect(answers.map((answer) => answer.get(2))).toEqual(['reserved', 'reserved', 'reserved'])
+      expect([calls, await listed()]).toEqual([['assign', 'stage'], 1])
+    })
+
+    it.each(['assign', 'stage'] as const)('is never said to be there once its "%s" has failed', async (fails) => {
+      const { go, listed, reserve } = await reserving(fails)
+      const both = Promise.allSettled([reserve(), reserve()])
+      go()
+      expect((await both).map(({ status }) => status)).toEqual(['rejected', 'rejected'])
+      await expect(reserve()).rejects.toThrow('a controlled failure')
+      expect(await listed()).toBe(0)
+    })
   })
 
   /** Mina's Group, made with her first device and not begun yet. */

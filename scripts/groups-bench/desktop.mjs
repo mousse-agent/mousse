@@ -211,8 +211,18 @@ export class Desktop {
   }
 
   /**
+   * The code of the sign-in that this app itself waits for. No window shows it, so it comes from the app's own state,
+   * which its service has from its own helper.
+   */
+  async signInCode() {
+    const link = await until('the desktop app waits for its sign-in', 30_000, async () => (await this.js(`window.mousse.platformRequest.request('netEngine.status', {}).then((status) => status.plus?.link ?? null)`)) ?? undefined)
+    if (!link.userCode || link.verifyUrl !== this.env.MOUSSE_NET_PLUS_URL + '/link') throw new Failed('the desktop app waits for a sign-in that is not at the Plus stand-in')
+    return link.userCode
+  }
+
+  /**
    * Makes a Group on Mousse's own server through the app's dialogs, signing in on the way: `approve` is what the person
-   * does with the waiting sign-in on the website. Gives the invite link that the app then shows.
+   * does on the website with the code of this app's sign-in. Gives the invite link that the app then shows.
    */
   async makeHostedGroup(name, approve) {
     await this.click('Create or Join')
@@ -222,7 +232,7 @@ export class Desktop {
     await this.fill('Group name', name)
     await this.click('Create Group')
     await this.click('Continue in browser')
-    await approve()
+    await approve(await this.signInCode())
     const link = await until('the desktop shows an invite link', 60_000, async () => (await this.field('Invite link')) || undefined)
     await this.click('Done')
     return link

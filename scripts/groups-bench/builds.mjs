@@ -164,14 +164,22 @@ async function desktop({ env, log }) {
   return { ...(await revision(root)), sources: await sourcesIn(join(client, 'source')) }
 }
 
+const TARGET = 'x86_64-unknown-linux-gnu'
+/**
+ * Builds the program `name` of the workspace `source` and gives where it is. The target is always named, so that this
+ * place does not depend on the caller's Cargo settings (`CARGO_BUILD_TARGET`) and never holds an earlier build instead.
+ */
+export async function cargo(name, { source, folder, release = false, env, log }) {
+  await tool('cargo', ['build', ...(release ? ['--release'] : []), '--locked', '-p', name, '--target', TARGET, '--target-dir', folder], { cwd: source, env, log })
+  return join(folder, TARGET, release ? 'release' : 'debug', name)
+}
+
 /** The server of the same Spaces commit as the client, from the checkout the client's build made and verified. */
 async function server({ env, log }) {
   const source = join(client, 'source/mousse-spaces')
   if (!existsSync(source)) throw new Missing('prepare desktop first: it fetches the Spaces sources')
   // Beside the client's own build, in this checkout.
-  const target = join(client, 'target/cargo')
-  await tool('cargo', ['build', '--release', '--locked', '-p', 'mousse-spaces', '--target', 'x86_64-unknown-linux-gnu', '--target-dir', target], { cwd: source, env, log })
-  copyFileSync(join(target, 'x86_64-unknown-linux-gnu/release/mousse-spaces'), files.server[0])
+  copyFileSync(await cargo('mousse-spaces', { source, folder: join(client, 'target/cargo'), release: true, env, log }), files.server[0])
   return { ...(await revision(source)), sources: await sourcesIn(join(client, 'source')) }
 }
 
@@ -183,10 +191,8 @@ async function server({ env, log }) {
 async function managed({ env, log }) {
   const source = join(client, 'source/mousse-spaces')
   if (!existsSync(source)) throw new Missing('prepare desktop first: it fetches the Spaces sources')
-  const target = join(client, 'target/cargo')
-  await tool('cargo', ['build', '--locked', '-p', 'mousse-spaces-client', '--target', 'x86_64-unknown-linux-gnu', '--target-dir', target], { cwd: source, env, log })
   mkdirSync(join(folder, 'managed'), { recursive: true })
-  copyFileSync(join(target, 'x86_64-unknown-linux-gnu/debug/mousse-spaces-client'), files.managed[0])
+  copyFileSync(await cargo('mousse-spaces-client', { source, folder: join(client, 'target/cargo'), env, log }), files.managed[0])
 
   const engine = join(folder, 'managed/mousse-net')
   const commit = enginePin()
@@ -196,8 +202,7 @@ async function managed({ env, log }) {
   await git('checkout', '-q', '--detach', commit)
   const { changed } = await revision(engine)
   if (changed) throw new Failed(`${engine} has changes of its own`)
-  await tool('cargo', ['build', '--locked', '-p', 'mousse-helper', '--target-dir', join(folder, 'managed/cargo')], { cwd: engine, env, log })
-  copyFileSync(join(folder, 'managed/cargo/debug/mousse-helper'), files.managed[1])
+  copyFileSync(await cargo('mousse-helper', { source: engine, folder: join(folder, 'managed/cargo'), env, log }), files.managed[1])
   return { ...(await revision(source)), sources: await sourcesIn(join(client, 'source')), helper: commit }
 }
 

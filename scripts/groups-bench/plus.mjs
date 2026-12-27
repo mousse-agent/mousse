@@ -54,7 +54,10 @@ export class Plus {
     this.links = new Map()
     this.endpoints = new Map()
     this.tokens = new Map()
+    /** The Groups its server has prepared, and by the same key the preparing of each, also one that failed. */
     this.spaces = new Map()
+    this.reservations = new Map()
+    this.assigned = []
     /** Every request over HTTP and every pass it gave, with the device that asked: what the report counts. */
     this.requests = []
     this.passes = []
@@ -156,14 +159,10 @@ export class Plus {
 
   /** What a person does on the website: lets the device that shows this code into their account. */
   approve({ person, device, code }) {
-    const link = [...this.links.values()].find((link) => link.code === code.replace('-', '') && !link.endpoint)
-    if (!link) throw new Failed(`no sign-in waits for the code that ${device} shows`)
+    const links = [...this.links.values()].filter((link) => link.code === code.replace('-', '') && !link.endpoint)
+    if (links.length !== 1) throw new Failed(`${links.length || 'no'} sign-ins wait with the code of the ${device}`)
+    const [link] = links
     link.endpoint = this.device({ person, device, key: link.key })
-  }
-
-  /** The codes of the sign-ins that wait. */
-  waiting() {
-    return [...this.links.values()].filter((link) => !link.endpoint).map((link) => link.code)
   }
 
   device({ person, device, key }) {
@@ -202,17 +201,21 @@ export class Plus {
   }
 
   /** Plus reserves a place and its server prepares an empty Group there, which only its owner's device can begin. */
-  async reserve({ account, name }, request) {
+  async reserve({ account }, request) {
     const creation = request.get(1).toString('hex')
     if (!Buffer.isBuffer(request.get(2))) throw new Refused(409, 'conflict')
-    let space = this.spaces.get(creation)
-    if (!space) {
-      space = { id: randomBytes(16), owner: account, creation: request.get(1), deviceKey: request.get(2), madeOn: name, state: 'reserved' }
-      this.spaces.set(creation, space)
-      await this.server.assign([...this.spaces.values()].map(({ id }) => id))
-      await this.server.stage(space.id, this.stageReceipt(space.id))
-    }
+    // Asked again, it waits for the same preparing. One that failed stays failed: this run is over anyway.
+    if (!this.reservations.has(creation)) this.reservations.set(creation, this.prepare(creation, { id: randomBytes(16), owner: account, creation: request.get(1), deviceKey: request.get(2), state: 'reserved' }))
+    const space = await this.reservations.get(creation)
     return map({ 1: space.id, 2: await this.stateOf(space), 3: 1, 4: 1000 })
+  }
+
+  async prepare(creation, space) {
+    this.assigned.push(space.id)
+    await this.server.assign(this.assigned)
+    await this.server.stage(space.id, this.stageReceipt(space.id))
+    this.spaces.set(creation, space)
+    return space
   }
 
   stageReceipt(space) {
