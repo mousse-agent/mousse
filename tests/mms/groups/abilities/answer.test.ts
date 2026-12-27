@@ -1,5 +1,35 @@
 import { expect, it } from 'vitest'
 import { fixture, commitment } from './fixture'
+import { answerGroup } from '../../../../src/mms/groups/abilities/execute'
+
+it('checks the operators of a Group bot and includes every source on its private reply', async () => {
+  const { snapshot, answer, oneShot, busy, publish } = fixture()
+  const { state } = snapshot
+  state.bots = [{ id: 'bot', operators: ['sam'], paused: false }]
+  expect(await answer()).toMatchObject({ do: 'refuse', code: 'other_reader_not_allowed' })
+  expect(busy).not.toHaveBeenCalled()
+  state.rights[1].to = [...state.rights[1].to, { person: 'sam', stay: 'sam' }]
+  state.rights[1].scope = ['calendar', 'second']
+  snapshot.request.read = [...snapshot.request.read, {
+    id: 'earlier', group: 'g', place: 'room', readers: ['pat', 'sam', 'ana'],
+    from: [{ ability: 'free_busy', resource: 'second', right: 'grant-free_busy' }]
+  }]
+  expect(await answer()).toEqual({ do: 'done' })
+  expect(publish.mock.calls[0][1].item.from.map(o => o.resource)).toEqual(['second', 'calendar'])
+  state.rights[1].scope = ['calendar']
+  expect(await answer()).toMatchObject({ do: 'refuse' })
+  expect(oneShot).toHaveBeenCalledTimes(1)
+  expect(busy).toHaveBeenCalledTimes(1)
+})
+
+it('answers without calendar access and refuses the same path in a draft session', async () => {
+  const { work, snapshot, busy, signal, oneShot } = fixture()
+  expect(await answerGroup(work, 'req', signal)).toEqual({ do: 'done' })
+  snapshot.request.session = 'draft'
+  expect(await answerGroup(work, 'req', signal)).toEqual({ do: 'hold' })
+  expect(oneShot).toHaveBeenCalledTimes(1)
+  expect(busy).not.toHaveBeenCalled()
+})
 
 it('does not reuse a question after an identical edit with another revision', async () => {
   const { work, answer, oneShot } = fixture()
