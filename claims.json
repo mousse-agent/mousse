@@ -25,7 +25,7 @@
         "scripts/bot-concurrency.mjs"
       ],
       "claimedAt": "2026-12-27T03:44:25.393Z",
-      "expiresAt": "2026-12-27T05:44:25.393Z"
+      "expiresAt": "2026-12-27T07:29:09.050Z"
     },
     {
       "task": "handover-ends-editor-connections",
