@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+// The Groups test bench: the real desktop and phone apps against one private Spaces server on this computer.
+// docs/groups-bench.md says what it needs and what it proves.
+import { parseArgs } from 'node:util'
+import { Missing } from './groups-bench/lib.mjs'
+
+const USAGE = `Usage:
+  node scripts/groups-bench.mjs prepare --phone <mousse-client checkout> [--only desktop,server,phone,keys]
+      Builds the two apps and the server once, and again whenever one changed.
+  node scripts/groups-bench.mjs run [--fault phone-cut-off|lost-history] [--avd <name>]
+      Two people write to each other from both apps, the server and the phone app restart, and they write again.
+      --fault breaks one thing on purpose: the run must then fail and say what was missing.
+
+Exit status: 0 every check held, 1 a check failed, 2 nothing was tested (something is missing first).`
+
+async function main(argv) {
+  let options
+  try {
+    options = parseArgs({ args: argv, allowPositionals: true, options: { phone: { type: 'string' }, only: { type: 'string' }, fault: { type: 'string' }, avd: { type: 'string' }, help: { type: 'boolean' } } })
+  } catch (error) {
+    throw new Missing(`${error.message}\n\n${USAGE}`)
+  }
+  const { values, positionals } = options
+  if (values.help) return console.log(USAGE)
+  const taken = { prepare: ['phone', 'only'], run: ['fault', 'avd'] }[positionals[0]]
+  if (!taken || positionals.length > 1 || Object.keys(values).some((name) => !taken.includes(name))) throw new Missing(USAGE)
+  if (process.platform !== 'linux' || process.arch !== 'x64') throw new Missing('the bench runs on Linux on x86-64 only')
+  if (positionals[0] === 'prepare') {
+    const { PARTS, prepare } = await import('./groups-bench/builds.mjs')
+    const parts = values.only?.split(',') ?? PARTS
+    if (!parts.every((part) => PARTS.includes(part))) throw new Missing(`--only takes ${PARTS.join(', ')}`)
+    return prepare({ parts, phone: values.phone })
+  }
+  const { runBench } = await import('./groups-bench/run.mjs')
+  process.exitCode = await runBench(values)
+}
+
+main(process.argv.slice(2)).catch((error) => {
+  console.error(error.message)
+  process.exitCode = error instanceof Missing ? 2 : 1
+})

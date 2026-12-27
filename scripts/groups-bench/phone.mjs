@@ -1,0 +1,190 @@
+// The real debug APK on an emulator this run starts and ends, used through its screen: taps and typed keys in, what
+// Android's accessibility tree says is on screen out.
+import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { Failed, Missing, own, plainEnv, portFree, run, sleep, until, within } from './lib.mjs'
+
+const APP = 'com.ryspa.mousse.client'
+const KEYS = 'com.ryspa.mousse.benchkeys'
+const KEY_ALIAS = 'groups-bench'
+/** Emulators on one computer at a time, everyone's counted. */
+const MOST = 3
+
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+const plain = (text) => text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(\w+));/gi, (all, ten, hex, name) => (ten ? String.fromCodePoint(+ten) : hex ? String.fromCodePoint(parseInt(hex, 16)) : (ENTITIES[name] ?? all)))
+
+/** Everything named on the screen, in reading order, from what `uiautomator dump` printed. */
+export function readScreen(xml) {
+  const nodes = []
+  for (const [node] of xml.matchAll(/<node [^>]*>/g)) {
+    const value = (name) => plain(new RegExp(` ${name}="([^"]*)"`).exec(node)?.[1] ?? '')
+    const [left, top, right, bottom] = (value('bounds').match(/\d+/g) ?? []).map(Number)
+    const kind = value('class').split('.').at(-1)
+    const name = value('text') || value('content-desc')
+    if ((name || kind === 'EditText') && bottom > top) nodes.push({ name, kind, enabled: value('enabled') === 'true', x: (left + right) >> 1, y: (top + bottom) >> 1 })
+  }
+  return nodes
+}
+
+/**
+ * The rows of the open chat, or undefined while none is open. Each delivered message starts with its "Select message"
+ * control, then its sender ("You:" for one's own), then its words. One still on its way has no such control and shows
+ * as part of the row before it, so it makes that row's words differ.
+ */
+export function readChat(nodes) {
+  const names = nodes.map((node) => node.name)
+  const start = names.indexOf('Messages')
+  const end = nodes.findIndex((node, at) => at > start && node.kind === 'EditText')
+  if (start < 0 || end < 0) return undefined
+  const rows = []
+  for (const name of names.slice(start + 1, end)) {
+    if (name === 'Select message') rows.push([])
+    else rows.at(-1)?.push(name.trim())
+  }
+  return rows.map(([sender = '', ...words]) => ({
+    sender: sender.replace(/\s*:$/, ''),
+    // The composer's own buttons come after the last message.
+    text: words.filter((word) => word !== ':' && word !== 'Emoji').join('\n').replace(/^: /, '')
+  }))
+}
+
+export class Phone {
+  constructor({ sdk, avd, run: id, home, log }) {
+    Object.assign(this, { sdk, avd, home, log, id: 'groups-bench-' + id })
+    this.adbPath = join(sdk, 'platform-tools/adb')
+    this.env = { ...plainEnv(), HOME: process.env.HOME, ANDROID_SDK_ROOT: sdk, ANDROID_HOME: sdk, TMPDIR: home }
+  }
+
+  /** One command on this run's own emulator, and on no other. */
+  adb(args, options) {
+    return run(this.adbPath, ['-s', this.serial, ...args], { env: this.env, ...options })
+  }
+  shell(command, options) {
+    return this.adb(['shell', command], options)
+  }
+
+  async start() {
+    const listed = (await run(this.adbPath, ['devices'], { env: this.env })).match(/^emulator-\d+/gm) ?? []
+    if (listed.length >= MOST) throw new Missing(`${listed.length} emulators already run on this computer; at most ${MOST} may. Wait for one to end`)
+    // From a random place, so two runs that start together seldom want the same port. The emulator refuses a taken one.
+    const from = Math.floor(Math.random() * 40)
+    for (let i = 0; i < 40 && !this.serial; i++) {
+      const port = 5600 + ((from + i) % 40) * 2
+      if (!listed.includes('emulator-' + port) && (await portFree(port)) && (await portFree(port + 1))) this.serial = 'emulator-' + port
+    }
+    if (!this.serial) throw new Missing('no free port for an emulator')
+    this.process = own(
+      join(this.sdk, 'emulator/emulator'),
+      // Read-only: whatever happens in it goes to a throwaway layer, never to the AVD. With Vulkan on, the emulator's
+      // software renderer crashes now and then.
+      ['-avd', this.avd, '-id', this.id, '-port', this.serial.slice(9), '-read-only', '-no-snapshot', '-no-window', '-no-audio', '-no-boot-anim', '-no-metrics', '-feature', '-Vulkan', '-gpu', 'swangle', '-memory', '2560'],
+      { env: this.env, log: this.log }
+    )
+    await until('the emulator starts', 240_000, async () => {
+      if (!this.process.running()) throw new Failed('the emulator ended while starting')
+      return (await this.shell('getprop sys.boot_completed', { timeout: 5000 })).trim() === '1' || undefined
+    }, 1000)
+    // Before anything is installed or removed: this is the emulator started above.
+    const answered = (await this.adb(['emu', 'avd', 'id'])).split('\n')[0].trim()
+    if (answered !== this.id) throw new Failed(`${this.serial} is not this run's emulator`)
+    for (const scale of ['window_animation_scale', 'transition_animation_scale', 'animator_duration_scale']) await this.shell(`settings put global ${scale} 0`)
+    // A slow computer makes Android's own screens late; its "isn't responding" question must not cover the app.
+    await this.shell('settings put global hide_error_dialogs 1; settings put secure show_ime_with_hard_keyboard 0; svc power stayon true; wm dismiss-keyguard')
+    this.android = (await this.shell('getprop ro.build.version.release')).trim()
+  }
+
+  /** The app with no data of an earlier use, and a device key in its Keystore. Gives the key's public half. */
+  async install({ app, keys }) {
+    for (const name of [APP, KEYS]) if ((await this.shell(`pm list packages ${name}`)).includes(name)) await this.adb(['uninstall', name])
+    await this.adb(['install', app], { timeout: 180_000 })
+    await this.adb(['install', '-t', keys])
+    const said = await this.shell(`am instrument -w -r -e alias ${KEY_ALIAS} ${KEYS}/.MakeKey`)
+    await this.adb(['uninstall', KEYS])
+    const key = /publicKey=(04[0-9a-f]{128})/.exec(said)?.[1]
+    if (!key) throw new Failed('the phone made no device key: ' + said.trim().split('\n').slice(-2).join(' '))
+    return key
+  }
+
+  /** The app's private Groups profile, as its enrollment will write it, and the way to the server's port. */
+  async provision({ server, profileId, group, publicKey }) {
+    const base64 = (value) => Buffer.from(value, 'hex').toString('base64')
+    const profile = {
+      profileId, address: server.address, caDer: server.ca.toString('base64'), spkiSha256: base64(server.spki), serverPublicKey: base64(server.key),
+      enrollments: [{ groupId: group, devicePublicKey: base64(publicKey), keyAlias: KEY_ALIAS }]
+    }
+    await this.adb(['shell', '-T', `run-as ${APP} sh -c 'umask 077; mkdir -p no_backup/mousse-groups; cat > no_backup/mousse-groups/profile.json'`], { input: JSON.stringify(profile) })
+    this.port = server.port
+    await this.connect()
+  }
+
+  /** The phone's own loopback reaches the server's port on this computer, or no longer does. */
+  connect() {
+    return this.adb(['reverse', `tcp:${this.port}`, `tcp:${this.port}`])
+  }
+  disconnect() {
+    return this.adb(['reverse', '--remove', `tcp:${this.port}`])
+  }
+
+  async screen() {
+    return readScreen(await this.adb(['exec-out', 'uiautomator', 'dump', '/dev/tty'], { timeout: 20_000 }))
+  }
+  async tap(name, ms = 30_000) {
+    const { x, y } = await until(`"${name}" is on the phone`, ms, async () => (await this.screen()).findLast((node) => node.name === name && node.enabled))
+    await this.shell(`input tap ${x} ${y}`)
+  }
+
+  async openApp() {
+    await this.shell(`am start -W -n ${APP}/.MainActivity`)
+  }
+  closeApp() {
+    return this.shell(`am force-stop ${APP}`)
+  }
+
+  async openChannel(channel) {
+    await this.tap('Open Groups')
+    await this.tap('Open #' + channel)
+    await until('the channel opens on the phone', 30_000, () => this.transcript())
+  }
+  /** Leaves the channel and opens it again: how a person on a private server sees what is new. */
+  async reopenChannel(channel) {
+    await this.tap('Back')
+    await this.tap('Open #' + channel)
+  }
+
+  async write(text) {
+    if (!/^[\w ,.-]+$/.test(text)) throw new Error('only plain words can be typed on the phone')
+    const { x, y } = await until('the message box is on the phone', 20_000, async () => (await this.screen()).findLast((node) => node.kind === 'EditText'))
+    await this.shell(`input tap ${x} ${y}`)
+    await sleep(500)
+    await this.shell(`input text '${text.replaceAll(' ', '%s')}'`)
+    await until('the words are in the box', 10_000, async () => (await this.screen()).some((node) => node.kind === 'EditText' && node.name === text) || undefined)
+    await this.tap('Send')
+  }
+
+  async transcript() {
+    return readChat(await this.screen())
+  }
+
+  async picture(path) {
+    writeFileSync(path, await this.adb(['exec-out', 'screencap', '-p'], { encoding: 'buffer' }))
+  }
+
+  /** What Android's log says of this app: its crashes, never its messages. */
+  async crashes() {
+    const log = await this.adb(['logcat', '-b', 'crash', '-d'])
+    return log.includes(APP) ? log : ''
+  }
+
+  async stop() {
+    if (!this.process) return
+    const asked = this.process.running() && (await this.adb(['emu', 'kill'], { timeout: 5000 }).then(() => true, () => false))
+    if (asked) await within(this.process.ended, 20_000)
+    await this.process.stop()
+  }
+}
+
+export function findSdk() {
+  const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || join(process.env.HOME ?? '', 'Android/Sdk')
+  for (const file of ['platform-tools/adb', 'emulator/emulator']) if (!existsSync(join(sdk, file))) throw new Missing(`${file} was not found in the Android SDK (${sdk}). Set ANDROID_HOME`)
+  return sdk
+}

@@ -1,0 +1,150 @@
+// What the bench runs: the builds `prepare` made, with the revision each came from. A run refuses files that changed
+// since, so its report always names what it really tested.
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { Failed, Missing, run } from './lib.mjs'
+import { findSdk } from './phone.mjs'
+
+export const root = resolve(import.meta.dirname, '../..')
+/** Everything the bench keeps, outside Git. */
+export const work = join(root, '.mousse-dev/groups-bench')
+const folder = join(work, 'builds')
+const manifest = join(folder, 'builds.json')
+const client = join(root, 'native/spaces-client')
+const files = {
+  desktop: [join(root, 'out'), join(client, 'target/package')],
+  server: [join(folder, 'mousse-spaces')],
+  phone: [join(folder, 'phone.apk')],
+  keys: [join(folder, 'keys.apk')]
+}
+export const PARTS = Object.keys(files)
+
+/** One hash over files, or over every file of a folder with its name. */
+function hashOf(paths) {
+  const hash = createHash('sha256')
+  const add = (path, name) => hash.update(`${name}\0`).update(createHash('sha256').update(readFileSync(path)).digest())
+  for (const path of paths) {
+    if (!existsSync(path)) return undefined
+    const inside = readdirSync(join(path, '..'), { withFileTypes: true }).find((entry) => join(path, '..', entry.name) === path)
+    if (!inside.isDirectory()) add(path, '')
+    else
+      for (const entry of readdirSync(path, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(entry.parentPath, entry.name))
+        .sort())
+        add(entry, entry.slice(path.length))
+  }
+  return hash.digest('hex')
+}
+
+export async function revision(checkout) {
+  const git = (...args) => run('git', ['-C', checkout, ...args])
+  return { commit: (await git('rev-parse', 'HEAD')).trim(), changed: (await git('status', '--porcelain')).trim() !== '' }
+}
+
+const read = () => (existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : {})
+
+/** The prepared builds and where they are. Throws `Missing` with everything that has to be prepared first. */
+export function preparedBuilds() {
+  const builds = read()
+  const wrong = PARTS.filter((part) => !builds[part] || hashOf(files[part]) !== builds[part].sha256)
+  if (wrong.length) throw new Missing(`not prepared, or changed since: ${wrong.join(', ')}. See "Prepare" in docs/groups-bench.md`)
+  return { builds, server: files.server[0], phone: files.phone[0], keys: files.keys[0], client: join(client, 'target/package/mousse-spaces-client') }
+}
+
+const GiB = 2 ** 30
+export function needSpace(path, gigabytes) {
+  const { bavail, bsize } = statfsSync(path)
+  if (bavail * bsize < gigabytes * GiB) throw new Missing(`less than ${gigabytes} GB is free in ${path}`)
+}
+
+/** Builds the named parts one after the other, each with its log, and writes down what they came from. */
+export async function prepare({ parts, phone }) {
+  needSpace(root, 20)
+  needSpace(tmpdir(), 8)
+  if (parts.includes('phone')) {
+    if (!phone) throw new Missing('--phone <folder of a mousse-client checkout> says which phone app to build')
+    const pin = readFileSync(join(client, 'SPACES_COMMIT'), 'utf8').trim()
+    if (!readFileSync(join(phone, 'scripts/prepare-spaces.mjs'), 'utf8').includes(pin)) throw new Missing('the phone checkout uses another Spaces revision than this one')
+  }
+  for (const [part, checkout] of [['desktop', root], ['phone', phone]]) if (parts.includes(part) && !existsSync(join(checkout, 'node_modules'))) throw new Missing(`run "npm ci" in ${checkout} first`)
+  mkdirSync(folder, { recursive: true })
+  const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH}`, VITE_MOUSSE_GROUPS_PREVIEW: '1', CARGO_INCREMENTAL: '0' }
+  // A build folder shared with another checkout can hold the other's code.
+  delete env.CARGO_TARGET_DIR
+  delete env.CARGO_BUILD_BUILD_DIR
+  if (parts.includes('phone') || parts.includes('keys')) {
+    env.ANDROID_HOME = findSdk()
+    if (!env.JAVA_HOME) throw new Missing('JAVA_HOME must name a JDK 21')
+    env.PATH = `${join(env.JAVA_HOME, 'bin')}:${env.PATH}`
+  }
+  const make = { desktop, server, phone: phoneApp, keys }
+  for (const part of parts) {
+    const started = Date.now()
+    process.stdout.write(`${part} ... `)
+    const log = join(folder, part + '.log')
+    writeFileSync(log, '')
+    const source = await make[part]({ env, phone, log })
+    writeFileSync(manifest, JSON.stringify({ ...read(), [part]: { ...source, sha256: hashOf(files[part]) } }, null, 2) + '\n')
+    console.log(`${Math.round((Date.now() - started) / 1000)} s`)
+  }
+}
+
+async function tool(program, args, { log, ...options }) {
+  const out = openSync(log, 'a')
+  try {
+    const code = await new Promise((done, fail) => spawn('nice', [program, ...args], { stdio: ['ignore', out, out], ...options }).once('error', fail).once('close', done))
+    if (code !== 0) throw new Failed(`${program} ${args.slice(0, 3).join(' ')} failed (${code}). The end of ${log}:\n${readFileSync(log, 'utf8').trimEnd().split('\n').slice(-15).join('\n')}`)
+  } finally {
+    closeSync(out)
+  }
+}
+
+async function desktop({ env, log }) {
+  await tool('npm', ['run', 'build'], { cwd: root, env, log })
+  await tool(process.execPath, ['scripts/build-spaces-client.mjs', '--require'], { cwd: root, env, log })
+  return { ...(await revision(root)), groupsClient: readFileSync(join(client, 'SPACES_COMMIT'), 'utf8').trim() }
+}
+
+/** The server of the same Spaces commit as the client, from the checkout the client's build made and verified. */
+async function server({ env, log }) {
+  const source = join(client, 'source/mousse-spaces')
+  if (!existsSync(source)) throw new Missing('prepare desktop first: it fetches the Spaces sources')
+  const target = join(client, 'target/cargo')
+  await tool('cargo', ['build', '--release', '--locked', '-p', 'mousse-spaces', '--target', 'x86_64-unknown-linux-gnu'], { cwd: source, env: { ...env, CARGO_TARGET_DIR: target }, log })
+  copyFileSync(join(target, 'x86_64-unknown-linux-gnu/release/mousse-spaces'), files.server[0])
+  return revision(source)
+}
+
+async function phoneApp({ env, phone, log }) {
+  await tool('npm', ['run', 'cap:sync'], { cwd: phone, env, log })
+  await tool('bash', ['scripts/build-rust-android.sh'], { cwd: phone, env: { ...env, ABIS: 'x86_64' }, log })
+  await tool('sh', ['./gradlew', ':app:assembleDebug', '--console=plain'], { cwd: join(phone, 'android'), env, log })
+  copyFileSync(join(phone, 'android/app/build/outputs/apk/debug/app-debug.apk'), files.phone[0])
+  return revision(phone)
+}
+
+/** The small test APK that makes the phone's device key (keymaker/MakeKey.java), signed with the same debug key as the app. */
+async function keys({ env, log }) {
+  const source = join(import.meta.dirname, 'keymaker')
+  const newest = (name) => join(env.ANDROID_HOME, name, readdirSync(join(env.ANDROID_HOME, name)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1))
+  const tools = newest('build-tools')
+  const android = join(newest('platforms'), 'android.jar')
+  const cwd = mkdtempSync(join(tmpdir(), 'groups-bench-keys-'))
+  try {
+    const options = { cwd, env, log }
+    await tool('javac', ['-source', '17', '-target', '17', '-cp', android, '-d', cwd, join(source, 'MakeKey.java')], options)
+    await tool(join(tools, 'd8'), ['--lib', android, '--min-api', '26', '--output', cwd, 'com/ryspa/mousse/benchkeys/MakeKey.class'], options)
+    await tool(join(tools, 'aapt2'), ['link', '-I', android, '--manifest', join(source, 'AndroidManifest.xml'), '-o', 'unsigned.apk'], options)
+    await tool('jar', ['--update', '--no-manifest', '--file', 'unsigned.apk', 'classes.dex'], options)
+    await tool(join(tools, 'zipalign'), ['-f', '4', 'unsigned.apk', 'keys.apk'], options)
+    await tool(join(tools, 'apksigner'), ['sign', '--ks', join(homedir(), '.android/debug.keystore'), '--ks-pass', 'pass:android', 'keys.apk'], options)
+    copyFileSync(join(cwd, 'keys.apk'), files.keys[0])
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+  return revision(root)
+}
