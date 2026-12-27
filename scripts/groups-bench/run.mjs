@@ -74,7 +74,7 @@ export async function runBench({ fault, avd }) {
 
   const report = {
     version: 1, run: id, result: 'failed', fault: fault ?? null, started: started.toISOString(), seconds: 0,
-    problem: null, messages: 0,
+    problem: null, messages: null,
     tested: { bench: await revision(root), ...needs.builds }, android: { avd: needs.avd, version: null },
     people: { Mina: ['desktop app', 'second device: native client, no app'], Jo: ['Android debug app'] },
     steps: [], record: [], cleanedUp: false

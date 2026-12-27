@@ -92,6 +92,7 @@ export class Desktop {
   }
 
   async send(method, params = {}) {
+    if (this.socket?.readyState !== WebSocket.OPEN) throw new Error('the desktop window is not open')
     const id = ++this.next
     const answer = new Promise((done) => this.waiting.set(id, done))
     this.socket.send(JSON.stringify({ id, method, params }))

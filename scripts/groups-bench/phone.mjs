@@ -56,7 +56,8 @@ export class Phone {
   }
 
   /** One command on this run's own emulator, and on no other. */
-  adb(args, options) {
+  async adb(args, options) {
+    if (!this.serial) throw new Error('no emulator was started')
     return run(this.adbPath, ['-s', this.serial, ...args], { env: this.env, ...options })
   }
   shell(command, options) {

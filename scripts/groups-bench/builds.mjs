@@ -2,7 +2,7 @@
 // since, so its report always names what it really tested.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Failed, Missing, run } from './lib.mjs'
@@ -28,8 +28,7 @@ function hashOf(paths) {
   const add = (path, name) => hash.update(`${name}\0`).update(createHash('sha256').update(readFileSync(path)).digest())
   for (const path of paths) {
     if (!existsSync(path)) return undefined
-    const inside = readdirSync(join(path, '..'), { withFileTypes: true }).find((entry) => join(path, '..', entry.name) === path)
-    if (!inside.isDirectory()) add(path, '')
+    if (!statSync(path).isDirectory()) add(path, '')
     else
       for (const entry of readdirSync(path, { recursive: true, withFileTypes: true })
         .filter((entry) => entry.isFile())
@@ -62,13 +61,16 @@ export function needSpace(path, gigabytes) {
 }
 
 /** Builds the named parts one after the other, each with its log, and writes down what they came from. */
-export async function prepare({ parts, phone }) {
+export async function prepare({ parts, phone: given }) {
   needSpace(root, 20)
   needSpace(tmpdir(), 8)
+  const phone = given && resolve(given)
   if (parts.includes('phone')) {
     if (!phone) throw new Missing('--phone <folder of a mousse-client checkout> says which phone app to build')
     const pin = readFileSync(join(client, 'SPACES_COMMIT'), 'utf8').trim()
-    if (!readFileSync(join(phone, 'scripts/prepare-spaces.mjs'), 'utf8').includes(pin)) throw new Missing('the phone checkout uses another Spaces revision than this one')
+    const pins = join(phone, 'scripts/prepare-spaces.mjs')
+    if (!existsSync(pins)) throw new Missing(`${phone} is not a mousse-client checkout`)
+    if (!readFileSync(pins, 'utf8').includes(pin)) throw new Missing('the phone checkout uses another Spaces revision than this one')
   }
   for (const [part, checkout] of [['desktop', root], ['phone', phone]]) if (parts.includes(part) && !existsSync(join(checkout, 'node_modules'))) throw new Missing(`run "npm ci" in ${checkout} first`)
   mkdirSync(folder, { recursive: true })

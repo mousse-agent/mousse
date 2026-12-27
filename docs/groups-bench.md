@@ -6,7 +6,7 @@ One command runs the real desktop app and the real Android app against one priva
 node scripts/groups-bench.mjs run
 ```
 
-A run takes about three minutes; most of it is the emulator's start. It ends with status 0 when every check held, 1 when one failed, and 2 when nothing was tested because something is missing first.
+A run takes two to three minutes; about half of it is the emulator's start. It ends with status 0 when every check held, 1 when one failed, and 2 when nothing was tested because something is missing first.
 
 ## What a run does
 
@@ -70,7 +70,7 @@ If no check notices the fault, the run fails and says that.
 
 Every run has its own temporary folder, server, keys, ports, Mousse home and emulator, and removes them at the end, also after Ctrl+C. The emulator starts read-only, so nothing is written to your AVD, and the bench installs and stops only on the one it started. It does not start one when three run already. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display.
 
-If the bench itself is killed (`kill -9`), the server, the app and the emulator end with it. The desktop's background service may stay: its command names a folder that starts with `/tmp/groups-bench-`.
+If the bench itself is killed (`kill -9`), the server, the app and the emulator end with it, but its folder `groups-bench-<run>-…` stays in the temporary folder, and the desktop's background service may still run in it.
 
 ## What it does not show
 
