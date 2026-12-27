@@ -110,7 +110,8 @@ export function GroupRequestLine({ request, group, me, onOpen, onAskOwner, onAsk
             Do this myself
           </button>
         )}
-        {can.includes('cancel') && (
+        {/* A step that waits for a yes is ended by its own no. */}
+        {can.includes('cancel') && !deciding && (
           <button type="button" disabled={busy} onClick={() => void cancel()}>
             Cancel
           </button>

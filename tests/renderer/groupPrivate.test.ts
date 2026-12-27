@@ -276,7 +276,7 @@ it('brings a private message to the channel only after saying who will read it, 
   await press('Keep private')
   expect(text()).not.toContain('will be able to read this')
   await bring()
-  await press('Put in message box')
+  await press('Bring')
   expect(box('Message #design')!.value).toContain('3.60 a unit.')
   expect(open).toEqual([])
 
@@ -284,7 +284,7 @@ it('brings a private message to the channel only after saying who will read it, 
   await type('Message #design', '')
   await press('Private')
   await bring()
-  expect(button('Put in message box')).toBeUndefined()
+  expect(button('Bring')).toBeUndefined()
   expect(box('Ask privately')!.value).toBe('')
 })
 

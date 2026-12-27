@@ -68,6 +68,19 @@ const chat = allowed
   ? atlasChat(api, { messages: timed(posterChat(now)), sending: sending === 'waits' || sending === 'fails' ? sending : 'ok' })
   : undefined
 const asked = allowed ? permissions(api, (params.get('as') ?? 'priya') as Person, now) : undefined
+// `ask=passing`: Leo’s own question waits for a yes before Sam’s bot is asked. `ask=other`: a draft from another device.
+if (asked && params.get('ask') === 'passing')
+  Object.assign(asked.requests[1], {
+    botId: 'ledger', owner: undefined, notice: 'confirm_passing_on', can: ['confirm', 'cancel'],
+    confirm: {
+      digest: 'step-1', ability: 'See when I’m free', toBotId: 'scout', expires: now + 864e5, as: 'asker',
+      input: [{ label: 'Asks', value: 'See when I’m free' }, { label: 'From', value: 'Thursday 31 December' }, { label: 'To', value: 'Friday 1 January' }],
+      receivers: [{ memberId: 'sam', name: 'Sam', why: 'bot_owner', botId: 'scout' }, { memberId: 'ana', name: 'Ana', why: 'group_owner' }]
+    }
+  })
+if (asked && params.get('ask') === 'other')
+  for (const [opId, text, botId] of [['d-1', 'What would the new price mean for my budget?', 'ledger'], ['d-2', 'Can we talk before Thursday?', 'scout']])
+    asked.edits.push({ groupId: 'atlas', channelId: 'design', opId, replaces: null, draft: { locked: true, text, mentions: [], memberIds: [], botIds: [botId], audienceVersion: 1 } })
 const replies = chat && !allowed && sampleReplies(chat, timed(posterReplies(now)))
 // The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
 const sampleBots = responders(api)
@@ -102,6 +115,7 @@ Object.assign(window, {
   mousse: {
     platformRequest: {
       async request(method: string, input: never) {
+        if (asked && method === 'groups.hosted.state') return { available: false, linked: false, groupsOwner: 'sample', recoveryScope: '', displayName: '' }
         if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
         if (asked?.offered.includes(method as never)) return asked.request(method, input)
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)

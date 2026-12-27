@@ -213,10 +213,10 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
   const { value: listed } = useGroupRead('groups.private.list', conversationId === undefined && offers('groups.private.list') ? { groupId, channelId } : undefined)
   const { value: asked } = useGroupRead('groups.requests.list', offers('groups.requests.list') ? { groupId, channelId, conversationId } : undefined)
   const { cards } = useApprovals()
-  // A private draft under a message is found where it was begun.
+  // A private draft under a message is found where it was begun. Nothing is looked for where none can be.
   const drafts = useSyncExternalStore(chat?.store.subscribe ?? never, () => chat?.store.getState().drafts)
   const begun = (messageId: string) => {
-    const draft = chat && at?.under !== messageId && drafts?.get(chat.privateKey(view, 'under:' + messageId))
+    const draft = ask && chat && at?.under !== messageId && drafts?.get(chat.privateKey(view, 'under:' + messageId))
     return !!draft && !!draftText(draft).trim()
   }
   const mine = useMemo(
@@ -554,7 +554,7 @@ function Conversation({ chat, view, conversation, about }: { chat: ProfileChat; 
                     title={`${channel.isGeneral ? 'Everyone in the Group' : `Everyone in #${channel.name}`} will be able to read this.`}
                     actions={[
                       { label: 'Keep private', onClick: () => setBringing(undefined) },
-                      { label: 'Put in message box', primary: true, onClick: toChannel }
+                      { label: 'Bring', title: 'Puts it in the message box, to be sent by you', primary: true, onClick: toChannel }
                     ]}
                   />
                 ))}
