@@ -125,8 +125,7 @@ export type Next =
   | ({ do: 'pass'; to: string } & Use)
 
 export type Step = { id: string; previous: string } & (
-  | { kind: 'steer'; by: string }
-  | ({ kind: 'pass'; to: string } & Use)
+  { kind: 'steer'; by: string } | ({ kind: 'pass'; to: string } & Use)
 )
 export type PolicyRequest = {
   /** The verifier checks every signature, signer, predecessor commitment, schedule,
@@ -142,4 +141,7 @@ export type Decision =
   | { do: 'go'; place: string; readers: string[]; botIds: string[] }
   | { do: 'ask'; approver: string; what: 'answer' | 'action' | 'passing on' }
   | { do: 'hold' }
-  | { do: 'refuse'; code: 'refused' | 'other_reader_not_allowed' | 'steered_without_right' | 'readers_changed' }
+  | {
+      do: 'refuse'
+      code: 'refused' | 'other_reader_not_allowed' | 'steered_without_right' | 'readers_changed'
+    }
