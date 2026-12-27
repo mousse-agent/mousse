@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { MoreHorizontal } from '../../lib/icons'
+import { MoreHorizontal, type IconComponent } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../../lib/floatingLayer'
 import './rowMenu.css'
 
@@ -22,16 +22,17 @@ export interface RowMenuItem {
 
 /**
  * Overflow menu for a row's secondary actions. Choosing an item puts focus back on the button first, so a dialog the
- * item opens returns focus there when it closes. `buttonClassName` replaces the settings icon button's look, and
+ * item opens returns focus there when it closes. `icon` replaces the "more" icon, and the label is then its tooltip. `buttonClassName` replaces the settings icon button's look, and
  * `trigger` replaces the "more" icon with visible content (a text button such as "Add device"). `placement` is where the
  * menu opens: under the button's end by default, under its start for a trigger at a list's left edge.
  */
-export function RowMenu({ label, items, disabled, buttonClassName = 'settings-icon-btn', iconSize = 14, trigger, placement = 'below-end' }: {
+export function RowMenu({ label, items, disabled, buttonClassName = 'settings-icon-btn', iconSize = 14, icon: Icon, trigger, placement = 'below-end' }: {
   label: string
   items: RowMenuItem[]
   disabled?: boolean
   buttonClassName?: string
   iconSize?: number
+  icon?: IconComponent
   trigger?: ReactNode
   placement?: FloatingPlacement
 }) {
@@ -76,13 +77,13 @@ export function RowMenu({ label, items, disabled, buttonClassName = 'settings-ic
       type="button"
       className={`${buttonClassName} row-menu-btn`}
       aria-label={trigger ? undefined : label}
-      title={trigger ? undefined : 'More actions'}
+      title={trigger ? undefined : Icon ? label : 'More actions'}
       aria-haspopup="menu"
       aria-expanded={open}
       disabled={disabled}
       onClick={() => setOpen((value) => !value)}
     >
-      {trigger ?? <MoreHorizontal size={iconSize} aria-hidden="true" />}
+      {trigger ?? (Icon ? <Icon size={iconSize} aria-hidden="true" /> : <MoreHorizontal size={iconSize} aria-hidden="true" />)}
     </button>
     {open && <FloatingPortal>
       <div ref={panelRef} className="row-menu" role="menu" aria-label={label} style={style}>

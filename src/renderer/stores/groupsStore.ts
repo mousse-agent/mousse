@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { ChatPort, ProfileChat, TransferPort } from './profileGroups'
+import { passes, readRetry, retryAfterMsOf, type ReadRetry } from './groupReads'
 import type {
   ChannelInfo,
   GroupInfo,
@@ -17,9 +18,7 @@ import type {
   TransferAcceptInput,
   TransferAcceptResult,
   TransferOfferInput,
-  TransferOfferResult,
-  PreparedBotKey,
-  RegisteredBot
+  TransferOfferResult
 } from '../../shared/groups'
 
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
@@ -68,10 +67,6 @@ const changeMethods: Record<Change['kind'], EditMethod> = {
 /** Whether this connection offers an edit. `null`: a full adapter that offers every edit. */
 export const allows = (edits: ReadonlySet<string> | null, method: EditMethod) =>
   !edits || edits.has(method)
-/** A frozen add or remove of one of your bots in a Group (`GroupBots`). */
-export type GroupBotWrite =
-  | { kind: 'add'; opId: string; mousseBotId: string; name: string; allowed: string[] }
-  | { kind: 'remove'; opId: string; botId: string; name: string }
 export function offers(
   state: { edits: ReadonlySet<string> | null; groups: readonly GroupSummary[] },
   method: EditMethod | 'groups.invite',
@@ -100,8 +95,22 @@ export const canCreate = (group: GroupSummary) =>
 export function canRemoveBot(group: GroupInfo, bot: GroupInfo['bots'][number]) {
   return group.role === 'owner' || group.role === 'admin' || bot.ownerMemberId === group.myMemberId
 }
-export const canManageGroup = (group: GroupInfo) =>
-  group.role !== 'member' || group.bots.some((bot) => canRemoveBot(group, bot))
+/** The bots this person may remove. An inactive one has no access left, and the server refuses to remove it. */
+export const removableBots = (group: GroupInfo) =>
+  group.bots.filter((bot) => !bot.inactive && canRemoveBot(group, bot))
+/** Whether Manage Group holds anything this person may do. */
+export function canManageGroup(
+  state: Parameters<typeof offers>[0],
+  group: GroupInfo
+) {
+  return MANAGE_METHODS.some(
+    (method) =>
+      offers(state, method, group.groupId) &&
+      (method === 'groups.bots'
+        ? removableBots(group).length > 0
+        : group.role !== 'member')
+  )
+}
 
 export function canRemove(group: GroupInfo, member: GroupInfo['members'][number]) {
   return (
@@ -131,14 +140,14 @@ export function orderedChannels(group: GroupSummary) {
 const editor = (panel: Panel) => panel === 'create' || panel === 'access' || panel === 'manage' || panel === 'invite'
 const denied = () => Object.assign(new Error(), { code: 'access_denied' })
 const departing = (change: Change) => change.kind === 'leave' || change.kind === 'delete'
-const refusal = (code?: string) =>
+export const refusal = (code?: string) =>
   code === 'update_required'
     ? 'This server needs an update before it can do this.'
     : code === 'stale_revision' || code === 'revision_conflict'
       ? 'Group changed. Close this and try again.'
       : 'Could not do this. Close this and try again.'
 // Answers that say what happened to an edit. Anything else (a timeout, a lost connection) leaves it unknown.
-const settled = (code?: string) =>
+export const settled = (code?: string) =>
   !!code &&
   [
     'access_denied',
@@ -158,19 +167,7 @@ const UNCONFIRMED = 'Could not confirm access to this Group right now.'
 const NO_ACCESS =
   'This device does not have access to this Group. If it was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.'
 const REFRESH_FAILED = 'Could not refresh Groups. Try again.'
-const MAX_RETRY_DELAY_MS = 60_000
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
-
-function retryAfterMsOf(error: unknown): number | undefined {
-  if (!error || typeof error !== 'object') return undefined
-  const record = error as { retryAfterMs?: unknown; retryAfter?: unknown; retry_after?: unknown }
-  const ms = record.retryAfterMs
-  if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) return Math.min(Math.ceil(ms), MAX_RETRY_DELAY_MS)
-  const secs = record.retryAfter ?? record.retry_after
-  if (typeof secs === 'number' && Number.isFinite(secs) && secs > 0)
-    return Math.min(Math.ceil(secs * 1000), MAX_RETRY_DELAY_MS)
-  return undefined
-}
 
 const pageHidden = () => typeof document !== 'undefined' && document.hidden
 
@@ -470,29 +467,18 @@ export type Departure = Readonly<{
 /** Pending bot waiting for its owner's approval. */
 export type PendingMemberBot = { botId: string; name: string; ownerMemberId: string }
 
-/** Cross-member bot operations, capability-gated to private-server Groups (Rule 7). */
-export type MemberBotPort = {
-  canPrepare: boolean
-  canRegisterFor: boolean
-  canApproveBot: boolean
-  canPending: boolean
+/** Bots waiting for their owner's approval in a private-server Group, and withdrawing one (Rule 7). */
+export type PendingBotsPort = {
   canRemove: boolean
-  prepare(groupId: string, name: string): Promise<PreparedBotKey>
-  registerFor(view: GroupView, ownerMemberId: string, name: string, publicKey: string): Promise<RegisteredBot>
-  approveBot(view: GroupView, botId: string, publicKey: string): Promise<{ revision: string }>
-  pending(groupId: string): Promise<PendingMemberBot[]>
+  list(groupId: string): Promise<PendingMemberBot[]>
   remove(view: GroupView, botId: string): Promise<void>
 }
-
-/** Transient cross-member bot status kept across Group refreshes within one session. */
-export type MemberBotNotice = { registeredBotId?: string; approvedNotice?: string }
 
 export interface GroupsState {
   departure: Departure | null
   startDeparture(view: GroupView, kind: 'leave' | 'delete'): void
   closeDeparture(): void
-  memberBots: MemberBotPort | null
-  memberBotNotices: ReadonlyMap<string, MemberBotNotice>
+  pendingBots: PendingBotsPort | null
   requests: ReadonlyMap<string, JoinRequests>
   approvals: boolean
   loadRequests(groupId: string): Promise<void>
@@ -527,12 +513,6 @@ export interface GroupsState {
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
   transferAccept(view: GroupView, transferId: string): Promise<TransferAcceptResult>
   forgetTransfer(groupId: string): void
-  /**
-   * Adding or removing one of your bots in a Group, frozen with its opId until it has an answer (Rule 4): it outlives
-   * the Group info panel, so reopening still says "Can't confirm yet" and reads it back, never sending it again.
-   */
-  botWrites: ReadonlyMap<string, GroupBotWrite>
-  setBotWrite(groupId: string, write: GroupBotWrite | null): void
   /** The unsettled offer frozen for a Group, so a lost reply is read back by status, never resent (Rule 4). */
   frozenTransfer(groupId: string): { opId: string; successorMemberId: string } | undefined
   /** Sets the devices call and the receipt lookup its writes are read back with. */
@@ -558,12 +538,6 @@ export interface GroupsState {
   chat: ProfileChat | null
   // The edits a chat Group client advertised; `null` for a full adapter (Rule 7).
   edits: ReadonlySet<string> | null
-  /** The chat Group client offers sending bot mentions (Rule 7). */
-  sendMentions: boolean
-  /** The chat Group client offers a member's own bots (Rule 7). */
-  botOps: boolean
-  /** The chat Group client supports sharing bot looks (Rule 7). */
-  botLook: boolean
   connected: boolean
   online: boolean
   groups: GroupSummary[]
@@ -583,17 +557,18 @@ export interface GroupsState {
   refresh(): Promise<void>
   /**
    * Reads the open Group again after something in it changed. The channel, its panel and what is being written stay until
-   * the answer, also when none comes. A refusal closes them at once.
+   * the answer, also when none comes. A refusal closes them at once. `told`: a word asks, not the person, so it waits
+   * for as long as the server said.
    */
-  reread(): Promise<void>
+  reread(told?: 'told'): Promise<void>
   /**
    * Adds and removes Groups another device made or deleted. Everything else, an open Group above all, stays as it is.
    * False when it could not be read now: whoever asked asks again.
    */
   relist(): Promise<boolean>
   /**
-   * Does a read that failed once more, if one did. `answer`: a request of this profile worked; `list`: the list of Groups
-   * changed; `back`: the connection or the person is back.
+   * Does a read that failed once more, if one did, or the one on its way if it fails. `answer`: a request of this
+   * profile worked; `list`: the list of Groups changed; `back`: the connection or the person is back.
    */
   resumeOwed(word: 'answer' | 'list' | 'back'): boolean
   toggle(groupId: string): void
@@ -604,13 +579,11 @@ export interface GroupsState {
 }
 
 const initial = {
-  memberBots: null,
-  memberBotNotices: new Map<string, MemberBotNotice>(),
+  pendingBots: null,
   join: null,
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
   issuedInvites: new Map<string, readonly IssuedInvite[]>(),
-  botWrites: new Map<string, GroupBotWrite>(),
   departure: null,
   requests: new Map<string, JoinRequests>(),
   approvals: false,
@@ -624,9 +597,6 @@ const initial = {
   creation: null,
   chat: null,
   edits: null,
-  sendMentions: false,
-  botOps: false,
-  botLook: false,
   connected: false,
   online: false,
   groups: [],
@@ -642,8 +612,9 @@ const initial = {
   error: null
 }
 
-/** Cross-member bot writes whose outcome is not known yet, by profile and target; kept across reconnects (Rule 4). */
-const unresolvedMemberBotWrites = new Map<string, { groupId: string; opId: string }>()
+type Withdrawal = Parameters<NonNullable<GroupsAdapter['groups.bots.remove']>>[0]
+/** Withdrawals whose outcome is not known yet, by profile and bot; kept whole across reconnects (Rule 4). */
+const unresolvedWithdrawals = new Map<string, Withdrawal>()
 
 export const useGroupsStore = create<GroupsState>((set, get) => {
   let api: GroupsAdapter | ChatPort | null = null
@@ -715,8 +686,14 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // The open Group's row while no list shows it: the same attachment connected again, or the list was refused.
   let carried: GroupSummary | undefined
   let listing: number | undefined
-  // A read that failed is owed: it is done once when something says that it may work now, never by time.
-  let owedRead: { target: Target; list: boolean; refused: boolean; owner: number; nav: number } | null = null
+  // A read that failed is owed: it is done again when something says that it may work now, and by itself after growing
+  // pauses when its failure passes with time. `worded`: a word asked for the next try.
+  let owedRead: { target: Target; list: boolean; refused: boolean; owner: number; nav: number; worded?: true } | null = null
+  // Paces the tries of the read that is owed, until one works or something else is read.
+  let retrying: ReadRetry | undefined
+  type Word = 'answer' | 'list' | 'back'
+  // What was said while a read was on its way: too late for it, so it counts if that one fails.
+  let heard: Word | undefined
   // The read before this one failed too, also after such a word.
   let failedBefore = false
   let visibilityListener: (() => void) | undefined
@@ -735,18 +712,34 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   }
   function clearRetry() {
     owedRead = null
+    retrying?.stop()
     removeVisibilityListener()
   }
   function resetRetry() {
     clearRetry()
+    retrying = undefined
     failedBefore = false
   }
-  function owe(target: Target, list: boolean, refused = false) {
+  function owe(target: Target, list: boolean, error: unknown, refused = false) {
     clearRetry()
-    owedRead = { target, list, refused, owner: session, nav: navigation }
-    if (typeof document === 'undefined') return
-    visibilityListener = () => void get().resumeOwed('back')
-    document.addEventListener('visibilitychange', visibilityListener)
+    // Another request that worked says nothing about access.
+    const word = refused && heard === 'answer' ? undefined : heard
+    owedRead = { target, list, refused, owner: session, nav: navigation, ...(word ? { worded: true } : {}) }
+    if (typeof document !== 'undefined') {
+      visibilityListener = () => void get().resumeOwed('back')
+      document.addEventListener('visibilitychange', visibilityListener)
+    }
+    retrying ??= readRetry(again)
+    retrying.failed(error, !!word)
+  }
+  /** Does the owed read now. While the window is hidden or not connected it stays owed: coming back is a word. */
+  function again() {
+    const owed = owedRead
+    if (!owed || pageHidden() || !api?.online()) return
+    clearRetry()
+    if (owed.owner !== session || owed.nav !== navigation) return
+    if (owed.worded) failedBefore = true
+    void load(owed.target, owed.list, true, true, !!get().view)
   }
   // Remember only opaque navigation IDs, never rosters or messages.
   const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
@@ -805,6 +798,39 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       error
     })
   }
+
+  // Plus can make invitations available after connection. Keep the same adapter through later lists.
+  function invitationsFor(port: GroupsAdapter | ChatPort | null): GroupsState['invitations'] {
+    const invite = port?.['groups.invite']
+    if (!invite || !port) return null
+    const profile = get().profile
+    const owner = session
+    const allowed = (view: GroupView) => {
+      const { group } = view
+      const state = get()
+      return (
+        owner === session &&
+        state.view === view &&
+        state.profile === profile &&
+        state.target?.groupId === group.groupId &&
+        !state.busy &&
+        state.online &&
+        port['groups.invite'] === invite &&
+        port.online() &&
+        offers(state, 'groups.invite', group.groupId) &&
+        canInvite(group)
+      )
+    }
+    return {
+      allowed,
+      async send(view, request) {
+        if (!allowed(view) || get().panel !== 'invite' || request.groupId !== view.group.groupId)
+          throw denied()
+        return invite.call(port, request)
+      }
+    }
+  }
+
   // Only reconcile against a complete, accepted snapshot. Refresh temporarily
   // clears the visible list even for an unchanged membership.
   function retainedInvitations(groups: GroupSummary[]) {
@@ -885,6 +911,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   async function load(target: Target | null, list: boolean, retry = true, fromRetry = false, over = false): Promise<void> {
     if (!api) return
     if (!fromRetry) resetRetry()
+    heard = undefined
     const port = api,
       token = ++read
     const current = () => token === read && target === get().target
@@ -923,10 +950,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           retryable: failure.retryable,
           ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
         },
-        channelRetrying: false,
+        channelRetrying: !!kept && passes(error),
         ...(listFailed ? { listError: REFRESH_FAILED, error: REFRESH_FAILED } : { error: failure.message })
       })
-      if (kept && failure.retryable) owe(kept, true, refused)
+      if (kept && failure.retryable) owe(kept, true, error, refused)
     }
     const shownFor = (at: Target) => {
       const { view } = get()
@@ -972,6 +999,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         set({
           groups,
           refreshing: false,
+          invitations: get().invitations ?? invitationsFor(port),
           invitationOps: retainedInvitations(groups),
           issuedInvites: retainedIssuedInvites(groups),
           ...(partialList
@@ -1114,10 +1142,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           retryable: failure.retryable,
           ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
         },
-        channelRetrying: false,
+        channelRetrying: passes(error),
         error: failure.message
       })
-      if (failure.retryable) owe(target, false)
+      if (failure.retryable) owe(target, false, error)
     }
   }
   return {
@@ -1156,192 +1184,68 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
               online: () => port.online()
             }
           : null
-      const invite = port?.['groups.invite']
-      const allowed = (view: GroupView) => {
-        const { group } = view
-        const state = get()
-        return (
-          owner === session &&
-          state.view === view &&
-          state.profile === profile &&
-          state.target?.groupId === group.groupId &&
-          !state.busy &&
-          state.online &&
-          !!port &&
-          port['groups.invite'] === invite &&
-          port.online() &&
-          offers(state, 'groups.invite', group.groupId) &&
-          canInvite(group)
-        )
-      }
       deviceStatus = port?.['groups.commands.status']
-      const canPrepare = !!port?.['groups.bots.prepare']
-      // Older clients advertise register for their own bots only; the cross-member payload needs the new ops.
-      const canRegisterFor = !!(
-        port?.['groups.bots.register'] &&
-        port['groups.commands.status'] &&
-        port['groups.bots.prepare'] &&
-        port['groups.bots.approve']
-      )
-      const canApproveBot = !!(port?.['groups.bots.approve'] && port['groups.commands.status'])
-      const canPending = !!port?.['groups.bots.pending']
-      const canRemove = !!(port?.['groups.bots.remove'] && port['groups.commands.status'])
-      const hasMemberBots = canPrepare || canRegisterFor || canApproveBot || canPending
       const privateGroup = (groupId: string) =>
         owner === session &&
         !!port &&
         port.online() &&
         !get().groups.find((g) => g.groupId === groupId)?.hosted
-      // An unresolved write keeps its whole request, across reconnects, until it settles. A retry reads the receipt
+      const waiting = port?.['groups.bots.pending']
+      const withdraw = port?.['groups.bots.remove']
+      const receipt = port?.['groups.commands.status']
+      // An unresolved withdrawal keeps its whole request, across reconnects, until it settles. A retry reads the receipt
       // of that opId first and resends the same request only when the child does not know the opId (Rule 4).
-      type Receipt<T> = { done: T } | 'absent' | 'unclear'
-      const journaled = async <I extends { groupId: string; opId: string }, T>(
-        key: string,
-        build: (opId: string) => I,
-        send: (input: I) => Promise<T>,
-        receipt?: (input: I) => Promise<Receipt<T>>
-      ): Promise<T> => {
-        const slot = `${profile}:${key}`
-        const saved = unresolvedMemberBotWrites.get(slot) as I | undefined
-        if (saved && receipt) {
-          const found = await receipt(saved)
-          if (found === 'unclear') throw Object.assign(new Error('unavailable'), { code: 'unavailable' })
-          if (found !== 'absent') {
-            unresolvedMemberBotWrites.delete(slot)
-            return found.done
-          }
-        }
-        const input = saved ?? build(crypto.randomUUID().replaceAll('-', ''))
-        unresolvedMemberBotWrites.set(slot, input)
+      const committed = async ({ groupId, opId }: { groupId: string; opId: string }): Promise<boolean | undefined> => {
         try {
-          const result = await send(input)
-          unresolvedMemberBotWrites.delete(slot)
-          return result
+          const check = await receipt!.call(port, { groupId, opId })
+          return check.opId === opId && check.state === 'committed' ? true : undefined
         } catch (error) {
-          if (settled(codeOf(error))) {
-            unresolvedMemberBotWrites.delete(slot)
-            throw error
-          }
-          const found = receipt ? await receipt(input) : 'unclear'
-          if (typeof found !== 'object') throw error
-          unresolvedMemberBotWrites.delete(slot)
-          return found.done
+          return codeOf(error) === 'unknown_operation' ? false : undefined
         }
       }
-      const statusOf =
-        <T>(pick: (result: Record<string, unknown>) => T | undefined) =>
-        async (input: { groupId: string; opId: string }): Promise<Receipt<T>> => {
-          const status = port?.['groups.commands.status']
-          if (!status) return 'unclear'
-          try {
-            const check = await status.call(port, { groupId: input.groupId, opId: input.opId })
-            if (check.opId !== input.opId || check.state !== 'committed') return 'unclear'
-            const done = pick(check.result as Record<string, unknown>)
-            return done === undefined ? 'unclear' : { done }
-          } catch (error) {
-            return codeOf(error) === 'unknown_operation' ? 'absent' : 'unclear'
-          }
+      const withdrawn = async (slot: string, asked: Withdrawal) => {
+        const saved = unresolvedWithdrawals.get(slot)
+        if (saved) {
+          const done = await committed(saved)
+          if (done === undefined) throw Object.assign(new Error('unavailable'), { code: 'unavailable' })
+          if (done) return void unresolvedWithdrawals.delete(slot)
         }
-      const memberBots: MemberBotPort | null =
-        port && hasMemberBots
+        const input = saved ?? asked
+        unresolvedWithdrawals.set(slot, input)
+        try {
+          await withdraw!.call(port, input)
+        } catch (error) {
+          if (settled(codeOf(error))) unresolvedWithdrawals.delete(slot)
+          if (settled(codeOf(error)) || !(await committed(input))) throw error
+        }
+        unresolvedWithdrawals.delete(slot)
+      }
+      const pendingBots: PendingBotsPort | null =
+        port && waiting
           ? {
-              canPrepare,
-              canRegisterFor,
-              canApproveBot,
-              canPending,
-              canRemove,
-              async prepare(groupId, name) {
-                const fn = port['groups.bots.prepare']
-                if (!fn || !privateGroup(groupId)) throw denied()
-                return journaled(
-                  `prepare:${groupId}:${name}`,
-                  (opId) => ({ groupId, opId, name }),
-                  (input) => fn.call(port, input)
-                )
-              },
-              async registerFor(view, ownerMemberId, name, publicKey) {
-                const fn = port['groups.bots.register']
-                const status = port['groups.commands.status']
-                const { group } = view
-                if (!fn || !status || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
-                const result = await journaled(
-                  `register:${group.groupId}:${ownerMemberId}:${publicKey}`,
-                  (opId) => ({
-                    groupId: group.groupId,
-                    opId,
-                    expectedRevision: group.revision,
-                    name,
-                    ownerMemberId,
-                    publicKey
-                  }),
-                  (input): Promise<RegisteredBot> => fn.call(port, input),
-                  statusOf((r) => ('botId' in r ? (r as RegisteredBot) : undefined))
-                )
-                if (owner === session) {
-                  const memberBotNotices = new Map(get().memberBotNotices)
-                  memberBotNotices.set(group.groupId, {
-                    ...memberBotNotices.get(group.groupId),
-                    registeredBotId: result.botId
-                  })
-                  set({ memberBotNotices })
-                  await get().reread()
-                }
-                return result
-              },
-              async approveBot(view, botId, publicKey) {
-                const fn = port['groups.bots.approve']
-                const status = port['groups.commands.status']
-                const { group } = view
-                if (!fn || !status || !privateGroup(group.groupId)) throw denied()
-                const result = await journaled(
-                  `approve:${group.groupId}:${botId}:${publicKey}`,
-                  (opId) => ({
-                    groupId: group.groupId,
-                    opId,
-                    expectedRevision: group.revision,
-                    botId,
-                    publicKey
-                  }),
-                  (input): Promise<{ revision: string }> => fn.call(port, input),
-                  statusOf((r) => (typeof r.revision === 'string' ? { revision: r.revision } : undefined))
-                )
-                if (owner === session) {
-                  const memberBotNotices = new Map(get().memberBotNotices)
-                  memberBotNotices.set(group.groupId, {
-                    ...memberBotNotices.get(group.groupId),
-                    approvedNotice: 'Bot approved. This device is now its runner.'
-                  })
-                  set({ memberBotNotices })
-                  await get().reread()
-                }
-                return result
-              },
-              async pending(groupId) {
-                const fn = port['groups.bots.pending']
+              canRemove: !!(withdraw && receipt),
+              async list(groupId) {
                 const group = get().groups.find((g) => g.groupId === groupId)
-                if (!fn || !privateGroup(groupId) || !group || !canApprove(group)) return []
-                const res = await fn.call(port, { groupId })
+                if (!privateGroup(groupId) || !group || !canApprove(group)) return []
+                const res = await waiting.call(port, { groupId })
                 return res.groupId === groupId ? res.bots : []
               },
               async remove(view, botId) {
-                const fn = port['groups.bots.remove']
-                const status = port['groups.commands.status']
                 const { group } = view
-                if (!fn || !status || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
-                await journaled(
-                  `remove:${group.groupId}:${botId}`,
-                  (opId) => ({
+                if (!withdraw || !receipt || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
+                // Approved since: it is a bot of the Group now, removed in Manage Group.
+                if (group.bots.some((b) => b.botId === botId)) throw stale()
+                try {
+                  await withdrawn(`${profile}:${group.groupId}:${botId}`, {
                     groupId: group.groupId,
-                    opId,
+                    opId: crypto.randomUUID().replaceAll('-', ''),
                     expectedRevision: group.revision,
                     botId
-                  }),
-                  async (input) => {
-                    await fn.call(port, input)
-                    return true
-                  },
-                  statusOf(() => true)
-                )
+                  })
+                } catch (error) {
+                  if (codeOf(error) === 'stale_revision' && owner === session) await get().reread()
+                  throw error
+                }
                 if (owner === session) await get().reread()
               }
             }
@@ -1349,34 +1253,16 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({
         ...initial,
         target,
-        memberBots,
-        // Frozen bot writes outlive a reconnect: only another profile clears them (Rule 4).
-        botWrites: get().botWrites,
+        pendingBots,
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
-        sendMentions: !!(port && 'chat' in port && port.sendMentions),
-        botOps: !!(port && 'chat' in port && port.botOps),
-        botLook: !!(port && 'chat' in port && port.botLook),
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
         devices: port && 'chat' in port ? (port['groups.devices'] ?? null) : null,
         transfer: port && 'chat' in port ? (port.transfer ?? null) : null,
         connected: !!port,
         join,
         pendingJoin,
-        invitations: invite
-          ? {
-              allowed,
-              async send(view, request) {
-                if (
-                  !allowed(view) ||
-                  get().panel !== 'invite' ||
-                  request.groupId !== view.group.groupId
-                )
-                  throw denied()
-                return invite.call(port, request)
-              }
-            }
-          : null,
+        invitations: invitationsFor(port),
         creation,
         // An unconfirmed leave or delete survives a reconnect: only its receipt settles it.
         departure: get().departure?.stage === 'confirm' ? null : get().departure,
@@ -1586,22 +1472,26 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       })
       await load(target, true)
     },
-    async reread() {
+    async reread(told) {
       const { view, target } = get()
+      if (told && owedRead && retrying?.held()) return void (owedRead.list = true)
       if (!view || !api?.online()) return get().refresh()
       set({ refreshing: true, listError: null, channelRetrying: !!get().channelError })
       await readOver(target)
     },
     resumeOwed(word) {
       const owed = owedRead
-      if (!owed || pageHidden() || !api?.online()) return false
+      if (!owed) {
+        if (heard === undefined || heard === 'answer') heard = word
+        return false
+      }
+      if (pageHidden() || !api?.online()) return false
       if (owed.owner !== session || owed.nav !== navigation) return clearRetry(), false
       // Another request that worked says nothing about access.
       if (owed.refused && word === 'answer') return false
-      clearRetry()
-      failedBefore = true
-      void load(owed.target, owed.list, true, true, !!get().view)
-      return true
+      owed.worded = true
+      retrying?.word()
+      return owedRead !== owed
     },
     async relist() {
       const port = api
@@ -1631,7 +1521,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         return false
       }
       const listed = new Map(rows.map((g) => [g.groupId, g]))
-      const { groups, target } = get()
+      const { groups, target, invitations } = get()
       // One that could not be read shows what it is now, unless its row changed while this list was on its way.
       const kept = groups
         .filter((g) => {
@@ -1645,7 +1535,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           return readable && g.unreachable && before.has(g) && g.groupId !== target?.groupId ? now : g
         })
       const added = rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))
-      if (added.length || kept.length < groups.length || kept.some((g, i) => g !== groups[i])) set({ groups: [...kept, ...added] })
+      const changed = added.length || kept.length < groups.length || kept.some((g, i) => g !== groups[i])
+      const offered = invitations ?? invitationsFor(port)
+      if (changed || offered !== invitations)
+        set({ groups: changed ? [...kept, ...added] : groups, invitations: offered })
       return true
     },
     toggle(id) {
@@ -1926,12 +1819,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         if (settled(codeOf(error)) && transferAccepts.get(key) === request) transferAccepts.delete(key)
         throw error
       }
-    },
-    setBotWrite(groupId, write) {
-      const botWrites = new Map(get().botWrites)
-      if (write) botWrites.set(groupId, write)
-      else botWrites.delete(groupId)
-      set({ botWrites })
     },
     frozenTransfer(groupId) {
       for (const req of transferOffers.values())

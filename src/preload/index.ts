@@ -28,9 +28,12 @@ import { WHATS_NEW_IPC, type WhatsNewState } from '../shared/changelog'
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import { ipcResult } from '../shared/ipcFailure'
 import type {
+  ExtensionAccountsView,
+  ExtensionAppPasswordRequest,
   ExtensionCatalogListRequest,
   ExtensionCatalogListResponse,
   ExtensionConnectionsView,
+  ExtensionGoogleSignInStartRequest,
   ExtensionInstallRequest,
   ExtensionListResponse,
   ExtensionMediaRequest,
@@ -317,6 +320,21 @@ export interface ExtensionsApi {
   updateSettings(request: ExtensionSettingsUpdateRequest): Promise<ExtensionSettingsView>
   setSecret(request: { extensionId: string; slot: string; value: string }): Promise<void>
   deleteSecret(request: { extensionId: string; slot: string }): Promise<void>
+  /** An `accounts` setting: answers never carry a token, client secret or app password. */
+  accounts: {
+    list(request: { extensionId: string; key: string }): Promise<ExtensionAccountsView>
+    checkStatus(request: { extensionId: string; key: string }): Promise<ExtensionAccountsView>
+    /** Checks the key and returns Google's consent page address, for the window to open. */
+    startGoogleSignIn(request: ExtensionGoogleSignInStartRequest): Promise<{ authUrl: string }>
+    /** Waits for the browser sign-in to come back (up to five minutes). */
+    finishGoogleSignIn(request: { extensionId: string; key: string; attemptId: string }): Promise<{ email: string; view: ExtensionAccountsView }>
+    /** Has the extension try the account, and saves it only when it works. */
+    connectAppPassword(request: ExtensionAppPasswordRequest): Promise<ExtensionAccountsView>
+    /** Ends a sign-in or check that is running; nothing of it is saved. */
+    cancelConnect(request: { extensionId: string; attemptId: string }): Promise<{ cancelled: boolean }>
+    setDefault(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
+    remove(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
+  }
   /** Native picker for sideloading: a `.mousse-ext` file, or an unpacked folder (developer mode). Null when cancelled. */
   pickLocalPackage(request?: { folder?: boolean }): Promise<string | null>
   panel: {
@@ -384,12 +402,6 @@ const api = {
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
     },
-    /** A Group bot this computer answers for went online or offline. */
-    onGroupBotPresence: (cb: (change: { profileId: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
-      ipcRenderer.on('groups:bot-presence', handler)
-      return () => ipcRenderer.removeListener('groups:bot-presence', handler)
-    },
     /** Kept Group messages were deleted: this window drops them too. */
     onGroupsForgotten: (cb: (what: import('../shared/groups').GroupForgotten & { profileId: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, what: Parameters<typeof cb>[0]) => cb(what)
@@ -439,6 +451,16 @@ const api = {
     updateSettings: request => invoke('extensions:update-settings', request),
     setSecret: request => invoke('extensions:set-secret', request),
     deleteSecret: request => invoke('extensions:delete-secret', request),
+    accounts: {
+      list: request => invoke('extensions:accounts-list', request),
+      checkStatus: request => invoke('extensions:accounts-check-status', request),
+      startGoogleSignIn: request => invoke('extensions:accounts-start-google-sign-in', request),
+      finishGoogleSignIn: request => invoke('extensions:accounts-finish-google-sign-in', request),
+      connectAppPassword: request => invoke('extensions:accounts-connect-app-password', request),
+      cancelConnect: request => invoke('extensions:accounts-cancel-connect', request),
+      setDefault: request => invoke('extensions:accounts-set-default', request),
+      remove: request => invoke('extensions:accounts-remove', request)
+    },
     pickLocalPackage: request => invoke('extensions:pick-local-package', request),
     panel: {
       listSessions: request => invoke('extensions:panel-list-sessions', request),
@@ -1926,6 +1948,11 @@ const api = {
       invoke('app:getActiveProjectPath', threadId),
     getFilesRoot: (threadId?: string | null, fresh?: boolean): Promise<string> =>
       invoke('app:getFilesRoot', threadId, fresh),
+    /**
+     * Asks Chromium to write what the window keeps in `localStorage` to disk soon, instead of up to a minute later.
+     * The answer says only that it was asked, not that anything is written.
+     */
+    flushStorage: (): Promise<void> => invoke('app:flushStorage'),
     restart: (): Promise<void> => invoke('app:restart'),
     navigateMainView: (view: MainView): Promise<void> =>
       invoke('app:navigateMainView', view),

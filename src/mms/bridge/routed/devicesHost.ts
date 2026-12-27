@@ -1,17 +1,24 @@
 import { createHash } from 'node:crypto'
+import { ME } from '../../../shared/accessByPerson'
 import type { NodeId } from '../../../shared/net'
-import { LINK_FIELDS, type RemoteDevice, type RemoteDevicesView, type RemoteLink } from '../../../shared/bridge/remoteDevices'
-import { deviceLinks } from '../../../shared/netEngine/deviceState'
-import type { NetEngineDevice, NetEngineStatus } from '../../../shared/netEngine/local'
+import { LINK_FIELDS, namesWay, WAY_STEPS, type RemoteDevice, type RemoteDevicesView, type RemoteLink, type WayChange, type WayStep } from '../../../shared/bridge/remoteDevices'
+import { deviceLinks, linkState } from '../../../shared/netEngine/deviceState'
+import { isDeviceWay, type DeviceWay, type NetEngineDevice, type NetEngineStatus } from '../../../shared/netEngine/local'
 import { pairWays, triedOver, type PairWay, type RemoteWay } from '../../../shared/netEngine/pairWays'
+import { REFUSAL_WORDS } from '../../../shared/people'
+import { asRefusal } from '../../access/people'
 import { mousseVersion } from '../../appVersion'
 import type { MmsProfileServices } from '../../MmsProfileServices'
+import { helperCode } from '../../netEngine/helper/appChannel'
+import { DomainRpcError } from '../../protocol/domainRegistry'
 import { withRealName } from '../deviceNicknames'
 import type { PeerRow } from '../peers'
+import { pairingsOf } from './deviceRuns'
 
 /**
  * How this computer is connected to each of its devices (`devices.read`), for another computer that shows this one's
- * Devices page. Who may ask is the gate's, as for `people.list`; it is asked again here after the wait.
+ * Devices page, and its ways changed from there (`devices.way`). Who may ask is the gate's, as for `people.list` and
+ * `people.change`; it is asked again here after the wait.
  */
 export class DevicesHost {
   /** What the last try of each way that stands by found (`ways`). */
@@ -24,6 +31,52 @@ export class DevicesHost {
     // Looked up after the wait: whoever lost Full in between reads nothing.
     const full = this.services.net.openedRuntime()?.people.personOf(caller).level === 'full'
     return { now: Date.now(), about: { version: mousseVersion(), platform: process.platform }, devices: full ? devices : [] }
+  }
+
+  /**
+   * One change of the ways to a device, asked from another of the owner's computers. It cuts nobody off from afar: the
+   * last way stays on, as does every way of the computer that asks. A way turned off comes back from there all the same.
+   */
+  async change(caller: NodeId, asked: Record<string, unknown>): Promise<{ ok: true }> {
+    const { device, do: step, way } = parseWay(asked)
+    if (this.services.net.openedRuntime()?.people.personOf(caller).id !== ME) throw new DomainRpcError('forbidden', REFUSAL_WORDS.owner_only, { reason: 'owner_only' })
+    const status = this.engine()
+    const found = status?.devices.find(({ node }) => node === device)
+    if (!found) throw refused('not_found', 'That device is no longer on this computer.')
+    try {
+      await this.step(caller, found, status, step, way)
+    } catch (error) {
+      // A way that was not reached leaves the connection as it is. The helper's own words can name an address: only its
+      // code is told.
+      const code = helperCode(error)
+      if (code && (step === 'use' || step === 'automatic')) throw refused(code, code)
+      throw code ? error : asRefusal(error)
+    }
+    return { ok: true }
+  }
+
+  private async step(caller: NodeId, found: NetEngineDevice, status: NetEngineStatus | undefined, step: WayStep, way: DeviceWay | undefined): Promise<void> {
+    const { netEngine } = this.services
+    const node = found.node as NodeId
+    const { name } = withRealName(found)
+    switch (step) {
+      case 'off':
+        if (pairingsOf(this.services, node).includes(caller)) throw refused('own_ways', 'A way to the computer you are using is turned off on that computer itself.')
+        return netEngine.setWay(node, way!, false)
+      case 'on':
+        return netEngine.setWay(node, way!, true)
+      case 'automatic':
+        return netEngine.chooseRoute(node, 'automatic')
+      case 'use': {
+        const key = pairWays(found, status).find((item) => item.way === way)?.key
+        if (!key) throw refused('no_route', `There is no such way to ${name} to choose.`)
+        return netEngine.chooseRoute(node, key)
+      }
+      case 'retry':
+        // Going on with a pairing, its code or its SSH sign-in, or with a removal, is for whoever sits there.
+        if (['pairing', 'removing'].includes(linkState(found).kind)) throw refused('not_paired', `Finish pairing with ${name} on that computer first.`)
+        return netEngine.retry(node)
+    }
   }
 
   /**
@@ -52,7 +105,7 @@ export class DevicesHost {
         // The Mousse ID brought it: it is unlinked from that.
         ...(device.fromAccount || device.automaticComputer ? {} : { removable: true as const }),
         link: linkOf(device),
-        ways: this.ways(device, status!, settled).map(({ address: _address, own: _own, key: _key, ...way }): RemoteWay => way),
+        ways: this.ways(device, status!, settled).map(({ address: _address, own: _own, key, ...way }): RemoteWay => ({ ...way, ...(key ? { pick: true as const } : {}) })),
         tried: triedOver(device)
       })),
       ...rows
@@ -88,6 +141,16 @@ export class DevicesHost {
       return undefined
     }
   }
+}
+
+const refused = (reason: string, text: string): DomainRpcError => new DomainRpcError('bad_request', text, { reason })
+
+/** What `devices.way` asks for, checked field by field: a kind of way with a step that is about one, and nothing else. */
+function parseWay({ device, do: step, way, ...rest }: Record<string, unknown>): WayChange {
+  const known = WAY_STEPS.find((one) => one === step)
+  if (typeof device !== 'string' || !known || Object.keys(rest).length || (namesWay(known) ? !isDeviceWay(way) : way !== undefined))
+    throw refused('bad_way', 'A change of the ways names a device, what to do, and which way.')
+  return { device, do: known, ...(isDeviceWay(way) ? { way } : {}) }
 }
 
 /** The facts that move by themselves while nothing on the page changes. */

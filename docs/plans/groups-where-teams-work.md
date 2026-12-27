@@ -395,7 +395,7 @@ Nobody uses Groups yet, so nothing is converted and no old version is supported.
 
 | Today | Then |
 |---|---|
-| Your own bot is added to a Group, with switches for its memory and tools | Removed first, before anything new is built: the dialogs, the switches, the bridge that answers for personal bots, and their data. Group bots are written fresh |
+| Your own bot is added to a Group, with switches for its memory and tools | **Gone from the desktop** ([#4247](https://github.com/mousse-agent/mousse/issues/4247)): the dialogs, the switches and the bridge that answered for personal bots. What was saved for them stays, protected and unused, until its owner deletes it ([what stays](../group-chats.md#bots-in-a-group)). Group bots are written fresh |
 | Plus passes, renewed about every 5 minutes, keep a hosted chat open | The Group's server checks the ledger itself. Plus passes remain for making a Group and for limits. Finding one needs the Group's own proof, not an account |
 | Adding a device to each self-hosted Group with a comparison code | The ledger |
 | A server is either self-hosted or managed by Plus | One mode, with trusted services as an option |
@@ -566,6 +566,14 @@ The keeper must release deposits only as agreed. Test expired and spent links, a
 | Concurrent changes and recovery | A one-round signed SQLite model converged in both orders. A stale backup readmitted a removed phone. A current independent copy kept it out. | Real key changes, multiple rounds, two independent machines and loss during confirmation. |
 | Phone previews | Android 15 emulation passed 25 checks with local delivery. A direct call to an iOS extension opened a test preview in 3.5 ms. | Simulated iOS push did not invoke the extension. Real delivery and locked physical phones remain unchecked. |
 | Channel folders | Linux isolated synthetic scopes. The existing Mac profile exposed unrelated temporary files and blocked Git. A more restrictive trial passed the tested commands. | The actual bot still selects files by bot ID. Prove the full path with real provider tools and subprocesses on both systems. |
+
+**What happens after a removal.** Three local experiments tested section 11.3. The one-server requirement and rule 16 still stand. None of the three designs met both.
+
+- **One server (17 scenarios).** Ordinary restarts, joining with the inviter offline and a planned move all worked. A deliberate restore started closed. But a machine booting silently from Monday's image looked exactly like an ordinary restart on Monday. It had no record of Tuesday's confirmed removal while the laptop that made it was offline. Opening immediately or after a delay let the removed phone back in. Asking every device on Monday's list missed a laptop added on Tuesday. A returning device could supply the missing signed change and receipt, but could not prove there were no later changes.
+- **Server and keeper (29 scenarios).** A restored machine with its memory could resume an apparently valid four-second lease and serve a removed phone. Checking only at startup missed that case. Checking before and after upload still left the old server holding a message the phone could decrypt if the removal happened between checks.
+- **Proposal A's publication step (22 scenarios).** The sender also sealed the message to the journal. The journal checked the writer and readers in the same transaction that accepted the message, before releasing it to the server. This kept the phone out in the same race. Delivery stopped when the journal was unreachable. Restoring both copies to the same old state still let the phone read new messages.
+
+With 30 ms added per network round trip on each link, median time to acknowledge a short message was 33 ms with one server, 65 ms with sealed publication and 125 ms with two checks. One sender sent 80 messages per path in sequence. All processes shared one machine and used RAM-backed storage. The first keeper model simulated content encryption. The publication and single-server experiments used JWE. Independent failures, power loss, production encryption and phone performance remain untested.
 
 **First proof, in order.** These are proposed commands for package 4. They do not exist yet. Every denial needs a successful case for an authorized participant.
 

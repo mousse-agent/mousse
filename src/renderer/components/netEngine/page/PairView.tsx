@@ -5,6 +5,7 @@ import { Between, type BetweenBox } from './Between'
 import type { DeviceView } from './deviceView'
 import { HereCard } from './HereCard'
 import { usePage } from './pageApi'
+import { changesWays } from './wayCalls'
 import { DiagnosticsPanel } from './PairPanels'
 import { ThereCard, type ThereBox } from './ThereCard'
 import type { DeviceUpdate } from './useDeviceUpdates'
@@ -42,14 +43,14 @@ export function PairView({
   /** The last answer of a computer that can't be reached now. */
   stale?: boolean
 }) {
-  const { can } = usePage()
+  const page = usePage()
   const { node } = view
   // Another device takes the same places, so everything travels there; what was open on the last one is not.
   const at = `${node}${view.state?.kind === 'no_way' ? ' no way' : ''}`
   const [opened, setOpened] = useState<{ at: string; box?: BetweenBox | ThereBox }>()
   const [diagnostics, setDiagnostics] = useState(false)
   // Nothing connects with every way off: the list to turn one on is the whole point then.
-  const box = removing ? 'remove' : opened?.at === at ? opened.box : view.state?.kind === 'no_way' && can('netEngine.way.set') ? 'add' : undefined
+  const box = removing ? 'remove' : opened?.at === at ? opened.box : view.state?.kind === 'no_way' && changesWays(page) ? 'add' : undefined
   const open = (next: BetweenBox | ThereBox | undefined) => {
     if ((next === 'remove') !== removing) onRemoving(next === 'remove')
     setOpened({ at, ...(next && next !== 'remove' ? { box: next } : {}) })
