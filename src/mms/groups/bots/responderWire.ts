@@ -43,12 +43,24 @@ export const validPause = (value: unknown): value is ResponderPlace & { botId: s
 export const validChange = (value: unknown): value is ResponderChange =>
   shape(value, { ...place, ...settings, opId: token, expectedRevision: count, account: owner }, { botId: id })
 
+/**
+ * A save this bot came from or was changed by, and the digest of what it asked. Repeated, it changes nothing.
+ * `edit`: it named the bot. `over`: a pause came before it was done, so it never will be.
+ */
+export type SavedAs = { opId: string; request: string; edit?: true; over?: true }
+const savedAs: Rule = (v) =>
+  shape(v, { opId: token, request: (r) => typeof r === 'string' && /^[0-9a-f]{64}$/.test(r) }, { edit: (e) => e === true, over: (o) => o === true })
+
 /** One bot's settings and how far it has come, as kept on this computer. */
 export type Kept = Omit<ResponderChange, 'botId'> & {
   v: 1
   profile: string
   /** Missing until the Group confirmed the new bot. */
   botId?: string
+  /** Every save that made it, so none of them makes another, and the latest that changed it. */
+  saves: SavedAs[]
+  /** It never was on yet: a new save for a bot of its name here goes on with it. */
+  unfinished?: true
   enabled: boolean
   /** The last mention that is done with. Missing: mentions up to now are not answered (`prime`). */
   cursor?: string
@@ -60,8 +72,8 @@ const pending: Rule = (v) =>
 export const validKept = (value: unknown): value is Kept =>
   shape(
     value,
-    { ...place, ...settings, opId: token, expectedRevision: count, account: owner, v: (v) => v === 1, profile: (v) => typeof v === 'string', enabled: (v) => typeof v === 'boolean' },
-    { botId: id, cursor: count, pending }
+    { ...place, ...settings, opId: token, expectedRevision: count, account: owner, v: (v) => v === 1, profile: (v) => typeof v === 'string', enabled: (v) => typeof v === 'boolean', saves: (v) => Array.isArray(v) && v.length >= 1 && v.every(savedAs) },
+    { botId: id, unfinished: (v) => v === true, cursor: count, pending }
   )
 
 const strict = <T>(value: unknown, valid: boolean): T => {
