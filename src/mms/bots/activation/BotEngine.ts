@@ -167,7 +167,7 @@ import { rootedInWebhook, runEngineTreeFacts } from '../../run/webhookProvenance
 import { priceFor } from '../../usageHistory/pricing'
 import { createBotAuthority, extensionServerOf, runtimeExpandedPath, type BotFileReadState } from '../authority/botAuthority'
 import { type BotChatImages, BotChatService, chatInput } from '../chat/BotChatService'
-import { BotTransferService } from '../transfer/BotTransferService'
+import { BotTransferService, type BotTransferHost } from '../transfer/BotTransferService'
 import { askFingerprintOf, BotChatProjection, clockTime, starterManifest } from '../chat/projection'
 import { BotDefinitionError, type BotDefinitionEntry, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import { isBuiltInBot } from '../builtIn'
@@ -553,6 +553,8 @@ export interface BotEngineHost {
    * one scheduler claims each occurrence and hands it to `runScheduledOccurrence`. Absent: no bot has schedules here.
    */
   schedules?: Pick<BotScheduleBook, 'list' | 'get' | 'add' | 'remove' | 'setPaused' | 'removeAll'> & Partial<Pick<BotScheduleBook, 'skipped' | 'ended' | 'pageCheckExists' | 'exportBot' | 'importBot'>>
+  /** Which of its extensions' accounts a bot was limited to, kept when it moves to another computer. */
+  extensionAccounts?: BotTransferHost['extensionAccounts']
   /** Per-schedule progress in bot memory; pending reports are published only on successful completion. */
   progress?: Pick<BotMemoryStore, 'stageProgress' | 'finishProgress' | 'progress'>
   ownerAskMemory?: BotMemoryStore
@@ -1115,7 +1117,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!where.server.tools.some(t => t.tool === tool.tool)) return true
       if (held.pairLevel !== this.actionLevel(tool, pair.level, false, row.botId)) return true
       const binding = this.host.mcp?.binding?.(tool, row.botId)
-      return Boolean(binding && (binding.configDigest !== held.configDigest || binding.schemaDigest !== held.schemaDigest))
+      return Boolean(binding && (binding.configDigest !== held.configDigest || binding.schemaDigest !== held.schemaDigest || binding.accounts !== held.accounts))
     },
     // A held action's card carries the pictures and files the work attached for it (files_attach), so its owner sees them
     // before approving. Nothing is attached by itself.
@@ -1504,6 +1506,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       notifyBotImported: (botId) => this.notifyBotImported(botId),
       exportSchedules: (botId) => host.schedules?.exportBot?.(botId) ?? [],
       importSchedules: (botId, schedules) => { host.schedules?.importBot?.(botId, schedules) },
+      ...(host.extensionAccounts ? { extensionAccounts: host.extensionAccounts } : {}),
       ...(host.modelOptions ? { modelOptions: host.modelOptions } : {}),
       ...(host.images ? { imageOptions: () => host.images!.options() } : {}),
       now: () => this.now()
@@ -5994,7 +5997,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         regranted = {
           digest: grant.digest,
-          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, extensionLive: (extensionId) => this.store.botExtensionConnected(row.botId, extensionId), sandbox: input.sandbox, files: this.fileAccess.scopeOf(row.botId), waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
+          authority: permissions && createBotAuthority({ activationId: row.id, botId: row.botId, role: input.role, permissions, extensionLive: (extensionId) => this.store.botExtensionConnected(row.botId, extensionId), sandbox: input.sandbox, files: this.fileAccess.scopeOf(row.botId), waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
         }
       }
       return { authority: regranted.authority }
@@ -6005,6 +6008,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       extensionLive: (extensionId) => this.store.botExtensionConnected(row.botId, extensionId),
       catalogueOff: () => catalogueWithout(this.switchedOff(row.botId)),
       activationId: row.id,
+      botId: row.botId,
       role: input.role,
       permissions: input.permissions,
       sandbox: input.sandbox,

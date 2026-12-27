@@ -238,8 +238,14 @@ Read the value with `"env": { "GMAIL_ACCOUNTS": "${secret:accounts}" }`. It is J
 ```
 
 Emails are lower case and unique. `default` always names one of `accounts` (the first added, or the one the person
-picks); it is absent, and the variable is empty, when no account is connected. Refresh access tokens yourself with
+picks); it is absent, and the variable is empty, when there is no account. Refresh access tokens yourself with
 each account's own `clientId` and `clientSecret`. Any change restarts your servers with the new value.
+
+**Only some of the accounts.** People choose which accounts each bot, and threads, may use. Bots and threads with
+different choices get a server process each, and the value holds only the accounts chosen for them, or is empty when
+there is none; `default` is then one of those. So several of your servers may run at once, list the same tools whatever
+the accounts (Mousse reads that list from a process that may have none), and never say that an account isn't connected:
+say that it can't be used here.
 
 ### Permissions must match what you contribute
 

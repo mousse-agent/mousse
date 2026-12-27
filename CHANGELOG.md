@@ -16,6 +16,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now remove a bot from a Group or withdraw one that waits for approval, even when bots can no longer be added there.
 - Saved Group messages that a bot can’t answer no longer fill its personal chat queue.
 - Extensions can now connect your accounts with an email and an app password, several of them. Each one is tried before it is saved, and one that stops working shows Reconnect. The next Gmail extension uses this.
+- On an extension's page you can now choose which of its accounts each bot, and your threads, may use.
+- Uninstalling an extension without deleting its data now also keeps where your threads may use it. Before, that went back to All threads.
 - Everything about an extension is now in the Extensions tab, in plain words: what it still needs, which bots can use it, its switch, and Uninstall. Skills & MCP lists only your own.
 - Uninstalling an extension with its settings and data now also takes it from your bots. Before, they could use it again as soon as it was reinstalled.
 - Your phone can make a bot and change its models again when this computer uses LM Studio, Unsloth Studio or another local model server.

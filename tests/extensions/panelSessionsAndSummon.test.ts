@@ -107,8 +107,11 @@ describe('extension panel sessions', () => {
   let active: Set<string>
   let eligible: (extensionId: string, owner: ExtensionPanelOwner) => boolean
   let ids = 0
+  /** Which of the extension's accounts each owner may use: '' for all of them. */
+  let accountsOf: (owner: ExtensionPanelOwner) => string
 
   beforeEach(async () => {
+    accountsOf = () => ''
     root = await mkdtemp(join(tmpdir(), 'mousse-panels-'))
     const blob = join(root, 'blobs', SHA)
     await mkdir(join(blob, 'panel'), { recursive: true })
@@ -126,6 +129,7 @@ describe('extension panel sessions', () => {
       isGenerationActive: (id, generation) => active.has(`${id}@${generation}`),
       blobDir: (sha) => join(root, 'blobs', sha),
       isOwnerEligible: (id, owner) => eligible(id, owner),
+      accountsKeyOf: (_id, owner) => accountsOf(owner),
       workspaceRootOf: (owner) => (owner.ownerKind === 'thread' ? `/work/${owner.ownerId}` : undefined),
       writeIntervalMs: 0,
       newId: () => `id-${++ids}`
@@ -402,6 +406,50 @@ describe('extension panel sessions', () => {
       await expect(call('render')).rejects.toMatchObject({ code: 'lease_unknown' })
       expect(seen).toHaveLength(2)
       await tools.dispose()
+    })
+  })
+
+  describe("owners that may use other accounts of the extension", () => {
+    const thread: ExtensionPanelOwner = { ownerKind: 'thread', ownerId: 't1' }
+    const bot: ExtensionPanelOwner = { ownerKind: 'bot', ownerId: 'bot-a' }
+
+    it('a limited owner never shares the profile-wide session, nor sees it listed', async () => {
+      accountsOf = (owner) => (owner.ownerKind === 'bot' ? 'only-orders' : '')
+      const shared = await panels.openPanel(thread, { extensionId: EXT, panelId: 'shared' })
+      expect((await panels.listSessions(bot)).map((session) => session.sessionKey)).toEqual([])
+      const own = await panels.openPanel(bot, { extensionId: EXT, panelId: 'shared' })
+      expect([shared.sessionKey, own.sessionKey]).toEqual([`${EXT}/shared/profile:p1`, `${EXT}/shared/bot:bot-a`])
+      expect((await panels.listSessions(bot)).map((session) => session.sessionKey)).toEqual([own.sessionKey])
+    })
+
+    it("a session takes events only from a server that was given its owner's accounts", async () => {
+      accountsOf = (owner) => (owner.ownerKind === 'bot' ? 'only-orders' : '')
+      const { sessionKey } = await panels.openPanel(bot, { extensionId: EXT, panelId: 'studio' })
+      const event = { panelId: 'studio', sessionKey, event: 'mail', payload: 1 }
+      await expect(panels.pushPanelEvent(EXT, event)).rejects.toMatchObject({ code: 'not_owner' })
+      await expect(panels.pushPanelEvent(EXT, event, 'only-team')).rejects.toMatchObject({ code: 'not_owner' })
+      expect(await panels.pushPanelEvent(EXT, event, 'only-orders')).toMatchObject({ seq: 1 })
+    })
+
+    it('a change ends the views and deletes what their sessions kept, for that owner only', async () => {
+      const win = windowConnection('c1')
+      const grants = [await attach(thread, win), await attach({ ownerKind: 'thread', ownerId: 't2' }, win), await attach(bot, win)]
+      for (const { session } of grants) await panels.pushPanelEvent(EXT, { panelId: 'studio', sessionKey: session.sessionKey, event: 'mail', snapshot: { kept: session.ownerId } })
+      await panels.flush()
+      const kept = async () => (await panels.listSessions()).map((session) => session.key.scopeId).sort()
+      expect(await kept()).toEqual(['bot-a', 't1', 't2'])
+
+      await panels.dropAccountSessions(EXT, 'bot', 'bot-a')
+      expect(await kept()).toEqual(['t1', 't2'])
+      expect(() => panels.liveLease(grants[2]!.lease.leaseId)).toThrow()
+      expect(panels.liveLease(grants[0]!.lease.leaseId).ownerId).toBe('t1')
+      expect(win.sent.at(-1)).toMatchObject({ data: { kind: 'close', sessionKey: grants[2]!.session.sessionKey } })
+
+      await panels.dropAccountSessions(OTHER, 'thread')
+      expect(await kept()).toEqual(['t1', 't2'])
+      await panels.dropAccountSessions(EXT, 'thread')
+      expect(await kept()).toEqual([])
+      expect((await attach(thread, win)).snapshot).toBeUndefined()
     })
   })
 

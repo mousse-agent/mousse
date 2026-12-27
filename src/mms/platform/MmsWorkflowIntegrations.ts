@@ -123,9 +123,10 @@ export class MmsWorkflowIntegrations {
     this.validateData(pin.inputSchema, request.input, 'MCP input')
     await this.scope(context, policy)
     if (signal.aborted) throw new DomainRpcError('cancelled', 'Workflow MCP call cancelled')
+    const extensionCaller = this.services.extensionPanelOwnerOf(context.threadId)
     const result = await this.services.mcpManager.callTool(tool.providerName, request.input, projectPath, signal, actor, {
       ...pin, requireProfileSelection: true, assertExecutionActive: async () => { await this.scope(context, policy) }
-    })
+    }, extensionCaller ? { extensionCaller } : {})
     if (result.isError) throw new DomainRpcError('mcp_tool_error', result.text.slice(0, 2000) || 'MCP tool returned an error')
     if (Buffer.byteLength(JSON.stringify(result), 'utf8') > RESULT_MAX_BYTES) throw new DomainRpcError('budget_exceeded', 'MCP result exceeds 4 MiB')
     if (pin.outputSchema) this.validateData(pin.outputSchema, result.structuredContent, 'MCP structured output')

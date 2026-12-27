@@ -127,7 +127,9 @@ import { ThreadWakes } from './wakes/ThreadWakes'
 import { sharedShellPath } from './harness/shellPath'
 import { syncProcessGraphicalSession } from './harness/graphicalSession'
 import { postNote } from './run/mcp/appTools/threadNotes'
+import { accountSetKey } from './integrations/mcp/connectionKey'
 import { McpRegistry } from './integrations/mcp/McpRegistry'
+import type { IntegrationActor } from '../shared/integrations/actor'
 import { McpManager, type McpToolExecutionPin } from './integrations/mcp/McpManager'
 import { SkillsRegistry } from './integrations/skills/SkillsRegistry'
 import { FileService } from './files/FileService'
@@ -146,7 +148,7 @@ import { inboxCountsOf, type AutomationInbox, type InboxCounts } from '../shared
 import { AUTOMATION_MANAGER_NAME, AUTOMATION_MANAGER_THREAD_KEY, automationManagerWorkspace } from './automations/automationManager'
 import { computerNameIfKnown } from './computerName'
 import { mousseVersion } from './appVersion'
-import { ExtensionStateStore } from './extensions/ExtensionStateStore'
+import { allowedAccounts, ExtensionStateStore, withAccountChoice, withoutAccount } from './extensions/ExtensionStateStore'
 import { ExtensionCatalogService } from './extensions/ExtensionCatalogService'
 import { ExtensionInstallerService } from './extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from './extensions/ExtensionIntegrationBridge'
@@ -1167,6 +1169,19 @@ export class MmsProfileServices {
         removeAll: (botId) => this.botSchedules?.removeAll(botId) ?? 0,
         exportBot: (botId) => this.botSchedules?.exportBot(botId) ?? [],
         importBot: (botId, rows) => { this.botSchedules?.importBot(botId, rows) }
+      },
+      extensionAccounts: {
+        read: async (botId) => {
+          await this.extensions.ready
+          const { store } = this.extensions
+          return Object.fromEntries(store.listInstalled().flatMap(({ extensionId }) => {
+            const accounts = allowedAccounts(store.readAccess(extensionId), botId)
+            return accounts ? [[extensionId, accounts]] : []
+          }))
+        },
+        write: async (botId, accounts) => {
+          for (const [extensionId, emails] of Object.entries(accounts)) await this.extensions.store.updateAccess(extensionId, (access) => withAccountChoice(access, emails, botId))
+        }
       },
       // A scheduled run's reported level: a quiet one posts nothing in the bot chat (made below, like the book).
       runLevel: (activationId) => this.automationRuns?.levelOfActivation(activationId),
@@ -3782,6 +3797,7 @@ export class MmsProfileServices {
       secrets,
       getRecord: (extensionId) => store.getInstalled(extensionId),
       isActive: (record) => installer?.isGenerationActive(record.extensionId, record.generation) === true,
+      forgetChoice: (extensionId, email) => store.updateAccess(extensionId, (access) => withoutAccount(access, email)),
       askExtension: (extensionId, serverId, params, signal) => this.mcpManager.requestExtension(`ext:${extensionId}:${serverId}`, EXTENSION_ACCOUNT_CHECK_METHOD, params, signal),
       // Running servers keep the old value until they restart: close them so the next call starts with the new one.
       changed: (extensionId) => bridge.reconcile('settings', [extensionId]),
@@ -3825,6 +3841,7 @@ export class MmsProfileServices {
       this.mcpManager.setExtensionLaunchResolver(undefined)
       this.mcpManager.setExtensionPanelEventHandler(undefined)
       this.mcpManager.setExtensionSessionResolver(undefined)
+      this.mcpManager.setExtensionCallerResolver(undefined)
       void this.extensionPanels.panels.dispose().catch(() => undefined)
     })
     const services: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> } = {
@@ -3836,6 +3853,7 @@ export class MmsProfileServices {
       bridge,
       ready,
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
+      accountsChanged: async (extensionId, botId) => { await this.extensionPanels?.panels.dropAccountSessions(extensionId, botId === undefined ? 'thread' : 'bot', botId) },
       botConnections: async (extensionId) => this.personalBots?.extensionConnections(extensionId) ?? [],
       setBotConnection: async (botId, extensionId, connected) => {
         if (!this.personalBots) throw new Error('Personal bots are not enabled in this profile.')
@@ -3849,11 +3867,11 @@ export class MmsProfileServices {
   }
 
   /**
-   * Who a thread's panels belong to: the bot of this computer behind it (one that started it, or started a thread above
-   * it: a subagent's whole parent chain, `OrchestratorService.lineageBotOf`), else the thread itself. A subagent below a
-   * bot-launched thread is that bot's, never a thread with the thread defaults.
+   * Who a thread's panels belong to, and whose accounts of an extension it uses: the bot of this computer behind it (one
+   * that started it, or started a thread above it: a subagent's whole parent chain, `OrchestratorService.lineageBotOf`),
+   * else the thread itself. A subagent below a bot-launched thread is that bot's, never a thread with the thread defaults.
    */
-  private extensionPanelOwnerOf(threadId: string): ExtensionPanelOwner | undefined {
+  extensionPanelOwnerOf(threadId: string): ExtensionPanelOwner | undefined {
     const thread = this.threads?.getThread(threadId)
     if (!thread) return undefined
     const botId = ownBotOf(thread)?.botId ?? this.orchestrator?.lineageBotOf(thread.id)
@@ -3909,14 +3927,19 @@ export class MmsProfileServices {
         const tool = tools.find((candidate) => candidate.toolName === toolName)
         return tool ? { providerName: tool.providerName, readOnly: tool.readOnlyHint === true } : undefined
       },
+      accountsKeyOf: (extensionId, owner) => accountSetKey(bridge.accountsOf(extensionId, owner)),
       callTool: (tool, args, session, owner, dispatch) => this.callExtensionPanelTool(tool, args, session, owner, dispatch)
     })
-    this.mcpManager.setExtensionPanelEventHandler((extensionId, params) => {
-      void panels.pushPanelEvent(extensionId, params).catch(() => undefined)
+    this.mcpManager.setExtensionPanelEventHandler((extensionId, params, accounts) => {
+      void panels.pushPanelEvent(extensionId, params, accounts).catch(() => undefined)
     })
-    this.mcpManager.setExtensionSessionResolver(({ extensionId, actor }) => {
+    const callerOf = (actor: IntegrationActor): ExtensionPanelOwner | undefined => {
       const threadId = actor.runId ? this.runEngine?.store.getRun(actor.runId)?.threadId : undefined
-      const owner = threadId ? this.extensionPanelOwnerOf(threadId) : undefined
+      return threadId ? this.extensionPanelOwnerOf(threadId) : undefined
+    }
+    this.mcpManager.setExtensionCallerResolver(callerOf)
+    this.mcpManager.setExtensionSessionResolver(({ extensionId, actor }) => {
+      const owner = callerOf(actor)
       return owner ? panels.agentSessionMeta(extensionId, owner) : undefined
     })
     return { panels, media }
@@ -3972,7 +3995,7 @@ export class MmsProfileServices {
     }
     dispatch.assertActive()
     const projectPath = owner.ownerKind === 'thread' ? session.workspaceRoot : undefined
-    const result = await this.mcpManager.callTool(tool.providerName, args, projectPath, undefined, { kind: 'main' }, pin, { extensionSession: session, ...(owner.ownerKind === 'bot' ? { signIn: false as const } : {}) })
+    const result = await this.mcpManager.callTool(tool.providerName, args, projectPath, undefined, { kind: 'main' }, pin, { extensionSession: session, extensionCaller: { ownerKind: owner.ownerKind, ownerId: owner.ownerId }, ...(owner.ownerKind === 'bot' ? { signIn: false as const } : {}) })
     return { isError: result.isError, content: result.content, ...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}) }
   }
 
