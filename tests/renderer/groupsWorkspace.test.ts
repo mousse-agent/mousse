@@ -5859,19 +5859,227 @@ it('goes on reading a channel while another one is forgotten', async () => {
   expect(open).toHaveBeenCalledOnce()
 })
 
-it('shows a message once when it is read back first, also when it was sent over kept messages', async () => {
-  const live = held<never>()
-  const { open, send } = profileClient(undefined, [], { kept: async () => kept(rows(1, 3)) })
-  open.mockImplementationOnce(() => live.promise)
-  send.mockImplementation(() => new Promise(() => {}))
+/**
+ * #design on a server whose client can say which messages are sends of this window (`groups.messages.sent`), by its own
+ * record of them. `way`: what is lost of a send. `other`: the same person writes from another device.
+ */
+function design(options: { kept?: () => Promise<GroupCachedPage | null> } = {}) {
+  const all: { messageId: string; memberId: string; sequence: string; text: string; sentAs?: string }[] = rows(1, 3)
+  const asked: { method: string; ids: string[] }[] = []
+  const state = { way: 'good' as 'good' | 'answer' | 'request', names: true }
+  const post = (text: string, sentAs?: string) => {
+    const n = all.length + 1
+    all.push({ messageId: 'm' + n, memberId: 'mina', sequence: String(n), text, sentAs })
+    return all[n - 1]!
+  }
+  const page = (method: string, messages: typeof all, ids: string[] = []) => {
+    asked.push({ method, ids })
+    expect(ids.length).toBeLessThanOrEqual(64)
+    return pageOf(
+      messages.map(({ sentAs, ...m }) => ({ ...m, ...(state.names && sentAs && ids.includes(sentAs) ? { clientMessageId: sentAs } : {}) })),
+      { head: String(all.length) }
+    ) as never
+  }
+  const client = profileClient(['groups.history', 'groups.messages.sent'], [], {
+    watch: true,
+    kept: options.kept,
+    history: async (input) => {
+      const { before, clientMessageIds } = input as { before: string; clientMessageIds?: string[] }
+      return page('groups.history', all.filter((m) => Number(m.sequence) < Number(before)).slice(-12), clientMessageIds)
+    }
+  })
+  client.open.mockImplementation(async (input) => {
+    const { after, clientMessageIds } = input as { after?: string; clientMessageIds?: string[] }
+    const messages = after === undefined ? all.slice(-12) : all.slice(Number(after))
+    if (messages.length > 12) throw { code: 'limit' }
+    return page('groups.open', messages, clientMessageIds)
+  })
+  client.send.mockImplementation(async (input) => {
+    if (state.way === 'request') throw coded('unavailable')
+    const { messageId, sequence } = all.find((m) => m.sentAs === input.clientMessageId) ?? post(input.text, input.clientMessageId)
+    if (state.way === 'answer') throw coded('unavailable')
+    return { groupId: input.groupId, channelId: input.channelId, clientMessageId: input.clientMessageId, messageId, sequence }
+  })
+  const reread = () => act(async () => useGroupsStore.getState().chat!.invalidate())
+  return { ...client, all, asked, state, post, reread }
+}
+/** This person's messages on screen: the words, the row's own name, and what is said about it. */
+const mine = () =>
+  [...host.querySelectorAll('.bot-you')].map((row) => ({
+    text: row.querySelector('.group-message-text')!.textContent,
+    key: row.getAttribute('data-row')!,
+    says: row.querySelector('[role="alert"]') ? 'not sent' : row.querySelector('[aria-label="Sending"]') ? 'on its way' : 'sent'
+  }))
+const said = () => mine().map(({ text, says }) => `${text}: ${says}`)
+
+it.each(['a read that was asked before it was sent', 'a read asked for after it'])('shows a message once when it is read back before its answer, by %s', async (by) => {
+  const { all, open, send, post, reread } = design({ kept: async () => kept(rows(1, 3)) })
+  const early = held<void>()
+  const answers = open.getMockImplementation()!
+  const answer = held<never>()
+  send.mockImplementation((input) => (post(input.text, input.clientMessageId), answer.promise))
+  if (by.startsWith('a read that')) open.mockImplementationOnce(async (input) => (await early.promise, answers(input)))
   await openDesign()
   expect(shown()).toEqual([1, 2, 3])
   await composeMessage('Hello')
-  await live.release(pageOf([...rows(3, 3), channelMessage('m4', '4', 'Hello')]) as never)
-  expect(bubbles()).toEqual(['Hello'])
+  const [{ key }] = mine()
+  await early.release()
+  if (!by.startsWith('a read that')) await reread()
+  await settle()
+  expect(mine()).toEqual([{ text: 'Hello', key, says: 'sent' }])
   expect(shown()).toEqual([1, 2, 3, 4])
-  // Its answer has not come: it still counts as on its way.
-  expect(clocks()).toEqual([true])
+  // No answer, or a bad one, comes too late to change that, and nothing is sent again.
+  await answer.refuse(coded('unavailable'))
+  await reread()
+  await settle()
+  expect(mine()).toEqual([{ text: 'Hello', key, says: 'sent' }])
+  expect(send).toHaveBeenCalledOnce()
+  expect(all).toHaveLength(4)
+})
+
+it('keeps one row for a message whose answer is lost, beside the same words from another device, however the channel is read again', async () => {
+  const { asked, state, post, reread, relist, push, send } = design()
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    state.way = 'answer'
+    await composeMessage('Same')
+    const [{ key }] = mine()
+    post('Same')
+    await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '5' })
+    const both = ['Same: sent', 'Same: sent']
+    expect(said()).toEqual(both)
+    expect(mine()[0]!.key).toBe(key)
+    for (const again of [
+      reread,
+      relist,
+      () => click('Refresh Groups'),
+      async () => (await click('Open #general'), await click('Open #design')),
+      () => act(async () => void (await vi.advanceTimersByTimeAsync(120_000)))
+    ]) {
+      await again()
+      await act(async () => vi.advanceTimersByTimeAsync(100))
+      expect(said()).toEqual(both)
+      expect(mine()[0]!.key).toBe(key)
+    }
+    // Asked about once: nothing is unsure any more. The words of the other device never were.
+    expect(asked.filter(({ ids }) => ids.length).map(({ ids }) => ids)).toEqual([[key]])
+    expect(send).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('does not take the same words from another device for a message that never arrived', async () => {
+  const { all, state, post, reread, send } = design()
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    state.way = 'request'
+    await composeMessage('Same')
+    const [{ key }] = mine()
+    post('Same')
+    await reread()
+    expect(said()).toEqual(['Same: sent', 'Same: on its way'])
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    await reread()
+    expect(said()).toEqual(['Same: sent', 'Same: not sent'])
+    state.way = 'good'
+    await click('Retry')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(said()).toEqual(['Same: sent', 'Same: sent'])
+    expect(mine()[1]!.key).toBe(key)
+    expect(all.map((m) => m.sentAs)).toEqual([undefined, undefined, undefined, undefined, key])
+    expect(new Set(send.mock.calls.map(([input]) => input.clientMessageId))).toEqual(new Set([key]))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('finds a message whose answer was lost on an older page, when more is new than one page holds', async () => {
+  const { all, asked, state, post } = design()
+  await openDesign()
+  await settle()
+  state.way = 'answer'
+  state.names = false
+  await composeMessage('Same')
+  const [{ key }] = mine()
+  await click('Open #general')
+  for (let n = 0; n < 20; n++) all.push(row(all.length + 1))
+  post('Same')
+  state.names = true
+  await click('Open #design')
+  await settle()
+  expect(asked.at(-1)).toEqual({ method: 'groups.history', ids: [key] })
+  expect(said()).toEqual(['Same: sent', 'Same: sent'])
+  expect(mine()[0]!.key).toBe(key)
+  expect(shown()).toEqual(range(1, all.length))
+})
+
+it('shows no kept message beside a send that it may be, and takes none for proof', async () => {
+  let keeps: GroupCachedPage | null = null
+  const { all, open, state, connection } = design({ kept: async () => keeps })
+  await openDesign()
+  await settle()
+  state.way = 'answer'
+  state.names = false
+  // The answer is lost, and the connection to the service too, before the channel was read again.
+  open.mockImplementation(() => new Promise(() => {}))
+  await composeMessage('Same')
+  const [{ key }] = mine()
+  keeps = kept(all.map(({ sentAs: _, ...m }) => m))
+  await connection('reconnecting')
+  await connection('ready')
+  await settle()
+  await act(async () => useGroupsStore.getState().refresh())
+  await settle()
+  // Nothing was read from the server since, so nothing says that it arrived.
+  expect(shown().filter((n) => n <= 3)).toEqual([1, 2, 3])
+  expect(mine()).toEqual([{ text: 'Same', key, says: 'on its way' }])
+})
+
+it('asks about every message without an answer, never about more than 64 at once', async () => {
+  const { asked, all, reread, post } = design()
+  await openDesign()
+  await settle()
+  const { chat, view } = useGroupsStore.getState()
+  const id = (n: number) => n.toString(16).padStart(32, '0')
+  const unsure = range(1, 130).map((n) => ({
+    input: { groupId: 'atlas', channelId: 'design', clientMessageId: id(n), text: 'Same', mentions: [] }, state: 'failed' as const, since: 0, after: '3', maybe: true
+  }))
+  await act(async () => chat!.outbox.store.setState({ channels: new Map([[chat!.key(view!), unsure]]) }))
+  for (const n of [1, 70, 130]) post('Same', id(n))
+  asked.length = 0
+  await reread()
+  await settle()
+  expect(asked.map(({ method, ids }) => [method, ids.length])).toEqual([['groups.open', 64], ['groups.history', 64], ['groups.history', 2]])
+  expect(new Set(asked.flatMap(({ ids }) => ids)).size).toBe(130)
+  const sent = mine().filter(({ says }) => says === 'sent')
+  expect(sent.map(({ key }) => key)).toEqual([1, 70, 130].map(id))
+  expect(mine()).toHaveLength(130)
+  expect(all).toHaveLength(6)
+})
+
+it.each(['access to the channel was lost', 'another account signed in'])('takes no word about a message from a read that ends after %s', async (what) => {
+  const { state, open, reread, forget } = design()
+  await openDesign()
+  await settle()
+  state.way = 'answer'
+  await composeMessage('Same')
+  const late = held<void>()
+  const answers = open.getMockImplementation()!
+  open.mockImplementationOnce(async (input) => (await late.promise, answers(input)))
+  open.mockImplementation(() => new Promise(() => {}))
+  await reread()
+  const { chat, view } = useGroupsStore.getState()
+  if (what.startsWith('access')) await forget({ groupId: 'atlas', channelId: 'design' })
+  else await act(async () => chat!.forgetAllHistory())
+  await late.release()
+  await settle()
+  expect(chat!.outbox.store.getState().channels.get(chat!.key(view!))!.map((m) => m.state)).toEqual(['queued'])
+  expect(shown()).not.toContain(4)
 })
 
 it.each<[string, GroupForgotten, number[]]>([

@@ -118,10 +118,10 @@ loopback address still cannot issue a link.
   sent until the Groups were listed again. Messages for a channel that list leaves out
   wait, and go out only if it is listed again in time. Each window has to list them itself.
   A message given up in a channel that is not open shows a notice.
-- The server's copy replaces the message by its ID from the receipt. Read back before
-  the receipt, it is matched by its text, sender and a later sequence than when it was
-  written, for display only: the message still counts as unconfirmed, and one that failed
-  is always shown.
+- The server's copy replaces a pending message by its message ID. If the receipt is lost,
+  the Groups client checks the messages it reads against the IDs it saved before sending.
+  A match confirms delivery even if the original send later times out. The same words
+  from the same person on another device stay separate.
 - The outbox is held in memory for this window and profile and is never written to
   disk. Closing the window with a message still on its way asks once to close again;
   closing then loses it. After a switch to another profile its messages wait in memory

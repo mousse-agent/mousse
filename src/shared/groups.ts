@@ -59,8 +59,16 @@ export type GroupPage = Channel & {
     text: string
     botId?: string
     mentions?: string[]
+    /** One of the `clientMessageIds` asked about: the client matched this message to its own record of that send. */
+    clientMessageId?: string
   }[]
 }
+/**
+ * Sends of this window that may have arrived, at most `GROUP_SENT_IDS`. The Groups client alone compares them with the
+ * messages it reads, on this computer. A message without a name says nothing about them.
+ */
+type AskSent = { clientMessageIds?: string[] }
+export const GROUP_SENT_IDS = 64
 /** Reads the messages of a channel this computer kept from earlier reads (MMS only; the Group's client is not asked). */
 export const GROUP_CACHED = 'groups.cached'
 export type GroupCachedInput = Channel & { includeMeta?: true }
@@ -105,7 +113,7 @@ export type GroupCalls = {
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true; hostedInvites?: true }]
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
-  'groups.open': [Channel & { after?: string; includeMeta?: true }, GroupPage]
+  'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, GroupPage]
   'groups.send': [GroupSend, GroupReceipt]
 } & GroupEditCalls &
   GroupBotCalls &
@@ -166,7 +174,7 @@ export type GroupEditCalls = {
   ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
-  'groups.history': [Channel & { before: string; includeMeta?: true }, GroupPage]
+  'groups.history': [Channel & AskSent & { before: string; includeMeta?: true }, GroupPage]
   'groups.permissions': [PermissionsInput, Revision]
   // Group management (mousse-spaces #62, #63). A leave or delete revokes this device once it commits.
   'groups.retention': [Edit & { retentionDays: number }, Revision]
@@ -291,6 +299,7 @@ export type GroupCapability =
   | GroupMethod
   | typeof GROUP_WATCH
   | 'groups.messages.meta'
+  | 'groups.messages.sent'
 /** `shown`: the first channel is on screen. A server that can't watch them all then watches that one before others. */
 export type GroupWatchInput = Group & { channelIds: string[]; shown?: true }
 /** Channels without live updates, as the Group's server takes only 8 in a watch until it is updated. */

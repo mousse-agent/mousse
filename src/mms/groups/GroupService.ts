@@ -44,11 +44,12 @@ const errors = new Set([
   // A watch that asked to go on from more than the server holds.
   'reset_required'
 ])
-/** Metadata is a flag for open and history, never a callable method. */
+/** What comes with messages is a field of open and history, never a callable method. */
 const forwarded: readonly GroupCapability[] = [
   ...methods,
   GROUP_WATCH,
-  'groups.messages.meta'
+  'groups.messages.meta',
+  'groups.messages.sent'
 ]
 
 function failure(code = 'unavailable') {
