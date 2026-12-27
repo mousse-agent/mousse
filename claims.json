@@ -80,7 +80,7 @@
         "tests/mms/groups"
       ],
       "claimedAt": "2026-12-27T16:25:10.466Z",
-      "expiresAt": "2026-12-27T19:29:19.532Z"
+      "expiresAt": "2026-12-27T19:50:15.226Z"
     },
     {
       "task": "mcp-delete-bot-made",
