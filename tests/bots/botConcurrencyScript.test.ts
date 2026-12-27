@@ -163,6 +163,23 @@ describe('scripts/bot-concurrency.mjs', () => {
     expect(report.unavailable.map((entry) => entry.metric)).toContain('usage')
   })
 
+  it('never sends delayed messages after timing out', async () => {
+    const sent: string[] = []
+    const request = async (method: string) => {
+      if (method === 'bots.chat.send') sent.push(method)
+      return { summary: {}, messages: [] }
+    }
+    vi.useFakeTimers()
+    try {
+      const run = drive({ request }, BOT, [{ id: 'late', atMs: 60_000, text: 'late' }], { timeoutMs: 200 })
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect((await run).outcome).toBe('timed_out')
+      expect(sent).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reports a message nobody answered', async () => {
     const list: Array<Record<string, unknown>> = []
     const request = async (method: string, params: { text?: string }) => {
@@ -170,7 +187,10 @@ describe('scripts/bot-concurrency.mjs', () => {
       if (method === 'bots.chat.list') return { messages: [...list] }
       const message = { id: `m${list.length}`, author: 'owner', kind: 'text', activationId: `turn-${params.text}` }
       list.push(message)
-      if (params.text === 'one') list.push({ id: 'reply', author: 'bot', kind: 'text', activationId: 'turn-one' })
+      if (params.text === 'one') {
+        list.push({ id: 'reply', author: 'bot', kind: 'text', activationId: 'turn-one' })
+        list.push({ id: 'earlier', author: 'bot', kind: 'text', activationId: 'turn-two', at: new Date(0).toISOString() })
+      } else list.push({ id: 'error', author: 'bot', kind: 'error', activationId: 'turn-two' })
       return { message }
     }
     const run = await drive({ request }, BOT, [{ id: 'one', atMs: 0, text: 'one' }, { id: 'two', atMs: 0, text: 'two' }], { pollMs: 1, quietMs: 5, unansweredMs: 20 })

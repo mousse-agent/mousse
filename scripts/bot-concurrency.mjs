@@ -227,13 +227,15 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
   const rows = new Map()
   const before = new Set((await client.request('bots.chat.list', { botId, limit: 100 })).messages.map((message) => message.id))
   const startedAt = Date.now()
+  const until = startedAt + timeoutMs
   const saved = new Map()
   const sends = messages.map((message, index) => {
     const send = { ...message, submittedAt: null, ackedAt: null, serverId: null, error: null }
     const done = (async () => {
-      await sleep(Math.max(0, startedAt + message.atMs - Date.now()))
+      await sleep(Math.max(0, Math.min(until, startedAt + message.atMs) - Date.now()))
       const target = message.replyTo === undefined ? undefined : await saved.get(message.replyTo)
       if (message.replyTo !== undefined && !target) throw new Error('the message it replies to was not saved')
+      if (Date.now() >= until || message.atMs >= timeoutMs) throw new Error('send timed out')
       send.submittedAt = Date.now()
       const { message: row } = await client.request('bots.chat.send', { botId, text: message.text, clientRequestId: `bot-concurrency-${startedAt}-${index}`, ...(target ? { replyTo: target } : {}) })
       send.ackedAt = Date.now()
@@ -246,7 +248,6 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
   const allSent = { yes: false }
   void Promise.all(sends.map((entry) => entry.done)).then(() => { allSent.yes = true })
 
-  const until = startedAt + timeoutMs
   let polledAt = Date.now()
   let maxPollGapMs = 0
   let failedPolls = 0
@@ -291,7 +292,8 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
 /** The bot's rows that answer `send`: they quote it, or come from the turn that took it. */
 function answersTo(send, rows) {
   const turn = rows.get(send.serverId)?.row.activationId
-  return [...rows.values()].filter(({ row }) => row.author === 'bot' && ['text', 'run_report', 'error'].includes(row.kind) &&
+  return [...rows.values()].filter(({ row, seenAt }) => row.author === 'bot' && ['text', 'run_report'].includes(row.kind) &&
+    send.submittedAt !== null && (time(row.at) ?? seenAt) >= send.submittedAt &&
     send.serverId !== null && (row.replyTo?.id === send.serverId || (turn !== undefined && row.activationId === turn)))
 }
 
