@@ -6298,8 +6298,7 @@ it('keeps one row for the open Group when it answers after a list that still had
 })
 
 /** One Group is open, with text for the other, which its server then refuses: it is listed as discovered, and clicked. */
-async function openRefused(joinedId?: string) {
-  const client = profileClient(undefined, [], { watch: true })
+async function openRefused(joinedId?: string, client = profileClient(undefined, [], { watch: true })) {
   await openDesign()
   await act(async () => void (await useGroupsStore.getState().open('second', 'general')))
   await settle()
@@ -6420,6 +6419,152 @@ it('says so when a refused Group answers but the list after it still has it refu
   await settle()
   expect(state().target).toEqual({ groupId: 'second', channelId: 'general' })
   expect(host.textContent).toContain('Notes for general')
+})
+
+it.each([
+  ['opens', undefined],
+  ['is not reachable, and the read after it finds only some of the Groups', 'some'],
+  ['is not reachable, and the read after it fails', 'fails']
+] as const)('keeps a Group first listed together with the refused one that is open, when that one %s', async (_what, after) => {
+  const { client, server, asked, relist, state, ids } = await openRefused('second')
+  const list = vi.mocked(api['groups.list']).getMockImplementation()!
+  const fresh = { ...api.other, groupId: 'fresh', name: 'New here' }
+  Object.assign(server, { lists: 'joined', refuses: false })
+  let reads = 0
+  vi.mocked(api['groups.list']).mockImplementation(async (input) => {
+    // The client reads two pages: the accepted list. Anything after it is another read.
+    const later = ++reads > 2
+    if (later && after === 'fails') throw coded('unavailable')
+    const { groups } = await list(input)
+    const rows = after ? groups.map((g) => (g.groupId === 'second' ? ({ groupId: 'second', spaceId: g.spaceId, name: g.name, unreachable: 'unavailable', channels: [] } as never) : g)) : groups
+    return later ? { groups: rows.filter((g) => g.groupId === 'second'), chatUnavailable: true as const } : { groups: [...rows, fresh] }
+  })
+  const answer = held<void>()
+  const info = asked.getMockImplementation()!
+  asked.mockImplementation(async (input) => {
+    if (input.groupId === 'second') await answer.promise
+    return info(input)
+  })
+  // At every moment, not only at the end.
+  const seen: string[][] = []
+  const stop = useGroupsStore.subscribe((now) => void seen.push(now.groups.map((g) => g.groupId)))
+  await relist()
+  expect(state().target?.groupId).toBe('second')
+  expect(host.textContent).not.toContain('Notes for')
+  await answer.release()
+  await settle()
+  stop()
+  expect(ids()).toEqual(['atlas', 'fresh', 'other', 'second'])
+  expect(seen.filter((rows) => rows.includes('found') && rows.includes('second'))).toEqual([])
+  expect(client.request.mock.calls.some(([method, input]) => (method as string) === 'groups.watch' && (input as { groupId: string }).groupId === 'fresh')).toBe(true)
+  expect(state().target?.groupId).toBe('second')
+  if (after) return expect(host.textContent).not.toContain('Notes for')
+  expect(reads).toBe(2)
+  expect(host.textContent).toContain('Notes for general')
+  expect(document.body.querySelector('textarea')?.value).toBe('For the second one')
+})
+
+it('stays where the person goes while a refused Group that is listed again still opens', async () => {
+  const { server, asked, relist, state, ids } = await openRefused('second')
+  Object.assign(server, { lists: 'joined', refuses: false })
+  const answer = held<void>()
+  const info = asked.getMockImplementation()!
+  asked.mockImplementation(async (input) => {
+    if (input.groupId === 'second') await answer.promise
+    return info(input)
+  })
+  await relist()
+  await click('Open #design')
+  await settle()
+  await answer.release()
+  await settle()
+  expect(state().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+  expect(host.textContent).toContain('Notes for design')
+  expect(ids()).toEqual(['atlas', 'other', 'second'])
+})
+
+it('keeps the text for a Group that a list lacks while it opens a refused one, and sends nothing there', async () => {
+  const { client, server, refresh, relist, state } = await openRefused('second')
+  await click('Open #design')
+  await typeMessage('For the first one')
+  // One waits to go out, until a list says that this member still has the channel.
+  const { chat, view } = state()
+  await act(async () => {
+    chat!.outbox.interrupt()
+    chat!.outbox.add(chat!.key(view!), { groupId: 'atlas', channelId: 'design', clientMessageId: 'c'.repeat(32), text: 'Waiting', mentions: [] })
+  })
+  await act(async () => void (await state().open('found')))
+  await settle()
+  Object.assign(server, { lists: 'joined', refuses: false })
+  const list = vi.mocked(api['groups.list']).getMockImplementation()!
+  vi.mocked(api['groups.list']).mockImplementation(async (input) => ({ groups: (await list(input)).groups.filter((g) => g.groupId !== 'atlas') }))
+  await relist()
+  expect(document.body.querySelector('textarea')?.value).toBe('For the second one')
+  expect(client.send).not.toHaveBeenCalled()
+  vi.mocked(api['groups.list']).mockImplementation(list)
+  await refresh()
+  await act(async () => void (await state().open('atlas', 'design')))
+  await settle()
+  expect(document.body.querySelector('textarea')?.value).toBe('For the first one')
+})
+
+/** The same, on a service that says whose Groups these are and can be signed in to anew. */
+async function openRefusedAs(owner: string) {
+  const account = { owner, scope: 'one' }
+  const client = profileClient(undefined, [], {
+    watch: true,
+    hosted: () => ({ available: true, linked: true, groupsOwner: account.owner, recoveryScope: account.scope, displayName: 'Mina' }) as HostedGroupsState
+  })
+  const signIn = async (now: string) => {
+    Object.assign(account, { owner: now, scope: account.scope + '+' })
+    await client.accountChanged()
+    await settle()
+  }
+  return { ...(await openRefused('second', client)), signIn }
+}
+
+it('opens a refused Group under its own row when the same account signs in again', async () => {
+  const { server, state, ids, signIn } = await openRefusedAs('mina')
+  Object.assign(server, { lists: 'joined', refuses: false })
+  await signIn('mina')
+  expect(ids()).toEqual(['atlas', 'other', 'second'])
+  expect(state().target).toEqual({ groupId: 'second', channelId: 'general' })
+  expect(host.textContent).toContain('Notes for general')
+  expect(document.body.querySelector('textarea')?.value).toBe('For the second one')
+})
+
+it.each(['is still refused', 'cannot be listed'])('keeps a refused Group open when the same account signs in again and it %s, and opens it later', async (what) => {
+  const { server, relist, state, ids, signIn } = await openRefusedAs('mina')
+  server.down = what === 'cannot be listed'
+  await signIn('mina')
+  expect(state().target?.groupId).toBe('found')
+  expect(state().channelError).not.toBeNull()
+  expect(host.textContent).not.toContain('Notes for')
+  Object.assign(server, { lists: 'joined', refuses: false, down: false })
+  await relist()
+  expect(ids()).toEqual(['atlas', 'other', 'second'])
+  expect(state().listError).toBeNull()
+  expect(state().target).toEqual({ groupId: 'second', channelId: 'general' })
+  expect(host.textContent).toContain('Notes for general')
+  expect(document.body.querySelector('textarea')?.value).toBe('For the second one')
+})
+
+it.each(['joined', 'only discovered'])('carries no text of a refused Group to another account, for which it is listed as %s, and shows nothing until it answers', async (what) => {
+  const { server, asked, refresh, state, signIn } = await openRefusedAs('mina')
+  if (what === 'joined') server.lists = 'joined'
+  asked.mockClear()
+  // Listed for the new account, but its server has not let it in yet.
+  await signIn('ana')
+  expect(host.textContent).not.toContain('Notes for')
+  // One that is only discovered is not asked to let this account in: nobody opened it there.
+  expect(asked.mock.calls.some(([input]) => input.groupId === 'found')).toBe(false)
+  Object.assign(server, { lists: 'joined', refuses: false })
+  await refresh()
+  if (!state().target) await act(async () => void (await state().open('second', 'general')))
+  await settle()
+  expect(host.textContent).toContain('Notes for general')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
+  expect([...state().chat!.store.getState().drafts.values()]).toEqual([])
 })
 
 it('does not bring back a Group whose access ended while an older list was on its way', async () => {

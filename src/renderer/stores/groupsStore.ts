@@ -920,6 +920,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     })
   }
 
+  /** The discovered row the open Group was opened under, also when the Groups are read anew for another account scope. */
+  const openedAs = (target: Target | null, groups: GroupSummary[]) =>
+    [...groups, carried].find((g) => g?.discovered && g.groupId === target?.groupId)
+
   /** `over`: what is shown stays through a list that was behind. Otherwise an editor just asked for waits for the new details. */
   async function load(target: Target | null, list: boolean, retry = true, fromRetry = false, over = false): Promise<void> {
     if (!api) return
@@ -973,7 +977,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       return view?.group.groupId === at.groupId && view.channel.channelId === at.channelId ? view : null
     }
     let groups = get().groups
-    const opened = groups.find((g) => g.discovered && g.groupId === target?.groupId)
+    const opened = openedAs(target, groups)
     let unanswered: { error: unknown; row: GroupSummary } | undefined
     if (list) {
       try {
@@ -1040,9 +1044,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     if (unanswered) return failedRead(unanswered.error, false)
     const { groupId, channelId } = target
     const group = groups.find((g) => g.groupId === groupId)
-    // One opened before it could be read opens under its own row once that is listed. Until then it is tried again.
-    const row = opened && (ownRows(groups)(opened) ?? group)
-    if (row) return get().open(row.groupId)
+    // One opened before it could be read opens under its own row once that is listed. Until then it is tried again, but
+    // not for another account than the one that opened it.
+    const own = opened && ownRows(groups)(opened)
+    if (own) return get().open(own.groupId)
+    if (opened && group && !(opened === carried && get().chat?.switched())) return get().open(groupId)
     if (list && group?.unreachable) return failedRead({ code: group.unreachable }, false)
     const selected = group?.channels.find((c) => c.channelId === channelId)
     const channel = selected ?? group?.channels.find((c) => c.isGeneral)
@@ -1552,15 +1558,19 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           return readable && g.unreachable && before.has(g) && g.groupId !== target?.groupId ? now : g
         })
       const next = once([...kept, ...rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))])
-      // The one that is open can be read now: a full read opens it, and brings back what was being written there.
-      if (kept.some((g) => g.discovered && g.groupId === target?.groupId && !next.includes(g))) {
-        void get().refresh()
-        return true
-      }
       const changed = next.length !== groups.length || next.some((g, i) => g !== groups[i])
       const offered = invitations ?? invitationsFor(port)
       if (changed || offered !== invitations)
         set({ groups: changed ? next : groups, invitations: offered })
+      // The one that is open is listed under its own row again: it opens there, with what was being written.
+      const opened = openedAs(target, groups)
+      const own = opened && ownRows(next)(opened)
+      if (own) {
+        get().chat?.reconcile(next.filter((g) => listed.has(g.groupId)))
+        // The read that was still owed, and would have cleared this, ends here.
+        set({ listError: null })
+        void get().open(own.groupId)
+      }
       return true
     },
     toggle(id) {
