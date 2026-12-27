@@ -6,7 +6,6 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, 
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { Failed, hold, Missing, run } from './lib.mjs'
-import { findSdk } from './phone.mjs'
 
 export const root = resolve(import.meta.dirname, '../..')
 /** Everything the bench keeps, outside Git. */
@@ -131,7 +130,8 @@ async function build({ parts, phone: given }) {
   delete env.CARGO_TARGET_DIR
   delete env.CARGO_BUILD_BUILD_DIR
   if (parts.includes('phone') || parts.includes('keys')) {
-    env.ANDROID_HOME = findSdk()
+    // Only here: it needs an npm package, and a load run does without any.
+    env.ANDROID_HOME = (await import('./phone.mjs')).findSdk()
     if (!env.JAVA_HOME) throw new Missing('JAVA_HOME must name a JDK 21')
     env.PATH = `${join(env.JAVA_HOME, 'bin')}:${env.PATH}`
   }

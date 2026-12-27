@@ -288,6 +288,14 @@ fn refused(answer: Result<(), Error>) -> Result<(), String> {
     }
 }
 
+/// Says that a part of the run begins, at the moment it does by the schedule. What it sends first is made ready before.
+async fn begin(name: &'static str, at: Instant) -> (&'static str, Instant) {
+    sleep_until(at).await;
+    let began = Instant::now();
+    println!("phase {name}");
+    (name, began)
+}
+
 struct Sent {
     group: usize,
     id: Id,
@@ -452,10 +460,9 @@ fn run(options: &Options) {
                 apart,
             ))
         };
-        println!("phase before");
         let start = Instant::now() + second / 4;
-        let mut sent = quietly(0, alone, start, false).await.unwrap();
-        println!("phase together");
+        let (sent, before) = tokio::join!(quietly(0, alone, start, false), begin("before", start));
+        let mut sent = sent.unwrap();
         let start = start + second * alone as u32;
         let busy = send(
             shared.clone(),
@@ -481,17 +488,21 @@ fn run(options: &Options) {
                     .unwrap();
             }
         };
-        let (busy, beside, ()) = tokio::join!(busy, quietly(alone, together, start, true), stray);
+        let (busy, beside, (), beside_began) = tokio::join!(
+            busy,
+            quietly(alone, together, start, true),
+            stray,
+            begin("together", start)
+        );
         sent.extend(beside.unwrap());
         sent.extend(busy);
-        println!("phase after");
         let start = start + second * together as u32;
-        sent.extend(
-            quietly(alone + together, alone, start, false)
-                .await
-                .unwrap(),
+        let (last, after) = tokio::join!(
+            quietly(alone + together, alone, start, false),
+            begin("after", start)
         );
-        println!("phase others");
+        sent.extend(last.unwrap());
+        let others_began = begin("others", start + second * alone as u32).await;
         for group in &list[2..] {
             sent.extend(
                 send(
@@ -565,6 +576,9 @@ fn run(options: &Options) {
         );
         fs::write(out.join("rejoins.jsonl"), rows.collect::<String>()).unwrap();
         fs::write(out.join("messages.jsonl"), messages(&sent, &arrivals, us)).unwrap();
+        let rows = [before, beside_began, after, others_began]
+            .map(|(name, at)| format!("{{\"name\":\"{name}\",\"began\":{}}}\n", us(at)));
+        fs::write(out.join("phases.jsonl"), rows.concat()).unwrap();
         println!("written");
     });
 }

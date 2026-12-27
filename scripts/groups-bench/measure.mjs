@@ -60,6 +60,20 @@ export function wrongCopies({ plan, messages, listeners, rejoins }) {
   return some(problems)
 }
 
+/** When each part should begin and did, and in the same microseconds as the messages. */
+export function partsOf({ plan, messages, phases }) {
+  const start = messages.find(({ group, i }) => group === QUIET && i === 0)?.due
+  const planned = { before: 0, together: plan.alone, after: plan.alone + plan.together, others: plan.alone * 2 + plan.together }
+  return Object.entries(planned).map(([name, seconds], at) => ({ name, planned: start + seconds * SECOND, began: phases[at]?.name === name ? phases[at].began : NaN }))
+}
+
+/**
+ * What is wrong with where the parts were said to begin. The readings of the computer and a fault go by that, so none
+ * may begin before its time. The last two begin late when the messages ahead of them do.
+ */
+export const wrongParts = (run) =>
+  partsOf(run).filter(({ planned, began }) => !(began + CUT >= planned)).map(({ name, planned, began }) => `the part "${name}" ${Number.isNaN(began) ? 'has no beginning' : `began ${round((planned - began) / 1000)} ms early`}`)
+
 /** When every message was due by the plan, counted from the first quiet one. The other Groups' have no fixed time. */
 function dueBy(plan, { group, i }) {
   if (group === BUSY) return plan.alone * SECOND + (i * SECOND) / plan.rate
@@ -201,7 +215,11 @@ export function figuresOf(run) {
   }
 }
 
-/** Where the plan's 95 of 100 was missed. Every Group counts, and the quiet one in each part of the run. */
+/**
+ * Where the plan's 95 of 100 was missed. Each of these is judged alone: the busy Group, and the quiet one in each part of
+ * the run. The other Groups send one message each and are judged as one, all their messages together: one late message
+ * among 48 is not a miss, as one among any other 48 is not.
+ */
 export function tooSlow({ busy, quiet, others }) {
   return Object.entries({ 'the busy Group': busy, 'the quiet Group before': quiet.before, 'the quiet Group beside the busy one': quiet.during, 'the quiet Group after': quiet.after, 'the other Groups': others })
     .filter(([, { everyoneInTime }]) => !(everyoneInTime >= SHARE))

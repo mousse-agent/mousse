@@ -3,9 +3,9 @@
 // that each kind of loss is seen. The other half is what a run may touch: only what it started itself, and nothing any
 // more once it was cut short. That runs here against a made-up adb and emulator, never a real device. The apps, the
 // server and a failing run are the bench's own job, not this file's.
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createSecureServer } from 'node:https'
 import { createServer, type AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
@@ -18,9 +18,9 @@ import { decodeCbor, encodeCbor, signedBy, signRecord } from '../scripts/groups-
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { NativeDevice } from '../scripts/groups-bench/device.mjs'
 import { cancellable, connected, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
-import { Clients, loadSummary } from '../scripts/groups-bench/load.mjs'
+import { Clients, loadSummary, watchOver } from '../scripts/groups-bench/load.mjs'
 import { shareCores, used } from '../scripts/groups-bench/machine.mjs'
-import { behind, figuresOf, SIZES, targetsOf, tooSlow, wrongCopies, wrongRows, wrongTimes } from '../scripts/groups-bench/measure.mjs'
+import { behind, figuresOf, SIZES, targetsOf, tooSlow, wrongCopies, wrongParts, wrongRows, wrongTimes } from '../scripts/groups-bench/measure.mjs'
 import { inGroup, namesCut, Phone, readChat, readScreen, readWhole } from '../scripts/groups-bench/phone.mjs'
 import { makeIssuer, Plus, signPass } from '../scripts/groups-bench/plus.mjs'
 import { differences, openMessage, readRecord } from '../scripts/groups-bench/record.mjs'
@@ -923,6 +923,25 @@ describe('under load', () => {
     expect(new Set(targetsOf({ plan: SIZES.full, figures, problems: { behind: [], slow: [] } }).map(({ result }) => result))).toEqual(new Set(['not established']))
   })
 
+  const parts = () => [['before', 0], ['together', 6_000_000], ['after', 18_000_000], ['others', 24_000_000]].map(([name, began]) => ({ name: String(name), began: Number(began) }))
+
+  it('is content when the parts begin on time or, behind a slow server, later', () => {
+    expect(wrongParts({ ...run(), phases: parts() })).toEqual([])
+    expect(wrongParts({ ...run(), phases: parts().map((one) => ({ ...one, began: one.began + 700_000 })) })).toEqual([])
+  })
+
+  it.each<[string, (phases: ReturnType<typeof parts>) => unknown, string]>([
+    // As it was said once: with the confirmation of the last message of the part before.
+    ['begins with the last message ahead of it', (phases) => (phases[1].began = 5_001_000), 'the part "together" began 999 ms early'],
+    ['begins before the first message', (phases) => (phases[0].began = -250_000), 'the part "before" began 250 ms early'],
+    ['ends early', (phases) => (phases[3].began = 23_001_000), 'the part "others" began 999 ms early'],
+    ['is missing', (phases) => phases.splice(2, 1), 'the part "after" has no beginning']
+  ])('sees a part that %s', (_, spoil, problem) => {
+    const phases = parts()
+    spoil(phases)
+    expect(wrongParts({ ...run(), phases }).join('\n')).toContain(problem)
+  })
+
   it.each<[string, (at: Run) => unknown]>([
     ['its quiet messages all together with a busy one', (at) => of(at, 1).slice(4, 16).forEach((row, n) => [1, 2].includes(n % 4) && move(row, -25_000))],
     ['another speed', (at) => of(at, 0).forEach((row) => move(row, -25_000 * row.i))]
@@ -1065,6 +1084,61 @@ describe('under load', () => {
     const at = (at: number, phase: string, server: number, busy: number) => ({ at, phase, load: at, server: reading(server), clients: reading(0), serverCores: busy, besideServerCores: 0 })
     const seen = used([at(0, 'connecting', 0, 0), at(10, 'together', 50, 60), at(12, 'together', 51, 61), at(14, 'together', 54, 68), at(16, 'after', 99, 199)], 'together')
     expect(seen).toMatchObject({ server: { cores: { average: 1, highest: 1.5 }, residentPeakMiB: 299, residentAtStartMiB: 150, residentAtEndMiB: 154 }, othersOnServerCores: { average: 1, highest: 2 }, computerLoad: { lowest: 0, highest: 16 } })
+  })
+
+  describe.runIf(onLinux)('the server', () => {
+    /** A real program in the server's place, and what the run has heard of it. */
+    const program = (script = 'exec sleep 30') => {
+      const process = start('/bin/sh', ['-c', script])
+      const ending = new AbortController()
+      return { process, ending, stop: watchOver({ process, stop: () => process.stop(1000) }, ending) }
+    }
+
+    it.each([
+      ['is killed', 'SIGKILL', 'SIGKILL'],
+      ['is asked to end by somebody else', 'SIGTERM', 'SIGTERM']
+    ] as const)('ends the run when it %s', async (_, signal, how) => {
+      const { process, ending } = program()
+      process.child.kill(signal)
+      await process.ended
+      expect(ending.signal.reason?.message).toBe(`the server ended by itself (${how})`)
+    })
+
+    it('ends the run when it stops without an error, too', async () => {
+      const { process, ending } = program('exit 0')
+      await process.ended
+      expect(ending.signal.reason?.message).toBe('the server ended by itself (status 0)')
+    })
+
+    it('may end when the bench asks it to', async () => {
+      const { ending, stop } = program()
+      await stop()
+      await stop()
+      expect(ending.signal.aborted).toBe(false)
+    })
+
+    it('has not ended as asked when it had just ended by itself', async () => {
+      const { process, stop } = program()
+      process.child.kill('SIGKILL')
+      await expect(stop()).rejects.toThrow('by itself or by force (SIGKILL)')
+    })
+
+    it('does not hide what ended the run before', async () => {
+      const { process, ending } = program()
+      ending.abort(new Failed('a copy is missing'))
+      process.child.kill('SIGKILL')
+      await process.ended
+      expect(ending.signal.reason.message).toBe('a copy is missing')
+    })
+  })
+
+  it('needs no npm package', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+    // A checkout without node_modules, neither in it nor above it.
+    for (const path of ['package.json', 'scripts/groups-bench', 'src/mms/bots/supervisor/processScope.ts']) cpSync(resolve(path), join(folder, path), { recursive: true })
+    const script = "await import('./scripts/groups-bench/builds.mjs'); await import('./scripts/groups-bench/load.mjs'); await import('ws').then(() => console.log('ws'), () => console.log('no ws'))"
+    expect(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: folder, encoding: 'utf8', timeout: 15_000 }).trim()).toBe('no ws')
   })
 
   it.runIf(onLinux).each([

@@ -147,7 +147,8 @@ The server gets four processor cores and 8 GiB of addresses. The clients get fou
 - **The server's files hold the same.** The bench stops the server and reads them itself, as after every other run: each signature, sender, number and ID, also of the 100,000 earlier messages.
 - **A member of one Group is refused in another.** The server has to say "access denied". Any other error, such as a busy or missing server, fails the run: it says nothing about who may come in.
 - **The measurement is the plan's.** The bench works out again when every message was due: the speed of the busy Group, where each part begins, and which quiet messages belong between two busy ones. It also refuses times that cannot be, such as a copy that arrived before it was sent or while its member was away. A run like that fails, and none of its figures counts for a target. A slow server does not look like this: it makes messages late, and never changes when they were due.
-- **95 of 100 messages reach everyone within 300 ms**, in the busy Group, the quiet one before, beside and after it, and the other Groups. A message's time runs from the moment it was due until the last of the 100 members has it, also when that member is just coming back. It does not start when the message was sent: a server that keeps its sender waiting would then look fast.
+- **95 of 100 messages reach everyone within 300 ms**, in the busy Group, in the quiet one before, beside and after it, and in the other 48 together. Those send one message each, so they count as one sample of 48 messages, not one by one. A message's time runs from the moment it was due until the last of the 100 members has it, also when that member is just coming back. It does not start when the message was sent: a server that keeps its sender waiting would then look fast.
+- **The server runs until the bench stops it.** If its program ends before that, the run fails, even when every message has arrived.
 - **The clients keep their schedule.** If a busy or quiet message starts more than a second late, the load was less than the run says.
 
 If a target is missed, the run fails with status 1 and still reports every figure. The target is not changed to fit.
@@ -156,8 +157,9 @@ If a target is missed, the run fails with status 1 and still reports every figur
 
 - `figures`: for each Group and part, the time until everyone had a message and until the server confirmed it (the middle one, 95 and 99 of 100, and the slowest), how many messages and copies were late, and how late the clients began. `reconnects` tells how many devices came back and how often, how long they were away, and how often the one that came back was the last to have a message. `quietBesideBusy` compares quiet messages sent together with a busy one to those sent between two.
 - `resources`: the processor time, memory, threads and open files of the server and the clients, read every two seconds, and what other programs did on the server's cores meanwhile.
+- `phases`: when each part began, against the plan, and how many readings of the computer fall in it. No part may begin early.
 - `targets`: every target of section 7 as `met`, `missed` or `not established`, and why.
-- `messages.jsonl` has the arrival of every copy, in microseconds after its message was due. `listeners.jsonl`, `rejoins.jsonl` and `resources.jsonl` have the rest. All figures come from these files.
+- `messages.jsonl` has the arrival of every copy, in microseconds after its message was due. `listeners.jsonl`, `rejoins.jsonl`, `phases.jsonl` and `resources.jsonl` have the rest. All figures come from these files.
 
 `load --smoke` does the same with 5 Groups of 20 for 20 seconds, to see that everything works. It fails for the same reasons, but establishes no target.
 
@@ -227,7 +229,7 @@ With `--sends` there are three others, each with or without `--managed`:
 
 Under load there are two, each also with `--smoke`:
 
-- `load --fault stalls`: the server stands still for 0.6 s of every 2 s while the busy Group sends. The times have to give it away.
+- `load --fault stalls`: the server stands still for 0.6 s in the middle of every 2 s while the busy Group sends. The times have to give it away.
 - `load --fault stray`: a message with the quiet Group's words is written in a third Group. The clients of that Group have to give it away.
 
 If no check notices the fault, the run fails and says that. An app that does not meet a requirement does not count as noticing it.

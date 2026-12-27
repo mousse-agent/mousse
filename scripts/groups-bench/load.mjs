@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { needSpace, preparedBuilds, revision, root, withBuilds } from './builds.mjs'
 import { Failed, Missing, own, plainEnv, run as call, sleep, until, within } from './lib.mjs'
 import { allowed, computer, coresHere, cpuList, hardOpenFiles, inMemory, shareCores, used, Watch } from './machine.mjs'
-import { allMessages, behind, figuresOf, SIZES, strayWords, targetsOf, tooSlow, wrongCopies, wrongRows, wrongTimes } from './measure.mjs'
+import { allMessages, behind, figuresOf, partsOf, SIZES, strayWords, targetsOf, tooSlow, wrongCopies, wrongParts, wrongRows, wrongTimes } from './measure.mjs'
 import { readRecord } from './record.mjs'
 import { openRun } from './report.mjs'
 import { Server } from './server.mjs'
@@ -39,10 +39,11 @@ export class Clients {
 
   /** Waits until it has said `line`. */
   reached(line, ms) {
+    // Often, because the parts of the run are told apart by these lines.
     return until(`the clients say "${line}"`, ms, () => {
       if (this.said.split('\n').includes(line)) return true
       if (this.closed) throw new Failed(/^PROBLEM (.+)/m.exec(this.problem)?.[1] ?? `the clients ended early: ${this.problem.trim().split('\n').at(-1) || 'without a word'}`)
-    })
+    }, 20)
   }
 
   stop() {
@@ -50,17 +51,38 @@ export class Clients {
   }
 }
 
-/** Stops and continues the server until `over` is aborted. It never stays stopped. */
-async function stall(server, over) {
+/**
+ * Lets the server stand still in the middle of every two of the next `seconds`, and never before or after them. It never
+ * stays stopped.
+ */
+async function stall(server, seconds) {
   const { child } = server.process
-  while (!over.aborted) {
+  const from = performance.now()
+  for (let at = 0; at + 2 <= seconds; at += 2) {
+    await sleep(Math.max(0, from + at * 1000 + 700 - performance.now()))
     try {
       child.kill('SIGSTOP')
       await sleep(600)
     } finally {
       child.kill('SIGCONT')
     }
-    await sleep(1400)
+  }
+}
+
+/**
+ * Ends the run when the server's program ends before the bench asks it to, also when nobody needs it any more. Gives the
+ * function that asks: it stops the server, which then has to end by that and nothing else.
+ */
+export function watchOver(server, ending) {
+  const { child, ended } = server.process
+  const how = () => child.signalCode ?? `status ${child.exitCode}`
+  let asked = false
+  ended.then(() => asked || ending.abort(new Failed(`the server ended by itself (${how()})`)))
+  return async () => {
+    // One that has just ended is told apart below, by how it ended.
+    asked = true
+    await server.stop()
+    if (child.signalCode !== 'SIGTERM') throw new Failed(`the server did not end because it was asked to, but by itself or by force (${how()})`)
   }
 }
 
@@ -102,14 +124,14 @@ async function bench({ size, fault }) {
     server: 'private', scenario: 'load', size, fault: fault ?? null, plan, messages: allMessages(plan), copies: allMessages(plan) * plan.people, tested,
     people: 'native clients in one program, no app',
     computer: { ...computer(), filesInMemory: inMemory(folder), cores: Object.fromEntries(Object.entries(cores).map(([name, some]) => [name, some.map(({ cpu }) => cpu)])) },
-    figures: null, resources: null, targets: null
+    phases: null, figures: null, resources: null, targets: null
   })
   say(`Groups bench ${id}, load${size === 'smoke' ? ', a small trial' : ''}${fault ? `, with a fault: ${FAULTS[fault].what}` : ''}`)
 
   const server = new Server({ binary: needs.server, folder: place('server'), log: logTo('server'), limits: limited(cores.server, `--as=${ADDRESSES}`, `--nofile=${files}`) })
   const list = join(place('clients'), 'groups')
   const options = (values) => Object.entries(values).flatMap(([name, value]) => [`--${name}`, String(value)])
-  let clients, watch, groups
+  let clients, watch, groups, stopServer
 
   async function whole() {
     await step(`${plan.groups} Groups of ${plan.people} are made, one with ${count(plan.history)} signed messages`, 'server files', async () => {
@@ -119,6 +141,7 @@ async function bench({ size, fault }) {
     })
     await step(`The server starts on ${cores.server.length} cores with 8 GiB of addresses`, 'bench', async () => {
       await server.start()
+      stopServer = watchOver(server, ending)
       const { cpus, addressBytes } = allowed(server.process.child.pid)
       if (cpus.join() !== cpuList(cores.server) || addressBytes !== ADDRESSES) throw new Failed('the server did not get the limits it should have')
     })
@@ -133,11 +156,10 @@ async function bench({ size, fault }) {
     const phase = (name, next, seconds) => ((watch.phase = name), clients.reached(next, seconds * 1000 + 60_000))
     await step(`The quiet Group alone, for ${plan.alone} s`, 'native clients', () => phase('before', 'phase together', plan.alone))
     await step(`The quiet Group beside the busy one with ${plan.rate} messages a second, for ${plan.together} s`, 'native clients', async () => {
-      const over = new AbortController()
       const ticking = setInterval(() => say(`       ${Math.round(watch.samples.filter((one) => one.phase === 'together').length * 2 / 60)} of ${plan.together / 60} minutes`), 5 * 60_000)
-      const stalling = fault === 'stalls' ? stall(server, over.signal) : undefined
+      const stalling = fault === 'stalls' ? stall(server, plan.together) : undefined
       try {
-        await Promise.all([phase('together', 'phase after', plan.together).finally(() => over.abort()), stalling])
+        await Promise.all([phase('together', 'phase after', plan.together), stalling])
       } finally {
         clearInterval(ticking)
       }
@@ -149,14 +171,16 @@ async function bench({ size, fault }) {
       if ((await within(clients.process.ended.then(() => clients.process.child.exitCode), 30_000)) !== 0) throw new Failed('the clients did not end as they should')
     })
     const read = (name) => readFileSync(join(out, name + '.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
-    const run = { plan, messages: read('messages'), listeners: read('listeners'), rejoins: read('rejoins') }
+    const run = { plan, messages: read('messages'), listeners: read('listeners'), rejoins: read('rejoins'), phases: read('phases') }
     const must = (problems) => {
       if (problems.length) throw new Failed(problems.join('; '))
     }
     await step('Every client has every message of its Group and nothing else', 'native clients', () => must(wrongCopies(run)))
-    await step("Every message was due when the plan says, and every time is possible", 'native clients', () => must(wrongTimes(run)))
+    await step("Every message was due when the plan says, and every time is possible", 'native clients', () => must([...wrongTimes(run), ...wrongParts(run)]))
+    const [{ planned: first }] = partsOf(run)
+    report.phases = partsOf(run).map(({ name, planned, began }) => ({ name, plannedSecond: (planned - first) / 1e6, lateMs: (began - planned) / 1000, readings: watch.samples.filter((one) => one.phase === name).length }))
     await step('The server stops, and its files hold the same messages', 'server record', async () => {
-      await server.stop()
+      await stopServer()
       for (const [group, [name, channel]] of groups.entries()) {
         // Reading is one long piece of work: this lets Ctrl+C in between.
         await sleep(0)
