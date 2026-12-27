@@ -38,6 +38,18 @@
  *   answers as Ollama does (`XDEV_MODEL_PORT=<port> node scripts/xdev-e2e/fake-model.mjs` is a free one for a rehearsal).
  * - The home is new, empty, or one this script made for the same checkout (`--bot` goes on with a bot there, for a second
  *   scenario after a restart). Any other folder is refused, and so are the real `~/.mousse`, what is in it and `$MOUSSE_HOME`.
+ * - What the owner sees. Each message has three fields, in ms from its send, for the chat turn that took it. `firstWordMs`:
+ *   its first words reached this script, streamed or posted, whichever came first. `firstWords`: what that row said in the
+ *   end, cut to 160 characters, so a person can tell "On it" from an answer. `lastWordMs`: its reply was posted. They come
+ *   over the events a desktop window follows (`thread.message`, `thread.message-updated`, `bots.message`), read as its
+ *   chat reads them (`liveReplyText`). Tool rows, thinking, hidden rows, cards that ask, and a row that ended with nothing
+ *   to show (`[SILENT]`) are not words.
+ * - A field is `null` when there was no such thing: words that were shown but never posted have no `lastWordMs`. The
+ *   medians and p90s in `timing` (p90 is the slowest of fewer than ten) leave a `null` out, so read them with
+ *   `withoutFirstWord`. The report of work the turn started comes from another turn: only `firstReplyMs` counts it, from a
+ *   look at the chat every 250 ms.
+ * - A message can join a turn that already runs (`binding.joinedRunningTurn`). Only words that began after its send count,
+ *   and they can still be about an earlier message: read `firstWords`.
  * - The work spans name the requested and actual worker, including when the bot had to start fresh.
  * - The service is started for the run and stopped after it, unless `--keep-running`. The home stays; delete it yourself.
  * - `--idle-watch <seconds>` watches after everything ended and counts the turns that start then, with no new message.
@@ -139,6 +151,9 @@ export function cleaner({ home, secrets = [], env = process.env }) {
 
 // --- the service --------------------------------------------------------------------------------------------
 
+/** What this speaks to a checkout's service with, and its window's own reading of a reply as it is written. */
+export const loadApi = (repo) => loadLocalMmsClient(repo, "export { liveReplyText } from './src/renderer/stores/botLiveReplies'")
+
 /** A connection bound to the home's first active profile, speaking the personal bot methods. */
 export async function connect(home, api) {
   const owner = api.readOwnerRecord(home)
@@ -152,7 +167,8 @@ export async function connect(home, api) {
     const profile = (await client.request('profiles.list')).profiles.find((entry) => entry.status === 'active')
     if (!profile) throw new Error('the home has no active profile')
     await client.request('profiles.bind', { profile: profile.id })
-    return { request: client.request.bind(client), profileDir: join(home, 'profiles', profile.id), token: owner.token, close: () => client.close() }
+    await client.subscribe()
+    return { request: client.request.bind(client), onEvent: client.onEvent.bind(client), liveReplyText: api.liveReplyText, profileDir: join(home, 'profiles', profile.id), token: owner.token, close: () => client.close() }
   } catch (error) {
     await client.close()
     throw error
@@ -242,14 +258,28 @@ const busy = (bot) => Boolean(bot.chat || bot.botMessageChat || bot.watchers?.le
 /**
  * Sends every message at its time and watches the chat until all is answered and quiet. A send waits for an answer only
  * with `replyToAnswer`, and for another send only when it replies to that one. `receipts` reads the service's records
- * (`receiptsOf`). Times are wall clock (ms), as the service's own records are.
+ * (`receiptsOf`). Times are wall clock (ms), as the service's own records are; a `tick` is `performance.now()` here, for
+ * what is timed from a send to what the owner sees.
  */
 export async function drive(client, botId, messages, { timeoutMs = 900_000, pollMs = 250, quietMs = 3000, unansweredMs = 30_000, idleWatchMs = 0, receipts } = {}) {
   /** When each chat row was first seen here, by its id, with the row as last read. */
   const rows = new Map()
+  /** The tick each chat row first came here, by its id. */
+  const ticks = new Map()
+  const tickOf = (id) => ticks.get(id) ?? ticks.set(id, performance.now()).get(id)
+  /** The words a window is sent while a turn writes them, by message: the tick the first showed, and the text as last sent. */
+  const live = new Map()
   const initial = await client.request('bots.chat.list', { botId, limit: 100 })
   const before = new Set(initial.messages.map((message) => message.id))
   const alreadyOpen = new Set(initial.open?.map((message) => message.id))
+  const unsubscribe = client.onEvent(({ type, threadId, data }) => {
+    if (type === 'bots.message' && data.botId === botId) tickOf(data.message.id)
+    if (type !== 'thread.message' && type !== 'thread.message-updated') return
+    const { id, role, kind, hidden, timestamp, content } = data.message
+    if (role !== 'assistant' || hidden || (kind !== undefined && kind !== 'message')) return
+    const text = client.liveReplyText(content)
+    if (text || live.has(id)) live.set(id, { threadId, timestamp, tick: live.get(id)?.tick ?? performance.now(), text })
+  })
   const startedAt = Date.now()
   const until = startedAt + timeoutMs
   const saved = new Map()
@@ -260,7 +290,7 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
     waiting.add({ send, to: sends.find((entry) => entry.send.id === id).send, found, fail, settledAt: null })
   })
   const sends = messages.map((message, index) => {
-    const send = { ...message, submittedAt: null, ackedAt: null, serverId: null, error: null }
+    const send = { ...message, submittedAt: null, submittedTick: null, ackedAt: null, serverId: null, error: null }
     const done = (async () => {
       await sleep(Math.max(0, Math.min(until, startedAt + message.atMs) - Date.now()))
       const target = message.replyTo === undefined ? undefined : await saved.get(message.replyTo)
@@ -275,6 +305,7 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
       const replyTo = send.target?.replyId ?? target
       send.submission = nextSubmission++
       send.submittedAt = Date.now()
+      send.submittedTick = performance.now()
       const { message: row } = await client.request('bots.chat.send', { botId, text: message.text, clientRequestId: `bot-concurrency-${startedAt}-${index}`, ...(replyTo ? { replyTo } : {}) })
       send.ackedAt = Date.now()
       send.serverId = row.id
@@ -330,7 +361,7 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
       const now = Date.now()
       maxPollGapMs = Math.max(maxPollGapMs, now - polledAt)
       polledAt = now
-      for (const row of list) if (!before.has(row.id)) rows.set(row.id, { row, seenAt: rows.get(row.id)?.seenAt ?? now })
+      for (const row of list) if (!before.has(row.id)) rows.set(row.id, { row, seenAt: rows.get(row.id)?.seenAt ?? now, tick: tickOf(row.id) })
       waitsOnOwner = open.length
       newQuestion = open.some((message) => !alreadyOpen.has(message.id))
       // Older services show permission waits as running. Only discount the exact work still held at its card.
@@ -365,7 +396,8 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
     await sleep(Math.min(1000, Math.max(0, idleUntil - Date.now())))
     await poll()
   }
-  return { sends: sends.map((entry) => entry.send), rows, startedAt, endedAt, outcome, waitsOnOwner, maxPollGapMs, failedPolls, idleWatchedMs: outcome !== 'timed_out' && idleWatchMs ? Date.now() - endedAt : null }
+  unsubscribe()
+  return { sends: sends.map((entry) => entry.send), rows, live, startedAt, endedAt, outcome, waitsOnOwner, maxPollGapMs, failedPolls, idleWatchedMs: outcome !== 'timed_out' && idleWatchMs ? Date.now() - endedAt : null }
 }
 
 /** The bot's rows that answer `send`: they quote it, or come from the turn that took it. */
@@ -507,6 +539,27 @@ const median = (values) => {
   const sorted = values.filter((value) => value !== null).sort((a, b) => a - b)
   const middle = sorted.length >> 1
   return !sorted.length ? null : sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
+}
+
+/** The value nine in ten are at or below: the largest of fewer than ten. */
+const p90 = (values) => {
+  const sorted = values.filter((value) => value !== null).sort((a, b) => a - b)
+  return sorted[Math.ceil(sorted.length * 0.9) - 1] ?? null
+}
+
+/**
+ * What the owner saw of `turn`, the chat turn that took `send`: its first words, and when its reply was posted. A streamed
+ * row does not name its turn; the service's own clock puts it in one of the turn's runs (`spans`).
+ */
+function wordsOf(send, turn, { rows, live }, spans) {
+  const byTick = (a, b) => a.tick - b.tick
+  const own = spans.filter((span) => span.kind === 'chat' && span.activationId === turn)
+  const streamed = [...live.values()].filter((words) => own.some((span) => span.threadId === words.threadId &&
+    span.startedAt <= time(words.timestamp) && time(words.timestamp) <= (span.endedAt ?? Infinity)))
+  const posted = answersTo(send, rows).filter(({ row }) => row.activationId === turn).map(({ row, tick }) => ({ tick, text: row.text ?? '' })).sort(byTick)
+  const [first] = [...streamed, ...posted].filter(({ tick, text }) => text.trim() && tick >= send.submittedTick).sort(byTick)
+  const after = (words) => (words ? Math.round(words.tick - send.submittedTick) : null)
+  return { firstWordMs: after(first), firstWords: first?.text.trim() ?? null, lastWordMs: after(posted.at(-1)) }
 }
 
 /** Every span of work of the bot since `since`: its own turns, its work's subagents, and the runs of threads it handed work to. */
@@ -686,7 +739,6 @@ function filesOf(folder) {
 export function measure({ profileDir, botId, run, conditions, clean, filesBefore = [], spendBefore }) {
   const unavailable = [
     { metric: 'usefulAnswerMs', why: 'only a person can say which answer was useful; firstReplyMs is the first reply of any kind, a hand-off line included' },
-    { metric: 'firstStreamedWordMs', why: 'replies are timed when their message is in the chat, not while they stream' },
     { metric: 'modelRequestOverlap', why: 'spans are whole runs as the service records them; when each provider request ran is not recorded' }
   ]
   const at = (ms) => (ms === null || ms === undefined ? null : Math.round(ms - run.startedAt))
@@ -701,12 +753,14 @@ export function measure({ profileDir, botId, run, conditions, clean, filesBefore
     const answers = run.sends.map((send) => answersTo(send, run.rows).map((entry) => entry.seenAt).sort((a, b) => a - b))
     const messages = run.sends.map((send, index) => {
       const turn = run.rows.get(send.serverId)?.row.activationId ?? null
+      const words = wordsOf(send, turn, run, [...before, ...spans])
       return {
         id: send.id, atMs: send.atMs, submittedMs: at(send.submittedAt), lateMs: send.submittedAt === null ? null : at(send.submittedAt) - Math.max(send.atMs, at(send.target?.foundAt) ?? 0),
         savedAfterMs: send.ackedAt === null ? null : send.ackedAt - send.submittedAt, error: send.error && clean(send.error),
         // How many earlier messages still had no reply when this one went out: 0 throughout means nothing was concurrent.
         unansweredBefore: send.submittedAt === null ? null : run.sends.filter((earlier, n) => earlier.submission < send.submission && !(answers[n][0] <= send.submittedAt)).length,
         firstReplyMs: answers[index].length ? answers[index][0] - send.submittedAt : null, lastReplyMs: answers[index].length ? answers[index].at(-1) - send.submittedAt : null,
+        ...words, firstWords: words.firstWords && clean(words.firstWords).slice(0, 160),
         ...(send.replyToAnswer === undefined ? {} : { target: { answerTo: send.replyToAnswer, replyId: send.target?.replyId ?? null, kind: send.target?.kind ?? null, turn: send.target?.turn ?? null, link: send.target?.link ?? null, foundMs: at(send.target?.foundAt) } }),
         binding: {
           messageId: send.serverId, turn, sharesTurnWith: turn ? run.sends.filter((other) => other !== send && run.rows.get(other.serverId)?.row.activationId === turn).map((other) => other.id) : [],
@@ -716,7 +770,8 @@ export function measure({ profileDir, botId, run, conditions, clean, filesBefore
       }
     })
 
-    if (messages.some((message) => message.binding.sharesTurnWith.length)) unavailable.push({ metric: 'which message a shared turn answered', why: 'messages with sharesTurnWith got one turn, so a reply counts for each of them; read the reply for a dropped request' })
+    const [firstWords, lastWords] = ['firstWordMs', 'lastWordMs'].map((key) => messages.map((message) => message[key]))
+    if (messages.some((message) => message.binding.sharesTurnWith.length)) unavailable.push({ metric: 'which message a shared turn answered', why: 'messages with sharesTurnWith got one turn, so a reply, and its first words, count for each of them; read the reply for a dropped request' })
 
     const turns = spans.filter((span) => span.kind === 'chat' || span.kind === 'work')
     const reported = turns.filter((span) => span.usage?.reports > 0)
@@ -745,7 +800,10 @@ export function measure({ profileDir, botId, run, conditions, clean, filesBefore
 
     return {
       version: 1, conditions, outcome: run.outcome, waitsOnOwner: run.waitsOnOwner, durationMs: at(run.endedAt),
-      timing: { medianFirstReplyMs: median(messages.map((message) => message.firstReplyMs)), maxPollGapMs: run.maxPollGapMs, failedPolls: run.failedPolls },
+      timing: {
+        medianFirstReplyMs: median(messages.map((message) => message.firstReplyMs)), medianFirstWordMs: median(firstWords), p90FirstWordMs: p90(firstWords), withoutFirstWord: firstWords.filter((ms) => ms === null).length,
+        medianLastWordMs: median(lastWords), p90LastWordMs: p90(lastWords), maxPollGapMs: run.maxPollGapMs, failedPolls: run.failedPolls
+      },
       concurrency: { ...overlaps(spans), maxUnansweredBefore: Math.max(...messages.map((message) => message.unansweredBefore ?? 0)) },
       messages,
       spans: spans.map(({ usage, startedAt, endedAt, ...span }) => ({
@@ -806,7 +864,7 @@ async function main() {
   for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => void Promise.resolve(service?.stop()).finally(() => process.exit(code)))
   try {
     // The client is the measured checkout's own, so an older service is spoken to as it expects.
-    service = await startService({ home, repo, api: await loadLocalMmsClient(repo) })
+    service = await startService({ home, repo, api: await loadApi(repo) })
     const { client } = service
     clean = cleaner({ home, secrets: [client.token] })
     const botId = values.bot ?? await makeBot(client, { instance, model: values.model, effort: values.effort, description: scenario.description, localModel: values['local-model'] })
@@ -820,7 +878,9 @@ async function main() {
     const text = `${JSON.stringify(report, null, 2)}\n`
     if (values.out) writeFileSync(values.out, text, { mode: 0o600 })
     else process.stdout.write(text)
-    console.error(`${report.outcome}: ${report.concurrency.max} runs at once at most, ${report.concurrency.maxUnansweredBefore} earlier messages unanswered at a send, median first reply ${report.timing.medianFirstReplyMs ?? '-'} ms, cost ${report.usage.costUsd === null ? 'not measured in full' : `$${report.usage.costUsd}`}; ${report.unavailable.length} notes on what is not measured`)
+    const { timing } = report
+    const words = `first word median ${timing.medianFirstWordMs ?? '-'} ms and p90 ${timing.p90FirstWordMs ?? '-'} ms (${timing.withoutFirstWord} of ${report.messages.length} without), reply posted median ${timing.medianLastWordMs ?? '-'} ms and p90 ${timing.p90LastWordMs ?? '-'} ms`
+    console.error(`${report.outcome}: ${report.concurrency.max} runs at once at most, ${report.concurrency.maxUnansweredBefore} earlier messages unanswered at a send, median first reply ${timing.medianFirstReplyMs ?? '-'} ms, ${words}, cost ${report.usage.costUsd === null ? 'not measured in full' : `$${report.usage.costUsd}`}; ${report.unavailable.length} notes on what is not measured`)
     process.exitCode = report.outcome === 'answered' ? 0 : 1
   } catch (error) {
     console.error(clean(error.message))

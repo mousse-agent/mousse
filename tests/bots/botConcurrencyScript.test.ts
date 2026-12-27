@@ -15,8 +15,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { answerOf, claimHome, cleaner, connect, drive, measure, overlaps, readScenario, receiptsOf, serviceEnv, spendOf } from '../../scripts/bot-concurrency.mjs'
-import { loadLocalMmsClient } from '../../scripts/load-local-mms-client.mjs'
+import { answerOf, claimHome, cleaner, connect, drive, loadApi, measure, overlaps, readScenario, receiptsOf, serviceEnv, spendOf } from '../../scripts/bot-concurrency.mjs'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import type { BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
@@ -104,7 +103,7 @@ async function service(script: ConstructorParameters<typeof ScriptedRuntime>[0])
   const server = new MmsProtocolServer({ mms, ownerToken: readOwnerRecord(home)!.token, version: 'test' })
   cleanup.push(() => server.stop())
   mms.getOwnerLease()!.setEndpoint(await server.start())
-  const client = await connect(home, await loadLocalMmsClient())
+  const client = await connect(home, await loadApi())
   cleanup.push(() => client.close())
   return { home, client, store: (mms as unknown as { botStore: BotStore }).botStore }
 }
@@ -114,6 +113,9 @@ const deferred = () => {
   const reached = new Promise<void>((resolve) => { release = resolve })
   return { release, reached }
 }
+
+/** A connection that sends no events: what the script sees comes from its polls. */
+const polled = (request: (method: string, params: { text: string }) => Promise<unknown>) => ({ request, onEvent: () => () => {} })
 
 describe('scripts/bot-concurrency.mjs', () => {
   it('sends while earlier answers are pending, and measures the work that ran beside the chat', async () => {
@@ -173,6 +175,50 @@ describe('scripts/bot-concurrency.mjs', () => {
     // The later messages' turn told no tokens: it is named, not counted as 0.
     expect(report.spans.map((span) => span.usage)).toContain(null)
     expect(report.unavailable.map((entry) => entry.metric)).toContain('usage')
+  })
+
+  it('times the first words the chat showed, and not a silent reply or a tool call', async () => {
+    const shown = deferred()
+    const step = (sink: TurnSink, phase: 'start' | 'complete') => sink.tool({ phase, callId: 'fares', kind: 'mcp_tool_call', title: 'Read', summary: '', details: [] })
+    const world = await service(async (prompt, mcp, sink) => {
+      const write = (phase: 'start' | 'delta' | 'complete', content: string) => sink.text({ phase, content, contentIndex: 0 })
+      if (prompt.includes('Look up invented hotels.')) return 'The Sleepy Newt.'
+      if (prompt.includes('Pick a hotel.')) {
+        const saved = JSON.parse((await callTool(mcp, 'asks_save', { asks: ['Pick a hotel.'] })).text!) as { asks: Array<{ ask: string }> }
+        await callTool(mcp, 'thread_create', { kind: 'subagent', ask: saved.asks[0]!.ask, title: 'Hotels', brief: 'Look up invented hotels.' })
+      }
+      write('start', '')
+      if (!prompt.includes('Compare the fares.')) {
+        write('delta', '[SIL')
+        return '[SILENT]'
+      }
+      write('delta', 'On it, ')
+      write('complete', `On it, comparing them with ${SECRET}. ${'So '.repeat(80)}`)
+      step(sink, 'start')
+      await shown.reached
+      step(sink, 'complete')
+      return 'The fare is 12.'
+    })
+    // The turn goes on only once its first words were sent to a window.
+    world.client.onEvent(({ data }) => { if ((data as { message?: { content?: string } })?.message?.content?.startsWith('On it')) shown.release() })
+    const ask = async (text: string) => {
+      const run = await drive(world.client, BOT, [{ id: 'ask', atMs: 0, text }], { timeoutMs: 15_000, pollMs: 20, quietMs: 100, unansweredMs: 300 })
+      return measure({ profileDir: world.client.profileDir, botId: BOT, run, conditions: {}, clean: cleaner({ home: world.home, env: { TEST_TOKEN: SECRET } }) })
+    }
+
+    const { messages: [acknowledged], timing } = await ask('Compare the fares.')
+    expect(acknowledged!.firstWords).toMatch(/^On it, comparing them with /)
+    expect(acknowledged!.firstWords).toHaveLength(160)
+    expect(acknowledged!.firstWords).not.toContain(SECRET)
+    expect(acknowledged!.firstWordMs).toBeLessThan(acknowledged!.lastWordMs!)
+    expect(timing).toMatchObject({ medianFirstWordMs: acknowledged!.firstWordMs, p90LastWordMs: acknowledged!.lastWordMs, withoutFirstWord: 0 })
+    // Its turn said nothing. The report came from the work it started, which is a reply but not that turn's words.
+    const silent = await ask('Pick a hotel.')
+    expect(silent.messages[0]).toMatchObject({ firstWordMs: null, firstWords: null, lastWordMs: null, firstReplyMs: expect.any(Number) })
+    expect(silent.timing).toMatchObject({ medianFirstWordMs: null, p90FirstWordMs: null, withoutFirstWord: 1 })
+    // With no work to wait for, Mousse posts a line for it that never streamed.
+    const { messages: [posted], replies: [line] } = await ask('Say nothing.')
+    expect(posted).toMatchObject({ firstWords: line!.text, firstWordMs: posted!.lastWordMs, lastWordMs: expect.any(Number) })
   })
 
   it.each([['during startup', DEFAULT_MAX_TURNS], ['after startup', 10]] as const)('answers chat with ten jobs %s and drops only the stopped result', async (_, running) => {
@@ -274,8 +320,8 @@ describe('scripts/bot-concurrency.mjs', () => {
     const [, pick, late, rivers] = report.messages
     expect(pick!.target).toMatchObject({ answerTo: 'logos', replyId: quoted[0]!.id, kind: 'run_report', link: 'work' })
     expect(late!.target).toMatchObject({ answerTo: 'pick', replyId: quoted[1]!.id, kind: 'text' })
-    // The report names the reply that was targeted, never its words.
-    expect(JSON.stringify(report.messages)).not.toMatch(/round|square|logo B/)
+    // The target names the reply, never its words.
+    expect(JSON.stringify(report.messages.map((message) => message.target))).not.toMatch(/round|square|logo B/)
     // The unrelated message did not wait: the answer the others needed came after it.
     expect(rivers!.submittedMs).toBeLessThan(pick!.submittedMs!)
     // At most the first message has gone out. Both follow-ups are still waiting for their targets.
@@ -353,7 +399,7 @@ describe('scripts/bot-concurrency.mjs', () => {
         return { message }
       }
       const receipts = () => ({ activations: [{ id: 'turn-ask', ended, work: false }], launches: [], jobs: [] })
-      const run = drive({ request }, BOT, [{ id: 'ask', atMs: 0, text: 'ask' }, { id: 'follow', atMs: 0, text: 'follow', replyToAnswer: 'ask' }, { id: 'aside', atMs: 3000, text: 'aside' }], { timeoutMs, unansweredMs: 2000, receipts })
+      const run = drive(polled(request), BOT, [{ id: 'ask', atMs: 0, text: 'ask' }, { id: 'follow', atMs: 0, text: 'follow', replyToAnswer: 'ask' }, { id: 'aside', atMs: 3000, text: 'aside' }], { timeoutMs, unansweredMs: 2000, receipts })
       await vi.advanceTimersByTimeAsync(120_000)
       const { sends, outcome } = await run
       expect(outcome).toBe(ended ? 'quiet_with_unanswered' : 'timed_out')
@@ -381,7 +427,7 @@ describe('scripts/bot-concurrency.mjs', () => {
     }
     vi.useFakeTimers()
     try {
-      const run = drive({ request }, BOT, [{ id: 'late', atMs: 60_000, text: 'late' }], { timeoutMs: 200 })
+      const run = drive(polled(request), BOT, [{ id: 'late', atMs: 60_000, text: 'late' }], { timeoutMs: 200 })
       await vi.advanceTimersByTimeAsync(61_000)
       expect((await run).outcome).toBe('timed_out')
       expect(sent).toEqual([])
@@ -404,7 +450,7 @@ describe('scripts/bot-concurrency.mjs', () => {
       return { message }
     }
     const receipts = () => ({ activations: list.filter((row) => row.author === 'owner').map(({ id }) => ({ id, ended: true })), launches: [], jobs: [] })
-    const run = await drive({ request }, BOT, [
+    const run = await drive(polled(request), BOT, [
       { id: 'ask', atMs: 0, text: 'ask' },
       { id: 'pick', atMs: 0, text: 'pick', [link]: 'ask' },
       ...(dependent ? [{ id: 'edit', atMs: 0, text: 'edit', replyToAnswer: 'pick' }] : [])
@@ -429,7 +475,7 @@ describe('scripts/bot-concurrency.mjs', () => {
     }
     for (const text of ['chip', 'card', 'file']) {
       list.length = 0
-      const run = await drive({ request }, BOT, [{ id: 'ask', atMs: 0, text }], { pollMs: 1, quietMs: 5, unansweredMs: 20 })
+      const run = await drive(polled(request), BOT, [{ id: 'ask', atMs: 0, text }], { pollMs: 1, quietMs: 5, unansweredMs: 20 })
       expect(run.outcome).toBe(text === 'file' ? 'answered' : 'quiet_with_unanswered')
     }
   })
@@ -453,7 +499,7 @@ describe('scripts/bot-concurrency.mjs', () => {
         return { message }
       }
       const receipts = () => ({ activations: [{ id: 'held', held: state !== 'resolved' || Date.now() - start < 5000 }] })
-      const pending = drive({ request }, BOT, [{ id: 'm', atMs: 0, text: 'Check dates' }], { receipts, timeoutMs: 15_000 })
+      const pending = drive(polled(request), BOT, [{ id: 'm', atMs: 0, text: 'Check dates' }], { receipts, timeoutMs: 15_000 })
       await vi.advanceTimersByTimeAsync(16_000)
       const run = await pending
       expect(run.outcome).toBe(state === 'new' ? 'waiting_on_owner' : state === 'old' ? 'answered' : 'timed_out')
@@ -476,7 +522,7 @@ describe('scripts/bot-concurrency.mjs', () => {
       } else list.push({ id: 'error', author: 'bot', kind: 'error', activationId: 'turn-two' })
       return { message }
     }
-    const run = await drive({ request }, BOT, [{ id: 'one', atMs: 0, text: 'one' }, { id: 'two', atMs: 0, text: 'two' }], { pollMs: 1, quietMs: 5, unansweredMs: 20 })
+    const run = await drive(polled(request), BOT, [{ id: 'one', atMs: 0, text: 'one' }, { id: 'two', atMs: 0, text: 'two' }], { pollMs: 1, quietMs: 5, unansweredMs: 20 })
     expect(run.outcome).toBe('quiet_with_unanswered')
   })
 
@@ -490,7 +536,7 @@ describe('scripts/bot-concurrency.mjs', () => {
     expect(overlaps(spans.map(([startedAt, endedAt], id) => ({ id: String(id), startedAt, endedAt })))).toMatchObject({ max, togetherMs })
   })
 
-  describe('what the scenario cost', () => {
+  describe('what the scenario cost and showed', () => {
     // Inputs: how often work reported usage and whether each report had a price, whether the work is older than the
     // scenario, whether one of its messages led to it, and spend the bot's own turns do not hold (threads, subagents,
     // summaries, pictures, another bot, a spend limit).
@@ -536,15 +582,15 @@ describe('scripts/bot-concurrency.mjs', () => {
       /** The scenario's one message, taken by chat turn `chat`. */
       const send = (activationId = 'chat') => rows.set('m', { row: { id: 'm', author: 'owner', activationId }, seenAt: SINCE })
       const ask = () => { chat('chat', 1); turn('chat', 1, 2, [0.1], 'chat'); send() }
-      const report = (spendBefore?: ReturnType<typeof spendOf>) => measure({
+      const report = (spendBefore?: ReturnType<typeof spendOf>, live = new Map()) => measure({
         profileDir, botId: BOT, conditions: {}, clean: String, spendBefore,
-        run: { sends: [{ id: 'ask', atMs: 0, submittedAt: SINCE, ackedAt: SINCE, serverId: 'm', submission: 0, error: null }], rows, startedAt: SINCE, endedAt: SINCE + 60_000, outcome: 'answered', waitsOnOwner: 0, maxPollGapMs: 0, failedPolls: 0, idleWatchedMs: null }
+        run: { sends: [{ id: 'ask', atMs: 0, submittedAt: SINCE, submittedTick: 100, ackedAt: SINCE, serverId: 'm', submission: 0, error: null }], rows, live, startedAt: SINCE, endedAt: SINCE + 60_000, outcome: 'answered', waitsOnOwner: 0, maxPollGapMs: 0, failedPolls: 0, idleWatchedMs: null }
       })
       const job = (id: string, activationId: string, threadId: string, runId?: string) => {
         const opened = store.openJob({ id, botId: BOT, activationId, threadId, title: 'x', request: 'x', askedBy: 'self' })
         if (runId) store.bindJob(opened, { runId })
       }
-      return { profileDir, store, work, chat, turn, ranOn, send, ask, report, job, tick: (seconds: number) => { now = SINCE + seconds * 1000 } }
+      return { profileDir, store, rows, work, chat, turn, ranOn, send, ask, report, job, tick: (seconds: number) => { now = SINCE + seconds * 1000 } }
     }
     type Ledger = ReturnType<typeof ledger>
 
@@ -586,6 +632,21 @@ describe('scripts/bot-concurrency.mjs', () => {
       if (expected.workUsd !== undefined) expect(usage.cost.workUsd).toBe(expected.workUsd)
       const why = unavailable.filter((entry) => entry.metric === 'usage.costUsd').map((entry) => entry.why)
       expect(why).toEqual(expected.why ? [expect.stringContaining(expected.why)] : [])
+    })
+
+    // The message goes at tick 100, and its turn runs from second 1 to 2 of the scenario. Inputs: when a streamed row began,
+    // by the service's clock (which turn it is of) and here (whether the owner had seen it already), and what it said.
+    it.each([
+      ['words of its turn', { at: 1.5, tick: 300, text: 'On it.' }, { firstWordMs: 200, firstWords: 'On it.' }],
+      ['words that began before it was sent', { at: 1.5, tick: 99, text: 'On it.' }, { firstWordMs: 800, firstWords: 'Done.' }],
+      ['words of the next turn', { at: 2.5, tick: 300, text: 'On it.' }, { firstWordMs: 800, firstWords: 'Done.' }],
+      ['words that ended silent', { at: 1.5, tick: 300, text: '' }, { firstWordMs: 800, firstWords: 'Done.' }]
+    ])('times the first words after a message: %s', (_name, { at: began, tick, text }, expected) => {
+      const l = ledger()
+      l.ask()
+      l.rows.set('reply', { row: { id: 'reply', author: 'bot', kind: 'text', text: 'Done.', activationId: 'chat' }, seenAt: SINCE + 2000, tick: 900 })
+      const { messages } = l.report(undefined, new Map([['row', { threadId: 'thread-chat', timestamp: at(began), tick, text }]]))
+      expect(messages[0]).toMatchObject({ ...expected, lastWordMs: 800 })
     })
 
     /** A bot that had worked before: `old` cost 0.4 in one turn. */
