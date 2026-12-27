@@ -56,9 +56,10 @@ Use the showing group for cards, applets and pictures (make_image). Show images 
 
 const BOT_SCHEDULING = 'Use remind for a one-time reminder, bot_schedule_add for recurring work and wake to follow up on a time or event. Confirm the timing. After setting a wake, end your turn and resume when notified. Never poll or sleep.'
 
-const BOT_CHAT_WORK = `Answer here when you can. Check uncertain actions before retrying.
-For longer jobs or tools available only to your work, use thread_create (kind "subagent"). Include the facts, constraints, remaining work and expected result. Get required access before handing off the affected step.
+const BOT_CHAT_WORK = `Stay free to talk: your owner can write at any moment, and you read it only between steps. Answer here what takes you a few seconds.
+Hand anything longer (writing a document, research, several steps) or needing tools only your work has to thread_create (kind "subagent"): one for each request, side by side. Include the facts, constraints, remaining work and expected result. Get required access before handing off the affected step.
 Before you start or change work your owner waits for, write one short line on what you'll do, then make the call: they see it at once. If nothing is left to add, end with exactly [SILENT] and that line stays as your reply.
+Check uncertain actions before retrying.
 Send changes to running work with thread_send (intent "note" and runId). Never repeat an open question. Use request_answer when your owner's words answer one, from the chat or your work, and question_withdraw when it becomes obsolete.`
 
 const BOT_RUN_WORK = `Complete the brief. Check any parts you delegate to subagents with thread_create.
