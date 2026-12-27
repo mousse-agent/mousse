@@ -16,7 +16,7 @@ import { decodeCbor, encodeCbor, signedBy, signRecord } from '../scripts/groups-
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { NativeDevice } from '../scripts/groups-bench/device.mjs'
 import { cancellable, connected, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
-import { Phone, readChat, readScreen } from '../scripts/groups-bench/phone.mjs'
+import { Phone, readChat, readScreen, refusal, refusedRow } from '../scripts/groups-bench/phone.mjs'
 import { makeIssuer, Plus, signPass } from '../scripts/groups-bench/plus.mjs'
 import { differences, readRecord } from '../scripts/groups-bench/record.mjs'
 import { checkPaths, pathsOf, redact } from '../scripts/groups-bench/run.mjs'
@@ -272,6 +272,23 @@ function computer({ others = 0, listedAfter = 0, booted = true, owned = true, id
 }
 /** Every kind of command a run gives its phone. */
 const useOf = (phone: Phone) => [() => phone.picture('/nowhere/picture.png'), () => phone.crashes(), () => phone.closeApp(), () => phone.install('a.apk'), () => phone.disconnect(), () => phone.reach(4000), () => phone.makeKey('k.apk'), () => phone.cutNames()]
+
+describe('a Group the phone app does not open', () => {
+  const SPACE = 'e012c8e33634a47190a3b5597087e6da'
+  // The app's rows and words, before and after it has read its list again.
+  it.each([
+    ['Group info for Unnamed Group', 'Unnamed Group can’t be opened. Something went wrong (invalid_request). Try again.'],
+    ['Group info for Group e012c8, not reachable right now: Not reachable', 'Group e012c8 can’t be opened right now. Something went wrong (invalid_request). Try again.']
+  ])('is known by "%s"', (row, words) => {
+    expect(refusedRow(row, SPACE)).toBe(true)
+    expect(refusal(words)).toBe('invalid_request')
+  })
+
+  it('is neither another Group nor one that is open', () => {
+    for (const row of ['Group info for Group 00c2e6, not reachable right now: Not reachable', 'Group info for Tide bench', 'Unnamed Group']) expect(refusedRow(row, SPACE)).toBe(false)
+    for (const words of ['Unnamed Group can’t be opened. The server does not answer right now.', 'Something went wrong (invalid_request).', 'Group info']) expect(refusal(words)).toBeUndefined()
+  })
+})
 
 describe("the run's own emulator", () => {
   it('is used once it is known to be its own', async () => {

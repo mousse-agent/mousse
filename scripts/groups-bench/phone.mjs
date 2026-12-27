@@ -50,6 +50,11 @@ export function readChat(nodes) {
   }))
 }
 
+/** Whether a control is the row of a hosted Group, whose ID is `space`, that the app has never been inside. */
+export const refusedRow = (name, space) => name === 'Group info for Unnamed Group' || name.startsWith(`Group info for Group ${space.slice(0, 6)}, not reachable right now`)
+/** The code in the app's words about a Group it does not open, if these are such words. */
+export const refusal = (words) => /^(?:Unnamed Group|Group [0-9a-f]{6}) can’t be opened(?: right now)?\. .*\((\w+)\)/.exec(words)?.[1]
+
 /** Runs `expression` in the page behind a WebView's DevTools `socket`, and gives what it is. */
 async function evaluate(socket, expression) {
   const pages = await within(
@@ -286,21 +291,20 @@ export class Phone {
   }
 
   /**
-   * What the app says of a hosted Group that it lists but does not open, `space` being its ID there. It has never been
-   * inside, so it knows no name and shows the start of that ID.
+   * Why the app does not open the only Group it lists, a hosted one with this ID: the code in what it says after a tap
+   * on it. The app has tried the Group by itself before. Its row says so only once the list has been read again since;
+   * until then it is a Group without a name.
    */
   async refusedGroup(space) {
-    const name = 'Group ' + space.slice(0, 6)
-    const row = await until('the phone lists the Group as out of reach', 60_000, async () => {
+    const row = await until('the phone lists the Group', 60_000, async () => {
       const screen = await this.screen()
-      const has = (label) => screen.some((node) => node.name === label)
       // After its first sign-in the app shows what is new in it.
-      if (has("What's new in Mousse")) await this.tap('Close')
-      else if (!screen.some((node) => node.kind === 'TextView' && node.name === 'Groups')) await this.tap('Groups')
-      return screen.find((node) => node.name.startsWith(`Group info for ${name}, not reachable right now`))
+      if (screen.some((node) => node.name === "What's new in Mousse")) await this.tap('Close')
+      else if (!screen.some((node) => node.name === 'Search Groups' || node.name === 'Add a Group')) await this.tap('Groups')
+      return screen.find((node) => refusedRow(node.name, space))
     })
     await this.tap(row.name)
-    return until('the phone says why', 20_000, async () => (await this.screen()).map((node) => node.name).find((words) => words.startsWith(name + ' can’t be opened right now. ')))
+    return until('the phone says why it does not open the Group', 30_000, async () => (await this.screen()).map((node) => refusal(node.name)).find(Boolean))
   }
 
   async openChannel(channel) {

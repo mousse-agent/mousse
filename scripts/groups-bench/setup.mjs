@@ -152,8 +152,8 @@ export async function managedGroup({ up, step, needs, place, fault, started, con
     await phone.signIn((code) => plus.approve({ person: 'Jo', device: 'phone app', code }))
   })
   await step('The phone app finds the Group, gets a pass for it, and refuses the server', 'phone screen', async () => {
-    const said = await phone.refusedGroup(group.group)
-    if (!said.includes(`(${REFUSED})`)) throw new Failed('the phone gives another reason than was expected: ' + said)
+    const code = await phone.refusedGroup(group.group)
+    if (code !== REFUSED) throw new Failed(`the phone says ${code}, not ${REFUSED}`)
     const pass = plus.passes.find(({ to }) => to === 'phone app')
     if (!pass) throw new Failed('the phone app got no pass')
     if (server.devicesOf(group).includes(pass.deviceKey)) throw new Failed('the phone app is in the Group on the managed server after all')
