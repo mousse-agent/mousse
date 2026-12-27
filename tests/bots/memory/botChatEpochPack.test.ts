@@ -445,6 +445,24 @@ describe('a saved note whose end date passes while the chat goes on', () => {
     expect(core((await turn('a3')).text)).toEqual([])
   })
 
+  it('a retry across two end dates keeps the work report and only the latest memory update', async () => {
+    const { fx, turn, settle } = setup()
+    fx.store.save('ada', diet())
+    fx.store.save('ada', { ...diet(), text: FRIDAY, expiresAt: until(2 * DAY) })
+    await turn('a1')
+    await settle('a1')
+    fx.message({ botId: 'ada', id: 'r1', author: 'bot', kind: 'run_report', text: 'The flat is booked.', activationId: 'w1' })
+    expect(core((await turn('a2')).text)).toEqual([])
+    later(fx, DAY)
+    expect(core((await turn('a2')).text)[0]).toContain(FRIDAY)
+    later(fx, DAY)
+    const retry = await turn('a2')
+    expect(retry.text).toContain('The flat is booked.')
+    expect(core(retry.text)).toHaveLength(1)
+    expect(retry.text).not.toContain(FRIDAY)
+    expect((await turn('a2')).text).toBe(retry.text)
+  })
+
   it('without chat epochs, a pack built before the date is built again', async () => {
     const { fx, packs } = setup()
     fx.store.save('ada', diet())

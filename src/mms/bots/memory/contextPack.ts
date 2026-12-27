@@ -667,9 +667,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const key = `pack:${activationId}`
     const saved = store.getState<{ text: string; v?: number; at: string; compact?: true }>(botId, key)
     if (saved?.text && saved.v === FROZEN_PACK_VERSION && (saved.compact === true) === compact && !store.expiredSince(botId, saved.at)) return saved.text
+    const at = store.now()
     const text = build()
     store.write(() => {
-      store.setState(botId, key, { text, v: FROZEN_PACK_VERSION, at: store.now(), ...(compact ? { compact: true as const } : {}) })
+      store.setState(botId, key, { text, v: FROZEN_PACK_VERSION, at, ...(compact ? { compact: true as const } : {}) })
       store.pruneState(botId, 'pack:', 16)
     })
     return text
@@ -988,9 +989,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     }))
   }
 
-  const freezeChat = (input: Pick<BotChatContextInput, 'botId' | 'activationId' | 'compact'>, result: BotChatContext): BotChatContext => {
+  const freezeChat = (input: Pick<BotChatContextInput, 'botId' | 'activationId' | 'compact'>, result: BotChatContext, at: string, baseLength?: number): BotChatContext => {
     store.write(() => {
-      store.setState(input.botId, `pack:${input.activationId}`, { text: result.text, epochId: result.epochId, fresh: result.fresh, v: FROZEN_PACK_VERSION, at: store.now(), ...(input.compact ? { compact: true as const } : {}) })
+      store.setState(input.botId, `pack:${input.activationId}`, { text: result.text, epochId: result.epochId, fresh: result.fresh, v: FROZEN_PACK_VERSION, at, baseLength, ...(input.compact ? { compact: true as const } : {}) })
       store.pruneState(input.botId, 'pack:', 16)
     })
     return result
@@ -1039,22 +1040,23 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   const chatReplaced = (input: Omit<BotChatContextInput, 'start' | 'keep'>): BotChatContext => {
     const { botId, activationId } = input
     if (options.scopedTurn?.(botId, activationId)) return { text: GROUP_TURN_PACK, fresh: true, epochId: `g:${activationId}` }
+    const at = store.now()
     const current = epochOf(botId, input.side)
     if (!current || current.ended)
-      return freezeChat(input, { text: chatPack(botId, activationId, false, undefined, input.compact === true, undefined, input.work), fresh: false, epochId: current?.id ?? activationId })
+      return freezeChat(input, { text: chatPack(botId, activationId, false, undefined, input.compact === true, undefined, input.work), fresh: false, epochId: current?.id ?? activationId }, at)
     adoptPending(botId)
     foldWindow(botId, BOT_CHAT_FOLD_TAIL_TOKENS, BOT_CHAT_FOLD_TAIL_TOKENS)
     const { text, epoch } = chatBase(input, current.id, store.getState<number>(botId, 'window_start_seq') ?? 0)
     // The turn that replaces a conversation always lists the tools again, so what was held still is.
     store.write(() => store.setState(botId, chatEpochKey(input.side), { ...epoch, ...(current.tools ? { tools: current.tools } : {}) }))
-    return freezeChat(input, { text, fresh: false, epochId: epoch.id })
+    return freezeChat(input, { text, fresh: false, epochId: epoch.id }, at)
   }
 
   /**
    * A frozen pack sent (again) after an entry's end date passed: the same text, with the memory as it is now after it.
    * It is not built again: the epoch's cursors already moved past the rows it holds, which would be lost.
    */
-  const withMemoryNow = (input: BotChatContextInput, pack: BotChatContext): BotChatContext => {
+  const withMemoryNow = (input: BotChatContextInput, pack: BotChatContext, baseLength = pack.text.length): BotChatContext => {
     const { botId } = input
     const memoryAt = store.now()
     const { core, runNotes } = memoryBlocks(botId)
@@ -1062,7 +1064,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const epoch = epochOf(botId, input.side)
     if (epoch?.id === pack.epochId)
       store.write(() => store.setState(botId, chatEpochKey(input.side), { ...epoch, memoryAt, addedTokens: epoch.addedTokens + estimateTokens(update) }))
-    return freezeChat(input, { ...pack, text: `${pack.text}\n\n${update}` })
+    // Replace any previous refresh without parsing headings in user-supplied text.
+    return freezeChat(input, { ...pack, text: `${pack.text.slice(0, baseLength)}\n\n${update}` }, memoryAt, baseLength)
   }
 
   const chatContext = (input: BotChatContextInput): BotChatContext => {
@@ -1074,17 +1077,18 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       return { text: GROUP_TURN_PACK, fresh: true, epochId: `g:${activationId}` }
     }
     const key = `pack:${activationId}`
-    const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean; v?: number; at: string; compact?: true }>(botId, key)
+    const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean; v?: number; at: string; baseLength?: number; compact?: true }>(botId, key)
     // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds. One frozen
     // in an older format is built again: a running epoch's update then says what changed (the owner line among it).
     // One frozen for the other prompt profile (a retry on another connection) is built again, with its memory protocol.
     if (saved?.text && saved.epochId && saved.v === FROZEN_PACK_VERSION && (saved.compact === true) === (input.compact === true)) {
       const kept: BotChatContext = { text: saved.text, fresh: saved.fresh === true, epochId: saved.epochId }
-      return store.expiredSince(botId, saved.at) ? withMemoryNow(input, kept) : kept
+      return store.expiredSince(botId, saved.at) ? withMemoryNow(input, kept, saved.baseLength) : kept
     }
     // A reply whose promises were not read yet (the daemon stopped right after it posted) is read before the list is shown.
     readPromises(botId, activationId)
-    const freeze = (result: BotChatContext): BotChatContext => freezeChat(input, result)
+    const at = store.now()
+    const freeze = (result: BotChatContext): BotChatContext => freezeChat(input, result, at)
     const epochKey = chatEpochKey(input.side)
     let current = epochOf(botId, input.side)
     // One an older build froze for this turn on the running epoch was never sent (the service stopped first), and moved
