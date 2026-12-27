@@ -26,19 +26,6 @@
       "expiresAt": "2026-12-26T22:56:28.127Z"
     },
     {
-      "task": "groups-held-chat-capacity",
-      "session": "pc-0db3bc-74bdef",
-      "machine": "pc-0db3bc",
-      "branch": "groups-held-chat-capacity",
-      "paths": [
-        "src/mms/bots/activation/BotEngine.ts",
-        "tests/bots/groupTurnsOff.test.ts",
-        "CHANGELOG.md"
-      ],
-      "claimedAt": "2026-12-27T00:28:08.475Z",
-      "expiresAt": "2026-12-27T02:28:08.475Z"
-    },
-    {
       "task": "groups-saved-replies",
       "session": "pc-0db3bc-4fd1f1",
       "machine": "pc-0db3bc",
