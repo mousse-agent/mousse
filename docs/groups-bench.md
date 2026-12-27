@@ -139,7 +139,7 @@ There are 50 Groups with 100 listening members and one more who writes. Everybod
 
 At the end each of the other 48 Groups gets one message. That makes 38,088 messages and 3,808,800 copies.
 
-The server gets four processor cores and 8 GiB of addresses. The clients get four other cores, and those of the quiet Group four more, so that the quiet Group does not wait for the other clients. The bench takes them from the processors it may use itself (`taskset` narrows that), one from each core. With fewer than 12 cores it does not run.
+The server gets four processor cores and 8 GiB of addresses. The clients get four other cores, and those of the quiet Group four more, so that the quiet Group does not wait for the other clients. The bench takes them from the processors it may use itself (`taskset` narrows that), one from each core. With fewer than 12 cores it does not run; `--smoke` makes do with three.
 
 ### What has to hold
 
@@ -191,7 +191,7 @@ node scripts/groups-bench.mjs prepare --phone ../mousse-client
 
 This builds the desktop app in this checkout's `out/`, the phone app in its own checkout, and the server and native client from the pinned Spaces commit, all with the Groups preview on. The results and their logs are in `.mousse-dev/groups-bench/builds`. `--only desktop` builds one part again. A managed run also needs `prepare --only managed`, after the desktop part: two debug builds, with the networking helper from the mousse-net commit in `native/net-helper/ENGINE_COMMIT`. The Spaces sources come from GitHub; `MOUSSE_SPACES_REPO` and `MOUSSE_NET_REPO` can name local repositories.
 
-A load run needs only Rust, `openssl`, util-linux, 12 processor cores and the free space above, and nothing from the list for the apps:
+A load run needs only Rust, `openssl`, util-linux, 12 processor cores (three for `--smoke`) and the free space above, and nothing from the list for the apps:
 
 ```sh
 node scripts/groups-bench.mjs prepare --only server,load
