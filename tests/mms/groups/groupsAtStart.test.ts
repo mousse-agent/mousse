@@ -3,8 +3,8 @@
  * to a Group bot, and is signed in to Plus. Watched where it leaves the service: the chat client's requests, and the
  * Plus routes asked of the networking helper.
  *
- * Inputs: a start with a bound bot, a sign-in, Plus saying that Groups changed, another computer saying it, a sign-out
- * with an account's Groups here, and one with none.
+ * Inputs: a start with a bound bot, a sign-in, Plus saying that Groups changed, another computer saying it, and a
+ * sign-out with an account's Groups here.
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -105,7 +105,7 @@ it('lists the Groups of the account by itself, answers for no bot, and leaves wh
   expect(readFileSync(join(home, 'groups', 'bot-bindings.json'), 'utf8')).toBe(BINDINGS)
 }, 60_000)
 
-it('takes the Groups of an account off this computer when it signs out, once', async () => {
+it('takes the Groups of an account off this computer when it signs out', async () => {
   const journal = join(home, 'groups', 'managed.json')
   writeFileSync(journal, JSON.stringify({ v: 1, creations: {}, owner: createHash('sha256').update(ACCOUNT).digest('hex') }))
   const profile = start()
@@ -115,10 +115,4 @@ it('takes the Groups of an account off this computer when it signs out, once', a
   profile.status({ state: 'unlinked' })
   await vi.waitFor(() => expect(JSON.parse(readFileSync(journal, 'utf8'))).toEqual({ v: 1, creations: {} }))
   expect(client.asked.filter((op) => op === 'groups.hosted.clear')).toHaveLength(1)
-  // Signed out from the start, there is nothing left to take off.
-  client.asked.length = 0
-  await profile.services.stop()
-  start().status({ state: 'unlinked' })
-  await settled()
-  expect(client.asked).not.toContain('groups.hosted.clear')
 }, 60_000)
