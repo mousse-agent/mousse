@@ -86,6 +86,7 @@ async function service(script: ConstructorParameters<typeof ScriptedRuntime>[0])
   mms.harness = harness
   mms.orchestrator.setHarness(harness)
   const host = (mms.personalBots as unknown as { host: BotEngineHost }).host
+  host.workerPilot = BOT
   host.models = { resolve: async () => ({ selection: MODEL }), markLimited: () => {} }
   host.harness = harness
   mms.settings.set({ provider: { instanceId: MODEL.instanceId, llmProvider: 'openai', model: MODEL.model } })
@@ -127,7 +128,7 @@ describe('scripts/bot-concurrency.mjs', () => {
       sink.compaction('start')
       sink.compaction('complete')
       const saved = JSON.parse((await callTool(mcp, 'asks_save', { asks: ['Compare the fares.'] })).text!) as { asks: Array<{ ask: string }> }
-      await callTool(mcp, 'thread_create', { kind: 'subagent', ask: saved.asks[0]!.ask, title: 'Fares', brief: 'Look up invented fares.' })
+      await callTool(mcp, 'thread_create', { kind: 'subagent', ask: saved.asks[0]!.ask, title: 'Fares', brief: 'Look up invented fares.', worker: 'act_missing' })
       // Both run now, and no message has an answer until all three are saved.
       await workRuns.reached
       await vi.waitFor(() => expect(ownerMessages()).toBe(3), { timeout: 10_000 })
@@ -148,6 +149,8 @@ describe('scripts/bot-concurrency.mjs', () => {
     expect(report.messages.map((message) => message.unansweredBefore)).toEqual([0, 1, 2])
     const chat = report.spans.find((span) => span.kind === 'chat')!
     const work = report.spans.find((span) => span.kind === 'work')!
+    // Asking for an unavailable worker must not count as a successful handoff.
+    expect(work).toMatchObject({ requestedWorker: 'act_missing', continuedFrom: null })
     expect(report.concurrency.max).toBe(2)
     expect(report.concurrency.pairs.map((pair) => [...pair.between].sort())).toContainEqual([chat.id, work.id].sort())
     // The first message is bound to its own turn, its ask and the work started for it.

@@ -363,6 +363,9 @@ function readThreadFacts(location: string, threadId: string): ThreadFacts | unde
   }
 }
 
+/** Only defined in the throwaway CLI built by scripts/bot-concurrency.mjs. */
+declare const __MOUSSE_WORKER_PILOT__: { profile: string; botId: string } | undefined
+
 export class MmsProfileServices {
   readonly domains: DomainHandlerRegistry
   readonly config: MousseConfigStore
@@ -1043,6 +1046,8 @@ export class MmsProfileServices {
     this.backgroundJobs = backgroundJobs
     const opened = openPersonalBots({
       profileHome: homeDir,
+      ...(typeof __MOUSSE_WORKER_PILOT__ !== 'undefined' && __MOUSSE_WORKER_PILOT__.profile === homeDir
+        ? { workerPilot: __MOUSSE_WORKER_PILOT__.botId } : {}),
       webPictures: () => this.webPictures,
       applets: () => this.applets,
       backgroundJobs,
