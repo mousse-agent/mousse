@@ -56,7 +56,7 @@ export interface GuestShortcutHandlerOptions {
  * window's own listeners, so two things happen here.
  *
  * First the guest's native-menu path is gated: only chords that can never be registry bindings (Edit,
- * window and zoom roles) may reach the menu, so a registry accelerator cannot fall back to a menu
+ * window and zoom chords) may reach the menu, so a registry accelerator cannot fall back to a menu
  * click while the page keeps its editing keys. Then a chord the renderer can run is taken from the
  * page and sent to the renderer. Anything else, including reserved chords such as Mod+S and Mod+F and
  * chords of commands that are not eligible, reaches the page untouched.

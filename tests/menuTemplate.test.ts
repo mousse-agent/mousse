@@ -94,12 +94,11 @@ describe('the application menu template', () => {
     }
   })
 
-  it('keeps the Edit and zoom roles, which are never registry bindings', () => {
+  it('keeps the Edit roles, and no command takes their chords or the zoom chords', () => {
     const template = build()
     expect(submenu(template, 'Edit').map((item) => item.role)).toEqual([
       'undo', 'redo', undefined, 'cut', 'copy', 'paste', 'selectAll'
     ])
-    expect(submenu(template, 'View').map((item) => item.role).filter(Boolean)).toEqual(['resetZoom', 'zoomIn', 'zoomOut'])
     for (const platform of ['win32', 'darwin']) {
       for (const accelerator of [...commandItems(build({}, { platform })).values()].map((item) => item.accelerator)) {
         expect(reservedMatches(accelerator as string, platform).filter((entry) => entry.hard)).toEqual([])
