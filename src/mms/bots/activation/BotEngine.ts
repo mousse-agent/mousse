@@ -5912,7 +5912,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return [
       `Your files folder is ${this.filesFolder(botId)}.${also ? ` On ${computer}, you can also ${also}.` : ''} Keep new results in your files folder unless your owner asks for another place.`,
       "When a task needs another folder, call permission_ask with its full path, the access you need, and one sentence on why. Ask for the smallest folder that covers it. Never ask your owner to attach, copy or move a file so you can reach it. If they say no, carry on with what you can do, and don't ask again until they write.",
-      `Use file tools for files. Your commands on this computer ${commands}. Ask before reaching a file any other way.`
+      `Use file tools to read, edit and create files. Shell redirection can overwrite a file and require approval. Your commands on this computer ${commands}. Ask before reaching a file any other way.`
     ].join('\n')
   }
 
