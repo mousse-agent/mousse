@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "attachments-remote",
-      "session": "pc-0db3bc-ef331a",
-      "machine": "pc-0db3bc",
-      "branch": "attachments-remote",
-      "paths": [
-        "src/mms/threadFiles",
-        "src/mms/webPictures/replyWebImage.ts",
-        "src/renderer/chat/components/agent-elements/thread-images.tsx",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/protocol/handlers.ts"
-      ],
-      "claimedAt": "2026-12-27T19:22:02.406Z",
-      "expiresAt": "2026-12-27T21:22:02.406Z"
-    },
-    {
       "task": "bot-clear-starts-view-over",
       "session": "pc-0db3bc-5f79a6",
       "machine": "pc-0db3bc",
