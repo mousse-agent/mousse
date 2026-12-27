@@ -17,7 +17,7 @@ const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root, api: ReturnType<typeof atlas>, service: ReturnType<typeof responders>
-let profile = 0
+let profile = 0, account = 0
 const before = (window as { mousse?: unknown }).mousse
 
 const named = (label: string) => (el: Element) => (el.getAttribute('aria-label') ?? el.textContent?.trim()) === label
@@ -60,6 +60,8 @@ async function open(channelId = 'general') {
 beforeEach(() => {
   api = atlas()
   service = responders(api)
+  // A save that was never answered waits for its account, also in the next test.
+  service.state.account = 'account-' + ++account
   ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: service.request } }
   host = document.createElement('div')
   document.body.append(host)
@@ -88,7 +90,7 @@ it('adds a bot to the channel for its owner and the one Sam that was chosen', as
   await settle()
   expect(service.state.saves).toEqual([
     {
-      groupId: 'atlas', channelId: 'general', memberId: 'mina', account: 'account-mina',
+      groupId: 'atlas', channelId: 'general', memberId: 'mina', account: service.state.account,
       opId: expect.stringMatching(/^[0-9a-f]{32}$/), expectedRevision: revision,
       name: 'Helper', instanceId: 'openai', model: 'mini', instructions: 'Be brief.', allowed: ['mina', 'sam-two']
     }
