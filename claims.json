@@ -124,19 +124,6 @@
       "expiresAt": "2026-12-27T21:46:23.401Z"
     },
     {
-      "task": "groups-bot-followup",
-      "session": "pc-0db3bc-a41a3a",
-      "machine": "pc-0db3bc",
-      "branch": "groups-bot-followup",
-      "paths": [
-        "src/mms/groups/bots",
-        "src/renderer/components/groups/GroupResponders.tsx",
-        "src/shared/groupResponders.ts"
-      ],
-      "claimedAt": "2026-12-27T20:44:19.955Z",
-      "expiresAt": "2026-12-27T22:44:19.955Z"
-    },
-    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
