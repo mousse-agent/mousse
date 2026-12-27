@@ -6,13 +6,15 @@
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
-import { fileBridgeStore, GroupBotBridge } from '../../../src/mms/groups/bots/GroupBotBridge'
+import { GroupBotBridge } from '../../../src/mms/groups/bots/GroupBotBridge'
+import { fileBridgeStore } from '../../../src/mms/groups/bots/savedReplies'
+import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
 import { setSharedShellPath } from '../../../src/mms/harness/shellPath'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
@@ -186,6 +188,106 @@ describe('when the owner has the bot forget a password', () => {
     expect(said('5')).toEqual(['The code is [removed at your request].'])
     expect(JSON.stringify(bridgeStore().load(binding()))).not.toContain('canary')
   })
+
+  it('is gone from a post on its way too: the poll that works on it saves it without', async () => {
+    const id = remember()
+    await waits('a')
+    // The poll's next save is of its own copy: that the bot is listed again takes `revoked` off. Then the Group can't be reached.
+    bridgeStore().save(binding(), { handled: [], revoked: true, pending: [{ ...bridgeStore().load(binding()).pending[0], dispatched: true }] })
+    let reached!: () => void
+    let offer!: () => void
+    const waiting = new Promise<void>((done) => { reached = done })
+    const offered = new Promise<string[]>((done) => { offer = () => done([...GROUP_BOT_METHODS]) })
+    const capabilities = vi.spyOn((main as any).groups, 'capabilities').mockImplementation(() => { reached(); return offered })
+    const call = vi.spyOn((main as any).groups, 'call').mockImplementation(async (method) => {
+      if (method === 'groups.bots.list' || method === 'groups.info') return { bots: [{ botId: hex('b') }], channels: [], members: [] }
+      throw Object.assign(new Error('offline'), { code: 'unavailable' })
+    })
+    try {
+      const poll = (main as any).groupBotBridge.poll(binding()).catch(() => undefined)
+      await waiting
+      bots.host.memory.forget('inv', id)
+      offer()
+      await poll
+    } finally {
+      capabilities.mockRestore()
+      call.mockRestore()
+    }
+    const after = bridgeStore().load(binding())
+    expect(after.revoked).toBeUndefined()
+    expect(after.pending).toMatchObject([{ opId: 'post-a', cut: true }])
+    expect(JSON.stringify(after)).not.toContain('canary')
+  })
+
+  it('is gone in a build without Groups as well, wholly or not at all, also after restarts, with no bridge there', async () => {
+    const id = remember()
+    await waits('b')
+    const folder = dirname(files(home).find((path) => path.includes('bot-bridge'))!)
+    const { sealed: _sealed, ...post } = bridgeStore().load(binding()).pending[0]
+    const other = { ...post, opId: 'other-bot', mousseBotId: 'other' }
+    bridgeStore().save({ ...binding(), botId: hex('9') }, { handled: [hex('8')], cursor: '7', pending: [other] })
+    const bindings = join(dirname(folder), 'bot-bindings.json')
+    await main.stop()
+    writeFileSync(bindings, JSON.stringify({ v: 1, bindings: [binding()] }))
+    // Left by an earlier version, which wrote the words as they are.
+    const old = { ...binding(), botId: hex('f') }
+    writeFileSync(join(folder, `${hex('a')}-${hex('f')}.json`), JSON.stringify({ handled: [], pending: [{ ...other, opId: 'old', mousseBotId: 'inv' }] }))
+    const [kept, untouched] = [readFileSync(bindings, 'utf8'), readFileSync(join(folder, `${hex('a')}-${hex('9')}.json`), 'utf8')]
+    const plain = () => readdirSync(folder).filter((file) => readFileSync(join(folder, file), 'utf8').includes('canary'))
+    expect(plain()).toEqual([`${hex('a')}-${hex('f')}.json`])
+    const posts = () => [binding(), old].map((one) => bridgeStore().load(one).pending[0])
+    const restart = async () => { await main.stop(); await open() }
+    build.groups = false
+    try {
+      await open()
+      expect((main as any).groupBotBridge).toBeUndefined()
+      expect(plain()).toEqual([])
+      expect(posts().map((post) => post.text)).toEqual([`The code is ${PASSWORD}.`, `The code is ${PASSWORD}.`])
+
+      store.db.database.exec("CREATE TRIGGER late BEFORE INSERT ON bot_journal WHEN NEW.kind = 'redaction' BEGIN SELECT RAISE(ABORT, 'late'); END")
+      expect(() => bots.host.memory.forget('inv', id)).toThrow()
+      store.db.database.exec('DROP TRIGGER late')
+      await restart()
+      expect(said('b')).toEqual([`The code is ${PASSWORD}.`])
+      expect(posts().map(({ text, cut }) => [text, cut])).toEqual([[`The code is ${PASSWORD}.`, undefined], [`The code is ${PASSWORD}.`, undefined]])
+
+      bots.host.memory.forget('inv', id)
+      await restart()
+      expect(said('b')).toEqual(['The code is [removed at your request].'])
+      expect(posts().map(({ text, sealed, cut }) => [text, sealed, cut])).toEqual([[undefined, undefined, true], [undefined, undefined, true]])
+      // Of another bot, and what is bound: as they were.
+      expect(readFileSync(join(folder, `${hex('a')}-${hex('9')}.json`), 'utf8')).toBe(untouched)
+      expect(readFileSync(bindings, 'utf8')).toBe(kept)
+    } finally {
+      build.groups = true
+      rmSync(bindings)
+      await restart()
+    }
+  }, 60_000)
+
+  it('binds no Group bot in a build without Groups, where its channels can’t be noted, and still lets its people be taken off', async () => {
+    await main.stop()
+    build.groups = false
+    try {
+      await open()
+      const call = vi.spyOn((main as any).groups, 'call').mockResolvedValue({ bots: [{ botId: hex('b') }] })
+      const { profileId } = main as any
+      const window = { connection: { id: 'w', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId, epoch: 1 } } }
+      const set = (allowed: string[]) => (main as any).domains.dispatch(window, 'groups.bots.bindings.set', { ...binding(), allowed })
+      const bound = () => (main as any).groupBotBindings.list()
+      await expect(set([hex('e')])).rejects.toMatchObject({ code: 'unavailable' })
+      expect(bound()).toEqual([])
+      ;(main as any).groupBotBindings.set(binding())
+      await set([])
+      expect(bound()).toEqual([{ ...binding(), allowed: [] }])
+      ;(main as any).groupBotBindings.remove(hex('a'), hex('b'))
+      call.mockRestore()
+    } finally {
+      build.groups = true
+      await main.stop()
+      await open()
+    }
+  }, 60_000)
 })
 
 /** A thread's `meta.json` as a damage leaves it. */

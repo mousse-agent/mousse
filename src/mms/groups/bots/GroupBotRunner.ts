@@ -1,5 +1,6 @@
 import type { GroupBotPresence, GroupCalls, GroupMethod, GroupWatchEvent, GroupWatchInput, GroupWatchReply } from '../../../shared/groups'
-import { TurnUnread, type GroupBotBinding, type GroupBotBridge } from './GroupBotBridge'
+import { TurnUnread, type GroupBotBridge } from './GroupBotBridge'
+import type { GroupBotBinding } from './savedReplies'
 
 /** What the runner needs of the chat Group client (`GroupService`). */
 export interface GroupBotRunnerClient {
