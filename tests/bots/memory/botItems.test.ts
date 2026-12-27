@@ -116,6 +116,22 @@ describe("promises in the bot's own replies", () => {
     expect(fx.store.getState('ada', 'promise_checks')).toBeUndefined()
   })
 
+  it('lists nothing for what a reply says of work under way, a reminder or itself', async () => {
+    const { fx, packs, turn } = setup()
+    const texts = async (activationId: string, text: string) => {
+      owner(fx, `o-${activationId}`, 'How is it going?', activationId)
+      await turn(activationId)
+      reply(fx, activationId, text)
+      packs.afterReply!({ botId: 'ada', activationId })
+      return botItems(fx.store, 'ada').map((item) => item.text)
+    }
+    expect(await texts('a1', "On it, three days in Goa by road. You didn't say where you start, so I'll assume Bangalore; shout if it's somewhere else.")).toEqual([])
+    expect(await texts('a2', "There's a draft saved, and I'm still working on it with your new dates. I'll send it here when it's ready.")).toEqual([])
+    expect(await texts('a3', "I'm doing well, nothing running right now. I'll remind you to call the plumber on Tuesday at eleven.")).toEqual([])
+    expect(await texts('a4', "I'm still building the timetable export. I'll send you the signed invoice once it's scanned."))
+      .toEqual(expect.arrayContaining(["I'm still building the timetable export.", "I'll send you the signed invoice once it's scanned."]))
+  })
+
   it.each(['with chat epochs', 'without them (Pi, ACP)'])('reads a reply posted while nothing read it before the next turn shows the list, %s', async (runtime) => {
     const { fx, packs, turn } = setup()
     const pack = async (activationId: string) => runtime === 'with chat epochs' ? (await turn(activationId)).text : packs.chatPreamble({ botId: 'ada', activationId })

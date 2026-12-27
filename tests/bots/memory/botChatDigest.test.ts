@@ -211,6 +211,32 @@ describe('the standing constraints in force', () => {
     expect(summary()!.digests!.map((digest) => digest.stale)).toEqual([true, true])
   })
 
+  it('leaves the search too when only a timeline line is left of the digest that carried it on', async () => {
+    const { fx, fold, summary } = chat()
+    const { first } = await fold('- Ring only after lunch.')
+    await fold('- Call during the afternoon only.', '- The locker is green (FIRST).')
+    for (let n = 0; n < BOT_CHAT_DIGEST.full; n++) await fold('- none')
+    expect(summary()!.digests![1]!.text).toBeUndefined()
+    expect(fx.store.search('ada', { query: 'afternoon' })[0]).toMatchObject({ kind: 'chat digest' })
+    fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
+    expect(fx.store.search('ada', { query: 'afternoon' })).toEqual([])
+    expect(fx.store.search('ada', { query: 'locker green' })[0]).toMatchObject({ kind: 'chat digest' })
+  })
+
+  it('a digest written again only because an earlier one changed is found by search', async () => {
+    const { fx, calls, fold, turn, settle, summary } = chat()
+    const { first } = await fold('- Ring only after lunch.')
+    await fold('Could not tell.')
+    fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
+    for (const fact of ['The flat is on Park Row (j9).', 'The locker is green (j99).']) {
+      await turn(fact)
+      await calls.at(-1)!.answer(answer('Again', { fact }))
+      await settle(fact)
+    }
+    expect(summary()!.digests!.map((digest) => digest.stale)).toEqual([undefined, undefined])
+    for (const query of ['Park Row', 'locker green']) expect(fx.store.search('ada', { query })[0]).toMatchObject({ kind: 'chat digest' })
+  })
+
   it('are found again after a forget reaches several digests: the oldest is written again first, and each carries them on', async () => {
     const { fx, calls, size, fold, read, everywhere, turn, settle } = chat()
     const refs: string[] = []

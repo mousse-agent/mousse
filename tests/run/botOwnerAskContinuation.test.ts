@@ -437,7 +437,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(closed.isError, closed.text).toBeFalsy()
   })
 
-  it('a notice of work that more work followed cannot close the ask either once that later work failed', async () => {
+  it.each(['failed', 'completed'] as const)('a notice of work that more work followed cannot close the ask either once that later work %s', async (end) => {
     const w = await world()
     const { ask, threadId, firstRun, jobId } = await launched(w)
     w.end(firstRun, 'completed')
@@ -446,9 +446,10 @@ describe('continuing an owner ask (issue #2541)', () => {
     const sent = await owner.call('thread_send', { threadId, ask, content: 'Make the button blue too.' })
     expect(sent.isError, sent.text).toBeFalsy()
     const stale = await w.queuedTurn(`job:${jobId}:`)
-    w.end(w.f.runs.listRuns(threadId, { limit: 1 })[0]!.runId, 'failed')
+    // A run that completed may have said it changed nothing.
+    w.end(w.f.runs.listRuns(threadId, { limit: 1 })[0]!.runId, end)
     await w.jobEnded(threadId)
-    expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)[0]!.state).toBe('failed')
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)[0]!.state).toBe(end === 'failed' ? 'failed' : 'done')
     expect(refused(await stale.call('item_save', { ask, state: 'done' }))).toMatch(/newer work/)
   })
 

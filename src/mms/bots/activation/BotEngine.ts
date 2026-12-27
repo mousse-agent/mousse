@@ -3480,7 +3480,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const home = row.threadId
     // From the requests, not the runs: a frequent schedule would push the workers out, and make each chat turn slower.
     return this.store.all(
-      "SELECT work_id FROM bot_owner_ask_launches WHERE bot_id = ? AND work_id IS NOT NULL ORDER BY created_at DESC LIMIT 6", row.botId
+      // Newest first by row, never through an index: it stops at the sixth however many requests there were.
+      'SELECT work_id FROM bot_owner_ask_launches NOT INDEXED WHERE bot_id = ? AND work_id IS NOT NULL ORDER BY rowid DESC LIMIT 6', row.botId
     ).flatMap(({ work_id }) => {
       const prior = this.store.activation(String(work_id))
       if (!prior?.selection || prior.trigger.starter !== row.trigger.starter || prior.revision !== row.revision) return []
@@ -13625,10 +13626,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.activation(from)?.botId === botId && !this.store.sessionEnded(botId, live.session) ? live : undefined
   }
 
-  /** Whether work on `ask` that followed what the turn's events were issued for (an attempt, a run) goes on or ended without finishing it. */
-  private newerWorkDecides(botId: string, ask: string, scope: OwnerWorkScope): boolean {
-    const job = this.store.jobsOfOwnerAsk(botId, ask)[0]
-    if (!job || job.state === 'done') return false
+  /**
+   * Whether other work on `ask` followed what the turn's events were issued for (an attempt, a run). However that work
+   * ended, a run that completed may still say it could not do it: its own notice decides.
+   */
+  private newerWorkDecides(ask: string, scope: OwnerWorkScope): boolean {
     const runs = scope.runs.filter((bound) => bound.ask === ask)
     return runs.length ? runs.every((bound) => this.ownerAsks.followed(ask, bound.run)) : !scope.asks.has(ask) && scope.stale.has(ask)
   }
@@ -13860,8 +13862,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (!id || (input.id && input.id !== id) || (scope.limited && !scope.asks.has(ask)))
           throw new Error('This item is not assigned to this turn.')
         if (input.source) throw new Error('The source of a saved ask cannot change.')
-        if (input.state === 'done' && this.newerWorkDecides(botId, ask, scope))
-          throw new Error('This turn was started by earlier work of this ask, and newer work on it has not finished it. That work decides whether it is done.')
+        if (input.state === 'done' && this.newerWorkDecides(ask, scope))
+          throw new Error('This turn was started by earlier work of this ask, and newer work followed it. The report of that newer work decides whether it is done.')
         // Work on it closes it with its report (`postReply`, `managedAsk`), never before.
         if (input.state === 'done' && this.store.laneActivations(botId, 'run', [...NOT_ENDED]).some((row) => row.trigger.kind === 'work' && row.trigger.managedAsk === ask))
           throw new Error(`Its job closes this item when its report lands. Keep any findings for that report, and end it with ${ASK_COMPLETE_MARKER} once it is all done.`)

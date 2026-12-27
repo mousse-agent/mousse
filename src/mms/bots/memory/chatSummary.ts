@@ -371,7 +371,7 @@ function statedConstraints(text: string | undefined): string[] | undefined {
 }
 
 /** A digest's text without its standing constraints (the heading and its items): a newer digest carries them. */
-function withoutConstraints(text: string): string {
+export function withoutConstraints(text: string): string {
   const lines = text.split('\n')
   const range = constraintsRange(lines)
   return range ? [...lines.slice(0, range.start), ...lines.slice(range.end)].join('\n') : text

@@ -41,7 +41,7 @@ import { BOT_ITEM_KEY } from '../../../shared/bots/personal/items'
 import { BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { bringsOutside } from '../../../shared/bots/personal/manifest'
 import type { BotJournalInput, BotStoreTx } from '../seams'
-import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, digestConstraints, foldChatSummary, isBotMessageHistory, staleDigests, withText } from './chatSummary'
+import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, digestConstraints, foldChatSummary, isBotMessageHistory, staleDigests, withText, withoutConstraints } from './chatSummary'
 import { shortChipText } from '../../../shared/bots/personal/chips'
 import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, MEMORY_SECRET_DOTS, relativeDateRefusal, secretHider, secretPiece, takeCredential } from './guard'
 import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, memorySecretMark, runNotesGauge, usedTokens, zonedDayBound } from './render'
@@ -1473,9 +1473,14 @@ export class BotMemoryStore {
         holdsForgotten: forgotten.holds,
         rowsOf: (digest) => this.digestRows(botId, digest)
       }, this.zone(), this.now())
-      for (const digest of result.stale) {
+      const again = new Set(result.stale.map((digest) => digest.id))
+      const from = summary.digests.findIndex((digest) => again.has(digest.id))
+      for (const digest of from < 0 ? [] : summary.digests.slice(from)) {
         const row = digest.seq === undefined ? undefined : this.journalRow(botId, digest.seq)
-        if (row) forgotten.redact(row)
+        if (!row || row.redactedAt) continue
+        // A later one that is only a timeline line carried constraints over too: its copy keeps the rest.
+        if (again.has(digest.id)) forgotten.redact(row)
+        else this.run('UPDATE bot_journal SET text = ? WHERE seq = ?', withoutConstraints(row.text), row.seq)
       }
       if (result.stale.length) {
         this.setState(botId, 'chat_summary', result.state)

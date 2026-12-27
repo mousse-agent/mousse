@@ -997,10 +997,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     }))
   }
 
-  /** Its row in the journal, so `memory_search` finds every digest. */
-  const journalDigest = (botId: string, digest: Omit<ChatDigest, 'seq'>): number | undefined =>
+  /** Its row in the journal, so `memory_search` finds every digest. `replaces`: the redacted row of the one it is written again for. */
+  const journalDigest = (botId: string, digest: Omit<ChatDigest, 'seq'>, replaces?: number): number | undefined =>
     store.appendInTx(store.db, {
-      botId, kind: 'notice', lane: 'chat', who: 'bot', sourceKey: `${CHAT_DIGEST_KEY}${digest.id}:${digest.fingerprint}`,
+      botId, kind: 'notice', lane: 'chat', who: 'bot', sourceKey: `${CHAT_DIGEST_KEY}${digest.id}:${digest.fingerprint}${replaces === undefined ? '' : `:${replaces}`}`,
       text: `My digest of the chat, ${digestRange(digest)}.\nHeadline: ${digest.headline}\n${digest.text ?? ''}`,
       json: { op: 'digest', id: digest.id, fromSeq: digest.fromSeq, throughSeq: digest.throughSeq }
     })
@@ -1049,9 +1049,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       const current = state?.digests?.find((digest) => digest.id === target.id)
       // Its rows changed again meanwhile (another forget): it stays stale and is written again later.
       if (!parsed || !state || !current?.stale || chatFingerprint(store.digestRows(botId, target)) !== fingerprint) return
-      const { stale: _stale, seq: _seq, ...rest } = current
+      const { stale: _stale, seq: replaced, ...rest } = current
       const digest: Omit<ChatDigest, 'seq'> = { ...rest, fingerprint, headline: parsed.headline, text: parsed.text, ...(unread ? { unread } : {}) }
-      const seq = journalDigest(botId, digest)
+      const seq = journalDigest(botId, digest, replaced)
       store.setState(botId, 'chat_summary', replaceDigest(state, { ...digest, ...(seq === undefined ? {} : { seq }) }, zone(), store.now()))
     }))
   }
