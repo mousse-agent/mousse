@@ -146,22 +146,6 @@
       "expiresAt": "2026-12-27T21:48:06.223Z"
     },
     {
-      "task": "groups-nightly-bots",
-      "session": "pc-0db3bc-21a8ff",
-      "machine": "pc-0db3bc",
-      "branch": "groups-nightly-bots",
-      "paths": [
-        "src/mms/groups/bots",
-        "src/mms/groups/registerMethods.ts",
-        "src/mms/MmsProfileServices.ts",
-        "src/shared/groups.ts",
-        "src/renderer/components/groups/GroupWorkspace.tsx",
-        "src/mms/groups/validation.ts"
-      ],
-      "claimedAt": "2026-12-27T19:25:02.829Z",
-      "expiresAt": "2026-12-27T21:25:02.829Z"
-    },
-    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
