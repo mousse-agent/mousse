@@ -14,7 +14,7 @@
  *     { "id": "hotel",   "atMs": 400, "text": "Also draft a note to the hotel ...", "replyTo": "flights" } ] }
  *
  * `atMs` counts from the first send. `replyTo` names an earlier message, and waits for that one to be saved (never for an
- * answer). `lateMs` in the report is how far a send slipped.
+ * answer). `lateMs` in the report is how far a send slipped. `"spoken": true` sends it as voice chat does.
  *
  * To reply to what the bot said, use `replyToAnswer` instead. That message alone waits for the bot's answer to the earlier
  * one it names, then quotes it. Its `atMs` is the earliest it goes; every other message keeps its own time:
@@ -129,11 +129,12 @@ export function readScenario(raw) {
   const seen = new Set()
   let last = 0
   for (const message of scenario.messages) {
-    const unknown = Object.keys(message).find((key) => !['id', 'atMs', 'text', 'replyTo', 'replyToAnswer'].includes(key))
+    const unknown = Object.keys(message).find((key) => !['id', 'atMs', 'text', 'replyTo', 'replyToAnswer', 'spoken'].includes(key))
     if (unknown) bad(`unknown field "${unknown}"`)
     if (typeof message.id !== 'string' || !message.id || seen.has(message.id)) bad('each message needs an id of its own')
     if (typeof message.text !== 'string' || !message.text.trim()) bad(`${message.id} needs text`)
     if (!Number.isFinite(message.atMs) || message.atMs < last) bad(`${message.id} needs atMs, in order from 0`)
+    if (message.spoken !== undefined && message.spoken !== true) bad(`${message.id} takes "spoken": true, or leaves it out`)
     if (message.replyTo !== undefined && message.replyToAnswer !== undefined) bad(`${message.id} takes replyTo or replyToAnswer, not both`)
     for (const target of [message.replyTo, message.replyToAnswer]) if (target !== undefined && !seen.has(target)) bad(`${message.id} replies to a message that is not before it`)
     seen.add(message.id)
@@ -233,9 +234,9 @@ export async function makeBot(client, { instance, model, effort, description, lo
     const { tools } = await client.request('providers.local.checkTools', { providerId: 'local-ollama', modelId: model })
     if (tools !== 'passed') throw new Error('the local model did not pass the tool check')
   } else if (!instance.includes(':')) await client.request('providers.instances.add', { driver: instance })
-  // A new home has no provider entries, and one just added takes a moment to list its models.
-  const offered = async () => (await client.request('bots.model.choices')).providers.some((entry) => entry.instanceId === instance && entry.models.some((one) => one.id === model))
-  for (const until = Date.now() + 30_000; !(await offered()) && Date.now() < until;) await sleep(500)
+  // A new home has no provider entries, and one just added takes a moment to list its models, and longer their efforts.
+  const offered = async () => (await client.request('bots.model.choices')).providers.some((entry) => entry.instanceId === instance && entry.models.some((one) => one.id === model && (!effort || one.efforts?.includes(effort))))
+  for (const until = Date.now() + 100_000; !(await offered()) && Date.now() < until;) await sleep(500)
   const { bot } = await client.request('bots.create', {
     look: { colour: 'blue', accessory: 'none' }, name: 'Comparison', description,
     clientRequestId: `bot-concurrency-${Date.now()}`, slots: { talk: { instanceId: instance, model, ...(effort ? { effort } : {}) }, work: null }
@@ -306,7 +307,7 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
       send.submission = nextSubmission++
       send.submittedAt = Date.now()
       send.submittedTick = performance.now()
-      const { message: row } = await client.request('bots.chat.send', { botId, text: message.text, clientRequestId: `bot-concurrency-${startedAt}-${index}`, ...(replyTo ? { replyTo } : {}) })
+      const { message: row } = await client.request('bots.chat.send', { botId, text: message.text, clientRequestId: `bot-concurrency-${startedAt}-${index}`, ...(replyTo ? { replyTo } : {}), ...(message.spoken ? { spoken: true } : {}) })
       send.ackedAt = Date.now()
       send.serverId = row.id
       if (replyTo && row.replyTo?.id !== replyTo) throw new Error(`the service saved it without its link to the ${send.target ? 'answer' : 'message'}`)
