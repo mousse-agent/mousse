@@ -36,6 +36,9 @@ import { LocalConnections } from './local/LocalConnections'
 import { enhanceProvidersWithOpenAiCompatibleFetch } from './openAiCompatibleModelFetch'
 import { publicModelLists, type PublicModelLists } from './publicModelLists'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
+import { AppError } from '../../shared/errors'
+import { isSpeechProvider, SPEECH_PROVIDERS } from '../../shared/speechProviders'
+import { routerBaseUrl, speechConnection, speechPlug } from './voice/speechProviders'
 import { openAiVoicePlug } from './voice/openAiVoicePlug'
 import { OpenRouterVoices } from './voice/openRouterVoices'
 import type { VoiceConnection, VoicePlug } from './voice/voicePlug'
@@ -115,6 +118,8 @@ export class ProviderAuthService {
     return Object.hasOwn(ProviderAuthService.PI_USAGE_READERS, providerId) ? ProviderAuthService.PI_USAGE_READERS[providerId] : undefined
   }
 
+  // This store is never registered with the chat model catalogue.
+  private readonly speechKeys: FileCredentialStore
   readonly credentials: FileCredentialStore
   readonly models: MutableModels
   /** Local model servers (`pi:local-<slug>`): registered from their saved records, read again only when asked. */
@@ -140,6 +145,7 @@ export class ProviderAuthService {
     const home = dirname(authPath)
     const lists = options.lists ?? publicModelLists(home)
     this.environmentKeys = options.environmentKeys ?? true
+    this.speechKeys = new FileCredentialStore(join(home, 'speech-keys.json'))
     this.credentials = new FileCredentialStore(authPath, undefined, (providerId) => {
       for (const listener of this.credentialListeners) {
         try { listener(providerId) } catch { /* a listener must not break credential persistence */ }
@@ -263,8 +269,9 @@ export class ProviderAuthService {
   /** OpenRouter leaves its voice models out of its ordinary list; they are read only while it is signed in. */
   async refreshVoices(): Promise<void> {
     await this.init()
-    const baseUrl = this.openAiBaseUrl('openrouter')
-    if (!this.stopped && baseUrl && this.getStoredApiKey('openrouter')) {
+    const direct = this.speechKeys.has('speech-openrouter')
+    const baseUrl = direct ? routerBaseUrl : this.openAiBaseUrl('openrouter')
+    if (!this.stopped && baseUrl && (direct || this.getStoredApiKey('openrouter'))) {
       await this.openRouterVoices.refresh(baseUrl, this.voicesStop.signal, () => this.localChanged())
       // Another profile may have been the one reading them.
       this.localChanged()
@@ -280,7 +287,7 @@ export class ProviderAuthService {
 
   /** Differs whenever the voice models do. The providers' snapshots don't have those, so the notice to the windows carries this. */
   voiceSignature(): string {
-    const voices = [this.openRouterVoices.models(), this.local.ids().map((id) => [this.local.get(id)?.voices, this.local.get(id)?.models.map((model) => model.voice)])]
+    const voices = [this.speechKeys.listProviderIds(), this.openRouterVoices.models(), this.local.ids().map((id) => [this.local.get(id)?.voices, this.local.get(id)?.models.map((model) => model.voice)])]
     return createHash('sha256').update(JSON.stringify(voices)).digest('hex').slice(0, 16)
   }
 
@@ -349,6 +356,7 @@ export class ProviderAuthService {
   }
 
   getProviderDisplayName(providerId: string): string {
+    if (isSpeechProvider(providerId)) return SPEECH_PROVIDERS[providerId]
     const provider = this.models.getProvider(providerId) ?? builtinProviders().find((p) => p.id === providerId)
     return getProductProviderDisplayName(providerId, provider?.name)
   }
@@ -670,16 +678,54 @@ export class ProviderAuthService {
     return usage ? usageText(label, usage) : undefined
   }
 
+  async setSpeechKey(id: string, key: string | null, replace = false): Promise<void> {
+    if (!isSpeechProvider(id)) throw new Error('Unknown speech provider')
+    const trimmed = key?.trim()
+    if (key !== null && !/^[!-~]+$/.test(trimmed ?? '')) {
+      throw new AppError({ code: 'invalid_params', message: 'Enter a valid API key.', errorInfo: { category: 'invalid', retryable: false } })
+    }
+    try {
+      if (key === null) await this.speechKeys.delete(id)
+      else await this.speechKeys.modify(id, async (current) => {
+        // Check inside the queued write. Another window may have connected since the picker opened.
+        if (Boolean(current) !== replace) {
+          throw new AppError({
+            code: 'speech_key_conflict',
+            message: current ? 'Already connected. Select the provider to replace its key.' : 'This provider was disconnected. Connect it again.',
+            errorInfo: { category: 'conflict', retryable: false }
+          })
+        }
+        return { type: 'api_key', key: trimmed }
+      })
+    } catch (cause) {
+      if (cause instanceof AppError) throw cause
+      throw new AppError({
+        code: 'speech_key_unavailable',
+        message: 'Could not update the speech key. Check that your keyring is unlocked and try again.',
+        errorInfo: { category: 'unavailable', retryable: true }
+      }, cause)
+    }
+    this.localChanged()
+    if (key && id === 'speech-openrouter') void this.refreshVoices().catch(() => undefined)
+  }
+
   /** The plug that runs a provider's voice models. */
   private voicePlug(providerId: string): VoicePlug {
+    if (isSpeechProvider(providerId)) return speechPlug(providerId, this.openRouterVoices)
     if (providerId.startsWith('local-')) return openAiVoicePlug((modelId) => this.local.voiceAbility(providerId, modelId))
     if (providerId === 'openrouter') return openAiVoicePlug((modelId) => this.openRouterVoices.can(modelId), () => this.openRouterVoices.models())
     return openAiVoicePlug((modelId) => onlineVoiceAbility(providerId, modelId))
   }
 
-  /** The voice models among the models `providers` list, in their order. */
+  /** Keep existing choices usable even when the same service also has a separate speech key. */
   voiceModels(providers: readonly LlmProviderOption[]): VoiceModel[] {
-    return providers.flatMap((provider) => this.voicePlug(provider.id).list(provider))
+    const direct = this.speechKeys.listProviderIds().filter(isSpeechProvider)
+    const speech = direct.flatMap((id) => this.voicePlug(id).list({ id, label: SPEECH_PROVIDERS[id], models: [] }))
+    const existing = providers.flatMap((provider) => {
+      const duplicate = direct.some((id) => SPEECH_PROVIDERS[id] === provider.label)
+      return this.voicePlug(provider.id).list(duplicate ? { ...provider, label: `${provider.label} (chat)` } : provider)
+    })
+    return [...speech, ...existing]
   }
 
   /** Where a provider's OpenAI-style endpoints are; OpenRouter also lists models at an address of another kind. */
@@ -691,6 +737,11 @@ export class ProviderAuthService {
 
   private voiceConnection(providerId: string, modelId: string, use: string, fetchImpl: typeof fetch): VoiceConnection {
     const label = this.getProviderDisplayName(providerId)
+    if (isSpeechProvider(providerId)) {
+      const saved = this.speechKeys.get(providerId)
+      if (saved?.type !== 'api_key' || !saved.key) throw new Error(`Reconnect ${label} in the speech model picker.`)
+      return speechConnection(providerId, saved.key, fetchImpl)
+    }
     if (providerId.startsWith('local-')) {
       // A server the person runs may have no key.
       const server = this.local.voiceAddress(providerId)

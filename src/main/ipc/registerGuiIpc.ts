@@ -4894,6 +4894,9 @@ export function registerGuiIpc(
   )
   registerHandler('readAloud:nativeCancel', (event, slotId: unknown) => nativeTts.cancel(event.sender, slotId))
   registerHandler('readAloud:nativeClose', (event, slotId: unknown) => nativeTts.close(event.sender, slotId))
+  registerHandler('providers:setSpeechKey', async (_e, providerId: string, apiKey: string | null, replace: boolean) => {
+    await guiMms.request('providers.setSpeechKey', { providerId, apiKey, replace })
+  })
   registerHandler('readAloud:synthesizeWithProvider', async (_e, request: ProviderSpeechRequest): Promise<ProviderSpeechResult> => {
     const res = await guiMms.request<{ audioBase64: string; mimeType: string }>('providers.synthesizeSpeech', {
       providerId: request?.providerId,
