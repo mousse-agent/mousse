@@ -33,6 +33,24 @@
       "expiresAt": "2026-12-27T10:35:28.216Z"
     },
     {
+      "task": "issue-4264-single-group-row",
+      "session": "pc-0db3bc-9c8f45",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4264-single-group-row",
+      "paths": [
+        "src/renderer/stores/groupsStore.ts",
+        "src/renderer/components/groups/GroupsTree.tsx",
+        "src/mms/groups/hosted/ManagedHosted.ts",
+        "src/shared/groups.ts",
+        "tests/renderer/groupsWorkspace.test.ts",
+        "tests/mms/groups/managedHosted.test.ts",
+        "tests/renderer/groups.test.ts",
+        "CHANGELOG.md"
+      ],
+      "claimedAt": "2026-12-27T10:07:00.374Z",
+      "expiresAt": "2026-12-27T12:07:00.374Z"
+    },
+    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
