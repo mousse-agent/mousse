@@ -4521,7 +4521,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       )
       if (changed) {
         if (scope) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.workerScope', ?) WHERE activation_id = ? AND n = ?", scope, row.id, dispatch.n)
-        if (revised?.reworded?.rev !== undefined) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.askWordingRev', ?) WHERE activation_id = ? AND n = ?", revised.reworded.rev, row.id, dispatch.n)
+        if (revised?.reworded) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.askWordingRev', ?) WHERE activation_id = ? AND n = ?", revised.reworded.rev, row.id, dispatch.n)
         if (row.lane === 'run') this.store.bindWorkerSession(row.botId, dispatch.session ?? this.store.sessionStamp(row.botId), { threadId: dispatch.threadId, activationId: row.id, n: dispatch.n, at: startedAt })
         this.store.run('UPDATE bot_counters SET active_ms = active_ms + ? WHERE activation_id = ?', remainingMs, row.id)
         // Carried/read is distinct from confirmed: late answers, Forget and compaction keep master's gates.
