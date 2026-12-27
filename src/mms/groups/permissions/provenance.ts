@@ -45,6 +45,16 @@ export function member(state: PolicyState, stay: string) {
   return unique(state.members, (m) => !!stay && m.stay === stay)
 }
 
+export function hasAuthority(state: PolicyState): boolean {
+  return (
+    state.current === true &&
+    !!state.group &&
+    !!state.rightsVersion &&
+    !!state.sourceVersion &&
+    !!member(state, state.groupOwner)
+  )
+}
+
 export function botById(state: PolicyState, id: string) {
   return unique(state.bots, (b) => !!id && b.id === id)
 }
@@ -58,6 +68,10 @@ export function grantFor(state: PolicyState, bot: string, ability: string) {
     !right ||
     !source ||
     source.paused !== false ||
+    !Number.isSafeInteger(right.version) ||
+    right.version < 0 ||
+    !Number.isSafeInteger(spec.version) ||
+    spec.version < 0 ||
     right.abilityVersion !== spec.version ||
     !unique(state.rights, (r) => r.id === right.id) ||
     !right.id ||
@@ -77,8 +91,7 @@ export function holdsRight(state: PolicyState, right: Right, stay: string): bool
   const current = grantFor(state, right.bot, right.ability)
   const person = member(state, stay)
   if (
-    state.current !== true ||
-    !member(state, state.groupOwner) ||
+    !hasAuthority(state) ||
     !current ||
     !person ||
     current.right.id !== right.id ||
@@ -142,7 +155,7 @@ export function listed(state: PolicyState, readers: Item['readers'], stay: strin
   return !!person && (readers === 'everyone' ? !person.guest : readers.includes(stay))
 }
 
-/** Label an entire result. Never accept the model's assessment of which sources influenced it. */
+/** Label a conversation note or summary from all its inputs. Never accept the model's selection. */
 export function deriveItem(
   destination: Pick<Item, 'id' | 'group' | 'place' | 'readers'>,
   inputs: readonly Item[]
@@ -151,6 +164,8 @@ export function deriveItem(
   const from: Origin[] = []
   for (const input of inputs) {
     if (input.group !== destination.group) throw new Error('Different Group')
+    if (input.place !== undefined && input.place !== destination.place)
+      throw new Error('Different conversation')
     const allowed = input.readers
     if (allowed !== 'everyone')
       readers =
