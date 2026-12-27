@@ -18,6 +18,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore'
 import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
 import { atlas } from './atlas'
 import { responders } from './responders'
+import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
 import { atlasChat, posterChat, posterReplies } from './chat'
 import { ReplyWorkspace, sampleReplies } from './replies'
 import { enableJoin, exampleInvite } from './join'
@@ -64,6 +65,16 @@ const chat = mode === 'chat'
 const replies = chat && sampleReplies(chat, timed(posterReplies(now)))
 // The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
 const sampleBots = responders(api)
+useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
+// `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
+if (mode === 'settings') {
+  api['groups.leave'] = api['groups.delete'] = async () => ({ revision: '1' })
+  api['groups.invite'] = api.enableInvitations()
+  const waiting = [{ requestId: 'r'.repeat(32), displayName: 'Sam Park', comparison: '7f3a91c2b04e', expires: Date.now() + 864e5 }]
+  api['groups.pending.list'] = async ({ groupId }) => ({ groupId, requests: groupId === 'atlas' ? waiting : [] })
+  api['groups.pending.decide'] = async () => ({ revision: api.group.revision })
+  api['groups.commands.status'] = async ({ opId }) => ({ opId, state: 'committed', result: { revision: '1' } })
+}
 if (mode.startsWith('bot')) {
   api.group.bots = api.group.bots.filter((b) => b.botId !== 'notes')
   const states = ['ready', 'connecting', 'paused', 'unavailable'] as const
@@ -85,6 +96,7 @@ Object.assign(window, {
     platformRequest: {
       async request(method: string, input: never) {
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
+        if (method === 'groups.bots.notes') return { bots: [] }
         if (method.startsWith('groups.responders.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
@@ -98,7 +110,6 @@ Object.assign(window, {
 const panels: Record<string, Panel> = {
   create: 'create',
   group: 'group',
-  manage: 'manage',
   channel: 'channel',
   access: 'access',
   offline: 'channel',
@@ -175,9 +186,10 @@ if (creating) {
   })
 }
 const open = () =>
-  useChatsStore.getState().openGroup('atlas', mode === 'general' || mode.startsWith('bot') ? 'general' : 'design', mode === 'bots-group' ? 'group' : mode.startsWith('bot') ? 'channel' : (panels[mode] ?? null))
+  useChatsStore.getState().openGroup('atlas', mode === 'general' || mode.startsWith('bot') ? 'general' : 'design', mode === 'bots-group' || mode === 'settings' ? 'group' : mode.startsWith('bot') ? 'channel' : (panels[mode] ?? null))
 if (!chat) {
   await useGroupsStore.getState().connect('preview', api)
+  if (mode === 'settings') useGroupsStore.setState({ edits: new Set(['groups.channels.create', 'groups.channels.update', 'groups.permissions', 'groups.moderate', 'groups.bots', 'groups.rename', 'groups.policy.set', 'groups.channels.posting', 'groups.channels.mute', 'groups.leave', 'groups.delete']) })
   await open()
 }
 if (mode === 'collapsed') useGroupsStore.getState().toggle('atlas')

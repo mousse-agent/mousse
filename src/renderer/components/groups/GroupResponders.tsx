@@ -1,9 +1,9 @@
-import { Fragment, type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { GroupInfo } from '../../../shared/groups'
 import type { Responder, ResponderModel } from '../../../shared/groupResponders'
-import { Bot, Hash, Lock, Monitor, Pause, Pencil, Play, RefreshCw } from '../../lib/icons'
-import { normalizeName, validName, type GroupView } from '../../stores/groupsStore'
+import { Bot, Hash, Lock, Monitor, Pause, Pencil, Play, RefreshCw, Trash2 } from '../../lib/icons'
+import { normalizeName, useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
@@ -11,7 +11,7 @@ import { parseWireBotLook } from './groupBotLooks'
 import { Picker, RosterAvatar } from './GroupEditors'
 import { GroupFact, GroupPane } from './GroupPane'
 import { sameNames } from './sameNames'
-import { ALLOWED_MAX, INSTRUCTIONS_MAX, type GroupResponders } from './useGroupResponders'
+import { ALLOWED_MAX, canAddBot, INSTRUCTIONS_MAX, useGroupResponders, type GroupResponders } from './useGroupResponders'
 import '../../styles/group-responders.css'
 
 const modelKey = ({ instanceId, model }: ResponderModel) => JSON.stringify([instanceId, model])
@@ -29,19 +29,28 @@ export function GroupBots({
   bots,
   whole,
   responders,
-  onEdit
+  onEdit,
+  action,
+  canRemove,
+  onRemove,
+  removeDisabled
 }: {
   view: GroupView
   bots: GroupInfo['bots']
   whole: boolean
   responders: GroupResponders
   onEdit: (bot: Responder) => void
+  action?: ReactNode
+  /** Group settings takes bots out of the Group; a channel's list does not. */
+  canRemove?: (bot: GroupInfo['bots'][number]) => boolean
+  onRemove?: (bot: GroupInfo['bots'][number]) => void
+  removeDisabled?: boolean
 }) {
   const { group } = view
   const { listed, failed, busy, alert, online } = responders
   const marks = sameNames(bots.map((b) => ({ id: b.botId, name: b.name })))
   return (
-    <SettingsGroup title={'Bots · ' + bots.length} className="group-responders">
+    <SettingsGroup title={'Bots · ' + bots.length} className="group-responders" action={action}>
       {bots.map((b) => {
         const mine =
           b.ownerMemberId === group.myMemberId && !b.inactive
@@ -80,8 +89,9 @@ export function GroupBots({
             control={
               b.inactive ? (
                 'Inactive'
-              ) : mine ? (
+              ) : mine || canRemove?.(b) ? (
                 <span className="group-responder-actions">
+                  {mine && (<>
                   <button
                     type="button"
                     className="settings-icon-btn"
@@ -103,6 +113,19 @@ export function GroupBots({
                   >
                     {mine.state === 'paused' ? <Play size={14} /> : <Pause size={14} />}
                   </button>
+                  </>)}
+                  {canRemove?.(b) && (
+                    <button
+                      type="button"
+                      className="settings-icon-btn"
+                      title="Remove from Group"
+                      aria-label={'Remove ' + called}
+                      disabled={removeDisabled}
+                      onClick={() => onRemove?.(b)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
                 </span>
               ) : undefined
             }
@@ -303,4 +326,28 @@ export function GroupResponderDialog({
     </Modal>,
     document.body
   )
+}
+
+/** What a place with a list of bots needs to add one to the channel shown and change those there. */
+export function useBotSetup(view: GroupView, label: string) {
+  const responders = useGroupResponders(view)
+  const { online, busy } = useGroupsStore()
+  const [setup, setSetup] = useState<{ bot?: Responder } | null>(null)
+  const end = useCallback(() => setSetup(null), [])
+  const { groupId } = view.group
+  const { channelId } = view.channel
+  // For the channel shown, so another one never gets the bot that was meant for this one.
+  useEffect(end, [groupId, channelId, end])
+  return {
+    responders,
+    edit: (bot: Responder) => setSetup({ bot }),
+    add: responders.failed !== 'absent' && canAddBot(view) && (
+      <button className="settings-btn" disabled={busy || !online || !responders.listed} onClick={() => setSetup({})}>
+        {label}
+      </button>
+    ),
+    dialog: setup && (
+      <GroupResponderDialog view={view} bot={setup.bot} responders={responders} onClose={end} />
+    )
+  }
 }

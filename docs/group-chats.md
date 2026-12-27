@@ -193,7 +193,7 @@ answered any more.
 
 A bot that is still in a Group can be taken out:
 
-- **Group info > Manage Group** (owners and admins) or **Manage your bots** (a member, for their own bots) removes one from
+- **Group settings > Bots** (owners and admins for any, a member for their own bots) removes one from
   the Group and all its channels. Owners and admins can also **Withdraw** a bot that waits for approval. Both need a
   client that offers `groups.bots.remove`, and that reads a lost answer back (`groups.commands.status`).
 - **Channel info > Manage access** takes a bot out of one channel. None can be added: the service checks that an edit
@@ -218,7 +218,7 @@ Nothing here is started again, posted or deleted by Mousse, whichever build runs
   they are given up. Forgetting removes nothing from the Group: a message leaves it only by the Group's retention.
 - **Notes a bot kept of a Group** are in `bots/group-notes/<bot>/<account>/<Group>/notes.sealed` of the profile, encrypted
   by the OS vault together with whose they are, so a file copied elsewhere does not open. A readable `notes.json` of an
-  earlier version is encrypted when Mousse starts and then removed. **Group info > Notes your bots kept** says how many
+  earlier version is encrypted when Mousse starts and then removed. **Group settings > Bots > Notes your bots kept** says how many
   there are, for the account that is signed in, and deletes them, also while the vault can't open them. Deleting the bot
   for good, or moving it to another computer, deletes its notes of every Group. For a Group you left, that is the only way.
 - **Which people might use a bot, and its tools there** (`groups/bot-bindings.json`) is not read any more.
