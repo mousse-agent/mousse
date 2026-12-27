@@ -21,6 +21,7 @@ import { responders } from './responders'
 import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
 import { atlasChat, posterChat, posterReplies } from './chat'
 import { ReplyWorkspace, sampleReplies } from './replies'
+import { permissionLog, permissions, type Person } from './permissions'
 import { enableJoin, exampleInvite } from './join'
 
 const params = new URLSearchParams(location.search)
@@ -59,10 +60,15 @@ const sending = params.get('sending')
 const now = Date.now()
 const timed = (messages: ReturnType<typeof posterChat>) =>
   messages.map(({ at, ...message }) => (params.get('times') === 'none' ? message : { ...message, at }))
-const chat = mode === 'chat'
+// Who can ask and who can read, as one of the plan's people: `view=permissions&as=priya` (ana, leo, sam or kim).
+const allowed = mode === 'permissions'
+const chat = allowed
+  ? atlasChat(api, { messages: permissionLog(now) })
+  : mode === 'chat'
   ? atlasChat(api, { messages: timed(posterChat(now)), sending: sending === 'waits' || sending === 'fails' ? sending : 'ok' })
   : undefined
-const replies = chat && sampleReplies(chat, timed(posterReplies(now)))
+const asked = allowed ? permissions(api, (params.get('as') ?? 'priya') as Person, now) : undefined
+const replies = chat && !allowed && sampleReplies(chat, timed(posterReplies(now)))
 // The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
 const sampleBots = responders(api)
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
@@ -91,10 +97,14 @@ if (mode.startsWith('bot')) {
 }
 Object.assign(window, {
   sampleChat: chat,
+  samplePermissions: asked,
   sampleBots,
   mousse: {
     platformRequest: {
       async request(method: string, input: never) {
+        if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
+        if (asked?.offered.includes(method as never)) return asked.request(method, input)
+        if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
         if (method.startsWith('groups.responders.')) return sampleBots.request(method, input)
