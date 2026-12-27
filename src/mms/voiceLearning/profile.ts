@@ -1,6 +1,7 @@
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { threadSharing } from '../data/localOnlyThreads'
 import type { VoiceLearningModelOption } from '../../shared/voiceLearning'
+import { isSpeechModel } from '../../shared/voiceModels'
 import { collectConversations } from './conversations'
 import { VoiceLearningService } from './VoiceLearningService'
 
@@ -14,7 +15,8 @@ export function profileVoiceLearning(services: MmsProfileServices, homeDir: stri
   const models = (): VoiceLearningModelOption[] =>
     (services.harness?.listedLlmProviders({ kind: 'device' }) ?? []).flatMap(({ instanceId, label, models: listed }) =>
       instanceId
-        ? listed.filter((model) => services.harness?.admitsOneShot?.(instanceId, model.id, 'voice_learning')).map((model) => ({ providerId: instanceId, providerLabel: label, modelId: model.id, label: model.label }))
+        // It answers in writing: a model that only listens or speaks cannot.
+        ? listed.filter((model) => !isSpeechModel(model) && services.harness?.admitsOneShot?.(instanceId, model.id, 'voice_learning')).map((model) => ({ providerId: instanceId, providerLabel: label, modelId: model.id, label: model.label }))
         : [])
   const service = new VoiceLearningService({
     homeDir,
