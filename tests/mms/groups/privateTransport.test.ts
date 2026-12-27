@@ -1,4 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import {
+  privateHandlers,
+  type ConfirmedGroup,
+  type ConfirmedChange,
+  type PrivateChange
+} from '../../../src/mms/groups/private'
+import type { PrivateConversation } from '../../../src/shared/groupPermissions'
 import { privateDrafts, validDraftInput } from '../../../src/mms/groups/private/drafts'
 import type { PrivateDraftEdit } from '../../../src/shared/groupPrivateDrafts'
 
@@ -68,5 +75,226 @@ describe('locked drafts', () => {
     { draft: { ...draft, owner: 'another' } }
   ])('does not accept malformed edits %#', (change) => {
     expect(validDraftInput('groups.private.drafts.save', { ...first, ...change })).toBe(false)
+  })
+})
+
+// Hand-authored local-client boundary. No actual server, keys or keeper in these tests.
+const memberId = id('8')
+const ownerId = id('9')
+const conversationId = id('a')
+const place = { groupId: channel.groupId, conversationId }
+const send = {
+  ...place,
+  clientMessageId: id('b'),
+  text: 'private words',
+  audienceVersion: 4,
+  mentions: []
+}
+const receipt = {
+  ...channel,
+  clientMessageId: send.clientMessageId,
+  messageId: id('c'),
+  sequence: '3'
+}
+
+function client() {
+  const epoch = new AbortController()
+  const row: PrivateConversation = {
+    ...channel,
+    conversationId,
+    startedBy: memberId,
+    count: 1,
+    head: '3',
+    unread: 1,
+    audience: {
+      everyone: false,
+      laterReadEarlier: false,
+      version: 4,
+      bots: [],
+      readers: [
+        { memberId, name: 'Sam', why: 'you' },
+        { memberId: ownerId, name: 'Ana', why: 'group_owner' }
+      ]
+    }
+  }
+  const page = {
+    ...channel,
+    head: '3',
+    floor: '2',
+    messages: [{ memberId, messageId: receipt.messageId, text: send.text, sequence: '3' }]
+  }
+  const journal: ConfirmedChange[] = []
+  const group: ConfirmedGroup = {
+    groupId: channel.groupId,
+    memberId,
+    ownerId,
+    lifetime: epoch.signal,
+    preview: () => row.audience,
+    list: () => [conversationId],
+    conversation: (key) => (key === conversationId ? row : undefined),
+    page: async () => ({ conversationId, audienceVersion: 4, excludedThrough: '2', page }),
+    lookup: async () => journal[0] ?? null,
+    publish: async (intent: PrivateChange) => {
+      const item = { intent, conversationId, receipt }
+      journal.push(item)
+      return item
+    },
+    drafts: async () => [first, phone]
+  }
+  return { group, epoch, row, journal, handlers: privateHandlers(async () => group) }
+}
+
+// Authenticated vs disconnected or withdrawn, private vs channel, lost answer vs old or conflicting intent.
+describe('private desktop handlers', () => {
+  it('binds the start to its preview, including the selected readers and reply root', async () => {
+    const { handlers, journal } = client()
+    const preview = { ...channel, memberIds: [ownerId], botIds: [] }
+    const { version } = await handlers['groups.private.preview'](preview)
+    const input = {
+      ...preview,
+      text: send.text,
+      clientMessageId: send.clientMessageId,
+      mentions: [],
+      audienceVersion: version
+    }
+    const start = handlers['groups.private.start']
+    await expect(start({ ...input, memberIds: [id('d')] })).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    await expect(start({ ...input, audienceVersion: version - 1 })).rejects.toMatchObject({
+      code: 'readers_changed'
+    })
+    expect(journal).toHaveLength(0)
+    await expect(start(input)).resolves.toMatchObject({ conversation: { conversationId }, receipt })
+    await expect(start({ ...input, under: id('e') })).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    expect(journal).toHaveLength(1)
+  })
+
+  it('rechecks the audience when changing people, even after an earlier preview', async () => {
+    const { handlers, row, journal } = client()
+    const edit = { ...place, opId: id('e'), memberIds: [ownerId], botIds: [], audienceVersion: 4 }
+    row.audience.version++
+    await expect(handlers['groups.private.people'](edit)).rejects.toMatchObject({
+      code: 'readers_changed'
+    })
+    expect(journal).toHaveLength(0)
+  })
+
+  it('an unknown publication stays uncertain without repeating it or passing on error details', async () => {
+    const { handlers, group } = client()
+    let attempts = 0
+    group.publish = async () => {
+      attempts++
+      throw new Error(send.text)
+    }
+    const result = handlers['groups.private.send'](send)
+    await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
+    await expect(result).rejects.not.toThrow(send.text)
+    expect(attempts).toBe(1)
+  })
+
+  it('withholds contents without confirmation and drops a late reply after revocation', async () => {
+    const { group, epoch, handlers } = client()
+    const absent = privateHandlers(async () => undefined)
+    await expect(absent['groups.private.open'](place)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    const original = group.page
+    group.page = async (...args) => {
+      const reply = await original(...args)
+      epoch.abort()
+      return reply
+    }
+    await expect(handlers['groups.private.open'](place)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    await expect(handlers['groups.private.drafts.list'](channel)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+  })
+
+  it('returns only this conversation after the entry boundary', async () => {
+    const { group, handlers } = client()
+    const open = handlers['groups.private.open']
+    await expect(open(place)).resolves.toMatchObject({ messages: [{ text: send.text }] })
+    const reply = await group.page(place, group.lifetime)
+    for (const changed of [
+      { conversationId: id('f') },
+      { audienceVersion: 3 },
+      { excludedThrough: '3' },
+      { page: { ...reply.page, channelId: id('d') } }
+    ]) {
+      group.page = async () => ({ ...reply, ...changed })
+      await expect(open(place)).rejects.toMatchObject({ code: 'cannot_check' })
+    }
+    await expect(
+      handlers['groups.audience']({
+        ...channel,
+        conversationId,
+        proposed: { memberIds: [], botIds: [] }
+      })
+    ).rejects.toMatchObject({ code: 'not_available' })
+  })
+
+  it('neither displays nor sends to unconfirmed readers, a different set, or a list missing the owner', async () => {
+    const { handlers, row, journal } = client()
+    row.audience.version++
+    await expect(handlers['groups.private.send'](send)).rejects.toMatchObject({
+      code: 'readers_changed'
+    })
+    row.audience.version--
+    row.audience.unconfirmed = true
+    await expect(handlers['groups.private.send'](send)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    delete row.audience.unconfirmed
+    row.audience.readers.pop()
+    await expect(handlers['groups.private.list'](channel)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    await expect(handlers['groups.private.send'](send)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    expect(journal).toHaveLength(0)
+  })
+
+  it('does not publish when the view expires during receipt lookup', async () => {
+    const { group, handlers, epoch, journal } = client()
+    group.lookup = async () => {
+      epoch.abort()
+      return null
+    }
+    await expect(handlers['groups.private.send'](send)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    expect(journal).toHaveLength(0)
+  })
+
+  it('recovers a lost answer once, checks the full intent across restart, and refuses a mismatched receipt', async () => {
+    const { group, handlers, journal } = client()
+    const publish = group.publish
+    group.publish = async (...args) => {
+      await publish(...args)
+      throw new Error(send.text)
+    }
+    await expect(handlers['groups.private.send'](send)).resolves.toEqual(receipt)
+    const retry = privateHandlers(async () => group)['groups.private.send']
+    await expect(retry(send)).resolves.toEqual(receipt)
+    await expect(retry({ ...send, text: 'other' })).rejects.toMatchObject({ code: 'cannot_check' })
+    journal[0].receipt = { ...receipt, clientMessageId: id('e') }
+    await expect(retry(send)).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(journal).toHaveLength(1)
+  })
+
+  it('refuses missing save confirmations and keeps the lock on restore', async () => {
+    const { handlers } = client()
+    await expect(handlers['groups.private.drafts.save'](desktop)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    await expect(handlers['groups.private.drafts.list'](channel)).resolves.toEqual({
+      drafts: [{ id: phone.opId, draft: phone.draft }]
+    })
   })
 })
