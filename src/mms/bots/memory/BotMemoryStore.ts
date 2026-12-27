@@ -935,6 +935,15 @@ export class BotMemoryStore {
       this.write(() => this.run("UPDATE bot_memories SET status = 'expired', reason = 'expired' WHERE bot_id = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?", botId, now))
   }
 
+  /**
+   * Whether an entry's end date passed after `at`. That writes no journal row, and any read may be the one that marks it,
+   * so its date is what tells. One replaced, absorbed or forgotten since is not counted: those say so themselves.
+   */
+  expiredSince(botId: string, at: string): boolean {
+    this.expireMemories(botId)
+    return Boolean(this.get("SELECT 1 FROM bot_memories WHERE bot_id = ? AND status = 'expired' AND expires_at > ? LIMIT 1", botId, at))
+  }
+
   versions(botId: string, id: string): BotMemoryVersion[] {
     return this.all('SELECT * FROM bot_memories WHERE bot_id = ? AND id = ? ORDER BY version', botId, id).map(versionOf)
   }

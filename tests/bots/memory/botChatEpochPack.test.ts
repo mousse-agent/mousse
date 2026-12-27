@@ -5,7 +5,7 @@ import { createBotJournal } from '../../../src/mms/bots/memory/capture'
 import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider, GROUP_TURN_PACK, IN_FLIGHT_ROWS_LINE, SITUATION_UPDATE_HEADING, type BotSituation } from '../../../src/mms/bots/memory/contextPack'
 import { type BotChatEpoch, type BotChatEpochEnd } from '../../../src/mms/bots/memory/contextBudget'
 import { BOT_CHANGELOG_LATEST } from '../../../src/mms/bots/changelog'
-import { disposeFixtures, memoryFixture } from './memoryFixture'
+import { DAY, disposeFixtures, HOUR, later, memoryFixture, T0 } from './memoryFixture'
 import { type BotJob } from '../../../src/shared/bots/personal/jobs'
 import { BOT_CHAT_PACK_BUDGET, estimateTokens } from '../../../src/shared/bots/personal/memory'
 import type { BotChatWork } from '../../../src/mms/bots/seams'
@@ -328,5 +328,132 @@ describe('a running epoch whose conversation the runtime replaced', () => {
     await turn('a1')
     expect(replaced(packs, 'g1').text).toBe(GROUP_TURN_PACK)
     expect(replaced(packs, 'a1').text).not.toContain('Eve only.')
+  })
+})
+
+/**
+ * An end date passes with no journal row. The conversation still holds the note, from its base, an update or its own
+ * save, so the next turn is given the memory as it is now, once. Inputs: who marked it expired first (this turn, an
+ * earlier read, a daemon that opened the store again), how the conversation came to hold it, whether anything is left,
+ * which side reads, and a pack frozen before the date but sent after it.
+ */
+describe('a saved note whose end date passes while the chat goes on', () => {
+  const until = (ms: number) => new Date(T0 + ms).toISOString()
+  const DIET = 'Only suggest vegan places.'
+  const FRIDAY = 'Never merge on a Friday.'
+  const diet = (activationId = 'a0') => ({ lane: 'chat' as const, kind: 'owner' as const, text: DIET, expiresAt: until(DAY), activationId })
+  /** The core memory a pack gives, as the model reads it; none when it gives none. */
+  const core = (text: string) => [...text.matchAll(/^Core memory [^]*?(?=\n\n)/gm)].map(([block]) => block)
+
+  it.each([
+    ['the turn itself', () => {}],
+    ['an earlier read', (fx) => { fx.store.list('ada') }],
+    ['a daemon that opened the store again', (fx) => { fx.reopen().expireMemories('ada') }],
+    ['nobody, in a chat an older build started', (fx) => {
+      const { memoryAt: _memoryAt, ...old } = fx.store.getState<BotChatEpoch>('ada', CHAT_EPOCH_KEY)!
+      fx.store.write(() => fx.store.setState('ada', CHAT_EPOCH_KEY, old))
+    }]
+  ] as Array<[string, (fx: ReturnType<typeof memoryFixture>) => void]>)('the last note goes, first noticed by %s: the next turn is told once, as a rebuilt chat reads it', async (_name, notice) => {
+    const { fx, turn, settle } = setup()
+    fx.store.save('ada', diet())
+    expect((await turn('a1')).text).toContain(DIET)
+    await settle('a1')
+    later(fx, DAY - 1)
+    expect(core((await turn('a2')).text)).toEqual([])
+    await settle('a2')
+    later(fx, 1)
+    notice(fx)
+    // A provider over a store opened again: nothing it needs is only in the memory of the one before.
+    const reopened = createBotContextProvider({ store: fx.reopen(), journal: createBotJournal({ store: fx.reopen(), readThread: () => ({ messages: [] }), listThreads: () => [] }) })
+    const update = await reopened.chatContext({ botId: 'ada', activationId: 'a3', start: true, selection: SEL, keep: () => undefined })
+    expect(update.fresh).toBe(false)
+    expect(core(update.text)).toHaveLength(1)
+    expect(core(update.text)).toEqual(core(reopened.chatPackNow({ botId: 'ada', activationId: 'a3' })))
+    expect(core(update.text)[0]).toContain('(nothing saved yet)')
+    expect(update.text).not.toContain(DIET)
+    await settle('a3')
+    expect(core((await turn('a4')).text)).toEqual([])
+  })
+
+  it('a note the conversation saved itself goes too, and the owner\'s other wishes stay', async () => {
+    const { fx, turn, settle } = setup()
+    fx.store.save('ada', { lane: 'chat', kind: 'owner', text: FRIDAY, activationId: 'a0' })
+    await turn('a1')
+    fx.store.save('ada', diet('a1'))
+    later(fx, HOUR)
+    await settle('a1')
+    later(fx, DAY)
+    const [now, ...more] = core((await turn('a2')).text)
+    expect(more).toEqual([])
+    expect(now).toContain(FRIDAY)
+    expect(now).not.toContain(DIET)
+  })
+
+  it('says nothing when the conversation replaced the note before its end date', async () => {
+    const { fx, turn, settle } = setup()
+    fx.store.save('ada', diet())
+    await turn('a1')
+    fx.store.save('ada', { lane: 'chat', kind: 'owner', text: 'Vegan places are fine, not required.', replaces: 'm1', activationId: 'a1' })
+    await settle('a1')
+    later(fx, 2 * DAY)
+    expect(core((await turn('a2')).text)).toEqual([])
+  })
+
+  it('each side\'s conversation is told, whichever reads first', async () => {
+    const { fx, packs, settle } = setup()
+    const read = (activationId: string, side: 'owner' | 'notices') => packs.chatContext({ botId: 'ada', activationId, start: true, side, selection: SEL, keep: () => undefined })
+    fx.store.save('ada', diet())
+    await read('a1', 'owner')
+    await settle('a1')
+    await read('n1', 'notices')
+    await settle('n1')
+    later(fx, DAY)
+    expect(core((await read('n2', 'notices')).text)).toHaveLength(1)
+    await settle('n2')
+    expect(core((await read('a2', 'owner')).text)).toHaveLength(1)
+  })
+
+  it('a conversation the runtime replaced after the date holds the memory as it is: later turns do not repeat it', async () => {
+    const { fx, packs, turn, settle } = setup()
+    fx.store.save('ada', diet())
+    await turn('a1')
+    await settle('a1')
+    await turn('a2')
+    later(fx, DAY)
+    const given = packs.chatReplaced({ botId: 'ada', activationId: 'a2', selection: SEL })
+    expect(given.text).not.toContain(DIET)
+    await settle('a2')
+    expect(core((await turn('a3')).text)).toEqual([])
+  })
+
+  it.each([['the first turn', 'a1'], ['a later turn', 'a2']] as const)('a pack built before the date and sent after it ends with the memory as it is, and loses nothing it held: %s', async (_name, waits) => {
+    const { fx, turn, settle } = setup()
+    fx.store.save('ada', diet())
+    if (waits === 'a2') {
+      await turn('a1')
+      await settle('a1')
+    }
+    fx.message({ botId: 'ada', id: 'r1', author: 'bot', kind: 'run_report', text: 'Work report: the flat is booked.', activationId: 'w1' })
+    const before = await turn(waits)
+    later(fx, DAY)
+    const sent = await turn(waits)
+    expect(sent).toMatchObject({ fresh: before.fresh, epochId: before.epochId })
+    expect(sent.text).toContain('Work report: the flat is booked.')
+    expect(core(sent.text).at(-1) ?? DIET).not.toContain(DIET)
+    expect((await turn(waits, undefined, false)).text).toBe(sent.text)
+    await settle(waits)
+    expect(core((await turn('a3')).text)).toEqual([])
+  })
+
+  it('without chat epochs, a pack built before the date is built again', async () => {
+    const { fx, packs } = setup()
+    fx.store.save('ada', diet())
+    const read = () => packs.chatPreamble({ botId: 'ada', activationId: 'a1' })
+    const before = await read()
+    expect(before).toContain(DIET)
+    later(fx, DAY - 1)
+    expect(await read()).toBe(before)
+    later(fx, 1)
+    expect(await read()).not.toContain(DIET)
   })
 })

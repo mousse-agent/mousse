@@ -164,6 +164,10 @@ export const OWNER_NAME_INVITATION_LINE = `In this reply only, unless your owner
  */
 const FROZEN_PACK_VERSION = 2
 
+/** Say why a conversation is given its memory again; the blocks as they are now follow. */
+const MEMORY_CHANGED_LINE = 'Your memory changed outside this conversation. It is now as follows, and this copy wins over earlier ones.'
+const MEMORY_EXPIRED_LINE = 'The end date of something in your memory has passed, so it no longer applies. Your memory is now as follows, and this copy wins over earlier ones.'
+
 /** Heads the chat rows a running epoch's later turn reads (`chatDelta`), each `[j<seq> · <time>] …`, oldest first. */
 const DELTA_ROWS_HEADING = 'New in the chat since your last turn (oldest first):'
 
@@ -657,12 +661,12 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   /** Every pack is wrapped here, so no part of one says a password the bot's memory keeps, wherever its words came from. */
   const wrap = (botId: string, blocks: string[]) => store.hideSecrets(botId, [BOT_MEMORY_WRAPPER_OPEN, ...blocks.filter(Boolean), BOT_MEMORY_WRAPPER_CLOSE].join('\n\n'))
 
-  /** A pack built once per activation: the frozen text, or `build`'s, frozen now. */
+  /** A pack built once per activation: the frozen text, or `build`'s, frozen now. One that may hold an entry whose end date passed is built again. */
   // `compact`: the pack is a compact turn's; one frozen for the other profile (a retry on another connection) is built again.
   const frozen = (botId: string, activationId: string, build: () => string, compact = false): string => {
     const key = `pack:${activationId}`
-    const saved = store.getState<{ text: string; v?: number; compact?: true }>(botId, key)
-    if (saved?.text && saved.v === FROZEN_PACK_VERSION && (saved.compact === true) === compact) return saved.text
+    const saved = store.getState<{ text: string; v?: number; at: string; compact?: true }>(botId, key)
+    if (saved?.text && saved.v === FROZEN_PACK_VERSION && (saved.compact === true) === compact && !store.expiredSince(botId, saved.at)) return saved.text
     const text = build()
     store.write(() => {
       store.setState(botId, key, { text, v: FROZEN_PACK_VERSION, at: store.now(), ...(compact ? { compact: true as const } : {}) })
@@ -760,7 +764,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    * A running epoch's next turn: only what the conversation does not hold yet. The chat rows since the last delivery
    * that no turn of the epoch wrote (work's reports and messages, outside rows, Mousse's lines), the memory again when a
    * change was made outside the conversation (the owner's edits, a run's notes; a save the chat made is in the
-   * conversation as its tool result), and the present: the situation, reactions, wishes and changes.
+   * conversation as its tool result) or an entry's end date passed, and the present: the situation, reactions, wishes and changes.
    */
   const chatDelta = (botId: string, activationId: string, epoch: BotChatEpoch, work?: BotChatWork): { text: string; epoch: BotChatEpoch } => {
     const ran = new Set(epoch.ran)
@@ -774,11 +778,13 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const rows = read.rows.filter((row) => notOurs(row) && (row.seq >= nextSeq || waited.has(row.seq) || (!epoch.botMessageHistory && isBotMessageHistory(row))))
     options.rowsHanded?.(activationId, rows)
     const inFlight = read.inFlight.filter((seq) => seq >= nextSeq || waited.has(seq))
+    const memoryAt = store.now()
+    const expired = store.expiredSince(botId, epoch.memoryAt ?? epoch.startedAt)
     const signature = memorySignature(botId)
     const blocks: string[] = []
-    if (signature !== epoch.outsideMemory && store.rowsOfKindAfter(botId, 'memory_op', epoch.deliveredSeq).some(notOurs)) {
+    if (expired || (signature !== epoch.outsideMemory && store.rowsOfKindAfter(botId, 'memory_op', epoch.deliveredSeq).some(notOurs))) {
       const { core, runNotes } = memoryBlocks(botId)
-      blocks.push('Your memory changed outside this conversation. It is now as follows, and this copy wins over earlier ones.', core, runNotes)
+      blocks.push(expired ? MEMORY_EXPIRED_LINE : MEMORY_CHANGED_LINE, core, runNotes)
     }
     if (rows.length) blocks.push(`${DELTA_ROWS_HEADING}\n${rows.map(windowLine).join('\n')}`)
     if (inFlight.length) blocks.push(IN_FLIGHT_ROWS_LINE)
@@ -804,6 +810,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
         botMessageHistory: true,
         ran: [...epoch.ran.filter((id) => id !== activationId), activationId].slice(-EPOCH_RAN_KEEP),
         outsideMemory: signature,
+        memoryAt,
         addedTokens: epoch.addedTokens + estimateTokens(text),
         ...((jobs.through ?? epoch.jobsAt) ? { jobsAt: jobs.through ?? epoch.jobsAt } : {}),
         itemsRev: botItemsRev(store, botId)
@@ -994,6 +1001,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const { botId, activationId } = input
     const through = options.jobs?.(botId, 1)[0]?.updatedAt
     const itemsRev = botItemsRev(store, botId)
+    const memoryAt = store.now()
     let situationHeld: Record<string, string> = {}
     let inFlight: number[] = []
     const text = chatPack(botId, activationId, true, (facts) => { situationHeld = facts }, input.compact === true, (seqs) => { inFlight = seqs }, input.work)
@@ -1011,6 +1019,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
         windowStart,
         ran: [activationId],
         outsideMemory: memorySignature(botId),
+        memoryAt,
         addedTokens: 0,
         // The base listed the newest jobs: later updates list what changed after them.
         ...(through ? { jobsAt: through } : {}),
@@ -1041,6 +1050,21 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     return freezeChat(input, { text, fresh: false, epochId: epoch.id })
   }
 
+  /**
+   * A frozen pack sent (again) after an entry's end date passed: the same text, with the memory as it is now after it.
+   * It is not built again: the epoch's cursors already moved past the rows it holds, which would be lost.
+   */
+  const withMemoryNow = (input: BotChatContextInput, pack: BotChatContext): BotChatContext => {
+    const { botId } = input
+    const memoryAt = store.now()
+    const { core, runNotes } = memoryBlocks(botId)
+    const update = wrap(botId, [MEMORY_EXPIRED_LINE, core, runNotes])
+    const epoch = epochOf(botId, input.side)
+    if (epoch?.id === pack.epochId)
+      store.write(() => store.setState(botId, chatEpochKey(input.side), { ...epoch, memoryAt, addedTokens: epoch.addedTokens + estimateTokens(update) }))
+    return freezeChat(input, { ...pack, text: `${pack.text}\n\n${update}` })
+  }
+
   const chatContext = (input: BotChatContextInput): BotChatContext => {
     const { botId, activationId } = input
     // Never an epoch: a Group turn neither reads nor moves the owner's conversation. It clears the notices' thread and
@@ -1050,11 +1074,14 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       return { text: GROUP_TURN_PACK, fresh: true, epochId: `g:${activationId}` }
     }
     const key = `pack:${activationId}`
-    const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean; v?: number; compact?: true }>(botId, key)
+    const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean; v?: number; at: string; compact?: true }>(botId, key)
     // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds. One frozen
     // in an older format is built again: a running epoch's update then says what changed (the owner line among it).
     // One frozen for the other prompt profile (a retry on another connection) is built again, with its memory protocol.
-    if (saved?.text && saved.epochId && saved.v === FROZEN_PACK_VERSION && (saved.compact === true) === (input.compact === true)) return { text: saved.text, fresh: saved.fresh === true, epochId: saved.epochId }
+    if (saved?.text && saved.epochId && saved.v === FROZEN_PACK_VERSION && (saved.compact === true) === (input.compact === true)) {
+      const kept: BotChatContext = { text: saved.text, fresh: saved.fresh === true, epochId: saved.epochId }
+      return store.expiredSince(botId, saved.at) ? withMemoryNow(input, kept) : kept
+    }
     // A reply whose promises were not read yet (the daemon stopped right after it posted) is read before the list is shown.
     readPromises(botId, activationId)
     const freeze = (result: BotChatContext): BotChatContext => freezeChat(input, result)
