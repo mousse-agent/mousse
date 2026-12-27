@@ -88,8 +88,12 @@ interface ThreadsContextMenuProps {
   onTrustGitSettings?: () => void
   /** Projects only: start a thread in the project. */
   onNewThread?: () => void
+  /** Why no thread can start in the project now: New thread is greyed out and says it. */
+  newThreadRefused?: string
   /** Projects only: start a thread from one of the project's pull requests. */
   onNewThreadFromPullRequest?: () => void
+  /** The same for one from a pull request, which starts on the computer the menu acts on. */
+  pullRequestRefused?: string
   /** Projects of this computer only: the file manager. */
   reveal?: ProjectOpener
   /** Projects only: copy the folder's path. */
@@ -201,7 +205,9 @@ export function ThreadsContextMenu({
   onProjectSettings,
   onTrustGitSettings,
   onNewThread,
+  newThreadRefused,
   onNewThreadFromPullRequest,
+  pullRequestRefused,
   reveal,
   onCopyPath,
   onCopyReference,
@@ -217,7 +223,7 @@ export function ThreadsContextMenu({
         <div className="threads-context-menu-label" role="presentation">On {target.computerName}</div>
       )}
       {target.type === 'project' && onNewThread && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onNewThread}>
+        <button type="button" className="threads-context-menu-item" role="menuitem" aria-disabled={newThreadRefused ? true : undefined} title={newThreadRefused} onClick={newThreadRefused ? undefined : onNewThread}>
           <MessageSquarePlus />
           <span>New thread</span>
         </button>
@@ -329,7 +335,7 @@ export function ThreadsContextMenu({
           {(onNewThread || !target.archived || reveal || onCopyPath) && <Separator />}
           <Submenu icon={<GitBranch />} label="Git">
             {onNewThreadFromPullRequest && (
-              <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onNewThreadFromPullRequest}>
+              <button type="button" className="threads-context-menu-item" role="menuitem" aria-disabled={pullRequestRefused ? true : undefined} title={pullRequestRefused} onClick={pullRequestRefused ? undefined : onNewThreadFromPullRequest}>
                 <GitPullRequest />
                 <span>New thread from a pull request</span>
               </button>

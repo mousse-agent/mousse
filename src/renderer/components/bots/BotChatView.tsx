@@ -29,7 +29,7 @@ import { useMotionScale } from '../../lib/motion'
 import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
-import { BubbleTime, clampBotTools, ReplyButton, useReclampOpenTools, WorkedToggle } from './BotBubbleParts'
+import { BubbleTime, clampBotTools, DayLine, ReplyButton, useReclampOpenTools, WorkedToggle } from './BotBubbleParts'
 import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps } from './BotSteps'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
@@ -1840,7 +1840,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {withWords(shown.slice(start).map((row, drawn) => {
           const index = start + drawn
           const place = places[index]!
-          const day = place.day && <div className="bot-day" role="separator" aria-label={place.day}><span>{place.day}</span></div>
+          const day = place.day && <DayLine day={place.day} />
           if (row.kind === 'system') return <Fragment key={row.id}>{day}{row.expiredReviews?.length
             ? <details className="bot-expired-actions" aria-label="Expired action reviews" data-turn-key={row.id}>
               <summary><span role="note">{row.text}</span></summary>

@@ -16,6 +16,7 @@ import { modeOnModel } from '../components/ComposerPermissionPicker'
 import { computerComposerOptions, readComputerModels } from './computerModels'
 import { remotePermissionMode } from './remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
+import { cannotRunOn, type CannotRun } from './cannotRun'
 import type { NodeId } from '../../shared/net'
 
 const TERMINAL_SPAWN_TIMEOUT_MS = 15_000
@@ -316,7 +317,24 @@ export async function executeBashInNewTerminal(action: QuickAction, profileId: s
   }
 }
 
+/**
+ * Why `action` can't run from the chat shown: the computer it would work on does not let this one. A command run from a
+ * new chat works here, wherever the chat is set to run.
+ */
+export function quickActionRefused(
+  action: QuickAction,
+  threadId: string | null,
+  { threads, composerWorkspaceDrafts, projects } = useAppStore.getState(),
+  devices = useComputersStore.getState().devices
+): CannotRun | undefined {
+  const thread = threads.find((entry) => entry.id === threadId)
+  const node = action.kind === 'bash' ? thread?.node : composerWorkspaceFor(composerWorkspaceDrafts[threadId ?? '__blank__'], thread, projects).node
+  return cannotRunOn(node, devices)
+}
+
 export async function executeQuickAction(action: QuickAction, profileId: string): Promise<void> {
+  const refused = quickActionRefused(action, requireActiveProfile(profileId).activeThreadId)
+  if (refused) throw new Error(refused.reason)
   if (action.projectId) {
     const store = requireActiveProfile(profileId)
     const thread = store.threads.find((entry) => entry.id === store.activeThreadId)

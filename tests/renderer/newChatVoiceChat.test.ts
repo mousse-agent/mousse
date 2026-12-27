@@ -296,4 +296,32 @@ describe('voice chat started in a new chat', () => {
     await answer('Second answer.')
     expect(heard()).toEqual({ spoken: ['Second answer.'], state: 'listening', main: { threadId: 'empty' } })
   })
+
+  it('ends when the computer the chat runs on turns to Read-only, which takes its message box away', async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const { useComputersStore } = await import('../../src/renderer/lib/computers')
+    const allow = (level: 'full' | 'read') => act(async () => useComputersStore.setState({
+      loaded: true, routed: true, byNode: { [node]: { node, name: 'Mac mini', online: true } },
+      devices: [{ node, name: 'Mac mini', kind: 'computer', state: 'open', caps: ['read', 'chat', 'write'], there: { kind: 'level', level, isMe: false, raise: [], ask: { state: 'none' } } }]
+    } as never))
+    // Send, and so voice chat, waits for what that computer offers.
+    const offers = { providers: [{ id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus' }] }], defaultModel: null, permission: { defaultMode: 'ask' } }
+    Object.assign(window.mousse, { platformRequest: { request: (method: string) => method === 'bridge.hub.composerOptions' ? Promise.resolve(offers) : new Promise(() => undefined) } })
+    await allow('full')
+    await open(emptyThread('empty'))
+    const store = await app()
+    await act(async () => store.getState().setComposerWorkspaceDraft('empty', { node: node as never, worktreeEnabled: false }))
+    await settle()
+    await startVoice()
+    // In the middle of a sentence.
+    audio.words = 'update the changelog'
+    await act(async () => { audio.hear!('started') })
+    await allow('read')
+    await settle()
+    expect(button('End voice chat')).toBeNull()
+    expect(claims.voiceChat()).toBeUndefined()
+    // What was said goes nowhere, and waits in the chat's draft.
+    await until(() => expect(store.getState().composerDrafts.empty).toBe('update the changelog'))
+    expect(sentTo).toEqual([])
+  })
 })

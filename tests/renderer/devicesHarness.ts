@@ -210,6 +210,12 @@ export const choose = async (label: string, option: string, within: ParentNode =
 export const choice = (label: string, within: ParentNode = document) =>
   [...within.querySelectorAll<HTMLElement>('[role="radio"]')].find((item) => text(item) === label)
 
+/** Opens "Whose is it?" for the device that is open, in its details. */
+export const askWhose = async (name: string) => {
+  await click(button(`About ${name}`))
+  await click(button('Change'))
+}
+
 /** Answers "Whose is it?" within `within`. Somebody new takes a name and a level; `Read-only` is for all projects. */
 export const whose = async (answer: 'Mine' | { name: string; level?: 'Off' | 'Read-only' | 'Full' }, within: ParentNode | null = document) => {
   if (answer === 'Mine') return click(choice('Mine', within!))

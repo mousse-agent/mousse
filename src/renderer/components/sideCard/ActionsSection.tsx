@@ -1,4 +1,7 @@
 import { useCallback, useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import { useComputersStore } from '../../lib/computers'
+import { quickActionRefused } from '../../lib/executeQuickAction'
 import { groupProjects } from '../../lib/projectGroups'
 import { useAppStore } from '../../stores/appStore'
 import { Check, Loader2, MessageSquare, MessageSquarePlus, Pencil, Plus, Terminal } from '../../lib/icons'
@@ -47,6 +50,9 @@ interface ActionsListProps {
 function ActionsList({ threadId, profileId, actions }: ActionsListProps) {
   const feedback = useRunFeedback(profileId)
   const running = feedback?.phase === 'running'
+  const devices = useComputersStore((state) => state.devices)
+  /** Per action, why the computer it would work on does not let it. */
+  const refused = useAppStore(useShallow((state) => actions.map((action) => quickActionRefused(action, threadId, state, devices)?.reason)))
 
   const handleRun = useCallback(
     (action: QuickAction) => {
@@ -67,20 +73,21 @@ function ActionsList({ threadId, profileId, actions }: ActionsListProps) {
       <div className="side-card-actions">
         {actions.length > 0 && (
           <div className="side-card-action-list scroll-fade" role="list">
-            {actions.map((action) => {
+            {actions.map((action, index) => {
               const own = feedback?.id === action.id ? feedback : null
-              // A row blocked by another run stays focusable: aria-disabled, with clicks ignored.
-              const blocked = running && own?.phase !== 'running'
+              const reason = refused[index]
+              // A row blocked by another run, or by its computer, stays focusable: aria-disabled, with clicks ignored.
+              const blocked = (running && own?.phase !== 'running') || Boolean(reason)
               return (
                 <div key={JSON.stringify([action.projectId, action.id])} role="listitem">
                   <div className="side-card-action-row">
                     <button
                       type="button"
                       className="side-card-action-run"
-                      title={blocked ? 'An action is running' : `${action.label} — ${quickActionKindLabel(action.kind)}`}
-                      aria-disabled={running || undefined}
+                      title={reason ?? (blocked ? 'An action is running' : `${action.label} — ${quickActionKindLabel(action.kind)}`)}
+                      aria-disabled={running || blocked || undefined}
                       data-blocked={blocked || undefined}
-                      onClick={() => handleRun(action)}
+                      onClick={() => { if (!reason) handleRun(action) }}
                     >
                       <span className="side-card-action-kind">
                         <QuickActionKindIcon kind={action.kind} />

@@ -33,6 +33,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When somebody else's device dictates through your computer, the names on your own Speech list are no longer used for it or shown in its text.
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
+- A device you let in right after Mousse started now keeps whose it is. Before, Mousse could forget your answer and give the device no access.
 - An automation in a thread now runs in that thread's permission mode. One that opens a new thread each time keeps a mode you can change. One that was held to a stricter mode than its thread is paused once, so you decide.
 - Settings, Speech can show another of your computers again: pick it at the top to see and change the models, voice and speed it uses itself.
 - What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
@@ -712,6 +713,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
 - After you clear or reset a bot's chat, its old messages no longer stay on your other devices.
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
+- Away from home, your computers find each other through the relay in about half a second, not two.
 - Settings → Devices of another of your computers now looks as it does on that computer. With Full there it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
 - A file you download in the browser panel can now be any size. Before, anything over 50 MB was cancelled, and one whose connection dropped could stay behind half finished.
 - Text files up to 10 MB now open in Files, also from another computer. Before, the limit was 512 KB. Files over about 4 MB are for reading only, and a Markdown file over 512 KB shows as plain text.
@@ -725,6 +727,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With Full on another of your computers, you can now see in Settings → Devices what each person did there lately and what they may run without asking, and clear that on your own computers.
 - Settings → Devices now says which device it was when somebody with more than one device did something.
 - In Settings → Devices of another of your computers you can now choose which way it uses for a device, try again, and turn a way off or on. A device's last way, and the ways to the computer you are using, can't be turned off from there.
+- Settings, Devices: your devices on your Mousse ID have their own row again, and Mousse no longer asks whose they are. A new one needs one Allow. Going from one device to another moves smoothly again.
+- A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

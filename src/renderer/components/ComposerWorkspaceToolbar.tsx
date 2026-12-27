@@ -8,6 +8,7 @@ import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import type { Device } from '../lib/netDevices'
 import type { ComposerWorkspace } from '../lib/newThread'
+import { cannotStartIn } from '../lib/cannotRun'
 import { terminalLocations } from '../lib/folderLabel'
 import { groupProjects, type ProjectGroup } from '../lib/projectGroups'
 import { groupUnavailable, newThreadPlace, placeWithoutProject } from '../lib/projectPlace'
@@ -133,12 +134,6 @@ export function sameNamePaths(projects: readonly Pick<Project, 'id' | 'name' | '
   return paths
 }
 
-/** Why each computer that has the project cannot run it: the tooltip of a row that cannot be picked. */
-function unavailableReason(group: ProjectGroup, nameOf: (node: string | undefined) => string): string {
-  const reasons = group.members.map((member) => `${nameOf(member.node)} ${member.offline ? 'is offline' : 'is not sharing its projects with this computer'}`)
-  return [...new Set(reasons)].join('. ')
-}
-
 /**
  * Above a new thread's composer: the project it starts in. It lists the projects of every computer, whichever one is
  * picked, a project on several as one row; a row names a computer only when picking it would move the chat there.
@@ -201,6 +196,7 @@ export function ComposerProjectPicker({ projects: listed, workspace, disabled, d
             className={`composer-workspace-menu composer-workspace-project-menu scrollbar-ultra-thin${folders.size > 0 ? ' composer-workspace-project-menu-wide' : ''}`}
             role="menu"
             aria-label="Select project"
+            data-tooltip-placement="outside"
             style={menu.menuStyle}
             onKeyDown={menu.menuKeyDown}
           >
@@ -222,7 +218,7 @@ export function ComposerProjectPicker({ projects: listed, workspace, disabled, d
                   aria-disabled={unavailable ? true : undefined}
                   className="composer-workspace-menu-item"
                   data-project-id={entry.id}
-                  title={unavailable && device ? unavailableReason(group!, nameOf) : place?.path ?? group?.project.path}
+                  title={unavailable?.reason ?? place?.path ?? group?.project.path}
                   onClick={() => {
                     if (unavailable) return
                     if (entry.id !== selectedGroup || moves) onPick(group)
@@ -233,9 +229,9 @@ export function ComposerProjectPicker({ projects: listed, workspace, disabled, d
                   <span className="composer-workspace-project-name">{entry.name}</span>
                   {folders.has(entry.id) && <span className="composer-workspace-project-folder">{folders.get(entry.id)}</span>}
                   {(unavailable || moves) && (
-                    <span className="composer-workspace-menu-note composer-workspace-menu-hint composer-workspace-project-place">{unavailable ?? nameOf(goesTo)}</span>
+                    <span className="composer-workspace-menu-note composer-workspace-menu-hint composer-workspace-project-place">{unavailable?.note ?? nameOf(goesTo)}</span>
                   )}
-                  {entry.id === selectedGroup && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                  {entry.id === selectedGroup && !unavailable && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>
               )
             })}
@@ -456,9 +452,9 @@ function ComposerCheckoutPicker({ checkouts, workspace, disabled, readsGit, onCh
 }
 
 function CheckoutDetails({ checkout, readsGit }: { checkout: Project; readsGit: boolean }) {
-  const unavailable = checkout.offline || checkout.notShared
+  const unavailable = cannotStartIn(checkout)
   const branch = useProjectGit(readsGit && !unavailable ? checkout.id : undefined).branches?.current
-  const detail = checkout.offline ? 'Offline' : checkout.notShared ? 'Not shared' : branch
+  const detail = unavailable?.note ?? branch
   return <span className="composer-workspace-menu-hint">{shortenPathMiddle(shortPath(checkout.path), 38)}{detail ? ` · ${detail}` : ''}</span>
 }
 
@@ -703,13 +699,14 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
             className="composer-workspace-menu composer-workspace-device-menu scrollbar-ultra-thin"
             role="menu"
             aria-label="Run on"
+            data-tooltip-placement="outside"
             style={menu.menuStyle}
             onKeyDown={menu.menuKeyDown}
           >
             <div className="composer-workspace-menu-label" aria-hidden="true">Run on</div>
             {run.map((option, index) => {
               const RowIcon = option.id === LOCAL_RUN_ON_ID ? Laptop : Server
-              const elsewhere = option.fix && !option.active
+              const elsewhere = Boolean(option.fix)
               return (
                 <button
                   key={option.id}
@@ -740,7 +737,7 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
                   {option.projects === 'failed' && <RefreshCw size={14} className="composer-workspace-menu-note" aria-hidden="true" />}
                   {option.note && <span className="composer-workspace-menu-note composer-workspace-menu-hint">{option.note}</span>}
                   {elsewhere && <ChevronRight size={14} aria-hidden="true" />}
-                  {option.active && (!option.note || option.fix) && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                  {option.active && !option.note && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>
               )
             })}

@@ -1,4 +1,5 @@
 import type { Project, Thread } from '../../shared/types'
+import { cannotStartIn, type CannotRun } from '../lib/cannotRun'
 import { groupUnavailable } from '../lib/projectPlace'
 import { newThreadCheckout, type ProjectGroup } from '../lib/projectGroups'
 
@@ -19,7 +20,7 @@ export interface PickerCard {
   lastUsed?: string
   starred: boolean
   /** Why a thread cannot start there now; absent when it can. */
-  unavailable?: 'Offline' | 'Not shared'
+  unavailable?: CannotRun
 }
 
 export interface PickerSections {
@@ -67,7 +68,7 @@ export function pickerSections(
     const members = group.members.filter((project) => on(project) && matchesQuery(`${group.project.name} ${project.name} ${nameOf(project)} ${project.path}`, query))
     if (members.length === 0) return []
     const shown = { ...group, members }
-    const last = members.find((member) => member.id === remembered && !member.offline && !member.notShared)
+    const last = members.find((member) => member.id === remembered && !cannotStartIn(member))
     const project = last ?? newThreadCheckout(shown, threads) ?? members[0]!
     return [{
       id: group.id,

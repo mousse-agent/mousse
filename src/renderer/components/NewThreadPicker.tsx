@@ -149,7 +149,7 @@ function PickerDialog({ closing, onAnimationEnd, onClose }: Pick<DialogExit, 'cl
     const { project, main } = card
     const isActive = card === activeCard
     const hue = hueOf.get(card.id)
-    const when = card.unavailable ?? (card.lastUsed ? botDayLabel(card.lastUsed) : '')
+    const when = card.unavailable?.note ?? (card.lastUsed ? botDayLabel(card.lastUsed) : '')
     const ComputerIcon = project.node ? Monitor : Laptop
     return (
       <div
@@ -164,6 +164,7 @@ function PickerDialog({ closing, onAnimationEnd, onClose }: Pick<DialogExit, 'cl
           role="option"
           aria-selected={isActive}
           aria-disabled={card.unavailable ? true : undefined}
+          title={card.unavailable?.reason}
           tabIndex={-1}
           onClick={() => start(card)}
         >

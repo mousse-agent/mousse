@@ -1063,13 +1063,15 @@ export class DeviceRegistry {
     return this.get(localId)
   }
 
-  /**
-   * Drops expired invitation reservations after startup recovery. What is kept for the account survives until the
-   * helper verifies its list.
-   */
-  clearPendingAccess(): void {
-    if (!this.db.database.prepare('SELECT 1 FROM net_engine_pending_access LIMIT 1').get()) return
-    this.db.transaction(() => this.dropPendingAccess((key) => !key.startsWith('account:')))
+  /** The invitations an id is reserved for now. What is kept for the account is none: it survives until the helper verifies its list. */
+  pendingInvitations(): ReadonlySet<string> {
+    const held = this.db.database.prepare('SELECT invitation FROM net_engine_pending_access').all()
+    return new Set(held.map((row) => String(row.invitation)).filter((key) => !key.startsWith('account:')))
+  }
+
+  /** Drops the reservations for `invitations`, which expired: startup recovery wrote every row that was owed. */
+  clearPendingAccess(invitations: ReadonlySet<string>): void {
+    if (invitations.size) this.db.transaction(() => this.dropPendingAccess((key) => invitations.has(key)))
   }
 
   dropAccountReservation(key: string): void {

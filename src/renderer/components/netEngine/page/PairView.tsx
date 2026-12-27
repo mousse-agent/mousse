@@ -17,7 +17,7 @@ export const Duo = ({ ways, stale, children }: { ways: number; stale?: boolean; 
   </div>
 )
 
-/** A computer and one of its devices, face to face: whose it is, what the computer may do there, and how they connect between them. */
+/** A computer and one of its devices, face to face: what the computer may do there, and how they connect between them. */
 export function PairView({
   view,
   person,
@@ -58,7 +58,7 @@ export function PairView({
   return (
     <>
       <Duo ways={view.ways.length} stale={stale}>
-        <HereCard key={`${node} here`} view={view} person={person} />
+        <HereCard view={view} person={person} />
         <Between
           key={node}
           view={view}
@@ -69,7 +69,7 @@ export function PairView({
         />
         <ThereCard
           view={view}
-          mine={!!person && person.id === 'me'}
+          person={person}
           box={box === 'details' || box === 'remove' ? box : undefined}
           onBox={open}
           update={update?.button}
