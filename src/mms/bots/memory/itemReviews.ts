@@ -1,6 +1,7 @@
 import { parseItemRef, parseJournalRef, type BotItem } from '../../../shared/bots/personal/items'
 import { workWords } from '../../../shared/bots/personal/promises'
 import type { BotMemoryStore } from './BotMemoryStore'
+import { replacementOf } from './itemEvidence'
 import { botItem, botItems } from './items'
 
 /**
@@ -23,7 +24,7 @@ const UNMATCHED = 3
 interface Review { v: number; rev: number; status: 'pending' | 'matching' | 'consumed'; targets?: string[] }
 interface Claim { seq: number; text: string; op: string; item: string; ask: string; source: number; supersedes?: number }
 
-export interface RelatedItem {
+interface RelatedItem {
   /** The item and the version shown: what a decision names. */
   item: string
   state: BotItem['state']
@@ -159,7 +160,7 @@ export function pendingReviews(store: BotMemoryStore, botId: string, item: Pick<
   return { match, recheck }
 }
 
-export type ReviewDecision = { finding: string; items: string[] } | { error: string }
+type ReviewDecision = { finding: string; items: string[] } | { error: string }
 
 /**
  * Settles what a finding affects, once: gives it to each named version of an item, or to none, and retires the unresolved
@@ -192,8 +193,7 @@ export function decideReview(store: BotMemoryStore, botId: string, id: string, a
       return before.join() === targets.join() ? { finding: `j${seq}`, items: before }
         : { error: `j${seq} was already settled: ${before.length ? before.join(', ') : 'it affects no other item'}.` }
     }
-    const newer = store.db.statement(`SELECT seq FROM bot_journal WHERE bot_id = ? AND kind = 'notice' AND source_key GLOB 'evidence:*'
-      AND json_extract(json, '$.supersedes') = ? AND redacted_at IS NULL`).get(botId, seq!)?.seq
+    const newer = replacementOf(store, botId, finding.seq)
     if (newer) return { error: `j${newer} replaced this finding. Decide on that one.` }
     if (review?.v !== 1 || review.status !== 'pending' || review.rev !== data.rev) return { error: `j${seq} has no open review.` }
     for (const [target, rev] of named) {

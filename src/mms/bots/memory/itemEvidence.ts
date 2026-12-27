@@ -107,7 +107,7 @@ export function prepareEvidence(store: BotMemoryStore, botId: string, item: BotI
 }
 
 /** The claim that stands in for `seq` now, when a newer one replaced it. */
-function replacementOf(store: BotMemoryStore, botId: string, seq: number): number | undefined {
+export function replacementOf(store: BotMemoryStore, botId: string, seq: number): number | undefined {
   const newer = store.db.statement(`SELECT seq FROM bot_journal WHERE bot_id = ? AND kind = 'notice' AND source_key GLOB 'evidence:*'
     AND json_extract(json, '$.supersedes') = ? AND redacted_at IS NULL AND seq > ?`).get(botId, seq, seq)?.seq
   return newer === undefined ? undefined : replacementOf(store, botId, Number(newer)) ?? Number(newer)
