@@ -1,0 +1,136 @@
+// @vitest-environment jsdom
+/**
+ * Giving a bot's abilities to people, in the window. What is lost here is access given to somebody by mistake.
+ * Inputs: a sheet changed by somebody else while it is open, an answer that was lost, a tool that changed, one ability
+ * changed among several, a role that grew, and a person who may not change anything.
+ */
+import { createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { atlas } from '../fixtures/groups/atlas'
+import { permissions, type Person } from '../fixtures/groups/permissions'
+import { act } from './testAct'
+
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+const { GroupBotSheet, openBotSheet } = await import('../../src/renderer/components/groups/GroupBotSheet')
+const { GroupRoles } = await import('../../src/renderer/components/groups/GroupRoles')
+const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+const { linkPermissions, permissionsChanged } = await import('../../src/renderer/stores/groupPermissions')
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+let host: HTMLElement, root: Root, service: ReturnType<typeof permissions>
+let profile = 0
+
+const until = (check: () => void) => act(() => vi.waitFor(check))
+const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]')
+const find = (name: string, within: ParentNode = document.body) =>
+  [...within.querySelectorAll<HTMLElement>('button, [role="radio"], [role="checkbox"]')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name) as HTMLButtonElement | undefined
+const press = async (name: string, within?: ParentNode) => {
+  const found = find(name, within)
+  if (!found || found.disabled) throw new Error('No control: ' + name)
+  await act(async () => found.click())
+}
+const ability = (name: string) => dialog()!.querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${name}"]`)!
+const saves = () => service.calls.filter((c) => c.method === 'groups.rights.save').map((c) => c.input as { opId: string; expectedVersion: number; abilities: { abilityId: string; to: unknown[] }[] })
+const given = (id: string) => service.rights.get('scout')!.abilities.find((a) => a.abilityId === id)!.to
+
+async function start(as: Person, sheet?: string) {
+  const api = atlas()
+  service = permissions(api, as)
+  await act(async () => {
+    const id = 'rights-' + ++profile
+    useGroupsStore.getState().activate(id)
+    await useGroupsStore.getState().connect(id, api)
+    await useGroupsStore.getState().open('atlas', 'general')
+  })
+  await until(() => expect(useGroupsStore.getState().view).toBeTruthy())
+  await act(async () => {
+    linkPermissions(service.request as never, service.offered)
+    if (sheet) openBotSheet({ groupId: 'atlas', botId: sheet })
+    root.render(createElement(sheet ? GroupBotSheet : GroupRoles, { view: useGroupsStore.getState().view! }))
+  })
+}
+beforeEach(() => {
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => {
+    openBotSheet(undefined)
+    root.unmount()
+  })
+  linkPermissions(undefined)
+  host.remove()
+})
+
+it('saves the one ability that was changed and leaves the others as they are', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Choose', ability('Create events'))
+  // Choosing opens the list and gives it to nobody yet.
+  await press('Add a role or a person: Create events')
+  await press('Leo')
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(given('event')).toEqual([{ kind: 'person', memberId: 'leo' }])
+  expect([given('answer'), given('free')]).toEqual([[{ kind: 'everyone' }], [{ kind: 'role', roleId: 'design' }]])
+})
+
+it('never writes over what somebody else changed while the sheet was open', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('See when I’m free')).toBeTruthy())
+  await press('Everyone', ability('See when I’m free'))
+  // On another of this person's computers it was just taken away from Design.
+  const now = service.rights.get('scout')!
+  service.rights.set('scout', { ...now, version: now.version + 1, abilities: now.abilities.map((a) => (a.abilityId === 'free' ? { ...a, to: [] } : a)) })
+  await press('Save')
+  await until(() => expect(dialog()!.textContent).toContain('Someone else changed this. Nothing was saved.'))
+  expect(given('free')).toEqual([])
+  expect(find('Save')!.disabled).toBe(true)
+  await press('See the new version')
+  await until(() => expect(find('Only me', ability('See when I’m free'))!.getAttribute('aria-checked')).toBe('true'))
+})
+
+it('finishes a change whose answer was lost as the same change', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  service.fail.set('groups.rights.save', { code: 'timeout', lost: true })
+  await press('Save')
+  await until(() => expect(dialog()!.textContent).toContain('Can’t confirm yet.'))
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(new Set(saves().map((s) => s.opId)).size).toBe(1)
+  expect(service.rights.get('scout')!.version).toBe(8)
+})
+
+it('asks the owner about somebody who joined a role, and changes nothing else with the answer', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(dialog()!.textContent).toContain('Kim joined Design. Let them use what Design can use with Scout?'))
+  await press('No')
+  await until(() => expect(dialog()!.textContent).not.toContain('Kim joined Design'))
+  expect(service.calls.filter((c) => c.method === 'groups.rights.agree').map((c) => (c.input as { yes: boolean }).yes)).toEqual([false])
+  expect(saves()).toEqual([])
+})
+
+it('gives somebody who may not change it nothing to press', async () => {
+  await start('priya', 'scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  expect(find('Save')).toBeUndefined()
+  await act(async () => find('Everyone', ability('Create events'))!.click())
+  expect(find('Only me', ability('Create events'))!.getAttribute('aria-checked')).toBe('true')
+})
+
+it('does not save a role over a newer one, and offers no change to a member', async () => {
+  await start('ana')
+  await until(() => expect(find('Edit Finance')).toBeTruthy())
+  await press('Edit Finance')
+  service.roles.version++
+  service.roles.roles = service.roles.roles.map((r) => (r.roleId === 'finance' ? { ...r, memberIds: ['leo'] } : r))
+  await press('Save')
+  await until(() => expect(dialog()!.textContent).toContain('Someone else changed'))
+  expect(service.roles.roles.find((r) => r.roleId === 'finance')!.memberIds).toEqual(['leo'])
+  service.roles.canEdit = false
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'roles' }))
+  await until(() => expect([find('Add role'), find('Edit Design'), find('Delete Design')]).toEqual([undefined, undefined, undefined]))
+})
