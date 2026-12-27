@@ -94,6 +94,44 @@ describe('the open items tools', () => {
     expect((await list()).text).not.toContain('evidence')
   })
 
+  it('settles a finding only from the live turn that works on it, on its own, and shows refs instead of claims', async () => {
+    const fx = memoryFixture()
+    const seq = fx.message({ botId: 'ada', id: 'message', author: 'owner', text: 'Check the total.' })
+    saveBotItem(fx.store, 'ada', { lane: 'chat', text: 'Check total', ownerAsk: 'ask1', source: seq })
+    const id = botItems(fx.store, 'ada')[0]!.id
+    let live = true
+    const host: BotMemoryToolHost = {
+      activationOf: () => ({ ...activations['ada-run']!, role: 'activation', starter: 'local' }),
+      memory: fx.store,
+      ownerAsks: { item: () => id, attempt: () => 'a1', evidence: (_bot, _from, runId) => live && runId === 'r' ? { ask: 'ask1', attempt: 'a1', outside: false } : undefined } as BotMemoryToolHost['ownerAsks']
+    }
+    const tools = new Map(botItemTools(host).map((tool) => [tool.name, tool]))
+    const run = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
+      tools.get(name)!.handler(args, { ...context('ada-run', 'act-run'), ...(signal ? { signal } : {}) })
+    const saved = await run('item_save', { id, found: { claim: 'Two tickets', source: `j${seq}` } })
+    const finding = JSON.parse(saved.text).evidence.found as string
+    expect(JSON.parse(saved.text).reviews).toEqual({ match: [finding], recheck: [] })
+    const affects = { finding, items: [] }
+    const review = () => fx.store.getState<{ status: string }>('ada', `review:${finding.slice(1)}:${id}`)!.status
+
+    const stopped = new AbortController()
+    stopped.abort()
+    expect((await run('item_save', { id, affects }, stopped.signal)).isError).toBe(true)
+    live = false
+    expect((await run('item_save', { id, affects })).isError).toBe(true)
+    expect((await run('item_list', { query: id })).text).not.toMatch(/reviews|related/)
+    live = true
+    for (const args of [{ id, affects, state: 'done' }, { id, affects, found: { claim: 'Three', source: `j${seq}` } }, { id, affects: { finding } }, { id, affects: null }])
+      expect((await run('item_save', args)).isError).toBe(true)
+    expect(review()).toBe('pending')
+
+    const listed = (await run('item_list', { query: id })).text
+    expect(JSON.parse(listed).asks[0].reviews.match).toEqual([finding])
+    expect(listed).not.toContain('Two tickets')
+    expect(JSON.parse((await run('item_save', { id, affects })).text)).toEqual({ affects: { finding, items: [] } })
+    expect(review()).toBe('consumed')
+  })
+
   it('refuses invalid argument types, empty update text, and oversize link lists with invalid_arguments before writing', async () => {
     const fx = memoryFixture()
     const { call } = setup(fx)

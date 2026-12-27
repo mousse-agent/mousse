@@ -273,6 +273,8 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     let workId: string | undefined
     let ask: string | undefined
     let item: string | undefined
+    let other: string | undefined
+    let settled: ToolCallResult | undefined
     let receipt: ToolCallResult | undefined
     let listed: ToolCallResult | undefined
     let source: string | undefined
@@ -290,13 +292,18 @@ describe('a saved local work result reaches its owner through the bot chat', () 
         if (scenario === 'partial') {
           receipt = await callTool(mcp, 'item_save', { id: item, reliesOn: { claim: 'A successful launch is required.', source } })
           listed = await callTool(mcp, 'item_list', { query: item })
+          const found = JSON.parse((await callTool(mcp, 'item_save', { id: item, found: { claim: 'The folder moved to another drive.', source } })).text!)
+          const target = found.related.items.find((entry: { item: string }) => entry.item.split('@')[0] === other)
+          settled = await callTool(mcp, 'item_save', { id: item, affects: { finding: found.evidence.found, items: [target.item] } })
         }
         if (scenario === 'clear during work') await workWait
         return scenario === 'partial' ? partial : `${answer}\n[ASK_COMPLETE]`
       }
       if (input.prompt.includes(request) && !workId) {
-        const saved = await callTool(mcp, 'asks_save', { asks: [request] })
-        ;({ ask, item } = (JSON.parse(saved.text!) as { asks: Array<{ ask: string; item: string }> }).asks[0]!)
+        const saved = await callTool(mcp, 'asks_save', { asks: [request, 'Write the backup guide.'] })
+        const [first, second] = (JSON.parse(saved.text!) as { asks: Array<{ ask: string; item: string }> }).asks
+        ;({ ask, item } = first!)
+        other = second!.item
         source = `j${daemon.store.get("SELECT seq FROM bot_journal WHERE bot_id = ? AND kind = 'owner_msg' ORDER BY seq DESC LIMIT 1", BOT)?.seq}`
         const created = await callTool(mcp, 'thread_create', { kind: 'subagent', ask, title: 'Install folder', brief })
         workId = (JSON.parse(created.text!) as { workId: string }).workId
@@ -329,6 +336,11 @@ describe('a saved local work result reaches its owner through the bot chat', () 
       const row = daemon.store.get('SELECT json, activation_id FROM bot_journal WHERE seq = ?', Number(ref.slice(1)))
       expect(row?.activation_id).toBe(workId)
       expect(JSON.parse(String(row?.json))).toMatchObject({ ask, item, attempt: launch!.request_key })
+      // The work itself settled what its finding affects: the other request holds a review, and nothing was started for it.
+      const { finding, items } = JSON.parse(settled!.text!).affects
+      expect(items[0]).toMatch(new RegExp(`^${other}@`))
+      expect(JSON.parse(String(daemon.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', BOT, `review:${finding.slice(1)}:${other}`)?.value))).toMatchObject({ status: 'pending' })
+      expect(daemon.store.all("SELECT 1 FROM bot_activations WHERE bot_id = ? AND lane = 'run'", BOT)).toHaveLength(1)
     }
     // One message from each turn: the handoff's short line, then the work's report under the owner's request.
     const report = replies().find((entry) => entry.text === expected)!
