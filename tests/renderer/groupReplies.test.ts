@@ -2,7 +2,7 @@
 /**
  * The sample replies in the Atlas preview, in the app's own Group page: a reply that lands in the wrong place, twice, or
  * a draft that turns up in another conversation would make the sample a wrong example. Inputs: a reply with and without
- * "Also send to channel", one refused and tried again, one that lands while another Group or none is open, two on their
+ * "Also send to channel", one refused and tried again, one accepted after a refused one, one that lands while another Group or none is open, two on their
  * way at once, the same one sent twice, a close, another channel, another Group, and a quote Reply.
  */
 import { act, createElement } from 'react'
@@ -104,6 +104,18 @@ it('sends a refused reply once to each place when it is tried again', async () =
   await press(panel()!.querySelector('[role="alert"] button')!)
   await until(() => expect(times('#design messages', 'We print the crane.')).toBe(1))
   expect(times('Replies', 'We print the crane.')).toBe(1)
+})
+
+it('keeps the question above a refused reply when a later one is accepted', async () => {
+  sample.sending = 'fails'
+  await reply('Shall I print it?')
+  await until(() => expect(panel()!.querySelector('[role="alert"]')).not.toBeNull())
+  sample.sending = 'ok'
+  await reply('We print the crane.')
+  await until(() => expect(link().textContent).toContain('4 replies'))
+  const words = [...panel()!.querySelectorAll('.group-message-text')].map((n) => n.textContent)
+  expect(words).toHaveLength(6)
+  expect([words[0], ...words.slice(-2)]).toEqual([QUESTION, 'Shall I print it?', 'We print the crane.'])
 })
 
 it('keeps the drafts of the channel and its replies apart, through a close, other channels and other Groups', async () => {

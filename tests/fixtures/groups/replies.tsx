@@ -29,7 +29,8 @@ const counted = (n: number) => (n === 1 ? '1 reply' : n + ' replies')
 function createThread(sample: ReturnType<typeof atlasChat>, channel: Channel, parent: SampleMessage, replies: readonly SampleMessage[]) {
   const id = [channel.groupId, channel.channelId, parent.messageId].join('/')
   const conversation = createStore<ConversationState>(() => ({ drafts: new Map(), history: new Map(), liveMentions: new Map(), revision: 0, live: 'on' }))
-  const store = createStore(() => ({ messages: [parent, ...replies.map((m, i) => ({ ...m, sequence: String(i + 2) }))], also: false }))
+  // Counted from the question, which has another place in the channel.
+  const store = createStore(() => ({ messages: [parent, ...replies].map((m, i) => ({ ...m, sequence: String(i + 1) })), also: false }))
   let arrived = store.getState().messages
   let place: ReadingPlace | undefined
   const both = new Set<string>()
@@ -204,7 +205,10 @@ export function ReplyWorkspace({ replies }: { replies: Replies }) {
     () =>
       useGroupsStore.subscribe(({ target, panel }) => {
         const open = replies.shown.getState().thread
-        if (open && (panel || !sameChannel(open.channel, target))) replies.shown.setState({ thread: undefined })
+        if (!open || (!panel && sameChannel(open.channel, target))) return
+        // Channel info takes the panel's place: the channel is read on from where it is now.
+        if (sameChannel(open.channel, target) && transcript()?.clientHeight) reading.current = { at: useGroupsStore.getState().chat?.place() }
+        replies.shown.setState({ thread: undefined })
       }),
     [replies]
   )
