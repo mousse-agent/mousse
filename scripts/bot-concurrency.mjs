@@ -256,6 +256,7 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
   const startedAt = Date.now()
   const until = startedAt + timeoutMs
   const saved = new Map()
+  let nextSubmission = 0
   /** The sends that wait for an answer of the bot's, until `settle` finds it or says why there is none. */
   const waiting = new Set()
   const answerTo = (send, id) => new Promise((found, fail) => {
@@ -275,11 +276,12 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
       }
       inTime()
       const replyTo = send.target?.replyId ?? target
+      send.submission = nextSubmission++
       send.submittedAt = Date.now()
       const { message: row } = await client.request('bots.chat.send', { botId, text: message.text, clientRequestId: `bot-concurrency-${startedAt}-${index}`, ...(replyTo ? { replyTo } : {}) })
       send.ackedAt = Date.now()
       send.serverId = row.id
-      if (send.target && row.replyTo?.id !== replyTo) send.error = 'the service saved it without its link to the answer'
+      if (replyTo && row.replyTo?.id !== replyTo) throw new Error(`the service saved it without its link to the ${send.target ? 'answer' : 'message'}`)
       return row.id
     })().catch((error) => { send.error = error.message; return undefined })
     saved.set(message.id, done)
@@ -346,7 +348,7 @@ export async function drive(client, botId, messages, { timeoutMs = 900_000, poll
     if (summary && sentBefore && !busy(summary)) quietSince ??= now
     else if (summary) quietSince = undefined
     const quiet = quietSince === undefined ? 0 : now - quietSince
-    const unanswered = sends.some(({ send }) => !answersTo(send, rows).length)
+    const unanswered = sends.some(({ send }) => send.error || !answersTo(send, rows).length)
     if (quiet >= quietMs && !unanswered) outcome = 'answered'
     else if (quiet >= unansweredMs || (quiet >= quietMs && sends.every(({ send }) => send.error || answersTo(send, rows).length))) outcome = 'quiet_with_unanswered'
     else if (now >= until) outcome = 'timed_out'
@@ -371,7 +373,7 @@ function hasReplyContent(row) {
 function answersTo(send, rows) {
   const turn = rows.get(send.serverId)?.row.activationId
   return [...rows.values()].filter(({ row, seenAt }) => row.author === 'bot' && ['text', 'run_report'].includes(row.kind) &&
-    hasReplyContent(row) && send.submittedAt !== null && (time(row.at) ?? seenAt) >= send.submittedAt &&
+    !row.systemLine && hasReplyContent(row) && send.submittedAt !== null && (time(row.at) ?? seenAt) >= send.submittedAt &&
     send.serverId !== null && (row.replyTo?.id === send.serverId || (turn !== undefined && row.activationId === turn)))
 }
 
@@ -411,26 +413,47 @@ export function answerOf(send, rows, { activations, launches, jobs }) {
   const own = activations.find((one) => one.id === turn)
   if (!own?.ended) return { why: 'its turn has not ended' }
   const shared = all.some(({ row }) => row.author === 'owner' && row.id !== send.serverId && row.activationId === turn)
-  // Work and threads that the turn started and that name no message can be this one's only when the turn is.
-  const started = [
-    ...activations.filter((one) => one.work).map((one) => ({ ...one, message: launches.find((launch) => launch.work === one.id)?.message ?? one.replyTo })),
-    ...jobs
-  ].filter((one) => one.message === send.serverId || (one.message === undefined && one.from === turn))
+  // Check both directions before letting a quote stand alone. A different job may have quoted this message.
+  const conflict = { ambiguous: true, why: 'the work records and reply links conflict' }
+  const work = []
+  for (const one of activations.filter((entry) => entry.work)) {
+    const owners = launches.filter((launch) => launch.work === one.id).map((launch) => launch.message)
+    const messages = [one.replyTo, ...owners].filter(Boolean)
+    if (messages.includes(send.serverId) && messages.some((id) => id !== send.serverId)) return conflict
+    work.push({ ...one, message: messages[0] })
+  }
+  // Unnamed work belongs to this message only when it had the turn to itself.
+  const started = [...work, ...jobs].filter((one) => one.message === send.serverId || (one.message === undefined && one.from === turn))
   if (shared && started.some((one) => one.message === undefined)) return { ambiguous: true, why: 'its turn took other messages too, and started work that names none of them' }
   const pending = launches.some((one) => one.message === send.serverId && (['reserved', 'uncertain'].includes(one.state) ||
     (one.state === 'launched' && (one.kind === 'work' ? !started.some((work) => work.id === one.work) : !jobs.some((job) => job.message === send.serverId)))))
   // A thread's result is told by a turn of its notice.
-  const tellers = activations.filter((one) => started.some((from) => from.id === one.id || one.key?.startsWith(`job:${from.id}:`)))
-  if (pending || [...started, ...tellers].some((one) => !one.ended)) return { why: 'the work it started has not ended' }
+  const sources = new Map(work.map((one) => [one.id, one]))
+  for (const one of activations) {
+    const job = jobs.find((job) => one.key?.startsWith(`job:${job.id}:`))
+    if (job) sources.set(one.id, job)
+  }
+  const tellsResult = (id) => started.includes(sources.get(id))
+  if (pending || started.some((one) => !one.ended) || activations.some((one) => tellsResult(one.id) && !one.ended)) return { why: 'the work it started has not ended' }
 
-  const linked = all.flatMap(({ row, seenAt }) => {
-    if (row.author !== 'bot' || (time(row.at) ?? seenAt) < send.submittedAt) return []
-    if (tellers.some((one) => one.id === row.activationId)) return [{ row, link: 'work' }]
-    // The turn's own line only hands off when it started work.
-    if (row.activationId === turn && started.length) return []
-    if (row.replyTo?.id === send.serverId) return [{ row, link: 'quote' }]
-    return row.activationId === turn && !row.replyTo && !shared ? [{ row, link: 'turn' }] : []
-  })
+  const linked = []
+  for (const { row, seenAt } of all) {
+    if (row.author !== 'bot' || (time(row.at) ?? seenAt) < send.submittedAt) continue
+    const quoted = row.replyTo?.id === send.serverId
+    if (sources.has(row.activationId)) {
+      const ours = tellsResult(row.activationId)
+      if (row.replyTo && quoted !== ours && givesAnswer(row)) return conflict
+      if (ours) linked.push({ row, link: 'work' })
+      continue
+    }
+    if (quoted && (row.kind === 'run_report' || activations.some((one) => one.id === row.activationId && one.key?.startsWith('job:')))) {
+      return { ambiguous: true, why: 'the records for the quoted result are missing' }
+    }
+    // Only a result from that work counts once there was a hand-off.
+    if (started.length) continue
+    if (quoted) linked.push({ row, link: 'quote' })
+    else if (row.activationId === turn && !row.replyTo && !shared) linked.push({ row, link: 'turn' })
+  }
   const answers = linked.filter(({ row }) => givesAnswer(row) && !asksOwner(row))
   if (answers.length === 1) return answers[0]
   if (answers.length) return { ambiguous: true, why: `${answers.length} replies answer it` }
@@ -546,7 +569,7 @@ export function measure({ profileDir, botId, run, conditions, clean, filesBefore
         id: send.id, atMs: send.atMs, submittedMs: at(send.submittedAt), lateMs: send.submittedAt === null ? null : at(send.submittedAt) - Math.max(send.atMs, at(send.target?.foundAt) ?? 0),
         savedAfterMs: send.ackedAt === null ? null : send.ackedAt - send.submittedAt, error: send.error && clean(send.error),
         // How many earlier messages still had no reply when this one went out: 0 throughout means nothing was concurrent.
-        unansweredBefore: send.submittedAt === null ? null : run.sends.slice(0, index).filter((earlier, n) => earlier.submittedAt !== null && !(answers[n][0] <= send.submittedAt)).length,
+        unansweredBefore: send.submittedAt === null ? null : run.sends.filter((earlier, n) => earlier.submission < send.submission && !(answers[n][0] <= send.submittedAt)).length,
         firstReplyMs: answers[index].length ? answers[index][0] - send.submittedAt : null, lastReplyMs: answers[index].length ? answers[index].at(-1) - send.submittedAt : null,
         ...(send.replyToAnswer === undefined ? {} : { target: { answerTo: send.replyToAnswer, replyId: send.target?.replyId ?? null, kind: send.target?.kind ?? null, turn: send.target?.turn ?? null, link: send.target?.link ?? null, foundMs: at(send.target?.foundAt) } }),
         binding: {

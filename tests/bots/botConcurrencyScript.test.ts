@@ -212,6 +212,8 @@ describe('scripts/bot-concurrency.mjs', () => {
     expect(JSON.stringify(report.messages)).not.toMatch(/round|square|logo B/)
     // The unrelated message did not wait: the answer the others needed came after it.
     expect(rivers!.submittedMs).toBeLessThan(pick!.submittedMs!)
+    // At most the first message has gone out. Both follow-ups are still waiting for their targets.
+    expect(rivers!.unansweredBefore).toBeLessThanOrEqual(1)
     expect(rivers!.target).toBeUndefined()
   })
 
@@ -239,6 +241,13 @@ describe('scripts/bot-concurrency.mjs', () => {
       ['an approval', [row('a', { ask: { status: 'open' } })], {}, { why: 'asked something' }],
       ['a reply from before it was sent', [row('a', { at: new Date(1).toISOString() })], {}, { why: 'said nothing' }],
       ['the report of its work', [row('line'), report('a', 'w')], { activations: [turn, work('w')] }, 'a'],
+      ['a work report without its records', [report('a', 'w')], {}, { why: 'missing', ambiguous: true }],
+      ['a thread result without its job', [row('a', { activationId: 'told' })], { activations: [turn, { id: 'told', ended: true, key: 'job:j:told' }] }, { why: 'missing', ambiguous: true }],
+      ['an unrelated quote while a thread result is missing', [row('a', { activationId: 'aside' })], { jobs: [{ id: 'j', message: 'm', from: 't', ended: true }] }, { why: 'said nothing' }],
+      ['the work report quotes a different owner message', [other, { ...report('a', 'w'), replyTo: { id: 'n' } }], { activations: [turn, work('w')] }, { why: 'conflict', ambiguous: true }],
+      ['another request’s work quotes this message', [other, report('a', 'w')], { activations: [turn, work('w', { replyTo: 'n' })] }, { why: 'conflict', ambiguous: true }],
+      ['the launch and the work name different messages', [other, report('a', 'w')], { activations: [turn, work('w')], launches: [{ message: 'n', kind: 'work', state: 'launched', work: 'w' }] }, { why: 'conflict', ambiguous: true }],
+      ['another thread’s result quotes this message', [other, row('a', { activationId: 'told' })], { activations: [turn, { id: 'told', ended: true, key: 'job:j:told' }], jobs: [{ id: 'j', message: 'n', from: 't', ended: true }] }, { why: 'conflict', ambiguous: true }],
       ['only the hand-off line, with the work running', [row('line')], { activations: [turn, work('w', { ended: false })] }, { why: 'work it started has not ended' }],
       ['only the hand-off line, with the work over', [row('line')], { activations: [turn, work('w')] }, { why: 'said nothing' }],
       ['reports of two works', [report('a', 'w'), report('b', 'x')], { activations: [turn, work('w'), work('x')] }, { why: '2 replies', ambiguous: true }],
@@ -315,6 +324,31 @@ describe('scripts/bot-concurrency.mjs', () => {
     }
   })
 
+  it.each([
+    ['replyToAnswer', false],
+    ['replyToAnswer', true],
+    ['replyTo', true]
+  ] as const)('reports a lost %s link as a failure even if the bot answers (dependent message %s)', async (link, dependent) => {
+    const list: Array<Record<string, unknown>> = []
+    const request = async (method: string, params: { text: string }) => {
+      if (method === 'bots.get') return { summary: {} }
+      if (method === 'bots.chat.list') return { messages: [...list] }
+      const message = { id: params.text, author: 'owner', kind: 'text', activationId: params.text }
+      list.push(message, { ...message, id: params.text + '-reply', author: 'bot', text: 'Answer.' })
+      return { message }
+    }
+    const receipts = () => ({ activations: list.filter((row) => row.author === 'owner').map(({ id }) => ({ id, ended: true })), launches: [], jobs: [] })
+    const run = await drive({ request }, BOT, [
+      { id: 'ask', atMs: 0, text: 'ask' },
+      { id: 'pick', atMs: 0, text: 'pick', [link]: 'ask' },
+      ...(dependent ? [{ id: 'edit', atMs: 0, text: 'edit', replyToAnswer: 'pick' }] : [])
+    ], { receipts, pollMs: 1, quietMs: 5, timeoutMs: 3000 })
+    expect(run.sends[1]!.error).toContain('without its link')
+    expect(run.outcome).toBe('quiet_with_unanswered')
+    expect(run.sends[1]!.serverId).toBe('pick')
+    if (dependent) expect(run.sends[2]!.submittedAt).toBeNull()
+  })
+
   it('counts a file reply but leaves a handoff with just an activity chip unanswered', async () => {
     const list: Array<Record<string, unknown>> = []
     const request = async (method: string, params: { text?: string }) => {
@@ -322,6 +356,7 @@ describe('scripts/bot-concurrency.mjs', () => {
       if (method === 'bots.chat.list') return { messages: [...list] }
       const message = { id: 'owner', author: 'owner', kind: 'text', activationId: 'turn', text: params.text }
       list.push(message, { id: 'chip', author: 'bot', kind: 'text', activationId: 'turn', text: '', chips: [{ icon: 'think', text: 'started', highlight: 'Fares' }] })
+      list.push({ id: 'status', author: 'bot', kind: 'text', activationId: 'turn', text: 'Started.', systemLine: true })
       if (params.text === 'file') list.push({ id: 'file', author: 'bot', kind: 'run_report', replyTo: { id: message.id }, text: '', attachments: [{ name: 'fares.csv' }] })
       return { message }
     }
