@@ -159,10 +159,9 @@ export const OWNER_NAME_UNSET_LINE = 'What to call the owner: no name is set.'
 export const OWNER_NAME_INVITATION_LINE = `In this reply only, unless your owner already told you, ask in your own words what they'd like you to call them. Keep it brief and easy to skip. Put that question alone on the last line of your reply, starting with ${OWNER_NAME_QUESTION_MARKER}. Mousse removes the marker and shows that line as its own message, so don't ask it anywhere else.`
 
 /**
- * The format of the packs frozen per activation. One frozen before what bots call the owner changed may name a made-up
- * owner ("The owner is Wobbly Pickle."), so a pack without this version is built again (a waiting run's next turn too).
+ * Earlier packs lack the position of the work list or use an older owner name. Rebuild them before retrying.
  */
-const FROZEN_PACK_VERSION = 2
+const FROZEN_PACK_VERSION = 3
 
 /** Say why a conversation is given its memory again; the blocks as they are now follow. */
 const MEMORY_CHANGED_LINE = 'Your memory changed outside this conversation. It is now as follows, and this copy wins over earlier ones.'
@@ -360,9 +359,14 @@ export function usableToolsSignature(names: readonly string[]): string {
   return createHash('sha256').update(names.join(',')).digest('hex').slice(0, 16)
 }
 
-/** A bot chat turn's pack with chat epochs on: the base of a new epoch (`fresh`), or the delta of a running one. */
-export interface BotChatContext {
+interface ChatText {
   text: string
+  /** The work line in the rendered pack, including its leading newline. Empty when the last turn already said nothing runs. */
+  workSlot?: { start: number; end: number; budget: number }
+}
+
+/** A bot chat turn's pack with chat epochs on: the base of a new epoch (`fresh`), or the delta of a running one. */
+export interface BotChatContext extends ChatText {
   /** The turn starts a new epoch: its context is cleared first and the pack is the base. */
   fresh: boolean
   epochId: string
@@ -563,7 +567,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    * `chat`: the front desk's, which also lists the work that goes on and the reminders (a run is one of that work).
    * `cut`: the keys of facts the budget left out, which are not gone. `shown`: the jobs the work view names.
    */
-  const situationFacts = (botId: string, chat: boolean, extra: string[], activationId?: string, work?: BotChatWork): { facts: SituationFact[]; cut: Set<string>; shown: Set<string> } => {
+  const situationFacts = (botId: string, chat: boolean, extra: string[], activationId?: string, work?: BotChatWork): { facts: SituationFact[]; cut: Set<string>; shown: Set<string>; room: number } => {
     const now = store.clock()
     const facts = options.situation?.(botId, activationId) ?? {}
     const tz = zone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -622,7 +626,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     return {
       facts: [...lines.slice(0, kept), ...going, ...open, ...slots, ...offered, ...extra.map((text): SituationFact => ({ key: 'extra', text, always: true })), ...index],
       cut: new Set(lines.slice(kept).map((fact) => fact.key)),
-      shown: view?.shown ?? new Set()
+      room, shown: view?.shown ?? new Set()
     }
   }
 
@@ -630,14 +634,14 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    * A running epoch's situation: only the facts that changed since the conversation last read them (`held`, by key),
    * with the time; a fact that is gone says so. Returns the text and what the conversation holds after it.
    */
-  const situationUpdate = (botId: string, extra: string[], held: Record<string, string>, activationId?: string, work?: BotChatWork): { text: string; held: Record<string, string>; shown: Set<string> } => {
-    const { facts, cut: left, shown: named } = situationFacts(botId, true, extra, activationId, work)
+  const situationUpdate = (botId: string, extra: string[], held: Record<string, string>, activationId?: string, work?: BotChatWork): { facts: SituationFact[]; held: Record<string, string>; shown: Set<string>; room: number } => {
+    const { facts, cut: left, shown: named, room } = situationFacts(botId, true, extra, activationId, work)
     const { groups, next } = heldFacts(facts)
     // A fact the budget left out is not gone: the conversation still holds what it last read of it.
     for (const key of left) if (next[key] === undefined && held[key] !== undefined) next[key] = held[key]
-    const shown = groups.filter((group) => group.always || group.everyTurn || held[group.key] !== next[group.key]).map((group) => group.text)
+    const shown = groups.filter((group) => group.always || group.everyTurn || held[group.key] !== next[group.key])
     const gone = Object.keys(held).filter((key) => next[key] === undefined && SITUATION_GONE[key]).map((key) => SITUATION_GONE[key]!)
-    return { text: `${SITUATION_UPDATE_HEADING}\n${[...shown, ...gone].join('\n')}`, held: next, shown: named }
+    return { facts: [...shown, ...gone.map((text) => ({ key: 'gone', text }))], held: next, shown: named, room }
   }
 
   /**
@@ -660,22 +664,42 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     return changelogBlock(visibleChanges().filter(entry => entry.id > (seen ?? 0)).slice(-BOT_CHANGELOG_PACK_ENTRIES), chat)
   }
 
-  /** Every pack is wrapped here, so no part of one says a password the bot's memory keeps, wherever its words came from. */
+  /** Work packs and standalone updates. Chat also records where to refresh the work list. */
   const wrap = (botId: string, blocks: string[]) => store.hideSecrets(botId, [BOT_MEMORY_WRAPPER_OPEN, ...blocks.filter(Boolean), BOT_MEMORY_WRAPPER_CLOSE].join('\n\n'))
+
+  // Keep the work line last in the situation. Its position comes from rendering, never from scanning quoted history.
+  const chatText = (botId: string, blocks: string[], heading: string, facts: SituationFact[], room: number, told: string): ChatText => {
+    const present = [heading, ...facts.filter((fact) => fact.key !== 'work').map((fact) => fact.text)].join('\n')
+    const hide = store.hiding(botId)
+    const prefix = hide([BOT_MEMORY_WRAPPER_OPEN, ...blocks.filter(Boolean), present].join('\n\n'))
+    const work = facts.find((fact) => fact.key === 'work')
+    const line = work ? '\n' + hide(work.text) : ''
+    const text = [prefix + line, BOT_MEMORY_WRAPPER_CLOSE, told].filter(Boolean).join('\n\n')
+    return { text, workSlot: { start: prefix.length, end: prefix.length + line.length, budget: room } }
+  }
+
+  // A continuation must retain any reports the epoch has already counted as delivered.
+  const refreshWork = (botId: string, activationId: string, pack: ChatText, work?: BotChatWork): string => {
+    if (!work || !pack.workSlot) return pack.text
+    const { start, end, budget } = pack.workSlot
+    const own = options.situation?.(botId, activationId).work ?? []
+    const view = workView(own, work, budget, (at) => agoLabel(at, store.clock()))
+    return pack.text.slice(0, start) + '\n' + store.hideSecrets(botId, view.text) + pack.text.slice(end)
+  }
 
   /** A pack built once per activation: the frozen text, or `build`'s, frozen now. One that may hold an entry whose end date passed is built again. */
   // `compact`: the pack is a compact turn's; one frozen for the other profile (a retry on another connection) is built again.
-  const frozen = (botId: string, activationId: string, build: () => string, compact = false): string => {
+  const frozen = (botId: string, activationId: string, build: () => ChatText, compact = false, work?: BotChatWork): string => {
     const key = `pack:${activationId}`
-    const saved = store.getState<{ text: string; v?: number; at: string; compact?: true }>(botId, key)
-    if (saved?.text && saved.v === FROZEN_PACK_VERSION && (saved.compact === true) === compact && !store.expiredSince(botId, saved.at)) return saved.text
+    const saved = store.getState<ChatText & { v?: number; at: string; compact?: true }>(botId, key)
+    if (saved?.text && saved.v === FROZEN_PACK_VERSION && (saved.compact === true) === compact && !store.expiredSince(botId, saved.at)) return refreshWork(botId, activationId, saved, work)
     const at = store.now()
-    const text = build()
+    const pack = build()
     store.write(() => {
-      store.setState(botId, key, { text, v: FROZEN_PACK_VERSION, at, ...(compact ? { compact: true as const } : {}) })
+      store.setState(botId, key, { ...pack, v: FROZEN_PACK_VERSION, at, ...(compact ? { compact: true as const } : {}) })
       store.pruneState(botId, 'pack:', 16)
     })
-    return text
+    return pack.text
   }
 
   /**
@@ -737,8 +761,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    * `epoch`: the base of a chat epoch, which says that later turns' updates win; `held` is told which situation facts it
    * holds, so later turns send only the ones that change; `inFlightOut` which rows it left out for another turn.
    */
-  const chatPack = (botId: string, activationId: string, epoch = false, held?: (facts: Record<string, string>) => void, compact = false, inFlightOut?: (seqs: number[]) => void, work?: BotChatWork): string => {
-    if (options.scopedTurn?.(botId, activationId)) return GROUP_TURN_PACK
+  const chatPack = (botId: string, activationId: string, epoch = false, held?: (facts: Record<string, string>) => void, compact = false, inFlightOut?: (seqs: number[]) => void, work?: BotChatWork): ChatText => {
+    if (options.scopedTurn?.(botId, activationId)) return { text: GROUP_TURN_PACK }
     if (!epoch) moveWindow(botId)
     const { core, runNotes } = memoryBlocks(botId)
     const chat = summary(botId)
@@ -749,10 +773,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const { extra, told } = carried(botId, activationId, !rows.length && !chat && !store.active(botId).length)
     const base = compact ? BOT_LOCAL_MEMORY_PROTOCOL : BOT_MEMORY_PROTOCOL
     const protocol = epoch ? `${base}\n${BOT_EPOCH_PROTOCOL_LINE}` : base
-    const { facts } = situationFacts(botId, true, extra, activationId, work)
+    const { facts, room } = situationFacts(botId, true, extra, activationId, work)
     held?.(heldFacts(facts).next)
-    const present = `Situation:\n${facts.map((fact) => fact.text).join('\n')}`
-    return [wrap(botId, [protocol, core, runNotes, summary(botId)?.text ?? '', window, ledger(botId).text, itemsBase(botId), present]), told].filter(Boolean).join('\n\n')
+    return chatText(botId, [protocol, core, runNotes, chat?.text ?? '', window, ledger(botId).text, itemsBase(botId)], 'Situation:', facts, room, told)
   }
 
   // -- Chat epochs (docs/plans/bot-context.md §14) ------------------------------------------------
@@ -769,7 +792,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    * change was made outside the conversation (the owner's edits, a run's notes; a save the chat made is in the
    * conversation as its tool result) or an entry's end date passed, and the present: the situation, reactions, wishes and changes.
    */
-  const chatDelta = (botId: string, activationId: string, epoch: BotChatEpoch, work?: BotChatWork): { text: string; epoch: BotChatEpoch } => {
+  const chatDelta = (botId: string, activationId: string, epoch: BotChatEpoch, work?: BotChatWork): ChatText & { epoch: BotChatEpoch } => {
     const ran = new Set(epoch.ran)
     const notOurs = (row: BotJournalRow) => !row.activationId || (!ran.has(row.activationId) && row.activationId !== activationId)
     const nextSeq = epoch.deliveredSeq + 1
@@ -802,9 +825,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // The items the conversation does not hold as they are now: its own item_save calls are in it as their results.
     const items = itemsChanged(botId, epoch.itemsRev ?? 0, (item) => item.activationId !== undefined && (ran.has(item.activationId) || item.activationId === activationId), new Set(jobs.jobs.map((job) => job.threadId)))
     if (items) blocks.push(items)
-    const text = [wrap(botId, [...blocks, present.text]), told].filter(Boolean).join('\n\n')
+    const pack = chatText(botId, blocks, SITUATION_UPDATE_HEADING, present.facts, present.room, told)
     return {
-      text,
+      ...pack,
       epoch: {
         ...epoch,
         situation: present.held,
@@ -814,7 +837,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
         ran: [...epoch.ran.filter((id) => id !== activationId), activationId].slice(-EPOCH_RAN_KEEP),
         outsideMemory: signature,
         memoryAt,
-        addedTokens: epoch.addedTokens + estimateTokens(text),
+        addedTokens: epoch.addedTokens + estimateTokens(pack.text),
         ...((jobs.through ?? epoch.jobsAt) ? { jobsAt: jobs.through ?? epoch.jobsAt } : {}),
         itemsRev: botItemsRev(store, botId)
       }
@@ -1019,23 +1042,23 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
 
   const freezeChat = (input: Pick<BotChatContextInput, 'botId' | 'activationId' | 'compact'>, result: BotChatContext, at: string, baseLength?: number): BotChatContext => {
     store.write(() => {
-      store.setState(input.botId, `pack:${input.activationId}`, { text: result.text, epochId: result.epochId, fresh: result.fresh, v: FROZEN_PACK_VERSION, at, baseLength, ...(input.compact ? { compact: true as const } : {}) })
+      store.setState(input.botId, `pack:${input.activationId}`, { text: result.text, workSlot: result.workSlot, epochId: result.epochId, fresh: result.fresh, v: FROZEN_PACK_VERSION, at, baseLength, ...(input.compact ? { compact: true as const } : {}) })
       store.pruneState(input.botId, 'pack:', 16)
     })
     return result
   }
 
   /** The base of a conversation that starts now, and the epoch (`id`) whose later turns add to it. */
-  const chatBase = (input: Omit<BotChatContextInput, 'start' | 'keep'>, id: string, windowStart: number): { text: string; epoch: BotChatEpoch } => {
+  const chatBase = (input: Omit<BotChatContextInput, 'start' | 'keep'>, id: string, windowStart: number): ChatText & { epoch: BotChatEpoch } => {
     const { botId, activationId } = input
     const through = options.jobs?.(botId, 1)[0]?.updatedAt
     const itemsRev = botItemsRev(store, botId)
     const memoryAt = store.now()
     let situationHeld: Record<string, string> = {}
     let inFlight: number[] = []
-    const text = chatPack(botId, activationId, true, (facts) => { situationHeld = facts }, input.compact === true, (seqs) => { inFlight = seqs }, input.work)
+    const pack = chatPack(botId, activationId, true, (facts) => { situationHeld = facts }, input.compact === true, (seqs) => { inFlight = seqs }, input.work)
     return {
-      text,
+      ...pack,
       epoch: {
         id,
         startedAt: new Date(store.now()).toISOString(),
@@ -1071,13 +1094,13 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const at = store.now()
     const current = epochOf(botId, input.side)
     if (!current || current.ended)
-      return freezeChat(input, { text: chatPack(botId, activationId, false, undefined, input.compact === true, undefined, input.work), fresh: false, epochId: current?.id ?? activationId }, at)
+      return freezeChat(input, { ...chatPack(botId, activationId, false, undefined, input.compact === true, undefined, input.work), fresh: false, epochId: current?.id ?? activationId }, at)
     adoptPending(botId)
     foldWindow(botId, BOT_CHAT_FOLD_TAIL_TOKENS, BOT_CHAT_FOLD_TAIL_TOKENS)
-    const { text, epoch } = chatBase(input, current.id, store.getState<number>(botId, 'window_start_seq') ?? 0)
+    const { epoch, ...pack } = chatBase(input, current.id, store.getState<number>(botId, 'window_start_seq') ?? 0)
     // The turn that replaces a conversation always lists the tools again, so what was held still is.
     store.write(() => store.setState(botId, chatEpochKey(input.side), { ...epoch, ...(current.tools ? { tools: current.tools } : {}) }))
-    return freezeChat(input, { text, fresh: false, epochId: epoch.id }, at)
+    return freezeChat(input, { ...pack, fresh: false, epochId: epoch.id }, at)
   }
 
   /**
@@ -1105,13 +1128,14 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       return { text: GROUP_TURN_PACK, fresh: true, epochId: `g:${activationId}` }
     }
     const key = `pack:${activationId}`
-    const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean; v?: number; at: string; baseLength?: number; compact?: true }>(botId, key)
-    // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds. One frozen
+    const saved = store.getState<ChatText & { epochId?: string; fresh?: boolean; v?: number; at: string; baseLength?: number; compact?: true }>(botId, key)
+    // A continuation keeps the frozen history, refreshing the work list and any expired memory. One frozen
     // in an older format is built again: a running epoch's update then says what changed (the owner line among it).
     // One frozen for the other prompt profile (a retry on another connection) is built again, with its memory protocol.
     if (saved?.text && saved.epochId && saved.v === FROZEN_PACK_VERSION && (saved.compact === true) === (input.compact === true)) {
-      const kept: BotChatContext = { text: saved.text, fresh: saved.fresh === true, epochId: saved.epochId }
-      return store.expiredSince(botId, saved.at) ? withMemoryNow(input, kept, saved.baseLength) : kept
+      const kept: BotChatContext = { text: saved.text, workSlot: saved.workSlot, fresh: saved.fresh === true, epochId: saved.epochId }
+      const pack = store.expiredSince(botId, saved.at) ? withMemoryNow(input, kept, saved.baseLength) : kept
+      return { ...pack, text: refreshWork(botId, activationId, pack, input.work) }
     }
     // A reply whose promises were not read yet (the daemon stopped right after it posted) is read before the list is shown.
     readPromises(botId, activationId)
@@ -1131,12 +1155,12 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const delta = (epoch: BotChatEpoch): BotChatContext => {
       const next = chatDelta(botId, activationId, epoch, input.work)
       store.write(() => store.setState(botId, epochKey, next.epoch))
-      return freeze({ text: next.text, fresh: false, epochId: epoch.id })
+      return freeze({ text: next.text, workSlot: next.workSlot, fresh: false, epochId: epoch.id })
     }
     // A continuation never starts an epoch (its thread is not cleared): it reads what is new on the running one, or,
     // when that one ended meanwhile, the whole pack, as before epochs.
     // An epoch of the other prompt profile is not continued: its base holds the other memory protocol.
-    if (!input.start) return current && !current.ended && (current.compact === true) === (input.compact === true) ? delta(current) : freeze({ text: chatPack(botId, activationId, false, undefined, input.compact === true, undefined, input.work), fresh: false, epochId: current?.id ?? activationId })
+    if (!input.start) return current && !current.ended && (current.compact === true) === (input.compact === true) ? delta(current) : freeze({ ...chatPack(botId, activationId, false, undefined, input.compact === true, undefined, input.work), fresh: false, epochId: current?.id ?? activationId })
     const verdict = older?.fresh ? 'reload' : input.keep(current, digestState(botId))
     if (current && (!verdict || verdict === 'prepare')) {
       // Near the fold point the digest of the coming fold is written in the background, so it is ready when the epoch folds.
@@ -1157,10 +1181,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const cut = current?.windowStart === undefined || windowStart > current.windowStart
     if ((!digest || more) && undigested(botId) >= BOT_CHAT_DIGEST.minimum) requestDigest(botId, input.selection)
     rebuildStale(botId, input.selection)
-    const { text, epoch } = chatBase(input, `e:${activationId}`, windowStart)
+    const { epoch, ...pack } = chatBase(input, `e:${activationId}`, windowStart)
     store.write(() => store.setState(botId, epochKey, epoch))
     const folded = reason === 'full' && cut ? { folded: { digest } } : {}
-    return { ...freeze({ text, fresh: true, epochId: epoch.id, reason }), ...folded }
+    return { ...freeze({ ...pack, fresh: true, epochId: epoch.id, reason }), ...folded }
   }
 
   /**
@@ -1262,7 +1286,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     moveWindow,
     chatContext: async (input) => guarded(() => chatContext(input)),
     // The plain pack: its window folds first, so it is no larger than a turn without epochs reads (the epoch ends anyway).
-    chatPackNow: ({ botId, activationId, work, compact }) => guarded(() => chatPack(botId, activationId, false, undefined, compact === true, undefined, work)),
+    chatPackNow: ({ botId, activationId, work, compact }) => guarded(() => chatPack(botId, activationId, false, undefined, compact === true, undefined, work).text),
     chatWorkNow: ({ botId, activationId, work }) => guarded(() => options.scopedTurn?.(botId, activationId) ? ''
       : wrap(botId, [workView(options.situation?.(botId, activationId).work ?? [], work, WORK_VIEW_TOKENS, (at) => agoLabel(at, store.clock())).text])),
     chatReplaced: (input) => guarded(() => chatReplaced(input)),
@@ -1273,8 +1297,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       // As `chatContext` does: a reply not read yet is read before the list is shown, on runtimes without chat epochs too.
       readPromises(botId, activationId)
       return chatPack(botId, activationId, false, undefined, compact === true, undefined, work)
-    }, compact === true)),
-    runPreamble: async ({ botId, activationId, scheduleId, compact }) => guarded(() => frozen(botId, activationId, () => runPack(botId, activationId, scheduleId, compact === true), compact === true)),
+    }, compact === true, work)),
+    runPreamble: async ({ botId, activationId, scheduleId, compact }) => guarded(() => frozen(botId, activationId, () => ({ text: runPack(botId, activationId, scheduleId, compact === true) }), compact === true)),
     runPackNow: ({ botId, activationId, scheduleId, compact }) => guarded(() => runPack(botId, activationId, scheduleId, compact === true)),
     afterReply: (e) => readPromises(e.botId, e.activationId),
     afterDispatch: async (e) => {

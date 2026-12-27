@@ -286,18 +286,26 @@ describe('the chat knows the work that goes on whenever the owner writes', () =>
     expect(views(again)).toHaveLength(1)
   })
 
-  it('a message the runtime could not take, answered when the turn goes on, has the work as it stands then', async () => {
-    realPacks(true)
+  it.each([true, false])('a deferred message gets one current list of work, including after session loss (resumes %s)', async (resumes) => {
+    realPacks(resumes)
     const ids = await busy()
     // The owner replies to the tax letter's own message; their words name nothing.
     const report = f.bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Shall I sign as you?', activationId: ids['Tax letter']!, lane: 'run' })
     const turn = await chat('How are you?', 'm2')
     expect(views(turn.prepared.preamble)[0]).not.toContain('Tax letter')
+    expect(views(turn.prepared.preamble)[0]).toContain('Book club list')
+    await f.bots.service.workStop(botId, ids['Book club list']!, 'local')
     await says('Yes, that one.', 'm3', report.id)
     await finish(f, turn.payload, 'completed', { text: 'Fine.' })
     const next = await start(f, turn.activation.id, 2)
     expect(next.prepared.prompt).toContain('Yes, that one.')
-    expect(views(next.prepared.prompt)).toEqual([expect.stringContaining(`"Tax letter" (${ids['Tax letter']},`)])
+    const check = (preamble?: string) => {
+      const lines = [...views(preamble), ...views(next.prepared.prompt)]
+      expect(lines).toEqual([expect.stringContaining(`"Tax letter" (${ids['Tax letter']},`)])
+      expect(lines[0]).not.toContain('Book club list')
+    }
+    check(next.prepared.preamble)
+    if (resumes) check(next.prepared.replaced!().preamble)
     // Read as the turn starts and not kept with it.
     expect(views(f.store.dispatch(turn.activation.id, 2)!.prompt.text)).toEqual([])
   })

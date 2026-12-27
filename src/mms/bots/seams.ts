@@ -447,8 +447,7 @@ export interface BotContextProvider {
    */
   chatPackNow?(input: { botId: string; activationId: string; work?: BotChatWork; compact?: true }): string
   /**
-   * The work that goes on, read now, for a chat turn whose pack was built earlier: a message that joins it, or a turn
-   * that goes on. Empty for a turn that sees none of the owner's chat (a Group mention's).
+   * The current work list for a message joining a live turn. Empty on Group turns.
    */
   chatWorkNow?(input: { botId: string; activationId: string; work: BotChatWork }): string
   /**

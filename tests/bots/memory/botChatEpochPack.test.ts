@@ -446,7 +446,11 @@ describe('a saved note whose end date passes while the chat goes on', () => {
   })
 
   it('a retry across two end dates keeps the work report and only the latest memory update', async () => {
-    const { fx, turn, settle } = setup()
+    const { fx, packs, turn, settle } = setup()
+    const retryWith = (jobs: BotJob[]) => packs.chatContext({
+      botId: 'ada', activationId: 'a2', start: false, selection: SEL, keep: () => undefined,
+      work: { jobs, words: '', replyTo: [], related: [], touched: {} }
+    })
     fx.store.save('ada', diet())
     fx.store.save('ada', { ...diet(), text: FRIDAY, expiresAt: until(2 * DAY) })
     await turn('a1')
@@ -454,13 +458,17 @@ describe('a saved note whose end date passes while the chat goes on', () => {
     fx.message({ botId: 'ada', id: 'r1', author: 'bot', kind: 'run_report', text: 'The flat is booked.', activationId: 'w1' })
     expect(core((await turn('a2')).text)).toEqual([])
     later(fx, DAY)
-    expect(core((await turn('a2')).text)[0]).toContain(FRIDAY)
+    const middle = await retryWith([{ id: 'job1', botId: 'ada', activationId: 'a1', threadId: 't1', title: 'Check the route', request: 'Map', askedBy: 'owner', state: 'running', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString() }])
+    expect(core(middle.text)[0]).toContain(FRIDAY)
+    expect(middle.text).toContain('Check the route')
     later(fx, DAY)
-    const retry = await turn('a2')
+    const retry = await retryWith([])
+    expect(retry.text).not.toContain('Check the route')
+    expect(retry.text).toContain('nothing running')
     expect(retry.text).toContain('The flat is booked.')
     expect(core(retry.text)).toHaveLength(1)
     expect(retry.text).not.toContain(FRIDAY)
-    expect((await turn('a2')).text).toBe(retry.text)
+    expect((await retryWith([])).text).toBe(retry.text)
   })
 
   it('without chat epochs, a pack built before the date is built again', async () => {

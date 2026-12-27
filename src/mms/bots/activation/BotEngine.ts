@@ -11812,13 +11812,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * A dispatch's prompt as the runtime takes it now: in a chat turn's first one, a message from the owner's own bot
    * (the turn's own, or one it took in) whose mark no longer holds (`ownerBotOf`, read now) reads as the plain message
-   * it was queued with, never with the owner's framing it was written with. A chat turn that goes on (with messages that
-   * waited for it, after a restart, an answer) keeps its first pack, so the work that goes on is read again beside it.
+   * it was queued with, never with the owner's framing it was written with. The pack refreshes its work list on continuations.
    */
   private promptNow(row: BotActivationRow, dispatch: BotDispatchRow): string {
     let text = dispatch.prompt.text
-    if (row.lane !== 'chat') return text
-    if (dispatch.n !== 1) return [text, this.chatWorkNow(row)].filter(Boolean).join('\n\n')
+    if (row.lane !== 'chat' || dispatch.n !== 1) return text
     for (const id of [row.id, ...(dispatch.prompt.merged ?? [])]) {
       const turn = this.store.activation(id)
       const mark = turn?.trigger.kind === 'manual' ? turn.trigger.ownerBot : undefined
