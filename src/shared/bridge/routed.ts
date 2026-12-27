@@ -10,6 +10,7 @@
  * sends only the keys the owner's version knows, and `tests/net/bridge/routed/table.test.ts` fails
  * when the keys of a version change.
  */
+import { GROUP_PERMISSION_METHODS } from '../groupPermissions'
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
 import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_SENT_FILES_KEY, ROUTED_SENT_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
@@ -1704,7 +1705,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'Group history, invites, join requests, channel and permission edits, and joins go through the profile’s own Groups client on the computer itself; only a local connection may call them.'
   },
   {
-    methods: ['groups.capabilities', 'groups.features', 'groups.audience'],
+    methods: ['groups.capabilities', ...GROUP_PERMISSION_METHODS],
     reason: 'A local window asks what the profile’s own Groups client on its computer offers; only a local connection may call it.'
   },
   {
