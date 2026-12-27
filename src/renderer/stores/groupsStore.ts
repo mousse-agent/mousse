@@ -75,6 +75,8 @@ export function offers(
   const hosted = state.groups.find((g) => g.groupId === groupId)?.hosted
   // Leaving and deleting exist only where a client advertises them, never by default.
   if (method === 'groups.leave' || method === 'groups.delete') return !!state.edits?.has(method)
+  // A bot can be taken out of a Group on Mousse Plus too, where the client says it can. No other edit there.
+  if (hosted && method === 'groups.bots') return !!state.edits?.has(method)
   return method === 'groups.invite' || (!hosted && allows(state.edits, method))
 }
 const panelMethods: Partial<Record<NonNullable<Panel>, EditMethod>> = {

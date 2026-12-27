@@ -15,6 +15,7 @@ import { BotFace } from '../bots/face/BotFace'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { parseWireBotLook } from './groupBotLooks'
+import { sameNames } from './sameNames'
 
 export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: boolean; look?: BotLook }) {
   if (bot && look) {
@@ -33,21 +34,25 @@ export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: 
   )
 }
 
-type Choice = { id: string; name: string; detail?: string; look?: BotLook; inactive?: boolean }
+type Choice = { id: string; name: string; detail?: string; /** Tells two of one name apart. */ mark?: string; look?: BotLook; inactive?: boolean }
 
-function Picker({
+export function Picker({
   title,
+  heading = title,
   items,
   chosen,
   onChange,
   locked,
+  max = Infinity,
   disabled
 }: {
   title: 'People' | 'Bots'
+  heading?: string
   items: Choice[]
   chosen: string[]
   onChange: (ids: string[]) => void
   locked?: string
+  max?: number
   disabled: boolean
 }) {
   const [query, setQuery] = useState('')
@@ -57,7 +62,7 @@ function Picker({
   return (
     <section className="group-picker">
       <h4>
-        {title}
+        {heading}
         <small>
           {chosen.length} of {items.length}
         </small>
@@ -83,17 +88,17 @@ function Picker({
           )}
         </div>
       )}
-      {filtered.map(({ id, name, detail, look, inactive }) => (
+      {filtered.map(({ id, name, detail, mark, look, inactive }) => (
         <SettingsRow
           key={id}
           className={inactive ? 'is-inactive' : undefined}
           title={name + (id === locked ? ' (you)' : '')}
           leading={<RosterAvatar name={name} bot={title === 'Bots'} look={look} />}
-          description={detail}
+          description={mark ? <span className="group-mark">ID {mark}</span> : detail}
           control={
             <Switch
-              label={name}
-              disabled={disabled || id === locked}
+              label={mark ? `${name}, ID ${mark}` : name}
+              disabled={disabled || id === locked || (chosen.length >= max && !chosen.includes(id))}
               checked={chosen.includes(id)}
               onChange={(include) =>
                 onChange(include ? [...chosen, id] : chosen.filter((current) => current !== id))
@@ -230,6 +235,9 @@ export function ManageGroup({ view }: { view: GroupView }) {
   const canRetain = offers(state, 'groups.policy.set', group.groupId)
   const canModerate = offers(state, 'groups.moderate', group.groupId)
   const bots = offers(state, 'groups.bots', group.groupId) ? removableBots(group) : []
+  const marks = sameNames(bots.map((b) => ({ id: b.botId, name: b.name })))
+  const called = (b: { botId: string; name: string }) =>
+    marks.has(b.botId) ? `${b.name}, ID ${marks.get(b.botId)}` : b.name
   const [name, setName] = useState(group.name)
   const [days, setDays] = useState(String(group.retentionDays))
   const [confirm, setConfirm] = useState(false)
@@ -270,7 +278,7 @@ export function ManageGroup({ view }: { view: GroupView }) {
         }
       >
         <p role="alert">
-          Remove {person?.name ?? bot?.name} from {group.name} and all its channels?
+          Remove {person?.name ?? (bot && called(bot))} from {group.name} and all its channels?
         </p>
         {!!affected.length && <p>This also disables {affected.map((b) => b.name).join(', ')}.</p>}
         {error && <p role="alert">{error}</p>}
@@ -365,10 +373,12 @@ export function ManageGroup({ view }: { view: GroupView }) {
                   className={b.inactive ? 'is-inactive' : undefined}
                   title={b.name}
                   leading={<RosterAvatar name={b.name} bot look={parseWireBotLook(b.look)} />}
-                  description={b.inactive ? 'Inactive' : undefined}
+                  description={
+                    b.inactive ? 'Inactive' : marks.has(b.botId) ? <span className="group-mark">ID {marks.get(b.botId)}</span> : undefined
+                  }
                   control={
                     <Switch
-                      label={b.name}
+                      label={called(b)}
                       checked
                       disabled={changesPending}
                       onChange={() => setRemoval({ kind: 'bot.remove', botId: b.botId })}

@@ -8559,13 +8559,27 @@ it.each([
 it.each([
   ['the answer cannot be read back', REMOVES.filter((m) => m !== 'groups.commands.status'), []],
   ['the client offers no removal', REMOVES.filter((m) => m !== 'groups.bots.remove'), []],
-  ['Mousse Plus hosts the Group', REMOVES, ['atlas']]
+  ['a hosted Group\'s client offers no removal', REMOVES.filter((m) => m !== 'groups.bots.remove'), ['atlas']]
 ])('offers no bot removal when %s', async (_why, capabilities, hosted) => {
   botRemovals('owner', capabilities, hosted)
   await groupInfo()
   expect(info()).toContain('Build')
   expect(find('Manage Group')).toBeUndefined()
   expect(find('Withdraw Pip')).toBeUndefined()
+})
+
+it('takes a bot out of a Group on Mousse Plus, and offers no other edit there', async () => {
+  const { remove } = botRemovals('owner', [...REMOVES, 'groups.retention', 'groups.permissions'], ['atlas'])
+  await groupInfo()
+  expect(find('Withdraw Pip')).toBeUndefined()
+  await click('Manage Group')
+  expect(dialog()!.querySelectorAll('input')).toHaveLength(0)
+  expect([...dialog()!.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute('aria-label'))).toEqual(['Build', 'Notes'])
+  await click('Build')
+  await click('Remove from Group')
+  await settle()
+  expect(remove).toHaveBeenCalledOnce()
+  expect(info()).not.toContain('Build')
 })
 
 it('reads a lost removal back instead of sending it again', async () => {

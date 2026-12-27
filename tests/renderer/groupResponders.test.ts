@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+/**
+ * Setting up a Group bot from Channel info, as a person does it. Inputs: who may add one (role, channel, posting rule,
+ * an older service), two people of one name, an answer that was lost, a Group that changed, another account signing in,
+ * a bot that is connecting, ready or paused, and bots that are not this computer's to change.
+ */
+import { createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { atlas } from '../fixtures/groups/atlas'
+import { responders } from '../fixtures/groups/responders'
+import { act } from './testAct'
+
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+const { GroupWorkspace } = await import('../../src/renderer/components/groups/GroupWorkspace')
+const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+let host: HTMLElement, root: Root, api: ReturnType<typeof atlas>, service: ReturnType<typeof responders>
+let profile = 0
+const before = (window as { mousse?: unknown }).mousse
+
+const named = (label: string) => (el: Element) => (el.getAttribute('aria-label') ?? el.textContent?.trim()) === label
+const find = (label: string) => [...document.body.querySelectorAll('button')].find(named(label))
+const click = async (label: string) => {
+  const target = find(label)
+  if (!target) throw new Error('Missing control ' + label)
+  await act(async () => target.click())
+  await settle()
+}
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+const field = (label: string) =>
+  document.body.querySelector<HTMLInputElement | HTMLTextAreaElement>(`:is(input, textarea)[aria-label="${label}"]`)
+const type = async (label: string, value: string) => {
+  const input = field(label)!
+  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(proto.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+const pick = async (label: string) => {
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Model"]')!.click())
+  const option = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent === label)!
+  await act(async () => option.click())
+}
+const dialog = () => document.body.querySelector('[role="dialog"]')
+const info = () => document.body.querySelector('aside')!.textContent ?? ''
+async function open(channelId = 'general') {
+  await act(async () => {
+    const id = 'profile-' + ++profile
+    useGroupsStore.getState().activate(id)
+    await useGroupsStore.getState().connect(id, api)
+    await useGroupsStore.getState().open('atlas', channelId, 'channel')
+    root.render(createElement(GroupWorkspace))
+  })
+  await settle()
+}
+
+beforeEach(() => {
+  api = atlas()
+  service = responders(api)
+  ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: service.request } }
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  useGroupsStore.getState().activate(null)
+  ;(window as { mousse?: unknown }).mousse = before
+})
+
+it('adds a bot to the channel for its owner and the one Sam that was chosen', async () => {
+  api.group.members.push({ memberId: 'sam-two', name: 'sam', role: 'member' }, { memberId: 'sam-one', name: 'Sam', role: 'member' })
+  await open()
+  await click('Add bot')
+  expect(find('Mina')!.getAttribute('aria-checked')).toBe('true')
+  expect(find('Mina')!.disabled).toBe(true)
+  const revision = api.group.revision
+  await type('Bot name', '  Helper ')
+  await pick('GPT mini')
+  expect(dialog()!.textContent).toContain('go to GPT mini')
+  await type('Instructions', 'Be brief.')
+  await click('sam, ID sam-tw')
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await settle()
+  expect(service.state.saves).toEqual([
+    {
+      groupId: 'atlas', channelId: 'general', memberId: 'mina', account: 'account-mina',
+      opId: expect.stringMatching(/^[0-9a-f]{32}$/), expectedRevision: revision,
+      name: 'Helper', instanceId: 'openai', model: 'mini', instructions: 'Be brief.', allowed: ['mina', 'sam-two']
+    }
+  ])
+  expect(dialog()).toBeNull()
+  expect(info()).toContain('Connecting…')
+  service.state.bots.get('general')![0].state = 'ready'
+  api.group.revision = String(BigInt(api.group.revision) + 1n)
+  await act(async () => useGroupsStore.getState().reread())
+  await settle()
+  expect(info()).toContain('Ready')
+})
+
+it('finishes a save whose answer was lost with the same request, also after the dialog was closed', async () => {
+  await open()
+  await click('Add bot')
+  await type('Bot name', 'Helper')
+  await pick('Claude Sonnet')
+  service.state.loseAnswer = true
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await settle()
+  expect(dialog()!.textContent).toContain('Can’t confirm yet')
+  await click('Close')
+  await click('Add bot')
+  expect(field('Bot name')!.value).toBe('Helper')
+  expect(field('Bot name')!.disabled).toBe(true)
+  await click('Try again')
+  expect(dialog()).toBeNull()
+  expect(service.state.saves).toHaveLength(2)
+  expect(service.state.saves[1]).toEqual(service.state.saves[0])
+  expect(service.state.bots.get('general')).toHaveLength(1)
+  // That one is finished: the next is a new bot.
+  await click('Add bot')
+  expect(field('Bot name')!.value).toBe('')
+})
+
+it('keeps what was written when the Group changed, and saves it for the new revision', async () => {
+  await open()
+  await click('Add bot')
+  await type('Bot name', 'Helper')
+  await pick('Claude Sonnet')
+  api.group.revision = String(BigInt(api.group.revision) + 1n)
+  const submit = () => act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await submit()
+  await settle()
+  expect(dialog()!.querySelector('[role="alert"]')!.textContent).toContain('This Group changed')
+  await submit()
+  await settle()
+  expect(dialog()).toBeNull()
+  const [first, second] = service.state.saves
+  expect(second.expectedRevision).not.toBe(first.expectedRevision)
+  expect(second.opId).not.toBe(first.opId)
+})
+
+it('drops what was written once somebody else is signed in', async () => {
+  await open()
+  await click('Add bot')
+  await type('Bot name', 'Helper')
+  await pick('Claude Sonnet')
+  service.state.account = 'account-jo'
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await settle()
+  expect(dialog()).toBeNull()
+  expect(service.state.bots.size).toBe(0)
+  expect(info()).toContain('someone else now, so nothing was saved')
+  await click('Add bot')
+  expect(field('Bot name')!.value).toBe('')
+})
+
+it('changes, pauses and resumes its own bot, never its name', async () => {
+  service.state.bots.set('general', [
+    { botId: 'notes', name: 'Notes', instanceId: 'claude', model: 'sonnet', instructions: 'Old', allowed: ['mina', 'jo'], state: 'ready' }
+  ])
+  await open()
+  // Build is Jo's, and stays without controls.
+  expect(find('Edit Build')).toBeUndefined()
+  await click('Edit Notes')
+  expect(field('Bot name')).toBeNull()
+  await type('Instructions', 'New')
+  await click('Jo')
+  await click('Save changes')
+  expect(service.state.saves[0]).toMatchObject({ botId: 'notes', name: 'Notes', instructions: 'New', allowed: ['mina'] })
+  await click('Pause Notes')
+  expect(info()).toContain('Paused')
+  await click('Resume Notes')
+  expect(service.state.saves[1]).toMatchObject({ botId: 'notes', instructions: 'New', allowed: ['mina'] })
+  expect(info()).not.toContain('Paused')
+})
+
+it('gives no controls for an own bot that the service does not run here', async () => {
+  await open()
+  expect(info()).toContain('Notes')
+  expect(find('Edit Notes')).toBeUndefined()
+  expect(find('Pause Notes')).toBeUndefined()
+})
+
+const asMember = () => {
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[2].role = 'owner'
+}
+it.each<[string, string, boolean, (() => void | Promise<unknown>)?]>([
+  ['a member in #general', 'general', true, asMember],
+  ['the owner in a private channel', 'design', true],
+  ['a member in a private channel', 'design', false, asMember],
+  ['the owner where only admins post', 'general', false, () =>
+    api['groups.channels.posting']({ groupId: 'atlas', channelId: 'general', opId: 'x', expectedRevision: api.group.revision, adminsOnly: true })],
+  ['a service from before Group bots', 'general', false, () => {
+    service.request = async () => { throw Object.assign(new Error(), { code: 'method_not_available' }) }
+    ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: service.request } }
+  }]
+])('offers Add bot by who may: %s', async (_who, channelId, offered, prepare) => {
+  await prepare?.()
+  await open(channelId)
+  expect(!!find('Add bot')).toBe(offered)
+  expect(info()).not.toContain('Couldn’t check')
+})
