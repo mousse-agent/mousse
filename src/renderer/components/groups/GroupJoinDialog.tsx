@@ -1,10 +1,11 @@
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
-import type { NetEngineStatus } from '../../../shared/netEngine/local'
+import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { plusLinked, type NetEngineStatus } from '../../../shared/netEngine/local'
+import { PLUS_CODE_REJECTED, plusSignInUrl } from '../../../shared/netEngine/plusLink'
 import { Server, Users } from '../../lib/icons'
 import { useGroupsNetworking } from '../../stores/groupsNetworking'
 import { type JoinSession, useGroupsStore, validName } from '../../stores/groupsStore'
 import { linkResultText } from '../netEngine/plusRows'
-import { plusWhenOn, startPlusSignIn } from '../netEngine/usePlusAccount'
+import { openPlusPage, plusWhenOn, startPlusSignIn } from '../netEngine/usePlusAccount'
 import { GroupFact, GroupPane } from './GroupPane'
 import { useGroupJoin } from './useGroupJoin'
 import '../../styles/groups.css'
@@ -21,14 +22,35 @@ const titles = {
 /** No client profile yet: sign in before asking for anything the client needs to preview. */
 export function StartHostedJoin({ signedIn, engine }: { signedIn: boolean; engine?: NetEngineStatus }) {
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(false)
-  const signIn = async () => {
+  const [error, setError] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const plus = engine?.plus
+  const link = plus?.link
+  // The account can be linked while MMS is still preparing the first chat profile.
+  const settingUp = plusLinked(plus)
+  // A replacement link must never inherit a code for the previous request.
+  useLayoutEffect(() => {
+    if (input.current) input.current.value = ''
+    setError('')
+  }, [link?.browserUrl, link?.userCode])
+  const signIn = async (paste = false) => {
+    if (busy || settingUp) return
+    const code = input.current?.value.trim()
+    if (input.current) input.current.value = ''
+    if (paste && !code) {
+      input.current?.focus()
+      return setError('Paste the code from the Mousse ID page.')
+    }
     setBusy(true)
-    setError(false)
+    setError('')
     try {
-      await startPlusSignIn()
+      if (paste) await window.mousse.platformRequest.request('netEngine.plus.code', { code })
+      else if (link) {
+        const url = link.browserUrl || plusSignInUrl(link.verifyUrl, link.userCode)
+        if (url) openPlusPage(url)
+      } else await startPlusSignIn()
     } catch {
-      setError(true)
+      setError(paste ? PLUS_CODE_REJECTED : 'Sign-in unavailable. Try again.')
     } finally {
       setBusy(false)
     }
@@ -40,19 +62,47 @@ export function StartHostedJoin({ signedIn, engine }: { signedIn: boolean; engin
       </GroupPane>
     )
   }
-  const failure = error ? 'Sign-in unavailable. Try again.' : linkResultText(engine?.plus?.linkResult)
+  const failure = error || (link ? plus?.codeRejected && PLUS_CODE_REJECTED : linkResultText(plus?.linkResult))
   return (
     <GroupPane
       title={titles.signIn}
       footer={
-        <button className="settings-btn ui-btn-primary" disabled={busy} onClick={() => void signIn()}>
-          Continue in browser
-        </button>
+        <>
+          {link && (
+            <button className="settings-btn" disabled={busy || settingUp} onClick={() => void signIn(true)}>
+              Use code
+            </button>
+          )}
+          <button className="settings-btn ui-btn-primary" disabled={busy || settingUp} onClick={() => void signIn()}>
+            Continue in browser
+          </button>
+        </>
       }
     >
       <p>Sign in to link this device to your account. Then you can review your invitation.</p>
-      {engine?.plus?.link && <p role="status">Finish signing in to continue.</p>}
-      {failure && <p role="alert">{failure}</p>}
+      {settingUp && <p role="status">Getting Groups ready…</p>}
+      {link && (
+        <>
+          <p role="status">Finish signing in to continue.</p>
+          <label>
+            Paste code
+            <input
+              ref={input}
+              aria-label="Paste code"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              readOnly={busy}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                event.preventDefault()
+                if (!event.repeat) void signIn(true)
+              }}
+            />
+          </label>
+        </>
+      )}
+      {!settingUp && failure && <p role="alert">{failure}</p>}
     </GroupPane>
   )
 }
@@ -205,7 +255,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
               <button
                 className="settings-btn"
                 disabled={disabled}
-                onClick={() => flow.confirm('code')}
+                onClick={flow.submitCode}
               >
                 Use code
               </button>
@@ -264,7 +314,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
         </>
       )}
       {flow.waiting && <p role="status">Finish signing in to continue.</p>}
-      {step === 'signIn' && secret('Paste code', () => flow.confirm('code'))}
+      {step === 'signIn' && secret('Paste code', flow.submitCode)}
       {step === 'name' && (
         <>
           <label>

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { JoinPreview, JoinResult } from '../../../shared/groups'
 import type { NetEnginePlus, NetEngineStatus } from '../../../shared/netEngine/local'
+import { PLUS_CODE_REJECTED } from '../../../shared/netEngine/plusLink'
 import { captureChatSelection, useChatsStore } from '../../stores/chatsStore'
 import {
   type JoinSession,
@@ -253,9 +254,13 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
         }
       }
       if (how !== 'code' && input.current) input.current.value = ''
-      if (signIn) stopSignIn()
       const codeHandle = how === 'code' ? protect(false) : undefined
       if (signIn && signedIn === false) {
+        // A pasted code finishes the same link. Keep its identity while the reply is on its way.
+        if (codeHandle) {
+          link.current ??= engine?.plus?.link
+          setWaiting(false)
+        } else stopSignIn()
         session.signingIn = () =>
           active() &&
           sameSelection() &&
@@ -273,10 +278,25 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
             : { decision: 'connect' as const })
         })
       ).catch((error) => {
-        if (active()) stopSignIn()
+        if (!active()) return
+        if (codeHandle) {
+          const cause = error as { code?: string; details?: { reason?: string } } | null
+          const reason = cause?.details?.reason ?? cause?.code
+          if (reason === 'bad_code' || reason === 'code_rejected') {
+            // Only the code failed. The helper keeps polling the browser.
+            if (waiting && session.signingIn) setWaiting(true)
+            else stopSignIn()
+            return setError(PLUS_CODE_REJECTED)
+          }
+          if (reason === 'no_link') {
+            stopSignIn()
+            return setError('Sign-in ended. Try again.')
+          }
+        }
+        stopSignIn()
         throw error
       })
-      if (!active()) return
+      if (!result || !active()) return
       if (!sameSelection()) return dismiss()
       if (result.operationId !== operationId || result.candidateId !== candidateId)
         return back(unavailable)
@@ -290,6 +310,15 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
       } else back(result.state === 'failed' ? failure(result.errorCode) ?? unavailable : unavailable)
     })
 
+  // Validate before run() retires the callback following the current browser sign-in.
+  function submitCode() {
+    if (!input.current?.value.trim()) {
+      input.current?.focus()
+      return setError('Paste the code from the Mousse ID page.')
+    }
+    confirm('code')
+  }
+
   // Losing or replacing this browser request must not make a later, unrelated sign-in continue it.
   useLayoutEffect(() => {
     if (!session.signingIn || !engine) return
@@ -298,13 +327,14 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
     const previous = link.current
     if (next && !previous) link.current = next
     const replaced = previous && next && (next.browserUrl !== previous.browserUrl || next.userCode !== previous.userCode)
-    if (!engine.on || replaced || plus?.codeRejected || (plus?.state === 'unlinked' && (previous || plus.linkResult))) {
+    // Until this link appears, an unlinked status still describes the previous attempt.
+    if (!engine.on || replaced || (previous && plus?.state === 'unlinked')) {
       stopSignIn()
       generation.current++
       running.current = false
       setBusy(false)
       setError('Sign-in ended. Try again.')
-    }
+    } else if (next && plus?.codeRejected) setError(PLUS_CODE_REJECTED)
   }, [engine])
 
   // The account event can precede the reply or come minutes later. Once both arrive, recheck the
@@ -489,6 +519,7 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
     back,
     review,
     confirm,
+    submitCode,
     join,
     check,
     cancel

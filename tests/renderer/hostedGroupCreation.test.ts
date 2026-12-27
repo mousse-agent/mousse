@@ -259,23 +259,31 @@ async function applicant(start: 'off' | 'on' | 'private' | 'blank') {
   let available = start === 'on'
   let account = ''
   let attempts = 0
+  let submittedCode: unknown
   let link: string | undefined
   let preparing: Promise<void> | undefined
   const code = Promise.withResolvers<void>()
+  let setup: Promise<void> | undefined
+  let rejected = false
   if (available) await fresh.turnOn()
   await mount(state(false), async (method, input) => {
     const { operationId } = input as { operationId: string }
     if (method === 'groups.list' && start !== 'blank') return { groups: [] }
     if (method === 'groups.hosted.state') return { ...state(available), linked: !!account, recoveryScope: account || 'out' }
-    if (method === 'groups.capabilities') return {
-      capabilities: start === 'blank' && !account ? [] :
-        [...GROUP_CHAT_METHODS, ...CHAT_JOIN_METHODS, ...(start === 'private' ? GROUP_SERVER_METHODS : [])]
+    if (method === 'groups.capabilities') {
+      if (account) await setup
+      return {
+        capabilities: start === 'blank' && !account ? [] :
+          [...GROUP_CHAT_METHODS, ...CHAT_JOIN_METHODS, ...(start === 'private' ? GROUP_SERVER_METHODS : [])]
+      }
     }
     if (method === 'groups.join.preview') return { kind: 'managed', expires }
+    if (method === 'netEngine.status' && account)
+      return { on: true, enabled: true, helper: { state: 'running' }, plus: { state: 'connected', configured: true } }
     if (method === 'netEngine.status' && link) {
-      const plus = link === 'denied'
-        ? { state: 'unlinked', linkResult: 'denied' }
-        : { state: 'linking', link: { userCode: link, expiresAt: Date.now() / 1000 + 600 } }
+      const plus = ['denied', 'expired', 'unlinked'].includes(link)
+        ? { state: 'unlinked', linkResult: link }
+        : { state: 'linking', codeRejected: rejected, link: { userCode: link, expiresAt: Date.now() / 1000 + 600 } }
       return { on: true, enabled: true, helper: { state: 'running' }, plus: { ...plus, configured: true } }
     }
     if (method === 'groups.hosted.prepare') {
@@ -284,7 +292,10 @@ async function applicant(start: 'off' | 'on' | 'private' | 'blank') {
     }
     if (method === 'netEngine.plus.signIn' || method === 'netEngine.plus.code') {
       attempts++
-      if (method === 'netEngine.plus.code') await code.promise
+      if (method === 'netEngine.plus.code') {
+        submittedCode = (input as { code: unknown }).code
+        await code.promise
+      }
       return {}
     }
     if (method === 'groups.join') {
@@ -303,7 +314,14 @@ async function applicant(start: 'off' | 'on' | 'private' | 'blank') {
     enabled: fresh.enabled,
     sent,
     attempts: () => attempts,
+    submittedCode: () => submittedCode,
     answerCode: code.resolve,
+    rejectCode: (reason = 'bad_code') => code.reject(Object.assign(new Error(), { code: 'forbidden', details: { reason } })),
+    rejectWhileLinking: () => {
+      rejected = true
+      return fire('engine')
+    },
+    holdSetup: (wait: Promise<void>) => { setup = wait },
     hold: (wait: Promise<void>) => { preparing = wait },
     linking: (next: string) => {
       link = next
@@ -369,6 +387,81 @@ it('leaves a different hosted invitation usable after Back while waiting for Plu
   expect(field('Paste code')).toBeTruthy()
 })
 
+// A second way of finishing the same browser request can fail locally, at submission or in a helper event.
+it.each(['empty', 'refused', 'rejected later'])('keeps the invitation for browser approval after a code is %s', async (how) => {
+  const profile = await applicant('on')
+  await reviewHosted()
+  await press('Continue')
+  await press('Continue in browser')
+  await profile.linking('current')
+  if (how !== 'empty') field('Paste code')!.value = 'example'
+  await press('Use code')
+  if (how === 'refused') await act(async () => profile.rejectCode())
+  if (how === 'rejected later') {
+    await act(async () => profile.answerCode())
+    await profile.rejectWhileLinking()
+  }
+  expect(field('Paste code')?.value).toBe('')
+  const message = host.querySelector('.group-join [role="alert"]')?.textContent
+  await profile.changed('jo')
+  expect(field('Display name')).toBeTruthy()
+  expect(message).toMatch(/code/i)
+  expect(profile.sent).toEqual([])
+})
+
+it.each(['denied', 'expired', 'unlinked'])('ignores a stale result of %s until the new browser link arrives', async (previous) => {
+  const profile = await applicant('on')
+  await reviewHosted()
+  await press('Continue')
+  await profile.linking(previous)
+  const prepared = Promise.withResolvers<void>()
+  profile.hold(prepared.promise)
+  await press('Continue in browser')
+  await profile.linking(previous)
+  await act(async () => prepared.resolve())
+  await profile.linking('next')
+  await profile.changed('jo')
+  expect(field('Display name')).toBeTruthy()
+  expect(profile.sent).toEqual([])
+})
+
+it('accepts a first sign-in code without sending an invitation', async () => {
+  const profile = await applicant('blank')
+  await press('Join a Group')
+  await press('Connect to Mousse')
+  await press('Continue in browser')
+  await profile.linking('current')
+  expect(field('Paste code')).toBeTruthy()
+  field('Paste code')!.value = 'old'
+  await profile.linking('replacement')
+  expect(field('Paste code')?.value).toBe('')
+  field('Paste code')!.value = 'example'
+  await press('Use code')
+  await act(async () => profile.answerCode())
+  expect(field('Paste code')?.value).toBe('')
+  expect(profile.submittedCode()).toBe('example')
+  await profile.changed('jo')
+  expect(field('Group invitation')).toBeTruthy()
+  expect(profile.sent).toEqual([])
+})
+
+it('cannot start a second sign-in during first profile setup', async () => {
+  const profile = await applicant('blank')
+  await press('Join a Group')
+  await press('Connect to Mousse')
+  await press('Continue in browser')
+  await profile.linking('current')
+  const ready = Promise.withResolvers<void>()
+  profile.holdSetup(ready.promise)
+  await profile.changed('jo')
+  expect(field('Group invitation')).toBeNull()
+  await press('Continue in browser')
+  await act(async () => ready.resolve())
+  expect(profile.attempts()).toBe(1)
+  expect(field('Group invitation')).toBeTruthy()
+  expect(profile.sent).toEqual([])
+})
+
 it('keeps a hosted invitation when using a code reconnects the profile before confirmation returns', async () => {
   const profile = await applicant('on')
   await reviewHosted()
@@ -415,12 +508,18 @@ it('does not start a requested browser sign-in after Back during preparation', a
   expect(field('Group invitation')).toBeTruthy()
 })
 
-it.each(['no request', 'different invitation', 'closed', 'Create', 'denied', 'replacement', 'profile', 'scope'] as const)('never continues another sign-in after %s', async (when) => {
+it.each(['no request', 'different invitation', 'closed', 'Create', 'denied', 'expired', 'unlinked', 'replacement', 'no link', 'profile', 'scope'] as const)('never continues another sign-in after %s', async (when) => {
   const profile = await applicant('on')
   await reviewHosted()
   await press('Continue')
   if (when !== 'no request') await press('Continue in browser')
-  if (when === 'denied' || when === 'replacement') {
+  if (when === 'no link') {
+    await profile.linking('original')
+    field('Paste code')!.value = 'example'
+    await press('Use code')
+    await act(async () => profile.rejectCode('no_link'))
+  }
+  if (['denied', 'expired', 'unlinked', 'replacement'].includes(when)) {
     await profile.linking('original')
     await profile.linking(when)
   }
