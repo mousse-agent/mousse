@@ -170,7 +170,8 @@ it('rejects malformed, altered, stale, cross-profile and cross-bot cursors', asy
   const { next } = await list(query)
   expect(next).toBeTruthy()
   const page = { ...query, cursor: next }
-  await expect(list({ ...query, cursor: next + '0' })).rejects.toMatchObject({ code: 'not_available' })
+  const altered = next!.slice(0, -1) + (next!.endsWith('0') ? '1' : '0')
+  await expect(list({ ...query, cursor: altered })).rejects.toMatchObject({ code: 'not_available' })
   access.profileId = 'other'
   await expect(receiptHandlers('other', store)['groups.receipts.list'](page)).rejects.toMatchObject({ code: 'not_available' })
   access.profileId = 'profile'
@@ -185,4 +186,23 @@ it('rejects malformed, altered, stale, cross-profile and cross-bot cursors', asy
     row.receipt.botIds = [other]
   }
   await expect(list({ ...page, botId: other })).rejects.toMatchObject({ code: 'not_available' })
+  expect(records).toHaveBeenCalledTimes(1)
+})
+
+it('does not restart at the first page when the anchor is removed or ages out', async () => {
+  const rows = Array.from({ length: 51 }, (_, i) => entry(60 - i))
+  const { list } = setup('sam', rows)
+  const { next } = await list(query)
+  rows[49].at = now - 90 * day
+  await expect(list({ ...query, cursor: next })).rejects.toMatchObject({ code: 'not_available' })
+})
+
+it('shows a Group bot receipt only to the Group owner, without promoting its operator', async () => {
+  const rows = [entry(4, { botOwner: null }), entry(3, { botOwner: null, askerId: hex(7) }), entry(2)]
+  const { access, list } = setup('ana', rows)
+  access.state.bots[0].owner = undefined
+  access.botOwnerSince = null
+  expect((await list(query)).receipts.map(r => r.at)).toEqual([now - 96])
+  access.viewer = 'sam'
+  await expect(list(query)).rejects.toMatchObject({ code: 'not_available' })
 })

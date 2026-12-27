@@ -71,6 +71,10 @@ function token(...fields: unknown[]) {
   return createHmac('sha256', secret).update(JSON.stringify(fields)).digest('hex')
 }
 
+function pageCursor(binding: string, anchor: string) {
+  return anchor + token('cursor', binding, anchor).slice(0, 32)
+}
+
 function unavailable(): never {
   throw new DomainRpcError('not_available', 'Receipts are unavailable.')
 }
@@ -96,7 +100,7 @@ function visible(row: VerifiedOwnerReceipt, query: Query, view: ReturnType<typeo
   const { access, now, owner } = view
   const { state, viewer } = access
   const r = row.receipt
-  if (row.botId !== query.botId || r.group !== query.groupId ||
+  if (row.botId !== query.botId || row.botOwner !== (owner ?? null) || r.group !== query.groupId ||
       !position(row.at) || row.at > now || row.at <= now - lifetime || !position(row.position) ||
       !row.id || !r.requestId || !r.step || !r.asker || !r.rightsVersion || !r.sourceVersion ||
       !position(r.audienceVersion) || !id(row.askerId) || !abilities.has(r.ability) || !results.has(r.result) ||
@@ -110,9 +114,13 @@ function visible(row: VerifiedOwnerReceipt, query: Query, view: ReturnType<typeo
   if (row.visibility !== 'owner_only' && row.visibility !== 'conversation') return false
   if (r.ability === 'private_answers' && r.result !== 'sent_with_ok' && !personal) return false
   if (r.result === 'sent_with_ok' && r.ability !== 'private_answers') return false
+  // Departed askers use the verified historical mapping, never a later stay.
+  const asker = member(state, r.asker)
+  if (asker && asker.memberId !== row.askerId) return false
   const place = unique(state.places, p => p.id === row.place)
   if (!place || !position(place.version) || r.audienceVersion > place.version ||
-      !Array.isArray(row.readers) || !row.readers.includes(viewer)) return false
+      !Array.isArray(row.readers) || !row.readers.includes(viewer) ||
+      (row.visibility === 'conversation' && !row.readers.includes(r.asker))) return false
   return audience(state, place)?.includes(viewer) === true
 }
 
@@ -125,30 +133,32 @@ export function receiptHandlers(profileId: string, store: ReceiptStore) {
       const query = { profileId, groupId, botId }
       try {
         const start = authority(query, await store.current(query, signal), signal)
+        const after = cursor?.slice(0, 32)
+        if (after !== undefined && cursor !== pageCursor(start.binding, after)) unavailable()
         const rows = await store.records(query, start.access.epoch, signal)
         const end = authority(query, await store.current(query, signal), signal)
         if (start.binding !== end.binding || end.now < start.now) hold()
 
         const receipts: GroupReceiptLine[] = []
-        let found = cursor === undefined
+        let found = after === undefined
         let previous = Infinity
-        let next: string | undefined
+        let last = ''
         for (const row of rows) {
           if (!visible(row, query, end)) continue
           if (row.position >= previous) hold()
           previous = row.position
-          const anchor = token('page', end.binding, row.position, row.id)
+          if (receipts.length === pageSize) return { receipts, next: pageCursor(end.binding, last) }
+          const anchor = token('page', end.binding, row.position, row.id).slice(0, 32)
           if (!found) {
-            found = cursor === anchor
+            found = after === anchor
             continue
           }
-          if (receipts.length === pageSize) return { receipts, next }
           const { ability, result, botIds } = row.receipt
           receipts.push({
             id: token('line', query, end.access.viewer, row.id).slice(0, 32),
             at: row.at, askerId: row.askerId, botIds: [...botIds], ability, result
           })
-          next = anchor
+          last = anchor
         }
         if (!found) unavailable()
         return { receipts }
