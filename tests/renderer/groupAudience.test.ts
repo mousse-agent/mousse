@@ -78,6 +78,16 @@ it('names the members an older service confirms, and nobody when its details are
   expect(line()).toContain(UNKNOWN)
 })
 
+it('names nobody on an older service when a bot’s owner is not in the channel', async () => {
+  await open()
+  expect(line()).toContain('Jo can read this')
+  // Notes is Mina's, who is in #design. Now it is Sam's, who is not.
+  await act(async () => useGroupsStore.setState(({ view }) => ({
+    view: { ...view!, group: { ...view!.group, bots: view!.group.bots.map((b) => ({ ...b, ownerMemberId: 'sam' })) } }
+  })))
+  expect(line()).toContain(UNKNOWN)
+})
+
 it('names nobody while there is no connection', async () => {
   await open()
   await act(async () => useGroupsStore.setState({ online: false }))
