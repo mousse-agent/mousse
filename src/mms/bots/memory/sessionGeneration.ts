@@ -33,6 +33,7 @@ interface Generation extends BotSessionStamp {
 
 export const SESSION_GENERATION_KEY = 'session_generation'
 export const WORKER_SESSION_KEY = 'worker_session:'
+export const WAITING_FILES_KEY = 'waiting-files:'
 
 function read(db: Db, botId: string, key: string): Record<string, unknown> | undefined {
   const row = db.statement('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?').get(botId, key) as { value?: unknown } | undefined
@@ -82,6 +83,18 @@ export function endSessionsInTx(db: Db, botId: string, scope: 'source' | 'histor
   const before = generation(db, botId)
   write(db, botId, SESSION_GENERATION_KEY, { id: randomUUID(), history: scope === 'source' && before?.history ? before.history : randomUUID(), fenced: true })
   db.statement('DELETE FROM bot_memory_state WHERE bot_id = ? AND substr(key, 1, ?) = ?').run(botId, WORKER_SESSION_KEY.length, WORKER_SESSION_KEY)
+  // File names can themselves contain forgotten words. Remove them now, even if work is parked or Mousse stops
+  // before the next dispatch. Keep only the fact that the work promised a file. A history wipe takes that too.
+  if (scope === 'history') {
+    db.statement('DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?').run(botId, WAITING_FILES_KEY + '*')
+  } else if (db.statement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_activations'").get()) {
+    db.statement(`UPDATE bot_memory_state AS state SET value = CASE WHEN EXISTS
+      (SELECT 1 FROM json_each(CASE WHEN json_valid(state.value) THEN state.value ELSE '[]' END) AS entry
+       WHERE entry.type = 'object' AND json_extract(entry.value, '$.kind') IN ('file', 'lost'))
+      THEN ? ELSE '[]' END WHERE bot_id = ? AND key GLOB ? AND EXISTS
+      (SELECT 1 FROM bot_activations WHERE id = substr(state.key, ?) AND bot_id = state.bot_id AND lane = 'run')`)
+      .run(JSON.stringify([{ kind: 'lost', name: '', path: '' }]), botId, WAITING_FILES_KEY + '*', WAITING_FILES_KEY.length + 1)
+  }
 }
 
 /**

@@ -41,7 +41,7 @@ vi.mock('../../src/mms/bots/files/BotFileAccess', async (importOriginal) => {
   }
 })
 
-import { resetToolImages } from '../../src/mms/bots/chat/toolImages'
+import { keepToolImages } from '../../src/mms/bots/chat/toolImages'
 import { readBotFilePage } from '../../src/mms/bridge/remote/botFiles'
 import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
 import { MAX_BOT_HANDED_FILE_BYTES } from '../../src/mms/handedFiles/botAttach'
@@ -61,7 +61,6 @@ let outside: string
 beforeEach(() => {
   f = botFixture()
   outside = mkdtempSync(join(tmpdir(), 'mousse-bot-handed-'))
-  resetToolImages()
   disk.writes = 'whole'
   disk.afterOpen = undefined
   disk.opened = 0
@@ -149,6 +148,20 @@ describe('files_attach in a bot\'s turn', () => {
     expect(readdirSync(outside)).toEqual([])
   })
 
+  it('promises nothing and removes only its own copies if the list cannot be saved', async () => {
+    const { bot } = await chatTurn()
+    const own = join(filesOf(), 'original.txt')
+    const made = join(bot.workspace!.scratch, 'copy.txt')
+    writeFileSync(own, 'original')
+    writeFileSync(made, 'copy')
+    vi.spyOn(f.store, 'keepWaitingFiles').mockImplementationOnce(() => { throw new Error('disk full') })
+    const { refusal } = await attach(bot, [{ path: own }, { path: made }])
+    expect(refusal).toContain('Nothing was attached')
+    expect(readFileSync(own, 'utf8')).toBe('original')
+    expect(readdirSync(join(filesOf(), 'sent', day()))).toEqual([])
+    expect(bot.waitingFiles!.read()).toEqual([])
+  })
+
   it('refuses a copy the disk stops writing, and leaves no part of it', async () => {
     const { bot } = await chatTurn()
     disk.writes = 'stuck'
@@ -197,7 +210,6 @@ describe('a file handed for a saved request', () => {
   }
   /** A crash, after which this process holds nothing. */
   const crash = async () => {
-    resetToolImages()
     await f.restart({ crashed: true })
   }
   const next = () => start(f, workId, f.store.lastMainDispatch(workId)!.n)
@@ -235,7 +247,7 @@ describe('a file handed for a saved request', () => {
     expect(state()).toBe('done')
     await crash()
     expect(delivered()).toEqual([['sheet.csv']])
-    expect(f.store.waitingFiles()).toEqual([])
+    expect(f.store.waitingFiles(botId, workId)).toEqual([])
   })
 
   it('still goes with the report when Mousse stopped before it, and is known as attached', async () => {
@@ -280,6 +292,58 @@ describe('a file handed for a saved request', () => {
     expect(state()).toBe('done')
   })
 
+  it.each(['before', 'after'])('keeps the request open if the first of two files disappears %s attaching the second', async (when) => {
+    const worker = await start(f, workId)
+    const first = own('sheet.csv')
+    const second = own('notes.txt')
+    await attachFile(worker, first)
+    if (when === 'before') rmSync(first)
+    await attachFile(worker, second)
+    if (when === 'after') rmSync(first)
+    await crash()
+    await finish(f, (await next()).payload, 'completed', { text: DONE })
+    expect(state()).toBe('building')
+    expect(delivered()).toEqual([['notes.txt']])
+    expect(said()[0]!.text).toContain(LOST_FILE_LINE)
+  })
+
+  it('drops a file that became a link before delivery', async () => {
+    const worker = await start(f, workId)
+    const file = own('sheet.csv')
+    await attachFile(worker, file)
+    rmSync(file)
+    symlinkSync(own('alternate.csv'), file)
+    await finish(f, worker.payload, 'completed', { text: DONE })
+    expect(delivered()).toEqual([[]])
+    expect(state()).toBe('building')
+  })
+
+  it('a second attachment cannot overwrite the first if a connector returns a picture during the copy', async () => {
+    const worker = await start(f, workId)
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]).toString('base64')
+    await attachFile(worker, own('sheet.csv'))
+    disk.afterOpen = () => {
+      const authority = worker.prepared.authority
+      keepToolImages({ activationId: workId, filesFolder: filesOf(), waiting: authority.waitingFiles, source: 'figure', images: [{ data: png }] })
+    }
+    await attachFile(worker, own('notes.txt'))
+    await crash()
+    await finish(f, (await next()).payload, 'completed', { text: DONE })
+    expect(delivered()).toEqual([['sheet.csv', expect.stringMatching(/\.png$/), 'notes.txt']])
+    expect(state()).toBe('done')
+  })
+
+  it('an update cannot turn a missing file into a delivered one', async () => {
+    const worker = await start(f, workId)
+    const path = own('sheet.csv')
+    await attachFile(worker, path)
+    rmSync(path)
+    f.bots.chat.post({ botId, author: 'bot', kind: 'notice', text: 'So far.', activationId: workId, threadId: worker.payload.threadId, lane: 'run' })
+    await finish(f, worker.payload, 'completed', { text: DONE })
+    expect(state()).toBe('building')
+    expect(delivered()).toEqual([[], []])
+  })
+
   it('a report that says it is done without the file that went missing is not final, and the request stays open', async () => {
     const worker = await start(f, workId)
     const path = own('sheet.csv')
@@ -289,6 +353,7 @@ describe('a file handed for a saved request', () => {
     expect(said().map((message) => message.text)).toEqual([`${LOST_FILE_LINE}\n\nHere is the comparison.`])
     expect(state()).toBe('building')
     expect((await call(chat, 'item_list', {})).text).toContain('recheck it before you close it')
+    expect(delivered()).toEqual([[]])
     // Nothing is sent back to the work by itself.
     expect(f.store.dispatches(workId)).toHaveLength(1)
     await crash()
@@ -296,20 +361,21 @@ describe('a file handed for a saved request', () => {
     expect(state()).toBe('building')
   })
 
-  it.each<[string, (turn: Turn, path: string) => Promise<unknown>]>([
-    ['it moved the file and attached it where it is now', async (turn, path) => {
+  it.each<[string, string, (turn: Turn, path: string) => Promise<unknown>]>([
+    ['it moved the file and attached it where it is now', 'final.csv', async (turn, path) => {
       renameSync(path, join(filesOf(), 'final.csv'))
       await attachFile(turn, join(filesOf(), 'final.csv'))
     }],
-    ['it corrected the file in place', async (_turn, path) => writeFileSync(path, 'a,b\n3,4\n')],
-    ['a second file could not be attached', async (turn) => expect((await call(turn, 'files_attach', { files: [{ path: join(filesOf(), 'none.csv') }] })).isError).toBe(true)]
-  ])('closes the request when %s', async (_name, then) => {
+    ['it corrected the file in place', 'sheet.csv', async (_turn, path) => writeFileSync(path, 'a,b\n3,4\n')],
+    ['a second file could not be attached', 'sheet.csv', async (turn) => expect((await call(turn, 'files_attach', { files: [{ path: join(filesOf(), 'none.csv') }] })).isError).toBe(true)]
+  ])('closes the request when %s', async (_name, expected, then) => {
     const worker = await start(f, workId)
     const path = own('sheet.csv')
     await attachFile(worker, path)
     await then(worker, path)
     await finish(f, worker.payload, 'completed', { text: DONE })
     expect(said().map((message) => message.text)).toEqual(['Here is the comparison.'])
+    expect(delivered()).toEqual([[expected]])
     expect(state()).toBe('done')
   })
 
@@ -347,9 +413,9 @@ describe('a file handed for a saved request', () => {
     const worker = await start(f, workId)
     const tool = { server: 'srv', tool: 'shot', name: 'Shots__shot', providerName: 'Shots__shot', serverName: 'Shots', description: '', inputSchema: {} }
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]).toString('base64')
-    const { activationId, workspace, time, keepWaiting } = worker.prepared.authority
+    const { activationId, workspace, time, waitingFiles } = worker.prepared.authority
     const result = await callForBot({
-      bot: { activationId, workspace, time, ...(keepWaiting ? { keepWaiting } : {}), mcpTools: [tool], check: () => ({ ok: true }) }, name: tool.name, args: {}, signal: new AbortController().signal,
+      bot: { activationId, workspace, time, ...(waitingFiles ? { waitingFiles } : {}), mcpTools: [tool], check: () => ({ ok: true }) }, name: tool.name, args: {}, signal: new AbortController().signal,
       mcp: { call: async (_tool, _args, _signal, options) => ({ text: options.keepImages!([{ data: png, mimeType: 'image/png' }])! }) }
     })
     expect(result.text).toContain('Your owner sees this picture under your next message')
@@ -365,6 +431,9 @@ describe('a file handed for a saved request', () => {
     if (what !== 'the request') memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: key, text: 'My sister lives in Oslo.' })
     const seq = memory.db.statement('SELECT seq FROM bot_journal WHERE source_key = ?').get(key)!.seq
     expect(memory.forget(botId, { refs: [`j${seq}`], by: 'owner_ui' })).not.toHaveProperty('error')
+    // An old callback cannot put the forgotten name back, even before the next dispatch.
+    expect(() => worker.prepared.authority.waitingFiles!.write([{ kind: 'file', name: 'sheet.csv', path: join(filesOf(), 'sheet.csv') }])).toThrow(/turn ended/)
+    expect(JSON.stringify(f.store.waitingFiles(botId, workId))).not.toContain('sheet.csv')
     await crash()
     const row = f.store.activation(workId)!
     expect(row.status).toBe(what === 'the request' ? 'cancelled' : 'running')
@@ -374,6 +443,6 @@ describe('a file handed for a saved request', () => {
       expect(state()).toBe('building')
     }
     expect(delivered().flat()).toEqual([])
-    expect(JSON.stringify(f.store.waitingFiles())).not.toContain('sheet.csv')
+    expect(JSON.stringify(f.store.waitingFiles(botId, workId))).not.toContain('sheet.csv')
   })
 })

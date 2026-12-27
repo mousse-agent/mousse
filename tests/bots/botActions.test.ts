@@ -29,14 +29,14 @@ import { toolArgsDigest } from '../../src/mms/run/tools/argsDigest'
 import { appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { toolNeeds } from '../../src/mms/run/mcp/appTools/authority'
 import { botFixture, chatOf, createBot, finish, flush, payloadOf, scriptedInternet, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
-import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
+import { keepToolFiles, keepToolImages } from '../../src/mms/bots/chat/toolImages'
 
 /** A one-pixel PNG, as a browser screenshot hands it over. */
 const SCREENSHOT = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
 let f: BotFixture
 const connections: McpManager[] = []
-afterEach(async () => { f?.close(); resetToolImages(); await Promise.all(connections.splice(0).map(m => m.shutdown())) })
+afterEach(async () => { f?.close(); await Promise.all(connections.splice(0).map(m => m.shutdown())) })
 async function setup(on: boolean, realServer = false, secondTool = false, threads = false, ownerTools = false, realContext = false, toolName = 'send', hint?: boolean, unstamped = false) {
   f = botFixture()
   const settings = getDefaultSettings()
@@ -181,7 +181,7 @@ it("a held action's card shows the screenshot its work attached for it (files_at
   const t = await setup(true)
   // The work attaches the screenshot it took (files_attach keeps it for the next message), then its call is held.
   const saved = workScreenshot(t)
-  expect(keepToolFiles(t.workId, [{ name: saved.split(/[\\/]/).at(-1)!, path: saved }])).toHaveLength(1)
+  expect(keepToolFiles(t.work.prepared.authority.waitingFiles!, [{ name: saved.split(/[\\/]/).at(-1)!, path: saved }])).toHaveLength(1)
   await t.call()
   const action = f.bots.actions.forWork(t.workId)!
   const messages = chatOf(f, t.botId)

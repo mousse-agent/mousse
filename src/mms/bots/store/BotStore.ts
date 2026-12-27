@@ -19,7 +19,7 @@ import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../..
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
 import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../memory/schema'
 import { cutJson } from '../memory/BotMemoryStore'
-import { bindWorkerSessionInTx, endSessionsInTx, readSessionStamp, sessionEnded, sessionsFenced, sessionStampInTx, workerSession, type BotSessionStamp, type BotWorkerSession } from '../memory/sessionGeneration'
+import { bindWorkerSessionInTx, endSessionsInTx, readSessionStamp, WAITING_FILES_KEY, sessionEnded, sessionsFenced, sessionStampInTx, workerSession, type BotSessionStamp, type BotWorkerSession } from '../memory/sessionGeneration'
 import { runProvenance } from '../activation/turnKinds'
 import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxServers } from '../../../shared/bots/personal/localServers'
@@ -1321,8 +1321,6 @@ type Param = string | number | null
 /** The `bot_memory_state` rows that tie an open job to its requests and runs (`BotStore.bindJob`): `job-binding:<job>:<key or run>`. */
 export const JOB_BINDING_KEY = 'job-binding:'
 
-/** The `bot_memory_state` rows that hold what waits for an activation's next message (`keepWaitingFiles`). */
-export const WAITING_FILES_KEY = 'waiting-files:'
 /** The `bot_memory_state` rows that hold what a Group's turns were asked and said (`GroupWords`), by where it belongs. */
 export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
@@ -1832,16 +1830,11 @@ export class BotStore {
     else this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)
   }
 
-  /** What waited for each activation's next message when Mousse stopped. What can't be read is left out. */
-  waitingFiles(): Array<{ activationId: string; files: BotWaitingFile[] }> {
-    return this.all('SELECT key, value FROM bot_memory_state WHERE substr(key, 1, ?) = ?', WAITING_FILES_KEY.length, WAITING_FILES_KEY).flatMap((row) => {
-      try {
-        const files = this.openState<BotWaitingFile[]>(String(row.key), String(row.value))
-        return Array.isArray(files) ? [{ activationId: String(row.key).slice(WAITING_FILES_KEY.length), files }] : []
-      } catch {
-        return []
-      }
-    })
+  /** Read only this activation's files. The message transaction consumes them or leaves them for a retry. */
+  waitingFiles(botId: string, activationId: string): BotWaitingFile[] {
+    const key = WAITING_FILES_KEY + activationId
+    const row = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)
+    return row ? this.openState<BotWaitingFile[]>(key, String(row.value)) ?? [] : []
   }
 
   /** Drops what waited for a message no activation will write now. */

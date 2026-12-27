@@ -1,8 +1,8 @@
-import { statSync } from 'node:fs'
+import { lstatSync, realpathSync } from 'node:fs'
 import { basename } from 'node:path'
-import type { BotWaitingFile } from '../../../shared/bots/personal/authority'
+import type { BotWaitingFile, BotWaitingFiles } from '../../../shared/bots/personal/authority'
 import { MAX_BOT_IMAGE_BYTES } from '../../../shared/bots/personal/definition'
-import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../shared/bots/personal/methods'
 import { imageFileStem, imageTypeOf, saveBotPicture } from '../images/pictures'
 
 /**
@@ -10,55 +10,24 @@ import { imageFileStem, imageTypeOf, saveBotPicture } from '../images/pictures'
  * saved in the bot's files folder, under `images/<date>/` as the pictures it makes are (`saveBotPicture`: never through a
  * link out of the folder), and the next message of that activation carries it as a file, so the chat shows it inline and
  * in the preview, and a phone can open it. Only PNG, JPEG, GIF and WebP, checked by their first bytes (never SVG); at
- * most `MAX_BOT_IMAGE_BYTES` each and `MAX_IMAGES_PER_MESSAGE` per message. Kept in memory until a message takes them,
- * and with the bot's state (`KeepWaiting`), so a restart in between loses none the bot was told its owner sees. A picture
+ * most `MAX_BOT_IMAGE_BYTES` each and `MAX_IMAGES_PER_MESSAGE` per message. Kept in the bot's state until a message takes them. A picture
  * that is not kept for its owner (too large, no room left in the message, or not saved) is named in what the bot is told,
  * so it never promises one its owner never sees.
  */
 
 /** Pictures one message shows, leaving room among its files (`MAX_BOT_CHAT_ATTACHMENTS`). */
 export const MAX_IMAGES_PER_MESSAGE = 6
-/** Activations whose pictures wait for a message; the oldest are let go first. */
-const MAX_WAITING_ACTIVATIONS = 64
 
 export interface KeptImage {
   name: string
   path: string
 }
 
-/** What waits for an activation's next message: a tool's pictures and the files the bot handed over, in order. */
-export type Waiting = KeptImage & { kind: 'picture' | 'file' }
-type Held = BotWaitingFile
-/** Writes everything that waits for the activation's next message, so a restart finds it (`BotStore.keepWaitingFiles`). */
-export type KeepWaiting = (files: readonly BotWaitingFile[]) => void
-const waiting = new Map<string, Held[]>()
-
-/** Room left on `activationId`'s next message: for pictures (at most `MAX_IMAGES_PER_MESSAGE`) and for anything. */
-function roomOf(activationId: string): { pictures: number; any: number } {
-  const held = waitingToolFiles(activationId).filter((entry) => entry.kind !== 'lost')
+/** How many pictures and files the next message can still carry. */
+function roomOf(files: readonly BotWaitingFile[]): { pictures: number; any: number } {
+  const held = files.filter((entry) => entry.kind !== 'lost')
   const any = Math.max(0, MAX_FILES_PER_MESSAGE - held.length)
   return { pictures: Math.min(any, Math.max(0, MAX_IMAGES_PER_MESSAGE - held.filter((entry) => entry.kind === 'picture').length)), any }
-}
-
-function hold(activationId: string, entries: readonly Held[], keep?: KeepWaiting): void {
-  if (!entries.length) return
-  const held = [...waitingToolFiles(activationId), ...entries]
-  // Written first: the bot is told its owner sees them only once a restart can't lose them.
-  keep?.(held)
-  restoreToolFiles(activationId, held)
-}
-
-/** Everything that waits for `activationId`'s next message, as it is kept. */
-export function waitingToolFiles(activationId: string): readonly BotWaitingFile[] {
-  return waiting.get(activationId) ?? []
-}
-
-/** What waited for `activationId`'s next message, back from the bot's state after a restart, or from a message not saved. */
-export function restoreToolFiles(activationId: string, files: readonly BotWaitingFile[]): void {
-  waiting.delete(activationId)
-  if (!files.length) return
-  waiting.set(activationId, [...files])
-  while (waiting.size > MAX_WAITING_ACTIVATIONS) waiting.delete(waiting.keys().next().value as string)
 }
 
 /**
@@ -76,12 +45,13 @@ export function keepToolImages(input: {
   /** Whether the next message carries them to the owner (the default), or they are only saved. */
   share?: boolean
   now?: Date
-  keep?: KeepWaiting
+  waiting?: BotWaitingFiles | undefined
 }): string | undefined {
   const { activationId, filesFolder } = input
   if (!activationId || !filesFolder || !input.images.length) return undefined
-  const share = input.share !== false
-  const room = share ? roomOf(activationId) : { pictures: Number.POSITIVE_INFINITY, any: Number.POSITIVE_INFINITY }
+  const share = input.share === false ? undefined : input.waiting
+  const held = share?.read() ?? []
+  const room = share ? roomOf(held) : { pictures: Number.POSITIVE_INFINITY, any: Number.POSITIVE_INFINITY }
   const kept: KeptImage[] = []
   const skipped = { large: 0, room: 0, full: 0, unsaved: 0 }
   for (const image of input.images) {
@@ -102,7 +72,7 @@ export function keepToolImages(input: {
       }
     }
   }
-  if (share) hold(activationId, kept.map((image) => ({ ...image, kind: 'picture' as const })), input.keep)
+  if (share && kept.length) share.write([...held, ...kept.map((image) => ({ ...image, kind: 'picture' as const }))])
   const one = kept.length === 1
   const lines = !kept.length ? []
     : share ? [`[Your owner sees ${one ? 'this picture' : `these ${kept.length} pictures`} under your next message, so don't add ${one ? 'it' : 'them'} to it. Saved in your files folder: ${kept.map((image) => image.path).join(', ')}]`]
@@ -122,81 +92,55 @@ export function keepToolImages(input: {
 
 const count = (n: number): string => (n === 1 ? '1 picture' : `${n} pictures`)
 
-/** Whether a reply must carry pictures, even when no tool ledger was recorded. */
-export function hasToolImages(activationId: string): boolean {
-  return waitingToolFiles(activationId).some((entry) => entry.kind !== 'lost')
-}
+/** Files one message carries, including pictures from tools. */
+export const MAX_FILES_PER_MESSAGE = MAX_BOT_CHAT_ATTACHMENTS
 
-/** The pictures waiting for `activationId`'s next message, now taken by it. */
-export function takeToolImages(activationId: string | undefined): KeptImage[] {
-  return takeToolFiles(activationId).map(({ name, path }) => ({ name, path }))
-}
-
-/** What waits for `activationId`'s next message, now taken by it: each with whether a tool handed it or the bot did. */
-export function takeToolFiles(activationId: string | undefined): Waiting[] {
-  if (!activationId) return []
-  const kept = waitingToolFiles(activationId)
-  restoreToolFiles(activationId, kept.filter((entry) => entry.kind === 'lost'))
-  return kept.flatMap(({ name, path, kind }) => (kind === 'lost' ? [] : [{ name, path, kind }]))
-}
-
-/**
- * Lets go of what waits for `activationId`'s next message, whose conversation a Forget ended. That the bot had handed its
- * owner a file is kept, without its name, until it hands one again (`lastToolFileGone`).
- */
-export function loseToolFiles(activationId: string): void {
-  restoreToolFiles(activationId, waitingToolFiles(activationId).some((entry) => entry.kind !== 'picture') ? [{ name: '', path: '', kind: 'lost' }] : [])
-}
-
-/**
- * Whether the file the bot handed its owner last, which its next message would carry, can't be opened any more: it was let
- * go of, or moved or deleted since (a file of the files folder is handed where it is). One handed after it stands in for
- * it, and one changed in place is the bot's newer version: neither counts as gone.
- */
-export function lastToolFileGone(activationId: string): boolean {
-  const last = waitingToolFiles(activationId).filter((entry) => entry.kind !== 'picture').at(-1)
-  if (!last) return false
-  if (last.kind === 'lost') return true
+/** Only check metadata for a regular file at its original, resolved path. Never follow a replacement link for delivery. */
+function fileId(path: string): string | undefined {
   try {
-    return !statSync(last.path, { throwIfNoEntry: false })?.isFile()
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+    if (!stat?.isFile() || stat.nlink > 1n || stat.size > MAX_BOT_CHAT_ATTACHMENT_BYTES || realpathSync.native(path) !== path) return undefined
+    return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
   } catch {
-    // It can't be looked at now, which says nothing of whether it is there.
-    return false
+    return undefined
   }
 }
 
-/** Forgets every waiting picture (tests). */
-export function resetToolImages(): void {
-  waiting.clear()
+/** Tool pictures can be incidental. Only an explicit handoff is evidence for closing a request. */
+function missingToolFile(file: BotWaitingFile): boolean {
+  return file.kind === 'lost' || (file.kind === 'file' && fileId(file.path) === undefined)
+}
+
+/** Check once so the decision to close and the files shown agree. */
+export function filesForMessage(files: readonly BotWaitingFile[]) {
+  const ready: BotWaitingFile[] = []
+  const missing: BotWaitingFile[] = []
+  for (const file of files) {
+    if (missingToolFile(file)) missing.push(file)
+    else ready.push(file)
+  }
+  return { ready, missing }
+}
+
+export function toolFilesRoom(waiting: BotWaitingFiles): number {
+  return roomOf(waiting.read()).any
 }
 
 /**
- * Files one message carries in all, a tool's pictures and the files the bot handed over (`files_attach`) together: the
- * most a chat message holds (`MAX_BOT_CHAT_ATTACHMENTS`).
+ * Recheck room after copying, since a tool may have returned pictures meanwhile. A renamed file attached again replaces
+ * its missing old path. A different file cannot stand in for a missing one. Forget leaves only an unnamed marker until
+ * the new conversation hands files over itself.
  */
-export const MAX_FILES_PER_MESSAGE = MAX_BOT_CHAT_ATTACHMENTS
-
-/**
- * Whether `path` already waits for `activationId`'s next message (an earlier `files_attach` of the activation, a picture),
- * as itself or as the file a waiting copy was made from.
- */
-export function toolFileWaiting(activationId: string, path: string): boolean {
-  return waitingToolFiles(activationId).some((entry) => entry.path === path || entry.source === path)
-}
-
-/** How many more files `activationId`'s next message can carry now (a check before copying; `keepToolFiles` decides). */
-export function toolFilesRoom(activationId: string): number {
-  return roomOf(activationId).any
-}
-
-/**
- * Keeps files the bot handed its owner (`files_attach`, already in its files folder) for `activationId`'s next message,
- * as its pictures are kept: the message shows them, and another device reads them from the files folder. Room is read
- * again now, after the copies, so pictures a tool handed the turn meanwhile count: returns the files kept, in order, and
- * never more than the message holds.
- */
-export function keepToolFiles(activationId: string, files: ReadonlyArray<KeptImage & { source?: string }>, keep?: KeepWaiting): KeptImage[] {
-  const kept = files.slice(0, roomOf(activationId).any)
-  hold(activationId, kept.map((file) => ({ ...file, kind: 'file' as const })), keep)
+export function keepToolFiles(waiting: BotWaitingFiles, files: ReadonlyArray<KeptImage & { source?: string }>): KeptImage[] {
+  const held = waiting.read()
+  const kept = files.slice(0, roomOf(held).any)
+  if (!kept.length) return []
+  const added = kept.map((file): BotWaitingFile => {
+    const id = fileId(file.path)
+    return { ...file, kind: 'file', ...(id ? { fileId: id } : {}) }
+  })
+  const prior = held.filter((file) => file.kind !== 'lost' &&
+    !(file.fileId && added.some((next) => next.fileId === file.fileId) && missingToolFile(file)))
+  waiting.write([...prior, ...added])
   return kept
 }

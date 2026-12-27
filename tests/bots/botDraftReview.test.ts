@@ -51,7 +51,7 @@ it.each(['applet', 'card', 'picture', 'markdown-picture', 'picture-path'] as con
   if (part === 'picture-path') text += '\n/tmp/flat.png'
   if (part === 'applet') text += '\n```mousse-applet\n'+JSON.stringify({schemaVersion:1,title:'Flat',description:'Availability',html:'<p>Free</p>',css:'',js:''})+'\n```'
   if (part === 'card') expect(keepReplyCard(one.id, { type: 'facts', title: 'Flat', rows: [{ label: 'Status', value: 'Free' }] })).toMatchObject({ kept: true })
-  if (part === 'picture') expect(keepToolImages({ activationId: one.id, filesFolder: one.prepared.authority.workspace!.scratch, source: 'flat', images: [{ data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvXcAAAAASUVORK5CYII=' }] })).toBeTruthy()
+  if (part === 'picture') expect(keepToolImages({ waiting: one.prepared.authority.waitingFiles!, activationId: one.id, filesFolder: one.prepared.authority.workspace!.scratch, source: 'flat', images: [{ data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvXcAAAAASUVORK5CYII=' }] })).toBeTruthy()
   await finish(f, one.payload, 'completed', { text })
   const posted = part !== 'card' && part !== 'picture'
   expect(texts(one.id)).toHaveLength(posted ? 1 : 0)

@@ -130,13 +130,20 @@ export interface OwnerReplyBindings {
 
 /**
  * A picture a tool returned, or a file the bot handed its owner, waiting for the activation's next message. `source`: the
- * file it was copied from. `lost`: a handed file that was let go of, kept without its name (`loseToolFiles`).
+ * file it was copied from. `lost`: a handed file that was let go of, kept without its name after a Forget.
  */
 export interface BotWaitingFile {
   name: string
   path: string
   kind: 'picture' | 'file' | 'lost'
   source?: string
+  /** Identifies a file handed over again under a new name. */
+  fileId?: string
+}
+
+export interface BotWaitingFiles {
+  read(): readonly BotWaitingFile[]
+  write(files: readonly BotWaitingFile[]): void
 }
 
 /**
@@ -398,7 +405,7 @@ export interface BotAuthority {
    */
   readsOutside?(): void
   /** Keeps what waits for the activation's next message (pictures, files it handed over) where a restart finds it. */
-  keepWaiting?(files: readonly BotWaitingFile[]): void
+  waitingFiles?: BotWaitingFiles
   /**
    * A call of this chat turn that waits for its owner's answer runs in here: until it returns the turn answers nothing,
    * so what the turn held back starts (`BotEngine.waitsForOwnerTurn`). Absent outside a chat turn.

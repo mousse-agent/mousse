@@ -32,7 +32,7 @@ import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type
 import { webImageAddress } from '../../../shared/replyImages'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
-import { restoreToolFiles, takeToolFiles, waitingToolFiles } from './toolImages'
+import { filesForMessage } from './toolImages'
 import { takeReplyCards } from './replyCards'
 import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWords, wakeEventLabel, watcherHow, WATCHER_TAIL_CHARS } from '../../../shared/bots/personal/wakes'
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
@@ -163,10 +163,12 @@ export interface PostInput {
   cards?: BotCard[]
   /**
    * A bot's message that asks its owner while its work waits (its question's bubble, a held action's card): it takes the
-   * pictures and files the activation kept for its next message since its last one (`takeToolFiles`: what it attached),
+   * pictures and files the activation kept for its next message since its last one (`takeWaiting`: what it attached),
    * as a dispatch's message does, so the owner sees them before they answer, not under the work's later report.
    */
   toolImages?: true
+  /** The same files the dispatch just checked before deciding whether the request can close. */
+  files?: ReturnType<typeof filesForMessage>
   /** A service notice that stays in chat without its own notification. */
   quiet?: true
   /** A notice the chat shows once in a row: the same text as the chat's latest message is not posted again. */
@@ -360,13 +362,13 @@ export class BotChatProjection {
    * What waits for the activation's next message, taken by the one being written, in its transaction: it goes with one
    * message, and with none when that one could not be saved.
    */
-  private takeWaiting({ botId, activationId }: PostInput): ReturnType<typeof takeToolFiles> {
-    const waited = activationId ? waitingToolFiles(activationId) : []
-    if (!activationId || !waited.length) return []
-    const own = takeToolFiles(activationId)
-    this.store.db.onRollback(() => restoreToolFiles(activationId, waited))
-    this.store.keepWaitingFiles(botId, activationId, waitingToolFiles(activationId))
-    return own
+  private takeWaiting({ botId, activationId, kind, files }: PostInput) {
+    if (!activationId) return []
+    const { ready, missing } = files ?? filesForMessage(this.store.waitingFiles(botId, activationId))
+    if (!ready.length && !missing.length) return []
+    // An update or a card can deliver part of the work. Leave missing files for the report to check.
+    this.store.keepWaitingFiles(botId, activationId, kind === 'run_report' ? [] : missing)
+    return ready
   }
 
   private shown(input: PostInput, questions: readonly BotQuestionRow[] = []): { text: string; journal: string; attachments: NonNullable<BotMessageRow['attachments']>; cards: BotCard[] } {
