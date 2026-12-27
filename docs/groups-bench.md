@@ -6,9 +6,10 @@ One command runs the real desktop app and the real Android app against one Space
 node scripts/groups-bench.mjs run            # a private server, both apps
 node scripts/groups-bench.mjs run --managed  # the managed server, whose address the phone app refuses
 node scripts/groups-bench.mjs run --sends    # messages and answers get lost on the way; also with --managed
+node scripts/groups-bench.mjs load           # no app: 5,000 native clients on one server, for half an hour
 ```
 
-A run takes one to three minutes, and one with `--sends` about five. It ends with status 0 when every check held, 1 when one failed or an app does not meet a requirement, and 2 when nothing was tested because something is missing first.
+A run takes one to three minutes, and one with `--sends` about five. `load` takes about 40, and `load --smoke` half a minute. It ends with status 0 when every check held, 1 when one failed or an app does not meet a requirement, and 2 when nothing was tested because something is missing first.
 
 ## What a run does
 
@@ -124,6 +125,56 @@ It answers only the sign-in, the account, and what Groups need: list them, reser
 
 The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. A run has no system keyring, so the app keeps its made-up keys as plain files in the run's folder. Neither app is pointed at the real Mousse Plus. The desktop's networking helper is told only the stand-in's address, and the phone's page must hold that address before the bench starts the sign-in. Also, before the phone app is installed, Android is set to look names up only at a private DNS server that does not exist, and the bench checks that every network of the phone has taken this.
 
+## Under load
+
+`load` measures [section 7 of the plan](plans/groups-where-teams-work.md#7-scale-that-holds-up-on-day-one) as far as one server on one computer can show it. There is no app in it, and neither Electron nor Android is needed. All people are native clients in one program (`scripts/groups-bench/load-client`), which uses the same client library as the apps.
+
+There are 50 Groups with 100 listening members and one more who writes. Everybody has their own connection. One Group starts with 100,000 signed messages in its channel.
+
+| Part | Time | The busy Group | The quiet Group |
+|---|---|---|---|
+| Before | 2 min | Listens | One message a second |
+| Together | 30 min | 20 messages a second. After every hundredth, one member loses the connection for 80 ms and catches up. They take turns: 359 reconnects of 100 members | One message a second. Half of them are due at the same moment as a busy one, the others 25 ms later |
+| After | 2 min | Listens | One message a second |
+
+At the end each of the other 48 Groups gets one message. That makes 38,088 messages and 3,808,800 copies.
+
+The server gets four processor cores and 8 GiB of addresses. The clients get four other cores, and those of the quiet Group four more, so that the quiet Group does not wait for the other clients. The bench takes them from the processors it may use itself (`taskset` narrows that), one from each core. With fewer than 12 cores it does not run; `--smoke` makes do with three.
+
+### What has to hold
+
+- **Every copy arrives once, in order and in its Group.** Each client checks the number, sender and words of every message as it comes, and goes on listening for two seconds after the last. The first thing that is wrong ends the run. Afterwards the bench counts what all of them wrote down.
+- **The server's files hold the same.** The bench stops the server and reads them itself, as after every other run: each signature, sender, number and ID, also of the 100,000 earlier messages.
+- **A member of one Group is refused in another.** The server has to say "access denied". Any other error, such as a busy or missing server, fails the run: it says nothing about who may come in.
+- **The measurement is the plan's.** The bench works out again when every message was due: the speed of the busy Group, where each part begins, and which quiet messages belong between two busy ones. It also refuses times that cannot be, such as a copy that arrived before it was sent or while its member was away. A run like that fails, and none of its figures counts for a target. A slow server does not look like this: it makes messages late, and never changes when they were due.
+- **95 of 100 messages reach everyone within 300 ms**, in the busy Group, in the quiet one before, beside and after it, and in the other 48 together. Those send one message each, so they count as one sample of 48 messages, not one by one. A message's time runs from the moment it was due until the last of the 100 members has it, also when that member is just coming back. It does not start when the message was sent: a server that keeps its sender waiting would then look fast.
+- **The server runs until the bench stops it.** If its program ends before that, the run fails, even when every message has arrived.
+- **The clients keep their schedule.** If a busy or quiet message starts more than a second late, the load was less than the run says.
+
+If a target is missed, the run fails with status 1 and still reports every figure. The target is not changed to fit.
+
+### What the report has
+
+- `figures`: for each Group and part, the time until everyone had a message and until the server confirmed it (the middle one, 95 and 99 of 100, and the slowest), how many messages and copies were late, and how late the clients began. `reconnects` tells how many devices came back and how often, how long they were away, and how often the one that came back was the last to have a message. `quietBesideBusy` compares quiet messages sent together with a busy one to those sent between two.
+- `resources`: the processor time, memory, threads and open files of the server and the clients, read every two seconds, and what other programs did on the server's cores meanwhile.
+- `phases`: when each part began, against the plan, and how many readings of the computer fall in it. No part may begin early.
+- `targets`: every target of section 7 as `met`, `missed` or `not established`, and why.
+- `messages.jsonl` has the arrival of every copy, in microseconds after its message was due. `listeners.jsonl`, `rejoins.jsonl`, `phases.jsonl` and `resources.jsonl` have the rest. All figures come from these files.
+
+`load --smoke` does the same with 5 Groups of 20 for 20 seconds, to see that everything works. It fails for the same reasons, but establishes no target.
+
+### What it cannot say
+
+These stay `not established` in every report:
+
+- **4 cores and 8 GB.** The cores belong to a larger computer that others use at the same time. The other half of each core is free for them. The limit of 8 GiB is on addresses, which is not a computer with 8 GB of memory.
+- **That a quiet Group does not notice a busy one.** The plan gives no number for it. The figures can show an influence, but not rule one out.
+- **Encrypted messages.** Groups have none yet. The messages are signed and go over TLS.
+- **Files going through**, a Group of 5 against one of 100, and a second server.
+- **What a person sees**: opening a Group from the device's own copy, and creating one. The Groups are written into the server's files before it starts.
+
+Everything is on loopback. The server's files are in the temporary folder, which is often memory (`filesInMemory` in the report): then a real disk's delay is missing. Two load runs at once use the same cores and slow each other, and so may anything else that runs. `othersOnServerCores` tells how much that was. Nothing here is about a private server on another computer, about Mousse Plus or about a real network.
+
 ## Prepare
 
 Once, and again whenever an app or a pin changed. A run refuses builds that changed since they were prepared. It also refuses a desktop app, server and phone app that are not all made of the Spaces and Net commits this checkout pins, which can happen when parts are built one at a time.
@@ -141,9 +192,15 @@ npm ci                                  # here, and in the mousse-client checkou
 node scripts/groups-bench.mjs prepare --phone ../mousse-client
 ```
 
-This builds the desktop app in this checkout's `out/`, the phone app in its own checkout, and the server and native client from the pinned Spaces commit, all with the Groups preview on. The results and their logs are in `.mousse-dev/groups-bench/builds`. `--only desktop` builds one part again. A managed run also needs `prepare --only managed`, after the desktop part: two debug builds, with the networking helper from the mousse-net commit in `native/net-helper/ENGINE_COMMIT`. The Spaces sources come from GitHub; `MOUSSE_SPACES_REPO` and `MOUSSE_NET_REPO` can name local repositories for the desktop part.
+This builds the desktop app in this checkout's `out/`, the phone app in its own checkout, and the server and native client from the pinned Spaces commit, all with the Groups preview on. The results and their logs are in `.mousse-dev/groups-bench/builds`. `--only desktop` builds one part again. A managed run also needs `prepare --only managed`, after the desktop part: two debug builds, with the networking helper from the mousse-net commit in `native/net-helper/ENGINE_COMMIT`. The Spaces sources come from GitHub; `MOUSSE_SPACES_REPO` and `MOUSSE_NET_REPO` can name local repositories.
 
-`prepare` also makes a small test APK (`scripts/groups-bench/keymaker`). The phone app cannot make its own key for a private server yet, so this makes one inside the app's Android Keystore and says its public half.
+A load run needs only Rust, `openssl`, util-linux, 12 processor cores (three for `--smoke`) and the free space above, and nothing from the list for the apps:
+
+```sh
+node scripts/groups-bench.mjs prepare --only server,load
+```
+
+`prepare` for the apps also makes a small test APK (`scripts/groups-bench/keymaker`). The phone app cannot make its own key for a private server yet, so this makes one inside the app's Android Keystore and says its public half.
 
 ## Read the result
 
@@ -152,7 +209,7 @@ Each run leaves a folder in `.mousse-dev/groups-bench/runs`, named after its tim
 - `report.json`: `server` (`private` or `managed`), `result` (`passed`, `failed` or `not run`), `problem`, the tested revisions with their hashes and the Spaces and Net commits in them, every step with its time and what was seen, and the server's record at the last reading. `cleanedUp` is `true`, or says what could not be taken down; a run like that never passes. In a revision, `changed` means the checkout had uncommitted files.
 - With `--sends`, `report.json` also has `messages` (how many were written), `arrived` (how many the server has at the end) and `unmet` ([what the apps have to meet](#what-the-apps-have-to-meet)). To tell an app's miss from anything else that went wrong: `arrived` is a number only when the scenario ran to its end. If `problem` then speaks of `unmet`, all other checks held. If `arrived` is empty, `problem` is what ended the run, and `unmet` has only what was found before.
 - Pictures of both screens before the restart, while the server is away and at the end, or at the moment a check failed.
-- The logs of the server, the desktop app and the emulator. Keys, long secrets and your home folder's path are taken out.
+- The logs of the server, the desktop app and the emulator, or of the server and the clients. Keys, long secrets and your home folder's path are taken out.
 
 A failed check names what was wrong, for example `on the phone: missing: "Message 1 from Mina, run 4f1c2a" from Mina`.
 
@@ -170,11 +227,16 @@ With `--sends` there are three others, each with or without `--managed`:
 - `run --sends --fault sent-twice`: words whose answer was lost are sent again as a new message, as an app would that does not keep the ID. Mina's second device sends them. The server's record has to give it away.
 - `run --sends --fault other-group`: the words of a message for Tide are also written in Reef, by the second device. The desktop's screen has to give it away.
 
+Under load there are two, each also with `--smoke`:
+
+- `load --fault stalls`: the server stands still for 0.6 s in the middle of every 2 s while the busy Group sends. The times have to give it away.
+- `load --fault stray`: a message with the quiet Group's words is written in a third Group. The clients of that Group have to give it away.
+
 If no check notices the fault, the run fails and says that. An app that does not meet a requirement does not count as noticing it.
 
 ## What it leaves alone
 
-Every run has its own temporary folder, server, keys, ports, Mousse home and emulator. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display. Its window and its service find no name of the internet, so they ask nobody for new versions. That is about names and is no firewall: a connection to a bare address would go through, and other programs are not covered. The emulator's own Android goes online like any phone.
+Every run with the apps has its own temporary folder, server, keys, ports, Mousse home and emulator. A load run has the first four, and takes down its two programs in the same way. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display. Its window and its service find no name of the internet, so they ask nobody for new versions. That is about names and is no firewall: a connection to a bare address would go through, and other programs are not covered. The emulator's own Android goes online like any phone.
 
 - **The emulator** starts read-only, so nothing is written to your AVD.
 - **Commands to it** (installing, tapping, taking pictures) go through an adb server of the run's own, on a socket in the run's folder. That server looks for no device on USB, in the network or among other emulators. It knows only the one emulator the bench tells it of, after checking that the bench's own child is what listens on that port and that it answers with the run's name. The connection is never made again to anything else. So a command that is already on its way reaches this emulator or nothing, also when everybody's adb server starts anew and numbers its devices again, when the run's own ends, or when another emulator takes the port. The same check runs before every command, and a lost connection fails the run.
@@ -199,4 +261,4 @@ If the bench itself is killed (`kill -9`), the server, the app with its service,
 - The phone is read through Android's accessibility tree, which says what is on the screen and not how it looks. The bench reads a message without an answer as the last row there, where the app puts it today. Should a later app put it elsewhere, the reading has to follow.
 - The phone app is ended by Android's own `force-stop`, and the desktop app by a signal to end. Both have had their message for a moment by then. An end in the middle of writing, a power cut or a full disk is not tried.
 - Lost messages are lost at once, with their connection. One that hangs until the app's time is up is not tried, and neither is a loss in anything but sending: making a Group, joining, reading.
-- Load is the next step of [#4262](https://github.com/mousse-agent/mousse/issues/4262).
+- Load is measured without the apps ([what that cannot say](#what-it-cannot-say)).

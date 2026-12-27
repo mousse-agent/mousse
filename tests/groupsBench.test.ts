@@ -3,9 +3,9 @@
 // that each kind of loss is seen. The other half is what a run may touch: only what it started itself, and nothing any
 // more once it was cut short. That runs here against a made-up adb and emulator, never a real device. The apps, the
 // server and a failing run are the bench's own job, not this file's.
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createSecureServer } from 'node:https'
 import { createServer, type AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
@@ -18,11 +18,15 @@ import { decodeCbor, encodeCbor, signedBy, signRecord } from '../scripts/groups-
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { NativeDevice } from '../scripts/groups-bench/device.mjs'
 import { cancellable, connected, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
+import { Clients, loadSummary, watchOver } from '../scripts/groups-bench/load.mjs'
+import { shareCores, used } from '../scripts/groups-bench/machine.mjs'
+import { behind, figuresOf, SIZES, targetsOf, tooSlow, wrongCopies, wrongParts, wrongRows, wrongTimes } from '../scripts/groups-bench/measure.mjs'
 import { inGroup, namesCut, Phone, readChat, readScreen, readWhole } from '../scripts/groups-bench/phone.mjs'
 import { makeIssuer, Plus, signPass } from '../scripts/groups-bench/plus.mjs'
 import { differences, openMessage, readRecord } from '../scripts/groups-bench/record.mjs'
 import { Relay } from '../scripts/groups-bench/relay.mjs'
-import { checkPaths, pathsOf, redact } from '../scripts/groups-bench/run.mjs'
+import { redact } from '../scripts/groups-bench/report.mjs'
+import { checkPaths, pathsOf } from '../scripts/groups-bench/run.mjs'
 import { interruptedSends, lostSends, twiceIn, wrongIn, wrongInRecord } from '../scripts/groups-bench/sends.mjs'
 import { Server } from '../scripts/groups-bench/server.mjs'
 import { outcome, session, summary } from '../scripts/groups-bench/session.mjs'
@@ -819,6 +823,335 @@ it('the phone looks no name up once every network has the DNS server that is not
   for (const said of ['', network(100, ''), [network(100, cut), network(101, '')].join('\n'), network(100, 'UsePrivateDns: true PrivateDnsServerName: dns.example ')]) expect(namesCut(said)).toBe(false)
 })
 
+describe('under load', () => {
+  // Three Groups of two listeners: 240 messages in the busy one, after 100 and 200 of which a listener comes back, 24 in
+  // the quiet one and one in the last.
+  const plan = { groups: 3, people: 2, history: 2, alone: 6, together: 12, rate: 20 }
+  const counts = [240, 24, 1]
+  const say = (group: number, i: number) => `Group ${group} message ${i}, run abc. The draft is ready for review. Please send comments by Friday.`
+  const quick = 5000
+  /**
+   * What the clients write down when all is well: every message begins when it is due and is with everyone 5 ms later.
+   * Only a member that is away for 120 ms has the two of that time later, 1 ms after it is back.
+   */
+  function run() {
+    const start = (group: number, i: number) => (group === 0 ? 6_000_000 + i * 50_000 : group === 1 ? i * 1_000_000 + ([7, 8, 11, 12, 15, 16].includes(i) ? 25_000 : 0) : 30_000_000)
+    const messages = counts.flatMap((count, group) =>
+      Array.from({ length: count }, (_, i) => ({ group, i, id: `${group}-${i}`, due: start(group, i), sent: start(group, i), acknowledged: start(group, i) + 1000, arrived: [quick - 1000, quick] }))
+    )
+    const rejoins = [[1, 100], [2, 200]].map(([member, after]) => {
+      const left = messages[after - 1].due + messages[after - 1].arrived[member - 1]
+      const back = left + 120_000
+      for (const missed of [messages[after], messages[after + 1]]) missed.arrived[member - 1] = back + 1000 - missed.due
+      return { member, after, left, back }
+    })
+    return { plan, messages, rejoins, listeners: counts.flatMap((got, group) => [1, 2].map((member) => ({ group, member, got, rejoined: group === 0 ? 1 : 0 }))) }
+  }
+  type Run = ReturnType<typeof run>
+  const of = (at: Run, group: number) => at.messages.filter((one) => one.group === group)
+
+  it('is content when every listener has every message', () => expect(wrongCopies(run())).toEqual([]))
+
+  it.each<[string, (at: Run) => unknown, string]>([
+    ['a copy that did not arrive', (at) => at.listeners[2].got--, 'member 1 of Group 1 has 23 of 24 messages'],
+    ['one copy too many', (at) => at.listeners[4].got++, 'member 1 of Group 2 has 2 of 1 messages'],
+    ['a listener nobody heard of again', (at) => at.listeners.pop(), '5 listeners reported, of 6'],
+    ['a listener that is there twice', (at) => (at.listeners[1] = at.listeners[0]), 'member 2 of Group 0 has 0 of 240 messages'],
+    ['a message that was never sent', (at) => at.messages.splice(239, 1), '239 messages of Group 0 are written down, of 240'],
+    ['a member without a time', (at) => at.messages[0].arrived.pop(), 'has no time for every member'],
+    ['two messages with one ID', (at) => (at.messages[1].id = at.messages[0].id), 'two messages have one ID'],
+    ['a listener that never lost its connection', (at) => at.rejoins.pop(), '1 reconnects are written down'],
+    ['another listener that came back', (at) => (at.rejoins[1].member = 1), 'or others than the 2 that should be'],
+    ['a listener that says it came back once more', (at) => at.listeners[0].rejoined++, 'member 1 of Group 0 says it reconnected 2 times, and 1 are written down'],
+    ['a listener of the quiet Group that came back', (at) => at.listeners[3].rejoined++, 'member 2 of Group 1 says it reconnected 1 times, and 0'],
+    ['a listener that does not say it', (at) => Reflect.deleteProperty(at.listeners[5], 'rejoined'), 'member 2 of Group 2 says it reconnected undefined times']
+  ])('sees %s', (_, spoil, problem) => {
+    const at = run()
+    spoil(at)
+    expect(wrongCopies(at).join('\n')).toContain(problem)
+  })
+
+  /** Moves a message in time, with everything that happened to it. */
+  const move = (row: Run['messages'][number], us: number) => ['due', 'sent', 'acknowledged'].forEach((name) => (row[name as 'due'] += us))
+  const smoke = () => {
+    // The size that is really used for a trial, where the parts begin and end elsewhere.
+    const at = { ...run(), plan: SIZES.smoke, rejoins: [] as Run['rejoins'] }
+    const due = (group: number, i: number) => (group === 0 ? 4_000_000 + i * 50_000 : group === 1 ? i * 1_000_000 + ([5, 6, 9, 10, 13, 14].includes(i) ? 25_000 : 0) : 21_000_000 + group * 50_000)
+    at.messages = [240, 20, 1, 1, 1].flatMap((count, group) => Array.from({ length: count }, (_, i) => ({ group, i, id: `${group}-${i}`, due: due(group, i), sent: due(group, i), acknowledged: due(group, i) + 1000, arrived: Array(20).fill(quick) })))
+    return at
+  }
+
+  it("is content with the plan's schedule, also when the server is slow", () => {
+    expect(wrongTimes(run())).toEqual([])
+    expect(wrongTimes(smoke())).toEqual([])
+    // It answers nothing for 0.6 s: what was due then begins and arrives late, one after the other.
+    const at = run()
+    of(at, 0).slice(20, 33).forEach((row, n) => {
+      const begun = of(at, 0)[20].due + 600_000 + n * 1000
+      Object.assign(row, { sent: begun, acknowledged: begun + 900, arrived: [begun + 1500 - row.due, begun + 2000 - row.due] })
+    })
+    expect(wrongTimes(at)).toEqual([])
+    expect(tooSlow(figuresOf(at))).toEqual([])
+    expect(figuresOf(at).busy).toMatchObject({ late: 7, toLast: { max: 602 } })
+  })
+
+  it.each<[string, (at: Run) => unknown, string]>([
+    ['all quiet messages together with a busy one', (at) => of(at, 1).slice(6, 18).forEach((row, n) => [1, 2].includes(n % 4) && move(row, -25_000)), 'message 7 of Group 1 was due 7000 ms after the first quiet one, not 7025'],
+    ['one quiet message apart that should not be', (at) => move(of(at, 1)[20], 25_000), 'message 20 of Group 1 was due 20025 ms'],
+    ['twice as many busy messages a second', (at) => of(at, 0).forEach((row) => move(row, -25_000 * row.i)), 'message 1 of Group 0 was due 6025 ms after the first quiet one, not 6050'],
+    ['a busy part that began early', (at) => of(at, 0).forEach((row) => move(row, -1_000_000)), 'message 0 of Group 0 was due 5000 ms'],
+    ['a last quiet part that began at once', (at) => of(at, 1).slice(18).forEach((row) => move(row, -500_000)), 'message 18 of Group 1 was due 17500 ms'],
+    ['one busy message a little early', (at) => move(of(at, 0)[77], -3), 'message 77 of Group 0 was due'],
+    ['a last message before the others were done', (at) => move(of(at, 2)[0], -8_000_000), 'the message of Group 2 was due before the ones ahead of it were done'],
+    ['a message sent before it was due', (at) => (of(at, 0)[5].sent -= 1), 'message 5 of Group 0 was sent before it was due'],
+    ['a confirmation before sending', (at) => (of(at, 0)[5].acknowledged -= 1001), 'message 5 of Group 0 was confirmed before it was sent'],
+    ['a copy that arrived before sending', (at) => ((of(at, 0)[5].sent += 10_000), (of(at, 0)[5].acknowledged += 10_000)), 'message 5 of Group 0 arrived before it was sent'],
+    ['two messages under way at once', (at) => (of(at, 0)[5].acknowledged += 50_000), 'message 6 of Group 0 was sent before the one ahead of it was confirmed'],
+    ['copies that overtook each other', (at) => (of(at, 0)[5].arrived[1] += 50_003), 'message 6 of Group 0 arrived before the one ahead of it'],
+    ['no time at all', (at) => (of(at, 0)[5].arrived[0] = NaN), 'message 5 of Group 0 has a time that is none'],
+    ['a copy before the start', (at) => (of(at, 0)[5].arrived[0] = -1), 'message 5 of Group 0 has a time that is none'],
+    ['a member that was hardly away', (at) => (at.rejoins[0].back = at.rejoins[0].left + 79_000), 'the reconnect of member 1 after 100 messages took 79 ms'],
+    ['a member that left at another time', (at) => ((at.rejoins[1].left -= 5000), (at.rejoins[1].back -= 5000)), 'the reconnect of member 2 after 200 messages did not begin'],
+    ['a member that got a message while it was away', (at) => ((of(at, 0)[100].arrived[0] = quick), (of(at, 0)[101].arrived[0] = quick)), 'the reconnect of member 1 after 100 messages ended after']
+  ])('does not take for a measurement: %s', (_, spoil, problem) => {
+    const at = run()
+    spoil(at)
+    expect(wrongTimes(at).join('\n')).toContain(problem)
+    // Whoever only looks at the figures and targets sees it too.
+    const figures = figuresOf(at)
+    expect(figures.invalid.join('\n')).toContain(problem)
+    expect(new Set(targetsOf({ plan: SIZES.full, figures, problems: { behind: [], slow: [] } }).map(({ result }) => result))).toEqual(new Set(['not established']))
+  })
+
+  const parts = () => [['before', 0], ['together', 6_000_000], ['after', 18_000_000], ['others', 24_000_000]].map(([name, began]) => ({ name: String(name), began: Number(began) }))
+
+  it('is content when the parts begin on time or, behind a slow server, later', () => {
+    expect(wrongParts({ ...run(), phases: parts() })).toEqual([])
+    expect(wrongParts({ ...run(), phases: parts().map((one) => ({ ...one, began: one.began + 700_000 })) })).toEqual([])
+  })
+
+  it.each<[string, (phases: ReturnType<typeof parts>) => unknown, string]>([
+    // As it was said once: with the confirmation of the last message of the part before.
+    ['begins with the last message ahead of it', (phases) => (phases[1].began = 5_001_000), 'the part "together" began 999 ms early'],
+    ['begins before the first message', (phases) => (phases[0].began = -250_000), 'the part "before" began 250 ms early'],
+    ['ends early', (phases) => (phases[3].began = 23_001_000), 'the part "others" began 999 ms early'],
+    ['is missing', (phases) => phases.splice(2, 1), 'the part "after" has no beginning']
+  ])('sees a part that %s', (_, spoil, problem) => {
+    const phases = parts()
+    spoil(phases)
+    expect(wrongParts({ ...run(), phases }).join('\n')).toContain(problem)
+  })
+
+  it.each<[string, (at: Run) => unknown]>([
+    ['its quiet messages all together with a busy one', (at) => of(at, 1).slice(4, 16).forEach((row, n) => [1, 2].includes(n % 4) && move(row, -25_000))],
+    ['another speed', (at) => of(at, 0).forEach((row) => move(row, -25_000 * row.i))]
+  ])('does not take a small trial with %s for one either', (_, spoil) => {
+    const at = smoke()
+    spoil(at)
+    expect(wrongTimes(at)).not.toEqual([])
+  })
+
+  /** The busy Group in the server's files. */
+  const rows = () => [...[0, 1].map((n) => ({ id: `old-${n}`, text: `Earlier message ${n}, run abc` })), ...of(run(), 0).map(({ i, id }) => ({ id, text: say(0, i) }))].map((row, at) => ({ ...row, seq: at + 1, sender: 'Sender', device: 'pen' }))
+  const wrong = (rows: object[]) => wrongRows({ plan, run: 'abc', group: 0, rows, messages: run().messages }).join('\n')
+
+  it("is content with the server's files when they hold the same", () => {
+    expect(wrong(rows())).toBe('')
+    expect(wrongRows({ plan, run: 'abc', group: 2, rows: [{ seq: 1, id: '2-0', text: say(2, 0), sender: 'Sender', device: 'pen' }], messages: run().messages })).toEqual([])
+  })
+
+  it.each<[string, (rows: ReturnType<typeof rows>) => unknown, string]>([
+    ['lost the last message', (rows) => rows.pop(), 'Group 0 has 241 messages, not 242'],
+    ['lost an earlier message', (rows) => rows.shift(), 'Group 0 has 241 messages, not 242'],
+    ['have nothing', (rows) => (rows.length = 0), 'Group 0 has 0 messages, not 242'],
+    ['have two messages the other way round', (rows) => ([rows[5].text, rows[6].text] = [rows[6].text, rows[5].text]), 'as number 6'],
+    ["have another Group's words", (rows) => (rows[9].text = say(1, 7)), 'Group 0 has "Group 1 message 7'],
+    ['have a message under another ID', (rows) => (rows[4].id = 'x'), 'message 2 of Group 0 is there under another ID'],
+    ['skip a number', (rows) => rows[241].seq++, 'as number 243'],
+    ['have a message of somebody else', (rows) => (rows[3].sender = 'Member 1'), 'message 4 of Group 0 is from Member 1'],
+    ['have one from another device', (rows) => (rows[3].device = 'other'), 'message 4 of Group 0 is from Sender, not from its writer']
+  ])('sees that the files %s', (_, spoil, problem) => {
+    const at = rows()
+    spoil(at)
+    expect(wrong(at)).toContain(problem)
+  })
+
+  it('counts a message as in time only when everyone has it 300 ms after it was due', () => {
+    const at = run()
+    const busy = of(at, 0)
+    busy[0].arrived = [300_000, 10]
+    busy[1].arrived = [10, 300_001]
+    // The server kept its sender waiting. It took 5 ms from there, and that is not what a person waited.
+    busy[2].sent = busy[2].due + 400_000
+    busy[2].arrived = [405_000, 405_000]
+    const { busy: seen } = figuresOf(at)
+    expect(seen).toMatchObject({ messages: 240, late: 2, lateCopies: 3, everyoneInTime: 99.16, toLast: { p50: 5, max: 405 }, startedLate: { p99: 0, max: 400 } })
+  })
+
+  it('never rounds one late message away', () => {
+    const at = run()
+    const many = { ...plan, together: 1800 }
+    at.messages = Array.from({ length: 36_000 }, (_, i) => ({ ...at.messages[0], i, id: String(i) })).concat(of(at, 1), of(at, 2))
+    at.messages[7].arrived = [1, 300_001]
+    expect(figuresOf({ ...at, plan: many }).busy.everyoneInTime).toBe(99.99)
+  })
+
+  it.each<[string, (at: Run) => { arrived: number[] }[]]>([
+    ['the busy Group', (at) => of(at, 0)],
+    ['the quiet Group before', (at) => of(at, 1).slice(0, 6)],
+    ['the quiet Group beside the busy one', (at) => of(at, 1).slice(6, 18)],
+    ['the quiet Group after', (at) => of(at, 1).slice(18)],
+    ['the other Groups', (at) => of(at, 2)]
+  ])('fails when more than 5 of 100 messages are late in %s', (name, some) => {
+    const at = run()
+    const messages = some(at)
+    const slow = (count: number) => {
+      for (const one of messages.slice(0, count)) one.arrived[1] = 301_000
+      return tooSlow(figuresOf(at))
+    }
+    expect(slow(Math.floor(messages.length * 0.05))).toEqual([])
+    expect(slow(Math.floor(messages.length * 0.05) + 1)).toEqual([expect.stringContaining(`in ${name}, `)])
+  })
+
+  it('tells whether the quiet Group is slower when it sends together with the busy one', () => {
+    const at = run()
+    for (const i of [6, 9, 10, 13, 14, 17]) of(at, 1)[i].arrived[1] = quick + 10_000
+    expect(figuresOf(at).quietBesideBusy).toMatchObject({ together: { messages: 6, nearestBusySendMs: 0 }, between: { messages: 6, nearestBusySendMs: 25 }, foursCompared: 3, foursSlowerTogether: 3, medianDifferenceMs: 10 })
+  })
+
+  it('tells how a listener that came back caught up', () => {
+    const { reconnects } = figuresOf(run())
+    expect(reconnects).toMatchObject({ count: 2, devices: 2, away: { p50: 120 }, sentMeanwhile: 4, withoutReturning: { toLast: { max: 5 } } })
+    expect(reconnects.after.map(({ messages, returningWasLast, toLast }) => [messages, returningWasLast, toLast.max])).toEqual([[2, 2, 76], [2, 2, 26], [2, 1, 5], [2, 1, 5]])
+  })
+
+  it('does not count a device again that comes back again', () => {
+    const at = run()
+    at.rejoins.push({ ...at.rejoins[0], after: 300 })
+    const figures = figuresOf(at)
+    expect(figures.reconnects).toMatchObject({ count: 3, devices: 2 })
+    const [, sending] = targetsOf({ plan: SIZES.full, figures: { ...figures, invalid: [] }, problems: { behind: [], slow: [] } })
+    expect(sending.seen).toContain('2 devices came back 3 times')
+  })
+
+  it('does not take a load for one that the clients could not make', () => {
+    const at = run()
+    for (const [group, rate] of [[0, 20], [1, 1]]) {
+      of(at, group)[10].sent += 1_000_000
+      expect(behind(at)).toEqual([])
+      of(at, group)[10].sent += 1
+      expect(behind(at)).toEqual([expect.stringContaining(`did not get ${rate} a second`)])
+      of(at, group)[10].sent -= 1_000_001
+    }
+  })
+
+  const results = (size: object, problems: { behind: string[]; slow: string[] }) => targetsOf({ plan: size as typeof SIZES.full, figures: figuresOf(run()), problems }).map(({ result }) => result)
+  const fine = { behind: [], slow: [] }
+
+  it('meets a target of the plan only at its full size, and never one it did not try', () => {
+    const open = Array(8).fill('not established')
+    expect(results(SIZES.full, fine)).toEqual(['met', 'met', 'met', ...open])
+    expect(results(SIZES.full, { ...fine, slow: ['slow'] })).toEqual(['met', 'met', 'missed', ...open])
+    // In time, but not under the load of the plan.
+    expect(results(SIZES.full, { ...fine, behind: ['late'] })).toEqual(['met', 'missed', 'not established', ...open])
+    expect(results(SIZES.full, { behind: ['late'], slow: ['slow'] })).toEqual(['met', 'missed', 'missed', ...open])
+    for (const smaller of [SIZES.smoke, ...Object.entries(SIZES.full).map(([name, value]) => ({ ...SIZES.full, [name]: value - 1 }))]) expect(new Set(results(smaller, fine))).toEqual(new Set(['not established']))
+  })
+
+  it('says what was missed and what is open, and never that such a run has passed', () => {
+    const figures = figuresOf(run())
+    const said = (report: object) => loadSummary({ problem: 'too slow', seconds: 9, messages: 265, copies: 530, size: 'full', figures, ...report }).join('\n')
+    const missed = said({ result: 'failed', targets: targetsOf({ plan: SIZES.full, figures, problems: { ...fine, slow: ['slow'] } }) })
+    expect(missed).toContain('FAILED: too slow')
+    expect(missed).toMatch(/MISSED: 95 of 100/)
+    expect(missed).toMatch(/NOT ESTABLISHED[^]*second server/)
+    expect(missed).not.toContain('PASSED')
+    expect(said({ result: 'passed', size: 'smoke', targets: targetsOf({ plan, figures, problems: fine }) })).toMatch(/^PASSED[^]*establishes none/)
+    expect(said({ result: 'failed', figures: null, targets: null })).toBe('FAILED: too slow')
+  })
+
+  it('gives each part cores of its own', () => {
+    const cores = (count: number) => Array.from({ length: count }, (_, cpu) => ({ cpu, siblings: [cpu, cpu + count] }))
+    const cpus = (parts: ReturnType<typeof shareCores>) => [parts.quiet, parts.clients, parts.server].map((part) => part.map(({ cpu }: { cpu: number }) => cpu))
+    expect(cpus(shareCores(cores(16)))).toEqual([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]])
+    expect(() => shareCores(cores(11))).toThrow(Missing)
+    expect(cpus(shareCores(cores(11), { fewer: true }))).toEqual([[0, 1, 2], [3, 4, 5], [6, 7, 8]])
+    expect(() => shareCores(cores(2), { fewer: true })).toThrow(Missing)
+  })
+
+  it('tells what the server used of its cores from what others did there', () => {
+    const reading = (seconds: number) => ({ seconds, residentMiB: 100 + seconds, residentPeakMiB: 200 + seconds, addressPeakMiB: 900, threads: 13, openFiles: 5000 })
+    const at = (at: number, phase: string, server: number, busy: number) => ({ at, phase, load: at, server: reading(server), clients: reading(0), serverCores: busy, besideServerCores: 0 })
+    const seen = used([at(0, 'connecting', 0, 0), at(10, 'together', 50, 60), at(12, 'together', 51, 61), at(14, 'together', 54, 68), at(16, 'after', 99, 199)], 'together')
+    expect(seen).toMatchObject({ server: { cores: { average: 1, highest: 1.5 }, residentPeakMiB: 299, residentAtStartMiB: 150, residentAtEndMiB: 154 }, othersOnServerCores: { average: 1, highest: 2 }, computerLoad: { lowest: 0, highest: 16 } })
+  })
+
+  describe.runIf(onLinux)('the server', () => {
+    /** A real program in the server's place, and what the run has heard of it. */
+    const program = (script = 'exec sleep 30') => {
+      const process = start('/bin/sh', ['-c', script])
+      const ending = new AbortController()
+      return { process, ending, stop: watchOver({ process, stop: () => process.stop(1000) }, ending) }
+    }
+
+    it.each([
+      ['is killed', 'SIGKILL', 'SIGKILL'],
+      ['is asked to end by somebody else', 'SIGTERM', 'SIGTERM']
+    ] as const)('ends the run when it %s', async (_, signal, how) => {
+      const { process, ending } = program()
+      process.child.kill(signal)
+      await process.ended
+      expect(ending.signal.reason?.message).toBe(`the server ended by itself (${how})`)
+    })
+
+    it('ends the run when it stops without an error, too', async () => {
+      const { process, ending } = program('exit 0')
+      await process.ended
+      expect(ending.signal.reason?.message).toBe('the server ended by itself (status 0)')
+    })
+
+    it('may end when the bench asks it to', async () => {
+      const { ending, stop } = program()
+      await stop()
+      await stop()
+      expect(ending.signal.aborted).toBe(false)
+    })
+
+    it('has not ended as asked when it had just ended by itself', async () => {
+      const { process, stop } = program()
+      process.child.kill('SIGKILL')
+      await expect(stop()).rejects.toThrow('by itself or by force (SIGKILL)')
+    })
+
+    it('does not hide what ended the run before', async () => {
+      const { process, ending } = program()
+      ending.abort(new Failed('a copy is missing'))
+      process.child.kill('SIGKILL')
+      await process.ended
+      expect(ending.signal.reason.message).toBe('a copy is missing')
+    })
+  })
+
+  it('needs no npm package', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+    // A checkout without node_modules, neither in it nor above it.
+    for (const path of ['package.json', 'scripts/groups-bench', 'src/mms/bots/supervisor/processScope.ts']) cpSync(resolve(path), join(folder, path), { recursive: true })
+    const script = "await import('./scripts/groups-bench/builds.mjs'); await import('./scripts/groups-bench/load.mjs'); await import('ws').then(() => console.log('ws'), () => console.log('no ws'))"
+    expect(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: folder, encoding: 'utf8', timeout: 15_000 }).trim()).toBe('no ws')
+  })
+
+  it.runIf(onLinux).each([
+    ['names what the clients found wrong', 'echo phase before; echo "PROBLEM member 2 of Group 0 misses one" >&2; exit 1', /^member 2 of Group 0 misses one$/],
+    ['does not take clients that ended early for done', 'echo phase before', /^the clients ended early/]
+  ])('%s', async (_, script, problem) => {
+    const clients = new Clients(['/bin/sh', '-c', script], { log: () => {} })
+    onTestFinished(() => clients.stop())
+    await clients.reached('phase before', 5000)
+    await expect(clients.reached('phase together', 5000)).rejects.toThrow(problem)
+  })
+})
+
 describe("the run's own emulator", () => {
   it('is used once it is known to be its own', async () => {
     const { phone, asked } = computer({ others: 1 })
@@ -1131,7 +1464,7 @@ describe('the command line', () => {
   const bench = (...args: string[]) =>
     spawnSync(process.execPath, [resolve('scripts/groups-bench.mjs'), ...args], { encoding: 'utf8', timeout: 15_000, env: { ...process.env, ANDROID_HOME: join(tmpdir(), 'no-such-sdk') } })
 
-  it.each([[[]], [['constructor']], [['toString']], [['']], [['run', 'run']], [['run', '--fault', '']], [['run', '--fault=']], [['run', '--avd', '']], [['prepare', '--phone', '']], [['prepare', '--only', '']], [['run', '--only', 'keys']], [['prepare', '--managed']]])('says how it is used for %j', (args) => {
+  it.each([[[]], [['constructor']], [['toString']], [['']], [['run', 'run']], [['run', '--fault', '']], [['run', '--fault=']], [['run', '--avd', '']], [['prepare', '--phone', '']], [['prepare', '--only', '']], [['run', '--only', 'keys']], [['prepare', '--managed']], [['run', '--smoke']], [['load', '--managed']], [['load', '--avd', 'one']], [['load', '--fault', '']]])('says how it is used for %j', (args) => {
     const { status, stderr } = bench(...args)
     expect(stderr).toMatch(/^Usage:/)
     expect(status).toBe(2)
@@ -1144,7 +1477,9 @@ describe('the command line', () => {
     [['run', '--managed', '--fault', 'phone-cut-off'], '--fault takes lost-history or old-passes on a managed server'],
     [['run', '--sends', '--fault', 'lost-history'], '--fault takes never-mended or sent-twice or other-group on a private server with --sends'],
     [['run', '--fault', 'sent-twice'], '--fault takes phone-cut-off or lost-history on a private server'],
-    [['prepare', '--only', 'constructor'], '--only takes desktop, server, phone, keys, managed']
+    [['load', '--fault', 'constructor'], '--fault takes stalls or stray under load'],
+    [['load', '--smoke', '--fault', 'lost-history'], '--fault takes stalls or stray under load'],
+    [['prepare', '--only', 'constructor'], '--only takes desktop, server, phone, keys, managed, load']
   ])('refuses %j', (args, problem) => {
     const { status, stderr } = bench(...args)
     expect([status, stderr.trim()]).toEqual([2, problem])
@@ -1211,11 +1546,13 @@ mkdir -p "$into/$target/debug" && echo new > "$into/$target/debug/$name"
 it('builds of different protocol commits do not run together', () => {
   const pinned = { spaces: 'a'.repeat(64), net: 'b'.repeat(40) }
   const same = { sources: pinned }
-  expect(disagreeing({ desktop: same, server: same, phone: same }, pinned)).toEqual([])
+  const apps = ['desktop', 'server', 'phone', 'keys']
+  expect(disagreeing({ desktop: same, server: same, phone: same, keys: {} }, pinned, apps)).toEqual([])
   const builds = { desktop: same, server: { sources: { ...pinned, spaces: 'c'.repeat(64) } }, phone: {} }
-  expect(disagreeing(builds, pinned).join('\n')).toMatch(/^server has mousse-spaces cccccccccccc, not aaaaaaaaaaaa\nphone has mousse-spaces of an unknown commit/)
-  // Only a managed run brings its own builds, and then they count too.
-  expect(disagreeing({ desktop: same, server: same, phone: same, managed: {} }, pinned).join('\n')).toMatch(/^managed has mousse-spaces of an unknown commit/)
+  expect(disagreeing(builds, pinned, apps).join('\n')).toMatch(/^server has mousse-spaces cccccccccccc, not aaaaaaaaaaaa\nphone has mousse-spaces of an unknown commit/)
+  // What a run does not use does not count, and what it uses beside the apps does.
+  expect(disagreeing(builds, pinned, ['desktop'])).toEqual([])
+  expect(disagreeing({ desktop: same, server: same, phone: same, managed: {} }, pinned, [...apps, 'managed']).join('\n')).toMatch(/^managed has mousse-spaces of an unknown commit/)
 })
 
 describe('the stand-in for Mousse Plus', () => {

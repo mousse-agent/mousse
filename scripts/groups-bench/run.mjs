@@ -1,38 +1,28 @@
 // One run from start to end: checks what it needs, starts everything for itself alone, runs the scenario, takes
 // everything down again and writes the report.
-import { randomBytes } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join, relative } from 'node:path'
-import { needSpace, preparedBuilds, revision, root, withBuilds, work } from './builds.mjs'
+import { join } from 'node:path'
+import { ALWAYS, needSpace, preparedBuilds, revision, root, withBuilds } from './builds.mjs'
 import { Desktop } from './desktop.mjs'
-import { checkCancelled, Failed, Missing, plainEnv, run as call } from './lib.mjs'
+import { Failed, Missing, plainEnv, run as call } from './lib.mjs'
 import { ManagedServer } from './managed.mjs'
 import { findSdk, Phone } from './phone.mjs'
 import { Plus } from './plus.mjs'
 import { readRecord } from './record.mjs'
 import { Relay } from './relay.mjs'
+import { openRun } from './report.mjs'
 import { conversation, FAULTS } from './scenario.mjs'
 import { interruptedSends, lostSends } from './sends.mjs'
 import { Server } from './server.mjs'
-import { outcome, session, summary } from './session.mjs'
+import { session, summary } from './session.mjs'
 import { managedGroup, privateGroup } from './setup.mjs'
 
 /** A run that takes longer than this has hung somewhere no step noticed. */
 const LONGEST = 12 * 60_000
 
-/** A log without folders of this computer, keys or other long secrets, and without the emulator's boot settings. */
-export function redact(text, folder) {
-  return text
-    .replaceAll(folder, '<run>')
-    .replaceAll(root, '<checkout>')
-    .replaceAll(homedir(), '<home>')
-    .replace(/^.*androidboot\..*\n?/gm, '')
-    .replace(/[0-9a-f]{40,}|[\w+/]{60,}={0,2}/gi, '<long value>')
-}
-
 async function prerequisites({ avd, managed }) {
-  const builds = preparedBuilds({ managed })
+  const builds = preparedBuilds(managed ? [...ALWAYS, 'managed'] : ALWAYS)
   const sdk = findSdk()
   for (const file of ['/dev/kvm', '/usr/bin/openssl', '/usr/bin/setpriv']) if (!existsSync(file)) throw new Missing(`${file} was not found`)
   // For the run's folder, and for the emulator's throwaway layer beside its AVD.
@@ -100,52 +90,14 @@ export function checkPaths(paths) {
 async function bench({ fault, avd, managed, sends }) {
   const kind = managed ? 'managed' : 'private'
   const needs = await prerequisites({ avd, managed })
-  const id = randomBytes(3).toString('hex')
-  const started = new Date()
   const tested = { bench: await revision(root), ...needs.builds }
-  // From here on Ctrl+C ends the run in order, with a report.
-  const ending = new AbortController()
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => ending.abort(new Failed('interrupted')))
-  const out = join(work, 'runs', `${started.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${id}`)
-  mkdirSync(out, { recursive: true })
-  const folder = mkdtempSync(join(tmpdir(), `groups-bench-${id}-`))
-  const place = (name) => (mkdirSync(join(folder, name), { recursive: true, mode: 0o700 }), join(folder, name))
-  const logs = { server: '', desktop: '', emulator: '' }
-  const logTo = (name) => (text) => (logs[name] += text)
-
-  const report = {
-    version: 4, run: id, server: kind, scenario: sends ? 'interrupted sends' : 'conversation', result: 'failed', fault: fault ?? null, started: started.toISOString(), seconds: 0,
-    problem: null, messages: null,
+  const { id, out, ending, report, say, place, logTo, step, close } = openRun()
+  Object.assign(report, {
+    server: kind, scenario: sends ? 'interrupted sends' : 'conversation', fault: fault ?? null, messages: null,
     tested, android: { avd: needs.avd, version: null },
-    people: PEOPLE[kind], ...(managed && { connections: {}, paths: [] }), ...(sends && { arrived: null, unmet: [], lostSends: [] }),
-    steps: [], record: [], cleanedUp: false
-  }
-  const say = (line) => console.log(line)
+    people: PEOPLE[kind], ...(managed && { connections: {}, paths: [] }), ...(sends && { arrived: null, unmet: [], lostSends: [] })
+  })
   say(`Groups bench ${id}, ${kind} server${sends ? ', interrupted sends' : ''}${fault ? `, with a fault: ${FAULTS[fault].what}` : ''}`)
-
-  /** Runs one step and reports it: what it was, how it was seen, how long it took and what was there. */
-  async function step(name, seenBy, act) {
-    checkCancelled()
-    const from = Date.now()
-    const entry = { name, seenBy, ok: false, ms: 0 }
-    report.steps.push(entry)
-    try {
-      const seen = await act()
-      entry.ok = true
-      if (Array.isArray(seen)) {
-        entry.messages = seen
-        if (seenBy === 'server record') report.record = seen
-      }
-    } catch (error) {
-      entry.problem = error.message
-      // Whatever runs beside it stops too.
-      ending.abort(error)
-      throw error
-    } finally {
-      entry.ms = Date.now() - from
-      say(`${entry.ok ? 'ok  ' : 'FAIL'} ${(entry.ms / 1000).toFixed(1).padStart(5)} s  ${name} [${seenBy}]`)
-    }
-  }
 
   // Everything the run starts, by what it is. The setup adds the devices that have no app.
   const up = { plus: managed ? new Plus({ people: ['Mina', 'Jo'] }) : undefined }
@@ -193,22 +145,5 @@ async function bench({ fault, avd, managed, sends }) {
       'the Plus stand-in': () => plus?.stop()
     }
   })
-  if (error && !(error instanceof Failed) && !(error instanceof Missing)) logs.bench = String(error.stack)
-  try {
-    // Something that still runs may still use it.
-    if (trouble.length) trouble.push(`the run's folder ${basename(folder)} was kept`)
-    else rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-  } catch (failed) {
-    trouble.push(`the run's folder ${basename(folder)} could not be removed (${failed.code})`)
-  }
-  Object.assign(report, outcome({ error, trouble: trouble.map((text) => redact(text, folder)), fault: FAULTS[fault]?.what, unmet: report.unmet }))
-  report.problem &&= redact(report.problem, folder)
-  report.seconds = Math.round((Date.now() - started) / 1000)
-  for (const step of report.steps) if (step.problem) step.problem = redact(step.problem, folder)
-  for (const [name, text] of Object.entries(logs)) if (text) appendFileSync(join(out, name + '.log'), redact(text, folder))
-  writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n')
-
-  for (const line of summary(report)) say(line)
-  say(`Report: ${relative(process.cwd(), join(out, 'report.json'))}`)
-  return { passed: 0, failed: 1, 'not run': 2 }[report.result]
+  return close({ error, trouble, fault: FAULTS[fault]?.what, summary })
 }

@@ -6,7 +6,6 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, 
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { Failed, hold, Missing, run } from './lib.mjs'
-import { findSdk } from './phone.mjs'
 
 export const root = resolve(import.meta.dirname, '../..')
 /** Everything the bench keeps, outside Git. */
@@ -19,12 +18,12 @@ const files = {
   server: [join(folder, 'mousse-spaces')],
   phone: [join(folder, 'phone.apk')],
   keys: [join(folder, 'keys.apk')],
-  managed: [join(folder, 'managed/mousse-spaces-client'), join(folder, 'managed/mousse-helper')]
+  managed: [join(folder, 'managed/mousse-spaces-client'), join(folder, 'managed/mousse-helper')],
+  load: [join(folder, 'groups-load')]
 }
 export const PARTS = Object.keys(files)
-/** What only a managed run uses. */
-const MANAGED = 'managed'
-export const ALWAYS = PARTS.filter((part) => part !== MANAGED)
+/** What every run with the apps uses. `managed` is for a managed run too, and `load` with the server for a load run. */
+export const ALWAYS = PARTS.filter((part) => !['managed', 'load'].includes(part))
 
 /** One hash over files, or over every file of a folder with its name. */
 function hashOf(paths) {
@@ -67,8 +66,9 @@ const enginePin = () => readFileSync(join(root, 'native/net-helper/ENGINE_COMMIT
  * Which builds are not made of the Spaces and Net commits this checkout pins. Parts can be built one at a time, so each
  * may be just as it was prepared and still belong to another protocol than the others.
  */
-export function disagreeing(builds, pinned) {
-  return ['desktop', 'server', 'phone', ...(builds.managed ? ['managed'] : [])].flatMap((part) =>
+export function disagreeing(builds, pinned, parts) {
+  // The phone's test keys have nothing of Spaces in them.
+  return parts.filter((part) => part !== 'keys').flatMap((part) =>
     ['spaces', 'net'].filter((name) => builds[part]?.sources?.[name] !== pinned[name])
       .map((name) => `${part} has mousse-${name} ${builds[part]?.sources?.[name]?.slice(0, 12) ?? 'of an unknown commit'}, not ${pinned[name].slice(0, 12)}`)
   )
@@ -90,17 +90,17 @@ export async function withBuilds(how, act, file = join(work, 'builds.lock')) {
 
 const read = () => (existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : {})
 
-/** The prepared builds and where they are. Throws `Missing` with everything that has to be prepared first. */
-export function preparedBuilds({ managed } = {}) {
-  const { managed: forManaged, ...builds } = read()
-  if (managed) builds.managed = forManaged
-  const wrong = (managed ? PARTS : ALWAYS).filter((part) => !builds[part] || hashOf(files[part]) !== builds[part].sha256)
+/** The prepared builds of `parts` and where they are. Throws `Missing` with everything that has to be prepared first. */
+export function preparedBuilds(parts) {
+  const all = read()
+  const builds = Object.fromEntries(parts.map((part) => [part, all[part]]))
+  const wrong = parts.filter((part) => !builds[part] || hashOf(files[part]) !== builds[part].sha256)
   if (wrong.length) throw new Missing(`not prepared, or changed since: ${wrong.join(', ')}. See "Prepare" in docs/groups-bench.md`)
-  const others = disagreeing(builds, pins())
-  if (managed && builds.managed.helper !== enginePin()) others.push('managed has another networking helper than this checkout pins')
+  const others = disagreeing(builds, pins(), parts)
+  if (builds.managed && builds.managed.helper !== enginePin()) others.push('managed has another networking helper than this checkout pins')
   if (others.length) throw new Missing(`the builds do not belong together: ${others.join('; ')}. Prepare those parts again`)
   const [managedClient, helper] = files.managed
-  return { builds, server: files.server[0], phone: files.phone[0], keys: files.keys[0], client: managed ? managedClient : join(client, 'target/package/mousse-spaces-client'), helper }
+  return { builds, server: files.server[0], phone: files.phone[0], keys: files.keys[0], load: files.load[0], client: builds.managed ? managedClient : join(client, 'target/package/mousse-spaces-client'), helper }
 }
 
 const GiB = 2 ** 30
@@ -130,11 +130,12 @@ async function build({ parts, phone: given }) {
   delete env.CARGO_TARGET_DIR
   delete env.CARGO_BUILD_BUILD_DIR
   if (parts.includes('phone') || parts.includes('keys')) {
-    env.ANDROID_HOME = findSdk()
+    // Only here: it needs an npm package, and a load run does without any.
+    env.ANDROID_HOME = (await import('./phone.mjs')).findSdk()
     if (!env.JAVA_HOME) throw new Missing('JAVA_HOME must name a JDK 21')
     env.PATH = `${join(env.JAVA_HOME, 'bin')}:${env.PATH}`
   }
-  const make = { desktop, server, phone: phoneApp, keys, managed }
+  const make = { desktop, server, phone: phoneApp, keys, managed, load }
   for (const part of parts) {
     const started = Date.now()
     process.stdout.write(`${part} ... `)
@@ -158,9 +159,12 @@ async function tool(program, args, { log, ...options }) {
   }
 }
 
+/** Checks out the pinned Spaces and Net sources and builds the desktop app's Groups client from them. */
+const groupsClient = ({ env, log }) => tool(process.execPath, ['scripts/build-spaces-client.mjs', '--require'], { cwd: root, env, log })
+
 async function desktop({ env, log }) {
   await tool('npm', ['run', 'build'], { cwd: root, env, log })
-  await tool(process.execPath, ['scripts/build-spaces-client.mjs', '--require'], { cwd: root, env, log })
+  await groupsClient({ env, log })
   return { ...(await revision(root)), sources: await sourcesIn(join(client, 'source')) }
 }
 
@@ -174,13 +178,28 @@ export async function cargo(name, { source, folder, release = false, env, log })
   return join(folder, TARGET, release ? 'release' : 'debug', name)
 }
 
-/** The server of the same Spaces commit as the client, from the checkout the client's build made and verified. */
+/** The pinned sources, which the client's build made and verified. It is run first when they are not there yet. */
+async function sources({ env, log }) {
+  const checkouts = join(client, 'source')
+  const pinned = pins()
+  const there = existsSync(join(checkouts, 'mousse-spaces/.git')) && existsSync(join(checkouts, 'mousse-net/.git')) && (await sourcesIn(checkouts))
+  if (there?.spaces !== pinned.spaces || there?.net !== pinned.net) await groupsClient({ env, log })
+  return { source: join(checkouts, 'mousse-spaces'), sources: await sourcesIn(checkouts) }
+}
+
+/** The server of the same Spaces commit as the client. */
 async function server({ env, log }) {
-  const source = join(client, 'source/mousse-spaces')
-  if (!existsSync(source)) throw new Missing('prepare desktop first: it fetches the Spaces sources')
+  const { source, sources: from } = await sources({ env, log })
   // Beside the client's own build, in this checkout.
   copyFileSync(await cargo('mousse-spaces', { source, folder: join(client, 'target/cargo'), release: true, env, log }), files.server[0])
-  return { ...(await revision(source)), sources: await sourcesIn(join(client, 'source')) }
+  return { ...(await revision(source)), sources: from }
+}
+
+/** The people of a load run: a program of this checkout, made of the pinned sources of the client and of the store. */
+async function load({ env, log }) {
+  const { sources: from } = await sources({ env, log })
+  copyFileSync(await cargo('groups-load', { source: join(import.meta.dirname, 'load-client'), folder: join(client, 'target/cargo'), release: true, env, log }), files.load[0])
+  return { ...(await revision(root)), sources: from }
 }
 
 /**
