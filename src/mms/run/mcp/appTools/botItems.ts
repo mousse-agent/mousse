@@ -35,7 +35,7 @@ const evidenceEntry = Type.Object({
 export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
   asks_save: {
     name: 'asks_save',
-    description: 'Optional: work you start with no ask is saved as your owner’s ask by itself. In the turn their message started, save its separate asks yourself, then start each with its returned ask. Saving again for it gives the same asks. Use the existing ask when your owner changes a job.',
+    description: 'Optional: work you start with no ask is saved as your owner’s ask by itself. In the turn their message started, save its separate asks yourself, then start each with its returned ask. The same lines again give the same asks. Use the existing ask when your owner changes a job.',
     parameters: Type.Object({
       asks: Type.Array(Type.String({ description: 'One short line for each separate new ask, in message order.' }), { minItems: 1 })
     })

@@ -139,27 +139,53 @@ const OWNER_SOURCE = "(kind = 'owner_msg' OR (kind = 'notice' AND source_key LIK
 export class OwnerAsks {
   constructor(private readonly store: BotStore) {}
 
-  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore) {
+  /**
+   * Saves the asks of the owner's message, one item each. A line with exactly the words of an ask saved before is that
+   * ask, also one Mousse saved from its work or one of another message the turn holds. A closed ask of another message
+   * may be wanted again, so its line is refused.
+   * With every ask an earlier call saved for the message among the lines, the rest are its other asks and are added.
+   * Otherwise a new line may be another ask or one of those in other words. Nothing says which, so nothing is saved or
+   * given back in its place: work for one ask would run, and close, another. `once`: the message (a tap) has one ask.
+   */
+  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore, once = false) {
     const source = this.store.get(
       `SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND ${OWNER_SOURCE} AND redacted_at IS NULL`,
       botId, `bm:${messageId}`
     )?.seq
     if (typeof source !== 'number') throw new Error("The owner's message is unavailable. No work started.")
     return this.store.db.transaction(() => {
-      // What an earlier call saved for the message, never an ask Mousse saved from its work by itself (`autoSave`).
-      const previous = this.store.all(
-        `SELECT ask_id, item_id FROM bot_owner_asks WHERE bot_id = ? AND message_id = ? AND ask_id NOT LIKE '${AUTO_ASK_PREFIX}%' ORDER BY ordinal`, botId, messageId
-      )
-      if (previous.length) return previous.map((row) => ({
-        ask: String(row.ask_id), item: String(row.item_id), text: botItem(memory, botId, String(row.item_id))?.text
-      }))
-      if (!texts.length) throw new Error('Give at least one ask.')
-      const first = this.nextOrdinal(botId, messageId)
-      return texts.map((text, index) => {
-        const label = text.trim().replace(/\s+/g, ' ')
-        if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error(`Give each ask one non-empty line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (got ${label.length}).`)
-        return this.insertAsk(botId, messageId, first + index, activationId, `ask_${randomUUID()}`, label, source, memory)
+      const known = this.store.all(
+        `SELECT ask_id, item_id, message_id FROM bot_owner_asks WHERE bot_id = ? AND (message_id = ?
+         OR message_id IN (SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'owner')) ORDER BY rowid`, botId, messageId, activationId
+      ).map((row) => {
+        const ask = String(row.ask_id)
+        const item = botItem(memory, botId, String(row.item_id))
+        return { ask, item: String(row.item_id), text: item?.text, closed: row.message_id !== messageId && !!item?.closedAt, own: row.message_id === messageId && !ask.startsWith(AUTO_ASK_PREFIX) }
       })
+      const previous = known.filter((entry) => entry.own)
+      const saved = ({ ask, item, text }: { ask: string; item: string; text?: string }) => ({ ask, item, text })
+      if (once && previous.length) return previous.map(saved)
+      if (!texts.length && !previous.length) throw new Error('Give at least one ask.')
+      const labels = texts.map((text) => text.trim().replace(/\s+/g, ' '))
+      // Each saved ask is taken by one line, the message's own first: two lines with the same words are two asks.
+      const left = [...previous, ...known.filter((entry) => !entry.own).sort((a, b) => Number(a.closed) - Number(b.closed))]
+      const found = labels.map((label) => {
+        const words = memory.hideSecrets(botId, label)
+        const at = left.findIndex((entry) => entry.text === words)
+        return at < 0 ? undefined : left.splice(at, 1)[0]
+      })
+      const others = left.filter((entry) => entry.own)
+      if (others.length && found.includes(undefined))
+        throw new Error(`Nothing was saved. This message already has these saved asks: ${previous.map((entry) => `${entry.ask} "${entry.text ?? 'removed'}"`).join(', ')}. For one of them in other words, use its ask. To add another ask, save again with those lines exactly as they are here and the new one.`)
+      const closed = found.find((entry) => entry?.closed)
+      if (closed) throw new Error(`Nothing was saved. "${closed.text}" is saved ask ${closed.ask} of an earlier message here, and it is closed. Leave it out, or if your owner asks for it again, say what is new in its line.`)
+      let next = this.nextOrdinal(botId, messageId)
+      return [...labels.map((label, index) => {
+        const same = found[index]
+        if (same) return saved(same)
+        if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error(`Give each ask one non-empty line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (got ${label.length}).`)
+        return this.insertAsk(botId, messageId, next++, activationId, `ask_${randomUUID()}`, label, source, memory)
+      }), ...others.map(saved)]
     })
   }
 

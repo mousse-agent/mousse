@@ -587,6 +587,9 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(saved!.text).toBe('Fix the stop labels')
     const [same] = (await tapped.call('asks_save', { asks: ['Fix the stop labels'] })).data!.asks as Array<{ ask: string }>
     expect(same!.ask).toBe(saved!.ask)
+    // Also once its item says it differently.
+    expect((await tapped.call('item_save', { ask: saved!.ask, text: 'Fix the stop labels on the map' })).isError).toBeFalsy()
+    expect((await tapped.call('asks_save', { asks: ['Fix the stop labels'] })).data!.asks).toMatchObject([{ ask: saved!.ask }])
     const created = await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })
     expect(created.isError).toBeFalsy()
     expect((await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })).data).toMatchObject({ replayed: true })

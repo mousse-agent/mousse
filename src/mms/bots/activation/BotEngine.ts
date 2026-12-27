@@ -13423,7 +13423,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!memory) return undefined
     if (!ownerChatTurn(row)) {
       const tap = this.tappedChoice(botId, from)
-      return tap?.choice?.start ? this.ownerAsks.save(botId, tap.answer, from, [tap.choice.start], memory)[0]?.ask : undefined
+      return tap?.choice?.start ? this.ownerAsks.save(botId, tap.answer, from, [tap.choice.start], memory, true)[0]?.ask : undefined
     }
     const messageId = this.answeredOwnerMessageOf(from)
     if (!messageId) return undefined
@@ -13573,7 +13573,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const tap = messageId ? undefined : this.tappedChoice(botId, from)
       if (tap?.choice?.start) {
         if (texts.length > 1) throw new Error(`Your owner's tap approved one piece of work: "${tap.choice.start}". Save just that.`)
-        return this.ownerAsks.save(botId, tap.answer, from, [tap.choice.start], memory)
+        return this.ownerAsks.save(botId, tap.answer, from, [tap.choice.start], memory, true)
       }
       if (!messageId) throw new Error(row?.provenance === 'owner_tap'
         ? 'This tap approved no new work. To start work, ask again with a choice that carries start: "<the work in one line>"; your owner\'s tap on it saves and starts exactly that.'
