@@ -1,5 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import type { BotLook } from '../../../shared/bots/personal/look'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { Check, Hash, Lock, UserPlus, Users, X } from '../../lib/icons'
 import {
   canApprove,
@@ -12,16 +11,13 @@ import {
 } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
-import { GroupBotsOnlineContext, useGroupBotsOnline, useGroupBotStatus } from './groupBotPresence'
 import { GroupDevices } from './GroupDevices'
 import { GroupTransfer } from './GroupTransfer'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
-import { GroupMemberBotApproval } from './GroupMemberBotApproval'
-import { GroupAgentsConsent } from './GroupAgentsConsent'
-import { GroupBots } from './GroupBots'
-import { buildGroupBotLooks, parseWireBotLook, useGroupBotBindings, useSyncGroupBotLooks } from './groupBotLooks'
-import { useBotsStore } from '../../stores/botsStore'
+import { GroupPendingBots } from './GroupPendingBots'
+import { GroupBotNotes } from './GroupBotNotes'
+import { parseWireBotLook } from './groupBotLooks'
 import '../../styles/groups.css'
 
 function totals(people: number, bots: number) {
@@ -110,21 +106,10 @@ function JoinRequests({ view }: { view: GroupView }) {
   )
 }
 
-function InfoPanel({
-  view,
-  whole,
-  localBots,
-  botLooks
-}: {
-  view: GroupView
-  whole: boolean
-  localBots: readonly { id: string; name: string; look?: BotLook }[]
-  botLooks: ReadonlyMap<string, BotLook>
-}) {
+function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   const { group, channel } = view
   const state = useGroupsStore()
   const { show, save, online, busy, invitations } = state
-  const groupBotStatus = useGroupBotStatus()
   const can = (method: EditMethod) => offers(state, method, group.groupId)
   // A chat Group client offers only what it advertised; the rest reads as text (Rule 7).
   const manage = canManageGroup(state, group)
@@ -296,14 +281,7 @@ function InfoPanel({
       {whole && <JoinRequests view={view} />}
       {whole && <GroupTransfer view={view} />}
       {whole && <GroupDevices view={view} />}
-      {whole && state.botOps && !group.hosted && (
-        <GroupBots
-          view={view}
-          localBots={localBots}
-          online={online}
-          onChanged={state.reread}
-        />
-      )}
+      {whole && <GroupBotNotes groupId={group.groupId} />}
       <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
           <SettingsRow
@@ -319,16 +297,16 @@ function InfoPanel({
           <SettingsRow
             key={b.botId}
             className={b.inactive ? 'is-inactive' : undefined}
-            leading={<RosterAvatar name={b.name} bot look={botLooks.get(b.botId) ?? parseWireBotLook(b.look)} />}
+            leading={<RosterAvatar name={b.name} bot look={parseWireBotLook(b.look)} />}
             title={b.name}
             description={
               whole ? group.members.find((m) => m.memberId === b.ownerMemberId)?.name : undefined
             }
-            control={groupBotStatus(b)}
+            control={b.inactive ? 'Inactive' : undefined}
           />
         ))}
       </SettingsGroup>
-      {whole && <GroupMemberBotApproval view={view} />}
+      {whole && <GroupPendingBots view={view} />}
       <p>
         {whole
           ? 'Everyone in the Group joins #general.'
@@ -343,19 +321,8 @@ function InfoPanel({
 export function GroupWorkspace() {
   const {
     view, panel, show, error, channelError, channelRetrying, online, chat,
-    profile, botOps, botLook, refresh, reread, target, groups, open
+    refresh, reread, target, groups, open
   } = useGroupsStore()
-  const storeBots = useBotsStore((s) => s.bots)
-  const localBots = useMemo(
-    () => storeBots.map((b) => ({ id: b.id, name: b.name, look: b.look })),
-    [storeBots]
-  )
-  const bindings = useGroupBotBindings(view?.group.groupId ?? '', view?.group.revision ?? '', !!view && botOps && !view.group.hosted)
-  const botLooks = useMemo(
-    () => (view ? buildGroupBotLooks(view.group.bots, bindings, localBots) : new Map<string, BotLook>()),
-    [view, bindings, localBots]
-  )
-  const botsOnline = useGroupBotsOnline(profile ?? '', view?.group.groupId ?? '', view?.group.revision ?? '', !!view && botOps && online && !view.group.hosted)
   if (!view) {
     const selectedGroup = target ? groups.find((g) => g.groupId === target.groupId) : undefined
     const selectedChannel = selectedGroup?.channels.find((c) => c.channelId === target?.channelId)
@@ -426,30 +393,21 @@ export function GroupWorkspace() {
     )
   }
   return (
-    <GroupBotsOnlineContext.Provider value={botsOnline}>
-      <GroupWorkspaceContent
-        profile={profile ?? ''}
-        view={view}
-        panel={panel}
-        show={show}
-        error={error}
-        channelError={channelError}
-        channelRetrying={channelRetrying}
-        onRetry={() => void reread()}
-        online={online}
-        chat={chat}
-        botLook={botLook}
-        reread={reread}
-        localBots={localBots}
-        bindings={bindings}
-        botLooks={botLooks}
-      />
-    </GroupBotsOnlineContext.Provider>
+    <GroupWorkspaceContent
+      view={view}
+      panel={panel}
+      show={show}
+      error={error}
+      channelError={channelError}
+      channelRetrying={channelRetrying}
+      onRetry={() => void reread()}
+      online={online}
+      chat={chat}
+    />
   )
 }
 
 function GroupWorkspaceContent({
-  profile,
   view,
   panel,
   show,
@@ -458,14 +416,8 @@ function GroupWorkspaceContent({
   channelRetrying,
   onRetry,
   online,
-  chat,
-  botLook,
-  reread,
-  localBots,
-  bindings,
-  botLooks
+  chat
 }: {
-  profile: string
   view: GroupView
   panel: ReturnType<typeof useGroupsStore.getState>['panel']
   show: ReturnType<typeof useGroupsStore.getState>['show']
@@ -475,14 +427,7 @@ function GroupWorkspaceContent({
   onRetry: () => void
   online: boolean
   chat: ReturnType<typeof useGroupsStore.getState>['chat']
-  botLook: boolean
-  reread: () => Promise<void>
-  localBots: readonly { id: string; name: string; look?: BotLook }[]
-  bindings: ReturnType<typeof useGroupBotBindings>
-  botLooks: ReadonlyMap<string, BotLook>
 }) {
-  useSyncGroupBotLooks(profile, view, bindings, localBots, online && botLook && !view.group.hosted, reread)
-  const groupBotStatus = useGroupBotStatus()
   const { group, channel } = view
   const Icon = channel.isGeneral ? Hash : Lock
   const whole = panel === 'group' || panel === 'manage'
@@ -527,14 +472,13 @@ function GroupWorkspaceContent({
           </div>
         </header>
         {!online && <p role="status">Offline. Reconnect to edit settings.</p>}
-        <GroupAgentsConsent groupId={group.groupId} />
         {channelError ? (
           <ChannelErrorBar error={channelError} retrying={channelRetrying} onRetry={onRetry} />
         ) : (
           error && <p role="alert">{error}</p>
         )}
         {chat ? (
-          <GroupConversation key={chat.key(view)} chat={chat} view={view} botLooks={botLooks} />
+          <GroupConversation key={chat.key(view)} chat={chat} view={view} />
         ) : (
           <div className="chat-workspace-empty group-identity">
             <span className="group-symbol">
@@ -547,8 +491,7 @@ function GroupWorkspaceContent({
             {!!bots.length && (
               <p>
                 {bots
-                  .map((b) => ({ name: b.name, status: groupBotStatus(b) }))
-                  .map((b) => b.name + (b.status && b.status !== 'Online' ? ` (${b.status})` : ''))
+                  .map((b) => b.name + (b.inactive ? ' (Inactive)' : ''))
                   .join(', ')}
               </p>
             )}
@@ -559,13 +502,13 @@ function GroupWorkspaceContent({
         )}
       </section>
       {(whole || panel === 'channel' || panel === 'access') && (
-        <InfoPanel view={view} whole={whole} localBots={localBots} botLooks={botLooks} />
+        <InfoPanel view={view} whole={whole} />
       )}
-      {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating botLooks={botLooks} />}
+      {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
-        <ChannelEditor view={view} creating={false} botLooks={botLooks} />
+        <ChannelEditor view={view} creating={false} />
       )}
-      {panel === 'manage' && canManage && <ManageGroup view={view} botLooks={botLooks} />}
+      {panel === 'manage' && canManage && <ManageGroup view={view} />}
       {panel === 'invite' && <GroupInvitationDialog view={view} />}
     </main>
   )

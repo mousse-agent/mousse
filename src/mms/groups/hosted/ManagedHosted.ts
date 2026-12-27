@@ -1110,36 +1110,6 @@ export class ManagedHosted {
   private async supply(event: PassNeeded): Promise<void> {
     const gen = this.currentGen()
     if (event.purpose === 'open' && event.groupId && event.spaceId) this.spaces.set(event.groupId, event.spaceId)
-    if (event.purpose === 'bot') {
-      const { spaceId, botKeyHash, botPublicKey } = event
-      if (!spaceId || !botKeyHash || !botPublicKey) throw new SpacesTransportError('invalid')
-      const actualHash = createHash('sha256').update(bytes(botPublicKey)).digest('hex')
-      if (actualHash !== botKeyHash) throw new SpacesTransportError('invalid')
-      const pass = await this.resolve(spaceId, botPublicKey, 'bot')
-      this.assertLinkGen(gen)
-      const supply = () =>
-        this.call('groups.pass.supply', {
-          spaceId,
-          purpose: 'bot',
-          botKeyHash,
-          origin: pass.origin,
-          serverKey: pass.serverKey,
-          pass: pass.pass,
-          expires: pass.expires
-        })
-      try {
-        await supply()
-      } catch (error) {
-        if (
-          (error as { code?: unknown })?.code !== 'pass_invalid' ||
-          !(await this.refreshIssuers())
-        )
-          throw error
-        this.assertLinkGen(gen)
-        await supply()
-      }
-      return
-    }
     if (event.devicePublicKey) return this.supplyMember(event, gen)
     if (event.purpose === 'join') throw new SpacesTransportError('invalid')
     const { spaceId, devicePublicKey, opId } = this.deviceFor(event)
@@ -1242,11 +1212,11 @@ export class ManagedHosted {
     }
   }
 
-  /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device (or bot) key. */
+  /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device key. */
   private async resolve(
     spaceId: string,
     devicePublicKey: string,
-    purpose: 'open' | 'initialize' | 'bot' | 'join',
+    purpose: 'open' | 'initialize' | 'join',
     creationOpId?: string,
     /** `join` only: the invitation the pass binds. */
     inviteId?: string

@@ -1,5 +1,5 @@
 /**
- * What a bot is asked and says in a chat Group stays in that Group: nothing of it reaches the owner's private chat with
+ * What a bot was asked and said in a chat Group, in an earlier version, stays apart: nothing of it reaches the owner's private chat with
  * the bot, its search, its summaries or a later private turn. Over the real bot engine, a real `bots.db` and the
  * profile's own memory (`createProfileBotMemory`); the provider and the thread transcripts are scripted.
  *
@@ -7,15 +7,13 @@
  * late, and at startup, when another turn is the thread's latest), the notices' conversation, which runs on the same
  * thread, the thread's live stream to the owner's other devices, and a move of the bot to one of them.
  */
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
 import type { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { botThreadsForCatchUp } from '../../../src/mms/bots/memory/capture'
 import { createProfileBotMemory } from '../../../src/mms/bots/memory/profileMemory'
 import type { ChatMessage } from '../../../src/shared/types'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
-
-// Bots answer in a Group only in a build with Groups.
-vi.mock('../../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
+import { earlierMention, mentionId } from '../../bots/earlierGroupTurns'
 
 const hex = (c: string) => c.repeat(32)
 const SEL = { instanceId: 'claude', model: 'claude-opus' }
@@ -26,6 +24,7 @@ let made: ReturnType<typeof createProfileBotMemory>
 let shown: string[]
 const threads = new Map<string, ChatMessage[]>()
 let n = 0
+const GROUP = 'group'
 const MOVE = 'trf_leavesgroups01'
 
 beforeEach(async () => {
@@ -48,7 +47,8 @@ afterEach(() => f.close())
 /** One notice-side turn from `node`, answered; its transcript is written but not copied. */
 async function turn(node: string, asked: string, answer: string) {
   const id = (++n).toString(16).padStart(32, '0')
-  await f.bots.receiveBotMessage({ botId: bot, from: { node, botId: hex('e'), name: 'x', chain: 0 }, message: asked, messageId: node.startsWith('group-') ? `${hex('b')}-${id}` : id, device: { limit: 'ask' }, origin: 'webhook' })
+  if (node === GROUP) await earlierMention(f, bot, asked, `${hex('b')}-${id}`)
+  else await f.bots.receiveBotMessage({ botId: bot, from: { node, botId: hex('e'), name: 'x', chain: 0 }, message: asked, messageId: id, device: { limit: 'ask' }, origin: 'webhook' })
   await flush()
   const row = f.store.laneActivations(bot, 'chat', ['running'])[0]!
   const { payload } = await start(f, row.id)
@@ -62,7 +62,7 @@ async function turn(node: string, asked: string, answer: string) {
   await flush()
   return { id: row.id, threadId }
 }
-const inGroup = () => turn(`group-${hex('a')}`, 'where is GROUPWORD', 'GROUPWORD is in Lisbon')
+const inGroup = () => turn(GROUP, 'where is GROUPWORD', 'GROUPWORD is in Lisbon')
 const fromBot = () => turn('node-1', 'PRIVATEWORD please', 'PRIVATEWORD done')
 const sync = (at: { id: string; threadId: string }) => made.journal.syncThread({ botId: bot, threadId: at.threadId, lane: 'chat', activationId: at.id })
 const found = (word: string) => memory.search(bot, { query: word }).length
@@ -107,14 +107,16 @@ it("starts the notices' next conversation over, and leaves the owner's going", a
 it("never names a Group turn's thread, which another device would stream into the private chat", async () => {
   const status = () => f.bots.service.list().bots.find((entry) => entry.id === bot)!
   const running = async (node: string, id: string) => {
-    await f.bots.receiveBotMessage({ botId: bot, from: { node, botId: hex('e'), name: 'x', chain: 0 }, message: 'hi', messageId: id, device: { limit: 'ask' }, origin: 'webhook' })
+    if (node === GROUP) await earlierMention(f, bot, 'hi', id)
+    else await f.bots.receiveBotMessage({ botId: bot, from: { node, botId: hex('e'), name: 'x', chain: 0 }, message: 'hi', messageId: id, device: { limit: 'ask' }, origin: 'webhook' })
     await flush()
     return start(f, f.store.laneActivations(bot, 'chat', ['running'])[0]!.id)
   }
-  const group = await running(`group-${hex('a')}`, `${hex('b')}-${hex('1')}`)
-  expect(status().chat).toEqual({ activationId: group.payload.activationId, fromBot: true })
+  const group = await running(GROUP, mentionId('1'))
+  expect([status().chat, status().botMessageChat]).toEqual([undefined, undefined])
   // Beside the owner's own turn, too.
   await f.bots.service.chatSend({ botId: bot, text: 'Hi', clientRequestId: 'own' })
+  expect(status().chat).toHaveProperty('activationId')
   expect(status().chat).not.toHaveProperty('fromBot')
   expect(status().botMessageChat).toBeUndefined()
   await finish(f, group.payload, 'completed', { text: 'Done.' })

@@ -1,12 +1,13 @@
 /**
- * A chat Group's turn that a build with Groups saved, in a build without them (`GROUPS_PREVIEW`): it never reaches a
- * model, holds up nothing of the bot's own, keeps all it has, and goes on once Groups are back. Over the real bot engine,
- * `bots.db` and run database; the executor's queue (`turn.start`) is drained into a scripted provider.
+ * A chat Group's turn that an earlier version saved: personal bots answer in no Group now, so in a build with Groups and in
+ * one without (`GROUPS_PREVIEW`) it never reaches a model, holds up nothing of the bot's own, and keeps all it has, for
+ * good. Over the real bot engine, `bots.db` and run database; the executor's queue (`turn.start`) is drained into a
+ * scripted provider.
  *
  * Inputs: where the turn was (waiting for its place, sent and not started, answering, at its owner's limit, cut off by
- * the owner's Pause), and whether Mousse stopped cleanly or crashed; then a second start without Groups. For Resume after
- * a usage limit: whether the limit ended the Group's turn, the bot's own, or both, in either order, with Groups or not,
- * and a copy of the Group's turn that an earlier build's Resume left.
+ * the owner's Pause), and whether Mousse stopped cleanly or crashed; then a second start, the owner's Resume, and a vault
+ * that no longer opens what was said. For Resume after a usage limit: whether the limit ended the Group's turn, the bot's
+ * own, or both, in either order, and a copy of the Group's turn that an earlier version's Resume left.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -18,6 +19,7 @@ import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { isBotTurnPayload } from '../../src/mms/run/types'
 import { osVault } from '../fixtures/osVault'
 import { botFixture, chatOf, createBot, finish, flush, payloadOf, start, type BotFixture } from './botFixture'
+import { earlierMention, mentionId } from './earlierGroupTurns'
 
 const hex = (c: string) => c.repeat(32)
 const HOUR = 60 * 60_000
@@ -25,12 +27,13 @@ let f: BotFixture
 let bot: string
 /** What the provider was asked, in order. */
 let asked: string[]
+let vault: { answers?: boolean }
 
 beforeEach(async () => {
   build.groups = true
   asked = []
-  const vault = osVault()
-  f = botFixture({ codec: () => vault })
+  const codec = osVault((vault = {}))
+  f = botFixture({ codec: () => codec })
   await f.bots.reconcileOnStartup()
   bot = (await createBot(f, { name: 'Notes', reply: 'Hello.' })).botId
 })
@@ -38,7 +41,7 @@ afterEach(() => f.close())
 
 const send = (node: string, message: string, messageId: string) =>
   f.bots.receiveBotMessage({ botId: bot, from: { node, botId: hex('e'), name: 'x', chain: 0 }, message, messageId, device: { limit: 'ask' }, origin: 'webhook' })
-const mention = (word: string, n: string) => send(`group-${hex('a')}`, word, `${hex('b')}-${hex(n)}`)
+const mention = (word: string, n: string) => earlierMention(f, bot, word, mentionId(n))
 /** One of the bot's own, that came after the Group's turn and waits behind it. */
 const early = () => send('node-1', 'paired-early', hex('5'))
 const groupTurns = () => f.store.listActivations(bot).filter((row) => row.idempotencyKey.startsWith('botmsg:group-'))
@@ -60,6 +63,12 @@ async function drain() {
     await finish(f, payload, 'completed', { text: `Answer ${asked.length}` })
   }
 }
+/** What the sidebar and the chat's header say of the bot. */
+const shown = () => {
+  const { state, needsOwner, chat, presence } = f.bots.service.get(bot).summary
+  return { state, needsOwner, chat, presence: presence?.state }
+}
+const FREE = { state: 'idle', needsOwner: undefined, chat: undefined, presence: 'free' }
 const askedOf = (word: string) => asked.filter((prompt) => prompt.includes(word)).length
 
 /** A Group turn left at `state`; returns its row's id. */
@@ -105,8 +114,9 @@ const states = {
   }
 } satisfies Record<string, () => Promise<string>>
 
-const rows = (Object.keys(states) as Array<keyof typeof states>).flatMap((state) => [[state, false], [state, true]] as const)
-it.each(rows)('one %s goes to no model without Groups, crashed: %s, and the bot’s own turns run', async (state, crashed) => {
+const builds = [true, false]
+const rows = (Object.keys(states) as Array<keyof typeof states>).flatMap((state) => [true, false].flatMap((crashed) => builds.map((groups) => [state, crashed, groups] as const)))
+it.each(rows)('one %s is kept and goes to no model, crashed: %s, Groups: %s, and the bot’s own turns run', async (state, crashed, groups) => {
   await f.bots.service.chatSend({ botId: bot, text: 'Hi', clientRequestId: 'c0' })
   const chat = f.store.laneActivations(bot, 'chat', ['running'])[0]!
   f.bots.tools.reminders.add(bot, chat.id, { dueAt: new Date(f.clock.now + HOUR).toISOString(), text: 'reminder-word' })
@@ -119,7 +129,7 @@ it.each(rows)('one %s goes to no model without Groups, crashed: %s, and the bot�
   if (state !== 'cut off by Pause') await early()
   await flush()
 
-  build.groups = false
+  build.groups = groups
   await f.restart({ crashed })
   await drain()
   await f.restart({ crashed })
@@ -132,37 +142,52 @@ it.each(rows)('one %s goes to no model without Groups, crashed: %s, and the bot�
   await f.bots.deliverDueReminders()
   await flush()
   await drain()
+  // The owner pauses it and has it go on, with nothing of its own left to do.
+  f.bots.pauseBot(bot)
+  await f.bots.service.resume(bot)
+  await flush()
+  await drain()
 
   expect([askedOf('canary-asked'), askedOf('ahead-word')]).toEqual([0, 0])
   expect([askedOf('paired-early'), askedOf('paired-word'), askedOf('owner-word')]).toEqual([1, 1, 1])
   expect(JSON.stringify(chatOf(f, bot))).toContain('reminder-word')
   expect(f.runs.store.listNonTerminalRuns()).toEqual([])
   expect(f.bots.isIdle(bot)).toBe(true)
+  expect(shown()).toEqual(FREE)
   // Kept with its words, which no file shows; nothing of it is in the owner's chat.
-  expect(f.store.activation(turn.id)).toMatchObject({ endedAt: null, trigger: turn.trigger })
+  expect(f.store.activation(turn.id)).toMatchObject({ endedAt: null, trigger: turn.trigger, status: status === 'running' ? 'paused' : status })
+  expect(f.store.dispatches(turn.id)).toHaveLength(state === 'waiting for its place' ? 0 : 1)
   expect(JSON.stringify(chatOf(f, bot))).not.toContain('canary-asked')
-  const files = (readdirSync(f.profile, { recursive: true }) as string[]).map((path) => join(f.profile, path)).filter((path) => statSync(path).isFile())
-  expect(files.length).toBeGreaterThan(0)
-  expect(files.filter((path) => readFileSync(path).includes('canary-asked'))).toEqual([])
-
-  // Groups are back: decided as at any start. It goes on once, but one at its limit still waits for its owner, and the
-  // fixture's clean stop had ended the run of one not started yet, which ends the turn in any build.
-  build.groups = true
-  await f.restart({ crashed })
-  await drain()
-  await f.restart({ crashed })
-  await drain()
-  const after = state === 'at its limit' ? 'waiting_grant' : state === 'sent and not started' && !crashed ? 'cancelled' : 'done'
-  expect([f.store.activation(turn.id)!.status, askedOf('canary-asked')]).toEqual([after, after === 'done' ? 1 : 0])
+  expect(files().length).toBeGreaterThan(0)
+  expect(onDisk('canary-asked')).toEqual([])
 })
 
-// Two saved mentions wait behind the first. While held, they leave room for a personal message.
-// If they count again after a restart, the queue is over its limit before the next message even arrives.
-it.each([false, true])('keeps a personal message accepted with Groups off and refuses only the next one, preview restored: %s', async (restore) => {
+it.each(Object.keys(states) as Array<keyof typeof states>)('one %s is kept as it is while its words can’t be read, and is whole once they can', async (state) => {
+  await states[state]()
+  const before = groupTurns()
+  await flush()
+  vault.answers = false
+  await f.restart({ crashed: true })
+  await f.bots.service.resume(bot)
+  await flush()
+  await drain()
+  await own.owner()
+  await flush()
+  await drain()
+  expect([askedOf('canary-asked'), askedOf('own-word')]).toEqual([0, 1])
+  expect(groupTurns()).toMatchObject(before.map((row) => ({ id: row.id, endedAt: null, wordsUnreadable: { input: 'away' } })))
+  vault.answers = true
+  await f.restart({ crashed: true })
+  await drain()
+  expect(askedOf('canary-asked')).toBe(0)
+  expect(groupTurns().map((row) => row.trigger)).toEqual(before.map((row) => row.trigger))
+})
+
+// Two saved mentions wait behind the first, more than the queue takes: they leave room for a personal message.
+it.each(builds)('leaves the whole queue to the bot’s own messages, Groups: %s', async (groups) => {
   await states['waiting for its place']()
   await mention('another-word', '3')
-  await flush()
-  build.groups = false
+  build.groups = groups
   await f.restart({ crashed: true })
   f.host.maxQueuedActivations = 1
   await early()
@@ -170,43 +195,38 @@ it.each([false, true])('keeps a personal message accepted with Groups off and re
   f.clock.now += 1000
   await send('node-1', 'accepted-word', hex('6'))
   await flush()
-  const accepted = () => f.store.listActivations(bot).find((row) => row.idempotencyKey.endsWith(hex('6')))
-  expect(accepted()?.status).toBe('queued')
-
-  if (restore) {
-    build.groups = true
-    await f.restart({ crashed: true })
-  }
+  expect(f.store.listActivations(bot).find((row) => row.idempotencyKey.endsWith(hex('6')))?.status).toBe('queued')
   f.clock.now += 1000
   await f.bots.service.chatSend({ botId: bot, text: 'over-ceiling', clientRequestId: 'extra' })
   expect(f.store.activationByKey('chat:extra')).toMatchObject({ status: 'cancelled', endReason: 'queue_full' })
   await drain()
-  expect(askedOf('accepted-word')).toBe(1)
-  expect(groupTurns().filter((row) => row.endReason === 'queue_full')).toHaveLength(0)
+  expect([askedOf('accepted-word'), askedOf('canary-asked'), askedOf('another-word')]).toEqual([1, 0, 0])
+  expect(groupTurns().map((row) => row.endedAt)).toEqual([null, null, null])
 })
 
-it('takes no mention without Groups, and writes nothing of it', async () => {
-  build.groups = false
-  await expect(mention('canary-asked', '1')).rejects.toMatchObject({ code: 'groups_off' })
+it.each(builds)('takes no mention, not even one it has, and writes nothing of it, Groups: %s', async (groups) => {
+  await mention('ahead-word', '2')
+  build.groups = groups
+  await f.restart({ crashed: true })
+  const saved = JSON.stringify([f.store.listActivations(bot), f.store.all('SELECT * FROM bot_messages')])
+  for (const n of ['1', '2']) await expect(send(`group-${hex('a')}`, 'canary-asked', mentionId(n))).rejects.toMatchObject({ code: 'groups_off' })
   await flush()
   await drain()
-  expect([groupTurns(), asked]).toEqual([[], []])
+  expect([JSON.stringify([f.store.listActivations(bot), f.store.all('SELECT * FROM bot_messages')]), asked]).toEqual([saved, []])
 })
 
-it('does not send a limit’s answer to a turn of a Group without Groups, and has it once they are back', async () => {
+it.each(builds)('sends no limit’s answer to a turn of a Group, Groups: %s', async (groups) => {
   await states['at its limit']()
   const [turn] = groupTurns()
-  build.groups = false
+  build.groups = groups
   await f.restart()
   await f.bots.respond({ escalationId: f.store.escalations({ activationId: turn!.id }).at(-1)!.id, answer: 'allow_more', amount: 5 })
   await flush()
   await drain()
-  expect(asked).toEqual([])
-  build.groups = true
   await f.restart()
   await drain()
-  expect(asked).toHaveLength(1)
-  expect(f.store.activation(turn!.id)!.status).toBe('done')
+  expect(asked).toEqual([])
+  expect(f.store.activation(turn!.id)!.endedAt).toBeNull()
 })
 
 const files = () => (readdirSync(f.profile, { recursive: true }) as string[]).map((path) => join(f.profile, path)).filter((path) => statSync(path).isFile())
@@ -298,7 +318,7 @@ it.each((['queued', 'running', 'failed'] as const).flatMap((status) => [[status,
   build.groups = groups
   await f.restart({ crashed: true })
   await resume()
-  // A queued copy must leave the last place free even with Groups on.
+  // A queued copy must leave the last place free.
   f.host.maxQueuedActivations = 1
   f.clock.now += 1000
   await send('node-1', 'paired-word', hex('6'))
@@ -309,4 +329,5 @@ it.each((['queued', 'running', 'failed'] as const).flatMap((status) => [[status,
   expect([askedOf('canary-asked'), askedOf('own-word'), askedOf('paired-word')]).toEqual([0, 1, 1])
   expect(f.store.activation('act_copy')).toMatchObject({ status: status === 'running' ? 'paused' : status, trigger: turn!.trigger })
   expect(f.bots.isIdle(bot)).toBe(true)
+  expect(shown()).toEqual(FREE)
 })

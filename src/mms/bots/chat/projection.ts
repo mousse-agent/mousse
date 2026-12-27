@@ -4,7 +4,7 @@ import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import type { BotScheduleWhen } from '../../../shared/scheduleLabel'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
-import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
+import { isGroupMentionRow, isGroupTurn, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
 import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
@@ -883,7 +883,8 @@ export class BotChatProjection {
     // Only asks whose card is posted: a chat turn's asks show once its message is complete.
     const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null)
     // A wake-up's or a thread's notice's turn shows once it runs, so the owner can stop it; waiting, it is not the bot's work yet.
-    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !hiddenChatActivity(row) || row.status === 'running')
+    // A chat Group's that an earlier version saved goes nowhere: the bot is free of it.
+    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !isGroupTurn(row) && (!hiddenChatActivity(row) || row.status === 'running'))
     const live = liveRows.length
     // The owner sees their own reply first. While their side is free, the chat can show a reply to another bot.
     const chatRows = liveRows.filter((row) => row.lane === 'chat')
@@ -894,8 +895,7 @@ export class BotChatProjection {
     const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
     const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
     const chatTurn = ownerTurn ?? botMessageTurn
-    // A chat Group's answer is that Group's: its thread is never named, so no window or device streams it here.
-    const streams = (row: BotActivationRow) => noticeClass(row) === 'botmsg' && !isGroupTurnKey(row.idempotencyKey)
+    const streams = (row: BotActivationRow) => noticeClass(row) === 'botmsg'
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))

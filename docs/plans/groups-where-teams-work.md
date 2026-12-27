@@ -395,7 +395,7 @@ Nobody uses Groups yet, so nothing is converted and no old version is supported.
 
 | Today | Then |
 |---|---|
-| Your own bot is added to a Group, with switches for its memory and tools | Removed first, before anything new is built: the dialogs, the switches, the bridge that answers for personal bots, and their data. Group bots are written fresh |
+| Your own bot is added to a Group, with switches for its memory and tools | **Gone from the desktop** ([#4247](https://github.com/mousse-agent/mousse/issues/4247)): the dialogs, the switches and the bridge that answered for personal bots. What was saved for them stays, protected and unused, until its owner deletes it ([what stays](../group-chats.md#bots-in-a-group)). Group bots are written fresh |
 | Plus passes, renewed about every 5 minutes, keep a hosted chat open | The Group's server checks the ledger itself. Plus passes remain for making a Group and for limits. Finding one needs the Group's own proof, not an account |
 | Adding a device to each self-hosted Group with a comparison code | The ledger |
 | A server is either self-hosted or managed by Plus | One mode, with trusted services as an option |

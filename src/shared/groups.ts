@@ -159,7 +159,7 @@ export type GroupEditCalls = {
   'groups.pending.decide': [PendingDecision, Revision]
   'groups.commands.status': [
     Group & Operation,
-    Operation & { state: 'committed'; result: InviteResult | SavedChannel | RegisteredBot | TransferReceipt }
+    Operation & { state: 'committed'; result: InviteResult | SavedChannel | TransferReceipt }
   ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
@@ -195,139 +195,33 @@ export const GROUP_EDIT_METHODS = [
   'groups.leave',
   'groups.delete'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
-/** A bot a member registered: the owner's client made and keeps its private key; MMS sees only the ID. */
-export type RegisteredBot = Revision & { botId: string }
-/** A bot key prepared locally by its owner: only the 65-byte uncompressed SEC1 public key crosses IPC. */
-export type PreparedBotKey = Group & { name: string; publicKey: string }
-/** A person's mention of a bot this profile runs. Only people's mentions are listed, never a bot's. */
-export type BotMention = {
-  cursor: string
-  channelId: string
-  messageId: string
-  memberId: string
-  sequence: string
-  text: string
-  /** The text was shortened to fit one reply frame; read the whole message with `groups.history`. */
-  truncated?: true
-}
-/** Where a bot's reply stands, read without sending it. */
-export type BotReplyStatus =
-  | { state: 'committed' | 'purged'; messageId: string; sequence: string }
-  | { state: 'not_committed'; messageId: string }
 /**
- * The chat Group client's bot operations (mousse-spaces #59 and #60, version 2, private server only). Bot keys stay in
- * the client: no call or reply carries one. A member registers only its own bots.
+ * What is left of members' own bots in a Group: taking one or a waiting one out (mousse-spaces
+ * #59 and #60, private server only). None can be added, and none answers.
  */
 export type GroupBotCalls = {
-  'groups.bots.prepare': [Group & Operation & { name: string }, PreparedBotKey]
-  'groups.bots.register': [
-    Group & Operation & { expectedRevision: string; name: string; ownerMemberId?: string; publicKey?: string },
-    RegisteredBot
-  ]
-  'groups.bots.approve': [Group & Operation & { expectedRevision: string; botId: string; publicKey: string }, Revision]
   'groups.bots.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
-  'groups.bots.look': [Group & Operation & { expectedRevision: string; botId: string; look: string }, Revision]
-  'groups.bots.list': [Group, Group & { bots: { botId: string; name: string }[] }]
   'groups.bots.pending': [Group, Group & { bots: { botId: string; name: string; ownerMemberId: string }[] }]
-  /**
-   * Mentions after `after` and never before the bot's recorded `start`; the first read records the start and lists
-   * none, so earlier mentions are never invocations.
-   */
-  'groups.bots.mentions': [
-    Group & { botId: string; after?: string },
-    Group & { botId: string; start: string; head: string; mentions: BotMention[] }
-  ]
-  /** Kept under its `opId` before it is sent; a retry reads its status and sends again only if it never committed. */
-  'groups.bots.reply': [
-    Channel & Operation & { botId: string; text: string },
-    { messageId: string; sequence: string }
-  ]
-  'groups.bots.reply.status': [Group & Operation & { botId: string }, BotReplyStatus]
 }
 export const GROUP_BOT_METHODS = [
-  'groups.bots.prepare',
-  'groups.bots.register',
-  'groups.bots.approve',
   'groups.bots.remove',
-  'groups.bots.look',
-  'groups.bots.list',
-  'groups.bots.pending',
-  'groups.bots.mentions',
-  'groups.bots.reply',
-  'groups.bots.reply.status'
+  'groups.bots.pending'
 ] as const satisfies readonly (keyof GroupBotCalls)[]
-/** Bot runner ops kept strictly inside MMS's bot bridge; never offered to a window. */
-export const GROUP_BOT_RUNNER_METHODS = [
-  'groups.bots.list',
-  'groups.bots.mentions',
-  'groups.bots.reply',
-  'groups.bots.reply.status'
-] as const satisfies readonly (keyof GroupBotCalls)[]
-/**
- * A Group bot this profile runs, answered by one of this computer's own Mousse bots, and the members whose mentions
- * invoke it. Anyone else's mention is read and skipped. `tools`: what the bot may use when it answers in that Group, as
- * its owner chose (`GroupBotTool` ids); absent: nothing.
- */
-export type GroupBotBindingRecord = { groupId: string; botId: string; mousseBotId: string; allowed: string[]; tools?: string[] }
-/**
- * Whether a Group bot this computer answers for can be reached there now. The Group's server does not report it
- * (`online` in `GroupInfo` is always false), so a bot of another person or computer has none.
- */
-export type GroupBotPresence = { groupId: string; botId: string; online: boolean }
-/** The web, as Mousse's own search and page tools. */
-export const GROUP_TOOL_WEB = 'web'
-/** The folders the owner allowed the bot, to read: never its own files folder, which holds their private chat's files. */
-export const GROUP_TOOL_FOLDERS = 'folders'
-/** One connected app (an MCP server, by its exact identity), to read. */
-export const GROUP_TOOL_APP = 'app:'
-/**
- * The bot's memory in that Group, by the account that switched it on (`local` when this computer never signed in): what
- * the bot saved in its memory, to read, and that Group's own notes. Signed in as someone else, it gives nothing.
- */
-export const GROUP_TOOL_MEMORY = 'memory:'
-export const isGroupMemoryChoice = (id: string): boolean => id.startsWith(GROUP_TOOL_MEMORY)
-/**
- * Whether `id`, saved in a binding, is the memory choice `choice` of one account. Saved, it ends with a mark of its own for
- * each time it was switched on (`memory:<account>:<mark>`): what was read under an earlier one stays taken back.
- */
-export const isMemoryChoiceOf = (id: string, choice: string | undefined): boolean => choice !== undefined && (id === choice || id.startsWith(choice + ':'))
-/** `GROUP_TOOL_MEMORY` itself in `off`: every memory choice there is when this is saved, but the one in `on`. */
-export type GroupBotToolsChange = { groupId: string; botId: string; mousseBotId: string; on: string[]; off: string[] }
-export type GroupBotMemoryTarget = { groupId: string; botId: string; mousseBotId: string }
-/** One thing its owner may let a bot use in a Group: only what the bot may already use. */
-export type GroupBotTool = { id: string; kind: 'web' | 'folders' | 'app'; name: string; folders?: string[] }
-/** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
-export type GroupBotBindingCalls = {
-  /** `memory`: the memory choice of the account signed in now (`GROUP_TOOL_MEMORY`); any other in a binding gives nothing. */
-  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[]; memory?: string; presence?: GroupBotPresence[] }]
-  'groups.bots.bindings.set': [GroupBotBindingRecord, { binding: GroupBotBindingRecord }]
-  'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
-  /** What a bot of this computer could be let use in a Group. */
-  'groups.bots.bindings.tools': [{ mousseBotId: string }, { tools: GroupBotTool[] }]
-  /** Switch tools on and off for a bound bot; everything else of the binding stays as it is when this is saved. */
-  'groups.bots.bindings.tools.set': [GroupBotToolsChange, { binding: GroupBotBindingRecord }]
+/** MMS profile methods for what this computer's bots noted in a Group (local windows only). */
+export type GroupBotNotesCalls = {
   /**
-   * The memory choice of a bound bot in that Group: its id for `tools.set` (absent: whose Groups these are is not known
-   * now, so it can't be switched on), and how many notes it keeps of that Group
-   * (null: they can't be read now; they can still be deleted, and memory switched off). `unprotected`: this computer has
-   * no OS vault now, so no notes are kept or read.
+   * What this computer's bots noted of that Group while they answered there, for the account signed in now: how many
+   * notes each keeps (null: they can't be read now, and can still be deleted). Without `account` it is not known whose
+   * they are, and none are listed.
    */
-  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number | null; unprotected?: true }]
-  /** Delete the notes it keeps of that Group, of the account `id` was answered for: refused once another is signed in. */
-  'groups.bots.bindings.memory.clear': [GroupBotMemoryTarget & { id: string }, Record<string, never>]
-  /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */
-  'groups.bots.own.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
+  'groups.bots.notes': [Group, { account?: string; bots: { mousseBotId: string; notes: number | null }[] }]
+  /** Delete one bot's notes of that Group, of the `account` they were listed for: refused once another is signed in. */
+  'groups.bots.notes.clear': [Group & { mousseBotId: string; account: string }, Record<string, never>]
 }
-export const GROUP_BOT_BINDING_METHODS = [
-  'groups.bots.bindings.list',
-  'groups.bots.bindings.set',
-  'groups.bots.bindings.remove',
-  'groups.bots.bindings.tools',
-  'groups.bots.bindings.tools.set',
-  'groups.bots.bindings.memory',
-  'groups.bots.bindings.memory.clear',
-  'groups.bots.own.remove'
-] as const satisfies readonly (keyof GroupBotBindingCalls)[]
+export const GROUP_BOT_NOTES_METHODS = [
+  'groups.bots.notes',
+  'groups.bots.notes.clear'
+] as const satisfies readonly (keyof GroupBotNotesCalls)[]
 /**
  * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2). MMS
  * keeps the client's watch and sends its changes only to the local windows that asked for them.
@@ -390,12 +284,10 @@ export const GROUP_TRANSFER_METHODS = [
 ] as const satisfies readonly (keyof GroupTransferCalls)[]
 
 export const GROUP_WATCH = 'groups.watch'
-export const GROUP_SEND_MENTIONS = 'groups.send.mentions'
 export type GroupCapability =
   | GroupMethod
   | typeof GROUP_WATCH
   | 'groups.messages.meta'
-  | typeof GROUP_SEND_MENTIONS
 /** `shown`: the first channel is on screen. A server that can't watch them all then watches that one before others. */
 export type GroupWatchInput = Group & { channelIds: string[]; shown?: true }
 /** Channels without live updates, as the Group's server takes only 8 in a watch until it is updated. */
@@ -503,13 +395,9 @@ export interface GroupsAdapter {
     GroupEditCalls['groups.commands.status'][0],
     GroupEditCalls['groups.commands.status'][1]
   >
-  // Cross-member bot prepare, register, approve, pending and remove. Optional: only when advertised.
-  'groups.bots.prepare'?: Method<GroupBotCalls['groups.bots.prepare'][0], GroupBotCalls['groups.bots.prepare'][1]>
-  'groups.bots.register'?: Method<GroupBotCalls['groups.bots.register'][0], GroupBotCalls['groups.bots.register'][1]>
-  'groups.bots.approve'?: Method<GroupBotCalls['groups.bots.approve'][0], GroupBotCalls['groups.bots.approve'][1]>
+  // Bots that wait for their owner's approval, and taking one out. Optional: only when advertised.
   'groups.bots.pending'?: Method<GroupBotCalls['groups.bots.pending'][0], GroupBotCalls['groups.bots.pending'][1]>
   'groups.bots.remove'?: Method<GroupBotCalls['groups.bots.remove'][0], GroupBotCalls['groups.bots.remove'][1]>
-  'groups.bots.look'?: Method<GroupBotCalls['groups.bots.look'][0], GroupBotCalls['groups.bots.look'][1]>
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<
@@ -542,7 +430,6 @@ export type GroupCreateRequest = {
   name: string
   displayName: string
   projectId?: string
-  agentIds?: string[]
 }
 
 export type ServerCandidate = {
@@ -610,8 +497,7 @@ export type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'fai
 /**
  * Optional, profile-local capability. The service binds reviewed candidates to
  * opaque server handles and journals operations before sending them. Only an
- * explicit retry status permits replay. Project and agent IDs stay local.
- * Selected agents are suggestions until separate consent after creation.
+ * explicit retry status permits replay. The project ID stays local.
  */
 export type GroupUsage = { used: number; limit: number }
 export type CancelCreation = { state: 'cancelled' | 'cancelling' | 'active' }
@@ -624,8 +510,6 @@ export interface GroupCreationAdapter {
   servers?: boolean
   /** False while creating a hosted Group needs a sign-in first. */
   signedIn?: boolean
-  /** The service can add the chosen agents to the new Group after a separate yes (`add_agents`). Not offered otherwise. */
-  addsAgents?: boolean
   // Consume private input once. Only the resulting one-use handle enters a request.
   protectInput(value: string): string
   'groups.prepare': Method<{ draftId: string; target: 'hosted' }, Prepared>
@@ -638,7 +522,6 @@ export interface GroupCreationAdapter {
       (
         | { decision: 'connect'; candidateId: string }
         | { decision: 'sign_in'; codeHandle?: string }
-        | { decision: 'add_agents' }
       ),
     Prepared & { serverHandle?: string }
   >

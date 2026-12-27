@@ -232,14 +232,14 @@ describe('profile port capabilities', () => {
     expect([...(state.edits ?? [])].sort()).toEqual(['groups.channels.create', 'groups.channels.mute', 'groups.channels.posting', 'groups.channels.update', 'groups.delete', 'groups.leave', 'groups.permissions', 'groups.policy.set'])
   })
 
-  // Not known is not none: connected without knowing, a bot's tag would go out as plain text.
-  it.each(['unavailable', 'busy', 'offline', 'timeout', 'service_timeout', 'invalid_reply'])('connects to nothing while what the client can do is not known (%s), asks again only at a word, and then sends tags', async (code) => {
+  // Not known is not none: connected without knowing, what the client can do would be missing.
+  it.each(['unavailable', 'busy', 'offline', 'timeout', 'service_timeout', 'invalid_reply'])('connects to nothing while what the client can do is not known (%s), asks again only at a word, and then offers it', async (code) => {
     vi.useFakeTimers()
     try {
       let down = true
-      const request = await mount([...GROUP_CHAT_METHODS, 'groups.send.mentions'], () => down && code)
+      const request = await mount([...GROUP_CHAT_METHODS, 'groups.permissions'], () => down && code)
       const asked = () => request.mock.calls.filter(([method]) => method === 'groups.capabilities').length
-      const unknown = { connected: false, sendMentions: false, chat: null }
+      const unknown = { connected: false, chat: null }
       expect(useGroupsStore.getState()).toMatchObject(unknown)
       await act(async () => vi.advanceTimersByTimeAsync(24 * 3_600_000))
       expect(asked()).toBe(1)
@@ -250,7 +250,7 @@ describe('profile port capabilities', () => {
       expect(useGroupsStore.getState()).toMatchObject(unknown)
       down = false
       await say!('list')
-      expect(useGroupsStore.getState()).toMatchObject({ connected: true, sendMentions: true })
+      expect(useGroupsStore.getState()).toMatchObject({ connected: true, edits: new Set(['groups.permissions']) })
       const all = request.mock.calls.length
       await act(async () => vi.advanceTimersByTimeAsync(24 * 3_600_000))
       expect(request.mock.calls.length).toBe(all)
@@ -262,7 +262,7 @@ describe('profile port capabilities', () => {
   it('does not miss a word said while it asks what the client can do', async () => {
     const first = Promise.withResolvers<boolean>()
     let asked = 0
-    const request = await mount([...GROUP_CHAT_METHODS, 'groups.send.mentions'], () => false)
+    const request = await mount([...GROUP_CHAT_METHODS, 'groups.permissions'], () => false)
     act(() => root.render(null))
     const answers = request.getMockImplementation()!
     request.mockImplementation(async (method: string) => {
@@ -283,7 +283,7 @@ describe('profile port capabilities', () => {
     await act(async () => first.resolve(true))
     await act(async () => undefined)
     expect(asked).toBe(2)
-    expect(useGroupsStore.getState()).toMatchObject({ connected: true, sendMentions: true })
+    expect(useGroupsStore.getState()).toMatchObject({ connected: true, edits: new Set(['groups.permissions']) })
   })
 
   it('adds invitations to an open window when the client accepts Plus keys after discovery', async () => {
