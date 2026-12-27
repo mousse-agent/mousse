@@ -4390,6 +4390,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       : this.spokenDispatches.has(`${row.id}:d${dispatch.n}`)
   }
 
+  /** Starts the conversation of thread `threadId` anew, its transcript kept; why not, when it can't be done. */
+  private clearConversation(threadId: string): string | undefined {
+    try {
+      if (!this.host.clearContext) throw new Error('the conversation cannot be cleared here')
+      this.host.clearContext(threadId)
+      return undefined
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+
   /** The parent run that granted these tools must still hold its private thread, including during provider setup. */
   private holdsWorkerTurn(row: BotActivationRow, n: number): boolean {
     const live = this.live.get(row.id)
@@ -4478,14 +4489,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // turn of an epoch does; a later one resumes the thread's conversation, and its pack holds what is new (§14).
     const epoch = row.lane === 'chat' ? this.chatEpochs.get(row.id) : undefined
     const cleared = row.lane === 'chat' && dispatch.kind === 'start' && (epoch?.fresh ?? true)
-    if (cleared) {
-      try {
-        if (!this.host.clearContext) throw new Error('the home context cannot be cleared here')
-        this.host.clearContext(dispatch.threadId)
-      } catch (error) {
-        return this.block(row, 'bot_context_not_cleared', error instanceof Error ? error.message : String(error))
-      }
-    }
     // Work goes on in its thread's conversation only when that is proven to hold nothing forgotten since. Otherwise it
     // starts a new one, and is given what it was asked again from the records left (`workBrief`).
     const conversation = row.lane === 'run' ? this.store.workerSession(row.botId, dispatch.threadId) : undefined
@@ -4500,14 +4503,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return this.block(row, 'bot_worker_changed', 'The earlier worker’s conversation is no longer available for this request.')
     // A Forget can end the inherited conversation before this work has started even one turn.
     const anew = row.lane === 'run' && dispatch.kind === 'continue' && !conversation && this.store.mayHoldSession(row.botId, dispatch.threadId)
-    if (anew) {
-      try {
-        if (!this.host.clearContext) throw new Error('the work\'s context cannot be cleared here')
-        this.host.clearContext(dispatch.threadId)
-      } catch (error) {
-        return this.block(row, 'bot_context_not_cleared', error instanceof Error ? error.message : String(error))
-      }
-    }
+    const uncleared = cleared || anew ? this.clearConversation(dispatch.threadId) : undefined
+    if (uncleared !== undefined) return this.block(row, 'bot_context_not_cleared', uncleared)
     // The original brief can predate a correction. Give the current wording to this turn and record just its revision.
     const request = this.workerItem(row)
     const revised = request?.reworded && !request.closedAt ? request : undefined
@@ -5175,14 +5172,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!checked.ok) return refuse('policy_unenforceable', checked.error.reason ?? checked.error.message)
     // A context thread serves many activations: one whose conversation may hold something forgotten starts a new one.
     const anew = !this.store.workerSession(row.botId, dispatch.threadId) && this.store.mayHoldSession(row.botId, dispatch.threadId)
-    if (anew) {
-      try {
-        if (!this.host.clearContext) throw new Error('the context cannot be cleared here')
-        this.host.clearContext(dispatch.threadId)
-      } catch (error) {
-        return refuse('bot_context_not_cleared', error instanceof Error ? error.message : String(error))
-      }
-    }
+    const uncleared = anew ? this.clearConversation(dispatch.threadId) : undefined
+    if (uncleared !== undefined) return refuse('bot_context_not_cleared', uncleared)
     // The start marker, only while the main dispatch is unsettled: a consult attaches before the
     // settlement and is waited for, or is refused and starts nothing.
     const attached = this.store.db.transaction(() => {
