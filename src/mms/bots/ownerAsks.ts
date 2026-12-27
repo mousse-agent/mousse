@@ -354,6 +354,11 @@ export class OwnerAsks {
     return typeof id === 'string' ? id : undefined
   }
 
+  messageFor(botId: string, ask: string): string | undefined {
+    const id = this.store.get('SELECT message_id FROM bot_owner_asks WHERE bot_id = ? AND ask_id = ?', botId, ask)?.message_id
+    return typeof id === 'string' ? id : undefined
+  }
+
   /** The asks saved from the owner's message (or tapped answer) `messageId`. */
   forMessage(botId: string, messageId: string): string[] {
     return this.store.all('SELECT ask_id FROM bot_owner_asks WHERE bot_id = ? AND message_id = ?', botId, messageId)

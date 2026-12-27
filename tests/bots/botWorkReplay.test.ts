@@ -50,6 +50,25 @@ function caller(turn: Awaited<ReturnType<typeof start>> & { ask?: string }, ask 
 }
 
 describe('bot work through thread_create in the production registry', () => {
+  it.each([false, true])('a report answers the saved request when a second message joins (read %s)', async (read) => {
+    const turn = await chat()
+    const steer = turn.prepared.steer!
+    steer.attached()
+    const { message } = await f.bots.service.chatSend({ botId, text: 'Write a birthday card.', clientRequestId: randomUUID() })
+    expect(message.activationId).toBe(turn.payload.activationId)
+    if (read) steer.accepted(steer.take()!.token)
+    const first = await caller(turn)()
+    await runDispatch(f, first.workId, 1, { text: 'The Miele wins.\n[ASK_COMPLETE]' })
+    const report = f.bots.service.chatList(botId, { limit: 20 }).messages.find(row => row.activationId === first.workId)
+    expect(report?.replyTo?.id).toBe(turn.message.id)
+    if (!read) steer.accepted(steer.take()!.token)
+    memory.append({ botId, activationId: turn.payload.activationId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:' + message.id, text: message.text })
+    const second = await caller(turn)({ ask: undefined, title: 'Birthday', brief: message.text })
+    await runDispatch(f, second.workId, 1, { text: 'Many happy returns!\n[ASK_COMPLETE]' })
+    const card = f.bots.service.chatList(botId, { limit: 20 }).messages.find(row => row.activationId === second.workId)
+    expect(card?.replyTo?.id).toBe(message.id)
+  })
+
   it.each([false, true])('only a pilot owner chat can request a private worker in either profile (pilot %s)', async (pilot) => {
     if (pilot) f.host.workerPilot = botId
     const turn = await chat()

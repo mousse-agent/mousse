@@ -15607,9 +15607,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           ? `Your owner has no slot named "${plainLabel(input.slot, 40)}". Their slots: ${slots.map((entry) => entry.name).join(', ')}. Nothing was started.`
           : 'Your owner has set up no custom slots: leave slot out. Nothing was started.')
     }
-    const replyTo = this.ownerMessageOf(from)
-    const ask = replyTo && ownerChatTurn(setting) ? this.ownerAsks.byKey(botId, input.key) : undefined
+    const read = ownerChatTurn(setting) ? this.readOwnerMessages(from) : []
+    const latest = read[0] ?? this.ownerMessageOf(from)
+    const ask = latest && ownerChatTurn(setting) ? this.ownerAsks.byKey(botId, input.key) : undefined
     const managedAsk = ask && this.ownerAsks.homeOf(ask) === botId ? ask : undefined
+    // Several messages can share a turn. Quote the one this ask came from, even after reading the next one.
+    // A retry from a later turn answers the new request.
+    const source = managedAsk && read.length > 1 ? this.ownerAsks.messageFor(botId, managedAsk) : undefined
+    const replyTo = source && read.includes(source) ? source : latest
     const trigger: Extract<BotActivationTrigger, { kind: 'work' }> = { starter: setting.trigger.starter, kind: 'work', input: brief, title, ...(replyTo ? { replyTo } : {}), ...(managedAsk ? { managedAsk } : {}), from, ...(slot ? { slot } : {}) }
     if (input.worker && managedAsk && this.canChooseWorker(setting)) trigger.worker = input.worker
     // A model the owner asked for this work alone is its own pick for good, kept on its activation; the work line names
