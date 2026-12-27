@@ -42,7 +42,7 @@ export function useAppCommands(): void {
   useCommand('palette.open', togglePalette, () => !useAppStore.getState().settingsOpen)
   useCommand('thread.new', () => void runWithToast('start a thread', createAndSelectThread, { retry: true }))
   useCommand('thread.quickChat', () => void runWithToast('start a quick chat', createAndSelectQuickChat, { retry: true }))
-  useCommand('thread.newPrivate', () => void createAndSelectPrivateThread())
+  useCommand('thread.newPrivate', () => void runWithToast('start a thread', createAndSelectPrivateThread, { retry: true }))
   useCommand('thread.next', () => void selectAdjacentThread(1))
   useCommand('thread.previous', () => void selectAdjacentThread(-1))
   useCommand('thread.back', () => void stepHistory(-1).catch(logFailure('Going back')), () => canStep(-1))

@@ -276,6 +276,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Messages you send in a row now sit close together, and the end of a chat no longer slides under the "Working" pill above the message box.
 - Applets in a side chat now load and work there, and asking for a fix writes in that side chat.
 - Opening or reviewing a side chat's changes now shows them beside the main thread, instead of nothing or the side chat in its place.
+- New thread, Quick chat, a private thread and /new now open at once on a slow computer, with the message box ready to type in. What you typed in the new chat before stays with that chat.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
 - Full access no longer stops to ask about a command Claude Code itself finds risky or is not sure it understands: it runs. You are still asked when your own or your organization's Claude Code settings say so.
