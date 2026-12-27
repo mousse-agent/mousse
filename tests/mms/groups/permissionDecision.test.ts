@@ -269,3 +269,147 @@ it('22, 24. A bot must participate itself. A named right ends with that membersh
   expect(decide(rejoined, request('new', 'Scout'), use('free'))).toEqual(denied)
   expect(decide(rejoined, request('new', 'Scout'), send).do).toBe('go')
 })
+
+import {
+  canSeeActivity,
+  draftNotice,
+  canChangePolicy,
+  type Approval
+} from '../../../src/mms/groups/permissions/decision'
+
+const question = request('Priya', 'Scout', 'chat')
+const session: PolicyRequest = { ...question, session: 'draft' }
+const once: Approval = {
+  group: 'Office',
+  request: 'slip',
+  by: 'Sam',
+  mode: 'once',
+  bot: 'Scout',
+  question: 'Thursday?',
+  content: 'yes',
+  place: 'chat',
+  readers: ['Priya', 'Ana', 'Sam'],
+  bots: ['Scout'],
+  rightsVersion: 'v1',
+  sourceVersion: 's1',
+  issued: 90,
+  expires: 110,
+  active: true
+}
+const approvalNeeded = { do: 'ask', what: 'answer', approver: 'Sam' }
+function approved(approval: Approval, s = state, q = session) {
+  return decide(s, q, { do: 'send', content: 'yes', approval })
+}
+
+it('7. A signed Once survives departures only, never an addition or a changed commitment', () => {
+  expect(approved(once).do).toBe('go')
+  const larger = { ...once, readers: [...once.readers, 'Leo'] }
+  expect(approved(larger).do).toBe('go')
+  const added = {
+    ...state,
+    places: state.places.map((p) =>
+      p.id === 'chat' ? { ...p, members: ['Priya', 'Kim'], version: 2 } : p
+    )
+  }
+  expect(approved(once, added)).toEqual({ do: 'refuse', code: 'readers_changed' })
+  const fresh = { ...session, audienceVersion: 2 }
+  expect(approved(once, added, fresh)).toEqual(approvalNeeded)
+  expect(approved({ ...once, readers: [...once.readers, 'Kim'] }, added, fresh).do).toBe('go')
+  for (const change of [
+    { by: 'Kim' },
+    { group: 'Elsewhere' },
+    { request: 'other' },
+    { bot: 'Team' },
+    { place: 'room' },
+    { active: false },
+    { bots: [] },
+    { rightsVersion: 'old' },
+    { sourceVersion: 'old' },
+    { issued: 101 },
+    { expires: 100 },
+    { expires: 86400091 }
+  ]) {
+    expect(approved({ ...once, ...change })).toEqual(approvalNeeded)
+  }
+  expect(approved(once, { ...state, roles: [] })).toEqual(denied)
+  expect(approved(once, state, { ...session, read: [item(prices)] })).toEqual({
+    do: 'refuse',
+    code: 'other_reader_not_allowed'
+  })
+})
+
+it('8, 9. Today repeats only the first question and exact answer, to unchanged readers, until expiry', () => {
+  const today: Approval = { ...once, mode: 'today' }
+  const repeat = { ...session, slip: { ...session.slip, id: 'repeat' } }
+  expect(approved(today, state, repeat)).toMatchObject({ do: 'go', quote: 'Thursday?' })
+  expect(
+    approved(today, state, { ...repeat, slip: { ...repeat.slip, question: 'Did you sign?' } })
+  ).toEqual(approvalNeeded)
+  expect(approved({ ...today, content: 'at the clinic' })).toEqual(approvalNeeded)
+  expect(approved({ ...today, readers: [...today.readers, 'Leo'] })).toEqual(approvalNeeded)
+  expect(approved(today, { ...state, now: 109 }).do).toBe('go')
+  expect(approved(today, { ...state, now: 110 })).toEqual(approvalNeeded)
+})
+
+it('12. Draft failures reveal nothing until the owner closes the card or time runs out', () => {
+  for (const result of ['away', 'rejected', 'not_found', 'failed', 'too_long'] as const) {
+    expect(draftNotice(result, 99, 100)).toBe(
+      result === 'rejected' ? 'no_answer' : 'waiting_for_owner'
+    )
+    expect(draftNotice(result, 100, 100)).toBe('no_answer')
+  }
+})
+
+it('15, 23. Only a direct private draft may use unlabelled owner memory, never a former Group note', () => {
+  const start: Next = { do: 'draft', question: 'Thursday?' }
+  expect(decide(state, question, start).do).toBe('go')
+  expect(
+    decide(
+      state,
+      { ...question, steps: [{ kind: 'steer', by: 'Sam', id: 's', previous: 'slip' }] },
+      start
+    )
+  ).toEqual(denied)
+  expect(decide(state, request('Kim', 'Scout'), start)).toEqual(denied)
+  const legacy: Next = { do: 'memory', owner: 'Sam', source: 'personal' }
+  expect(decide(state, question, legacy)).toEqual(denied)
+  expect(decide(state, session, legacy)).toMatchObject({ do: 'go', readers: ['Sam'] })
+  expect(decide(state, session, { ...legacy, source: 'former_group' })).toEqual(denied)
+  expect(decide(state, session, { ...legacy, owner: 'Leo' })).toEqual(denied)
+  expect(decide(state, session, use('free'))).toEqual(denied)
+  expect(decide(state, session, send)).toEqual(approvalNeeded)
+  expect(decide(state, { ...session, read: [{ ...item(prices), group: 'Other' }] }, send)).toEqual(
+    denied
+  )
+  const solo = {
+    ...state,
+    groupOwner: 'Sam',
+    rights: state.rights.map((r) => ({ ...r, groupOwner: 'Sam' })),
+    places: state.places.map((p) => ({ ...p, members: ['Sam'] }))
+  }
+  expect(decide(solo, { ...request('Sam', 'Scout', 'chat'), session: 'draft' }, send).do).toBe('go')
+  expect(decide(solo, { ...request('Sam', 'Scout', 'lobby'), session: 'draft' }, send)).toEqual(
+    approvalNeeded
+  )
+})
+
+it('17, 26. Policy changes need a real human gesture. Bot usage belongs to the relevant owner', () => {
+  const gesture = {
+    by: 'Sam',
+    signedPress: true,
+    via: 'app',
+    what: 'approval',
+    bot: 'Scout'
+  } as const
+  expect(canChangePolicy(state, gesture)).toBe(true)
+  expect(canChangePolicy(state, { ...gesture, by: 'Ana' })).toBe(false)
+  for (const via of ['bot', 'command', 'automation'] as const)
+    expect(canChangePolicy(state, { ...gesture, via })).toBe(false)
+  expect(canChangePolicy(state, { ...gesture, signedPress: false })).toBe(false)
+  expect(canChangePolicy(state, { ...gesture, what: 'roles', by: 'Ana' })).toBe(true)
+  expect(canChangePolicy(state, { ...gesture, what: 'roles' })).toBe(false)
+  expect(canSeeActivity(state, 'Team', 'Ana')).toBe(true)
+  expect(canSeeActivity(state, 'Team', 'Kim')).toBe(false)
+  expect(canSeeActivity(state, 'Scout', 'Sam')).toBe(true)
+  expect(canSeeActivity(state, 'Scout', 'Ana')).toBe(false)
+})

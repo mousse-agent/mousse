@@ -3,7 +3,7 @@
  * IDs of bots and rights are never reassigned. Digests cover canonical bytes including files.
  */
 export type Subject = 'everyone' | { role: string } | { person: string; stay: string }
-export type Member = { memberId: string; stay: string; guest?: boolean }
+export type Member = { memberId: string; stay: string; guest?: boolean; admin?: boolean }
 export type Mention = {
   current: boolean
   asker: Member
@@ -99,6 +99,8 @@ export type Confirmation = {
   expires: number
 }
 export type Approval = {
+  group: string
+  request: string
   by: string
   mode: 'once' | 'today'
   bot: string
@@ -121,6 +123,7 @@ export type Next =
   | { do: 'read'; item: Item }
   | ({ do: 'use' | 'act' } & Use)
   | { do: 'draft'; question: string }
+  | { do: 'memory'; owner: string; source: 'personal' | 'former_group' }
   | { do: 'send'; content: string; approval?: Approval }
   | ({ do: 'pass'; to: string } & Use)
 
@@ -138,7 +141,7 @@ export type PolicyRequest = {
   session: 'group' | 'draft'
 }
 export type Decision =
-  | { do: 'go'; place: string; readers: string[]; botIds: string[] }
+  | { do: 'go'; place: string; readers: string[]; botIds: string[]; quote?: string }
   | { do: 'ask'; approver: string; what: 'answer' | 'action' | 'passing on' }
   | { do: 'hold' }
   | {
