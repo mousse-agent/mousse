@@ -7,7 +7,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { testHarness } from '../../src/mms/run/testkit/harness'
-import { give, own } from '../access/people'
+import { give } from '../access/modes'
 import { qualifyId } from '../../src/shared/threadRef'
 import type { NodeId } from '../../src/shared/net'
 import { PI } from '../run/phase6Fixture'
@@ -46,7 +46,7 @@ describe('a device whose threads run here', () => {
   }, 60_000)
   beforeEach(async () => {
     if (!owner.mms.netEngine.serving(node)) await pair()
-    own(owner, node)
+    give(owner, node, 'full')
   }, 60_000)
 
   const remove = (fields: Record<string, unknown> = {}) => owner.dispatch('netEngine.remove', { node, ...fields }, true)
@@ -87,15 +87,15 @@ describe('a device whose threads run here', () => {
     return Promise.race([begun, refused])
   }
 
-  it.each(['read', 'off'] as const)('%s ends what it runs at once, and leaves what this computer’s own person runs', async (level) => {
+  it.each(['read', 'off'] as const)('%s ends what it runs at once, and leaves what was started on this computer', async (level) => {
     const mine = await begins(() => send(thread('My own'), { from: owner }))
     const one = await begins(() => send(thread('One')))
     const two = await begins(() => send(thread('Two')))
-    const change = { device: node, whose: { name: 'Kim', level } }
+    const change = { device: node, level }
     // Seen beforehand, with nothing changed by it.
-    expect(await owner.dispatch('people.ends', { change }, true)).toEqual({ turns: 2, messages: 0, goals: 0, schedules: 0, terminals: 0 })
+    expect(await owner.dispatch('deviceAccess.ends', change, true)).toEqual({ turns: 2, messages: 0, goals: 0, schedules: 0, terminals: 0 })
     expect([status(one), status(two)]).toEqual(['running', 'running'])
-    await owner.dispatch('people.place', change, true)
+    await owner.dispatch('deviceAccess.set', change, true)
     await ends(one, 'interrupted')
     await ends(two, 'interrupted')
     expect(status(mine)).toBe('running')
@@ -107,7 +107,7 @@ describe('a device whose threads run here', () => {
     const helper = await begins(() => send(lead, { content: 'Hand it on.' }))
     await vi.waitFor(() => expect(owner.mms.runEngine.getActiveRun(lead)).toBeFalsy(), { timeout: 15_000 })
     expect(owner.mms.runEngine.getRun(helper)!.threadId).not.toBe(lead)
-    expect(await owner.dispatch('people.ends', { change: { device: node, whose: { name: 'Kim', level: 'read' } } }, true)).toMatchObject({ turns: 1 })
+    expect(await owner.dispatch('deviceAccess.ends', { device: node, level: 'read' }, true)).toMatchObject({ turns: 1 })
     give(owner, node, 'read')
     await ends(helper, 'interrupted')
     // Nor does the end of its subagent wake it.
@@ -132,7 +132,7 @@ describe('a device whose threads run here', () => {
     await ends(runId, 'interrupted')
 
     // Also one still waiting there when its turn comes, as after a restart.
-    own(owner, node)
+    give(owner, node, 'full')
     const late = await withQueue()
     const { orchestrator, runEngine } = owner.mms
     const mayStart = vi.spyOn(runEngine.store, 'mayStart').mockImplementation((starter) => starter === 'local')

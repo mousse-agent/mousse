@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import type { AskedLevel } from '../../src/shared/people'
+import type { AskedLevel } from '../../src/shared/access'
 import { AskedOf, Asking, requestId, type AskedStanding } from '../../src/mms/netEngine/accessAsks'
 import { engineLimits } from '../../src/mms/netEngine/limits'
 

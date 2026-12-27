@@ -1,4 +1,4 @@
-import type { Level } from '../../../shared/people'
+import type { Level } from '../../../shared/access'
 import { isBotLiveKind, readPosition, readSubject, type LivePosition, type LiveSubject } from '../../../shared/bridge/live'
 import { BOT_BROWSER_WATCH, VIEW_NAMES } from '../../access/reachable'
 import { NetError } from '../../../shared/net/errors'
@@ -49,7 +49,7 @@ export interface BotFileRead {
 
 /** What the host side of an engine session needs from the profile. */
 export interface EngineHostPort {
-  /** The gate (`PersonAccess`), before anything opens: throws unless `caller` may open `name` now, and logs a refusal. */
+  /** The gate (`AccessGate`), before anything opens: throws unless `caller` may open `name` now, and logs a refusal. */
   gate(caller: EngineCaller, name: string): void
   /** The caller's grant and the gate, asked again of something already open: nothing is logged. */
   check(caller: EngineCaller, name: string): void
@@ -154,8 +154,8 @@ export interface EngineHostPort {
     about?: HelloAbout
   ): void
   isPhone?(caller: EngineCaller): boolean
-  /** What whoever has the caller may do here now, and whether that is this computer's own owner. */
-  allowed(caller: EngineCaller): { level: Level; isMe: boolean }
+  /** What the caller may do here now. */
+  level(caller: EngineCaller): Level
   /** The session features said in the hello reply (`SESSION_FEATURES` without it). */
   features?(): readonly string[]
   /**
@@ -262,7 +262,7 @@ export class EngineHost {
     const watch = this.accessWatch
     if (!watch?.isOpen()) return
     try {
-      watch.send({ t: 'access.changed', ...this.port.allowed(this.port.caller(this.connection)) })
+      watch.send({ t: 'access.changed', level: this.port.level(this.port.caller(this.connection)) })
     } catch {
       watch.reset('closed')
     }
@@ -318,7 +318,7 @@ export class EngineHost {
       proto: 1,
       name: this.port.name(),
       features: [...(this.port.features?.() ?? SESSION_FEATURES)],
-      access: this.port.allowed(this.port.caller(this.connection)),
+      access: { level: this.port.level(this.port.caller(this.connection)) },
       ...(role ? { role } : {})
     }
   }

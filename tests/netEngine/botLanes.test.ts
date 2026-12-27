@@ -20,7 +20,7 @@ function pair(refusal?: Error) {
   const read: string[] = []
   new EngineHost(link.inbound, {
     gate: () => undefined,
-    allowed: () => ({ level: 'full', isMe: true }),
+    level: () => 'full',
     check: () => undefined,
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,

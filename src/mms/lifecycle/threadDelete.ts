@@ -1,4 +1,4 @@
-import type { Starter } from '../../shared/accessByPerson'
+import type { Starter } from '../../shared/access'
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DomainRpcError } from '../protocol/domainRegistry'

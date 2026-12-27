@@ -26,22 +26,18 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Groups have more time to open after an update, so a large history is less likely to interrupt startup.
 - Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
-- When you give a device to somebody else who also has Full, what the person before had going from it now ends: replies, waiting messages, goals, schedules, terminals and editor connections. The page says what stops before you save.
 - When a server's answer gets lost, setting up or cancelling a Group now finishes by itself. Mousse also asks before it removes a Group that could not be set up.
 - A Group you make on another device now appears automatically even if the first attempt to load your Groups fails.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
 - A computer that another one added over SSH no longer tries to call it back every second, only to be refused.
-- When you give a device to somebody else while it is recording, that recording now ends and says so. Before, it was sent again as the new person's message.
 - When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
-- When somebody else's device dictates through your computer, the names on your own Speech list are no longer used for it or shown in its text.
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
-- A device you let in right after Mousse started now keeps whose it is. Before, Mousse could forget your answer and give the device no access.
+- A device you let in right after Mousse started now keeps the mode you picked for it. Before, Mousse could forget your answer and give the device no access.
 - An automation in a thread now runs in that thread's permission mode. One that opens a new thread each time keeps a mode you can change. One that was held to a stricter mode than its thread is paused once, so you decide.
 - Settings, Speech can show another of your computers again: pick it at the top to see and change the models, voice and speed it uses itself.
-- What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
-- A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
-- A message someone else sent, or you sent from another device, now says who it is from, also while it waits, when it joined a running reply and in threads on another computer.
+- A bot is now either private, shown only on its own computer, or shown on every device you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
+- A message sent from another device now says which one, also while it waits, when it joined a running reply and in threads on another computer.
 - This computer no longer limits you to sending 4,096 messages across all your Groups.
 - If the connection drops while setting up a Group, Mousse no longer says it cannot trust the server.
 - A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
@@ -54,10 +50,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.
 - Voice chat now says the last sentence of a message as soon as the message is finished. Before, it could wait up to a second first.
 - With a speech model on your computer, the final words of a dictation or voice message come sooner. Words shown while you speak no longer hold them up.
-- A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
 - The first reply after Mousse restarts comes sooner in long chats, and the rest of the app no longer freezes for seconds while it starts.
-- Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
-- Taking Full away from someone, or removing their device, now also ends their goals, schedules and wake-ups here, not only their replies and queued messages.
+- Work that another device starts here can now reach a third computer only as far as that device may use that computer itself. Before, it could do there whatever this computer may.
+- Taking Full away from a device, or removing it, now also ends its goals, schedules and wake-ups here, not only its replies and queued messages. The page says what stops before you save.
 - A computer you signed out or removed elsewhere, such as a lost laptop, can no longer do anything here, and its work here stops. If it signs in to your Mousse ID again, it can do what it could before.
 - A paused automation now says why it is paused.
 - In a thread with its own worktree, the Files panel no longer shows the project folder's files for a moment at the end of every turn.
@@ -710,7 +705,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot that waits for a key or password now reads what you write to it at once, and its card stays open. Before, your message could wait 10 minutes.
 - When you ask another model with "ask" or @, your question now shows as your own message in that review. It leaves the message box as soon as you send it, and comes back only if the review could not start.
 - A task an agent sends to a busy subagent now shows as that agent's while it waits, not as your own message.
-- The switch that lets a device use a computer now also works from your other computers, for one linked by your Mousse ID and for one that was never let in. Before, it was refused.
+- Letting a device use a computer now also works from your other computers, for one linked by your Mousse ID and for one that was never let in. Before, it was refused.
 - With nothing typed, Ctrl+Enter (Cmd+Enter on a Mac) now sends your newest waiting message at once. If it then waits for a command, press it again to stop the command. Before, it sent the oldest queued one.
 - An MCP server that a bot added can now be turned off and deleted in Settings, and if that fails, its row says why.
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
@@ -725,13 +720,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A browser of another computer that you watch or control now stays open when the connection to that computer changes, for example from a relay to your home network. Before, it said the other computer was not connected, and you had to take control again.
 - A computer that you pair again no longer asks twice to be let in. Before, Allow on the first question could fail with "That request has ended."
 - Messages such as "Saved" or "could not be saved" after a download now show beside the web page in the browser panel. Before, they were hidden behind the page.
-- Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or give it to somebody else: only that computer can undo it.
-- There you can also let in a device that computer only used, with "Let it".
-- With Full on another of your computers, you can now see in Settings → Devices what each person did there lately and what they may run without asking, and clear that on your own computers.
-- Settings → Devices now says which device it was when somebody with more than one device did something.
+- Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or lower what it may do there, and says who can undo it.
+- There you can also let in a device that computer only used: pick what it may do.
+- With Full on another of your computers, you can now see in Settings → Devices what was done there lately from each device and what may run from it without asking, and clear that.
 - In Settings → Devices of another of your computers you can now choose which way it uses for a device, try again, and turn a way off or on. A device's last way, and the ways to the computer you are using, can't be turned off from there.
-- Settings, Devices: your devices on your Mousse ID have their own row again, and Mousse no longer asks whose they are. A new one needs one Allow. Going from one device to another moves smoothly again.
+- Settings, Devices: the devices on your Mousse ID have their own row again, and going from one device to another moves smoothly again.
 - A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
+- What another device may do on your computer is now one setting for each device: Off, Read-only or Full, on its card in Settings, Devices. Read-only can be limited to the projects you tick. Devices you have keep what they have, and a new one starts at Off until you pick, also on your Mousse ID.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

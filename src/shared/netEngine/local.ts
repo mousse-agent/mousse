@@ -1,5 +1,5 @@
-import type { PersonId } from '../accessByPerson'
-import type { AskedLevel } from '../people'
+import type { GivenAccess } from '../access'
+import type { AskedLevel } from '../access'
 import type { DeviceAccess } from './deviceAccess'
 import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
@@ -70,16 +70,15 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.relay.disallow',
   'netEngine.relay.dismiss',
   // What this computer may do on another one: ask its owner for a level, or take that back. What another one may do
-  // here: answer what it asks for, or say whose it is (letting it in first when it was only used)
+  // here: answer what it asks for, or say what it may do (letting it in first when it was only used)
   'netEngine.access.ask',
   'netEngine.access.cancel',
   'netEngine.access.answer',
-  'netEngine.access.let',
   // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
   'netEngine.versionNotice.claim',
   // A phone joined the Plus account: a window asks to be the one that shows its notice
   'netEngine.accountPhoneNotice.claim',
-  // A phone on the Plus account waiting for Allow: Allow (and whose it is), Not now or Block; Allow… on a waiting
+  // A phone on the Plus account waiting for Allow: Allow (and what it may do), Not now or Block; Allow… on a waiting
   // phone's row opens its card again
   'netEngine.account.answer',
   'netEngine.account.reopen',
@@ -481,8 +480,7 @@ export interface NetEngineNeedsUpdate {
 
 /**
  * Another computer asks this owner for `level` here: one that does nothing here yet, or one that wants more.
- * `netEngine.access.answer {node, request, yes, whose}` says whose it is; for a person who has it already,
- * `{node, request, yes, level?, projects?}` gives them that level, and without `level` the one asked for.
+ * `netEngine.access.answer {node, request, yes, access}` answers it: with yes, what it may do from now on.
  */
 export interface NetEngineAccessAsk {
   node: string
@@ -591,8 +589,8 @@ export interface NetEngineInviteApproval {
   device: string
   /** Its endpoint id, when the helper names it. */
   identity?: string
-  /** Whose it is here already, or was when it was last paired: an Allow that says nothing keeps that. */
-  person?: PersonId
+  /** What it may do here already, or could when it was last paired: an Allow that says nothing keeps that. */
+  access?: GivenAccess
   /** `direct`: a Pair with IP request, one per (invitation, device), sent again whenever it changes. */
   kind?: 'direct'
   /** A Pair with IP request: whether the device is connected now, or away (it reconnects by itself). */

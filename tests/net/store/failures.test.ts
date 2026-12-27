@@ -157,9 +157,9 @@ describe('storage failure and initialization boundaries', () => {
     }
   )
   it.each([
-    ['a missing table of people', 'DROP TABLE net_node_person'],
+    ['a missing table of modes', 'DROP TABLE net_device_access'],
     ['an older audit table', 'ALTER TABLE bridge_audit DROP COLUMN actor'],
-    ['an unknown column of people', 'ALTER TABLE net_person ADD COLUMN role TEXT']
+    ['an unknown column of modes', 'ALTER TABLE net_device_access ADD COLUMN role TEXT']
   ])('refuses the current version with %s before discarding staged data', (_name, sql) => {
     const path = fresh()
     const f = fixture()

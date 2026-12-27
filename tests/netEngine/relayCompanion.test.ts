@@ -34,7 +34,7 @@ function owner() {
       revoked: () => new AbortController().signal,
       now: () => Date.now(),
       name: () => 'Owner',
-      allowed: () => ({ level: 'full', isMe: true }),
+      level: () => 'full',
       rpc: {
         dispatch: async (method: string) => {
           served.push(method)

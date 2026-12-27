@@ -13,7 +13,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerProjectList } from '../../src/shared/bridge/computerProjects'
-import type { Level } from '../../src/shared/people'
+import type { Level } from '../../src/shared/access'
 import type { MousseSettings } from '../../src/shared/settings'
 import type { Project, Thread } from '../../src/shared/types'
 import type { ComposerWorkspace } from '../../src/renderer/lib/newThread'
@@ -160,7 +160,7 @@ function setUp(workspace: ComposerWorkspace, options: { projects?: Project[]; li
     composerWorkspaceDrafts: { [DRAFT]: workspace }
   } as never)
   const computer = (node: string, name: string, online: boolean) => ({ node, name, caps: ['read', 'chat', 'write'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: online ? 'open' : 'closed' })
-  useComputersStore.setState({ loaded: true, routed: true, byNode: { [MINI]: { node: MINI, name: 'Mac mini', online }, [TOWER]: { node: TOWER, name: 'Tower', online: true } }, devices: [...(options.removed ? [] : [{ ...computer(MINI, 'Mac mini', online), ...(options.level ? { there: { kind: 'level', level: options.level, isMe: false, raise: ['full'], ask: { state: 'none' } } } : {}) }]), computer(TOWER, 'Tower', true)] } as never)
+  useComputersStore.setState({ loaded: true, routed: true, byNode: { [MINI]: { node: MINI, name: 'Mac mini', online }, [TOWER]: { node: TOWER, name: 'Tower', online: true } }, devices: [...(options.removed ? [] : [{ ...computer(MINI, 'Mac mini', online), ...(options.level ? { there: { kind: 'level', level: options.level, raise: ['full'], ask: { state: 'none' } } } : {}) }]), computer(TOWER, 'Tower', true)] } as never)
   useProviderSnapshotsStore.setState({ scopes: {} })
   useComputerProjectsStore.setState({ service: 'unknown', lists: {}, byNode: {}, retrying: {} })
   takeComputerProjects([options.list ?? READY, { ...READY, node: TOWER }])
@@ -569,7 +569,7 @@ describe('a computer this one may not work on', () => {
       expect(notice()).toContain(reason)
       // It opens again without a reload.
       await act(async () => useComputersStore.setState((state) => ({
-        devices: state.devices.map((device) => ({ ...device, there: { kind: 'level', level: 'full', isMe: false, raise: [], ask: { state: 'none' } } as never }))
+        devices: state.devices.map((device) => ({ ...device, there: { kind: 'level', level: 'full', raise: [], ask: { state: 'none' } } as never }))
       })))
       await settle()
       expect(composer()!.disabled).toBe(false)

@@ -64,7 +64,7 @@ export function otherComputer(options: {
       const link = fakeLink({ ownerOnCaller: node, callerOnOwner: reader, grant: 'grant', endpoint: 'e' })
       new EngineHost(link.inbound, {
         gate: () => undefined,
-        allowed: () => ({ level: 'full', isMe: true }),
+        level: () => 'full',
         check: () => undefined,
         caller: () => ({ node: reader, grant: 'grant' }) as never,
         revoked: () => new AbortController().signal,

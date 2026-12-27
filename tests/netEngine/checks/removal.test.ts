@@ -89,7 +89,7 @@ describe('phase1a.removal', () => {
       expect(owner.mms.netEngine.peerRows().find((row) => row.localId === node)?.state).toBe(
         'removed'
       )
-      expect(count('SELECT COUNT(*) AS n FROM net_node_person WHERE node=?', node)).toBe(0)
+      expect(count('SELECT COUNT(*) AS n FROM net_device_access WHERE node=?', node)).toBe(0)
       expect(count('SELECT COUNT(*) AS n FROM net_bridge_artifacts WHERE caller=?', node)).toBe(0)
       expect(count('SELECT COUNT(*) AS n FROM net_rpc_aliases WHERE caller=?', node)).toBe(0)
     })

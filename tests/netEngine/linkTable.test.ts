@@ -6,10 +6,9 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import { give, personHere } from '../access/people'
+import { give, modeHere } from '../access/modes'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
-import { give, personHere } from '../access/people'
 import { computer, fabricOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -171,7 +170,7 @@ describe('every way a link is made and ends', () => {
     })
     const node = rowFor(here!, there!)!.localId
     give(here!, node, off ? 'off' : 'read')
-    const kim = personHere(here!, node)
+    const kim = modeHere(here!, node)
 
     // What ends it, with the other computer off or not. Then both are on.
     const [remover, other] = ended === 'here' ? [here!, there!] : [there!, here!]
@@ -188,7 +187,7 @@ describe('every way a link is made and ends', () => {
       expect({ here: listed(here!), there: listed(there!) }).toEqual({ here: want.here, there: want.there })
     }
     await eventually(asExpected)
-    if (ended === 'not') expect(personHere(here!, node)).toEqual(kim)
+    if (ended === 'not') expect(modeHere(here!, node)).toEqual(kim)
 
     // The account that still lists both, and a restart, bring nothing back.
     listAgain(here!, there!)
@@ -207,14 +206,14 @@ describe('every way a link is made and ends', () => {
         await fabric.connect(on, rowFor(on, to)!.localId)
       }
     })
-    // The account lets both in again on its own list: still that one entry, and still its owner's own.
+    // The account lets both in again on its own list: still that one entry, and still Full.
     if (made !== 'by hand') {
       account(here!, there!)
       await eventually(async () => {
         for (const [on, to] of [[here!, there!], [there!, here!]] as const) {
           expect(listed(on)).toBe('device')
           expect(rowFor(on, to)?.accountGrant).toBeTruthy()
-          expect(personHere(on, rowFor(on, to)!.localId).id).toBe('me')
+          expect(modeHere(on, rowFor(on, to)!.localId).level).toBe('full')
           await fabric.connect(on, rowFor(on, to)!.localId)
         }
       })

@@ -13,7 +13,7 @@ import { MousseConfigStore } from '../../../../src/mms/config/MousseConfigStore'
 import { ProviderAuthService } from '../../../../src/mms/providers/ProviderAuthService'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import { NetService } from '../../../../src/mms/net/NetService'
-import { letThem, mine } from '../../../access/people'
+import { allow } from '../../../access/modes'
 import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { EventEmitter } from 'node:events'
@@ -74,7 +74,7 @@ async function owner(at?: { home: string; profileId: string }) {
     cleanup.push(() => device.shutdown())
     const invite = net.runtime().enrollment.issueNodeInvite({ name, kind: 'phone' }).text
     const joined = (await device.request('bridge.join', { invite, name })) as { node: NodeId }
-    mine(net.runtime().people, joined.node)
+    allow(net.runtime().devices, joined.node, 'full')
     await vi.waitFor(() => expect(net.status().peers).toContainEqual({ node: joined.node, state: 'open' }), { timeout: 15_000 })
     await vi.waitFor(() => expect(device.status().peers).toContainEqual({ node: self.node, state: 'open' }), { timeout: 15_000 })
     const rpc = (method: string, params: unknown) => device.session(self.node).rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 })
@@ -145,13 +145,13 @@ it('a private bot is not there for any phone, one shown again is, and a phone of
 
   // A phone of somebody who is Off or may only read reaches no bot either; with Full again it does.
   for (const [level, reason] of [['off', 'off'], ['read', 'read_only']] as const) {
-    letThem(o.net.runtime().people, own.node, level)
+    allow(o.net.runtime().devices, own.node, level)
     expect(await own.answer('bots.get', { botId: bot.id }), level).toMatchObject({ code: 'forbidden', details: { reason } })
   }
-  letThem(o.net.runtime().people, own.node, 'full')
+  allow(o.net.runtime().devices, own.node, 'full')
   expect(await own.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id } } })
 
-  letThem(o.net.runtime().people, own.node, 'read')
+  allow(o.net.runtime().devices, own.node, 'read')
   expect([own, sisters].map((phone) => readLists(o.services, phone.node).bots.map((row) => row.id))).toEqual([[], [bot.id]])
 }, 120_000)
 

@@ -298,7 +298,7 @@ export class EngineEditor {
     const { access, audit } = options.rt
     const refusal = (node: NodeId, kind: TunnelKind, opening: boolean, grant?: string): TunnelReason | undefined => {
       const why = pairingRefusal(options.rights, node, grant)
-      if (!why) access[opening ? 'gate' : 'check'](node, TUNNEL_NAMES[kind], 'engine')
+      if (!why) access[opening ? 'gate' : 'check']({ node }, TUNNEL_NAMES[kind], 'engine')
       return why
     }
     const linkRefusal: TunnelRefusal = (link, kind, opening) =>
@@ -376,9 +376,4 @@ export class EngineEditor {
     this.loopback.reconcile()
   }
 
-  /** `node` is somebody else's now: what the person before had open from it ends, whatever the next one may do. */
-  handOver(node: NodeId): void {
-    this.tunnels.handOver(node)
-    this.loopback.handOver(node)
-  }
 }

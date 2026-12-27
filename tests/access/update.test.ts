@@ -1,22 +1,32 @@
 /**
- * The network database's step 3 (`net/store/database.ts`): a database of step 2, with every kind of switch a device could
- * have and devices of both networks, becomes one of step 3 in one transaction, and nobody may do more after it than
- * before. `fixtures/net-step-2.sql` is the old layout, kept as it was.
+ * The network database's steps 3 and 4 (`net/store/database.ts`): a database of step 2, with every kind of switch a device
+ * could have and devices of both networks, or one of step 3, where a mode was a person's, becomes one with a mode for
+ * each device in one transaction, and no device may do more after it than before. `fixtures/net-step-2.sql` is the
+ * oldest layout, kept as it was.
  */
 import { generateKeyPairSync } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, expect, it } from 'vitest'
-import { ME } from '../../src/shared/accessByPerson'
+import { afterEach, describe, expect, it } from 'vitest'
 import { systemClock } from '../../src/mms/net/clock'
 import { SqliteBridgeAudit } from '../../src/mms/net/store/audit'
 import { NetDatabase } from '../../src/mms/net/store/database'
-import { isUnplaced, SqlitePeople } from '../../src/mms/net/store/people'
+import { SqliteDeviceAccess } from '../../src/mms/net/store/deviceAccess'
 import { fullDevices } from '../../src/mms/netEngine/fullDevices'
 import { DeviceRegistry } from '../../src/mms/netEngine/store'
 import { newId, type NodeId } from '../../src/shared/net'
+
+/** What the build with people added to the layout of step 2, kept as it was. */
+const STEP_3 = `
+CREATE TABLE net_person(id TEXT PRIMARY KEY, name TEXT NOT NULL, level TEXT NOT NULL CHECK(level IN ('off','read','full')), projects TEXT CHECK(projects IS NULL OR (level='read' AND json_valid(projects) AND json_type(projects)='array')), CHECK(id!='me' OR level='full')) STRICT;
+CREATE TABLE net_node_person(node TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES net_person(id)) STRICT;
+INSERT INTO net_person(id,name,level) VALUES('me','Me','full');
+ALTER TABLE bridge_audit ADD COLUMN person TEXT;
+DROP TABLE net_node_policy;
+PRAGMA user_version=3;
+`
 
 const cleanups: Array<() => void> = []
 afterEach(() => {
@@ -66,27 +76,23 @@ function old({ workOnThreads }: { workOnThreads?: boolean } = {}) {
       db.close()
       const net = new NetDatabase({ profileDir: home, ...options })
       cleanups.push(() => net.close())
-      return { net, people: new SqlitePeople(net) }
+      return { net, devices: new SqliteDeviceAccess(net) }
     }
   }
 }
 
 it.each(['engine', 'net'] as const)('gives each device of the %s networking what it had, at most: Full only where it could run anything', (network) => {
   const before = old()
-  const devices = EVERY.map((fields) => {
+  const pairs = EVERY.map((fields) => {
     const node = before.pair(network)
     before.switches(node, fields)
     return { node, fields }
   })
-  const { net, people } = before.update()
-  for (const { node, fields } of devices) {
-    const person = people.personOf(node)
-    expect(person.level, JSON.stringify(fields)).toBe(fields.blocked ? 'off' : fields.work && fields.mode === 'full' ? 'full' : 'read')
-    // Nobody was asked whose it is, so it is nobody's, and nobody is me.
-    expect([isUnplaced(person, node), person.id === ME, person.projects]).toEqual([true, false, null])
-  }
-  expect(people.list().map(({ id }) => id)).toEqual([ME])
-  expect(net.database.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 })
+  const { net, devices } = before.update()
+  for (const { node, fields } of pairs)
+    expect(devices.of(node), JSON.stringify(fields)).toEqual({ level: fields.blocked ? 'off' : fields.work && fields.mode === 'full' ? 'full' : 'read', projects: null })
+  expect(devices.nodes()).toHaveLength(pairs.length)
+  expect(net.database.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
   // The old switches are gone, and the result is the layout a new database has.
   net.close()
   expect(() => new NetDatabase({ profileDir: before.home }).close()).not.toThrow()
@@ -103,8 +109,8 @@ it('goes by the kind of a device without switches of its own, and turns all off 
       full: before.pair('engine')
     }
     before.switches(nodes.full, { mode: 'full' })
-    const { people } = before.update()
-    const levels = Object.fromEntries(Object.entries(nodes).map(([name, node]) => [name, people.personOf(node).level]))
+    const { devices } = before.update()
+    const levels = Object.fromEntries(Object.entries(nodes).map(([name, node]) => [name, devices.of(node).level]))
     expect(levels, String(workOnThreads)).toEqual(
       workOnThreads === false
         ? { phone: 'off', computer: 'off', oldPhone: 'off', oldComputer: 'off', full: 'off' }
@@ -124,38 +130,36 @@ it('says which devices have Full, before the update and after it, by the ids the
   const known = [[laptop, DeviceRegistry.keyOf(endpoint)], [phone]]
   expect(new Set(fullDevices(before.home))).toEqual(new Set([...known, []]))
   // Read only: the update is still to come, and finds everything.
-  const { net, people } = before.update()
-  expect(people.personOf(laptop).level).toBe('full')
+  const { net, devices } = before.update()
+  expect(devices.of(laptop).level).toBe('full')
   net.close()
   // Nothing says any more whose bots were switched off.
   expect(new Set(fullDevices(before.home))).toEqual(new Set([...known, [noBots]]))
   expect(fullDevices(join(before.home, 'nowhere'))).toEqual([])
 })
 
-it('knows nobody of a device that is not paired: back, it is asked about anew', () => {
+it('keeps no mode of a device that is not paired: back, it starts at Off', () => {
   const before = old()
   const left = [...['removing', 'removed', 'key_replaced', 'replaced', 'ended'].map((state) => before.pair('engine', { state })), before.pair('net', { state: 'disconnected' }), newId('node') as NodeId]
   for (const node of left) before.switches(node, { mode: 'full', terminal: 1 })
-  const { net, people } = before.update()
-  for (const node of left) expect([people.known(node), people.personOf(node).level]).toEqual([false, 'off'])
+  const { net, devices } = before.update()
+  for (const node of left) expect([devices.has(node), devices.of(node).level]).toEqual([false, 'off'])
   // The engine's own table opens on it, and forgets what it kept of the old switches.
   new DeviceRegistry(net)
   expect(net.database.prepare("SELECT name FROM pragma_table_info('net_engine_pending_access')").all().map(({ name }) => name)).not.toContain('had_access')
 })
 
-it('keeps the log: each row counts once and names nobody, and a refusal that comes again writes nothing', () => {
+it('keeps the log: each row counts once, and a refusal that comes again writes nothing', () => {
   const before = old()
   const node = before.pair('engine')
   before.switches(node, { mode: 'full' })
   before.db.prepare("INSERT INTO bridge_audit(at,node,kind,method,outcome) VALUES(1,?,'change','threads.rename','ok')").run(node)
-  const { net, people } = before.update()
-  const audit = new SqliteBridgeAudit(net, systemClock, (of) => people.personOf(of))
+  const { net, devices } = before.update()
+  const audit = new SqliteBridgeAudit(net, systemClock)
   for (let asked = 0; asked < 3; asked++) audit.refused(node, 'git.log', 'off')
-  expect(audit.recent(10, node)).toMatchObject([{ method: 'git.log' }, { method: 'threads.rename', outcome: 'ok' }])
+  expect(audit.recent(10, [node])).toMatchObject([{ method: 'git.log' }, { method: 'threads.rename', outcome: 'ok' }])
   expect(audit.reads(node)).toEqual([])
-  const me = people.place([node], ME)
-  audit.record({ node, method: 'threads.pin', outcome: 'ok', kind: 'change' })
-  expect(audit.ofPerson(me.id, people.nodesOf(me.id)).map(({ method, person }) => [method, person])).toEqual([['threads.pin', ME], ['git.log', undefined], ['threads.rename', undefined]])
+  expect(devices.of(node).level).toBe('full')
 })
 
 it.each([
@@ -172,7 +176,73 @@ it.each([
   expect(() => before.update({ fault })).toThrow(change ? expect.objectContaining({ code: 'unsupported_version' }) : 'stopped')
   const db = new DatabaseSync(before.path)
   expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 })
-  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='net_person'").get()).toBeUndefined()
+  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('net_person','net_device_access')").all()).toEqual([])
   if (!change?.startsWith('DROP')) expect(db.prepare('SELECT max_permission_mode AS mode FROM net_node_policy').all()).toEqual([{ mode: 'full' }])
   db.close()
+})
+
+describe('from modes of people to modes of devices', () => {
+  /** A database of step 3 with `people`, each with its devices. */
+  function ofPeople(people: ReadonlyArray<{ id: string; level: string; projects?: string; nodes: NodeId[] }>) {
+    const before = old()
+    const { db } = before
+    db.exec(STEP_3)
+    for (const { id, level, projects, nodes } of people) {
+      if (id !== 'me') db.prepare('INSERT INTO net_person VALUES(?,?,?,?)').run(id, `Name of ${id}`, level, projects ?? null)
+      for (const node of nodes) db.prepare('INSERT INTO net_node_person VALUES(?,?)').run(node, id)
+    }
+    return before
+  }
+
+  it('gives each device what its person had, projects too, and forgets the people', () => {
+    const [laptop, desk, kims, kimsPhone, off, all, three] = Array.from({ length: 7 }, () => newId('node'))
+    const unplaced = newId('node')
+    const before = ofPeople([
+      { id: 'me', level: 'full', nodes: [laptop!, desk!] },
+      { id: 'person_kim', level: 'read', projects: '["one",null]', nodes: [kims!, kimsPhone!] },
+      { id: 'person_lee', level: 'off', nodes: [off!] },
+      { id: 'person_sam', level: 'read', nodes: [all!] },
+      { id: 'person_ana', level: 'read', projects: '["site","notes","shop"]', nodes: [three!] },
+      // A device paired before there were people was one by itself.
+      { id: unplaced, level: 'full', nodes: [unplaced] }
+    ])
+    before.db.prepare("INSERT INTO bridge_audit(at,node,kind,method,outcome,person) VALUES(1,?,'change','threads.rename','ok','person_kim')").run(kims!)
+    const { net, devices } = before.update()
+    expect(Object.fromEntries(devices.nodes().map((node) => [node, devices.of(node)]))).toEqual({
+      [laptop!]: { level: 'full', projects: null },
+      [desk!]: { level: 'full', projects: null },
+      [kims!]: { level: 'read', projects: ['one', null] },
+      [kimsPhone!]: { level: 'read', projects: ['one', null] },
+      [off!]: { level: 'off', projects: null },
+      [all!]: { level: 'read', projects: null },
+      [three!]: { level: 'read', projects: ['site', 'notes', 'shop'] },
+      [unplaced]: { level: 'full', projects: null }
+    })
+    // One that isn't in it may do nothing, and nobody has picked a mode for it.
+    expect([devices.of(newId('node')).level, devices.has(newId('node'))]).toEqual(['off', false])
+    const text = JSON.stringify([...net.database.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL").all(), ...net.database.prepare('SELECT * FROM bridge_audit').all()])
+    expect(text).toContain('threads.rename')
+    expect(text).not.toMatch(/person/)
+    net.close()
+    // It is the layout a new database has, and stays as it is.
+    expect(() => new NetDatabase({ profileDir: before.home }).close()).not.toThrow()
+  })
+
+  it('says which devices have Full before it and after it', () => {
+    const [mine, reader] = [newId('node'), newId('node')]
+    const before = ofPeople([{ id: 'me', level: 'full', nodes: [mine] }, { id: 'person_kim', level: 'read', nodes: [reader] }])
+    expect(fullDevices(before.home)).toEqual([[mine]])
+    before.update().net.close()
+    expect(fullDevices(before.home)).toEqual([[mine]])
+  })
+
+  it('leaves a database it stopped in as it was', () => {
+    const node = newId('node')
+    const before = ofPeople([{ id: 'person_kim', level: 'read', nodes: [node] }])
+    expect(() => before.update({ fault: (point) => { if (point === 'database.update.beforeCommit') throw new Error('stopped') } })).toThrow('stopped')
+    const db = new DatabaseSync(before.path)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 })
+    expect(db.prepare('SELECT node,person FROM net_node_person').all()).toEqual([{ node, person: 'person_kim' }])
+    db.close()
+  })
 })

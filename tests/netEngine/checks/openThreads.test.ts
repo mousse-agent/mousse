@@ -10,7 +10,7 @@ import { newId, type NodeId } from '../../../src/shared/net'
 import { PROJECT_SHELL_AGENT_ID } from '../../../src/shared/types'
 import { unqualifyId } from '../../../src/shared/threadRef'
 import { engineLimits } from '../../../src/mms/netEngine/limits'
-import { give } from '../../access/people'
+import { give } from '../../access/modes'
 import { Fabric, step, type Computer } from './harness'
 
 const THREADS = 14
@@ -62,7 +62,7 @@ describe('more threads of another computer than the connection has places for', 
     }
   }, 120_000)
 
-  it('asks for access again when it goes back to a thread that gave way, and is refused what its person may not have', async () => {
+  it('asks for access again when it goes back to a thread that gave way, and is refused what this computer may not have', async () => {
     const { access } = owner.mms.net.runtime()
     const { attached } = caller.mms.threadRouter as unknown as { attached: { state(): Array<{ threadId: string; attached: boolean }> } }
     const live = (id: string) => attached.state().some((row) => row.threadId === unqualifyId(id) && row.attached)
@@ -81,7 +81,7 @@ describe('more threads of another computer than the connection has places for', 
       caller.mms.netEngine
         .client(ownerOnCaller)
         .rpc('routed.thread.snapshot', { threadId: unqualifyId(first), transcript: false }, { id: newId('rpc'), deadlineMs: 15_000 })
-    // Somebody who may only read is answered without the messages too, and reads no file.
+    // A device that may only read is answered without the messages too, and reads no file.
     give(owner, callerOnOwner, 'read')
     expect(await small()).toMatchObject({ ok: true, result: { kind: 'reader', messages: [] } })
     await expect(

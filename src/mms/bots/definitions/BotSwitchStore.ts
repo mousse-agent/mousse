@@ -176,7 +176,7 @@ export class BotSwitchStore {
 const DEVICE_LISTS_FILE = 'device-access.json'
 
 /**
- * Which bots are private: seen on this computer alone. Any other bot is seen by whoever has Full here
+ * Which bots are private: seen on this computer alone. Any other bot is seen by the devices with Full here
  * (`docs/bots.md`, A private bot). A new bot isn't private.
  */
 export class BotPrivacyStore {

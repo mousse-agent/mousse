@@ -1,7 +1,7 @@
 /**
  * Owner check `phase1b.no-rpc-without-grant`, the app's side (design §6.3, cases 6 and the app half of 4 to 6): what
  * reaches this computer's daemon from a connection is refused unless it carries the pairing's live grant, and a granted
- * device whose person is below Full reaches the editor tunnels and is refused there. Each case is sent at the stream
+ * device below Full reaches the editor tunnels and is refused there. Each case is sent at the stream
  * level, as the route probe sends it, over a link attached to the owner's engine service:
  *
  * - a granted device at Read-only opens `mousse.tunnel` with kind `ssh`: it hears `tunnel.close capability`,
@@ -37,7 +37,7 @@ import {
 import type { EnginePeerStore } from '../../../src/mms/netEngine/store'
 import { KEY_B } from '../../net/ssh/bed'
 import { fakeLink } from '../fakeLink'
-import { give } from '../../access/people'
+import { give } from '../../access/modes'
 import { CHECK_ROUTE, Fabric, REAL_HELPER, eventually, inviteWay, rowFor, step, type Computer } from './harness'
 
 /** `mousse-check probe` from the kit's checkout (run.mjs builds it), with the real helper. */

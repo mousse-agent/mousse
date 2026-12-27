@@ -1,4 +1,4 @@
-import type { Starter } from '../../../../shared/accessByPerson'
+import type { Starter } from '../../../../shared/access'
 import type { Ref } from '../../../../shared/ref'
 import type { ThreadRefOpening } from '../../../refs/threadRefs'
 import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'

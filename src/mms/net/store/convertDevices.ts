@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Level } from '../../../shared/people'
+import type { Level } from '../../../shared/access'
 
 export const has = (database: DatabaseSync, table: string): boolean =>
   !!database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table)
@@ -7,7 +7,7 @@ export const nodesOf = (database: DatabaseSync, sql: string): string[] => databa
 
 /**
  * The devices already paired when there were no people yet (step 3 of the network database, once): each becomes somebody
- * of its own, with the device's id, until the owner says whose it is.
+ * of its own, with the device's id. Step 4 has no people again.
  */
 export function convertDevices(database: DatabaseSync): void {
   const person = database.prepare("INSERT INTO net_person(id,name,level) VALUES(?,'',?)")

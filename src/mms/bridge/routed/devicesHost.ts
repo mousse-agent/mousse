@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto'
-import { ME } from '../../../shared/accessByPerson'
 import type { NodeId } from '../../../shared/net'
 import { LINK_FIELDS, namesWay, WAY_STEPS, type RemoteDevice, type RemoteDevicesView, type RemoteLink, type WayChange, type WayStep } from '../../../shared/bridge/remoteDevices'
 import { deviceLinks, linkState } from '../../../shared/netEngine/deviceState'
 import { isDeviceWay, type DeviceWay, type NetEngineDevice, type NetEngineStatus } from '../../../shared/netEngine/local'
 import { pairWays, triedOver, type PairWay, type RemoteWay } from '../../../shared/netEngine/pairWays'
-import { REFUSAL_WORDS } from '../../../shared/people'
-import { asRefusal } from '../../access/people'
+import { asRefusal } from '../../access/DeviceAccessHost'
 import { mousseVersion } from '../../appVersion'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { helperCode } from '../../netEngine/helper/appChannel'
@@ -17,8 +15,8 @@ import { pairingsOf } from './deviceRuns'
 
 /**
  * How this computer is connected to each of its devices (`devices.read`), for another computer that shows this one's
- * Devices page, and its ways changed from there (`devices.way`). Who may ask is the gate's, as for `people.list` and
- * `people.change`; it is asked again here after the wait.
+ * Devices page, and its ways changed from there (`devices.way`). Who may ask is the gate's, as for `deviceAccess.*`; it is
+ * asked again here after the wait, and right before a change.
  */
 export class DevicesHost {
   /** What the last try of each way that stands by found (`ways`). */
@@ -28,23 +26,24 @@ export class DevicesHost {
 
   async read(caller: NodeId): Promise<RemoteDevicesView> {
     const devices = await this.devices()
-    // Looked up after the wait: whoever lost Full in between reads nothing.
-    const full = this.services.net.openedRuntime()?.people.personOf(caller).level === 'full'
+    // Looked up after the wait: a device that lost Full in between reads nothing.
+    const full = this.services.net.openedRuntime()?.devices.of(caller).level === 'full'
     return { now: Date.now(), about: { version: mousseVersion(), platform: process.platform }, devices: full ? devices : [] }
   }
 
   /**
-   * One change of the ways to a device, asked from another of the owner's computers. It cuts nobody off from afar: the
+   * One change of the ways to a device, asked from another computer with Full here. It cuts no device off from afar: the
    * last way stays on, as does every way of the computer that asks. A way turned off comes back from there all the same.
    */
   async change(caller: NodeId, asked: Record<string, unknown>): Promise<{ ok: true }> {
     const { device, do: step, way } = parseWay(asked)
-    if (this.services.net.openedRuntime()?.people.personOf(caller).id !== ME) throw new DomainRpcError('forbidden', REFUSAL_WORDS.owner_only, { reason: 'owner_only' })
+    const ask = (): void => void this.services.deviceAccess.requireFull(caller)
+    ask()
     const status = this.engine()
     const found = status?.devices.find(({ node }) => node === device)
     if (!found) throw refused('not_found', 'That device is no longer on this computer.')
     try {
-      await this.step(caller, found, status, step, way)
+      await this.step(caller, found, status, step, way, ask)
     } catch (error) {
       // A way that was not reached leaves the connection as it is. The helper's own words can name an address: only its
       // code is told.
@@ -55,16 +54,16 @@ export class DevicesHost {
     return { ok: true }
   }
 
-  private async step(caller: NodeId, found: NetEngineDevice, status: NetEngineStatus | undefined, step: WayStep, way: DeviceWay | undefined): Promise<void> {
+  private async step(caller: NodeId, found: NetEngineDevice, status: NetEngineStatus | undefined, step: WayStep, way: DeviceWay | undefined, ask: () => void): Promise<void> {
     const { netEngine } = this.services
     const node = found.node as NodeId
     const { name } = withRealName(found)
     switch (step) {
       case 'off':
         if (pairingsOf(this.services, node).includes(caller)) throw refused('own_ways', 'A way to the computer you are using is turned off on that computer itself.')
-        return netEngine.setWay(node, way!, false)
+        return netEngine.setWay(node, way!, false, false, ask)
       case 'on':
-        return netEngine.setWay(node, way!, true)
+        return netEngine.setWay(node, way!, true, false, ask)
       case 'automatic':
         return netEngine.chooseRoute(node, 'automatic')
       case 'use': {

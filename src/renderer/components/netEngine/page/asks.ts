@@ -1,5 +1,4 @@
-import type { ProjectScope } from '../../../../shared/accessByPerson'
-import type { AskedLevel, Level, Whose } from '../../../../shared/people'
+import type { AskedLevel, GivenAccess } from '../../../../shared/access'
 import { isStandIn } from '../../../../shared/netEngine/deviceNames'
 import { groupedId, isInviteApproval, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import type { HeldDevice } from '../../../lib/netDevices'
@@ -98,23 +97,21 @@ export function deviceAsks(status: NetEngineStatus | undefined, held: readonly H
   return asks
 }
 
-/** The answer to `ask`: a no, whose it is, or what the person who has it already may do from now on. */
-export type AskAnswer = false | { whose: Whose } | { level: Level; projects?: ProjectScope }
-
-/** The request that answers `ask`. A no to a phone of the Mousse ID blocks it, which can be taken back. */
-export function answerCall(ask: DeviceAsk, answer: AskAnswer, computers: readonly string[] = []): PageCall | undefined {
-  const yes = !!answer
+/** The request that answers `ask`: with what the device may do from now on, or a no without it. A no to a phone of the Mousse ID blocks it, which can be taken back. */
+export function answerCall(ask: DeviceAsk, access: GivenAccess | undefined, computers: readonly string[] = []): PageCall | undefined {
+  const yes = !!access
+  const given = access ? { access } : {}
   switch (ask.kind) {
     case 'invite':
-      return { method: 'netEngine.approve', params: { request: ask.request, yes, ...answer } }
+      return { method: 'netEngine.approve', params: { request: ask.request, yes, ...given } }
     case 'account':
       return {
         method: 'netEngine.account.answer',
-        params: { request: ask.request, choice: yes ? 'allow' : 'block', ...answer, ...(yes && computers.length ? { computers } : {}) }
+        params: { request: ask.request, choice: yes ? 'allow' : 'block', ...given, ...(yes && computers.length ? { computers } : {}) }
       }
     case 'held':
-      return yes ? { method: 'bridge.allow', params: { node: ask.node, ...answer } } : undefined
+      return yes ? { method: 'bridge.allow', params: { node: ask.node, ...given } } : undefined
     case 'access':
-      return { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...answer } }
+      return { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...given } }
   }
 }

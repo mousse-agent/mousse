@@ -140,7 +140,7 @@ import { agentMessagesPage } from './agentMessagesPage'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type SubagentForkRequest } from '../../shared/subagents'
-import { PEOPLE_METHODS, REFUSAL_WORDS, type PeopleMethod } from '../../shared/people'
+import { ACCESS_METHODS, type AccessMethod } from '../../shared/access'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor, starterOfCaller } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
 import { otherComputersSee } from '../data/localOnlyThreads'
@@ -2666,12 +2666,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       )
     }
   }
-  // The people of this computer, for its own windows and `mousse-cli`. Another computer's call is answered before it gets
-  // here (`OwnerRoutes`), by whose that computer is.
-  if ((PEOPLE_METHODS as readonly string[]).includes(method)) {
-    if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', REFUSAL_WORDS.owner_only)
+  // What each device may do here, for this computer's own windows and `mousse-cli`. Another computer's call is answered
+  // before it gets here (`OwnerRoutes`), by what that computer may do.
+  if ((ACCESS_METHODS as readonly string[]).includes(method)) {
+    if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Only a window of this computer asks this here.')
     const { clientRequestId: _request, ...asked } = isObject(params) ? params : {}
-    return ctx.mms.people.handle(undefined, method as PeopleMethod, asked)
+    return ctx.mms.deviceAccess.handle(undefined, method as AccessMethod, asked)
   }
   // How another computer is connected to its devices is answered there (`DevicesHost`). This one's page has its own calls.
   if (method === 'devices.read' || method === 'devices.way') throw new DomainRpcError('invalid_params', `${method} names another computer.`)
@@ -4955,7 +4955,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const checked = touchesOptions ? checkJobOptions(ctx, merged) : {}
       if (patch.permissionMode && !opensThreads({ ...merged, bot: undefined, threadId: checked.threadId ?? merged.threadId })) throw jobRefused(THREAD_JOB_MODE)
       const job = ctx.mms.scheduled.updateJob(id, {
-        // Turning it off alone leaves it whose it was.
+        // Turning it off alone changes nothing of where it came from.
         ...(patch.enabled === false && Object.keys(patch).length === 1 ? {} : { starter: starterOfCaller(ctx.connection) }),
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),

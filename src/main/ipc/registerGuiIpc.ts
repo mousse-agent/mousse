@@ -37,7 +37,7 @@ import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automa
 import { SECRET_METHODS } from '../../shared/secretRequests'
 import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
 import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
-import { PEOPLE_METHODS } from '../../shared/people'
+import { ACCESS_METHODS } from '../../shared/access'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
 import { VOICE_LEARNING_METHODS } from '../../shared/voiceLearning'
 /**
@@ -352,7 +352,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'quickActions.get',
   'quickActions.change',
   'projects.open',
-  ...PEOPLE_METHODS,
+  ...ACCESS_METHODS,
   'devices.read',
   'devices.way',
   ...BUG_REPORT_METHODS,

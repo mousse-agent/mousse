@@ -12,9 +12,8 @@ import type { ComputerId } from '../../src/shared/ref'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
-import { give, personHere } from '../access/people'
+import { allow, give, modeHere } from '../access/modes'
 import { eventually as waitFor, type Computer } from './checks/harness'
-import { give, personHere } from '../access/people'
 import { computer, device, fabricOf, leavesUnused, peersOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -49,7 +48,7 @@ describe('a hand-made pairing the account lists too', () => {
     await eventually(() => expect(stored(owner, callerOnOwner)?.grant).toBe('9401'))
     expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner])
     expect(device(owner, callerOnOwner)?.automaticComputer).toBeUndefined()
-    expect(personHere(owner, callerOnOwner)).toMatchObject({ name: 'Kim', level: 'full' })
+    expect(modeHere(owner, callerOnOwner)).toMatchObject({ level: 'full' })
     await fabric.restartHelper(caller)
     await fabric.connect(caller, ownerOnCaller)
     expect(await caller.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() })).toBeTruthy()
@@ -120,7 +119,7 @@ describe('a hand-made pairing the account lists too', () => {
       expect(row?.grant).not.toBe('9405')
       expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ caller: caller.endpoint, grant: Number(row!.grant) })])
     })
-    expect(personHere(owner, callerOnOwner)).toMatchObject({ name: 'Kim', level: 'full' })
+    expect(modeHere(owner, callerOnOwner)).toMatchObject({ level: 'full' })
     await fabric.connect(caller, ownerOnCaller)
     expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner])
   }, 60_000)
@@ -188,7 +187,7 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
         expect(row?.accountGrant).toBeUndefined()
         expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ caller: phone.endpoint, grant: Number(row!.grant) })])
         expect(Number(row!.grant)).not.toBe(last)
-        expect(personHere(owner, node)).toMatchObject({ name: 'Kim', level: 'full' })
+        expect(modeHere(owner, node)).toMatchObject({ level: 'full' })
       })
     return { owner, phone, node, members, allow, byHand }
   }

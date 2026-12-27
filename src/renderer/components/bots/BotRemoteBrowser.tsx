@@ -69,7 +69,7 @@ interface ViewState {
   tabs: RemoteBotBrowserTab[]
   frame?: DisplayFrame
   message?: string
-  /** The computer whose owner gives this one too little for it. */
+  /** The computer that gives this one too little for it. */
   refusedBy?: string
 }
 

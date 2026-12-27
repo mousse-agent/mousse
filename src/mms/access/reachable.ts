@@ -7,10 +7,10 @@ import { VOICE_LEARNING_REMOTE_METHODS } from '../../shared/voiceLearning'
 import { BRIDGE_REMOTE_METHODS } from '../bridge/remote/capabilities'
 
 /**
- * Everything another computer can open here, by name (`docs/plans/access-by-person.md`): a method declared for other
- * computers, a live view, a tunnel. The gate (`PersonAccess`) lets a name through for whoever has Full, unless it is in
- * one of the other three lists. A name in none of them can't be opened at all, and a test holds that against all a real
- * daemon serves (`tests/access/gate.test.ts`).
+ * Everything another computer can open here, by name (`docs/plans/access-by-device.md`): a method declared for other
+ * computers, a live view, a tunnel. The gate (`AccessGate`) lets a name through for a device with Full, changing modes
+ * too, and the names in `READS` for one that is Read-only. A name that isn't here can't be opened at all, and a test holds
+ * that against all a real daemon serves (`tests/access/gate.test.ts`).
  */
 
 /** The name of a live view, by its subject. */
@@ -66,11 +66,11 @@ export const REACHABLE: Readonly<Record<AccessNetwork, ReadonlySet<string>>> = {
   engine: new Set([...BOTH, ...EXCHANGE, ...Object.values(VIEW_NAMES), ...Object.values(TUNNEL_NAMES), THREAD_VIEW_STREAM_METHOD, BOT_BROWSER_WATCH])
 }
 
-/** Knowing each other and asking for access: passes for everybody, Off too. */
+/** Knowing each other and asking for access: passes for every device, Off too. */
 export const HANDSHAKE: ReadonlySet<string> = new Set(['net.info', 'bridge.access.mine', ...KEEPER, ...EXCHANGE])
 
 /**
- * What somebody who may only read opens. Each is answered from `ReaderView`, never by what answers the owner, so a name
+ * What a Read-only device opens. Each is answered from `ReaderView`, never by what answers one with Full, so a name
  * added here needs its answer there too.
  */
 const READ_CALLS = ['projects.list', 'threads.list', 'threads.get', 'threads.search', 'thread.snapshot', 'thread.messages'] as const
@@ -86,12 +86,3 @@ export const READS: ReadonlySet<string> = new Set([
   VIEW_NAMES.thread
 ])
 export const isReadCall = (method: string): method is ReadCall => (READ_ROWS as readonly string[]).includes(method)
-
-/**
- * From one of the owner's own computers or phones alone: changing people, their levels, whose a computer is and
- * the ways to it, and Voice Learning, which sends what the owner said to a model.
- */
-export const OWNER_ONLY: ReadonlySet<string> = new Set([
-  ...['people.place', 'people.change', 'people.ends', 'people.remove', 'people.let', 'people.clearRules', 'devices.way'].map(routedNetMethod),
-  ...Object.values(VOICE_LEARNING_REMOTE_METHODS)
-])

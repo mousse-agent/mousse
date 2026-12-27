@@ -1,5 +1,5 @@
 /**
- * What other computers did on this one, as the Devices screen shows it.
+ * What another device did on a computer, as the Devices screen shows it.
  *
  * The owner's audit (`bridge_audit`) keeps one row per change a device made here, and the totals of
  * what it read. This file is the shape of what the Devices screen asks for, and the words it uses.
@@ -7,15 +7,14 @@
  * audit, and shown here only as "a folder".
  */
 import type { ApprovalRuleInfo } from '../types'
-import type { PersonActivityEntry } from '../people'
 
 /** How far back the counts in the one-line summary reach. */
 export const DEVICE_ACTIVITY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 /** Rows of the list under the summary. */
 export const DEVICE_ACTIVITY_ROWS = 40
 
-/** One call a person's device made here, with the names of the thread and project it was about. */
-export interface DeviceActivityEntry extends PersonActivityEntry {
+/** One call the device made here, with the names of the thread and project it was about. */
+export interface DeviceActivityEntry {
   at: number
   /** The protocol method (`files.save`), or a notice row (`thread.first_use`, `pty.first_open`, `project.first_open`, `pty.close`). */
   method: string
@@ -49,7 +48,7 @@ export interface DeviceRuleView {
   rule: ApprovalRuleInfo
 }
 
-/** What a person did on a computer from all their devices, as that computer answers it (`people.activity`). */
+/** What was done on a computer from a device, as that computer answers it (`deviceAccess.activity`). */
 export interface DeviceActivity {
   /** That computer's clock, which every time in here is of. */
   now: number
@@ -160,9 +159,8 @@ const AUTOMATION_INBOX: Phrase = phrase('Resolved or tuned an automation’s run
 const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
-// Settings → Devices of this computer, changed from another of the user's computers with Full control here.
-const PEOPLE: Phrase = phrase('Changed who may do what here', 'changed who may do what here', 'changed who may do what here {n} times')
-const DEVICE_LET: Phrase = phrase('Let a device in here', 'let a device in here', 'let {n} devices in here')
+// Settings → Devices of this computer, changed from another computer with Full here.
+const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
 const DEVICE_WAY: Phrase = phrase('Changed how a device connects', 'changed how a device connects', 'changed how devices connect {n} times')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
 const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
@@ -338,12 +336,10 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.signIn': PROVIDER_SIGN_IN,
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
   'providers.instances.signOut': PROVIDER_SIGN_IN,
-  'people.place': PEOPLE,
-  'people.change': PEOPLE,
-  'people.remove': DEVICE_REMOVE,
-  'people.let': DEVICE_LET,
-  'people.clearRules': RULES,
+  'deviceAccess.set': DEVICE_ACCESS,
+  'deviceAccess.remove': DEVICE_REMOVE,
   'devices.way': DEVICE_WAY,
+  'deviceAccess.clearRules': RULES,
   'secrets.share': SECRET_SHARE,
   'secrets.shares.revoke': SECRET_REVOKE,
   'secrets.requests.answer': SECRET_ANSWER,
@@ -404,7 +400,7 @@ const REFUSALS: Record<string, string> = {
   bad_request: 'not a valid request',
   off: 'Off',
   read_only: 'Read-only',
-  owner_only: 'only the owner changes that',
+  started_from: 'the work also came from a device that may not do that here',
   blocked: 'Off',
   capability: 'Read-only',
   net_off: 'networking is off',

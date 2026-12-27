@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { AccessChange, AccessView } from '../../../shared/access'
 import { computerFailureLine } from '../../../shared/bridge/computerErrors'
 import type { RemoteDevicesView } from '../../../shared/bridge/remoteDevices'
-import type { PeopleChange, PeopleView } from '../../../shared/people'
+import { accessCall, rowOf, useAnswer } from '../../lib/access'
 import { useComputerProjectsStore } from '../../lib/computerProjects'
 import { useComputersStore } from '../../lib/computers'
-import { askPeople, deviceOf, isMe, useAnswer } from '../../lib/people'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { followCards } from './page/cardMotion'
@@ -13,7 +13,6 @@ import { DevicesHead, FIND_FROM } from './page/DevicesHead'
 import { orderViews, remoteView } from './page/deviceView'
 import { PageProvider, type PageApi } from './page/pageApi'
 import { TextButton } from './page/parts'
-import type { Opened } from './page/People'
 import { placeOf } from './page/place'
 import { usePageRequests } from './page/usePageRequests'
 import { computerWord } from './page/versions'
@@ -34,34 +33,26 @@ function onThisClock(view: RemoteDevicesView, now: number): RemoteDevicesView {
   return { ...view, now, devices }
 }
 
-/** Who that computer's devices belong to, and how it is connected to each: read together, so they are of one moment. */
+/** What that computer's devices may do there, and how it is connected to each: read together, so they are of one moment. */
 const askThere = async (node: string) => {
-  const [people, devices] = await Promise.all([
-    askPeople('people.list', { node }),
+  const [access, devices] = await Promise.all([
+    accessCall('deviceAccess.list', { node }),
     window.mousse.platformRequest.request<RemoteDevicesView>('devices.read', { node })
   ])
-  return { people, there: onThisClock(devices, Date.now()) }
+  return { access, there: onThisClock(devices, Date.now()) }
 }
 
-type DeviceChange = Extract<PeopleChange, { device: string }>
-
 /** What this computer loses on `name` with a change of itself there, in words; undefined when it loses nothing. */
-function lossWords(people: PeopleView, ids: readonly string[], change: DeviceChange, name: string): { title: string; line: string } | undefined {
-  const own = deviceOf(people, ids)
-  if (!own?.caller || ('whose' in change && isMe(change.whose as string))) return undefined
-  const whose = 'whose' in change ? change.whose : undefined
-  const level = typeof whose === 'string' ? people.people.find(({ id }) => id === whose)?.level : whose?.level
-  // Another computer of the owner's that uses that one says whose a device is too, but can't pair one with it.
-  const others = whose !== undefined && people.people.some(({ id, devices }) => isMe(id) && devices.some((device) => !device.caller && device.kind === 'computer' && device.direction !== 'out'))
-  return {
-    title: level === 'full' ? `${own.name} will no longer be yours on ${name}` : `${own.name} will lose Full on ${name}`,
-    line: `Only ${name} itself${others ? ' or another of your computers' : ''} can give it back.`
-  }
+function lossWords({ devices }: AccessView, ids: readonly string[], change: AccessChange, name: string): { title: string; line: string } | undefined {
+  const own = rowOf({ devices, tickable: [] }, ids)
+  if (!own?.caller || ('level' in change && change.level === 'full')) return undefined
+  const others = devices.some((device) => !device.caller && device.kind === 'computer' && device.level === 'full')
+  return { title: `${own.name} will lose Full on ${name}`, line: `Only ${name} itself${others ? ' or another computer with Full there' : ''} can give it back.` }
 }
 
 /**
- * Settings → Devices of another of the owner's computers (`node`, called `name`): the page that computer shows of itself,
- * drawn by the same parts (`DevicesBody`) from what it answers. It decides who may change its people.
+ * Settings → Devices of another computer (`node`, called `name`): the page that computer shows of itself,
+ * drawn by the same parts (`DevicesBody`) from what it answers. It answers and changes this only for a device with Full there.
  */
 export function RemoteDevicesSection({ node, name, picker, onBack }: { node: string; name: string; picker: ReactNode; onBack: () => void }) {
   const { answer, asked, read } = useAnswer(node, () => askThere(node))
@@ -70,63 +61,54 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const changed = useComputerProjectsStore((state) => state.lists[node]?.devices)
   useEffect(read, [read, status, changed])
   const { error, ...requests } = usePageRequests(read)
-  const [chosen, setChosen] = useState<Opened>({})
+  const [chosen, setChosen] = useState<string>()
   const [removing, setRemoving] = useState<string>()
   const [find, setFind] = useState('')
 
   const failure = status && status !== 'online' ? computerFailureLine(status, name) : asked && !answer ? `${name} didn’t answer` : undefined
-  const mayChange = !failure && !!answer?.people.mayChange
-  const people = useMemo(() => answer && { ...answer.people, mayChange }, [answer, mayChange])
-  const owned = answer?.people.mayChange !== false
-  const place = useMemo(() => placeOf(name, node, owned), [name, node, owned])
+  const mayChange = !failure && !!answer
+  const access = answer?.access
+  const place = useMemo(() => placeOf(name, node), [name, node])
   const views = useMemo(
     () => (answer ? orderViews(answer.there.devices.map((item) => remoteView(item, answer.there, place, mayChange, Date.now()))) : []),
     [answer, place, mayChange]
   )
   const [losing, setLosing] = useState<{ title: string; line: string; action: string; answer: (yes: boolean) => void }>()
-  const sure = (change: DeviceChange): Promise<{ confirmed?: true } | undefined> => {
-    const view = views.find(({ node, others }) => [node, ...others].includes(change.device))
-    const words = people && lossWords(people, view ? [view.node, ...view.others] : [change.device], change, name)
-    if (!words) return Promise.resolve({})
-    return new Promise((resolve) =>
-      setLosing({
-        ...words,
-        action: 'remove' in change ? 'Remove' : 'Save',
-        answer: (yes) => {
-          setLosing(undefined)
-          resolve(yes ? { confirmed: true } : undefined)
-        }
-      })
-    )
+  const sure = async (change: AccessChange): Promise<{ confirmed?: true } | undefined> => {
+    const view = views.find(({ node, others }) => [node, ...others].includes(change.device as typeof node))
+    const words = access && lossWords(access, view ? [view.node, ...view.others] : [change.device], change, name)
+    if (!words) return {}
+    const yes = await new Promise<boolean>((answer) => setLosing({ ...words, action: 'remove' in change ? 'Remove' : 'Save', answer }))
+    setLosing(undefined)
+    return yes ? { confirmed: true } : undefined
   }
-  const line = failure ? `${failure}.` : people && !mayChange ? 'Only its owner changes this.' : undefined
   const page: PageApi = {
     place,
-    people,
-    // Whose a device is, what a person may do, letting a device in, its ways and removing one: the rest is done on that computer itself.
-    can: (method) => mayChange && (method.startsWith('people.') || method === 'devices.way'),
+    access,
+    // What a device may do, its ways, and removing one: the rest is done on that computer itself.
+    can: (method) => mayChange && (method.startsWith('deviceAccess.') || method === 'devices.way'),
     current: answer?.there.about.version,
     platform: computerWord(answer?.there.about.platform),
     ...requests,
     change: async (message, call, undo) => {
-      const asked = call.method === 'people.remove' ? await sure({ device: String(call.params.device), remove: true }) : {}
+      const asked = call.method === 'deviceAccess.remove' ? await sure({ device: String(call.params.device), remove: true }) : {}
       return !!asked && requests.change(message, { ...call, params: { ...call.params, ...asked } }, undo)
     },
     sure,
     remove: (device) => {
-      setChosen({ device })
+      setChosen(device)
       setRemoving(device)
     },
     reload: read
   }
-  const count = pageDevices(people, views).all.length
+  const count = pageDevices(access, views).length
   return (
     <PageProvider value={page}>
       <div ref={followCards} className="dp" data-remote-devices={node}>
         <DevicesHead computerMenu={picker} find={count >= FIND_FROM ? { text: find, onText: setFind } : undefined} />
         <p className="dp-banner">
           <span>
-            <b>{line ? 'You’re looking at' : 'You’re changing'} {name}</b>, not this computer.{line && <span className="dp-muted"> {line}</span>}
+            <b>{failure ? 'You’re looking at' : 'You’re changing'} {name}</b>, not this computer.{failure && <span className="dp-muted"> {failure}.</span>}
           </span>
           <TextButton onClick={onBack}>Back to this computer</TextButton>
         </p>
@@ -136,7 +118,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
           </p>
         )}
         {!asked && <DelayedLoader size="small" label={`Reading ${name}'s devices`} />}
-        {people && !count && <p className="dp-note">No devices on {name}.</p>}
+        {access && !count && <p className="dp-note">No devices on {name}.</p>}
         <DevicesBody
           views={views}
           notices={mayChange}

@@ -120,7 +120,7 @@ describe('terminal_read on a thread of another computer (#2202)', () => {
 
   it('a private caller and a computer that is not one of the user\'s are refused, and nothing is asked', async () => {
     const { id } = personThreadWithTerminal(['hello'])
-    const calls = vi.spyOn(portOf(), 'call')
+    const calls = t.watchCalls()
     const secret = await caller({ localOnly: true })
     expect((await secret.read({ threadId: id })).body).toMatchObject({ code: 'private_thread' })
     const { read } = await caller()

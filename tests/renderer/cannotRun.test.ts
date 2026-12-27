@@ -10,7 +10,7 @@ import { buildRunOnOptions, canMoveTo, canPickComputer, runOnWithProject } from 
 import type { NodeId } from '../../src/shared/net'
 import { deviceStateOf, type ComputerStatus, type ComputerStatusKind } from '../../src/shared/netEngine/computerStatus'
 import type { AccessThere } from '../../src/shared/netEngine/deviceAccess'
-import { LEVELS, type Level } from '../../src/shared/people'
+import { LEVELS, type Level } from '../../src/shared/access'
 
 const MINI = 'n-mini' as NodeId
 const status = (kind: ComputerStatusKind, side: 'there' | 'here' = 'there') =>
@@ -21,7 +21,7 @@ const mini = (kind: ComputerStatusKind, there?: AccessThere, side?: 'there' | 'h
 }
 const none = { state: 'none' } as const
 const waiting = { state: 'waiting', level: 'full' } as const
-const level = (now: Level, more: Pick<Partial<AccessThere>, 'ask'> = {}): AccessThere => ({ kind: 'level', level: now, isMe: false, raise: now === 'full' ? [] : ['full'], ask: none, ...more })
+const level = (now: Level, more: Pick<Partial<AccessThere>, 'ask'> = {}): AccessThere => ({ kind: 'level', level: now, raise: now === 'full' ? [] : ['full'], ask: none, ...more })
 const row = (device: Device, node?: NodeId) => buildRunOnOptions({ localName: 'Studio', devices: [device], node }).find((option) => option.id === MINI)
 
 describe('Run on, for a computer this one knows', () => {

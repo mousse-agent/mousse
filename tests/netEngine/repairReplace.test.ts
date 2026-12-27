@@ -1,11 +1,11 @@
 /**
  * A pairing ceremony with a device this computer is already paired with makes a new row through `replace`
  * (`docs/plans/computer-ids.md`, "Enrollments", rule 7): the old row stops serving, its grant goes by id, and it is
- * pruned by pairing id with whose it was. Two real engines over the fake helper fabric.
+ * pruned by pairing id with its mode. Two real engines over the fake helper fabric.
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
-import { give, peopleOf } from '../access/people'
+import { give, modesOf } from '../access/modes'
 import type { NodeId } from '../../src/shared/net'
 import { Fabric, eventually, type Computer } from './checks/harness'
 
@@ -32,12 +32,12 @@ describe('a pairing made again with a device already paired', () => {
   fabric.network.features = [...ALL_FEATURES]
   afterAll(() => fabric.close(), 120_000)
 
-  it('a real ceremony makes a new row: the new grant serves, the old row’s grant goes, and what it said of whose it is', async () => {
+  it('a real ceremony makes a new row: the new grant serves, the old row’s grant goes, and its mode', async () => {
     const owner = await computer(fabric, 'again-owner'),
       caller = await computer(fabric, 'again-caller')
     const first = await fabric.pair(owner, caller)
     const oldGrant = rowFor(caller, owner)!.grant
-    // On the caller: it is somebody else's.
+    // On the caller it is Off.
     give(caller, first.ownerOnCaller, 'off')
     // The owner removed the caller (its grant there is gone), and the caller has not heard: its row still serves.
     // What the owner says of it is lost, until the new pairing is made.
@@ -57,6 +57,6 @@ describe('a pairing made again with a device already paired', () => {
     expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(true)
     await eventually(() => expect(caller.mms.netEngine.status().devices.find((device) => device.node === again.ownerOnCaller)?.online).toBe(true))
     // What the old pairing said went with it.
-    expect(peopleOf(caller.mms).known(first.ownerOnCaller)).toBe(false)
+    expect(modesOf(caller.mms).has(first.ownerOnCaller)).toBe(false)
   }, 120_000)
 })

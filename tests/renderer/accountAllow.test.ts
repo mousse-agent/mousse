@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 /**
- * A phone on the Mousse ID that waits for a yes, wherever the window is: it is let in as the owner's with one press, here
- * and on the computers left ticked, and never without one. And the switch in the Mousse ID window that lets one yes count everywhere.
+ * A phone on the Mousse ID that waits for a yes, wherever the window is: it is let in with the mode picked for it here,
+ * paired with the computers left ticked, and never without one. And the switch in the Mousse ID window that lets one yes count everywhere.
  */
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NetEngineAccount, NetEngineAccountApproval, NetEngineStatus } from '../../src/shared/netEngine/local'
-import { button, click, daemon, mount, text, unmount } from './devicesHarness'
+import { button, click, daemon, mount, pick, text, unmount } from './devicesHarness'
 
 const toasts = vi.hoisted(() => [] as Array<{ message?: string; action?: { label: string } }>)
 vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
@@ -51,13 +51,23 @@ const answers = () => page.called('netEngine.account.answer')
 afterEach(unmount)
 
 describe('a phone on the Mousse ID', () => {
-  it('goes in as mine with one yes, and nobody is asked whose it is', async () => {
+  it('goes in with the mode picked for it, and none is picked before', async () => {
     await open({ approvals: [CARD] })
     expect(text()).toContain('a1b2 c3d4')
-    expect(text()).not.toContain('Whose is it?')
-    expect(answers()).toEqual([])
+    expect(document.querySelector('[role="radio"][aria-checked="true"]')).toBeNull()
     await click(button('Allow'))
-    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', whose: 'me' }])
+    expect(answers()).toEqual([])
+    await pick('Full')
+    await click(button('Allow'))
+    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', access: { level: 'full' } }])
+  })
+
+  it('lights up no mode when it opens: the first key press is on Don’t allow', async () => {
+    // jsdom lays nothing out, and a dialog looks only at what shows.
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+    await open({ approvals: [CARD] })
+    expect(document.activeElement).toBe(button('Don’t allow'))
+    vi.restoreAllMocks()
   })
 
   it('a no blocks it, and can be taken back', async () => {
@@ -77,7 +87,7 @@ describe('a phone on the Mousse ID', () => {
   })
 })
 
-describe('Also allow on (account trust §16)', () => {
+describe('Also pair it with (account trust §16)', () => {
   const STUDIO = { endpoint: 'c1'.repeat(16), name: 'Studio', device: '1a2b3c4d5e6f7a8b' }
   const LAPTOP = { endpoint: 'd2'.repeat(16), name: 'Windows PC', device: '9f8e7d6c5b4a3921' }
   const boxes = () => [...document.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')]
@@ -88,14 +98,16 @@ describe('Also allow on (account trust §16)', () => {
   it('names every ticked computer, and none unticked', async () => {
     expect(boxes().map((box) => box.checked)).toEqual([true, true])
     await click(boxes()[0])
+    await pick('Full')
     await click(button('Allow'))
-    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', whose: 'me', computers: [LAPTOP.endpoint] }])
+    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', access: { level: 'full' }, computers: [LAPTOP.endpoint] }])
   })
 
   it('names none with every computer unticked', async () => {
     for (const box of boxes()) await click(box)
+    await pick('Full')
     await click(button('Allow'))
-    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', whose: 'me' }])
+    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', access: { level: 'full' } }])
   })
 })
 

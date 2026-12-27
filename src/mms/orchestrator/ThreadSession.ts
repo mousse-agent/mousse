@@ -130,7 +130,7 @@ export class ThreadSession {
   lastCompletedAssistantContent = ''
   failedConnectionRequest: import('../../shared/types').OrchestratorSendInput | null = null
   /** Who started the run whose connection failed. */
-  failedConnectionStarter: import('../../shared/accessByPerson').Starter = 'unknown'
+  failedConnectionStarter: import('../../shared/access').Starter = 'unknown'
   private queueRows: QueuedMessage[] = []
   get queue(): QueuedMessage[] {
     return this.queueRows

@@ -2,7 +2,7 @@
  * How this computer is connected to its devices, as another computer that shows its Devices page is told (`devices.read`):
  * how, and never where a device is; nothing to somebody who lost Full while it was read; a device once however many
  * pairings with it there are; and a revision that moves with every fact the page shows, and with nothing that moves by
- * itself. Its services are stubbed; the routed path over two daemons is `tests/renderer/peopleOnServices.test.ts`.
+ * itself. Its services are stubbed; the routed path over two daemons is `tests/renderer/modesOnServices.test.ts`.
  */
 import { describe, expect, it } from 'vitest'
 import { DevicesHost } from '../../../../src/mms/bridge/routed/devicesHost'
@@ -39,7 +39,7 @@ function setup() {
   const host = new DevicesHost({
     peers: { nodes: async () => (await reading, { nodes: rows }) },
     netEngine: { on: () => !!status, status: () => status },
-    net: { openedRuntime: () => ({ people: { personOf: () => now } }) }
+    net: { openedRuntime: () => ({ devices: { of: () => now } }) }
   } as never)
   return {
     host,

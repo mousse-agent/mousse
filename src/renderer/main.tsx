@@ -72,7 +72,7 @@ function Root() {
       {profileReady && <ProfilePages />}
       {profileReady && <SpeechHost />}
       {profileReady && <PhoneSpeechHost />}
-      {/* A phone on the Mousse ID waits for a yes, or somebody asks for more here: wherever the window is, Settings too. */}
+      {/* A phone on the Mousse ID waits for a yes, or a device asks for more here: wherever the window is, Settings too. */}
       {profileReady && <AskHost />}
       {/* A clicked notification about a device asking in (main shows them): Active invites at that request. */}
       {profileReady && <InviteAskOpener />}

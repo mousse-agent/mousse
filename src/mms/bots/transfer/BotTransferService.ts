@@ -52,7 +52,7 @@ import {
 } from '../../../shared/bots/personal/transfer'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
-import type { Starter } from '../../../shared/accessByPerson'
+import type { Starter } from '../../../shared/access'
 import type { BotPrivacyStore } from '../definitions/BotSwitchStore'
 import { GROUP_WORDS_PREFIX, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'

@@ -19,7 +19,7 @@ import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRoute
 import { RemoteThreadView } from '../../../../src/mms/bridge/routed/threadView'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
-import type { Person, ReaderLists, ReaderThreadState } from '../../../../src/shared/accessByPerson'
+import type { Access, ReaderLists, ReaderThreadState } from '../../../../src/shared/access'
 import type { LiveBatch, LiveChange, LiveSubject } from '../../../../src/shared/bridge/live'
 import { applyLists, type ListsState } from '../../../../src/shared/bridge/liveLists'
 import { LiveReader } from '../../../../src/shared/bridge/liveReader'
@@ -48,7 +48,7 @@ function connection(openView: OpenView) {
     const link = fakeLink({ ownerOnCaller: t.node, callerOnOwner: t.callerNode, grant: 'grant', endpoint: 'e' })
     new EngineHost(link.inbound, {
       gate: () => undefined,
-      allowed: () => ({ level: 'full', isMe: true }),
+      level: () => 'full',
       check: () => undefined,
       caller: () => ({ node: t.callerNode, grant: 'grant' }) as never,
       revoked: () => new AbortController().signal,
@@ -241,15 +241,15 @@ describe.each([1, 2])('somebody who may read one of two projects (seed %i)', (se
       return projects.openProject(path)
     }
     const [mine, others] = [folder('ticked'), folder('Hidden project')]
-    let person: Person = { id: 'sam', name: 'Sam', level: 'read', projects: [mine.id] }
+    let access: Access = { level: 'read', projects: [mine.id] }
     const views = new LiveViews({
       source: () => {
         throw new Error('A reader was given the owner’s view.')
       },
-      readers: readerSources(t.owner, () => person)
+      readers: readerSources(t.owner, () => access)
     })
     const open: OpenView = (caller, channel, subject, after, current) => views.open(subject, (caller as { node: never }).node, channel, after, current)
-    const view = new ReaderView(t.owner, () => person)
+    const view = new ReaderView(t.owner, () => access)
     const make = (name: string, project: typeof mine, below?: string) => {
       const { id } = threads.createThread(name, project.id, project.path, { started: true, worktreeEnabled: false })
       if (below) threads.updateThreadMeta(id, { lineage: { parentThreadId: below, rootThreadId: below, relationship: 'subagent' } })
@@ -315,7 +315,7 @@ describe.each([1, 2])('somebody who may read one of two projects (seed %i)', (se
     for (const secret of ['Hidden', others.id, ...ids.others]) expect(received).not.toContain(secret)
 
     // The project is unticked: both views end, and only the list is there again.
-    person = { ...person, projects: [others.id] }
+    access = { ...access, projects: [others.id] }
     views.recheck(true)
     await agree(() => untimed(fresh()), [() => untimed(sorted(shown))], [lists.reader])
     await vi.waitFor(() => {

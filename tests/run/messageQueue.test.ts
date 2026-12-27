@@ -220,7 +220,7 @@ describe('every change of ownership names the dispatch token', () => {
     f.queue.hold(held.id, f.queue.dispatch(held.id)!)
     f.queue.dispatch(enqueue(f, 'a turn has it', sentFrom).id)
     f.queue.mutate(second.id, (items) => enqueueMessage(items, { threadId: second.id, content: 'in the second', ...sentFrom }).items)
-    expect(f.queue.waitingFrom([`nod_${'7'.repeat(26)}` as never]).map((item) => [item.threadId === second.id, item.content]).sort()).toEqual([
+    expect(f.queue.waitingFrom((starter) => starter === `nod_${'7'.repeat(26)}`).map((item) => [item.threadId === second.id, item.content]).sort()).toEqual([
       [false, 'held by a Stop'],
       [false, 'waits'],
       [true, 'in the second']

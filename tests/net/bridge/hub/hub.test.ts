@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { executeBridgeHubLocal } from '../../../../src/mms/bridge/hub'
 import { newId } from '../../../../src/shared/net'
-import { letThem } from '../../../access/people'
+import { allow } from '../../../access/modes'
 import type { BridgeDispatchInput } from '../../../../src/shared/bridge'
 import { routedOwner } from '../routed/routedFixture'
 import { callerHub, cleanup } from './fixture'
@@ -79,7 +79,7 @@ it('sends a read whose reply was lost again, and reads anew each time it is aske
 
 it('holds a request to what the device may do there, denies invalid local DTOs before effects, and keeps no result once the pairing is removed', async () => {
   const { f, link, hub } = await pair()
-  letThem(f.people, f.callerNode, 'read')
+  allow(f.devices, f.callerNode, 'read')
   expect(
     await executeBridgeHubLocal(hub(), 'bridge.hub.threads', { target: f.targetNode })
   ).toEqual({ threads: [] })

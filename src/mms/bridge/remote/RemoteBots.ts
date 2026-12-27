@@ -1,4 +1,5 @@
-import { readStarter } from '../../../shared/accessByPerson'
+import { readStarter } from '../../../shared/access'
+import { starterOfCall } from '../../access/AccessGate'
 import {
   isHoldId,
   isRequestId,
@@ -157,8 +158,6 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** A thread of the calling computer, by its own id there: never qualified. */
 const THREAD_ID = /^[A-Za-z0-9_-]{1,200}$/
-/** The most computers a thread's message names as having written its turn (`bots.threadMessage.send` `from`). */
-const MAX_THREAD_MESSAGE_FROM = 8
 /** A time as `Date.toISOString` writes it, as `bots.db` keeps times. */
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
@@ -366,8 +365,6 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(!!thread && typeof thread === 'object' && !Array.isArray(thread) && Object.keys(thread).sort().join() === 'id,title' && typeof thread.id === 'string' && THREAD_ID.test(thread.id) && typeof thread.title === 'string' && thread.title.length <= 200)
       ok(text(p.message, GUARDRAIL_RANGES.botMessageMaxChars.max))
       ok(UUID.test(p.clientRequestId as string))
-      // The other computers whose person wrote the turn: each a node, at most a few, none twice.
-      if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
       // Said only of a turn held as a webhook's there.
       if (p.webhookRooted !== undefined) ok(p.webhookRooted === true)
       break
@@ -1096,8 +1093,6 @@ export function remoteBotMethods(options: {
   bots(): RemoteBotsPort | undefined
   /** The bots' browsers, as the phone apps and other computers read and use them (`legacyBotBrowser.ts`). */
   legacyBrowser?: Pick<LegacyBotBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
-  /** How often a device went to somebody else (`SqlitePeople.handovers`). */
-  handovers?(node: RpcContext['caller']['node']): number
   /** Which bots the calling device sees (`BotReachPort`). Absent (tests of other things only): every one. */
   reach?: Pick<BotReachPort, 'canReach'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'isPhone' | 'enrolledPhone'>>
   /**
@@ -1477,7 +1472,6 @@ export function remoteBotMethods(options: {
     },
     method('bots.memory.list', async (p, port) => port.memoryList(botId(p))),
     method('bots.chat.send', async (p, port, context) => {
-      const handovers = options.handovers?.(context.caller.node)
       const staged = (p.staged as string[] | undefined) ?? []
       const sent = (p.sent as Array<{ stage: string; name: string }> | undefined) ?? []
       const ids = sent.map((file) => file.stage)
@@ -1500,7 +1494,6 @@ export function remoteBotMethods(options: {
           ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}),
           ...(typeof p.questionId === 'string' ? { questionId: p.questionId } : {}),
           ...(p.spoken === true ? { spoken: true as const } : {}),
-          given: () => options.handovers?.(context.caller.node) !== handovers,
           // The device it came from: a message still queued when the device loses the bot is not delivered. One whose
           // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`), carrying back the
           // run token of a message from the window that holds that chat's grant.
@@ -1541,6 +1534,7 @@ export function remoteBotMethods(options: {
         return await port.botMessageAccept({
           botId: botId(p),
           sender: { node: context.caller.node, botId: from.botId, name: from.name, chain: from.chain },
+          starter: starterOfCall(context.caller),
           message: p.message as string,
           messageId: p.clientRequestId as string,
           ...(typeof p.since === 'string' ? { since: p.since } : {}),
@@ -1560,6 +1554,7 @@ export function remoteBotMethods(options: {
         return await port.botNewsAccept({
           botId: botId(p),
           from: { node: context.caller.node, botId: from.botId, name: from.name },
+          starter: starterOfCall(context.caller),
           messageId: p.messageId as string,
           newsId: p.clientRequestId as string,
           news: { state: p.state as 'asks' | 'done', text: p.text as string, ...(Array.isArray(p.questions) ? { questions: p.questions as string[] } : {}) }
@@ -1570,7 +1565,7 @@ export function remoteBotMethods(options: {
     }),
     // The messages bot `botId` keeps waiting for the calling computer, by its node as the link authenticated it: replies
     // to its bots and the owner's tags (`BotEngine.outboxFor`). Never another computer's.
-    method('bots.botMessage.outbox', async (p, port, context) => port.botOutbox({ botId: botId(p), node: context.caller.node })),
+    method('bots.botMessage.outbox', async (p, port, context) => port.botOutbox({ botId: botId(p), node: context.caller.node, readsStarters: p.readsStarters === true })),
     // What became of one of them, from the computer it waited for alone (`BotEngine.outboxOutcome`).
     method('bots.botMessage.outboxOutcome', async (p, port, context) => {
       try {
@@ -1587,6 +1582,7 @@ export function remoteBotMethods(options: {
         return await port.botCarryAccept({
           botId: botId(p),
           node: context.caller.node,
+          starter: starterOfCall(context.caller),
           message: { kind: p.kind as 'tag' | 'bot' | 'reply', id: p.clientRequestId as string, text: p.text as string, from: { route: from.route, name: from.name }, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}) }
         })
       } catch (error) {
@@ -1595,10 +1591,6 @@ export function remoteBotMethods(options: {
     }),
     method('bots.threadMessage.send', async (p, port, context) => {
       const thread = p.thread as { id: string; title: string }
-      // A person on a third computer wrote the turn (`from`, as the calling computer's run recorded it): whoever
-      // has that computer needs Full here too. The calling computer was checked as it always is, so the bot isn't private.
-      const writers = p.from as string[] | undefined
-      if (options.reach && writers?.some((node) => !options.reach!.canReach(botId(p), node))) throw new NetError('forbidden', undefined, { details: { reason: 'off' } })
       try {
         // Named by the calling computer's node, which the link authenticated, never by anything the call says; a retry
         // with the same `clientRequestId` is the same message.
@@ -1607,7 +1599,7 @@ export function remoteBotMethods(options: {
           thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
           message: p.message as string,
           messageId: p.clientRequestId as string,
-          from: { node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) },
+          starter: starterOfCall(context.caller),
           ...(p.webhookRooted ? { webhookRooted: true as const } : {})
         })
       } catch (error) {

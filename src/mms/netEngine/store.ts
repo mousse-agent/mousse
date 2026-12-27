@@ -5,17 +5,17 @@ import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId } from '../../shared/net'
 import type { NetDatabase } from '../net/store/database'
-import { forgetGone, forgetNode, personIn, placeLike } from '../net/store/people'
-import { isWhose, type Whose } from '../../shared/people'
+import { accessIn, forgetAccess, give, sameAccess } from '../net/store/deviceAccess'
+import { isGivenAccess, type GivenAccess } from '../../shared/access'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 import { isComputerId, type ComputerId } from '../../shared/ref'
 import { newEnrollment } from './computerProof'
 import { DEVICE_WAYS, grantWays, type DeviceWay, type GrantWay, type NetEngineEndedWhy } from '../../shared/netEngine/local'
 
 /** Account reservations survive startup until the helper verifies the same membership again. */
-/** The key under which whose an automatic computer is, is kept between two of its pairings. */
+/** The key under which what an automatic computer may do is kept between two of its pairings. */
 export const computerReservation = (of: string): string => `account:computer:${of}`
-/** The key under which whose the phone `identity` is, is kept until its row exists. */
+/** The key under which what the phone `identity` may do is kept until its row exists. */
 export const accountReservation = (identity: string): string => `account:${identity}`
 /** What `accountGrant` says for a phone, or a computer its owner let in on the account: it binds only automatic links. */
 export const ACCOUNT_PHONE = 'phone'
@@ -47,7 +47,7 @@ export type EnginePeerState =
   | 'key_replaced'
   /**
    * The other side ended the pairing (`EnginePeerRow.ended`): nothing of it serves and nothing here lists it as a
-   * device. The row stays with whose it is, the nickname and thread references kept under its id, which pairing with that
+   * device. The row stays with its mode, the nickname and thread references kept under its id, which pairing with that
    * device again takes up.
    */
   | 'ended'
@@ -84,8 +84,6 @@ export interface EngineSshJournal {
   everConnected?: boolean
   /** A: B removed this computer (`removed`), so A stops repeating. */
   removed?: boolean
-  /** A: whose the owner said B is, until B answers and it is saved. */
-  whose?: Whose
   /** A: whether Mousse on B starts at login, from B's reply. */
   startsAtLogin?: boolean
 }
@@ -146,12 +144,12 @@ export interface EnginePeerRow {
   /**
    * The one direction this pairing has, when it has only one (`in`: the other computer uses this one, through the
    * grant it holds here; `out`: this computer uses it, through the peer record its helper keeps). Unset: both, as
-   * every pairing made before one-way pairing. While the joiner's ceremony runs, `out` means its person
-   * has Off: no grant is made and no pairback is sent.
+   * every pairing made before one-way pairing. While the joiner's ceremony runs, `out` means it
+   * is Off here: no grant is made and no pairback is sent.
    */
   ways?: EngineWays
   /**
-   * Joiner, while its ceremony runs: the other computer's person has Off (or nobody said whose it is), so no grant is
+   * Joiner, while its ceremony runs: the other computer is Off here (or no mode was picked), so no grant is
    * made and no pairback is sent, whatever the row held before. Cleared once the row is `connected`.
    */
   oneWay?: boolean
@@ -283,10 +281,10 @@ export interface EngineLink {
   /** When the ticket's invitation ends, in seconds since 1970. */
   expiresAt?: number
   pending: boolean
-  /** Once paired, this computer only uses it: whoever it belongs to may do nothing here. */
+  /** Once paired, this computer only uses it: it may do nothing here. */
   oneWay?: boolean
-  /** Whose the owner said that computer is, saved once paired. */
-  whose?: Whose
+  /** What that computer may do here, saved once paired. */
+  access?: GivenAccess
 }
 
 /** What a pairing's row may change after it is saved; `null` deletes a stored value. */
@@ -429,27 +427,27 @@ export interface EngineDirectChoice {
   invitation: string
   identity: string
   name: string
-  /** Whose it is; none when Allow didn't say. */
-  whose?: Whose
+  /** What it may do; none when Allow didn't say. */
+  access?: GivenAccess
   /** The grant its enrollment made, once enrolled. */
   grant?: string
 }
 
 function directChoiceOf(row: Record<string, unknown> | undefined): EngineDirectChoice | undefined {
   if (!row) return undefined
-  let whose: unknown
+  let access: unknown
   try {
-    // One an earlier build kept holds switches, which name nobody.
-    whose = typeof row.access === 'string' ? JSON.parse(row.access) : undefined
+    // One an earlier build kept says it in another way, which gives nothing.
+    access = typeof row.access === 'string' ? JSON.parse(row.access) : undefined
   } catch {
-    whose = undefined
+    access = undefined
   }
   return {
     request: String(row.request),
     invitation: String(row.invitation),
     identity: String(row.identity),
     name: String(row.name),
-    ...(isWhose(whose) ? { whose } : {}),
+    ...(isGivenAccess(access) ? { access } : {}),
     ...(typeof row.grant === 'string' ? { grant: row.grant } : {})
   }
 }
@@ -494,8 +492,8 @@ export class DeviceRegistry {
     return rows.map((row) => row.local_id)
   }
 
-  /** `SqlitePeople.reread`: called once what this store wrote of whose a device is, is on disk. */
-  peopleWritten?: () => void
+  /** `SqliteDeviceAccess.reread`: called once what this store wrote of what a device may do is on disk. */
+  accessWritten?: () => void
 
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
@@ -568,14 +566,14 @@ export class DeviceRegistry {
 
   /**
    * Saves a pairing; a new one gets a fresh local id. `reservedFor`: the row of the device that invitation let in
-   * takes the id `pendingAccess` reserved for it (which was placed already), released in the same transaction,
+   * takes the id `pendingAccess` reserved for it (which has its mode already), released in the same transaction,
    * so a stop at any point leaves either the reservation or the row.
    *
    * A device whose last pairing the other side ended comes back under that pairing's id, with what was kept for it
-   * (whose it is, nickname and thread references). The grant that pairing still held here goes on being revoked.
+   * (its mode, nickname and thread references). The grant that pairing still held here goes on being revoked.
    *
-   * Any other device this one was already paired with is still the same person's (`placedBefore`), unless its owner said
-   * whose it is for this pairing, or since the Mousse ID let it go (`setAside`).
+   * Any other device this one was already paired with may do what it could (`knownBefore`), unless a mode was picked for
+   * this pairing, or since the Mousse ID let it go (`setAside`).
    */
   add(
     row: Omit<EnginePeerRow, 'localId' | 'ownEnrollment'> & { localId?: NodeId },
@@ -585,7 +583,7 @@ export class DeviceRegistry {
     let saved: EnginePeerRow = { ...row, localId: row.localId ?? newId('node'), ownEnrollment: newEnrollment() }
     this.db.transaction(() => {
       this.db.charge(1)
-      const earlier = older && this.placed(older) ? older : this.placedBefore(row.endpoint)
+      const earlier = older && this.hasMode(older) ? older : this.knownBefore(row.endpoint)
       const reserved = reservedFor ? this.reserved(reservedFor) : undefined
       const back = row.localId ? undefined : this.endedRow(row.endpoint)
       if (back) {
@@ -601,7 +599,7 @@ export class DeviceRegistry {
       if (reserved) {
         if (!back) saved = { ...saved, localId: reserved }
         else if (reservedFor === computerReservation(row.endpoint)) this.takeBack(row.endpoint, back.localId)
-        else this.takePlace(reserved, back.localId)
+        else this.takeAccess(reserved, back.localId)
         this.db.database.prepare('DELETE FROM net_engine_pending_access WHERE invitation=?').run(reservedFor!)
       }
       this.db.database
@@ -647,139 +645,139 @@ export class DeviceRegistry {
         this.update(saved.localId, change)
         saved = this.get(saved.localId)!
       }
-      if (earlier) this.placeLike(earlier, saved.localId)
-      // Paired: whose it is stands on its row, and nothing is kept beside it for the account to link it by itself.
+      if (earlier) this.sameAs(earlier, saved.localId)
+      // Paired: its mode stands on its row, and nothing is kept beside it for the account to link it by itself.
       if (saved.source !== 'account' || isPairedState(saved.state)) this.dropPendingAccess((key) => key === computerReservation(saved.endpoint))
       if (isPairedState(saved.state)) this.pairedAgain(saved.endpoint, saved.localId)
     })
     return saved
   }
 
-  /** Whether anybody said whose `localId` is. */
-  placed(localId: NodeId): boolean {
-    return !!personIn(this.db, localId)
+  /** Whether anybody picked a mode for `localId`. */
+  hasMode(localId: NodeId): boolean {
+    return !!accessIn(this.db, localId)
   }
 
   /**
-   * The id that says whose the device `endpoint` is, for a new pairing with it: its pairing now, else the newest one that
-   * ended without its owner removing it (its own side did, this computer's network key was replaced, or it left the
+   * The id that says what the device `endpoint` may do, for a new pairing with it: its pairing now, else the newest one
+   * that ended without being removed here (its own side did it, this computer's network key was replaced, or it left the
    * Mousse ID account). `endpoint` is the key the device proves on every connection, so this never finds another
    * device's, whatever its name or address; and Remove deletes what was kept, so it never finds a removed one's.
    */
-  placedBefore(endpoint: string): NodeId | undefined {
+  knownBefore(endpoint: string): NodeId | undefined {
     if (!endpoint) return undefined
     const rows = this.all()
-      .filter((row) => row.endpoint === endpoint && row.state !== 'removed' && row.state !== 'replaced' && (row.state !== 'removing' || row.ended) && this.placed(row.localId))
+      .filter((row) => row.endpoint === endpoint && row.state !== 'removed' && row.state !== 'replaced' && (row.state !== 'removing' || row.ended) && this.hasMode(row.localId))
       .sort((a, b) => Number(isServingState(b.state)) - Number(isServingState(a.state)) || b.pairedAt - a.pairedAt)
     if (rows[0]) return rows[0].localId
     const reserved = this.reserved(computerReservation(endpoint))
-    return reserved && this.placed(reserved) ? reserved : undefined
+    return reserved && this.hasMode(reserved) ? reserved : undefined
   }
 
-  /** `to`, a pairing the caller knows is with the same device as `from`, is the same person's, unless somebody placed it. */
-  placeLike(from: NodeId, to: NodeId): void {
-    if (from === to || !this.placed(from) || this.placed(to)) return
+  /** `to`, a pairing the caller knows is with the same device as `from`, may do the same, unless it has a mode already. */
+  sameAs(from: NodeId, to: NodeId): void {
+    const access = accessIn(this.db, from)
+    if (!access || this.hasMode(to)) return
     this.db.transaction(() => {
       this.db.charge(1)
-      placeLike(this.db, from, to)
-      this.db.afterCommit(() => this.peopleWritten?.())
+      give(this.db, to, access)
+      this.db.afterCommit(() => this.accessWritten?.())
     })
   }
 
-  /** `to` is whose the reserved id `from` was said to be, whatever it was before; nothing changes when nobody said. */
-  takePlace(from: NodeId, to: NodeId): void {
-    if (!this.placed(from)) return
+  /** `to` may do what the reserved id `from` may, whatever it could before; nothing changes when no mode was picked. */
+  takeAccess(from: NodeId, to: NodeId): void {
+    const access = accessIn(this.db, from)
+    if (!access) return
     this.db.transaction(() => {
       this.db.charge(2)
-      if (this.placed(to)) forgetNode(this.db, to)
-      placeLike(this.db, from, to)
-      this.forgetPerson(from)
-      this.db.afterCommit(() => this.peopleWritten?.())
+      give(this.db, to, access)
+      this.forgetNode(from)
+      this.db.afterCommit(() => this.accessWritten?.())
     })
   }
 
   /**
-   * The Mousse ID has the computer of `localId` no more: it is nobody's here from now on, and whose it was is kept for
-   * that computer, by its own key, until the account has it again (`takeBack`). A pairing made by hand stays as it is.
+   * The Mousse ID has the computer of `localId` no more: it may do nothing here from now on, and what it could do is kept
+   * for that computer, by its own key, until the account has it again (`takeBack`). A pairing made by hand stays as it is.
    */
   setAside(localId: NodeId): void {
     const row = this.get(localId)
-    if (!row || !notLetInByHand(row) || !this.placed(localId)) return
+    if (!row || !notLetInByHand(row) || !this.hasMode(localId)) return
     const key = computerReservation(row.endpoint)
     this.db.transaction(() => {
       this.db.charge(1)
       this.dropPendingAccess((held) => held === key)
-      this.placeLike(localId, this.pendingAccess(key))
+      this.sameAs(localId, this.pendingAccess(key))
       for (const other of this.all())
-        if (other.endpoint === row.endpoint && (other.localId === localId || !isServingState(other.state))) this.forgetPerson(other.localId)
+        if (other.endpoint === row.endpoint && (other.localId === localId || !isServingState(other.state))) this.forgetNode(other.localId)
     })
   }
 
-  /** The computer `endpoint` is back: its pairing `localId` is whose it was, unless somebody said since whose it is. */
+  /** The computer `endpoint` is back: its pairing `localId` may do what it could, unless a mode was picked since. */
   takeBack(endpoint: string, localId: NodeId): void {
     const key = computerReservation(endpoint)
     const kept = this.reserved(key)
     if (!kept) return
     this.db.transaction(() => {
-      if (!this.placed(localId)) this.takePlace(kept, localId)
+      if (!this.hasMode(localId)) this.takeAccess(kept, localId)
       this.dropPendingAccess((held) => held === key)
     })
   }
 
   /**
-   * Whose its owner here said the computer `endpoint` is in an Allow of the account holds when the account links it by
-   * itself, whatever was kept for it.
+   * The mode picked for the computer `endpoint` in an Allow of the account holds when the account links it by itself,
+   * whatever was kept for it.
    */
   keepAllowed(endpoint: string): void {
     const key = accountReservation(endpoint)
     const allowed = this.reserved(key)
     if (!allowed) return
     this.db.transaction(() => {
-      if (this.placed(allowed)) {
+      if (this.hasMode(allowed)) {
         const ended = this.endedRow(endpoint)
-        if (ended) this.forgetPerson(ended.localId)
-        this.takePlace(allowed, this.pendingAccess(computerReservation(endpoint)))
+        if (ended) this.forgetNode(ended.localId)
+        this.takeAccess(allowed, this.pendingAccess(computerReservation(endpoint)))
       }
       this.dropPendingAccess((held) => held === key)
     })
   }
 
-  /** `to` takes the place of all of `from`: whose they were, or nobody's when that isn't one and the same. */
-  placeTogether(from: readonly NodeId[], to: NodeId): void {
-    const placed = [...from, to].filter((node) => this.placed(node))
-    const people = new Set(placed.map((node) => personIn(this.db, node)!).map((person) => (person.name ? person.id : person.level)))
-    if (people.size > 1) this.db.transaction(() => this.forgetPerson(to))
-    else if (placed[0]) this.placeLike(placed[0], to)
+  /** `to` takes the place of all of `from`: their mode, or none picked when it isn't one and the same. */
+  sameAsAll(from: readonly NodeId[], to: NodeId): void {
+    const chosen = [...from, to].filter((node) => this.hasMode(node))
+    const [first, ...others] = chosen.map((node) => accessIn(this.db, node)!)
+    if (others.some((access) => !sameAccess(access, first!))) this.db.transaction(() => this.forgetNode(to))
+    else if (chosen[0]) this.sameAs(chosen[0], to)
   }
 
   /**
-   * The computer `endpoint` is in nobody's hands any more, so it may do nothing until its owner here says whose it is. For
-   * one its owner refused, or paired by hand before the Mousse ID links it: what an account does never brings back what
-   * somebody could do then. Serving pairings made by hand stay as they are.
+   * The computer `endpoint` may do nothing until a mode is picked for it here. For one that was refused here, or paired by
+   * hand before the Mousse ID links it: what an account does never brings back what it could do then. Serving pairings made by hand stay as they are.
    */
-  forgetWhose(endpoint: string): void {
+  forgetMode(endpoint: string): void {
     this.db.transaction(() => {
       this.db.charge(1)
       this.dropPendingAccess((key) => key === computerReservation(endpoint))
       for (const row of this.all())
-        if (row.endpoint === endpoint && (notLetInByHand(row) || !isServingState(row.state))) this.forgetPerson(row.localId)
+        if (row.endpoint === endpoint && (notLetInByHand(row) || !isServingState(row.state))) this.forgetNode(row.localId)
     })
   }
 
   /** In the caller's transaction. */
-  private forgetPerson(node: NodeId): void {
-    if (forgetNode(this.db, node)) this.db.afterCommit(() => this.peopleWritten?.())
+  private forgetNode(node: NodeId): void {
+    if (forgetAccess(this.db, node)) this.db.afterCommit(() => this.accessWritten?.())
   }
 
   /**
-   * The row `localId`, which waited for the answer to an add over SSH, becomes that computer's, and whose it was before. One
-   * write: a row still waiting is nobody's, as the next answer may be another computer's. Answers undefined when it no longer waits.
+   * The row `localId`, which waited for the answer to an add over SSH, becomes that computer's, and may do what it could before.
+   * One write: a row still waiting has no mode, as the next answer may be another computer's. Answers undefined when it no longer waits.
    */
   addedOverSsh(localId: NodeId, change: EnginePeerChange & { endpoint: string }): EnginePeerRow | undefined {
     return this.db.transaction(() => {
       if (this.get(localId)?.state !== 'ssh_requested') return undefined
-      const earlier = this.placedBefore(change.endpoint)
-      if (earlier) this.placeLike(earlier, localId)
+      const earlier = this.knownBefore(change.endpoint)
+      if (earlier) this.sameAs(earlier, localId)
       return this.advance(localId, ['ssh_requested'], change)
     })
   }
@@ -1010,13 +1008,13 @@ export class DeviceRegistry {
       const gone = this.db.database
         .prepare("DELETE FROM net_engine_peers WHERE local_id=? AND state='consented' AND grant=''")
         .run(localId).changes
-      // Whose it was, taken from an earlier pairing; that one's own stays where it was.
-      if (gone) this.forgetPerson(localId)
+      // Its mode, taken from an earlier pairing; that one's own stays where it was.
+      if (gone) this.forgetNode(localId)
     })
   }
 
   /**
-   * The local id the row of the device let in by `invitation` will take, made when the owner says whose it is, so
+   * The local id the row of the device let in by `invitation` will take, made when its mode is picked, so
    * that is saved under that id before the helper saves the grant (and before any connection is served).
    * Kept until the row exists, so a row written at the next start (an owed grant) takes the same id.
    */
@@ -1044,7 +1042,7 @@ export class DeviceRegistry {
 
   /**
    * Changes a pairing's row and releases the id reserved for `invitation` in one transaction (a row that existed
-   * before the invitation was placed already). Answers the row.
+   * before the invitation has its mode already). Answers the row.
    */
   updateReleasing(localId: NodeId, change: EnginePeerChange, invitation: string | undefined): EnginePeerRow | undefined {
     this.db.transaction(() => {
@@ -1078,7 +1076,7 @@ export class DeviceRegistry {
     this.db.transaction(() => this.dropPendingAccess((reservation) => reservation === key))
   }
 
-  /** Releases reservations, and whose they were when no row took them, in the caller's transaction. */
+  /** Releases reservations, and their modes when no row took them, in the caller's transaction. */
   private dropPendingAccess(accept = (_key: string) => true): void {
     const database = this.db.database
     const held = database.prepare('SELECT invitation,local_id FROM net_engine_pending_access').all()
@@ -1090,7 +1088,7 @@ export class DeviceRegistry {
       for (const row of held) {
         const localId = row.local_id as NodeId
         const used = database.prepare('SELECT 1 FROM net_engine_peers WHERE local_id=?').get(localId)
-        if (!used) this.forgetPerson(localId)
+        if (!used) this.forgetNode(localId)
         drop.run(row.invitation)
       }
     }
@@ -1100,7 +1098,7 @@ export class DeviceRegistry {
 
   /**
    * The owner's Allow on a Pair with IP request, kept on disk from the moment it is sent until its grant commits or
-   * the request ends: the name and whose it is, and the grant once the helper enrolled it. Nothing sweeps it at a
+   * the request ends: the name and its mode, and the grant once the helper enrolled it. Nothing sweeps it at a
    * start, so a restart between enrollment and commit keeps it.
    */
   directChoice(request: string): EngineDirectChoice | undefined {
@@ -1149,7 +1147,7 @@ export class DeviceRegistry {
           choice.invitation,
           choice.identity,
           choice.name,
-          choice.whose !== undefined ? JSON.stringify(choice.whose) : null
+          choice.access ? JSON.stringify(choice.access) : null
         )
     })
   }
@@ -1330,12 +1328,11 @@ export class DeviceRegistry {
   }
 
   /**
-   * The last step of a removal (§5.4 step 3), in one transaction: whose it was, its call aliases and its
+   * The last step of a removal (§5.4 step 3), in one transaction: its mode, its call aliases and its
    * artifacts go; the row stays as a `removed` tombstone.
    *
    * `keepAccess`: nobody removed that computer. Only what linked it here by itself is over (it or this computer left the
-   * Mousse ID account, its binding there changed), so whose it is is kept for when it is back. Else somebody without
-   * another device here is gone with it (`forgetGone`).
+   * Mousse ID account, its binding there changed), so its mode is kept for when it is back.
    */
   prune(localId: NodeId, keepAccess = false): void {
     this.db.transaction(() => {
@@ -1343,15 +1340,13 @@ export class DeviceRegistry {
       // Moved to a fresh id in this transaction, kept for the computer itself. A pairing a newer one took the place of
       // keeps nothing: that one has what it is to have.
       const row = this.get(localId)
-      const holder = keepAccess ? undefined : personIn(this.db, localId)
       if (row && row.state !== 'replaced') {
-        const keeps = keepAccess && !row.deviceKind && this.placed(localId)
+        const keeps = keepAccess && !row.deviceKind && this.hasMode(localId)
         const key = computerReservation(row.endpoint)
         if (!keepAccess || keeps) this.dropPendingAccess((held) => held === key)
-        if (keeps) this.placeLike(localId, this.pendingAccess(key))
+        if (keeps) this.sameAs(localId, this.pendingAccess(key))
       }
       this.dropRows(localId)
-      if (holder) forgetGone(this.db, holder.id)
       this.db.database
         .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL WHERE local_id=?")
         .run(localId)
@@ -1454,14 +1449,14 @@ export class DeviceRegistry {
 
   /**
    * Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. `stays`: its row
-   * goes on, under a new grant or as `ended`, so what belongs to the device stays: whose it is, and when it was last seen.
+   * goes on, under a new grant or as `ended`, so what belongs to the device stays: its mode, and when it was last seen.
    */
   private dropRows(localId: NodeId, stays = false): void {
     const database = this.db.database
     const has = (table: string): boolean =>
       !!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
     const streams = new Set<string>()
-    if (!stays) this.forgetPerson(localId)
+    if (!stays) this.forgetNode(localId)
     // When it was last seen, and what it said of itself (its version, whether it updates itself).
     if (!stays && has(ENGINE_PRESENCE_TABLE))
       database.prepare(`DELETE FROM ${ENGINE_PRESENCE_TABLE} WHERE node=?`).run(localId)
@@ -1648,7 +1643,7 @@ function readLink(value: unknown): EngineLink | undefined {
       ...(typeof link.expiresAt === 'number' ? { expiresAt: link.expiresAt } : {}),
       pending: link.pending === true,
       ...(link.oneWay === true ? { oneWay: true } : {}),
-      ...(isWhose(link.whose) ? { whose: link.whose } : {})
+      ...(isGivenAccess(link.access) ? { access: link.access } : {})
     }
   } catch {
     return undefined

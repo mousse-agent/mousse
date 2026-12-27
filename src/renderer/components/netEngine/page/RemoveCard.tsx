@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { NetEngineRemovalHost } from '../../../../shared/netEngine/local'
-import { useEnds } from '../../../lib/people'
+import { useEnds } from '../../../lib/access'
 import { ExternalLink } from '../../../lib/icons'
 import { openPlusDevices } from '../usePlusAccount'
 import type { DeviceView } from './deviceView'
@@ -65,7 +65,7 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
     const everywhere = also && hosts.length ? { hosts: hosts.map(({ host, grant }) => ({ host, grant })) } : {}
     void page.change(
       `${name} is removed`,
-      place.node ? { method: 'people.remove', params: { node: place.node, device: node } } : view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
+      place.node ? { method: 'deviceAccess.remove', params: { node: place.node, device: node } } : view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
     )
   }
   return (

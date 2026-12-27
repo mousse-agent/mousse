@@ -64,7 +64,7 @@ export interface BotMethodRemote {
 /**
  * Every row declares the references in its call and result (`refDeclarations.ts`): a bot's result is read by the bot
  * rule (`BOT_KEY_RULE`), and a call that names a bot (`botId`) runs on that bot's computer. A row without `remote` is
- * this computer's own clients' only; another device calls the others, and only whoever has Full here (`PersonAccess`).
+ * this computer's own clients' only; another device calls the others, and only with Full here (`AccessGate`).
  */
 export type BotMethodRow = { local?: BotMethodLocal; remote?: BotMethodRemote; refs: MethodRefs }
 
@@ -315,7 +315,7 @@ export const BOT_METHODS = {
   'bots.botMessage.send': { remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since', 'webhookRooted', 'replyChannel'], 3), fromBot: true }, refs: FROM_A_BOT },
   // The messages bot `botId` here keeps waiting for the calling computer (`botOutbox.ts`): replies to its bots and the
   // owner's tags. Only the bot's own computer answers it, and only with those for the caller. Use, as reading its chat.
-  'bots.botMessage.outbox': { remote: { ...reads(['botId']), fromBot: true }, refs: BY_BOT },
+  'bots.botMessage.outbox': { remote: { ...reads(['botId'], ['readsStarters']), fromBot: true }, refs: BY_BOT },
   // What became of one of them, said by the computer that pulled it; only that computer's say counts.
   'bots.botMessage.outboxOutcome': { remote: { ...chats(['botId', 'id', 'state', 'clientRequestId'], ['name']), fromBot: true }, refs: BY_BOT },
   // A message this computer's bot gets carried by the calling computer (`botOutbox.ts`, `BOT_CARRY_METHOD`): that computer
@@ -329,10 +329,9 @@ export const BOT_METHODS = {
   // A message to the bot from a thread's agent on the calling computer, whose person tagged this bot in the message that
   // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
   // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the
-  // message's id, so a retry is the same message; `from`: other computers whose person wrote that turn, each checked
-  // here as the calling computer is; `webhookRooted`: a webhook request started that turn's chain,
-  // or that computer can't follow it back.
-  'bots.threadMessage.send': { remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from', 'webhookRooted']), fromBot: true }, refs: FROM_A_THREAD },
+  // message's id, so a retry is the same message; `webhookRooted`: a webhook request started that turn's chain, or that
+  // computer can't follow it back.
+  'bots.threadMessage.send': { remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['webhookRooted']), fromBot: true }, refs: FROM_A_THREAD },
 
   // ---------------------------------------------------------------- a private bot
   // Seen on its own computer alone, so whoever makes it private from another one no longer finds it.

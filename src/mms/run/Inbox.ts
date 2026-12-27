@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readStarter, type Starter } from '../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../shared/access'
 import { str, type Row } from './db/rows'
 import { fail } from './db/RunStoreError'
 import { stableStringify } from './json'

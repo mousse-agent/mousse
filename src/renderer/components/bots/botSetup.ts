@@ -3,7 +3,7 @@ import type { BotSummary } from '../../../shared/bots/personal/chat'
 /**
  * Whether the bot can be set up from this window (About, Rename, Change look, Pause or Resume, Make private, Delete, its
  * models), and when not, why in words (the greyed item's tooltip). This computer's bots always can. A bot
- * of another computer can only while that computer is reached: it shows its bots only to whoever has Full there.
+ * of another computer can only while that computer is reached: it shows its bots only to a device with Full there.
  */
 export function botSetupBlock(bot: Pick<BotSummary, 'lives'>): string | undefined {
   const lives = bot.lives

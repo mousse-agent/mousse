@@ -78,15 +78,14 @@ import type {
   TunnelLink
 } from './contracts'
 import { isEngineCaller, v1Caller, type RpcCaller } from './contracts'
-import { ONLY_ME, PersonAccess, type StarterAccess } from '../access/PersonAccess'
+import { ONLY_HERE, AccessGate, type StarterAccess } from '../access/AccessGate'
 import { systemClock } from './clock'
 import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
 import { SqliteExecutionLedger } from './store/executions'
 import { SqliteOutbox } from './store/outbox'
-import { changesHands, SqlitePeople } from './store/people'
-import { ME } from '../../shared/accessByPerson'
-import type { Whose } from '../../shared/people'
+import { SqliteDeviceAccess } from './store/deviceAccess'
+import { ACCESS_VERSION, type GivenAccess } from '../../shared/access'
 import {
   SqliteConnections,
   type ConnectionEvent,
@@ -185,8 +184,8 @@ interface NetConfiguration {
   editorSystemSsh?: boolean
   /**
    * Devices that keep the system's SSH server for editor connections: those that could open an editor
-   * when the endpoint arrived, so an upgrade changes nothing for them. A device leaves the list when whoever has it is
-   * no longer Full. Its presence (even empty) says the upgrade has been looked at.
+   * when the endpoint arrived, so an upgrade changes nothing for them. A device leaves the list when it
+   * no longer has Full. Its presence (even empty) says the upgrade has been looked at.
    */
   editorSystemSshNodes?: NodeId[]
   /** What an add-on action changed outside Mousse, kept so it can be undone. Keyed by add-on. */
@@ -298,12 +297,12 @@ export interface NetRuntime {
   executions: SqliteExecutionLedger
   outbox: SqliteOutbox
   blobs: FileBlobStore
-  /** The people this computer knows, and whose each other device is (`net_person`, `net_node_person`). */
-  people: SqlitePeople
+  /** What each paired device may do here (`net_device_access`). */
+  devices: SqliteDeviceAccess
   /** Which devices of this user's own list are connected here (`net_connections`). */
   connections: SqliteConnections
   /** The gate: whether another device may open something here. */
-  access: PersonAccess
+  access: AccessGate
   /** What other computers did on this one, and how much they read (`bridge_audit`). */
   audit: SqliteBridgeAudit
   /** What this computer remembers of its other computers' threads: row positions, openings, last lists. */
@@ -375,7 +374,7 @@ export class NetService {
   private readyTransportIds = new Set<string>()
   private renewal?: { cancel(): void }
   private rosterListener?: () => void
-  private peopleListener?: () => void
+  private accessListener?: () => void
   private connectionsListener?: () => void
   /** This computer's user, once it has one: read on every record pushed, so not parsed from the identity each time. */
   private ownUserCache?: UserId
@@ -461,9 +460,9 @@ export class NetService {
     return this.stopped ? undefined : this.state
   }
 
-  /** What a piece of work may do by who started it (`PersonAccess`). */
+  /** What a piece of work may do by who started it (`AccessGate`). */
   get access(): StarterAccess {
-    return this.state?.access ?? ONLY_ME
+    return this.state?.access ?? ONLY_HERE
   }
 
   runtime(): NetRuntime {
@@ -486,14 +485,14 @@ export class NetService {
         const parsed = parseProtocolJson(Buffer.from(String(row.value)))
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
           throw new NetError('storage_corrupt')
-        // Written by earlier releases. `workOnThreads` is each person's level since step 3 of the database, and the
+        // Written by earlier releases. `workOnThreads` is each device's level since step 3 of the database, and the
         // others never restricted access.
         const record = parsed as Record<string, unknown>
         retiredFieldsDropped = ['features', 'preparedForJoin', 'workOnThreads'].some((field) => Object.hasOwn(record, field))
         const { features: _features, preparedForJoin: _preparedForJoin, workOnThreads: _workOnThreads, ...rest } = record
         const cfg = rest as unknown as NetConfiguration
         if (cfg.v !== 1) throw new NetError('downgrade_unsupported')
-        // An unknown setting may restrict access. Refuse it before loading people or enabling any transport.
+        // An unknown setting may restrict access. Refuse it before loading what devices may do or enabling any transport.
         if (Object.keys(cfg).some((field) => !Object.hasOwn(NET_CONFIGURATION_FIELDS, field)))
           throw new NetError('storage_corrupt', 'Stored networking settings contain unsupported fields.')
         if (
@@ -582,10 +581,10 @@ export class NetService {
         if (identity.self()?.isAuthority) enrollment.revokeInvite(invite)
       })
       const nodeKinds = new AuthorityNodeKinds(db, this.clock)
-      const people = new SqlitePeople(db)
+      const devices = new SqliteDeviceAccess(db)
       if (retiredFieldsDropped) this.writeConfig(db)
-      const audit = new SqliteBridgeAudit(db, this.clock, (node) => people.personOf(node))
-      const access = new PersonAccess({ people, audit })
+      const audit = new SqliteBridgeAudit(db, this.clock)
+      const access = new AccessGate({ devices, audit })
       // A device of this user's list that is not connected here gets the keeper's control calls only; read on every
       // call and on every lookup of a saved result.
       const member = (method: string, peer: { node: NodeId; user: UserId }): void => {
@@ -598,10 +597,11 @@ export class NetService {
           executions,
           clock: this.clock,
           gate: (name, caller) => {
-            if (isEngineCaller(caller)) return void access.gate(caller.node, name, 'engine')
+            if (isEngineCaller(caller)) return void access.gate(caller, name, 'engine')
             member(name, caller)
-            access.gate(caller.node, name, 'net')
+            access.gate(caller, name, 'net')
           },
+          nodeNamed: (name) => (isId('node', name) ? (name === identity.self()?.node ? 'self' : name) : this.engineNamed?.(name)),
           // Engine callers (Phase 1a pairings) are held to the engine service's own pairings: no v1 list applies.
           authorizeEngine: (name, caller) => {
             if (!this.engineAuthorizer) throw new NetError('forbidden')
@@ -609,7 +609,7 @@ export class NetService {
           },
           authorizeMethod: ({ method }, peer) => {
             member(method, peer)
-            access.check(peer.node, method, 'net')
+            access.check(peer, method, 'net')
           }
         }),
         transfer = new AuthorityTransferDelivery({ db, identity, keys })
@@ -690,8 +690,8 @@ export class NetService {
           // The files a message to a bot here may carry (`bots.send.open`): one file and all of a message's files, in bytes.
           // Absent: an older computer, which takes what its `bots.send.open` version says (50 MiB a file at version 2).
           botFiles: botFilesInfo(),
-          // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build.
-          access: 1,
+          // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build. And it takes `startedFrom`.
+          access: ACCESS_VERSION,
           // A device's Stop may name the run it saw (`orchestrator.abort`'s `runId`, on the device link and routed), and
           // ends that run alone, one being set up included. Absent: an older computer, which takes no `runId` on the device
           // link and refuses a routed Stop of a run still being set up.
@@ -704,7 +704,7 @@ export class NetService {
           botFileBlob: BOT_FILE_BLOB_VERSION,
           // Its channel and whether it updates itself, so another computer can say how to update it. Absent: an
           // older computer, which is never assumed either way, and a caller this computer blocks.
-          ...(this.options.selfUpdate && people.personOf(context.caller.node).level === 'full' ? { update: this.selfUpdateNow() } : {})
+          ...(this.options.selfUpdate && access.of(context.caller).level === 'full' ? { update: this.selfUpdateNow() } : {})
         })
       })
       this.registerUpdateMethods(rpc)
@@ -769,7 +769,7 @@ export class NetService {
         links,
         transfer,
         outbox: new SqliteOutbox(db),
-        people,
+        devices,
         connections,
         access,
         audit,
@@ -824,18 +824,16 @@ export class NetService {
         ...tunnelOptions
       })
       // A block ends what the device is doing here now, not only what it asks for next.
-      this.peopleListener = people.onChange((change) => {
+      this.accessListener = devices.onChange((change) => {
         const { after, nodes } = change
         // An editor tunnel is shell access: it ends with the Full that opened it. This
         // comes first, and cannot throw, so nothing below it that fails can leave a tunnel standing.
         this.tunnels?.reconcile()
-        const given = nodes.filter((node) => changesHands(change.before, node, after?.id))
-        for (const node of given) this.tunnels?.handOver(node)
         if (change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
-        void access.revokePerson(change).catch(() => undefined)
+        void access.revokeDevice(change).catch(() => undefined)
         // Last: a settings file that can't be written keeps nothing above from ending.
         const kept = this.config.editorSystemSshNodes
-        if ((after?.level !== 'full' || given.length) && kept?.some((node) => nodes.includes(node))) {
+        if (after?.level !== 'full' && kept?.some((node) => nodes.includes(node))) {
           this.config = { ...this.config, editorSystemSshNodes: kept.filter((node) => !nodes.includes(node)) }
           this.saveConfig()
         }
@@ -1209,8 +1207,8 @@ export class NetService {
           return { connection: rt.connections.state(node) }
         }
         case 'bridge.allow': {
-          // A device held since a connect link: whose it is and the connection are written together. Without `whose` it is
-          // connected and may do nothing until somebody here says.
+          // A device held since a connect link: its mode and the connection are written together. Without `access` it is
+          // connected and may do nothing until a mode is picked here.
           const rt = this.requireEnrolled(),
             node = params.node as NodeId
           if (node === rt.identity.self()!.node) throw new NetError('bad_request')
@@ -1226,7 +1224,7 @@ export class NetService {
             throw new NetError('conflict', 'This device isn’t waiting for Allow.')
           if (!done) {
             rt.db.transaction(() => {
-              if (params.whose !== undefined) rt.people.place([node], params.whose as Whose)
+              if (params.access) rt.devices.set([node], params.access as GivenAccess)
               rt.connections.set(node, 'connected', 'allow')
             })
             this.emit()
@@ -1386,6 +1384,11 @@ export class NetService {
     this.engineAuthorizer = authorize
   }
   /** How one of the engine's pairings may dial this computer now, while its service runs. */
+  /** The device the engine knows by the key `identity`. */
+  private engineNamed?: (identity: string) => NodeId | 'self' | undefined
+  setEngineNamed(named: NetService['engineNamed']): void {
+    this.engineNamed = named
+  }
   private engineReach?: (node: NodeId) => Promise<BridgeReach | undefined>
   setEngineReach(reach: NetService['engineReach']): void {
     this.engineReach = reach
@@ -1496,8 +1499,8 @@ export class NetService {
     this.presenceTimer = undefined
     this.rosterListener?.()
     this.rosterListener = undefined
-    this.peopleListener?.()
-    this.peopleListener = undefined
+    this.accessListener?.()
+    this.accessListener = undefined
     this.connectionsListener?.()
     this.connectionsListener = undefined
     this.ownUserCache = undefined
@@ -1926,7 +1929,7 @@ export class NetService {
       const found = store.getStream(stream)
       if (found?.kind.startsWith('space.')) return false
       try {
-        rt.access[ask](peer.node, found?.artifact?.method ?? '', 'net')
+        rt.access[ask](peer, found?.artifact?.method ?? '', 'net')
         return false
       } catch {
         return true
@@ -2358,7 +2361,7 @@ export class NetService {
   /**
    * Why `link`'s device may not have an editor tunnel on this computer right now, or undefined. An editor
    * tunnel is shell access (an SSH login on this computer's own SSH server), so it needs everything a
-   * terminal needs and a switch of its own. Read from the people here and the roster on every open and on every
+   * terminal needs and a switch of its own. Read from what the device may do and the roster on every open and on every
    * change, so a tunnel never outlives its permission.
    */
   private tunnelRefusal(link: TunnelLink, kind: TunnelKind, opening: boolean): TunnelReason | undefined {
@@ -2410,13 +2413,12 @@ export class NetService {
       return 'capability'
     }
     if (!caps.includes('settings')) return 'capability'
-    rt.access[opening ? 'gate' : 'check'](node, TUNNEL_NAMES[kind], 'net')
+    rt.access[opening ? 'gate' : 'check']({ node }, TUNNEL_NAMES[kind], 'net')
     return undefined
   }
-  /** `bridge.access.mine`: what whoever has `caller` may do here now. */
+  /** `bridge.access.mine`: what `caller` may do here now. */
   private accessMine(caller: RpcCaller): BridgeAccessMine {
-    const { level, id } = this.requireEnrolled().people.personOf(caller.node)
-    return { v: 1, level, isMe: id === ME }
+    return { v: 1, level: this.requireEnrolled().devices.of(caller.node).level }
   }
   /** `net.update.there` for a device of the old networking: its version asked again, or one step of updating it. */
   private async updateThere(params: UpdateThereParams): Promise<unknown> {
@@ -4364,7 +4366,7 @@ export class NetService {
     this.renewal?.cancel()
     this.presenceTimer?.cancel()
     this.rosterListener?.()
-    this.peopleListener?.()
+    this.accessListener?.()
     this.connectionsListener?.()
     for (const gateway of this.gateways) gateway.close()
     for (const supervisor of this.supervisors.values()) supervisor.close()

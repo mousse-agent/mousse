@@ -1,4 +1,4 @@
-import type { Starter } from '../accessByPerson'
+import type { Starter } from '../access'
 import type { PermissionMode } from '../permissionMode'
 import type {
   ArtifactReference,
@@ -113,7 +113,7 @@ export interface WorkflowRunManifest {
   cancellationId: string
   actor: ExecutionActor
   source: ExecutionSource
-  /** Who started it. Its steps and the workflows it starts are theirs too, also after a restart. */
+  /** The devices it came from. Its steps and the workflows it starts come from them too, also after a restart. */
   starter: Starter
   trigger?: WorkflowTriggerPayload
   state: WorkflowRunState
@@ -215,7 +215,7 @@ export interface WorkflowRuntimePort {
   get(runId: string, owner: { profileId: string }): Promise<WorkflowRunSnapshot>
   trace(runId: string, owner: { profileId: string }): Promise<WorkflowTrace>
   pause(runId: string, owner: { profileId: string }): Promise<WorkflowRunSnapshot>
-  /** `starter`: somebody resumes it, so it is theirs from there on, with the unfinished workflows it started; absent: it goes on by itself, as whose it is. */
+  /** `starter`: where a resume came from, which it comes from then on, with the unfinished workflows it started; absent: it goes on by itself, as it was. */
   resume(runId: string, owner: WorkflowControlOptions & { reconcile?: 'retry' | 'abandon'; starter?: Starter }): Promise<WorkflowRunSnapshot>
   approve(
     runId: string,

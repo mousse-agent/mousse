@@ -17,7 +17,7 @@ import { portableRepository } from '../../src/mms/bridge/dispatch'
 import type { EngineCaller } from '../../src/mms/net/contracts'
 import { canonicalJson } from '../../src/mms/net/sync/codec'
 import { parseUsageHistory } from '../../src/renderer/lib/usageHistoryDevices'
-import { letThem, peopleOf } from '../access/people'
+import { allow, modesOf } from '../access/modes'
 import { eventually, pairProfiles, type Pair } from './checks/harness'
 
 const codeOf = async (work: Promise<unknown>): Promise<unknown> =>
@@ -208,11 +208,11 @@ describe('the Hub over an engine pairing', () => {
       const reply = await hub('usageHistory', { target, range: '24h', timeZone: 'UTC' })
       expect(parseUsageHistory(reply).range).toBe('24h')
       for (const level of ['read', 'off'] as const) {
-        letThem(peopleOf(pair.owner), pair.callerOnOwner, level)
+        allow(modesOf(pair.owner), pair.callerOnOwner, level)
         expect(await codeOf(hub('usageHistory', { target, range: '24h', timeZone: 'UTC' })), level).toBe('computer_forbidden')
       }
     } finally {
-      letThem(peopleOf(pair.owner), pair.callerOnOwner, 'full')
+      allow(modesOf(pair.owner), pair.callerOnOwner, 'full')
     }
   }, 60_000)
 
@@ -356,11 +356,11 @@ describe('the Hub over an engine pairing', () => {
 
     it('answers what this computer lets the pairing do', async () => {
       expect(await ask()).toMatchObject({ v: 1, level: 'full' })
-      letThem(peopleOf(pair.owner), pair.callerOnOwner, 'read')
+      allow(modesOf(pair.owner), pair.callerOnOwner, 'read')
       try {
-        expect(await ask()).toMatchObject({ v: 1, level: 'read', isMe: false })
+        expect(await ask()).toMatchObject({ v: 1, level: 'read' })
       } finally {
-        letThem(peopleOf(pair.owner), pair.callerOnOwner, 'full')
+        allow(modesOf(pair.owner), pair.callerOnOwner, 'full')
       }
       expect(await ask()).toMatchObject({ level: 'full' })
     })

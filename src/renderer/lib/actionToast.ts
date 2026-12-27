@@ -46,7 +46,7 @@ export function resetLocalOnlyRefusalsForTests(): void {
 /**
  * Runs an action the person started and shows its failure as a toast, never only in the console.
  * `retry` adds a Retry button; pass it only when running the action again is safe (pin, archive,
- * rename). Refused by another computer's owner, it offers to ask for Full instead. Resolves to whether the action went through. A window that is closing shows nothing.
+ * rename). Refused by another computer, it offers to ask for Full instead. Resolves to whether the action went through. A window that is closing shows nothing.
  */
 export async function runWithToast(verb: string, run: () => Promise<unknown>, options: { retry?: boolean } = {}): Promise<boolean> {
   try {

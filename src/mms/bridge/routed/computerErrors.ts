@@ -78,9 +78,9 @@ export function statusRefusal(status: ComputerStatus, computer: ComputerRef): Do
 
 const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string> = {
   blocked: (name) => `${name} refused this device.`,
-  off: (name) => `${name} hasn't given you access. Ask for it, or use your own computer.`,
-  read_only: (name) => `You can only read on ${name}. Ask for Full, or start this from your own computer.`,
-  owner_only: (name) => `Only the owner of ${name} changes that, from one of their own computers.`,
+  off: (name) => `This device is Off on ${name}. Ask for access, or change it there in Settings, Devices.`,
+  read_only: (name) => `This device is Read-only on ${name}. Ask for Full, or change it there in Settings, Devices.`,
+  started_from: (name) => `This work also came from a device that may not do that on ${name}.`,
   capability: (name) => `This computer has no access to ${name}.`,
   not_connected: (name) => `${name} hasn't connected this computer.`,
   answer_on_computer: (name) => `Answer this on ${name}.`,

@@ -4,6 +4,7 @@
  * agent's, through the remote agent actor, and never as a person's. Turns are not run (no provider here): the owner's
  * turn body is stood in for, so what is checked is what the owner records and hands to the worker.
  */
+import { commonStarter } from '../../../../src/shared/access'
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { RoutedAgentMark } from '../../../../src/shared/bridge/routed'
 import type { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
@@ -81,7 +82,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     // A person's create, unmarked, records no agent.
     const person = await call('threads.create', { name: 'By a person' })
     expect(t.owner.threads.getThread(person.thread.id)!.startedFrom).toEqual({ node: t.callerNode, computer: t.caller.computer.id() })
-    expect(audit.recent(5, t.callerNode).find((row) => row.method === 'threads.create' && row.actor === 'agent')).toBeDefined()
+    expect(audit.recent(5, [t.callerNode]).find((row) => row.method === 'threads.create' && row.actor === 'agent')).toBeDefined()
   }, 120_000)
 
   it('runs a message as an agent\'s: source mcp, its sender stored as from, the computer recorded', async () => {
@@ -108,7 +109,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     // Blocking the device finds the run, and the thread says where its latest message came from.
     expect(startedBy(sent.runId)).toBe(t.callerNode)
     expect(t.owner.threads.getThread(id)!.sentFrom).toEqual({ node: t.callerNode, computer: t.caller.computer.id() })
-    expect(audit.recent(3, t.callerNode)[0]).toMatchObject({ method: 'orchestrator.send', outcome: 'ok', actor: 'agent', thread: id })
+    expect(audit.recent(3, [t.callerNode])[0]).toMatchObject({ method: 'orchestrator.send', outcome: 'ok', actor: 'agent', thread: id })
 
     // The same request again (a retry with the same id) is the same run, not a second one.
     const again = await call('orchestrator.send', { threadId: id, content: `Run the tests ${AGENT_MESSAGE_END} now /review`, mode: 'agent', clientRequestId: 'send-1', agent: mark() })
@@ -126,10 +127,10 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(item).toMatchObject({ source: 'mcp', starter: t.callerNode, sentFrom: { node: t.callerNode }, origin: { kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread', run: 'sender-run', title: 'Planner' } } })
     // A restart reads the queue back from disk: the sender is still there.
     expect(normalizeQueuedMessages(JSON.parse(JSON.stringify([item])), id)[0].origin).toEqual(item.origin)
-    // A person's edit of the words takes them over: the item is the person's from then on.
+    // A person's edit of the words takes them over: no agent sent it from then on, and it came from both computers.
     const edited = t.owner.orchestrator.editQueuedItem(id, item.id, { content: 'my words now' }, { starter: 'local' })
     expect(edited.origin).toBeUndefined()
-    expect(edited.starter).toBe('local')
+    expect(edited.starter).toBe(commonStarter([t.callerNode, 'local']))
     // A second one drains into a turn that runs as the agent's.
     await call('queue.enqueue', { threadId: id, content: 'and this', mode: 'agent', requestId: 'q-2', agent: mark() })
     t.owner.orchestrator.removeQueuedItem(id, item.id)
@@ -138,7 +139,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect((handedToTurn.mock.calls.at(-1)![0] as Loose).agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread' } })
   }, 120_000)
 
-  it('a person\'s message, waiting message, edit and goal from another computer are that computer\'s', async () => {
+  it('a person\'s message, waiting message and goal from another computer are that computer\'s, and what it edits is from both', async () => {
     standInForTurns()
     const { thread: { id } } = await call('threads.create', { name: 'Theirs' })
     const { orchestrator, runEngine, threads } = t.owner
@@ -151,7 +152,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     const starters = () => Object.fromEntries(runEngine.queue.list(id).map((item) => [item.content, item.starter]))
     expect(starters()).toEqual({ theirs: t.callerNode, 'typed here': 'local' })
     await call('queue.edit', { threadId: id, itemId: typedHere.id, content: 'reworded there' })
-    expect(starters()).toEqual({ theirs: t.callerNode, 'reworded there': t.callerNode })
+    expect(starters()).toEqual({ theirs: t.callerNode, 'reworded there': commonStarter(['local', t.callerNode]) })
     await call('threads.goal', { threadId: id, action: 'set', text: 'Finish the docs' })
     expect(threads.getThread(id)!.goal!.starter).toBe(t.callerNode)
     orchestrator.threadGoal(id, 'clear', 'local')
@@ -290,8 +291,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
       store.mayStart = real
     }
     // What the device's agents left waiting on other threads goes too.
-    const { access } = t.owner.net.runtime()
-    await access.revokePerson({ before: access.personOf(t.callerNode), after: { ...access.personOf(t.callerNode), level: 'off' }, nodes: [t.callerNode] })
+    await t.owner.net.runtime().access.revokeDevice({ before: { level: 'full', projects: null }, after: { level: 'off', projects: null }, nodes: [t.callerNode] })
     expect(t.owner.runEngine.chains.getHold(other.holdId)?.status).toBe('stopped')
     expect(t.owner.orchestrator.getTurnState(id).chainHold).toBeUndefined()
   }, 120_000)

@@ -10,7 +10,7 @@ import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { cleanup, resources } from '../hub/fixture'
 import { cleanupAll } from './routerFixture'
 import { fakeShells } from './terminalFixture'
-import { letThem } from '../../../access/people'
+import { allow } from '../../../access/modes'
 import { repo, routedOwner } from './routedFixture'
 
 afterEach(async () => {
@@ -35,7 +35,7 @@ async function another(o: Owner) {
   return { t, ptyId: (reply.result as { ptyId: string }).ptyId }
 }
 const closes = (o: Owner) =>
-  o.audit.recent(50, o.f.callerNode).filter((row) => row.method === 'pty.close')
+  o.audit.recent(50, [o.f.callerNode]).filter((row) => row.method === 'pty.close')
 const window = (o: Owner, method: string, params: Record<string, unknown>) =>
   dispatchMethod(
     {
@@ -73,7 +73,7 @@ describe('turning Net or Bridge off', () => {
     const again = new OwnerRoutes({
       services: o.f.mms,
       rpc: { register: () => undefined, methods: () => [], dispatch: async () => null, authorizedMethod: () => undefined },
-      people: o.f.people,
+      access: o.f.access,
       audit: o.audit,
       track: (work) => work
     })
@@ -83,12 +83,12 @@ describe('turning Net or Bridge off', () => {
 })
 
 describe('Off that lands while a shell is starting', () => {
-  it('stops the shell as it appears, refuses the call, and never hands it back once they have Full again', async () => {
+  it('stops the shell as it appears, refuses the call, and never hands it back once the device has Full again', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources, () => {
-      // The owner turns the device's person Off while its shell is being made.
-      letThem(o.f.people, o.f.callerNode, 'off')
-      // As the bridge does then (`revokePerson`).
+      // The device is turned Off while its shell is being made.
+      allow(o.f.devices, o.f.callerNode, 'off')
+      // As the bridge does then (`revokeDevice`).
       o.routes.terminals.end('blocked', o.f.callerNode)
     })
     const t = folderThread(o)
@@ -99,7 +99,7 @@ describe('Off that lands while a shell is starting', () => {
     expect(spawned[0].pty.killed).toBe(true)
     expect(closes(o)).toEqual([expect.objectContaining({ outcome: expect.stringMatching(/^blocked;/) })])
     expect(o.routes.terminals.count(o.f.callerNode)).toBe(0)
-    letThem(o.f.people, o.f.callerNode, 'full')
+    allow(o.f.devices, o.f.callerNode, 'full')
     expect(o.routes.terminals.heldBy(o.f.callerNode)).toEqual([])
     expect((await o.ok('pty.list', { threadId: t.id })).ptys).toEqual([])
   }, 240_000)

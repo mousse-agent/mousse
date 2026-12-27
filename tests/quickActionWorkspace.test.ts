@@ -63,7 +63,7 @@ describe('from a chat on a computer this one may only read', () => {
   const node = 'nod_remote' as import('../src/shared/net').NodeId
   const there = { threads: [thread({ id: `${node}:t1`, node, projectId: `${node}:p`, startedAt: '2026-01-01T00:00:00Z' })], activeThreadId: `${node}:t1` }
   const draft = { threads: [thread({})], activeThreadId: 't1', composerWorkspaceDrafts: { t1: { node, projectId: `${node}:p`, worktreeEnabled: false } } }
-  const readOnly = () => useComputersStore.setState({ devices: [{ node, name: 'Mac mini', kind: 'computer', state: 'open', there: { kind: 'level', level: 'read', isMe: false, raise: [], ask: { state: 'none' } } }] } as never)
+  const readOnly = () => useComputersStore.setState({ devices: [{ node, name: 'Mac mini', kind: 'computer', state: 'open', there: { kind: 'level', level: 'read', raise: [], ask: { state: 'none' } } }] } as never)
 
   it.each([
     ['send-current', 'its thread', there],

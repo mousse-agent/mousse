@@ -1,7 +1,7 @@
 /**
  * How a computer is connected to each of its devices, for its Devices page as another computer shows it (`devices.read`).
- * Whose they are and what each person may do there is `people.list` (`shared/people.ts`). Whoever reads the people reads
- * this; the ways themselves are changed by the owner's own computers alone (`devices.way`).
+ * What each may do there is `deviceAccess.list` (`shared/access.ts`). Whoever reads the one reads the other, and changes
+ * both: what a device may do (`deviceAccess.*`) and the ways to it (`devices.way`).
  */
 import type { LinkFacts } from '../netEngine/deviceState'
 import type { DeviceWay, NetEngineDevice, NetEngineDirectMiss } from '../netEngine/local'

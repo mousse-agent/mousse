@@ -1,5 +1,5 @@
 /**
- * A thread's permission mode is chosen before its first turn and stays (docs/plans/access-by-person.md, section 5).
+ * A thread's permission mode is chosen before its first turn and stays (docs/plans/access-by-device.md, section 5).
  * Inputs: each mode on each kind of agent; the profile default changed after a thread started; a model without the
  * mode, on create, first message, fork and model change; the one-time write for threads from before, run twice.
  */

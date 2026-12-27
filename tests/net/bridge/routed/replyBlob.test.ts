@@ -37,7 +37,7 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
   let forgotten = 0
   new EngineHost(link.inbound, {
     gate: () => undefined,
-    allowed: () => ({ level: 'full', isMe: true }),
+    level: () => 'full',
     check: () => undefined,
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,

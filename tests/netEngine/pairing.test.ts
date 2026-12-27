@@ -357,9 +357,9 @@ describe('removal rows', () => {
       presence.info(node, { v: 1, version: '0.9.0', platform: 'linux', arch: 'x64', protoMinor: 0 })
       db.database
         .prepare(
-          'INSERT INTO net_node_person(node,person) VALUES(?,?)'
+          'INSERT INTO net_device_access(node,level) VALUES(?,?)'
         )
-        .run(node, 'me')
+        .run(node, 'full')
       const stream = newId('stream') as StreamId
       db.database
         .prepare(
@@ -377,7 +377,7 @@ describe('removal rows', () => {
     peers.update(gone.localId, { state: 'removing' })
     peers.prune(gone.localId)
     expect(peers.get(gone.localId)?.state).toBe('removed')
-    expect(count(db, 'SELECT COUNT(*) AS n FROM net_node_person WHERE node=?', gone.localId)).toBe(
+    expect(count(db, 'SELECT COUNT(*) AS n FROM net_device_access WHERE node=?', gone.localId)).toBe(
       0
     )
     expect(
@@ -387,18 +387,18 @@ describe('removal rows', () => {
     // What it said of its version goes with it; the other pairing's stays.
     expect(presence.get(gone.localId)).toBeUndefined()
     expect(presence.get(kept.localId)?.version).toBe('0.9.0')
-    expect(count(db, 'SELECT COUNT(*) AS n FROM net_node_person WHERE node=?', kept.localId)).toBe(
+    expect(count(db, 'SELECT COUNT(*) AS n FROM net_device_access WHERE node=?', kept.localId)).toBe(
       1
     )
     // A late write of an aborted handler under the tombstoned id goes with the sweep, then the tombstone.
     db.database
       .prepare(
-        'INSERT INTO net_node_person(node,person) VALUES(?,?)'
+        'INSERT INTO net_device_access(node,level) VALUES(?,?)'
       )
-      .run(gone.localId, 'me')
+      .run(gone.localId, 'full')
     expect(peers.sweep()).toEqual([gone.localId])
     expect(peers.get(gone.localId)).toBeUndefined()
-    expect(count(db, 'SELECT COUNT(*) AS n FROM net_node_person WHERE node=?', gone.localId)).toBe(
+    expect(count(db, 'SELECT COUNT(*) AS n FROM net_device_access WHERE node=?', gone.localId)).toBe(
       0
     )
     expect(peers.get(kept.localId)?.state).toBe('connected')

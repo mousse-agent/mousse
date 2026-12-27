@@ -5,9 +5,8 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import { ME } from '../../src/shared/accessByPerson'
-import type { Whose } from '../../src/shared/people'
-import { give, own, personHere } from '../access/people'
+import type { GivenAccess } from '../../src/shared/access'
+import { give, modeHere } from '../access/modes'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
 import type { EngineSessions } from '../../src/mms/netEngine/sessions'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
@@ -22,8 +21,7 @@ const fabric = fabricOf()
 fabric.network.features.push('account-computers', 'account-access', 'pair-with-ip')
 afterAll(() => fabric.close(), 60_000)
 
-const KIM = { name: 'Kim', level: 'read' } as const
-const NOBODY = { name: '', level: 'off' }
+const OFF = { level: 'off' }
 let grants = 9900
 const signedInHere = new Set<Computer>()
 
@@ -69,8 +67,8 @@ function signOut(on: Computer, other: Computer): void {
   on.fake!.emit({ ev: 'account' })
 }
 
-/** `joiner` types `host`'s address and code, and `host`'s owner allows it as `whose` (null: says nothing). */
-async function pairByAddress(host: Computer, joiner: Computer, whose: Whose | null = 'me'): Promise<NodeId> {
+/** `joiner` types `host`'s address and code, and `host` allows it with `access` (null: none picked). */
+async function pairByAddress(host: Computer, joiner: Computer, access: GivenAccess | null = { level: 'full' }): Promise<NodeId> {
   const shown = await host.dispatch('netEngine.invite', { kind: 'direct', way: 'lan' }, true) as { address: string; code: string }
   const { join } = await joiner.dispatch('netEngine.join.direct', { address: shown.address, code: shown.code }, true) as { join: string }
   let request = ''
@@ -78,7 +76,7 @@ async function pairByAddress(host: Computer, joiner: Computer, whose: Whose | nu
     request = host.mms.netEngine.status().approvals.find((item) => item.identity === joiner.endpoint)?.request ?? ''
     expect(request).not.toBe('')
   })
-  await host.dispatch('netEngine.approve', { request, yes: true, ...(whose ? { whose } : {}) }, true)
+  await host.dispatch('netEngine.approve', { request, yes: true, ...(access ? { access } : {}) }, true)
   let node: NodeId | undefined
   await eventually(() => {
     node = joiner.mms.netEngine.status().directJoins?.find((item) => item.join === join)?.done?.node
@@ -91,7 +89,7 @@ const nodeOf = (on: Computer, other: Computer) => rowFor(on, other)!.localId
 const opens = (from: Computer, on: Computer) => from.dispatch('projects.open', { node: nodeOf(from, on), path: fabric.folder() })
 const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
 const sessionsOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { sessions: EngineSessions } }).started.sessions
-const whoIs = (on: Computer, other: Computer) => personHere(on, nodeOf(on, other))
+const modeOf = (on: Computer, other: Computer) => modeHere(on, nodeOf(on, other))
 
 /** Each uses the other: one entry on each side, both ways, and real calls work in both directions. */
 async function bothWork(a: Computer, b: Computer): Promise<void> {
@@ -143,7 +141,7 @@ async function linked(name: string, given = true): Promise<{ desk: Computer; att
   fabric.network.dial(attic.fake!, desk.endpoint)
   if (!given) return pair
   for (const [on, other] of [[desk, attic], [attic, desk]] as const)
-    own(on, nodeOf(on, other))
+    give(on, nodeOf(on, other), 'full')
   await bothWork(desk, attic)
   return pair
 }
@@ -152,7 +150,7 @@ describe('typing the address and code of a computer the Mousse ID links', { time
   it('leaves both using each other, at the same access, also once the account’s list is read again and after a restart', async () => {
     const { desk, attic } = await linked('linked')
     give(desk, nodeOf(desk, attic), 'full')
-    const before = whoIs(desk, attic)
+    const before = modeOf(desk, attic)
     await pairByAddress(attic, desk)
     await eventually(() => expect(rowFor(attic, desk)?.computerBinding).toBeUndefined())
     await sleep(300)
@@ -165,8 +163,8 @@ describe('typing the address and code of a computer the Mousse ID links', { time
         expect(rowFor(on, other)?.grant).toBe(String(grantOf(on, other)))
       }
     })
-    // Whose the attic is on the desk is what its owner said.
-    expect(whoIs(desk, attic)).toEqual(before)
+    // What the attic may do on the desk stays as it was picked.
+    expect(modeOf(desk, attic)).toEqual(before)
     await fabric.restartEngine(desk)
     signIn(desk, attic)
     await fabric.connect(desk, nodeOf(desk, attic))
@@ -227,7 +225,7 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     }
 
     it.each([['the only one', false], ['beside its own', true]] as const)(
-      'a call works at once after pairing again, as whoever the new pairing says: %s',
+      'a call works at once after pairing again, with the mode the new pairing says: %s',
       async (_which, beside) => {
         const { desk, attic } = await linked(beside ? 'beside' : 'only')
         await pairByAddress(attic, desk)
@@ -237,12 +235,12 @@ describe('typing the address and code of a computer the Mousse ID links', { time
           await eventually(() => expect(sessionsOf(desk).inUse(nodeOf(desk, attic), 'outbound')?.reversed).toBeFalsy())
         }
         const before = nodeOf(attic, desk)
-        await pairByAddress(attic, desk, { ...KIM, level: 'off' })
+        await pairByAddress(attic, desk, { level: 'off' })
         await eventually(() => expect(nodeOf(attic, desk)).not.toBe(before))
         await onlyTheirs(desk, attic)
         const from = Date.now()
         await expect(opens(desk, attic)).rejects.toMatchObject({ code: 'computer_forbidden' })
-        own(attic, nodeOf(attic, desk))
+        give(attic, nodeOf(attic, desk), 'full')
         expect(await opens(desk, attic)).toBeTruthy()
         expect(Date.now() - from).toBeLessThan(10_000)
       }
@@ -274,17 +272,17 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     expect(rowFor(desk, attic)).toMatchObject({ ways: 'out', grant: '' })
   })
 
-  it('whose its owner said it is is kept, and never lets it back in by itself', async () => {
+  it('the mode picked for it is kept, and never lets it back in by itself', async () => {
     const { desk, attic } = await linked('kept-level')
     give(desk, nodeOf(desk, attic), 'full')
-    const kim = whoIs(desk, attic)
+    const before = modeOf(desk, attic)
     await pairByAddress(attic, desk)
     await bothWork(desk, attic)
     await signOutEnds(desk, attic)
-    // The desk pairs with it once more, just to use it: the new entry is that person's too, and lets nothing in.
-    const before = nodeOf(desk, attic)
+    // The desk pairs with it once more, just to use it: the new entry has the mode too, and lets nothing in.
+    const older = nodeOf(desk, attic)
     await pairByAddress(attic, desk)
-    await eventually(() => expect(nodeOf(desk, attic)).not.toBe(before))
+    await eventually(() => expect(nodeOf(desk, attic)).not.toBe(older))
     await onlyUses(desk, attic)
     // Nor does the account, signed in to again.
     signIn(desk, attic)
@@ -292,33 +290,33 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     await sleep(500)
     await onlyUses(desk, attic)
     await expect(opens(attic, desk)).rejects.toBeDefined()
-    expect(whoIs(desk, attic)).toEqual(kim)
-    // Its owner lets it in now, with nothing said: it is still that person's.
+    expect(modeOf(desk, attic)).toEqual(before)
+    // Let in now, with no mode picked: it has the one it had.
     await pairByAddress(desk, attic, null)
     await bothWork(desk, attic)
-    expect(whoIs(desk, attic)).toEqual(kim)
+    expect(modeOf(desk, attic)).toEqual(before)
   })
 
   it.each([['while the Mousse ID still lets it in', false], ['after this computer signed out', true]] as const)(
-    'whose it is is over once the account refuses it, %s',
+    'its mode is over once the account refuses it, %s',
     async (_when, left) => {
       const { desk, attic } = await linked(left ? 'refused-left' : 'refused')
       give(desk, nodeOf(desk, attic), 'full')
       await pairByAddress(attic, desk)
       await bothWork(desk, attic)
       if (left) await signOutEnds(desk, attic)
-      expect(whoIs(desk, attic)).toMatchObject({ name: 'Kim', level: 'full' })
+      expect(modeOf(desk, attic)).toMatchObject({ level: 'full' })
       desk.fake!.emit({ ev: 'approval.ended', kind: 'account', request: `account-${attic.endpoint}-${attic.endpoint}`, reason: 'denied' })
-      await eventually(() => expect(whoIs(desk, attic)).toMatchObject(NOBODY))
-      // Let in by hand later, with nothing said: nobody's, not whose it was before.
+      await eventually(() => expect(modeOf(desk, attic)).toMatchObject(OFF))
+      // Let in by hand later, with no mode picked: Off, not the mode it had before.
       if (!left) await signOutEnds(desk, attic)
       await pairByAddress(desk, attic, null)
       await eventually(() => expect(rowFor(desk, attic)?.ways).toBeUndefined())
-      expect(whoIs(desk, attic)).toMatchObject(NOBODY)
+      expect(modeOf(desk, attic)).toMatchObject(OFF)
     }
   )
 
-  it('nobody\'s stays nobody\'s, until its owner lets it in by hand and says whose it is', async () => {
+  it('one that is Off stays Off, until it is let in by hand with a mode', async () => {
     const { desk, attic } = await linked('no-level', false)
     await eventually(() => expect(attic.mms.netEngine.online(nodeOf(attic, desk))).toBe(true))
     await eventually(() => expect(device(attic, nodeOf(attic, desk))?.access.there).toMatchObject({ kind: 'level', level: 'off' }))
@@ -346,7 +344,7 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     expect(device(desk, nodeOf(desk, attic))?.access.here).toMatchObject({ level: 'off', change: 'now' })
   })
 
-  it('somebody put Off stays out, whatever the account does later', async () => {
+  it('a device put Off stays out, whatever the account does later', async () => {
     const { desk, attic } = await linked('stopped')
     await pairByAddress(attic, desk)
     await bothWork(desk, attic)
@@ -356,7 +354,7 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     signIn(desk, attic)
     lets(desk, attic, true)
     await sleep(500)
-    expect(whoIs(desk, attic)).toMatchObject({ name: 'Kim', level: 'off' })
+    expect(modeOf(desk, attic)).toMatchObject({ level: 'off' })
     await expect(opens(attic, desk)).rejects.toBeDefined()
   })
 })
@@ -367,7 +365,7 @@ describe('typing the address and code of a computer the Mousse ID let in by its 
     lets(desk, attic, false)
     lets(attic, desk, true)
     await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account' }))
-    own(desk, nodeOf(desk, attic))
+    give(desk, nodeOf(desk, attic), 'full')
     await eventually(() => expect(rowFor(attic, desk)?.computerBinding).toBeDefined())
     fabric.network.dial(attic.fake!, desk.endpoint)
     await eventually(() => expect(attic.mms.netEngine.online(nodeOf(attic, desk))).toBe(true))
@@ -378,15 +376,15 @@ describe('typing the address and code of a computer the Mousse ID let in by its 
 })
 
 describe('reading the code of such a computer', { timeout: 60_000 }, () => {
-  it('lets it in by hand, as whoever it was, not only by the Mousse ID', async () => {
+  it('lets it in by hand, with the mode it had, not only by the Mousse ID', async () => {
     const { desk, attic } = await two('read')
     lets(desk, attic, false)
     await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account' }))
-    own(desk, nodeOf(desk, attic))
+    give(desk, nodeOf(desk, attic), 'full')
     await fabric.pair(attic, desk)
     await bothWork(desk, attic)
     expect(rowFor(desk, attic)?.source).toBeUndefined()
-    expect(whoIs(desk, attic)).toMatchObject({ id: ME })
+    expect(modeOf(desk, attic)).toMatchObject({ level: 'full' })
   })
 })
 
@@ -399,7 +397,7 @@ describe('typing the address and code of a computer paired by hand both ways', {
     give(desk, nodeOf(desk, attic), 'off')
     await pairByAddress(attic, desk)
     await sleep(500)
-    expect(whoIs(desk, attic)).toMatchObject({ name: 'Kim', level: 'off' })
+    expect(modeOf(desk, attic)).toMatchObject({ level: 'off' })
     await expect(opens(attic, desk)).rejects.toBeDefined()
     expect(await opens(desk, attic)).toBeTruthy()
   })

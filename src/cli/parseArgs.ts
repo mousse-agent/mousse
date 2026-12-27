@@ -43,7 +43,7 @@ const GLOBAL_FLAGS: Record<string, { key: keyof CliGlobals | 'home' | 'json'; al
 const COMMANDS = new Set([
   'automation', 'agents', 'config', 'service',
   'workspace', 'publish', 'undo', 'revert-code', 'redo', 'fork', 'operation',
-  'relay', 'net', 'net-engine', 'people', 'bridge',
+  'relay', 'net', 'net-engine', 'access', 'bridge',
   'workflow', 'chat', 'engine', 'approvals',
   'diagnostics', 'update', 'threads'
 ])

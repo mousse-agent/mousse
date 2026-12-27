@@ -1,6 +1,6 @@
 /**
  * Every piece of work says who started it (`Starter`): this computer, another one by its node id, or `unknown`
- * (docs/plans/access-by-person.md, "Who started it").
+ * (docs/plans/access-by-device.md, "Who started it").
  *
  * Inputs: who started it (each of the three), what makes the run (the seven places in the run engine and the
  * orchestrator that write one, and the queue, a goal, a schedule, a note, a workflow and a bot's wake-up that lead to
@@ -23,7 +23,7 @@ import type { RunRecord } from '../../src/mms/run/types'
 import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import { writeTriggerPayload } from '../../src/mms/scheduled/webhookFiles'
-import { commonStarter, readStarter, type Starter } from '../../src/shared/accessByPerson'
+import { commonStarter, readStarter, type Starter } from '../../src/shared/access'
 import { WORKFLOW_RUN_CAPABILITY } from '../../src/shared/workflowRunPlatform'
 import { providerResponse } from '../fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from '../fixtures/agent-platform/exactDefinitionRuntime'
@@ -35,6 +35,7 @@ vi.setConfig({ testTimeout: 30_000 })
 
 const PHONE = `nod_${'7'.repeat(26)}` as Starter
 const LAPTOP = `nod_${'8'.repeat(26)}` as Starter
+const BOTH = commonStarter(['local', PHONE])
 const STARTERS: Starter[] = ['local', PHONE, 'unknown']
 
 const undo: Array<() => unknown> = []
@@ -123,7 +124,7 @@ function scheduler(w: ReturnType<typeof daemonWorld>) {
 
 /** A bot, and a chat turn of it that a message from `starter`'s device started. */
 async function botWorld(starter: Starter) {
-  const f: BotFixture = botFixture()
+  const f: BotFixture = botFixture({ deviceReaches: () => true })
   undo.push(() => f.close())
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { name: 'Pip', reply: 'Hello.' })
@@ -329,7 +330,7 @@ const RESTARTS: Array<[work: string, runs: (starter: Starter) => Promise<RunReco
     await after.tick()
     return w.ended(threadId)
   }],
-  ['Run now, on somebody else\'s schedule', async (starter) => {
+  ['Run now, on another device\'s schedule', async (starter) => {
     const w = daemonWorld()
     const threadId = w.thread()
     const before = scheduler(w)
@@ -343,7 +344,7 @@ const RESTARTS: Array<[work: string, runs: (starter: Starter) => Promise<RunReco
     expect(after.jobs.getJob(job.id)!.starter, 'the schedule is still whose it was').toBe(LAPTOP)
     return runs
   }],
-  ['Resend, on somebody else\'s schedule', async (starter) => {
+  ['Resend, on another device\'s schedule', async (starter) => {
     const w = daemonWorld()
     const threadId = w.thread()
     const before = scheduler(w)
@@ -390,7 +391,7 @@ const RESTARTS: Array<[work: string, runs: (starter: Starter) => Promise<RunReco
   }],
   ['a workflow, and the workflow it starts', (starter) => workflowRuns((profile, { definitionId, threadId }) =>
     profile.platform.workflowRuns.start({ profileId: profile.profileId, definitionId, threadId, requestId: randomUUID(), input: {} }, { connectionId: 'window', source: 'gui', starter }))],
-  ['a paused workflow somebody else resumes, and the one it had started', (starter) => workflowRuns((profile, { definitionId, threadId }) =>
+  ['a paused workflow another device resumes, and the one it had started', (starter) => workflowRuns((profile, { definitionId, threadId }) =>
     profile.platform.workflowRuns.start({ profileId: profile.profileId, definitionId, threadId, requestId: randomUUID(), input: {} }, { connectionId: 'window', source: 'gui', starter: LAPTOP }), true, starter)],
   ['a waiting message that starts a workflow', (starter) => workflowRuns(async ({ platform, orchestrator }, { slug, threadId }) => {
     vi.spyOn(orchestrator as unknown as { scheduleQueueDrain(): void }, 'scheduleQueueDrain').mockImplementation(() => undefined)
@@ -445,7 +446,7 @@ describe('work left before a restart does not start after it if its starter may 
     const carryOn = [leave(w, theirs, PHONE), leave(w, mine, 'local')]
     expect([theirs, mine].flatMap((id) => w.d.engine.listRuns(id)), 'nothing ran before the restart').toEqual([])
     drain.mockRestore()
-    await w.restart((d) => d.engine.store.setStarterAccess({ mayStart: (starter) => starter !== PHONE, sameStarter: (a, b) => a === b, mayLeave: () => false }))
+    await w.restart((d) => d.engine.store.setStarterAccess({ mayStart: (starter) => starter !== PHONE, sameStarter: (a, b) => a === b, covers: (a, b) => a === b }))
     for (const go of carryOn) await go?.(w)
     expect((await w.ended(mine))[0]!.starter).toBe('local')
     await waitFor(() => w.d.engine.store.listNonTerminalRunsOf([theirs]).length === 0 && w.d.engine.queue.list(theirs).length === 0, 'what was left to be refused')
@@ -455,7 +456,7 @@ describe('work left before a restart does not start after it if its starter may 
   })
 })
 
-describe('a waiting message somebody else edits is theirs from then on', () => {
+describe('a waiting message another device edits came from both from then on', () => {
   it.each([
     ['its words', { content: 'other words' }],
     ['only its mode', { mode: 'build' as const }]
@@ -470,10 +471,10 @@ describe('a waiting message somebody else edits is theirs from then on', () => {
       orch.editQueuedItem(threadId, edited!.id, patch, { starter: PHONE, sentFrom: { node: PHONE } })
       orch.reorderQueue(threadId, [moved!.id, edited!.id])
       const whose = () => engine.queue.list(threadId).map((item) => [item.id, item.starter, item.runId ? engine.getRun(item.runId)!.starter : undefined])
-      expect(whose()).toEqual([[moved!.id, 'local', withRun ? 'local' : undefined], [edited!.id, PHONE, withRun ? PHONE : undefined]])
+      expect(whose()).toEqual([[moved!.id, 'local', withRun ? 'local' : undefined], [edited!.id, BOTH, withRun ? BOTH : undefined]])
       drain.mockRestore()
       await w.restart()
-      expect((await w.ended(threadId, 2)).map((run) => run.starter)).toEqual(withRun ? [PHONE, 'local'] : ['local', PHONE])
+      expect((await w.ended(threadId, 2)).map((run) => run.starter)).toEqual(withRun ? [BOTH, 'local'] : ['local', BOTH])
     }
   })
 })
@@ -481,7 +482,8 @@ describe('a waiting message somebody else edits is theirs from then on', () => {
 describe('work with several causes', () => {
   it.each([
     ['the same computer', [PHONE, PHONE], PHONE],
-    ['two computers', [PHONE, LAPTOP], 'unknown'],
+    ['two devices', [PHONE, LAPTOP], `mixed:${PHONE}+${LAPTOP}`],
+    ['mixed work and one of its devices again', [`mixed:local+${PHONE}`, PHONE], BOTH],
     ['this computer and one not known', ['local', 'unknown'], 'unknown'],
     ['nothing', [], 'unknown']
   ] as Array<[string, Starter[], Starter]>)('from %s', (_from, starters, expected) => {
@@ -489,10 +491,10 @@ describe('work with several causes', () => {
   })
 
   it.each([
-    ['a tag and a turn of two starters', { starter: 'unknown' }, 'unknown'],
-    ['a tag and a turn of one', { starter: PHONE }, PHONE],
-    ['a thread on another computer', { device: { limit: 'full', node: LAPTOP } }, LAPTOP],
-    ['a thread there that a third computer also wrote in', { device: { limit: 'full', node: LAPTOP, checkedWriters: [PHONE] } }, 'unknown']
+    ['a tag in a turn of one device', { starter: PHONE }, PHONE],
+    ['a tag in a turn nobody knows the start of', { starter: 'unknown' }, 'unknown'],
+    ['a thread on another computer', { node: LAPTOP, starter: LAPTOP }, LAPTOP],
+    ['a thread there that a third device also wrote in', { node: LAPTOP, starter: commonStarter([LAPTOP, PHONE]) }, commonStarter([LAPTOP, PHONE])]
   ] as Array<[string, object, Starter]>)('the bot turn for a message of %s', async (_from, said, expected) => {
     const { f, botId } = await botWorld('local')
     await f.bots.threadMessage(botId, 'thread-1', { message: 'Which branch?', title: 'Fix it', requestKey: 'k1', tagged: true, ...said })

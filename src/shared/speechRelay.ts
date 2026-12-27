@@ -169,8 +169,6 @@ export interface PhoneSpeechRefusal {
   ok: false
   code: PhoneSpeechErrorCode
   error: string
-  /** This recording may not be sent again: whose device this is has changed. */
-  stopped?: true
 }
 
 export interface PhoneSpeechProviderModel {
@@ -313,8 +311,6 @@ export interface SpeechJobCaller {
   node: string
   /** False only for a device this computer knows is a phone; true for another computer and for a device it cannot place. */
   computer: boolean
-  /** One of this computer's owner's devices. Absent for anybody else's, and when it is not known: they never get the owner's names. */
-  owner?: true
 }
 
 /** `speech.host.audio`: the next base64 pieces of a `listen` job's recording; `end` once the window has them all. */

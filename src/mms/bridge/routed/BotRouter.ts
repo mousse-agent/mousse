@@ -6,7 +6,7 @@ import { BOT_CHAT_STOP_TURN_VERSION, BOT_METHODS, BOT_PERSON_KEY, BOT_QUESTION_S
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
 import { BOT_FILE_ACCESS_REFUSALS, isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
-import type { Starter } from '../../../shared/accessByPerson'
+import type { Starter } from '../../../shared/access'
 import { starterOfCaller } from '../../protocol/threadVisibility'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
@@ -300,7 +300,7 @@ export interface BotRouterOptions {
  *
  * A call names its bot by a qualified id (`<node>:<botId>`), or names a computer and no bot (`node`, for `bots.create`
  * and New bot's choices). It is sent as that computer's own remote bot method (`remoteBotMethods`), which holds it to
- * the gate every other device meets there: whether its person has Full, and whether the bot is private. This side never decides what a device may do; it only refuses what can't go at all:
+ * the gate every other device meets there: whether it has Full, and whether the bot is private. This side never decides what a device may do; it only refuses what can't go at all:
  *
  * - Only a window routes (`gui`). The command line, agents and bots of this computer never reach another computer's
  *   bot through this daemon, and are refused.

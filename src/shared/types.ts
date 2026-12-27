@@ -1,6 +1,6 @@
 import type { AgentActivityItem } from './agentActivity'
 import type { AppletReference } from './applets'
-import type { Starter } from './accessByPerson'
+import type { Starter } from './access'
 import type { CloneProgress } from './cloneProgress'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
@@ -1007,8 +1007,8 @@ export interface ChatMessage {
   /** Set on a user message a scheduled job sent, so the thread can show "Scheduled: <name>" instead of passing it off as typed. */
   scheduled?: { jobId: string; jobName?: string }
   /**
-   * Set on a user message this computer's owner said in voice chat, on any computer of theirs. Never on somebody else's, nor
-   * when it is not known whose it was. Dictated text is sent as typed and never carries it.
+   * Set on a user message that was said in voice chat, here or on another device. Dictated text is sent as typed and
+   * never carries it.
    */
   spoken?: true
   /** When a `spoken` message that waited in the queue was said; `timestamp` is when the agent got it. */

@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
 import type { AccessAsk } from '../../shared/netEngine/deviceAccess'
-import type { AskedLevel } from '../../shared/people'
+import type { AskedLevel } from '../../shared/access'
 import { engineLimits } from './limits'
 
 /**
- * Asking another computer's owner for a level there (`docs/plans/access-by-person.md`). What this computer asks for now is
+ * Asking another computer's owner for a level there (`docs/plans/access-by-device.md`). What this computer asks for now is
  * a state, not an event: it is said as a whole on every exchange that opens and with each change, numbered, so one that
  * is repeated, late or lost on the way changes nothing. Nothing said here gives a level: only the owner's Allow does.
  *

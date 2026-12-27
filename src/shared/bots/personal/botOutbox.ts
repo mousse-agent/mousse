@@ -71,6 +71,11 @@ export interface BotOutboxItem {
    * computers.
    */
   messageId?: string
+  /**
+   * The other devices it came from, by what every computer knows each by, as in a call's `startedFrom`. A computer that
+   * does not say it reads them (`readsStarters` in its pull) is offered no such message.
+   */
+  startedFrom?: string[]
 }
 
 /**

@@ -13,7 +13,7 @@ import type { AgentNotePayload } from '../run/types'
 
 /**
  * The messages threads on other computers keep for the threads here that started them (`run/ParentMessages.ts`,
- * docs/plans/access-by-person.md "Asking the thread that started you"). A computer's live lists name them; this reads
+ * docs/plans/access-by-device.md "Asking the thread that started you"). A computer's live lists name them; this reads
  * each, puts it into the inbox of the thread that started the asking one, and only then says so there. Which thread that
  * is comes from this computer's own records, never from the message, so a computer that names another gets nothing.
  */

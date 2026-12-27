@@ -7,9 +7,9 @@ import {
   type DeviceRulesCleared,
   type DeviceRuleView
 } from '../../../../shared/bridge/deviceActivity'
+import { accessCall } from '../../../lib/access'
 import { formatAgo } from '../../../lib/formatAgo'
 import { Copy, X } from '../../../lib/icons'
-import { askPeople } from '../../../lib/people'
 import { isThreadShownOrOpening, openThread } from '../../../lib/openThread'
 import { useAppStore } from '../../../stores/appStore'
 import { reportError, useBugReportStore } from '../../../stores/bugReportStore'
@@ -43,20 +43,19 @@ const onThisClock = (activity: DeviceActivity, now: number): DeviceActivity => (
 })
 
 /**
- * What somebody's devices did lately on the computer whose page this is, in one line and in a list, and what they may run
+ * What was done lately from `device` on the computer whose page this is, in one line and in a list, and what it may run
  * there without asking. Another computer is asked when this opens, not again and again.
  */
-export function Activity({ person, devices }: { person: string; /** How many they have: with more than one, each entry says which. */ devices: number }) {
+export function Activity({ device }: { device: string }) {
   const page = usePage()
   const { node, at } = page.place
   const place = node ? page.place : undefined
-  const mayClear = page.can('people.clearRules')
   const [activity, setActivity] = useState<DeviceActivity | null>()
   const [listed, setListed] = useState(false)
   useEffect(() => {
     let live = true
     const read = () =>
-      void askPeople<DeviceActivity>('people.activity', { ...(node ? { node } : {}), person })
+      void accessCall<DeviceActivity>('deviceAccess.activity', { ...(node ? { node } : {}), device })
         .catch(() => undefined)
         .then((value) => live && setActivity((held) => (value && onThisClock(value, Date.now())) ?? held ?? null))
     read()
@@ -65,11 +64,11 @@ export function Activity({ person, devices }: { person: string; /** How many the
       live = false
       clearInterval(timer)
     }
-  }, [node, person])
+  }, [node, device])
   const clear = async (rule?: DeviceRuleView) => {
-    const answer = (await page.act('people.clearRules', {
+    const answer = (await page.act('deviceAccess.clearRules', {
       ...(node ? { node } : {}),
-      person,
+      device,
       ...(rule ? { threadId: rule.threadId, ruleId: rule.rule.id } : {})
     })) as DeviceRulesCleared | undefined
     if (answer?.rules) setActivity((held) => held && { ...held, rules: answer.rules })
@@ -113,7 +112,6 @@ export function Activity({ person, devices }: { person: string; /** How many the
                   </>
                 )}
                 {entry.project?.name && `, project ${entry.project.name}`}
-                {devices > 1 && <span className="dp-muted"> · {entry.device}</span>}
               </span>
             </li>
           ))}
@@ -123,11 +121,9 @@ export function Activity({ person, devices }: { person: string; /** How many the
         <div className="dp-rules">
           <div className="dp-panel-head">
             <b>Runs without asking</b>
-            {mayClear && (
-              <TextButton disabled={page.busy} title="It asks again next time" onClick={() => void clear()}>
-                Clear all
-              </TextButton>
-            )}
+            <TextButton disabled={page.busy} title="It asks again next time" onClick={() => void clear()}>
+              Clear all
+            </TextButton>
           </div>
           {activity.rules.map((rule) => (
             <div key={`${rule.threadId}/${rule.rule.id}`} className="dp-line">
@@ -138,11 +134,9 @@ export function Activity({ person, devices }: { person: string; /** How many the
                   <ThreadName id={rule.threadId} name={rule.threadName} onOpen={show} />
                 </span>
               </span>
-              {mayClear && (
-                <TextButton disabled={page.busy} onClick={() => void clear(rule)}>
-                  Clear
-                </TextButton>
-              )}
+              <TextButton disabled={page.busy} onClick={() => void clear(rule)}>
+                Clear
+              </TextButton>
             </div>
           ))}
         </div>

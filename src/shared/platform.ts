@@ -15,14 +15,14 @@ import type { SourceControlMethod } from './sourceControl'
 import type { BugReportMethod } from './bugReports'
 import type { VoiceLearningMethod } from './voiceLearning'
 import type { RolloutMethod } from './updateRollout'
-import type { PeopleMethod } from './people'
+import type { AccessMethod } from './access'
 
 export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.away' | 'groups.cached' | keyof import('./groups').GroupBotNotesCalls | HostedGroupMethod | WorkflowRunMethod
   | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeListsMethod | SpeechHostMethod | SpeechRemoteMethod
   | BotsPersonalV2Method | BotsElsewhereMethod | (typeof import('./bots/personal/remoteBrowser').REMOTE_THREAD_BROWSER_METHODS)[number] | BotMarkMethod | BotOfferMethod | BotGrantMethod
   | AutomationsMethod
   | RolloutMethod
-  | PeopleMethod
+  | AccessMethod
   | 'devices.read' | 'devices.way'
   | SecretMethod
   | ComputerUseMethod

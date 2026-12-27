@@ -3,7 +3,7 @@ import { ASK_FULL, askForFull, refusedBy, useAskFull, type AskFull } from '../li
 import { openDevice, openSettingsSection } from '../lib/settingsNavigation'
 import { useComposerNotice, type ComposerNoticeProps } from './ComposerNotice'
 
-/** What the composer says went wrong: its line, the computer to update when that one is too old for the action, and the one whose owner refused it. */
+/** What the composer says went wrong: its line, the computer to update when that one is too old for the action, and the one that refused it. */
 export interface ComposerFailure {
   message: string
   update?: string
@@ -19,7 +19,7 @@ export function composerFailure(message: string, error?: unknown): ComposerFailu
 
 /**
  * Why something did not go out, as the composer's notice. When the computer that runs the thread is too
- * old to do the action, it offers to open Devices, where its update steps are; when its owner refused, to ask for Full.
+ * old to do the action, it offers to open Devices, where its update steps are; when that computer refused, to ask for Full.
  */
 export function computerNotice(failure: ComposerFailure, onDismiss?: () => void, full?: AskFull): ComposerNoticeProps {
   const node = failure.refusedBy

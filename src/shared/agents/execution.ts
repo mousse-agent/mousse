@@ -1,4 +1,4 @@
-import type { Starter } from '../accessByPerson'
+import type { Starter } from '../access'
 import type {
   AgentApprovalPolicy,
   AgentBrowserMode,

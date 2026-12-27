@@ -32,7 +32,7 @@ import type { SqliteBridgeAudit } from '../net/store/audit'
  * reaches a server the owner's own programs could reach on its loopback, never its network.
  *
  * **It is terminal access.** A terminal there could reach the same servers (`curl localhost:5173`), so a tunnel follows
- * the rule of a terminal: the device must be paired and connected, hold the pairing's live grant, and its person must have Full there. The same
+ * the rule of a terminal: the device must be paired and connected, hold the pairing's live grant, and have Full there. The same
  * check runs again on every change for every live tunnel (`reconcile`), so a tunnel never outlives the right.
  *
  * **Never this computer's own loopback.** The caller's side opens nothing on its own computer: a refused, failed or
@@ -476,13 +476,6 @@ export class LoopbackTunnels implements SessionTunnelPort {
       ended++
     }
     return ended
-  }
-
-  /** `node` is somebody else's now: the tunnels it has to this computer end, and one that is being opened never opens. */
-  handOver(node: NodeId): void {
-    for (const [id, owner] of this.reserved) if (owner === node) this.cancelled.set(id, 'access_lost')
-    for (const entry of [...this.tunnels.values()])
-      if (entry.role === 'host' && entry.link.peer.node === node) this.finish(entry, 'access_lost', true)
   }
 
   /** Ends every tunnel, both ways. */

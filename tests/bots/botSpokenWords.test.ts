@@ -97,22 +97,21 @@ it('keeps which of the owner\'s messages were said in voice chat, after bots.db 
   const kept = (text: string) => f.store.message(rowOf(text)!.id)
   expect(kept('Said this')).toMatchObject({ spoken: true })
   expect(kept('Typed this')).not.toHaveProperty('spoken')
-  // A device nobody has said is the owner's.
-  await say('A guest said this', 'v3', { from: { node: 'nod_guest' } })
-  expect(kept('A guest said this')).not.toHaveProperty('spoken')
+  await say('Said on the phone', 'v3', { from: { node: 'nod_phone' } })
+  expect(kept('Said on the phone')).toMatchObject({ spoken: true })
 })
 
 describe('words said over a question', () => {
-  it("keep that the owner said them, also once they are read, and never a guest's", async () => {
+  it("keep that they were said, also once they are read", async () => {
     const [question] = await asked()
     await say('Said over it', 'o1')
-    await say('A guest said this over it', 'o2', { from: { node: 'nod_guest' } })
+    await f.bots.service.chatSend({ botId, text: 'Typed over it', clientRequestId: 'o2' })
     const kept = (text: string) => f.store.message(rowOf(text)!.id)!.spoken === true
-    expect([kept('Said over it'), kept('A guest said this over it')]).toEqual([true, false])
+    expect([kept('Said over it'), kept('Typed over it')]).toEqual([true, false])
     await tap(question!, 'Flat B')
     await flush()
     await answer()
-    expect([kept('Said over it'), kept('A guest said this over it')]).toEqual([true, false])
+    expect([kept('Said over it'), kept('Typed over it')]).toEqual([true, false])
   })
 
   it('leave it open and are shown as waiting; after a tap the bot takes the answer first, then the words once', async () => {

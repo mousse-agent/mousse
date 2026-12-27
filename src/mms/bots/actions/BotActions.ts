@@ -552,7 +552,7 @@ export class BotActions {
     return action
   }
   /**
-   * `from`: another device's tap (its node); the result turn is whoever has it's, as a message from it would be
+   * `from`: another device's tap (its node); the result turn comes from there, as a message from it would
    * (`BotEngine.actionResultInTx`). Absent: this computer's window.
    */
   async answer(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: BotOwnerTurn }): Promise<{ status: string }> {

@@ -148,7 +148,7 @@ export function otherComputersBots(options: {
 }
 
 function threadParamsOf(botId: string, message: OtherComputerThreadMessage): Record<string, unknown> {
-  return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId, ...(message.from?.length ? { from: [...message.from] } : {}), ...(message.webhookRooted ? { webhookRooted: message.webhookRooted } : {}) }
+  return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId, ...(message.webhookRooted ? { webhookRooted: message.webhookRooted } : {}) }
 }
 
 function paramsOf(botId: string, message: OtherComputerBotMessage, takesWebhook: boolean, takesReplies = false): Record<string, unknown> {
@@ -233,6 +233,7 @@ async function refusalOf(
       // Refused with no reason: a computer from before bot messages does not list the method; one that does refused
       // this computer's bot access there.
       if (reason === 'unknown' && !(await offers(to.node, method).catch(() => false))) return outdated(to)
+      if (reason === 'started_from') return new OtherComputerBotRefusal('stays_here', `${error.message} Nothing was sent.`)
       return new OtherComputerBotRefusal('bots_off_there', `${to.computer} doesn't let this computer reach its bots, so ${to.name} can't get your message. Nothing was sent: tell your owner instead.`)
     case 'stream_unknown':
       return new OtherComputerBotRefusal('bot_not_shared', `${to.name} is gone from ${to.computer}, or no longer shared with this computer. Nothing was sent.`)

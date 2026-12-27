@@ -4,7 +4,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
-import { give } from '../access/people'
+import { give } from '../access/modes'
 import { linkState } from '../../src/shared/netEngine/deviceState'
 import type { HeardAccess } from '../../src/mms/netEngine/accessHeard'
 import type { Channel } from '../../src/mms/netEngine/session/transport'
@@ -36,12 +36,11 @@ async function oneWay(fabric: Fabric, owner: Computer, caller: Computer) {
 const exchange = (on: Computer, side: 'clients' | 'hosts', node: NodeId) =>
   (on.mms.netEngine.access() as unknown as Record<typeof side, Map<NodeId, { channel: Channel }>>)[side].get(node)?.channel
 
-/** `on` uses nothing of `node` and may ask its owner for any level. */
+/** `on` uses nothing of `node` and may ask for any level there. */
 const mayAsk = (on: Computer, node: NodeId) =>
   expect(device(on, node)?.access.there).toEqual({
     kind: 'level',
     level: 'off',
-    isMe: false,
     raise: ['read', 'full'],
     ask: { state: 'none' }
   })
@@ -99,7 +98,7 @@ describe('both sides know how a pairing ended', () => {
       expect(linkState(device(caller, ownerOnCaller)!).kind).toBe('connected')
       expect(linkState(device(owner, callerOnOwner)!).kind).toBe('connected')
       mayAsk(caller, ownerOnCaller)
-      expect(device(owner, callerOnOwner)?.access.here).toEqual({ level: 'off', change: 'now', person: 'me' })
+      expect(device(owner, callerOnOwner)?.access.here).toEqual({ level: 'off', change: 'now' })
     })
     expect(device(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
     // Its helper no longer holds a peer it would dial.
@@ -115,11 +114,11 @@ describe('both sides know how a pairing ended', () => {
     leavesUnused(owner, callerOnOwner)
     await eventually(() => expect(stored(caller, ownerOnCaller)?.inUnused).toBe(true))
     // Said once it lasts: a computer just let in is about to use this one.
-    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'full', change: 'now', person: 'me' })
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'full', change: 'now' })
     // Its access here is kept, and the missing connection is nothing wrong, however long it lasts.
     expect(stored(caller, ownerOnCaller)?.grant).not.toBe('')
     await sleep(600)
-    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'full', change: 'now', person: 'me', unused: true })
+    expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'full', change: 'now', unused: true })
     expect(device(caller, ownerOnCaller)?.unreachable).toBeUndefined()
     expect(linkState(device(caller, ownerOnCaller)!).kind).toBe('connected')
     await fabric.restartEngine(caller)
@@ -141,7 +140,7 @@ describe('both sides know how a pairing ended', () => {
       expect(device(owner, callerOnOwner)?.direction).toBeUndefined()
       expect(device(owner, callerOnOwner)?.access.there).toMatchObject({ level: 'full', ask: { state: 'none' } })
       expect(stored(caller, ownerOnCaller)?.inUnused).toBeUndefined()
-      expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'full', change: 'now', person: 'me' })
+      expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'full', change: 'now' })
     })
     expect(caller.mms.netEngine.status().accessAsks).toBeUndefined()
   }, 60_000)

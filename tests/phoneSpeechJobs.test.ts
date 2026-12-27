@@ -326,7 +326,7 @@ describe('phone speech jobs', () => {
       const whisper: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' }
       fake.deps.setDictationSelection(whisper)
       expect(await runPhoneSpeechJob(job('listen', 'dictation', { mimeType: 'audio/webm' }), fake.deps, io().io)).toEqual({ ok: true, text: 'online' })
-      expect(listen).toHaveBeenCalledWith(whisper, 'audio/webm', expect.any(Function), false)
+      expect(listen).toHaveBeenCalledWith(whisper, 'audio/webm', expect.any(Function))
     })
   })
 
@@ -395,13 +395,6 @@ describe('phone speech jobs', () => {
       expect(fake.route.listen).toHaveBeenCalledWith(MAC, { mimeType: 'audio/webm' }, expect.any(Function))
       expect(sent).toEqual([{ type: 'words', settled: 'on', open: ' the' }])
       expect(fake.listen).not.toHaveBeenCalled()
-    })
-
-    it('says that the recording may not be sent again when that computer says so', async () => {
-      const fake = routed()
-      const error = Object.assign(new Error('Has changed'), { code: 'failed', stopped: true })
-      fake.route.listen.mockImplementation(() => ({ ...hears(''), add: () => undefined, finish: async () => { throw error } }))
-      expect(await runPhoneSpeechJob(fromPhone(job('listen', 'dictation', { mimeType: 'audio/webm' })), fake.deps, io().io)).toEqual({ ok: false, code: 'failed', error: 'Has changed', stopped: true })
     })
 
     it("stops the reading there once the phone stops listening", async () => {

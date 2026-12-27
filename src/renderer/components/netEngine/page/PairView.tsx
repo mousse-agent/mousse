@@ -1,6 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import type { SshRecordView } from '../../../../shared/net/local'
-import type { PersonRow } from '../../../../shared/people'
+import type { AccessRow } from '../../../../shared/access'
 import { Between, type BetweenBox } from './Between'
 import type { DeviceView } from './deviceView'
 import { HereCard } from './HereCard'
@@ -20,7 +20,7 @@ export const Duo = ({ ways, stale, children }: { ways: number; stale?: boolean; 
 /** A computer and one of its devices, face to face: what the computer may do there, and how they connect between them. */
 export function PairView({
   view,
-  person,
+  row,
   update,
   record,
   removing,
@@ -30,8 +30,8 @@ export function PairView({
   stale
 }: {
   view: DeviceView
-  /** Whose it is, once that is said. */
-  person?: PersonRow
+  /** What it may do here, once that was read. */
+  row?: AccessRow
   update?: DeviceUpdate
   /** Mousse set it up over SSH. */
   record?: SshRecordView
@@ -58,7 +58,7 @@ export function PairView({
   return (
     <>
       <Duo ways={view.ways.length} stale={stale}>
-        <HereCard view={view} person={person} />
+        <HereCard view={view} row={row} />
         <Between
           key={node}
           view={view}
@@ -69,7 +69,6 @@ export function PairView({
         />
         <ThereCard
           view={view}
-          person={person}
           box={box === 'details' || box === 'remove' ? box : undefined}
           onBox={open}
           update={update?.button}

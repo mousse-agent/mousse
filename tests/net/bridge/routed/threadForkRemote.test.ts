@@ -126,7 +126,7 @@ describe('thread_fork of a thread on another computer (#2202)', () => {
 
   it('a private caller is refused, and nothing is asked', async () => {
     const source = await personThread()
-    const calls = vi.spyOn(portOf(), 'call')
+    const calls = t.watchCalls()
     const { tool } = await caller({ localOnly: true })
     expect((await tool('thread_fork', forkArgs(source.id, 'fork-private'))).body).toMatchObject({ code: 'private_thread' })
     expect(calls).not.toHaveBeenCalled()
@@ -136,7 +136,7 @@ describe('thread_fork of a thread on another computer (#2202)', () => {
     const { tool } = await caller()
     const source = await personThread()
     vi.spyOn(t.client(), 'versions').mockResolvedValue(undefined)
-    const calls = vi.spyOn(portOf(), 'call')
+    const calls = t.watchCalls()
     const before = ownerThreads()
     const out = await tool('thread_fork', forkArgs(source.id, 'fork-unknown'))
     expect(out).toMatchObject({ isError: true, body: { code: 'computer_version_unknown', computer: nameOf() } })
