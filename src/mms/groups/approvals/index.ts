@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ApprovalCard, GroupPermissionCalls } from '../../../shared/groupPermissions'
 import { emptyAnswer, prepareAnswer, visible, type Answer } from './answer'
 import {
-  card, DAY, digest, fail, OwnerStream,
+  card, consentDigest, DAY, digest, fail, OwnerStream,
   type ApprovalPorts, type Delivery, type DraftContext, type OwnerRecord, type Selection
 } from './ownerStream'
 
@@ -189,7 +189,7 @@ export class GroupApprovals {
     const answer = changed.some(change => change !== 'readers')
       ? row.pending ? emptyAnswer('failed') : await this.draft(c, row.selection)
       : row.answer
-    return this.stream.write({ ...ended, ...proposal(c, answer), changed, issued: undefined, until: undefined })
+    return this.stream.write({ ...ended, ...proposal(c, answer), changed, issued: undefined, until: undefined, consent: undefined })
   }
 
   private async queue(row: OwnerRecord, today = false) {
@@ -197,7 +197,10 @@ export class GroupApprovals {
     if (issued >= row.context.started + DAY) fail('expired')
     if (today && !row.context.canToday) fail('approval_void')
     const until = today ? Math.min(new Date(issued).setHours(24, 0, 0, 0), issued + DAY, row.context.started + DAY) : undefined
-    const next = await this.stream.write({ ...row, state: 'sending', issued, until, pending: { id: randomUUID() } })
+    const approved = { ...row, issued, until }
+    const next = await this.stream.write({
+      ...approved, state: 'sending', consent: consentDigest(approved), pending: { id: randomUUID() }
+    })
     return this.deliver(next)
   }
 

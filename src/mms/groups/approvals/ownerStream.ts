@@ -28,6 +28,8 @@ export type OwnerRecord = {
   approvalId: string
   state: ApprovalCard['state']
   changed?: ApprovalCard['changed']
+  /** Commitment recorded at the press, preserved across delivery updates and repeats. */
+  consent?: string
   issued?: number
   until?: number
   sentAs?: string
@@ -81,6 +83,28 @@ export function digest(value: unknown): string {
   return sha256Hex(canonicalJson(value))
 }
 
+function cardDigest({ approvalId, context, answer, selection }: OwnerRecord): string {
+  return digest({ approvalId, context, answer, selection, expires: context.started + DAY })
+}
+
+export function consentDigest(row: OwnerRecord): string {
+  return digest({ card: cardDigest(row), issued: row.issued, until: row.until })
+}
+
+// The signed stream authenticates the writer and order. Separately, make sure a
+// projection or outbox update didn't replace any part of the signed consent.
+function checkConsent(row: OwnerRecord) {
+  if (!row.pending && row.state !== 'today' && row.state !== 'sending') return
+  if (row.consent !== consentDigest(row) || row.answer.nothing || row.context.release === 'others_source' ||
+    row.issued === undefined || !Number.isSafeInteger(row.issued) || row.issued < row.context.started ||
+    row.issued > row.at || row.issued >= row.context.started + DAY ||
+    (row.until !== undefined && (!row.context.canToday || !Number.isSafeInteger(row.until) ||
+      row.until <= row.issued || row.until > row.context.started + DAY)) ||
+    (row.state === 'sending' && (!row.pending?.id || row.sentAs || row.pending.repeat)) ||
+    (row.state === 'today' && (!row.sentAs || !row.until || (row.pending && !row.pending.repeat))) ||
+    (row.pending && row.state !== 'sending' && row.state !== 'today')) fail()
+}
+
 export function card(row: OwnerRecord): ApprovalCard {
   const { context, answer, approvalId, changed, state, sentAs, until } = row
   const { groupId, channelId, conversationId, botId, askerId, askerName, messageId, question, audience } = context
@@ -89,7 +113,7 @@ export function card(row: OwnerRecord): ApprovalCard {
     groupId, channelId, conversationId, botId, askerId, askerName, messageId, question, audience,
     approvalId, state, changed, expires, sentAs, until, canToday: context.canToday && state === 'open',
     text: answer.text, files: answer.files.map(describeFile), nothing: answer.nothing,
-    digest: digest({ approvalId, context, answer, expires })
+    digest: cardDigest(row)
   })
 }
 
@@ -101,6 +125,7 @@ export class OwnerStream {
     const ids = new Set<string>()
     for (const row of rows) {
       if (row.context.ownerId !== this.ports.ownerId || ids.has(row.context.requestId)) fail()
+      checkConsent(row)
       ids.add(row.context.requestId)
       this.time(row)
     }
@@ -116,6 +141,7 @@ export class OwnerStream {
   async write(row: OwnerRecord): Promise<OwnerRecord> {
     const next = { ...row, revision: row.revision + 1, at: this.time(row) }
     if (next.context.ownerId !== this.ports.ownerId) fail()
+    checkConsent(next)
     if (!await this.ports.stream.append(structuredClone(next))) fail('stale_revision')
     return next
   }

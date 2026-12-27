@@ -238,3 +238,73 @@ describe('Allow for Today', () => {
     expect(sent.size).toBe(2)
   })
 })
+
+it.each(['text', 'file', 'deadline'])('does not publish a changed %s read back after a restart', async field => {
+  const { open, service, restart, ports, sent } = setup()
+  const tap = await open()
+  const lookup = ports.lookup
+  ports.lookup = async () => 'unknown'
+  await expect(service.decide({ ...tap, decision: 'today' })).rejects.toMatchObject({ code: 'cannot_check' })
+  const load = ports.stream.load
+  ports.stream.load = async () => {
+    const rows = await load()
+    if (field === 'text') rows[0].answer.text = 'different'
+    if (field === 'file') rows[0].answer.files[0].base64 = Buffer.from('swap').toString('base64')
+    if (field === 'deadline') rows[0].until! += 1
+    return rows
+  }
+  ports.lookup = lookup
+  await expect(restart().recover()).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(sent.size).toBe(0)
+})
+
+it('leaves an uncertain publication queued while resolving independent receipts', async () => {
+  const { open, service, restart, ports, context, sent } = setup()
+  const publish = ports.publish
+  ports.publish = async () => 'stale'
+  for (const id of ['first', 'second']) {
+    context.requestId = id
+    const tap = await open()
+    await expect(service.decide({ ...tap, opId: id, decision: 'once' })).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+  const rows = await ports.stream.load()
+  const lookup = ports.lookup
+  ports.current = async id => ({ ...context, requestId: id })
+  ports.lookup = async id => id === rows[0].pending?.id ? 'unknown' : lookup(id)
+  ports.publish = publish
+  await expect(restart().recover()).rejects.toMatchObject({ code: 'cannot_check' })
+  expect([...sent.keys()]).toEqual([rows[1].pending?.id])
+  ports.lookup = lookup
+  await restart().recover()
+  expect([...sent.keys()]).toEqual([rows[1].pending?.id, rows[0].pending?.id])
+})
+
+it('rejects an owner-only shortcut in a channel and sends directly only in a solo private conversation', async () => {
+  const { open, service, context, sent } = setup()
+  context.release = 'owner_only'
+  context.stays = ['s1']
+  context.askerId = context.askerName = 'Sam'
+  context.audience.readers = [context.audience.readers[1]]
+  context.conversationId = undefined
+  await expect(open()).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(sent.size).toBe(0)
+  context.conversationId = 'private'
+  await open()
+  expect(sent.size).toBe(1)
+  expect((await service.list()).cards).toEqual([])
+  expect([...sent.values()][0].mark).toEqual({})
+})
+
+it('does not use an owner tap to release another source, even on an edited card', async () => {
+  const { open, service, context, ports, sent } = setup()
+  context.release = 'others_source'
+  const tap = await open()
+  await expect(service.decide({ ...tap, decision: 'once' })).rejects.toMatchObject({ code: 'approval_void' })
+  await expect(service.revise({ ...tap, text: 'mine' })).rejects.toMatchObject({ code: 'approval_void' })
+  ports.current = async (_, selection) => selection.withoutOthersSource
+    ? { ...context, release: 'approval', sourceVersion: 'without' } : context
+  const next = await service.methods['groups.approvals.revise']({ ...tap, withoutOthersSource: true })
+  expect(next.state).toBe('open')
+  await service.decide({ approvalId: next.approvalId, digest: next.digest, decision: 'once', opId: 'new' })
+  expect([...sent.values()].map(d => d.context.sourceVersion)).toEqual(['without'])
+})
