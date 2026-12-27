@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { isKeyName } from '../../shared/automationKeys'
 import { SECRET_DAY_MS, type SecretEntryView, type SecretKeep } from '../../shared/secretRequests'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { ensurePrivateDirectory } from '../data/privateAcl'
+import { ensurePrivateDirectory, readPrivateFile } from '../data/privateAcl'
 import { createProfileSecretAdapter, deleteProfileSecret, listProfileKeyNames, writeProfileSecret } from '../profiles/secrets'
 import { secretMasker, type SecretMasker } from './secretMasking'
 
@@ -175,7 +175,7 @@ export class SecretVault {
     if (!this.bindingFor(name)) return
     // listProfileKeyNames deliberately hides read failures. Authority removal needs proof of absence instead.
     let entries: unknown
-    try { entries = JSON.parse(readFileSync(join(this.options.profileRoot, 'secrets/refs.json'), 'utf8')) }
+    try { entries = JSON.parse(readPrivateFile(join(this.options.profileRoot, 'secrets/refs.json'))) }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('The secret store could not be read. Nothing was stored.')
     }
@@ -392,7 +392,7 @@ export class SecretVault {
 
   private readShown(): Record<string, string[]> {
     try {
-      const parsed: unknown = JSON.parse(readFileSync(this.shownPath, 'utf8'))
+      const parsed: unknown = JSON.parse(readPrivateFile(this.shownPath))
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
       const out: Record<string, string[]> = {}
       for (const [threadId, names] of Object.entries(parsed)) if (Array.isArray(names)) out[threadId] = names.filter(isKeyName)
@@ -614,7 +614,7 @@ export class SecretVault {
   private readMeta(): MetaFile {
     if (!existsSync(this.metaPath)) return {}
     try {
-      const parsed = JSON.parse(readFileSync(this.metaPath, 'utf8')) as unknown
+      const parsed = JSON.parse(readPrivateFile(this.metaPath)) as unknown
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
       const out: MetaFile = {}
       for (const [name, raw] of Object.entries(parsed as Record<string, unknown>)) {
@@ -652,7 +652,7 @@ export class SecretVault {
 function strictSecretFile(path: string): Record<string, unknown> {
   let text: string
   try {
-    text = readFileSync(path, 'utf8')
+    text = readPrivateFile(path)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
     throw new Error('The secret store could not be read.')

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { isKeyName } from '../../shared/automationKeys'
 import { secretValueProblem } from '../../shared/secretRequests'
@@ -14,7 +14,7 @@ import {
   type SecretShareView
 } from '../../shared/secform'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { ensurePrivateDirectory } from '../data/privateAcl'
+import { ensurePrivateDirectory, readPrivateFile } from '../data/privateAcl'
 import { SecretRequestError } from './SecretRequests'
 import type { SecretVault } from './SecretVault'
 
@@ -235,7 +235,7 @@ export class SecretShares extends EventEmitter {
   private read(): Record<string, ShareRecord> {
     if (!existsSync(this.path)) return {}
     try {
-      const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as unknown
+      const parsed = JSON.parse(readPrivateFile(this.path)) as unknown
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
       const out: Record<string, ShareRecord> = {}
       for (const [shareId, raw] of Object.entries(parsed as Record<string, unknown>)) {

@@ -1,5 +1,5 @@
 import { SecretBindings } from '../secrets/SecretBindings'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   resolveEnvValue,
@@ -7,7 +7,7 @@ import {
 } from '../integrations/secrets'
 import { isKeyName } from '../../shared/automationKeys'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { ensurePrivateDirectory } from '../data/privateAcl'
+import { ensurePrivateDirectory, readPrivateFile } from '../data/privateAcl'
 
 /**
  * Profile-scoped secret resolver. New profiles never read arbitrary process.env.
@@ -25,7 +25,7 @@ export function createProfileSecretAdapter(options: {
   const readFileSecrets = (): Record<string, string> => {
     if (!existsSync(filePath)) return {}
     try {
-      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+      const parsed = JSON.parse(readPrivateFile(filePath)) as unknown
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
       const out: Record<string, string> = Object.create(null)
       for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
@@ -67,7 +67,7 @@ export function listProfileKeyNames(profileRoot: string): string[] {
   const filePath = join(profileRoot, 'secrets', 'refs.json')
   if (!existsSync(filePath)) return []
   try {
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+    const parsed = JSON.parse(readPrivateFile(filePath)) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
     return Object.entries(parsed as Record<string, unknown>).filter(([name, value]) => isKeyName(name) && typeof value === 'string' && value.length > 0).map(([name]) => name).sort()
   } catch {
@@ -79,7 +79,7 @@ export function listProfileKeyNames(profileRoot: string): string[] {
 function readSecretStoreForWrite(filePath: string): Record<string, string> {
   if (!existsSync(filePath)) return {}
   try {
-    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'))
+    const parsed: unknown = JSON.parse(readPrivateFile(filePath))
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
     return parsed as Record<string, string>
   } catch {

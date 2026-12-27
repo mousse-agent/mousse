@@ -1,10 +1,10 @@
-import { lstatSync, readFileSync, rmSync } from 'node:fs'
+import { lstatSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveSecretBinding } from './secretBinding'
 import { isKeyName } from '../../shared/automationKeys'
 import { SECRET_SERVICES, type SecretBinding } from '../../shared/secretServices'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { ensurePrivateDirectory } from '../data/privateAcl'
+import { ensurePrivateDirectory, readPrivateFile } from '../data/privateAcl'
 
 /** Truthy authority with no usable destination: a lost or malformed record never becomes an unbound key. */
 export const UNAVAILABLE_BINDING: SecretBinding = { origin: 'https://unavailable.invalid', service: 'an unavailable service', header: '', format: '' }
@@ -39,7 +39,7 @@ export class SecretBindings {
       const stat = lstatSync(this.path)
       signature = `${stat.dev}:${stat.ino}:${stat.ctimeMs}:${stat.mtimeMs}:${stat.size}`
       if (signature === this.signature) return this.entries
-      const parsed: unknown = JSON.parse(readFileSync(this.path, 'utf8'))
+      const parsed: unknown = JSON.parse(readPrivateFile(this.path))
       this.readable = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
       this.entries = this.readable ? parsed as Record<string, unknown> : Object.create(null)
     } catch (error) {
