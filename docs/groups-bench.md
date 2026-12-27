@@ -45,7 +45,7 @@ Once, and again whenever an app or a pin changed. A run refuses builds that chan
 You need:
 
 - Linux on x86-64 with KVM (`/dev/kvm`), `openssl`, `setpriv` (util-linux) and Rust.
-- An Android SDK with platform tools, the emulator, build tools, an NDK, a platform and one x86-64 virtual device (AVD). Set `ANDROID_HOME` if it is not in `~/Android/Sdk`. The bench was made with Android 15.
+- An Android SDK with platform tools 37 or newer, the emulator, build tools, an NDK, a platform and one x86-64 virtual device (AVD). Set `ANDROID_HOME` if it is not in `~/Android/Sdk`. The bench was made with Android 15.
 - JDK 21, named by `JAVA_HOME`, and its debug key in `~/.android/debug.keystore`. Any Android debug build makes that key.
 - A checkout of [mousse-client](https://github.com/mousse-agent/mousse-client) with the same Spaces and Net pins as this one.
 - 20 GB free where this checkout and your home folder are, and 8 GB in the temporary folder. `prepare` and `run` both check.
@@ -82,14 +82,16 @@ If no check notices the fault, the run fails and says that.
 
 Every run has its own temporary folder, server, keys, ports, Mousse home and emulator. Your own Mousse, its profiles and other emulators are not touched. The desktop app runs without a display.
 
-- **The emulator** starts read-only, so nothing is written to your AVD. adb knows an emulator only by its port, which another one may take later. So before every command the bench checks that its own emulator still runs, that this very process is what listens on the port, and that it answers with the run's name. If not, no command goes out: nothing is installed, tapped, photographed or stopped. The command then goes to adb's connection to that emulator, not to its name, so another one that takes the port at that very moment gets nothing either. If adb loses the connection, the run fails.
+- **The emulator** starts read-only, so nothing is written to your AVD.
+- **Commands to it** (installing, tapping, taking pictures) go through an adb server of the run's own, on a socket in the run's folder. That server looks for no device on USB, in the network or among other emulators. It knows only the one emulator the bench tells it of, after checking that the bench's own child is what listens on that port and that it answers with the run's name. The connection is never made again to anything else. So a command that is already on its way reaches this emulator or nothing, also when everybody's adb server starts anew and numbers its devices again, when the run's own ends, or when another emulator takes the port. The same check runs before every command, and a lost connection fails the run.
+- **Everybody's adb server** (port 5037) is only asked which emulators run, to count them. The bench's emulator is listed there like any other, so other tools can count it, and could also use it.
 - **At most three emulators** run, everyone's counted. Benches that start together take turns to count and start. If another tool starts one at the same moment, the bench ends its own again.
 - **The desktop app's service** is started by the bench, with the program and entry the app itself would use, and the app is told to use a running one (`MOUSSE_DEV_MANAGED_DAEMON`). The app would start it detached, and one cut off while it starts could not be found again.
 - **The window** takes the bench's clicks and keys over a pipe between the two processes. No debugging port is opened that something else on this computer could use.
 - **The builds** cannot be prepared while a run of this checkout uses them, and a run does not start while they are being prepared: the second ends with status 2. Several runs may share them. Other checkouts are not affected.
 - **At the end**, also after a failure, Ctrl+C or 12 minutes, the run first stops its own work, so nothing more is installed or started. Then it ends the programs it started, each as its own child with the helpers in its process group. It never looks for programs by name or folder, so a shell or log viewer you have open there stays. Every part has a time limit. If something does not end, the run fails, the report names it, and the folder stays for you to look at.
 
-If the bench itself is killed (`kill -9`), the server, the app with its service and the emulator end with it, but its folder `groups-bench-<run>-…` stays in the temporary folder with the emulator's throwaway layer (some hundred MB).
+If the bench itself is killed (`kill -9`), the server, the app with its service, the emulator and the run's adb server end with it, but its folder `groups-bench-<run>-…` stays in the temporary folder with the emulator's throwaway layer (some hundred MB).
 
 ## What it does not show
 

@@ -2,7 +2,7 @@
 // Android's accessibility tree says is on screen out.
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { Failed, listens, Missing, own, plainEnv, portFree, run, sleep, turn, until } from './lib.mjs'
+import { announce, Failed, listens, Missing, own, plainEnv, portFree, run, sleep, turn, until } from './lib.mjs'
 
 const APP = 'com.ryspa.mousse.client'
 const KEYS = 'com.ryspa.mousse.benchkeys'
@@ -52,60 +52,84 @@ export class Phone {
   /** `tools`: what reaches the computer around it; the tests give their own. */
   constructor({ sdk, avd, run: id, home, log, tools }) {
     Object.assign(this, { sdk, avd, log, id: 'groups-bench-' + id })
-    this.tools = { run, own, listens, portFree, turn: () => turn('mousse-groups-bench-emulator', 120_000), every: 1000, ...tools }
+    this.tools = { run, own, listens, portFree, announce, turn: () => turn('mousse-groups-bench-emulator', 120_000), every: 1000, ...tools }
     this.adbPath = join(sdk, 'platform-tools/adb')
     this.env = { ...plainEnv(), HOME: process.env.HOME, ANDROID_SDK_ROOT: sdk, ANDROID_HOME: sdk }
     // Its throwaway layers go to ANDROID_TMP. Without it they are in a folder of /tmp that emulators share, where those of
     // a killed one stay.
     this.emulatorEnv = { ...this.env, TMPDIR: home, ANDROID_TMP: home }
+    // The run's own adb server. It looks for no device by itself, on USB, among the emulators or in the network, so it
+    // knows only the one it is told of. adb starts a server anew when one has ended: that one then knows none.
+    this.socket = join(home, 'adb.sock')
+    this.private = ['-L', 'localfilesystem:' + this.socket]
+    this.privateEnv = { ...this.env, TMPDIR: home, ADB_USB: '0', ADB_EMU: '0', ADB_MDNS: '0' }
   }
 
   /**
-   * adb's connection (transport) to the emulator behind this name, once that is known to be the one this run started.
-   * The name is only a port, which the next emulator may take. So this run's own child must still run, must itself be
-   * what listens there, and must answer with this run's name, before every single command.
+   * Throws unless the emulator on this run's port is the one it started: its own child must still run, must itself be
+   * what listens there, and must answer with this run's name.
    */
-  async mine(serial) {
+  async mine() {
     const { child, running } = this.process
-    const port = Number(serial.slice(9))
+    const port = Number(this.serial.slice(9))
     if (!running()) throw new Failed("this run's emulator has ended")
     if (!this.tools.listens(child.pid, [port, port + 1])) throw new Error(`this run's emulator does not listen on port ${port}`)
-    const transport = (await this.listed()).get(serial)
-    if (!transport) throw new Error(`adb does not list ${serial}`)
-    const id = (await this.tools.run(this.adbPath, ['-s', serial, 'emu', 'avd', 'id'], { env: this.env, timeout: 5000 })).split('\n')[0].trim()
-    if (id !== this.id) throw new Failed(`${serial} is not this run's emulator`)
+    const id = (await this.tools.run(this.adbPath, ['-s', this.serial, 'emu', 'avd', 'id'], { env: this.env, timeout: 5000 })).split('\n')[0].trim()
+    if (id !== this.id) throw new Failed(`${this.serial} is not this run's emulator`)
     if (!running()) throw new Failed("this run's emulator has ended")
-    return transport
   }
 
   /**
-   * One command on this run's own emulator, and on no other. It goes to the connection, not to the name: adb gives a
-   * successor under the same name another connection, so one that comes between the check and the command gets nothing.
+   * One command on this run's own emulator, and on no other. What binds it is not the check before it but where it goes:
+   * to one connection of the run's own adb server, which that server made to the run's own child (`connectAdb`) and never
+   * makes again to anything else. Without that server or that connection the command reaches nothing.
    */
   async adb(args, options) {
     if (!this.transport) throw new Error('this run has no emulator')
-    if ((await this.mine(this.serial)) !== this.transport) throw new Failed("adb lost its connection to this run's emulator")
-    return this.tools.run(this.adbPath, ['-t', this.transport, ...args], { env: this.env, ...options })
+    await this.mine()
+    return this.tools.run(this.adbPath, [...this.private, '-t', this.transport, ...args], { env: this.privateEnv, ...options })
   }
   shell(command, options) {
     return this.adb(['shell', command], options)
   }
 
-  /** Every emulator adb knows, with its connection's number. */
+  /** Every emulator that everybody's adb server knows, to count them. Nothing is ever asked of one through it. */
   async listed() {
-    const rows = await this.tools.run(this.adbPath, ['devices', '-l'], { env: this.env })
-    return new Map([...rows.matchAll(/^(emulator-\d+)\s.*?(?:transport_id:(\d+))?$/gm)].map(([, serial, transport]) => [serial, transport]))
+    return (await this.tools.run(this.adbPath, ['devices'], { env: this.env })).match(/^emulator-\d+/gm) ?? []
+  }
+
+  /** The number of the only connection the run's own adb server has, once there is one. */
+  async connection() {
+    if (!this.server.running()) throw new Failed("this run's adb has ended")
+    const rows = (await this.tools.run(this.adbPath, [...this.private, 'devices', '-l'], { env: this.privateEnv })).trim().split('\n').slice(1)
+    if (rows.length > 1 || rows.some((row) => !row.startsWith(this.serial + ' '))) throw new Failed("this run's adb knows a device that is not its own")
+    return /transport_id:(\d+)$/.exec(rows[0] ?? '')?.[1]
   }
 
   /**
-   * Starts the emulator and gives its name in adb, which nothing may use before `mine` agreed. One bench at a time, until
-   * adb lists the new one: two that count at the same moment would both find room for the last.
+   * Starts the run's own adb server and tells it of the emulator. That the run's own child listens there, before and
+   * after, says who took the connection.
+   */
+  async connectAdb() {
+    this.server = this.tools.own(this.adbPath, [...this.private, 'server', 'nodaemon'], { env: this.privateEnv, log: this.log })
+    await until("this run's adb takes its emulator", 60_000, async () => {
+      if (!this.server.running()) throw new Failed("this run's adb has ended")
+      await this.mine()
+      await this.tools.announce(this.socket, Number(this.serial.slice(9)) + 1)
+      await this.mine()
+      return true
+    }, this.tools.every)
+  }
+
+  /**
+   * Starts the emulator and gives its name in adb. One bench at a time, until everybody's adb lists the new one: two that
+   * count at the same moment would both find room for the last.
    */
   async launch() {
     const done = await this.tools.turn()
     try {
       const others = await this.listed()
-      if (others.size >= MOST) throw new Missing(`${others.size} emulators already run on this computer; at most ${MOST} may. Wait for one to end`)
+      if (others.length >= MOST) throw new Missing(`${others.length} emulators already run on this computer; at most ${MOST} may. Wait for one to end`)
       const serial = await this.freeSerial(others)
       this.process = this.tools.own(
         join(this.sdk, 'emulator/emulator'),
@@ -117,10 +141,10 @@ export class Phone {
       const now = await until('adb lists the emulator', 90_000, async () => {
         if (!this.process.running()) throw new Failed('the emulator ended while starting')
         const all = await this.listed()
-        return all.has(serial) ? all : undefined
+        return all.includes(serial) ? all : undefined
       }, this.tools.every)
       // Something other than a bench started one meanwhile. This run's own makes room.
-      if (now.size > MOST) throw new Missing(`${now.size} emulators run on this computer; at most ${MOST} may. Wait for one to end`)
+      if (now.length > MOST) throw new Missing(`${now.length} emulators run on this computer; at most ${MOST} may. Wait for one to end`)
       return serial
     } finally {
       await done()
@@ -129,18 +153,15 @@ export class Phone {
 
   async freeSerial(taken) {
     for (let port = 5600; port < 5680; port += 2)
-      if (!taken.has('emulator-' + port) && (await this.tools.portFree(port)) && (await this.tools.portFree(port + 1))) return 'emulator-' + port
+      if (!taken.includes('emulator-' + port) && (await this.tools.portFree(port)) && (await this.tools.portFree(port + 1))) return 'emulator-' + port
     throw new Missing('no free port for an emulator')
   }
 
   async start() {
     this.serial = await this.launch()
-    // The connection it has once Android is up is the one every command uses from then on.
-    this.transport = await until('Android starts', 240_000, async () => {
-      const transport = await this.mine(this.serial)
-      const up = await this.tools.run(this.adbPath, ['-t', transport, 'shell', 'getprop sys.boot_completed'], { env: this.env, timeout: 5000 })
-      return up.trim() === '1' ? transport : undefined
-    }, this.tools.every)
+    await this.connectAdb()
+    this.transport = await until("this run's adb lists its emulator", 30_000, () => this.connection(), this.tools.every)
+    await until('Android starts', 240_000, async () => (await this.shell('getprop sys.boot_completed', { timeout: 5000 })).trim() === '1' || undefined, this.tools.every)
     for (const scale of ['window_animation_scale', 'transition_animation_scale', 'animator_duration_scale']) await this.shell(`settings put global ${scale} 0`)
     // A slow computer makes Android's own screens late; its "isn't responding" question must not cover the app.
     await this.shell('settings put global hide_error_dialogs 1; settings put secure show_ime_with_hard_keyboard 0; svc power stayon true; wm dismiss-keyguard')
@@ -229,9 +250,15 @@ export class Phone {
     return log.includes(APP) ? log : ''
   }
 
-  /** Ends the emulator this run started, as its parent and never through adb: a name there may be another's by now. */
+  /** Ends the emulator and the adb server this run started, as their parent. */
   async stop() {
-    await this.process?.stop(20_000)
+    try {
+      await this.process?.stop(20_000)
+    } finally {
+      await this.server?.stop()
+      // A command that came just after its end has made adb start another there. This does nothing when there is none.
+      if (this.server) await this.tools.run(this.adbPath, [...this.private, 'kill-server'], { env: this.privateEnv, timeout: 5000 })
+    }
   }
 }
 

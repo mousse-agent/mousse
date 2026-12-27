@@ -3,7 +3,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile, spawn } from 'node:child_process'
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { connect, createServer } from 'node:net'
 import { promisify } from 'node:util'
 import { groupAlive } from '../../src/mms/bots/supervisor/processScope.ts'
 
@@ -165,6 +165,14 @@ export function listens(pid, ports) {
   )
   return ports.every((port) => open.has(sockets.get(port)))
 }
+
+/** Tells the adb server at `socket` of the emulator whose adb port this is, as an emulator does itself when it starts. */
+export const announce = (socket, port) =>
+  new Promise((resolve, reject) => {
+    const words = `host:emulator:${port}`
+    const server = connect(socket, () => server.end(words.length.toString(16).padStart(4, '0') + words))
+    server.once('error', reject).once('close', resolve).resume()
+  })
 
 /**
  * Waits for its turn among every bench on this computer, and gives what ends the turn. It is a name only one process

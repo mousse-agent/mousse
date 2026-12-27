@@ -33,6 +33,9 @@ async function prerequisites({ avd }) {
   for (const file of ['/dev/kvm', '/usr/bin/openssl', '/usr/bin/setpriv']) if (!existsSync(file)) throw new Missing(`${file} was not found`)
   // For the run's folder, and for the emulator's throwaway layer beside its AVD.
   for (const [path, gigabytes] of [[tmpdir(), 8], [homedir(), 20], [root, 20]]) needSpace(path, gigabytes)
+  // Older ones may not know the settings that keep the run's own adb server to its one emulator.
+  const adb = /^Version (\d+)/m.exec(await call(join(sdk, 'platform-tools/adb'), ['version'], { env: plainEnv() }))?.[1]
+  if (!(adb >= 37)) throw new Missing(`Android platform tools 37 or newer are needed, not ${adb ?? 'an unknown version'}`)
   const avds = (await call(join(sdk, 'emulator/emulator'), ['-list-avds'], { env: { ...plainEnv(), HOME: homedir() } })).split('\n').filter((line) => /^[\w.-]+$/.test(line))
   if (avd ? !avds.includes(avd) : !avds.length) throw new Missing(avd ? `there is no AVD called ${avd}` : 'there is no Android virtual device (AVD) on this computer')
   return { ...builds, sdk, avd: avd ?? avds[0] }

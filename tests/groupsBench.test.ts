@@ -147,27 +147,52 @@ it('keeps keys, secrets and folders of this computer out of the logs', () => {
   expect(log).toBe('opened <run>/mina.key and <home>/.android/x\nkey <long value>\ntoken <long value>\nended: status 0')
 })
 
+type Device = { serial: string; id: string }
+/** An adb server: what it is connected to, by number. A new one counts from 1 again. */
+type Adb = { devices: Map<string, Device>; next: number }
+
 /**
- * A computer with made-up emulators: `adb` as the bench calls it, and a program it can start. adb finds an emulator by
- * its name (`-s`) or by its connection (`-t`), which no two ever share. Every command is in `asked` (only the question
- * for an emulator's name is in `named`), one that reached somebody else's in `strayed`, every program it ended in
- * `ended`. `before` runs when a command is on its way.
+ * A computer with made-up emulators: `adb` as the bench calls it, and programs it can start. `shared` is the adb server
+ * everybody uses. A run may have its own at a socket (`-L`), which like the real one knows only what it is told of while
+ * it is kept from looking around, and which adb starts anew when it has ended. Every command that reached a device is in
+ * `asked` (only the question for an emulator's name is in `named`), one that reached somebody else's in `strayed`,
+ * every program the bench ended in `ended`. `before` runs when a command is on its way.
  */
 function computer({ others = 0, listedAfter = 0, booted = true, owned = true, id = (own: string) => own } = {}) {
-  let connections = 0
-  const emulators = new Map<string, { id: string; transport: string }>()
-  const connect = (serial: string, id: string, transport = String(++connections)) => emulators.set(serial, { id, transport })
-  for (let at = 0; at < others; at++) connect('emulator-' + (5554 + at * 2), 'somebody else')
+  /** What is there, by name: the emulator that has the port now. */
+  const devices = new Map<string, Device>()
+  const connect = (adb: Adb, device: Device) => void adb.devices.set(String(adb.next++), device)
+  /** A server that looks around finds everything, somebody else's first. */
+  const adbServer = (looksAround: boolean): Adb => {
+    const adb: Adb = { devices: new Map(), next: 1 }
+    if (looksAround) for (const device of [...devices.values()].sort((a, b) => +mine(a) - +mine(b))) connect(adb, device)
+    return adb
+  }
+  const mine = (device: Device) => device.id.startsWith('groups-bench-')
+  const world = { shared: adbServer(true), privates: new Map<string, Adb>(), before: (_command: string) => {} }
+  /** An emulator comes, in the place of one that had its name, and tells the shared server. */
+  const appear = (serial: string, id: string) => {
+    leave(serial)
+    const device = { serial, id }
+    devices.set(serial, device)
+    connect(world.shared, device)
+  }
+  const leave = (serial: string) => {
+    const device = devices.get(serial)
+    devices.delete(serial)
+    for (const adb of [world.shared, ...world.privates.values()]) for (const [number, one] of adb.devices) if (one === device) adb.devices.delete(number)
+  }
+  for (let at = 0; at < others; at++) appear('emulator-' + (5554 + at * 2), 'somebody else')
   const asked: string[] = []
   const named: string[] = []
   const strayed: string[] = []
   const ended: string[] = []
   const children: { running: boolean; serial: string; own: boolean }[] = []
-  const hooks = { before: (_command: string) => {} }
   let turns = Promise.resolve()
+  const quiet = (env: Record<string, string>) => env.ADB_USB === '0' && env.ADB_EMU === '0' && env.ADB_MDNS === '0'
   const tools = {
     every: 1,
-    portFree: async (port: number) => !emulators.has('emulator-' + port),
+    portFree: async (port: number) => !devices.has('emulator-' + port),
     listens: (pid: number) => children[pid].own,
     async turn() {
       const before = turns
@@ -176,40 +201,69 @@ function computer({ others = 0, listedAfter = 0, booted = true, owned = true, id
       await before
       return async () => done()
     },
-    own(_: string, args: string[]) {
-      const child = { running: true, own: owned, serial: 'emulator-' + args[args.indexOf('-port') + 1] }
+    async announce(socket: string, port: number) {
+      const adb = world.privates.get(socket)
+      const device = devices.get('emulator-' + (port - 1))
+      if (adb && device && ![...adb.devices.values()].includes(device)) connect(adb, device)
+    },
+    own(_: string, args: string[], { env }: { env: Record<string, string> }) {
+      const socket = args[0] === '-L' ? args[1].replace('localfilesystem:', '') : undefined
+      const serial = socket ?? 'emulator-' + args[args.indexOf('-port') + 1]
+      const child = { running: true, own: owned, serial }
       children.push(child)
-      setTimeout(() => connect(child.serial, id(args[args.indexOf('-id') + 1])), listedAfter)
+      const adb = adbServer(!quiet(env))
+      if (socket) world.privates.set(socket, adb)
+      else setTimeout(() => appear(serial, id(args[args.indexOf('-id') + 1])), listedAfter)
       return {
         child: { pid: children.length - 1 },
         running: () => child.running,
         async stop() {
-          ended.push(child.serial)
+          ended.push(socket ? 'its adb' : serial)
           child.running = false
-          emulators.delete(child.serial)
+          if (!socket) leave(serial)
+          // Not one that adb has started there since.
+          else if (world.privates.get(socket) === adb) world.privates.delete(socket)
         }
       }
     },
-    async run(_: string, args: string[]) {
-      if (args[0] === 'devices') return 'List of devices attached\n' + [...emulators].map(([serial, { transport }]) => `${serial}          device product:sdk model:any transport_id:${transport}\n`).join('')
-      const [by, which, ...words] = args
+    async run(_: string, args: string[], { env }: { env: Record<string, string> }) {
+      let rest = args
+      const socket = args[0] === '-L' ? args[1].replace('localfilesystem:', '') : undefined
+      if (socket) rest = args.slice(2)
+      const [by, which, ...words] = rest
       const command = words.join(' ')
-      if (command !== 'emu avd id') hooks.before(command)
-      const reached = [...emulators].find(([serial, { transport }]) => which === (by === '-t' ? transport : serial))?.[1]
-      if (!reached) throw new Error(`adb failed (1): no device '${which}'`)
-      if (command === 'emu avd id') {
-        named.push(which)
-        return `${reached.id}\r\nOK\r\n`
+      if (by === 'kill-server') {
+        world.privates.delete(socket!)
+        return ''
       }
+      if (command === 'emu avd id') {
+        // adb asks the emulator's own port, not a server.
+        named.push(which)
+        return `${devices.get(which)?.id}\r\nOK\r\n`
+      }
+      if (by !== 'devices') world.before(command)
+      if (socket && !world.privates.has(socket)) world.privates.set(socket, adbServer(!quiet(env)))
+      const adb = socket ? world.privates.get(socket)! : world.shared
+      if (by === 'devices') return 'List of devices attached\n' + [...adb.devices].map(([number, { serial }]) => `${serial}          device product:sdk model:any transport_id:${number}\n`).join('')
+      const reached = by === '-t' ? adb.devices.get(which) : [...adb.devices.values()].find(({ serial }) => serial === which)
+      if (!reached) throw new Error(`adb failed (1): no device '${which}'`)
       asked.push(command)
-      if (!reached.id.startsWith('groups-bench-')) strayed.push(command)
+      if (!mine(reached)) strayed.push(command)
       if (command.includes('boot_completed')) return booted ? '1\n' : '\n'
       if (command.startsWith('shell pm list packages')) return 'package:' + command.split(' ').at(-1)
+      if (command.includes('MakeKey')) return 'publicKey=04' + 'ab'.repeat(64)
+      if (command.startsWith('exec-out uiautomator')) return '<node class="android.widget.Button" text="Send" enabled="true" bounds="[0,0][9,9]">'
       return ''
     }
   }
-  const phone = (run = 'a1') => new Phone({ sdk: '/sdk', avd: 'any', run, home: '/nowhere', log: () => {}, tools })
-  return { phone, connect, hooks, asked, named, strayed, ended, children }
+  const phone = (run = 'a1') => new Phone({ sdk: '/sdk', avd: 'any', run, home: '/nowhere/' + run, log: () => {}, tools })
+  return {
+    phone, world, appear, asked, named, strayed, ended, children,
+    /** Everybody's adb server starts anew, and somebody else's device gets the number this run's emulator had. */
+    restartShared: () => (devices.set('a phone', { serial: 'a phone', id: 'somebody else' }), (world.shared = adbServer(true))),
+    /** The run's own adb server ends, and nobody has told the bench yet. */
+    endPrivate: () => world.privates.clear()
+  }
 }
 /** Every kind of command a run gives its phone. */
 const useOf = (phone: Phone) => [() => phone.picture('/nowhere/picture.png'), () => phone.crashes(), () => phone.closeApp(), () => phone.install({ app: 'a.apk', keys: 'k.apk' }), () => phone.disconnect()]
@@ -234,38 +288,64 @@ describe("the run's own emulator", () => {
     await expect(mine.start()).rejects.toThrow(Failed)
     for (const use of useOf(mine)) await expect(use()).rejects.toThrow()
     await mine.stop()
-    expect([world.asked, world.named, world.ended]).toEqual([[], asksName, ['emulator-5600']])
+    expect([world.asked, world.named, world.ended]).toEqual([[], asksName, ['emulator-5600', 'its adb']])
   })
 
   it.each([
-    ['its emulator has crashed and another took the name', (world: ReturnType<typeof computer>) => (world.children[0].running = false)],
-    ['its port belongs to another process', (world: ReturnType<typeof computer>) => (world.children[0].own = false)],
-    ['another emulator answers under the name', (world: ReturnType<typeof computer>) => world.connect('emulator-5600', 'somebody else')],
-    ['adb has made another connection to it', (world: ReturnType<typeof computer>) => world.connect('emulator-5600', 'groups-bench-a1')],
-    ['adb has started anew and gives its number to another', (world: ReturnType<typeof computer>) => (world.connect('emulator-5600', 'groups-bench-a1', '2'), world.connect('emulator-5554', 'somebody else', '1'))]
+    ['its emulator has crashed', (at: ReturnType<typeof computer>) => (at.children[0].running = false)],
+    ['its port belongs to another process', (at: ReturnType<typeof computer>) => (at.children[0].own = false)],
+    ['another emulator answers under the name', (at: ReturnType<typeof computer>) => at.appear('emulator-5600', 'somebody else')],
+    ['its own adb has ended', (at: ReturnType<typeof computer>) => at.endPrivate()]
   ])('gets no command any more once %s', async (_, lose) => {
-    const world = computer()
-    const mine = world.phone()
+    const at = computer()
+    const mine = at.phone()
     await mine.start()
-    const before = world.asked.length
-    lose(world)
+    const before = at.asked.length
+    lose(at)
     for (const use of useOf(mine)) await expect(use()).rejects.toThrow()
     await mine.stop()
-    expect(world.asked.slice(before)).toEqual([])
+    expect(at.asked.slice(before)).toEqual([])
+    expect(at.world.privates.size).toBe(0)
   })
 
-  it.each(['uninstall com.ryspa.mousse.client', 'install a.apk', 'shell am force-stop com.ryspa.mousse.client'])('leaves a successor alone that takes the name just before "%s"', async (command) => {
-    const world = computer()
-    const mine = world.phone()
-    await mine.start()
-    world.hooks.before = (next) => {
-      if (next !== command) return
-      world.children[0].running = false
-      world.connect('emulator-5600', 'somebody else')
+  // The moment that no check before a command can cover: it has been checked and is on its way.
+  const commands: [string, (phone: Phone) => Promise<unknown>][] = [
+    ['uninstall com.ryspa.mousse.client', (phone) => phone.install({ app: 'a.apk', keys: 'k.apk' })],
+    ['install a.apk', (phone) => phone.install({ app: 'a.apk', keys: 'k.apk' })],
+    ['shell settings put global window_animation_scale 0', (phone) => phone.start()],
+    ['shell input tap 4 4', (phone) => phone.tap('Send')],
+    ['shell am force-stop com.ryspa.mousse.client', (phone) => phone.closeApp()],
+    ['exec-out screencap -p', (phone) => phone.picture(join(tmpdir(), 'groups-bench-no-picture', 'x.png'))]
+  ]
+  const moments: [string, boolean, (at: ReturnType<typeof computer>) => void][] = [
+    ["everybody's adb starts anew and gives its number to a phone", true, (at) => at.restartShared()],
+    ['its own adb starts anew', false, (at) => (at.restartShared(), at.endPrivate())],
+    ['its emulator ends and another takes the port', false, (at) => ((at.children[0].running = false), at.appear('emulator-5600', 'somebody else'))]
+  ]
+  it.each(moments.flatMap(([when, arrives, happen]) => commands.map(([command, act]) => ({ command, when, arrives, happen, act }))))('alone can get "$command" when just before it $when', async ({ command, arrives, happen, act }) => {
+    const at = computer()
+    const mine = at.phone()
+    if (!command.includes('settings')) await mine.start()
+    let happened = 0
+    at.world.before = (next) => {
+      if (next === command && !happened++) happen(at)
     }
-    await expect(command.startsWith('shell') ? mine.closeApp() : mine.install({ app: 'a.apk', keys: 'k.apk' })).rejects.toThrow("no device '1'")
-    await expect(mine.closeApp()).rejects.toThrow('has ended')
-    expect(world.strayed).toEqual([])
+    const result = await act(mine).then(() => 'done', (error) => error.message)
+    expect(happened).toBe(1)
+    expect(at.asked.includes(command)).toBe(arrives)
+    if (!arrives) expect(result).toContain("no device '1'")
+    expect(at.strayed).toEqual([])
+    await mine.stop()
+    expect(at.world.privates.size).toBe(0)
+  })
+
+  it('is not used through an adb that knows another device too', async () => {
+    const at = computer({ others: 1 })
+    const mine = at.phone()
+    mine.privateEnv.ADB_EMU = '1'
+    await expect(mine.start()).rejects.toThrow('a device that is not its own')
+    await mine.stop()
+    expect(at.asked).toEqual([])
   })
 
   it('is not started as the fourth, also when two runs start together', async () => {
@@ -273,13 +353,13 @@ describe("the run's own emulator", () => {
     const starts = await Promise.allSettled([world.phone('a1').start(), world.phone('b2').start()])
     expect(starts.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
     expect((starts[1] as PromiseRejectedResult).reason).toBeInstanceOf(Missing)
-    expect(world.children).toHaveLength(1)
+    expect(world.children.filter(({ serial }) => serial.startsWith('emulator-'))).toHaveLength(1)
   })
 
   it('makes room when something else started one meanwhile', async () => {
     const world = computer({ others: 2, listedAfter: 20 })
     const start = world.phone().start()
-    setTimeout(() => world.connect('emulator-5570', 'somebody else'), 5)
+    setTimeout(() => world.appear('emulator-5570', 'somebody else'), 5)
     await expect(start).rejects.toThrow(Missing)
     expect(world.asked).toEqual([])
   })
@@ -330,7 +410,7 @@ describe('a run that is cut short', () => {
       cleanUp: { 'the emulator': () => ((commands = world.asked.length), mine.stop()) }
     })
     await sleep(30)
-    expect([error?.message, trouble, world.ended]).toEqual(['interrupted', [], ['emulator-5600']])
+    expect([error?.message, trouble, world.ended]).toEqual(['interrupted', [], ['emulator-5600', 'its adb']])
     expect(world.asked.filter((command) => !command.includes('boot_completed'))).toEqual([])
     expect(world.asked).toHaveLength(commands)
   })
