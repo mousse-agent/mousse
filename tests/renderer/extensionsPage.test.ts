@@ -101,8 +101,12 @@ function fakeExtensions(installed: ExtensionSummary[]) {
     addRegistry: vi.fn(),
     removeRegistry: vi.fn(),
     connections: vi.fn(async () => connections),
-    setConnection: vi.fn(async (request: { botId?: string; connected?: boolean }) => {
-      connections = { ...connections, bots: connections.bots.map((bot) => bot.botId === request.botId ? { ...bot, connected: Boolean(request.connected) } : bot) }
+    setConnection: vi.fn(async (request: { kind?: string; botId?: string; connected?: boolean; accounts?: string[] | null }) => {
+      const { accounts } = request
+      if (request.kind === 'accounts') connections = request.botId
+        ? { ...connections, bots: connections.bots.map((bot) => (bot.botId === request.botId ? { ...bot, accounts: accounts ?? undefined } : bot)) }
+        : { ...connections, threadAccounts: accounts ?? undefined }
+      else connections = { ...connections, bots: connections.bots.map((bot) => bot.botId === request.botId ? { ...bot, connected: Boolean(request.connected) } : bot) }
       return connections
     }),
     settings: vi.fn(async () => ({ extensionId: 'acme.studio', values: {}, secretsSet: {} })),
@@ -683,6 +687,76 @@ describe('An accounts setting', () => {
     await flush()
     expect(api.startGoogleSignIn).toHaveBeenCalledWith({ extensionId: 'acme.studio', key: 'accounts', attemptId: expect.any(String), email: 'work@example.com' })
     expect(open).toHaveBeenCalledWith('https://accounts.google.com/consent', '_blank', 'noopener,noreferrer')
+  })
+
+  describe('which accounts a bot and threads may use', () => {
+    const EMAILS = ['asha.rao@example.com', 'orders@tinyteashop.example', 'team@tinyteashop.example']
+    const box = (name: string) => host.querySelector<HTMLButtonElement>(`.extension-accounts-choice[aria-label^="${name}: "]`)
+    const option = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent === label)!
+    const ticked = () => [...document.querySelectorAll('[role="menuitemcheckbox"][aria-checked="true"]')].map((item) => item.textContent)
+    const pick = async (label: string) => { await click(option(label)); await flush() }
+    const sent = () => (window as unknown as { mousse: { extensions: ReturnType<typeof fakeExtensions> } }).mousse.extensions.setConnection.mock.calls.map(([request]) => request)
+
+    it('starts at all accounts; ticking limits it, and the last ticked one stays', async () => {
+      await openAccounts(EMAILS.map((email) => row(email)))
+      expect(box('Garden')!.textContent).toBe('All accounts')
+      await click(box('Garden')!)
+      expect([...document.querySelectorAll('[role="menuitemcheckbox"]')].map((item) => item.textContent)).toEqual(['All accounts', ...EMAILS])
+      expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(1)
+      expect(ticked()).toEqual(['All accounts'])
+      await pick('All accounts')
+      expect(sent()).toEqual([])
+
+      await pick(EMAILS[1]!)
+      expect([box('Garden')!.textContent, ticked()]).toEqual([EMAILS[1], [EMAILS[1]]])
+      await pick(EMAILS[1]!)
+      expect(sent()).toHaveLength(1)
+      expect(option(EMAILS[1]!).getAttribute('aria-disabled')).toBe('true')
+
+      await pick(EMAILS[0]!)
+      expect(box('Garden')!.textContent).toBe('2 accounts')
+      await pick('All accounts')
+      expect(box('Garden')!.textContent).toBe('All accounts')
+      expect(sent()).toEqual([[EMAILS[1]], [EMAILS[0], EMAILS[1]], null].map((accounts) => ({ extensionId: 'acme.studio', kind: 'accounts', botId: 'b-garden', accounts })))
+    })
+
+    it('threads have the same choice, and one that was refused goes back', async () => {
+      await openAccounts(EMAILS.map((email) => row(email)))
+      await click(box('Threads')!)
+      await pick(EMAILS[2]!)
+      expect(sent()).toEqual([{ extensionId: 'acme.studio', kind: 'accounts', accounts: [EMAILS[2]] }])
+      ;(window as unknown as { mousse: { extensions: ReturnType<typeof fakeExtensions> } }).mousse.extensions.setConnection.mockRejectedValueOnce(new Error('That account is not connected.'))
+      await pick(EMAILS[0]!)
+      expect(box('Threads')!.textContent).toBe(EMAILS[2])
+      expect(host.querySelector('[role="alert"]')!.textContent).toContain('not connected')
+    })
+
+    it('is there only when there is a choice: two accounts, or a limit', async () => {
+      await openAccounts([row(EMAILS[0]!)])
+      expect([box('Garden'), box('Threads')]).toEqual([null, null])
+      const connections = useExtensionsStore.getState().connections['acme.studio']!
+      await act(async () => useExtensionsStore.setState({ connections: { 'acme.studio': { ...connections, threadAccounts: [] } } }))
+      expect(box('Garden')).toBeNull()
+      expect(box('Threads')!.textContent).toBe('0 accounts')
+    })
+
+    it('counts and shows only accounts connected here, for a bot that moved with others', async () => {
+      await openAccounts(EMAILS.map((email) => row(email)))
+      const limit = (...accounts: string[]) => act(async () => useExtensionsStore.setState(({ connections }) => {
+        const view = connections['acme.studio']!
+        return { connections: { ...connections, 'acme.studio': { ...view, bots: view.bots.map((bot) => (bot.botId === 'b-garden' ? { ...bot, accounts } : bot)) } } }
+      }))
+      await limit('far@example.com')
+      expect(box('Garden')!.textContent).toBe('0 accounts')
+      await limit('far@example.com', EMAILS[1]!)
+      expect([box('Garden')!.textContent, box('Garden')!.title]).toEqual([EMAILS[1], EMAILS[1]])
+      await click(box('Garden')!)
+      expect(option(EMAILS[1]!).getAttribute('aria-disabled')).toBe('true')
+      await pick(EMAILS[1]!)
+      expect(sent()).toEqual([])
+      await pick(EMAILS[0]!)
+      expect(sent()).toEqual([{ extensionId: 'acme.studio', kind: 'accounts', botId: 'b-garden', accounts: [EMAILS[0], EMAILS[1]] }])
+    })
   })
 
   it('makes another account the default and disconnects one', async () => {

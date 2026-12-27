@@ -1,8 +1,9 @@
-import { useEffect, useId, useState } from 'react'
-import type { ExtensionAccountsSpec, ExtensionSettingContribution, ExtensionSummary, ExtensionThreadPolicy } from '../../../shared/extensions/types'
-import { ArrowLeft, Check, Plus } from '../../lib/icons'
-import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { ExtensionAccountsSpec, ExtensionConnectionsView, ExtensionSettingContribution, ExtensionSummary, ExtensionThreadPolicy } from '../../../shared/extensions/types'
+import { ArrowLeft, Check, ChevronDown, Plus } from '../../lib/icons'
+import { accountsKey, extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { BotFace } from '../bots/face/BotFace'
+import { MenuButton } from '../changes/MenuButton'
 import { RowMenu } from '../integrations/RowMenu'
 import { ConfirmRemoveButton } from '../settings/IconButtons'
 import { SecretRow } from '../settings/SecretRow'
@@ -65,7 +66,7 @@ export function ExtensionDetailView({ summary, actions, error, onBack }: { summa
 
     {missing.length > 0 && !showFields && <SetupCard summary={summary} missing={missing} onFill={() => setFilling(true)} />}
     {accounts && (missing.length === 0 || summary.accounts.length > 0) && <ExtensionAccountsGroup extensionId={extensionId} extensionName={manifest.name} setting={accounts} />}
-    {missing.length === 0 && <WhoCanUseIt extensionId={extensionId} />}
+    {missing.length === 0 && <WhoCanUseIt summary={summary} accountsSetting={accounts?.key} />}
     {others.length > 0 && showFields && <SettingsSection extensionId={extensionId} spec={others} />}
     {missing.length > 0 && highlights.length > 0 && <SettingsGroup title="What it can do" className="extension-highlights">
       <ul>{highlights.map((line) => <li key={line}><Check size={14} strokeWidth={2} aria-hidden="true" />{line}</li>)}</ul>
@@ -95,11 +96,41 @@ function SetupCard({ summary, missing, onFill }: { summary: ExtensionSummary; mi
   </section>
 }
 
+/** The accounts a bot, or every thread, may use: all of them, or the ticked ones. The last ticked one can't be unticked. */
+function AccountsChoice({ name, accounts, chosen, onChoose }: { name: string; accounts: string[]; chosen: string[] | undefined; onChoose: (accounts: string[] | null) => Promise<void> }) {
+  /** What was just picked, shown until the service has it. */
+  const [picked, setPicked] = useState<{ accounts: string[] | null } | null>(null)
+  const latest = useRef(0)
+  // Only what is connected here counts: a bot that moved here can keep an account of its earlier computer.
+  const choice = picked ? picked.accounts : chosen?.filter((email) => accounts.includes(email)) ?? null
+  const choose = (next: string[] | null) => {
+    const mine = ++latest.current
+    setPicked({ accounts: next })
+    void onChoose(next).finally(() => { if (mine === latest.current) setPicked(null) })
+  }
+  const value = !choice ? 'All accounts' : choice.length === 1 ? choice[0]! : `${choice.length} accounts`
+  return <MenuButton label={`${name}: ${value}`} title={choice?.join(', ') || value} className="ui-select extension-accounts-choice" items={[
+    { label: 'All accounts', box: true, checked: !choice, locked: !choice, lineAfter: accounts.length > 0, onSelect: () => choose(null) },
+    ...accounts.map((email) => {
+      const on = choice?.includes(email) === true
+      return {
+        label: email, title: email, box: true, checked: on, locked: on && choice?.length === 1,
+        onSelect: () => choose(accounts.filter((other) => (other === email ? !on : choice?.includes(other))))
+      }
+    })
+  ]}>
+    <span className="ui-select-value">{value}</span>
+    <ChevronDown size={14} className="ui-select-chevron" aria-hidden="true" />
+  </MenuButton>
+}
+
 /** The bots that have it, each with a switch, and the threads it is on in. + gives it to another bot. */
-function WhoCanUseIt({ extensionId }: { extensionId: string }) {
+function WhoCanUseIt({ summary, accountsSetting }: { summary: ExtensionSummary; accountsSetting: string | undefined }) {
+  const { extensionId } = summary.record
   const view = useExtensionsStore((s) => s.connections[extensionId])
   const loadConnections = useExtensionsStore((s) => s.loadConnections)
   const setConnection = useExtensionsStore((s) => s.setConnection)
+  const accounts = (useExtensionsStore((s) => (accountsSetting ? s.accounts[accountsKey(extensionId, accountsSetting)]?.accounts : undefined)) ?? summary.accounts).map((account) => account.email)
   const known = useExtensionBots()
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<string | null>(null)
@@ -118,24 +149,36 @@ function WhoCanUseIt({ extensionId }: { extensionId: string }) {
     void change(botId, () => setConnection({ extensionId, kind: 'bot', botId, connected }))
   }
 
-  const bots = view?.bots ?? []
+  /** Beside a bot's switch, or the threads' choice: only where there is something to choose. */
+  const accountsChoice = (name: string, chosen: string[] | undefined, botId?: string) => accountsSetting && view && (accounts.length > 1 || chosen)
+    ? <AccountsChoice name={name} accounts={accounts} chosen={chosen}
+        onChoose={(next) => change('accounts', () => setConnection({ extensionId, kind: 'accounts', ...(botId ? { botId } : {}), accounts: next }))} />
+    : null
+
+  const bots: ExtensionConnectionsView['bots'] = view?.bots ?? []
   const has = bots.filter((bot) => bot.connected || switchedOff.includes(bot.botId))
   const more = bots.filter((bot) => !has.includes(bot))
   return <SettingsGroup title="Who can use it"
     action={more.length > 0 ? <RowMenu label="Add a bot" icon={Plus} disabled={pending !== null} items={more.map((bot) => ({ label: bot.name, action: `add-bot-${bot.botId}`, onSelect: () => connect(bot.botId, true) }))} /> : undefined}>
     {has.map((bot) => {
       const look = known.find((row) => row.id === bot.botId)?.look
-      return <SettingsRow key={bot.botId} data-bot-id={bot.botId} title={bot.name}
+      return <SettingsRow key={bot.botId} className="extension-who" data-bot-id={bot.botId} title={bot.name}
         leading={look ? <BotFace look={look} state="idle" size={28} view="head" still /> : undefined}
-        control={<Switch checked={bot.connected} label={bot.name} disabled={pending === bot.botId} onChange={(connected) => connect(bot.botId, connected)} />} />
+        control={<>
+          {accountsChoice(bot.name, bot.accounts, bot.botId)}
+          <Switch checked={bot.connected} label={bot.name} disabled={pending === bot.botId} onChange={(connected) => connect(bot.botId, connected)} />
+        </>} />
     })}
-    <SettingsRow title="Threads" titleId={threadsId} control={<Select
-      ariaLabelledBy={threadsId}
-      value={view?.threadPolicy}
-      disabled={!view || pending === 'threads'}
-      options={THREAD_POLICY_OPTIONS}
-      onChange={(threadPolicy) => void change('threads', () => setConnection({ extensionId, kind: 'threadPolicy', threadPolicy }))}
-    />} />
+    <SettingsRow title="Threads" className="extension-who" titleId={threadsId} control={<>
+      {accountsChoice('Threads', view?.threadAccounts)}
+      <Select
+        ariaLabelledBy={threadsId}
+        value={view?.threadPolicy}
+        disabled={!view || pending === 'threads'}
+        options={THREAD_POLICY_OPTIONS}
+        onChange={(threadPolicy) => void change('threads', () => setConnection({ extensionId, kind: 'threadPolicy', threadPolicy }))}
+      />
+    </>} />
     {error && <p className="settings-status-bad extension-group-line" role="alert">{error}</p>}
   </SettingsGroup>
 }

@@ -360,6 +360,12 @@
   padding: var(--space-8) var(--space-12);
 }
 
+/* Who can use it: one line at every width. The box beside a switch is as wide as its text, a long email cut short. */
+.extension-who { flex-wrap: nowrap; }
+.extension-who .settings-item-text { flex-basis: 96px; }
+.extension-accounts-choice { width: auto; flex: 0 1 auto; max-width: min(240px, 34vw); }
+.extension-accounts-choice + .ui-select { width: auto; flex: none; }
+
 /* One extension's page. */
 .extension-back { margin-bottom: var(--space-16); }
 

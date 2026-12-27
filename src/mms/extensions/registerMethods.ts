@@ -2,7 +2,8 @@
  * `extensions.*` daemon methods (design §6): marketplace, installed extensions, registries, connections and settings.
  * Reads answer any client of the profile; every change comes only from a Mousse window on this computer, since it
  * installs or configures code that runs here. Bot connections live in `BotManifest.extensions` (`BotStore`), never here:
- * `extensions.setConnection` with `kind: 'bot'` hands them to `setBotConnection`.
+ * `extensions.setConnection` with `kind: 'bot'` hands them to `setBotConnection`. The accounts each bot, and threads,
+ * may use (`kind: 'accounts'`) are the extension's own state (`ExtensionStateStore.readAccess`).
  */
 import { compareSemver, diffEffectiveAuthority, EXTENSION_ID_PATTERN, EXTENSION_SETTING_KEY_PATTERN, isSecretSettingKind } from '../../shared/extensions/manifest'
 import type {
@@ -25,7 +26,7 @@ import { ExtensionAccountError, type ExtensionAccounts } from './extensionAccoun
 import { ExtensionCatalogError, readPackageImageDataUrl, type ExtensionCatalogService } from './ExtensionCatalogService'
 import { ExtensionInstallError, type ExtensionInstallerService } from './ExtensionInstallerService'
 import { ExtensionSecretError, type ExtensionSecrets } from './extensionSecrets'
-import { ExtensionStoreError, type ExtensionStateStore } from './ExtensionStateStore'
+import { allowedAccounts, ExtensionStoreError, withAccountChoice, type ExtensionStateStore } from './ExtensionStateStore'
 import { ExtensionTrustError, OFFICIAL_REGISTRY_ID } from './trust'
 import { isBotId } from '../../shared/bots/personal/remoteFiles'
 import { KEYS, type MethodRefs } from '../../shared/bridge/refDeclarations'
@@ -42,8 +43,10 @@ export interface ExtensionDomainServices {
   accounts?: ExtensionAccounts
   /** Refreshes integrations for these extensions and emits `extensions.changed`. */
   changed(reason: ExtensionsChangedEventData['reason'], extensionIds: string[]): Promise<void>
+  /** A bot, or without one every thread, may use other accounts now: what was kept from the earlier ones ends. */
+  accountsChanged?(extensionId: string, botId: string | undefined): Promise<void>
   /** Bots connected to an extension, read from `BotManifest.extensions` (`BotStore.listExtensionConnections`). */
-  botConnections?(extensionId: string): Promise<ExtensionConnectionsView['bots']>
+  botConnections?(extensionId: string): Promise<Array<{ botId: string; name: string; connected: boolean }>>
   /**
    * Connects an extension to a bot, or disconnects it (`BotEngine.setExtensionConnection`): the bot's grant is the one
    * owner. Absent: bot connections can't be changed here.
@@ -111,6 +114,19 @@ function threadPolicy(value: unknown): ExtensionThreadPolicy {
   return value
 }
 
+function botIdParam(value: unknown): string {
+  const botId = text(value, 'botId', { max: 128 })!
+  if (!isBotId(botId)) throw new DomainRpcError('invalid_params', 'botId is not a bot id')
+  return botId
+}
+
+/** `null` for every account, else at least one: a bot or thread that should have none is switched off instead. */
+function accountChoice(value: unknown): string[] | null {
+  if (value === null) return null
+  if (!Array.isArray(value) || value.length === 0 || value.length > 256) throw new DomainRpcError('invalid_params', 'accounts must be null or a list of accounts')
+  return [...new Set(value.map((email) => text(email, 'accounts', { max: 320 })!))]
+}
+
 function requireRecord(services: ExtensionDomainServices, id: string): InstalledExtensionRecord {
   const record = services.store.getInstalled(id)
   if (!record) throw new DomainRpcError('not_installed', `${id} is not installed.`)
@@ -175,12 +191,18 @@ async function settingsView(services: ExtensionDomainServices, record: Installed
 
 async function connectionsView(services: ExtensionDomainServices, record: InstalledExtensionRecord): Promise<ExtensionConnectionsView> {
   const { overrides, mutes } = await services.store.readConnections()
+  const access = services.store.readAccess(record.extensionId)
+  const threadAccounts = allowedAccounts(access)
   return {
     extensionId: record.extensionId,
     threadPolicy: record.threadPolicy,
+    ...(threadAccounts ? { threadAccounts } : {}),
     projectOverrides: Object.entries(overrides).flatMap(([projectId, row]) => (row[record.extensionId] ? [{ projectId, enabled: row[record.extensionId]!.enabled }] : [])),
     mutedThreadIds: Object.entries(mutes).flatMap(([threadId, ids]) => (ids.includes(record.extensionId) ? [threadId] : [])),
-    bots: (await services.botConnections?.(record.extensionId)) ?? []
+    bots: ((await services.botConnections?.(record.extensionId)) ?? []).map((bot) => {
+      const accounts = allowedAccounts(access, bot.botId)
+      return { ...bot, ...(accounts ? { accounts } : {}) }
+    })
   }
 }
 
@@ -450,7 +472,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     refs: SET_CONNECTION_REFS,
     write: true,
     validate: (params) => {
-      const p = domainObject(params, ['profileId', 'extensionId', 'kind', 'threadPolicy', 'projectId', 'enabled', 'threadId', 'muted', 'botId', 'connected'])
+      const p = domainObject(params, ['profileId', 'extensionId', 'kind', 'threadPolicy', 'projectId', 'enabled', 'threadId', 'muted', 'botId', 'connected', 'accounts'])
       const id = extensionId(p.extensionId)
       switch (p.kind) {
         case 'threadPolicy':
@@ -459,18 +481,33 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
           return { extensionId: id, kind: 'project' as const, projectId: text(p.projectId, 'projectId', { max: 256 })!, enabled: p.enabled === null ? null : bool(p.enabled, 'enabled') }
         case 'threadMute':
           return { extensionId: id, kind: 'threadMute' as const, threadId: text(p.threadId, 'threadId', { max: 256 })!, muted: bool(p.muted, 'muted') }
-        case 'bot': {
-          const botId = text(p.botId, 'botId', { max: 128 })!
-          if (!isBotId(botId)) throw new DomainRpcError('invalid_params', 'botId is not a bot id')
-          return { extensionId: id, kind: 'bot' as const, botId, connected: bool(p.connected, 'connected') }
-        }
+        case 'bot':
+          return { extensionId: id, kind: 'bot' as const, botId: botIdParam(p.botId), connected: bool(p.connected, 'connected') }
+        case 'accounts':
+          return { extensionId: id, kind: 'accounts' as const, ...(p.botId === undefined ? {} : { botId: botIdParam(p.botId) }), accounts: accountChoice(p.accounts) }
         default:
-          throw new DomainRpcError('invalid_params', 'kind must be threadPolicy, project, threadMute or bot')
+          throw new DomainRpcError('invalid_params', 'kind must be threadPolicy, project, threadMute, bot or accounts')
       }
     },
     handle: async (services, params) => {
-      requireRecord(services, params.extensionId)
-      if (params.kind === 'bot') {
+      const record = requireRecord(services, params.extensionId)
+      if (params.kind === 'accounts') {
+        const { extensionId: id, botId, accounts } = params
+        const key = settingsOf(record).find((setting) => setting.kind === 'accounts')?.key
+        if (!key) throw new DomainRpcError('not_supported', `${record.manifest.name} has no accounts.`)
+        const connected = accountsOf(services).view(record, key).accounts.map((account) => account.email)
+        const unknown = accounts?.find((email) => !connected.includes(email))
+        if (unknown !== undefined) throw new DomainRpcError('account_not_found', `${unknown} isn't connected.`)
+        if (botId !== undefined && !(await services.botConnections?.(id))?.some((bot) => bot.botId === botId)) throw new DomainRpcError('bot_not_found', 'That bot is not on this computer.')
+        await services.store.updateAccess(id, (access) => {
+          // A bot that moved here can keep an account that isn't connected here: no window shows it, so none unticks it.
+          const elsewhere = (allowedAccounts(access, botId) ?? []).filter((email) => !connected.includes(email))
+          return withAccountChoice(access, accounts ? [...accounts, ...elsewhere] : 'all', botId)
+        })
+        // Their servers end with `changed`, as after any other connection change.
+        await services.accountsChanged?.(id, botId)
+        await services.changed('connections', [id])
+      } else if (params.kind === 'bot') {
         if (!services.setBotConnection) throw new DomainRpcError('not_supported', 'Bots can\'t be connected to extensions here.')
         try {
           await services.setBotConnection(params.botId, params.extensionId, params.connected)

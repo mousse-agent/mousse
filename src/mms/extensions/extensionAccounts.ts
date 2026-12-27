@@ -96,6 +96,13 @@ export function removeAccount(secret: ExtensionAccountsSecret, email: string): E
   return withValidDefault({ ...secret, accounts: secret.accounts.filter((row) => row.email !== email) })
 }
 
+/** The stored value with only the accounts `emails` names; the first that is left is the default when the default isn't. */
+export function onlyAccounts(raw: string | undefined, emails: readonly string[]): string | undefined {
+  const secret = parseAccountsSecret(raw)
+  const accounts = secret.accounts.filter((row) => emails.includes(row.email))
+  return accounts.length ? JSON.stringify(withValidDefault({ ...secret, accounts })) : undefined
+}
+
 export function setDefaultAccount(secret: ExtensionAccountsSecret, email: string): ExtensionAccountsSecret {
   if (!secret.accounts.some((row) => row.email === email)) throw new ExtensionAccountError('account_not_found', `${email} isn't connected.`)
   return { ...secret, default: email }
@@ -177,6 +184,8 @@ export interface ExtensionAccountsOptions {
   askExtension: (extensionId: string, serverId: string, params: { key: string; account: ExtensionStoredAccount }, signal: AbortSignal) => Promise<unknown>
   /** Restarts the extension's servers and tells windows (`changed('settings', [extensionId])`). */
   changed: (extensionId: string) => Promise<void>
+  /** Takes a disconnected account from everyone it was chosen for, so connecting it again gives it to nobody. */
+  forgetChoice?: (extensionId: string, email: string) => Promise<void>
   /** Tells windows that an account stopped working, or works again. */
   statusChanged?: (extensionId: string) => void
   endpoints?: GoogleEndpoints
@@ -378,6 +387,7 @@ export class ExtensionAccounts {
     const email = rawEmail.trim().toLowerCase()
     if (!this.read(record, key).accounts.some((account) => account.email === email)) throw new ExtensionAccountError('account_not_found', `${email} isn't connected.`)
     this.statuses.delete(this.statusKey(record.extensionId, key, email))
+    await this.options.forgetChoice?.(record.extensionId, email)
     await this.write(record, key, (current) => removeAccount(current, email))
     return this.view(record, key)
   }

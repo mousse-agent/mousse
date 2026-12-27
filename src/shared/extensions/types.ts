@@ -726,13 +726,17 @@ export interface ExtensionRegistryRemoveRequest {
   registryId: string
 }
 
-/** Thread, project and bot connections of one extension. Bot rows mirror `BotManifest.extensions`; MMS never stores them. */
+/**
+ * Thread, project and bot connections of one extension. Bot rows mirror `BotManifest.extensions`; MMS never stores them.
+ * `threadAccounts` and a bot's `accounts` are the connected accounts they are limited to; absent: every account.
+ */
 export interface ExtensionConnectionsView {
   extensionId: string
   threadPolicy: ExtensionThreadPolicy
+  threadAccounts?: string[]
   projectOverrides: Array<{ projectId: string; enabled: boolean }>
   mutedThreadIds: string[]
-  bots: Array<{ botId: string; name: string; connected: boolean }>
+  bots: Array<{ botId: string; name: string; connected: boolean; accounts?: string[] }>
 }
 
 export type ExtensionSetConnectionRequest =
@@ -740,6 +744,8 @@ export type ExtensionSetConnectionRequest =
   | { extensionId: string; kind: 'project'; projectId: string; enabled: boolean | null }
   | { extensionId: string; kind: 'threadMute'; threadId: string; muted: boolean }
   | { extensionId: string; kind: 'bot'; botId: string; connected: boolean }
+  /** The accounts a bot, or without `botId` every thread, may use; null: every account, those added later too. */
+  | { extensionId: string; kind: 'accounts'; botId?: string; accounts: string[] | null }
 
 export interface ExtensionSettingsView {
   extensionId: string

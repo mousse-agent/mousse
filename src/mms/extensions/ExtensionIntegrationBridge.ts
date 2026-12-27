@@ -11,17 +11,19 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   extensionQualifiedSkillId,
+  extensionSecretName,
   networkPermissionHost,
   resolveCommandForTarget
 } from '../../shared/extensions/manifest'
 import type { ExtensionMcpServerContribution, ExtensionsChangedEventData, InstalledExtensionRecord } from '../../shared/extensions/types'
 import type { McpServerConfig, SkillDescriptor } from '../../shared/integrations'
-import type { ExtensionMcpLaunch, ExtensionMcpLaunchResolver, ExtensionMcpServerConfig } from '../integrations/mcp/extensionTransport'
+import type { ExtensionMcpCaller, ExtensionMcpLaunch, ExtensionMcpLaunchResolver, ExtensionMcpServerConfig } from '../integrations/mcp/extensionTransport'
 import type { ExtensionMcpServerProvider } from '../integrations/mcp/McpRegistry'
 import type { ExtensionSkillProvider } from '../integrations/skills/SkillsRegistry'
 import { sha256Bytes } from '../integrations/revision'
 import { splitSkillMarkdown } from '../integrations/skills/yamlFrontmatter'
-import type { ExtensionStateStore, ProjectOverrides, ThreadMutes } from './ExtensionStateStore'
+import { allowedAccounts, type ExtensionStateStore, type ProjectOverrides, type ThreadMutes } from './ExtensionStateStore'
+import { onlyAccounts } from './extensionAccounts'
 import { isRecordRunning } from './ExtensionInstallerService'
 import { declaredSecretSlots } from './extensionSecrets'
 
@@ -259,25 +261,45 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
   }
 
   /** The launch MMS trusts: rebuilt from the active installed record, never from the config passed in. */
-  resolveLaunch(server: McpServerConfig): ExtensionMcpLaunch | undefined {
+  resolveLaunch(server: McpServerConfig, accounts?: readonly string[]): ExtensionMcpLaunch | undefined {
     const match = /^ext:([^:]+):([^:]+)$/.exec(server.installationId ?? server.id)
     if (!match) return undefined
     const [, extensionId, serverId] = match
     const generation = (server as Partial<ExtensionMcpServerConfig>).extensionGeneration
     const record = this.activeRecord(extensionId!, generation)
     const contribution = record?.manifest.contributes?.mcpServers?.find((item) => item.id === serverId)
-    return record && contribution ? this.launchFor(record, contribution) : undefined
+    return record && contribution ? this.launchFor(record, contribution, accounts) : undefined
   }
 
-  private launchFor(record: InstalledExtensionRecord, server: ExtensionMcpServerContribution): ExtensionMcpLaunch | undefined {
+  accountsFor(server: Pick<McpServerConfig, 'id' | 'installationId'>, caller?: ExtensionMcpCaller): readonly string[] | undefined {
+    const extensionId = extensionIdOfInstallation(server.installationId ?? server.id)
+    return extensionId === undefined ? undefined : this.accountsOf(extensionId, caller)
+  }
+
+  /** `accountsFor` by extension id. An extension without an `accounts` setting has nothing to limit. */
+  accountsOf(extensionId: string, caller?: ExtensionMcpCaller): readonly string[] | undefined {
+    const record = this.store.isLoaded?.() === false ? undefined : this.store.getInstalled(extensionId)
+    if (!record || !accountsKey(record)) return undefined
+    const access = this.store.readAccess(extensionId)
+    if (caller) return allowedAccounts(access, caller.ownerKind === 'bot' ? caller.ownerId : undefined)
+    return access.damaged || [access.threads ?? 'all', ...Object.values(access.bots)].some((choice) => choice !== 'all') ? [] : undefined
+  }
+
+  private launchFor(record: InstalledExtensionRecord, server: ExtensionMcpServerContribution, accounts?: readonly string[]): ExtensionMcpLaunch | undefined {
     const extensionRoot = this.store.blobDir(record.sha256)
+    const key = accountsKey(record)
+    const accountsSecret = key && extensionSecretName(record.extensionId, key)
     const base = {
       extensionId: record.extensionId,
       generation: record.generation,
       extensionRoot,
       declaredSecretSlots: secretSlots(record),
       allowedHosts: allowedHosts(record),
-      resolveSecret: (name: string) => (name.startsWith(`ext.${record.extensionId}.`) ? this.options.readSecret?.(name) : undefined)
+      resolveSecret: (name: string) => {
+        if (!name.startsWith(`ext.${record.extensionId}.`)) return undefined
+        const value = this.options.readSecret?.(name)
+        return accounts && name === accountsSecret ? onlyAccounts(value, accounts) : value
+      }
     }
     if (server.transport !== 'stdio') return { ...base, transport: server.transport, url: server.url, headers: server.headers }
     const target = record.target === 'universal' ? this.runtimeTarget : record.target
@@ -322,6 +344,11 @@ function extensionIdOfSkill(skill: Pick<SkillDescriptor, 'id' | 'source' | 'meta
   if (skill.source !== 'extension') return extensionIdOfInstallation(skill.id)
   const fromMeta = skill.metadata?.extensionId
   return typeof fromMeta === 'string' ? fromMeta : (extensionIdOfInstallation(skill.id) ?? '')
+}
+
+/** The key of its `accounts` setting (a manifest has at most one). */
+function accountsKey(record: InstalledExtensionRecord): string | undefined {
+  return record.manifest.contributes?.settings?.find((setting) => setting.kind === 'accounts')?.key
 }
 
 function secretSlots(record: InstalledExtensionRecord): string[] {

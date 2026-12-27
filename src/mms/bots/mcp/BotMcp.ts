@@ -5,7 +5,7 @@ import { mcpGrantable } from '../../../shared/bots/personal/manifest'
 import { checkMessage } from '../../../shared/bots/personal/walls'
 import { defaultIntegrationActor } from '../../../shared/integrations/actor'
 import type { McpToolCallResult } from '../../../shared/integrations/results'
-import type { ExtensionMcpSession, McpCallOptions, McpToolExecutionPin } from '../../integrations/mcp/McpManager'
+import type { ExtensionMcpSession, McpCallOptions, McpManager, McpToolExecutionPin } from '../../integrations/mcp/McpManager'
 import { redactSensitiveText } from '../../integrations/secrets'
 import { logWarn } from '../../log/diag'
 import { userMcpOutcome } from '../../run/mcp/appTools/registry'
@@ -110,7 +110,7 @@ export interface BotMcpHost {
   /** Configuration evidence remains available when a server has no successful tool listing. */
   configurationDigest?(serverId: string): string | undefined
   /** `botId`: also an extension server's tool, while that extension is connected to the bot (as `offered`). */
-  binding?(tool: BotMcpTool, botId?: string): { serverId: string; tool: string; configDigest: string; schemaDigest: string } | undefined
+  binding?(tool: BotMcpTool, botId?: string): BotMcpBinding | undefined
   call?: BotMcp['call']
   /**
    * The granted tools (`<server id>::<tool>`) of servers set up now; with `botId`, also every tool of the extension
@@ -125,12 +125,22 @@ export interface BotMcpHost {
   onChange?(listener: () => void): () => void
 }
 
+/** What an owner's answer to a held call is tied to: any of it changed, and the call is not sent. */
+export interface BotMcpBinding {
+  serverId: string
+  tool: string
+  configDigest: string
+  schemaDigest: string
+  /** Which of its extension's accounts the bot may use (`McpManager.accountsOfCaller`); absent for every account. */
+  accounts?: string
+}
+
 /** Whether `extensionId` is connected to `botId` and switched on now. Must not throw. */
 export type BotExtensionConnectionChecker = (botId: string, extensionId: string) => boolean
 
 export interface BotMcpDeps {
   catalog: Pick<RelayCatalog, 'ensure' | 'servers' | 'listing'> & Partial<Pick<RelayCatalog, 'listed' | 'configured' | 'onPublished' | 'refreshServer' | 'serverRefreshedAt' | 'serverRefreshedWallAt'>>
-  manager: { callTool(providerName: string, args: Record<string, unknown>, projectPath: string | undefined, signal: AbortSignal | undefined, actor: ReturnType<typeof defaultIntegrationActor>, expected: McpToolExecutionPin | undefined, options: McpCallOptions): Promise<McpToolCallResult> }
+  manager: { callTool(providerName: string, args: Record<string, unknown>, projectPath: string | undefined, signal: AbortSignal | undefined, actor: ReturnType<typeof defaultIntegrationActor>, expected: McpToolExecutionPin | undefined, options: McpCallOptions): Promise<McpToolCallResult> } & Partial<Pick<McpManager, 'accountsOfCaller'>>
   /** MCP is on in Settings. */
   enabled(): boolean
   callMs?: number
@@ -389,13 +399,14 @@ export class BotMcp implements BotMcpHost {
     return (this.deps.catalog.servers(undefined).find(s => s.installationId === installationOf(serverId)) as { configDigest?: string } | undefined)?.configDigest
   }
 
-  binding(tool: BotMcpTool, botId?: string): { serverId: string; tool: string; configDigest: string; schemaDigest: string } | undefined {
+  binding(tool: BotMcpTool, botId?: string): BotMcpBinding | undefined {
     if (!this.deps.enabled()) return undefined
     const server = this.deps.catalog.servers(undefined).find(s => s.installationId === installationOf(tool.server))
     const current = server?.tools.find(t => t.toolName === tool.tool)
     const configDigest = (server as { configDigest?: string } | undefined)?.configDigest
     if (!server || !current || !configDigest || !this.offered(new Set([`${tool.server}::${tool.tool}`]), botId).some(t => t.server === tool.server && t.tool === tool.tool)) return undefined
-    return { serverId: tool.server, tool: tool.tool, configDigest, schemaDigest: shortHash(canonicalJson(current.inputSchema ?? {}), 64) }
+    const accounts = botId && extensionServerOf(server.installationId) !== undefined ? this.deps.manager.accountsOfCaller?.(server.installationId, { ownerKind: 'bot', ownerId: botId }) : undefined
+    return { serverId: tool.server, tool: tool.tool, configDigest, schemaDigest: shortHash(canonicalJson(current.inputSchema ?? {}), 64), ...(accounts ? { accounts } : {}) }
   }
 
   where(serverId: string, botId?: string): BotMcpWhere | undefined {
@@ -506,7 +517,7 @@ export class BotMcp implements BotMcpHost {
         // bot known by id, else by its turn's run, which the manager's resolver walks back to the bot.
         const session = this.sessionFor(options.caller?.botId, extensionId)
         const actor = { ...defaultIntegrationActor(false), ...(options.caller?.runId ? { runId: options.caller.runId } : {}) }
-        this.deps.manager.callTool(tool.providerName, args, undefined, both, actor, pin, { timeoutMs: callMs, signIn: false, ...(options.heldAction ? { trackDispatch: true as const } : {}), ...(session ? { extensionSession: session } : {}) })
+        this.deps.manager.callTool(tool.providerName, args, undefined, both, actor, pin, { timeoutMs: callMs, signIn: false, ...(options.heldAction ? { trackDispatch: true as const } : {}), ...(session ? { extensionSession: session } : {}), ...(options.caller?.botId ? { extensionCaller: { ownerKind: 'bot' as const, ownerId: options.caller.botId } } : {}) })
           .then(resolve, reject)
           .finally(() => both.removeEventListener('abort', stop))
       })
@@ -604,7 +615,7 @@ export function mcpAskFor(servers: readonly BotMcpServer[], named: { serverId?: 
  */
 export async function callForBot(input: {
   /** `activationId` and `workspace`: where a result's pictures are kept for the owner (`keepToolImages`); absent: nowhere. */
-  bot: Pick<BotAuthority, 'check' | 'mcpTools' | 'time'> & Partial<Pick<BotAuthority, 'activationId' | 'workspace' | 'holdMcp' | 'mcpHeldNow' | 'quickCalls' | 'allows' | 'callRuns' | 'readsOutside' | 'extensionLive'>>
+  bot: Pick<BotAuthority, 'check' | 'mcpTools' | 'time'> & Partial<Pick<BotAuthority, 'activationId' | 'workspace' | 'holdMcp' | 'mcpHeldNow' | 'quickCalls' | 'allows' | 'callRuns' | 'readsOutside' | 'extensionLive' | 'botId'>>
   /** The name the runtime called: the relay's on Claude Code and Codex, the provider name on Pi. */
   name: string
   args: Record<string, unknown>
@@ -625,6 +636,7 @@ export async function callForBot(input: {
   /** The run of the calling turn (the relay's or Pi's): resolved to the bot's session when no `botId` is given. */
   runId?: string
 }): Promise<BotMcpCallOutcome> {
+  const botId = input.botId ?? input.bot.botId
   const offered = input.bot.mcpTools?.find((tool) => tool.name === input.name || tool.providerName === input.name)
   const target = offered ?? input.known?.(input.name)
   if (!target) return { text: `There is no tool called ${input.name} for you.`, isError: true }
@@ -661,7 +673,7 @@ export async function callForBot(input: {
       ...(input.bot.extensionLive ? { extensionLive: (extensionId: string) => input.bot.extensionLive!(extensionId) } : {}),
       ...(input.heldAction ? { heldAction: true, sanitizeResult: input.sanitizeResult } : {}),
       keepImages: (images) => keepToolImages({ activationId, filesFolder: workspace?.files, source: `${offered.serverName}-${offered.tool}`, images }),
-      ...(input.botId || input.runId ? { caller: { ...(input.botId ? { botId: input.botId } : {}), ...(input.runId ? { runId: input.runId } : {}) } } : {})
+      ...(botId || input.runId ? { caller: { ...(botId ? { botId } : {}), ...(input.runId ? { runId: input.runId } : {}) } } : {})
     })
   }
   const signal = AbortSignal.any([input.signal, input.bot.time.signal])

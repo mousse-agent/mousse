@@ -143,6 +143,11 @@ export interface ExtensionPanelSessionServiceOptions {
    * every lease check and media read asks it, so a disconnect or mute ends a live view at its very next step.
    */
   isOwnerEligibleNow?(extensionId: string, owner: ExtensionPanelOwner): boolean
+  /**
+   * Which of the extension's accounts the owner may use now (`accountSetKey`): '' for every account. Owners whose sets
+   * differ share no session, and a session takes events only from a server that was given its owner's set.
+   */
+  accountsKeyOf?(extensionId: string, owner: ExtensionPanelOwner): string
   now?: () => number
   writeIntervalMs?: number
   newId?: () => string
@@ -327,9 +332,16 @@ export class ExtensionPanelSessionService {
     return this.options.grantEpochOf?.(owner) ?? 0
   }
 
-  /** The session identity a view of this panel for this owner uses. */
+  private accountsKeyOf(extensionId: string, owner: ExtensionPanelOwner): string {
+    return this.options.accountsKeyOf?.(extensionId, { ownerKind: owner.ownerKind, ownerId: owner.ownerId }) ?? ''
+  }
+
+  /**
+   * The session identity a view of this panel for this owner uses. A profile-wide panel's session is shared only by
+   * owners that may use every account; another owner has one of its own.
+   */
   sessionKeyFor(extensionId: string, panel: Pick<ExtensionSidePanelContribution, 'id' | 'scope'>, owner: ExtensionPanelOwner): ExtensionPanelSessionKey {
-    const profileScoped = panel.scope === 'profile'
+    const profileScoped = panel.scope === 'profile' && this.accountsKeyOf(extensionId, owner) === ''
     return {
       profileId: this.options.profileId,
       extensionId,
@@ -473,7 +485,7 @@ export class ExtensionPanelSessionService {
     for (const live of this.sessions.values()) if (!live.deleted) found.set(live.data.sessionKey, this.publicSnapshot(live))
     return [...found.values()]
       .filter((snapshot) => snapshot.open)
-      .filter((snapshot) => !owner || snapshot.key.scopeKind === 'profile' || (snapshot.key.scopeKind === owner.ownerKind && snapshot.key.scopeId === owner.ownerId))
+      .filter((snapshot) => !owner || (snapshot.key.scopeKind === 'profile' && this.accountsKeyOf(snapshot.key.extensionId, owner) === '') || (snapshot.key.scopeKind === owner.ownerKind && snapshot.key.scopeId === owner.ownerId))
       .filter((snapshot) => {
         const record = this.options.getRecord(snapshot.key.extensionId)
         return Boolean(record && isRecordRunning(record))
@@ -734,10 +746,11 @@ export class ExtensionPanelSessionService {
 
   /**
    * A `notifications/mousse/panelEvent` from an extension's own MCP connection (`fromExtensionId` is the connection's,
-   * never the payload's). Only an existing session of that extension and panel accepts it. Sequenced, kept in the
-   * replay ring, folded into the durable snapshot, and pushed only to the windows holding a live lease on the session.
+   * never the payload's; `fromAccounts` the accounts its server was given). Only an existing session of that extension
+   * and panel accepts it. Sequenced, kept in the replay ring, folded into the durable snapshot, and pushed only to the
+   * windows holding a live lease on the session.
    */
-  async pushPanelEvent(fromExtensionId: string, input: unknown): Promise<{ seq: number; delivered: number }> {
+  async pushPanelEvent(fromExtensionId: string, input: unknown, fromAccounts = ''): Promise<{ seq: number; delivered: number }> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ExtensionPanelError('invalid_payload', 'A panel event must be an object.')
     const raw = input as Record<string, unknown>
     const { panelId, sessionKey, event } = raw
@@ -757,6 +770,8 @@ export class ExtensionPanelSessionService {
     if (jsonBytes(raw.snapshot) > EXTENSION_PANEL_SNAPSHOT_MAX_BYTES) throw new ExtensionPanelError('too_large', 'The panel snapshot is too large.')
     const live = await this.session({ profileId: this.options.profileId, ...parsed }, false)
     if (!live || live.deleted) throw new ExtensionPanelError('session_unknown', 'No such panel session.')
+    const accounts = parsed.scopeKind === 'profile' ? '' : this.accountsKeyOf(fromExtensionId, { ownerKind: parsed.scopeKind, ownerId: parsed.scopeId })
+    if (accounts !== fromAccounts) throw new ExtensionPanelError('not_owner', 'That panel session uses other accounts.')
     const second = Math.floor(this.now() / 1000)
     if (live.rate.second !== second) live.rate = { second, count: 0 }
     if (++live.rate.count > EXTENSION_PANEL_EVENTS_PER_SECOND) throw new ExtensionPanelError('rate_limited', 'Too many panel events.')
@@ -911,6 +926,25 @@ export class ExtensionPanelSessionService {
     this.sessions.delete(sessionKey)
     for (const lease of [...this.leases.values()]) if (lease.sessionKey === sessionKey) this.revokeLease(lease.leaseId)
     this.options.media.revokeSession(sessionKey)
+  }
+
+  /**
+   * Which of an extension's accounts a bot, or every thread, may use changed: their views end, and what their sessions
+   * kept from the earlier accounts is deleted.
+   */
+  async dropAccountSessions(extensionId: string, ownerKind: ExtensionPanelOwnerKind, ownerId?: string): Promise<void> {
+    const mine = (kind: ExtensionPanelScope, id: string): boolean => kind === ownerKind && (ownerId === undefined || id === ownerId)
+    for (const lease of [...this.leases.values()]) if (lease.extensionId === extensionId && mine(lease.ownerKind, lease.ownerId)) this.revokeLease(lease.leaseId)
+    const dropped = [...this.sessions].filter(([, live]) => live.data.key.extensionId === extensionId && mine(live.data.key.scopeKind, live.data.key.scopeId))
+    for (const [key, live] of dropped) this.forget(key, live)
+    const [extHex, , fileName] = safeSessionStoragePath(extensionId, 'x', ownerKind, ownerId ?? 'x')
+    const extDir = join(this.options.sessionsDir, extHex)
+    for (const panelHex of await readdir(extDir).catch(() => [] as string[])) {
+      for (const name of await readdir(join(extDir, panelHex)).catch(() => [] as string[])) {
+        if (ownerId === undefined ? name.startsWith(`${ownerKind}-`) : name === fileName) await rm(join(extDir, panelHex, name), { force: true })
+      }
+    }
+    for (const [sessionKey, live] of dropped) await this.broadcastCommand({ kind: 'close', commandId: this.newId(), extensionId, panelId: live.data.key.panelId, sessionKey })
   }
 
   /** A thread was deleted or a bot removed: its sessions' files go, its views close, its leases end. */
