@@ -142,7 +142,7 @@ export function listed(state: PolicyState, readers: Item['readers'], stay: strin
   return !!person && (readers === 'everyone' ? !person.guest : readers.includes(stay))
 }
 
-/** Label an entire result. Never accept the model's assessment of which sources influenced it. */
+/** Label a conversation note or summary from all its inputs. Never accept the model's selection. */
 export function deriveItem(
   destination: Pick<Item, 'id' | 'group' | 'place' | 'readers'>,
   inputs: readonly Item[]
@@ -151,6 +151,8 @@ export function deriveItem(
   const from: Origin[] = []
   for (const input of inputs) {
     if (input.group !== destination.group) throw new Error('Different Group')
+    if (input.place !== undefined && input.place !== destination.place)
+      throw new Error('Different conversation')
     const allowed = input.readers
     if (allowed !== 'everyone')
       readers =

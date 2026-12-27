@@ -1,5 +1,21 @@
 import { expect, it } from 'vitest'
-import { canAskGroupBot } from '../../../src/mms/groups/permissions/decision'
+import {
+  canAskGroupBot,
+  canSeeActivity,
+  draftNotice,
+  canChangePolicy,
+  decide,
+  deriveItem,
+  holdsRight,
+  type PolicyState,
+  type PolicyRequest,
+  type Right,
+  type Item,
+  type Next,
+  type Confirmation,
+  type Step,
+  type Approval
+} from '../../../src/mms/groups/permissions/decision'
 
 it('allows a direct mention only with a current channel membership and an answer right', () => {
   const input = {
@@ -26,17 +42,6 @@ it('allows a direct mention only with a current channel membership and an answer
     canAskGroupBot({ ...input, to: ['everyone'], asker: { ...input.asker, guest: true } })
   ).toBe(false)
 })
-
-import {
-  decide,
-  deriveItem,
-  holdsRight,
-  type PolicyState,
-  type PolicyRequest,
-  type Right,
-  type Item,
-  type Next
-} from '../../../src/mms/groups/permissions/decision'
 
 // Section 13. Inputs vary independently: current authority, stay, role incarnation, office,
 // bot route and operators, origin scope, place, trusted time and exact signed intent.
@@ -270,13 +275,6 @@ it('22, 24. A bot must participate itself. A named right ends with that membersh
   expect(decide(rejoined, request('new', 'Scout'), send).do).toBe('go')
 })
 
-import {
-  canSeeActivity,
-  draftNotice,
-  canChangePolicy,
-  type Approval
-} from '../../../src/mms/groups/permissions/decision'
-
 const question = request('Priya', 'Scout', 'chat')
 const session: PolicyRequest = { ...question, session: 'draft' }
 const once: Approval = {
@@ -412,4 +410,256 @@ it('17, 26. Policy changes need a real human gesture. Bot usage belongs to the r
   expect(canSeeActivity(state, 'Team', 'Kim')).toBe(false)
   expect(canSeeActivity(state, 'Scout', 'Sam')).toBe(true)
   expect(canSeeActivity(state, 'Scout', 'Ana')).toBe(false)
+})
+
+const pass: Next = { do: 'pass', ability: 'free', to: 'Scout', resource: 'A', input: 'dates' }
+const via = request('Priya', 'LeoBot')
+const viaPrivate = request('Priya', 'LeoBot', 'talk')
+const both = replace({ ...free, to: [{ role: 'Design' }, { person: 'Leo', stay: 'Leo' }] })
+const confirm: Confirmation = {
+  do: 'pass',
+  request: 'slip',
+  step: 'slip',
+  by: 'Priya',
+  bot: 'Scout',
+  input: 'dates',
+  ability: 'free',
+  resource: 'A',
+  receivers: ['Ana', 'Sam'],
+  audienceVersion: 1,
+  rightsVersion: 'v1',
+  sourceVersion: 's1',
+  expires: 101
+}
+const steer: Step = { kind: 'steer', by: 'Kim', id: 's', previous: 'slip' }
+const hop: Step = {
+  kind: 'pass',
+  to: 'Scout',
+  ability: 'free',
+  input: 'dates',
+  resource: 'A',
+  previous: 'slip',
+  id: 'hop'
+}
+const act: Next = { do: 'act', ability: 'deploy', resource: 'A', input: 'release' }
+const yes: Confirmation = {
+  ...confirm,
+  do: 'act',
+  by: 'Leo',
+  ability: 'deploy',
+  input: 'release',
+  bot: 'Team',
+  receivers: []
+}
+const ask = { do: 'ask', approver: 'Leo', what: 'action' }
+
+it('3, 4, 25. The asker, steering people and forwarding owners each need the right, at both ends', () => {
+  for (const [s, q] of [
+    [both, request('Kim', 'LeoBot')],
+    [state, via],
+    [both, { ...via, steps: [steer] }]
+  ] as const) {
+    expect(decide(s, q, pass).do).toBe('refuse')
+    const last = { ...hop, previous: q.steps.at(-1)?.id ?? 'slip' }
+    expect(decide(s, { ...q, steps: [...q.steps, last] }, use('free')).do).toBe('refuse')
+  }
+  expect(decide(both, via, pass)).toMatchObject({ do: 'go', readers: ['Sam', 'Ana'] })
+  expect(decide(both, { ...via, steps: [hop] }, use('free')).do).toBe('go')
+  expect(decide(both, via, { ...pass, ability: 'notes' })).toEqual(denied)
+  expect(decide(both, { ...via, steps: [hop] }, { do: 'draft', question: 'Thursday?' })).toEqual(
+    denied
+  )
+})
+
+it('10, 11. An outside instruction needs confirmation. Steering without a right defeats even a signed yes', () => {
+  const leo = request('Leo')
+  const web: Item = { id: 'page', group: 'Office', readers: 'everyone', from: [] }
+  const after = { ...leo, read: [web] }
+  expect(decide(state, leo, act).do).toBe('go')
+  expect(decide(state, { ...leo, read: [{ ...web, wordsBy: 'Leo' }] }, act).do).toBe('go')
+  expect(decide(state, after, act)).toEqual(ask)
+  expect(decide(state, after, { ...act, confirmed: [yes] }).do).toBe('go')
+  expect(decide(state, after, { ...act, input: 'other', confirmed: [yes] })).toEqual(ask)
+  expect(
+    decide(state, { ...leo, steps: [steer] }, { ...act, confirmed: [{ ...yes, step: 's' }] })
+  ).toEqual({ do: 'refuse', code: 'steered_without_right' })
+  expect(decide(state, request('Kim'), { ...act, confirmed: [{ ...yes, by: 'Kim' }] })).toEqual(
+    denied
+  )
+  expect(decide(state, leo, use('deploy'))).toEqual(denied)
+  expect(decide(state, leo, { ...act, ability: 'prices' })).toEqual(denied)
+  const needsOwner = {
+    ...state,
+    abilities: state.abilities.map((a) => (a.id === 'deploy' ? { ...a, confirmWith: 'Ana' } : a))
+  }
+  expect(decide(needsOwner, after, { ...act, confirmed: [yes] })).toEqual({
+    do: 'ask',
+    what: 'action',
+    approver: 'Ana'
+  })
+  expect(decide(needsOwner, after, { ...act, confirmed: [yes, { ...yes, by: 'Ana' }] }).do).toBe(
+    'go'
+  )
+})
+
+it('10. Restricted work loses web access and an outside send requires exact confirmation', () => {
+  const leo = request('Leo', 'Team', 'lobby', [item(prices)])
+  const web = {
+    ...state,
+    abilities: state.abilities.map((a) =>
+      a.id === 'prices' ? { ...a, external: 'web' as const } : a
+    )
+  }
+  expect(decide(web, leo, use('prices'))).toEqual(denied)
+  expect(decide(web, request('Leo'), use('prices')).do).toBe('go')
+  const mail = {
+    ...state,
+    abilities: state.abilities.map((a) =>
+      a.id === 'deploy' ? { ...a, external: 'send' as const } : a
+    )
+  }
+  expect(decide(mail, request('Leo'), act)).toEqual(ask)
+  expect(decide(mail, leo, { ...act, confirmed: [yes] }).do).toBe('go')
+})
+
+it('27. Check the exact handoff and its receivers again at the far end', () => {
+  const askPass = { do: 'ask', approver: 'Priya', what: 'passing on' }
+  expect(decide(both, viaPrivate, pass)).toEqual(askPass)
+  expect(decide(both, viaPrivate, { ...pass, confirmed: [confirm] })).toMatchObject({
+    do: 'go',
+    readers: ['Sam', 'Ana']
+  })
+  for (const change of [
+    { by: 'Leo' },
+    { step: 'old' },
+    { request: 'old' },
+    { expires: 100 },
+    { receivers: ['Sam'] },
+    { input: 'other' },
+    { bot: 'Team' },
+    { resource: 'B' },
+    { rightsVersion: 'old' },
+    { audienceVersion: 0 },
+    { sourceVersion: 'old' }
+  ]) {
+    const confirmed = [{ ...confirm, ...change }]
+    expect(decide(both, viaPrivate, { ...pass, confirmed })).toEqual(askPass)
+    expect(decide(both, { ...viaPrivate, steps: [{ ...hop, confirmed }] }, use('free'))).toEqual(
+      denied
+    )
+  }
+  const received = { ...viaPrivate, steps: [{ ...hop, confirmed: [confirm] }] }
+  expect(decide(both, received, use('free')).do).toBe('go')
+  expect(
+    decide(both, received, { do: 'use', ability: 'free', resource: 'B', input: 'dates' })
+  ).toEqual(denied)
+  expect(decide(both, received, send)).toEqual(denied)
+})
+
+it('29. A receiving operator cannot be confirmed past an origin or private channel boundary', () => {
+  const q = { ...viaPrivate, read: [item(prices)] }
+  const passPrices: Next = { ...pass, to: 'Team', ability: 'prices' }
+  const confirmed = { ...confirm, bot: 'Team', ability: 'prices', receivers: ['Ana'] }
+  expect(decide(state, q, { ...passPrices, confirmed: [confirmed] }).do).toBe('go')
+  const changed = {
+    ...state,
+    bots: state.bots.map((b) => (b.id === 'Team' ? { ...b, operators: ['Kim'] } : b))
+  }
+  expect(
+    decide(changed, q, { ...passPrices, confirmed: [{ ...confirmed, receivers: ['Kim', 'Ana'] }] })
+      .do
+  ).toBe('refuse')
+  const room = request('Priya', 'Team', 'room', [
+    { group: 'Office', place: 'room', id: 'm', from: [], readers: ['Ana', 'Priya', 'Leo'] }
+  ])
+  expect(decide(both, room, { ...pass, confirmed: [confirm] }).do).toBe('refuse')
+  expect(
+    decide(
+      {
+        ...both,
+        bots: both.bots.map((b) => (b.id === 'Scout' ? { ...b, operators: undefined } : b))
+      },
+      via,
+      pass
+    )
+  ).toEqual({ do: 'hold' })
+})
+
+it('Reject broken, repeated, unsigned or overlong chains. A legal second hop still works', () => {
+  const extended = {
+    ...both,
+    bots: [...both.bots, { id: 'Fourth', paused: false, operators: ['Ana'] }],
+    abilities: [
+      ...both.abilities,
+      { bot: 'Fourth', id: 'status', version: 1, kind: 'read' as const, passable: true },
+      { bot: 'Team', id: 'status', version: 1, kind: 'read' as const, passable: true }
+    ],
+    rights: [...both.rights, grant('Team', 'status'), grant('Fourth', 'status')]
+  }
+  const status: Next = { ...pass, to: 'Team', ability: 'status' }
+  const second: Step = { ...hop, to: 'Team', ability: 'status', previous: 'hop', id: 'two' }
+  expect(decide(extended, { ...via, steps: [hop] }, status).do).toBe('go')
+  expect(decide(extended, { ...via, steps: [hop, second] }, use('status')).do).toBe('go')
+  expect(decide(extended, { ...via, steps: [hop] }, { ...status, to: 'Fourth' }).do).toBe('go')
+  expect(decide(extended, { ...via, steps: [hop, second] }, { ...status, to: 'Fourth' })).toEqual(
+    denied
+  )
+  for (const step of [
+    { ...hop, previous: 'wrong' },
+    { ...hop, id: 'slip' },
+    { ...hop, to: 'LeoBot' }
+  ]) {
+    expect(decide(extended, { ...via, steps: [step] }, use('free'))).toEqual(denied)
+  }
+  expect(decide(extended, { ...via, verified: false }, pass)).toEqual(denied)
+  expect(decide(extended, { ...via, verified: false }, { ...pass, to: 'LeoBot' })).toEqual(denied)
+  expect(decide(extended, { ...via, steps: [hop] }, pass)).toEqual(denied)
+})
+
+it('29. Even an unrestricted target must not receive a fact its operator cannot read', () => {
+  const operator = {
+    ...state,
+    bots: state.bots.map((b) => (b.id === 'Team' ? { ...b, operators: ['Kim'] } : b)),
+    abilities: [
+      ...state.abilities,
+      { bot: 'Team', id: 'status', version: 1, kind: 'read' as const, passable: true }
+    ],
+    rights: [...state.rights, grant('Team', 'status')]
+  }
+  const confirmed = [{ ...confirm, bot: 'Team', ability: 'status', receivers: ['Ana', 'Kim'] }]
+  const toTeam: Next = { ...pass, to: 'Team', ability: 'status', confirmed }
+  expect(decide(operator, viaPrivate, toTeam).do).toBe('go')
+  expect(decide(operator, { ...viaPrivate, read: [item(prices)] }, toTeam)).toEqual(denied)
+})
+
+it('27. Confirmed private input crosses the boundary without authorizing unrelated private messages', () => {
+  const original: Item = {
+    group: 'Office',
+    place: 'talk',
+    id: 'Thursday?',
+    wordsBy: 'Priya',
+    readers: ['Priya', 'Leo', 'Ana'],
+    from: []
+  }
+  const q = { ...viaPrivate, read: [original] }
+  const confirmed = [confirm]
+  expect(decide(both, q, { ...pass, confirmed }).do).toBe('go')
+  expect(decide(both, { ...q, steps: [{ ...hop, confirmed }] }, use('free')).do).toBe('go')
+  expect(
+    decide(both, { ...q, read: [{ ...original, id: 'earlier' }] }, { ...pass, confirmed })
+  ).toEqual(denied)
+})
+
+it('A derived Group note cannot lose its conversation or launder it into a different channel', () => {
+  const message: Item = {
+    group: 'Office',
+    place: 'room',
+    id: 'm',
+    readers: ['Leo', 'Priya', 'Ana'],
+    from: []
+  }
+  const note = { group: 'Office', id: 'note', readers: 'everyone' as const }
+  expect(deriveItem({ ...note, place: 'room' }, [message]).place).toBe('room')
+  expect(() => deriveItem(note, [message])).toThrow()
+  expect(() => deriveItem({ ...note, place: 'lobby' }, [message])).toThrow()
 })
