@@ -91,9 +91,9 @@ export interface ExtensionsState {
   loaded: boolean
   loading: boolean
   catalogLoading: boolean
-  /** A catalog sync is running (the Marketplace's first fetch, Refresh or Retry). */
+  /** A catalog sync is running. */
   syncing: boolean
-  /** Registries the last sync could not read, with why; cleared by the next sync. */
+  /** Registries the last sync could not read, with why; the next sync replaces them. */
   syncErrors: ExtensionCatalogSyncError[]
   /**
    * Bumped when the window's daemon connection comes back: the leases of every guest ended with the old one, so each
@@ -111,7 +111,8 @@ export interface ExtensionsState {
   activePanelSessionByOwner: Record<string, string>
 
   refresh: () => Promise<void>
-  syncCatalog: (registryId?: string) => Promise<void>
+  /** Fetches the catalogs now. `due`: only those not checked for a while, as opening the page does. */
+  syncCatalog: (options?: { due?: boolean }) => Promise<void>
   loadCatalog: (query?: string) => Promise<void>
   install: (request: ExtensionInstallRequest) => Promise<ExtensionMutationResponse>
   update: (request: ExtensionUpdateRequest) => Promise<ExtensionMutationResponse>
@@ -232,21 +233,23 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
       }
     },
 
-    syncCatalog: async (registryId) => {
+    syncCatalog: async (options) => {
       const seq = ++syncSeq
       set({ syncing: true })
+      let result: unknown
       let failures: ExtensionCatalogSyncError[]
       try {
-        failures = catalogSyncFailures(await api().syncCatalog(registryId ? { registryId } : undefined))
+        result = await api().syncCatalog(options)
+        failures = catalogSyncFailures(result)
       } catch (error) {
-        failures = [{ registryId: registryId ?? '', message: extensionErrorText(error) }]
+        failures = [{ registryId: '', message: extensionErrorText(error) }]
       }
-      if (seq === syncSeq) {
-        // A one-registry sync only answers for that registry; the others keep what the last full sync said.
-        const kept = registryId ? get().syncErrors.filter((row) => row.registryId !== registryId && row.registryId !== '') : []
-        mediaInFlight.clear()
-        set({ syncing: false, syncErrors: [...kept, ...failures], media: {} })
-      }
+      if (seq !== syncSeq) return
+      set({ syncing: false, syncErrors: failures })
+      const synced = (result as { synced?: unknown[] } | undefined)?.synced
+      if (options?.due && !synced?.length && failures.length === 0) return
+      mediaInFlight.clear()
+      set({ media: {} })
       await get().loadCatalog(lastCatalogQuery)
     },
 

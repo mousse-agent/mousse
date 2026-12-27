@@ -54,6 +54,11 @@ export const EXTENSION_ICON_MAX_BYTES = 256 * 1024
 /** Largest preview screenshot cached (raster only). */
 export const EXTENSION_SCREENSHOT_MAX_BYTES = 1536 * 1024
 const PAGE_SIZE = 50
+/** A catalog checked longer ago than this is worth checking again when someone opens the Extensions tab. */
+export const EXTENSION_CATALOG_FRESH_MS = 60 * 60 * 1000
+/** How long after start the first check on the timer comes, and how often after that. */
+export const EXTENSION_CATALOG_FIRST_CHECK_MS = 60 * 1000
+export const EXTENSION_CATALOG_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
 
 export type ExtensionCatalogErrorCode =
   | 'registry_not_found'
@@ -301,6 +306,8 @@ export class ExtensionCatalogService {
   private readonly official: ExtensionRegistryConfig
   private readonly onSynced?: (registryIds: string[]) => Promise<void>
   private readonly cache = new Map<string, CachedCatalog | null>()
+  /** registryId → its sync under way, which a second caller joins instead of fetching the same files again. */
+  private readonly syncing = new Map<string, Promise<CachedCatalog>>()
   private readonly iconIndexes = new Map<string, Record<string, string>>()
   private readonly screenshotIndexes = new Map<string, Record<string, string>>()
   /** registryId → tail of its accept chain (sync, accept, remove of one registry never interleave). */
@@ -468,11 +475,56 @@ export class ExtensionCatalogService {
    * previous cache; others still sync.
    */
   async sync(registryId?: string, signal?: AbortSignal): Promise<CatalogSyncResult[]> {
-    const registries = registryId ? [await this.getRegistry(registryId)] : (await this.listRegistries()).filter((row) => row.enabled)
+    return this.syncEach(registryId ? [await this.getRegistry(registryId)] : (await this.listRegistries()).filter((row) => row.enabled), signal)
+  }
+
+  /**
+   * The check nobody asked for (the timer, the Extensions tab opening): only the enabled registries last checked over
+   * an hour ago, never, or whose catalog expired. A failure is left out while the kept catalog still works.
+   */
+  async syncDue(signal?: AbortSignal): Promise<CatalogSyncResult[]> {
+    const now = this.now()
+    const due: ExtensionRegistryConfig[] = []
+    for (const registry of await this.listRegistries()) {
+      if (!registry.enabled) continue
+      const cached = await this.getCached(registry.id)
+      const age = cached ? now.getTime() - Date.parse(cached.verifiedAt) : Infinity
+      // A clock set back makes a negative age: check then too.
+      if (!cached || isCatalogExpired(cached.expiresAt, now) || !(age >= 0 && age < EXTENSION_CATALOG_FRESH_MS)) due.push(registry)
+    }
+    const results = await this.syncEach(due, signal)
+    const usable = new Set((await this.allCached()).filter(({ cached }) => !isCatalogExpired(cached.expiresAt, now)).map(({ registry }) => registry.id))
+    return results.filter((result) => result.ok || !usable.has(result.registryId))
+  }
+
+  /** Runs `syncDue` a little after start and every few hours from then on. Returns the stop, which also ends a fetch under way. */
+  keepFresh(): () => void {
+    const ended = new AbortController()
+    const check = (): void => { void this.syncDue(ended.signal).catch(() => undefined) }
+    let every: NodeJS.Timeout | undefined
+    const first = setTimeout(() => {
+      check()
+      every = setInterval(check, EXTENSION_CATALOG_CHECK_EVERY_MS)
+      every.unref()
+    }, EXTENSION_CATALOG_FIRST_CHECK_MS)
+    first.unref()
+    return () => {
+      ended.abort()
+      clearTimeout(first)
+      clearInterval(every)
+    }
+  }
+
+  private async syncEach(registries: readonly ExtensionRegistryConfig[], signal?: AbortSignal): Promise<CatalogSyncResult[]> {
     const results: CatalogSyncResult[] = []
     for (const registry of registries) {
+      let running = this.syncing.get(registry.id)
+      if (!running) {
+        running = this.syncOne(registry, signal).finally(() => this.syncing.delete(registry.id))
+        this.syncing.set(registry.id, running)
+      }
       try {
-        const cached = await this.syncOne(registry, signal)
+        const cached = await running
         results.push({ registryId: registry.id, ok: true, stale: isCatalogExpired(cached.expiresAt, this.now()), catalogVersion: cached.lastSeenCatalogVersion })
       } catch (error) {
         const code = (error as { code?: string }).code ?? 'sync_failed'

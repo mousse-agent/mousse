@@ -24,7 +24,7 @@ export function ExtensionRegistriesModal({ onClose }: { onClose: () => void }) {
   const [draft, setDraft] = useState<Draft>(EMPTY)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** The source was added, but its first sync failed: it stays, and Refresh in the marketplace tries again. */
+  /** The source was added, but its first sync failed: it stays, and Check for updates tries again. */
   const [syncWarning, setSyncWarning] = useState<string | null>(null)
   const field = (key: keyof Draft) => ({
     value: draft[key],

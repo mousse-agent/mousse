@@ -3,8 +3,8 @@
 //
 // The registry repository holds metadata only, never extension code or binaries:
 //   publishers/<publisherId>.json                    { id, displayName, trustTier, verifiedDomain? }
-//   extensions/<extensionId>/listing.json            { name, summary, categories?, iconUrl?, screenshots?, homepageUrl?, license? }
-//   extensions/<extensionId>/releases.json           [{ version, publishedAt, engines, yanked?, targets: [...] }]
+//   extensions/<extensionId>/listing.json            { name, summary, categories?, iconUrl?, screenshots?, homepageUrl?, license?, description?, features?, examples? }
+//   extensions/<extensionId>/releases.json           [{ version, publishedAt, engines, yanked?, notes?, targets: [...] }]
 //   revocations.json                                 [{ extensionId? | publisherId?, version?, sha256?, reason, revokedAt }]
 // and compiles them into dist/registry.json plus a detached Ed25519 signature dist/registry.sig.json over the exact
 // bytes of registry.json. Mousse checks both with validateExtensionCatalog and verifyCatalogSignature
@@ -55,6 +55,10 @@ const FIXED_PERMISSIONS = new Set([
   'sidePanel:keepAlive', 'agent:summon-panel', 'secrets', 'workspace:read', 'workspace:write'
 ]);
 const ARTIFACT_MAX_BYTES = 1024 * 1024 * 1024;
+const FEATURE_ICONS = [
+  'mail', 'mail-search', 'search', 'write', 'send', 'tag', 'calendar', 'clock', 'file', 'folder', 'image', 'chat',
+  'people', 'bell', 'check', 'chart', 'globe', 'lock', 'download', 'code'
+];
 const DEFAULT_REGISTRY_ID = 'mousse-official';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -268,6 +272,7 @@ function readRelease(errors, label, raw, seenDigests, extensionId) {
   if (!isIsoDate(raw.publishedAt)) errors.push(`${label}.publishedAt: must be an ISO date-time`);
   if (!isObject(raw.engines) || !isValidEngineRange(raw.engines.mousse)) errors.push(`${label}.engines.mousse: must be a supported version range like '>=0.3.0'`);
   if (raw.yanked !== undefined && typeof raw.yanked !== 'boolean') errors.push(`${label}.yanked: must be true or false`);
+  if (raw.notes !== undefined && !isText(raw.notes, 600)) errors.push(`${label}.notes: must be plain text of at most 600 characters`);
   if (!Array.isArray(raw.targets) || raw.targets.length === 0) {
     errors.push(`${label}.targets: must list at least one artifact`);
     return undefined;
@@ -305,6 +310,7 @@ function readRelease(errors, label, raw, seenDigests, extensionId) {
   });
   const release = { version: raw.version, publishedAt: raw.publishedAt, engines: { mousse: raw.engines?.mousse }, targets: targets.sort((a, b) => byString(a.target, b.target)) };
   if (raw.yanked === true) release.yanked = true;
+  if (raw.notes !== undefined) release.notes = raw.notes;
   return release;
 }
 
@@ -328,7 +334,7 @@ function readExtensions(repoDir, publisherIds, errors) {
       errors.push(`${label}: must be an object`);
       continue;
     }
-    const allowed = ['id', 'publisher', 'name', 'summary', 'categories', 'iconUrl', 'screenshots', 'homepageUrl', 'license'];
+    const allowed = ['id', 'publisher', 'name', 'summary', 'categories', 'iconUrl', 'screenshots', 'homepageUrl', 'license', 'description', 'features', 'examples'];
     for (const key of unknownKeys(listing, allowed)) errors.push(`${label}.${key}: is not a listing field`);
     if (listing.id !== undefined && listing.id !== name) errors.push(`${label}.id: '${listing.id}' must match the folder name '${name}'`);
     const publisher = listing.publisher ?? name.split('.')[0];
@@ -364,6 +370,22 @@ function readExtensions(repoDir, publisherIds, errors) {
       }
     }
     if (listing.license !== undefined && !isText(listing.license, 128)) errors.push(`${label}.license: must be at most 128 characters`);
+    if (listing.description !== undefined && !isText(listing.description, 4000)) errors.push(`${label}.description: must be plain text of at most 4000 characters`);
+    if (listing.examples !== undefined && !(Array.isArray(listing.examples) && listing.examples.length <= 6 && listing.examples.every((example) => isText(example, 200)))) {
+      errors.push(`${label}.examples: must be at most 6 lines of at most 200 characters`);
+    }
+    if (listing.features !== undefined && !(Array.isArray(listing.features) && listing.features.length <= 8)) {
+      errors.push(`${label}.features: must be an array of at most 8 features`);
+    } else {
+      (listing.features ?? []).forEach((feature, idx) => {
+        const at = `${label}.features[${idx}]`;
+        if (!isObject(feature)) return errors.push(`${at}: must be an object`);
+        for (const key of unknownKeys(feature, ['title', 'detail', 'icon'])) errors.push(`${at}.${key}: is not a feature field`);
+        if (!isText(feature.title, 60)) errors.push(`${at}.title: is required (at most 60 characters)`);
+        if (feature.detail !== undefined && !isText(feature.detail, 200)) errors.push(`${at}.detail: must be at most 200 characters`);
+        if (feature.icon !== undefined && !FEATURE_ICONS.includes(feature.icon)) errors.push(`${at}.icon: must be one of ${FEATURE_ICONS.join(', ')}`);
+      });
+    }
 
     if (releasesRaw === undefined) continue;
     const releaseList = listOf(releasesRaw, 'releases');
@@ -388,7 +410,7 @@ function readExtensions(repoDir, publisherIds, errors) {
     if (listing.iconUrl !== undefined) entry.iconUrl = listing.iconUrl;
     if (screenshots !== undefined && screenshots.length > 0) entry.screenshots = screenshots;
     if (listing.homepageUrl !== undefined) entry.homepageUrl = listing.homepageUrl;
-    if (listing.license !== undefined) entry.license = listing.license;
+    for (const field of ['license', 'description', 'features', 'examples']) if (listing[field] !== undefined) entry[field] = listing[field];
     entry.versions = versions;
     extensions.push(entry);
   }

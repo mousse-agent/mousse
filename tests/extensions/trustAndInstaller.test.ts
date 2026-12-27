@@ -3,10 +3,14 @@ import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/p
 import { join } from 'node:path'
 import { unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createHttpsBoundedFetch, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
+import { createHttpsBoundedFetch, EXTENSION_CATALOG_CHECK_EVERY_MS, EXTENSION_CATALOG_FIRST_CHECK_MS, EXTENSION_CATALOG_FRESH_MS, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
 import { createHttpsArtifactDownloader, ExtensionInstallerService, type ExtensionInstallerOptions } from '../../src/mms/extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from '../../src/mms/extensions/ExtensionIntegrationBridge'
+import { registerExtensionMethods, type ExtensionDomainServices } from '../../src/mms/extensions/registerMethods'
 import { ExtensionStateStore } from '../../src/mms/extensions/ExtensionStateStore'
+import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../src/mms/protocol/handlers'
+import type { ExtensionListResponse } from '../../src/shared/extensions/types'
 import { ownedTemp } from '../support/tmp'
 import {
   OFFICIAL_REGISTRY_ID,
@@ -546,6 +550,108 @@ describe('catalog sync and icons', () => {
     ])
     expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
     expect((await h.catalog.getCached(OFFICIAL_REGISTRY_ID))?.lastSeenCatalogVersion).toBe(3)
+  })
+})
+
+describe('checking for updates by itself', () => {
+  const START = Date.parse('2026-12-09T12:00:00.000Z')
+  const EXPIRES = '2026-12-16T00:00:00.000Z'
+  let h: Harness
+  /** `null` while the source can't be reached. */
+  let served: Uint8Array | null
+  let fetches: number
+  let catalog: ExtensionCatalogService
+  const source: BoundedFetch = async (url, { signal }) => {
+    if (url === h.registry.catalogUrl) fetches += 1
+    await new Promise((resolve) => setImmediate(resolve))
+    if (signal?.aborted || !served) throw new Error('unreachable')
+    return { bytes: url === h.registry.catalogUrl ? served : signEnvelope(served, h.privateKey), url }
+  }
+  const service = () => new ExtensionCatalogService({ store: h.store, mousseVersion: MOUSSE_VERSION, platform: 'linux', arch: 'x64', officialRegistry: h.registry, now: () => h.clock.now, fetch: source })
+  beforeEach(async () => {
+    h = await createHarness()
+    h.clock.now = new Date(START)
+    served = catalogBytes({ releases: [release('1.0.0')], catalogVersion: 1, expiresAt: EXPIRES })
+    fetches = 0
+    catalog = service()
+  })
+  afterEach(async () => {
+    vi.useRealTimers()
+    await h.cleanup()
+  })
+
+  it.each<[string, { cached: boolean; at: number; offline?: boolean }, { fetches: number; results: boolean[] }]>([
+    ['never read', { cached: false, at: START }, { fetches: 1, results: [true] }],
+    ['read under an hour ago', { cached: true, at: START + EXTENSION_CATALOG_FRESH_MS - 1 }, { fetches: 0, results: [] }],
+    ['read an hour ago', { cached: true, at: START + EXTENSION_CATALOG_FRESH_MS }, { fetches: 1, results: [true] }],
+    ['read in the future (the clock was set back)', { cached: true, at: START - 1 }, { fetches: 1, results: [true] }],
+    ['expired', { cached: true, at: Date.parse(EXPIRES) }, { fetches: 1, results: [true] }],
+    ['offline with a catalog that still works', { cached: true, at: START + EXTENSION_CATALOG_FRESH_MS, offline: true }, { fetches: 1, results: [] }],
+    ['offline with an expired one', { cached: true, at: Date.parse(EXPIRES), offline: true }, { fetches: 1, results: [false] }],
+    ['offline with none', { cached: false, at: START, offline: true }, { fetches: 1, results: [false] }]
+  ])('a catalog %s: checked when due, and a failure is told only when nothing usable is left', async (_name, { cached, at, offline }, expected) => {
+    if (cached) await catalog.sync()
+    fetches = 0
+    h.clock.now = new Date(at)
+    if (offline) served = null
+    // Another start of the service knows the last check from the file.
+    const results = await service().syncDue()
+    expect({ fetches, results: results.map((result) => result.ok) }).toEqual(expected)
+  })
+
+  it('leaves a source that is switched off alone', async () => {
+    await h.store.updateRegistries(() => [{ ...h.registry, enabled: false }])
+    expect(await catalog.syncDue()).toEqual([])
+    expect(fetches).toBe(0)
+  })
+
+  it('checks asked for at the same time share one fetch, and the next one fetches again', async () => {
+    const [due, asked] = await Promise.all([catalog.syncDue(), catalog.sync()])
+    expect([due[0]!.ok, asked[0]!.ok, fetches]).toEqual([true, true, 1])
+    await catalog.sync()
+    expect(fetches).toBe(2)
+  })
+
+  it('checks a little after start and then every few hours, until it is stopped', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const signals: AbortSignal[] = []
+    vi.spyOn(catalog, 'syncDue').mockImplementation(async (signal) => { signals.push(signal!); throw new Error('unreachable') })
+    const stop = catalog.keepFresh()
+    vi.advanceTimersByTime(EXTENSION_CATALOG_FIRST_CHECK_MS - 1)
+    expect(signals).toHaveLength(0)
+    vi.advanceTimersByTime(1)
+    expect(signals).toHaveLength(1)
+    vi.advanceTimersByTime(2 * EXTENSION_CATALOG_CHECK_EVERY_MS)
+    expect(signals).toHaveLength(3)
+    expect(signals[2]!.aborted).toBe(false)
+    stop()
+    expect(signals[2]!.aborted).toBe(true)
+    vi.advanceTimersByTime(2 * EXTENSION_CATALOG_CHECK_EVERY_MS)
+    expect(signals).toHaveLength(3)
+
+    catalog.keepFresh()()
+    vi.advanceTimersByTime(2 * EXTENSION_CATALOG_CHECK_EVERY_MS)
+    expect(signals).toHaveLength(3)
+  })
+
+  it('the installed list has the listing, with the installed version’s notes apart from the new one’s', async () => {
+    const [v1, v2] = [release('1.0.0'), release('1.1.0')]
+    await h.publish([v1])
+    await h.installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    const offered = JSON.parse(Buffer.from(catalogBytes({ releases: [v1, v2], catalogVersion: 2, expiresAt: EXPIRES })).toString('utf8'))
+    Object.assign(offered.extensions[0], { description: 'Long', examples: ['Do it'], features: [{ title: 'One' }] })
+    offered.extensions[0].versions[0].notes = 'old news'
+    offered.extensions[0].versions[1].notes = 'new news'
+    const bytes = Buffer.from(JSON.stringify(offered))
+    await h.catalog.acceptCatalog(h.registry, bytes, signEnvelope(bytes, h.privateKey))
+
+    const domains = new DomainHandlerRegistry()
+    registerExtensionMethods(domains, async () => ({ store: h.store, catalog: h.catalog, installer: h.installer, secrets: { status: () => ({}) }, changed: async () => undefined }) as unknown as ExtensionDomainServices)
+    const { extensions: [row] } = await domains.dispatch({
+      connection: { id: 'c', binding: { profileId: 'p', epoch: 1 }, capabilities: new Set(), clientType: 'gui', emitConnectionEvent: async () => undefined }
+    } as unknown as HandlerContext, 'extensions.list', { profileId: 'p' }) as ExtensionListResponse
+    expect(row!.availableUpdate).toMatchObject({ version: '1.1.0', notes: 'new news' })
+    expect(row!.listing).toEqual({ id: EXT_ID, publisher: 'acme', name: 'Acme Tools', summary: 'Tools from Acme.', description: 'Long', examples: ['Do it'], features: [{ title: 'One' }], publishedAt: '2026-12-01T00:00:00.000Z', notes: 'old news' })
   })
 })
 
