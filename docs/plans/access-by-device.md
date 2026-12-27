@@ -55,7 +55,7 @@ Each has an automated test.
 6. A turn runs in its thread's mode. If that isn't possible, it is refused and nothing starts.
 7. Lowering a mode or removing a device ends what it has going at once: open views and terminals, running turns, queued messages, goals, schedules, and the "Always allow" rules made from it.
 8. Everything works without an account. A device taken off the Mousse ID loses its access.
-9. Every change and every refusal is logged where it arrived. The same refusal again within the hour writes nothing. A thread in a project a device may not see is answered as one that isn't there.
+9. Every change and every refusal is logged where it arrived. What the gate refuses again within the hour writes nothing. A thread in a project a device may not see is answered as one that isn't there, and that isn't logged as a refusal.
 
 ## 4. How it works
 

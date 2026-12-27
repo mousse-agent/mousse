@@ -1,6 +1,6 @@
 /**
  * Every turn a device causes is marked with the device, so blocking it stops them all, and the
- * clean-up is finished at start for a device blocked while Bridge was off or before a restart.
+ * clean-up is finished at the next start for a device blocked just before a stop.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { modesOf } from '../../../access/modes'
@@ -9,7 +9,7 @@ import { cleanupAll, linked } from './routerFixture'
 afterAll(cleanupAll)
 
 describe('the turns a device causes', () => {
-  it('finishes the clean-up when Bridge starts, for a device blocked when no listener was there', async () => {
+  it('finishes the clean-up of a device blocked when no listener was there', async () => {
     const t = await linked()
     const thread = t.thread('Left behind')
     const other = t.thread('Never opened')
@@ -24,7 +24,7 @@ describe('the turns a device causes', () => {
       requestId: 'left-1'
     })
     expect(t.owner.orchestrator.listQueue(thread.id).map((row) => row.content)).toEqual(['left'])
-    // Off is written straight to the table and nothing hears of it, as when Bridge was off or the daemon restarted.
+    // Off is written straight to the table and nothing hears of it, as when a stop comes right after.
     const closed = vi.spyOn(t.owner.net.runtime().access, 'revokeDevice').mockResolvedValue()
     t.owner.net
       .runtime()

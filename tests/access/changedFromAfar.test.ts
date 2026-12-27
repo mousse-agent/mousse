@@ -119,6 +119,8 @@ describe('a computer that changes itself on another one', () => {
   ]
   it.each(changes)('is refused until somebody confirmed it when it %s', async (_what, method, params) => {
     expect(await refusal(fromPc(method, { device: pcThere, ...params }))).toBe('needs_confirm')
+    // It was asked something, and refused nothing.
+    expect(mac.mms.net.runtime().audit.recent(1, [pcThere]).filter((entry) => entry.outcome === 'needs_confirm')).toEqual([])
     expect(modeHere(mac, pcThere).level).toBe('full')
     expect(rowFor(mac, pc)?.state).toBe('connected')
   }, 60_000)

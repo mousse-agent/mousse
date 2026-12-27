@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { starterOfCall } from '../access/AccessGate'
-import { revokeDevice } from '../access/revokeDevice'
+import { devicesWithWork, revokeDevice } from '../access/revokeDevice'
 import { workExit, type WorkExit } from '../access/workExit'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
@@ -146,8 +146,14 @@ export class BridgeProfileService {
       if (gone?.length) devices.forget(gone)
     }
     this.disposers.add(rt.identity.onRosterChanged(forgetRemoved))
-    // One this computer heard of while no daemon ran; once the rest of the bridge is there to end what it left.
-    setImmediate(() => { if (!this.stopped) forgetRemoved() })
+    // At every start, with the network on or off, once the rest of the bridge is there to end what is left: for a device
+    // whose removal came while no daemon ran, and for what a stop cut short.
+    setImmediate(() => {
+      if (this.stopped) return
+      forgetRemoved()
+      void this.endBelowFull().catch((error: unknown) =>
+        console.warn('what devices without Full left here could not be ended', { error: error instanceof Error ? error.message : String(error) }))
+    })
     // A message from a device that lost the bot, still waiting for its turn, is not delivered.
     const offWithdraw = reach.onChange(() => {
       const chat = services.personalBots?.service
@@ -792,13 +798,12 @@ export class BridgeProfileService {
   activateBridge(): void {
     if (this.activated || this.stopped || !this.bridgeOn()) return
     this.activated = true
-    void this.endBelowFull().catch(() => undefined)
     void this.track(this.dispatch.recover())
   }
-  /** What a device lost while Bridge was off, or a restart cut short, is taken away now. Doing it twice does no harm. */
+  /** Ends what devices without Full still have going here, those that were removed too. Doing it twice does no harm. */
   async endBelowFull(): Promise<void> {
-    const { access, devices } = this.options.runtime
-    for (const node of devices.nodes()) {
+    const { runtime: { access, devices }, services } = this.options
+    for (const node of new Set([...devices.nodes(), ...devicesWithWork(services)])) {
       const now = devices.of(node)
       if (now.level !== 'full') await access.revokeDevice({ before: now, after: now, nodes: [node] })
     }

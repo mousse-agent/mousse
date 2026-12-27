@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { REFUSAL_WORDS, type AccessMethod } from '../../../shared/access'
+import { NEEDS_CONFIRM, REFUSAL_WORDS, type AccessMethod } from '../../../shared/access'
 import { isRestoreReview } from '../../../shared/promptHistory'
 import { DeviceAccessHost } from '../../access/DeviceAccessHost'
 import { isReadCall } from '../../access/reachable'
@@ -843,8 +843,9 @@ export class OwnerRoutes {
       }
       // A message refused for certain never shows its files: they go. One whose outcome is unknown keeps them.
       void keptFiles?.discard()
-      // A refused read is only counted: a device cannot fill the audit with reads it knows will fail.
-      if (row.durable)
+      // A refused read is only counted: a device cannot fill the audit with reads it knows will fail. One that is asked
+      // to confirm first was refused nothing.
+      if (row.durable && refusal.code !== NEEDS_CONFIRM)
         audit.record({ node, method, thread, project, outcome: refusal.code, kind: 'refused', ...(marked ? { actor: 'agent' as const } : {}) })
       else if (!row.sequenced) audit.countRead(node, 0)
       return { ok: false, error: refusal }

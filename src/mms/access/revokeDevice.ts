@@ -35,6 +35,17 @@ const workOf = ({ runEngine: engine, scheduled, threads }: MmsProfileServices, n
   }
 }
 
+/** Every device that something saved here came from, those that are gone too. */
+export function devicesWithWork({ runEngine: engine, scheduled, threads }: MmsProfileServices): NodeId[] {
+  const starters = [
+    ...engine.queue.waitingFrom(() => true).map((item) => item.starter),
+    ...threads.listAllThreads().map((thread) => thread.goal?.starter),
+    ...scheduled.listJobs().map((job) => job.starter),
+    ...engine.store.listNonTerminalRuns().map((run) => run.starter)
+  ]
+  return [...new Set(starters.flatMap((starter) => devicesOf(readStarter(starter))))]
+}
+
 /** How much `revokeDevice` would end now of what the devices `nodes` have going here. */
 export function endsOf(services: MmsProfileServices, nodes: readonly NodeId[]): AccessEnds {
   if (!nodes.length) return { turns: 0, messages: 0, goals: 0, schedules: 0, terminals: 0 }
