@@ -40,8 +40,8 @@ const type = async (label: string, value: string) => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
-const pick = async (label: string) => {
-  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Model"]')!.click())
+const pick = async (label: string, of = 'Model') => {
+  await act(async () => document.body.querySelector<HTMLElement>(`[aria-label="${of}"]`)!.click())
   const option = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent === label)!
   await act(async () => option.click())
 }
@@ -408,4 +408,46 @@ it.each<[string, string, boolean, (() => void | Promise<unknown>)?]>([
   await open(channelId)
   expect(!!find('Add bot')).toBe(offered)
   expect(info()).not.toContain('Couldn’t check')
+})
+
+it('offers a follow-up bot only among the other bots of its owner here, tells two of one name apart, and says who gets what', async () => {
+  const bot = { instanceId: 'claude', model: 'sonnet', instructions: '', allowed: ['mina'], state: 'ready' as const }
+  await open()
+  await click('Add bot')
+  expect(document.body.querySelector('[aria-label="Follow-up bot"]')).toBeNull()
+  await click('Close')
+  // Build is Jo's.
+  api.group.bots.push(...['notes-one', 'notes-two'].map((botId) => ({ botId, name: 'Notes', ownerMemberId: 'mina', online: true })))
+  service.state.bots.set('general', [
+    { ...bot, botId: 'notes-one', name: 'Notes' },
+    { ...bot, botId: 'notes-two', name: 'Notes', model: 'mini', instanceId: 'openai', state: 'paused' }
+  ])
+  await open()
+  await click('Add bot')
+  const select = () => document.body.querySelector<HTMLElement>('[aria-label="Follow-up bot"]')!
+  expect(select().textContent).toBe('None')
+  await act(async () => select().click())
+  const options = [...document.body.querySelectorAll('[role="option"]')].map((o) => o.textContent)
+  expect(options).toEqual(['None', expect.stringMatching(/^Notes · ID notes-o/), expect.stringMatching(/^Notes · ID notes-t.* · Paused$/)])
+  await act(async () => select().click())
+  await type('Bot name', 'Helper')
+  await pick('Claude Sonnet')
+  await submit()
+  expect(service.state.saves[0]).not.toHaveProperty('followUp')
+  await click('Edit Helper')
+  await pick(options[2]!, 'Follow-up bot')
+  expect(dialog()!.textContent).toMatch(/Notes gets that answer on GPT mini .*extra model call/)
+  await submit('Save changes')
+  expect(service.state.saves[1].followUp).toBe('notes-two')
+  // The other one says what it is given, and a pause and resume keep the choice.
+  await click('Edit Notes, ID ' + options[2]!.split(' ')[3])
+  expect(dialog()!.textContent).toContain('and answers from Helper')
+  await click('Close')
+  await click('Pause Helper')
+  await click('Resume Helper')
+  expect(service.state.saves[2].followUp).toBe('notes-two')
+  await click('Edit Helper')
+  await pick('None', 'Follow-up bot')
+  await submit('Save changes')
+  expect(service.state.saves[3]).not.toHaveProperty('followUp')
 })

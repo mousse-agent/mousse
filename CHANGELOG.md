@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Groups are now part of Mousse. Open Chats to create or join one.
 - Add a bot from Channel info and pick it with @ to get an answer in the channel. Only you can ask it until you add people or choose Everyone.
+- One of your Group bots can now follow up another one's answers. Choose the Follow-up bot when you add or edit a bot.
 - Open the menu beside a Group to invite people, review requests or change settings.
 - Group messages saved on your computer are no longer lost when Mousse closes or crashes before sending them. They go out when Mousse is open again, or wait for Retry.
 - A Group message you send no longer shows up twice when the connection drops before the server's answer arrives.
