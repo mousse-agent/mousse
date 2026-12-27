@@ -1,4 +1,5 @@
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
+import type { PrivateWith } from '../../../shared/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
 import { parseWireBotLook } from './groupBotLooks'
 
@@ -6,7 +7,8 @@ export const MAX_MENTIONS = 32
 
 /** Offsets in the draft's plain text. Only a pick creates one, never a name or a pasted link. */
 export type GroupMention = { start: number; end: number; botId: string }
-export type GroupDraft = string | { text: string; mentions: GroupMention[] }
+/** `to`: written with the lock closed, for these people and bots. It is part of the draft, so the words never lose it. */
+export type GroupDraft = string | { text: string; mentions: GroupMention[]; to?: PrivateWith }
 export type GroupEdit = { start: number; end: number; botId?: string }
 
 export function channelBots({ group, channel }: GroupView) {
@@ -36,7 +38,12 @@ export function mentionChoices(view: GroupView) {
 
 export const draftText = (draft: GroupDraft) => typeof draft === 'string' ? draft : draft.text
 export const draftMentions = (draft: GroupDraft) => typeof draft === 'string' ? [] : draft.mentions
-const withMentions = (text: string, mentions: GroupMention[]): GroupDraft => mentions.length ? { text, mentions } : text
+/** Whom it is for, when it is private. */
+export const draftTo = (draft: GroupDraft | undefined) => (draft === undefined || typeof draft === 'string' ? undefined : draft.to)
+const withMentions = (text: string, mentions: GroupMention[], to?: PrivateWith): GroupDraft =>
+  mentions.length || to ? { text, mentions, ...(to ? { to } : {}) } : text
+/** Closes the lock on a draft, or opens it. */
+export const lockDraft = (draft: GroupDraft, to: PrivateWith | undefined): GroupDraft => withMentions(draftText(draft), draftMentions(draft), to)
 
 export function joinDrafts(first: GroupDraft | undefined, then: GroupDraft): GroupDraft {
   if (!first) return then
@@ -44,7 +51,8 @@ export function joinDrafts(first: GroupDraft | undefined, then: GroupDraft): Gro
   return withMentions(prefix + draftText(then), [
     ...draftMentions(first),
     ...draftMentions(then).map((m) => shiftMention(m, prefix.length))
-  ])
+    // Private if either was: joining them never opens the lock.
+  ], draftTo(first) ?? draftTo(then))
 }
 
 function shiftMention(mention: GroupMention, by: number): GroupMention {
@@ -57,6 +65,7 @@ function shiftMention(mention: GroupMention, by: number): GroupMention {
  */
 export function editDraft(view: GroupView, draft: GroupDraft, text: string, edit?: GroupEdit): GroupDraft {
   if (typeof draft === 'string' && !edit?.botId) return text
+  const to = draftTo(draft)
   const before = draftText(draft)
   let start = 0
   const limit = Math.min(edit?.start ?? before.length, before.length, text.length)
@@ -78,7 +87,7 @@ export function editDraft(view: GroupView, draft: GroupDraft, text: string, edit
     if (bot && text.startsWith('@' + bot.name, edit.start))
       kept.push({ botId: bot.botId, start: edit.start, end: edit.start + bot.name.length + 1 })
   }
-  return withMentions(text, kept.sort((a, b) => a.start - b.start))
+  return withMentions(text, kept.sort((a, b) => a.start - b.start), to)
 }
 
 export function selectedIds(draft: GroupDraft, bots: ReadonlyMap<string, { name: string }>): Set<string> {
@@ -96,7 +105,7 @@ export function selectedIds(draft: GroupDraft, bots: ReadonlyMap<string, { name:
 export function afterSave(now: GroupDraft, sent: GroupDraft): GroupDraft {
   const text = draftText(now)
   const prefix = draftText(sent)
-  if (!text.startsWith(prefix)) return now
+  if (!text.startsWith(prefix) || !!draftTo(now) !== !!draftTo(sent)) return now
   const mentions = draftMentions(now)
   const before = mentions.filter((m) => m.start < prefix.length)
   const original = draftMentions(sent)
