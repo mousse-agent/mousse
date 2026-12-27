@@ -48,6 +48,22 @@
       "expiresAt": "2026-12-27T21:26:46.881Z"
     },
     {
+      "task": "extension-listing-pages",
+      "session": "pc-0db3bc-83c817",
+      "machine": "pc-0db3bc",
+      "branch": "extension-listing-pages",
+      "paths": [
+        "src/renderer/components/extensions",
+        "src/renderer/styles/extensions.css",
+        "src/renderer/stores/extensionsStore.ts",
+        "src/mms/extensions/ExtensionCatalogService.ts",
+        "src/mms/extensions/registerMethods.ts",
+        "src/shared/extensions"
+      ],
+      "claimedAt": "2026-12-27T19:37:12.123Z",
+      "expiresAt": "2026-12-28T03:37:12.123Z"
+    },
+    {
       "task": "groups-4277-mentions",
       "session": "pc-0db3bc-d930c9",
       "machine": "pc-0db3bc",
