@@ -181,7 +181,8 @@ import { MessageVault } from './groups/messageVault'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
-import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/bots/GroupBotBridge'
+import { GroupBotBridge } from './groups/bots/GroupBotBridge'
+import { fileBridgeStore, forgetSavedReplies, type GroupBotBinding } from './groups/bots/savedReplies'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import type { GroupBotPresence } from '../shared/groups'
 import { GROUPS_PREVIEW } from '../shared/groupsPreview'
@@ -471,7 +472,7 @@ export class MmsProfileServices {
   readonly groups: GroupService
   /** Which Group bots a local bot answers, and who may mention them (`groups.bots.bindings.*`). */
   readonly groupBotBindings: BotBindings
-  /** Replies of Group bots that are not posted yet (`GroupBotBridge`). */
+  /** Replies of Group bots that are not posted yet, kept in every build (`savedReplies.ts`). */
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
@@ -1207,7 +1208,7 @@ export class MmsProfileServices {
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       // Read at every call of a turn that answers in a chat Group (the bindings are made below, like the book).
       groupTools: (turn) => this.groupBotBindings?.toolsFor(turn) ?? [],
-      groupMayAsk: ({ groupId, groupBotId, mousseBotId }) => this.groupBotBridge?.mayAsk({ groupId, botId: groupBotId, mousseBotId, allowed: [] }) !== false,
+      groupMayAsk: ({ groupId, groupBotId, mousseBotId }) => this.groupBotBridge?.mayAsk({ groupId, botId: groupBotId, mousseBotId, allowed: [] }) ?? false,
       groupNotes: { account: () => this.managedHosted?.groupsOwner(), purge: (botId) => this.groupNotes.purge(botId) },
       instructions: (bot) => botInstructions({ ...bot, ...(bot.inGroup ? {} : { homeFolder: homedir() }) }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
@@ -4317,9 +4318,13 @@ export class MmsProfileServices {
 
   private groupBotBridge?: GroupBotBridge
   private groupBotRunner?: GroupBotRunner
-  /** Before a Group bot is bound: where its channels stand (`GroupBotBridge.note`). */
+  /**
+   * Before a Group bot is bound: where its channels stand (`GroupBotBridge.note`). Throws where no bridge runs, as in a
+   * build without Groups: bound without that, it would miss mentions once Groups are back.
+   */
   async noteGroupBot(binding: GroupBotBinding): Promise<void> {
-    await this.groupBotBridge?.note(binding)
+    if (!this.groupBotBridge) throw new Error('no Group bot answers here')
+    await this.groupBotBridge.note(binding)
   }
 
   /** Which Group bots this computer answers for can be reached now. */
@@ -4330,7 +4335,11 @@ export class MmsProfileServices {
   private startGroupBotBridge(): void {
     const engine = this.personalBots
     const store = this.personalBotStore
-    if (!engine || !store) return
+    if (!store) return
+    // What a bot said in a Group is forgotten with it in every build, also when nothing answers there any more.
+    store.onGroupWordsCut = (botId, cut) => forgetSavedReplies(this.groupBotReplies, botId, cut)
+    // Without Groups no bot answers in one. The bindings and the replies that wait stay as they are.
+    if (!GROUPS_PREVIEW || !engine) return
     const bindings = () => {
       try {
         return this.groupBotBindings.list()
@@ -4354,9 +4363,8 @@ export class MmsProfileServices {
       }
     )
     this.groupBotBridge = bridge
+    // Then also out of a post on its way.
     store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
-    // Without Groups no bot answers in one. The bindings and the replies that wait stay as they are.
-    if (!GROUPS_PREVIEW) return
     // A hint: a window that shows the bots asks for their presence again.
     const onPresence = () =>
       this.events.emit({
