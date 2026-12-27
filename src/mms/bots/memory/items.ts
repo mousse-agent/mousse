@@ -1,3 +1,5 @@
+import { botFileRef } from '../../../shared/bots/personal/remoteFiles'
+import type { BotWaitingFile } from '../../../shared/bots/personal/authority'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import {
   BOT_ITEM_CLOSED, BOT_ITEM_KEY, BOT_ITEM_LIST_LIMIT, BOT_ITEM_NEXT_KEY, BOT_ITEM_REV_KEY, BOT_ITEM_STATES, BOT_ITEMS_FROM_DIGEST,
@@ -86,8 +88,10 @@ export interface BotItemSave {
   evidence?: ItemEvidence
   /** The reviews the calling turn holds (`BotEngine`): a finding it read is rechecked, and its own save outdates none. */
   reviews?: readonly ReviewOffer[]
-  /** Its work's report could not close it (`OwnerAsks.finishItem`). */
-  held?: true
+  /** Its work's report could not close it (`OwnerAsks.finishItem`), or its file was lost (`OwnerAsks.reopen`). */
+  held?: BotItem['held']
+  /** Resolve a link to the copy handed to the owner before checking it for memory. */
+  attached?: readonly BotWaitingFile[]
 }
 
 export type BotItemSaveResult =
@@ -111,6 +115,11 @@ function defaultSource(store: BotMemoryStore, botId: string, input: BotItemSave)
   return typeof row?.seq === 'number' ? row.seq : undefined
 }
 
+export function attachmentLink(botId: string, file: BotWaitingFile): string | undefined {
+  const ref = file.kind === 'file' && botFileRef(file.path, botId)
+  return ref ? `files/${ref}` : undefined
+}
+
 function put(store: BotMemoryStore, botId: string, item: BotItem): void {
   store.setState(botId, `${BOT_ITEM_KEY}${item.id.slice(1)}`, item)
 }
@@ -127,7 +136,9 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
   if (typeof note === 'object') return note
   const links: string[] = []
   for (const value of input.links ?? []) {
-    const link = oneLine(value)
+    const file = input.attached?.find((entry) => entry.path === value || entry.source === value)
+    // A space can distinguish two files. The attachment ref already excludes line breaks.
+    const link = (file && attachmentLink(botId, file)) ?? oneLine(value)
     if (!link) continue
     if (link.length > MAX_BOT_ITEM_LINK_CHARS) return refuse(`A link is at most ${MAX_BOT_ITEM_LINK_CHARS} characters (got ${link.length}).`)
     const guard = guardMemoryText(link)
@@ -197,14 +208,18 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
         const hold = completionHold(store, botId, current, input.reviews, claims)
         if (hold) return refuse(`${current.id} is not done yet: ${hold.reason}. Nothing was saved.`)
       }
-      const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, held: _held, ...rest } = current
+      const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, held: _held, closedFrom, ...rest } = current
+      // Only undo a close by the same chat turn. A dropped item must never be revived by a missing file.
+      const previous = !BOT_ITEM_CLOSED.has(current.state) ? current.state
+        : current.activationId === conversation.activationId ? closedFrom : undefined
       const nextNote = note === undefined ? oldNote : note
       const nextSource = source ?? oldSource
       item = {
         ...rest, ...(text ? { text } : {}), state, ...(nextNote ? { note: nextNote } : {}), ...(nextSource !== undefined ? { source: nextSource } : {}),
         links: merged,
         ...(current.ownerAsk && text && text !== current.text ? { reworded: { at, rev, ...(input.activationId ? { activationId: input.activationId } : {}) } } : {}),
-        ...(input.held ? { held: true as const } : {}),
+        ...(input.held ? { held: input.held } : {}),
+        ...(conversation.activationId && state === 'done' && previous ? { closedFrom: previous } : {}),
         // What Mousse or unattended work added stays marked until a chat turn the owner started takes it up.
         by: input.by ?? (input.lane === 'chat' ? 'chat' : current.by),
         updatedAt: at,

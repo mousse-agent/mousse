@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { botItem, saveBotItem } from './memory/items'
+import { attachmentLink, botItem, botItems, saveBotItem } from './memory/items'
 import { completionHold } from './memory/itemEvidence'
 import type { ReviewRead } from './memory/itemReviews'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
 import type { BotStore } from './store/BotStore'
 import { BOT_JOB_ENDED } from '../../shared/bots/personal/jobs'
+import type { BotWaitingFile } from '../../shared/bots/personal/authority'
 import { MAX_BOT_ITEM_TEXT_CHARS, type BotItem } from '../../shared/bots/personal/items'
 import { threadLink } from '../../shared/threadLink'
 
@@ -641,6 +642,35 @@ export class OwnerAsks {
       if (!('error' in result)) return
     }
     saveBotItem(memory, botId, { id: item.id, state: item.state, held: true, lane: 'run' })
+  }
+
+  /** Match a lost file by link. Only a turn with a single remaining request can infer ownership without one. */
+  closedWithout(memory: BotMemoryStore, botId: string, turn: string, asks: ReadonlySet<string> | undefined, files: readonly BotWaitingFile[]): BotItem[] {
+    const all = botItems(memory, botId)
+    const closed = new Set(all.filter((item) => item.state === 'done' && item.activationId === turn && item.closedFrom))
+    if (!closed.size) return []
+    // Work launched for another request delivers its files with its own report.
+    const handedOn = (item: BotItem) => item.ownerAsk !== undefined && this.store.get(
+      "SELECT 1 FROM bot_owner_ask_launches WHERE ask_id = ? AND activation_id = ? AND state <> 'refused' LIMIT 1", item.ownerAsk, turn) !== undefined
+    const [candidate] = closed
+    const only = closed.size === 1 && candidate?.ownerAsk && asks?.has(candidate.ownerAsk)
+      && !all.some((item) => !closed.has(item) && (item.activationId === turn || (item.ownerAsk && asks.has(item.ownerAsk))) && !handedOn(item))
+      ? [candidate] : []
+    const lost = new Set(files.flatMap((file) => {
+      const ref = attachmentLink(botId, file)
+      const linked = all.filter((item) => (!item.closedAt || closed.has(item)) && item.links.some((link) => link === ref || link === file.path || link === file.source))
+      return linked.length ? linked.filter((item) => closed.has(item)) : only
+    }))
+    return [...lost]
+  }
+
+  /** `closedWithout`'s items stand as they did before that turn closed them, marked for the bot. In the caller's transaction. */
+  reopen(memory: BotMemoryStore, botId: string, items: readonly BotItem[]): void {
+    for (const item of items) {
+      if (!item.closedFrom) continue
+      const result = saveBotItem(memory, botId, { id: item.id, state: item.closedFrom, held: 'file', lane: 'run' })
+      if ('error' in result) throw new Error(result.reason)
+    }
   }
 
   /**

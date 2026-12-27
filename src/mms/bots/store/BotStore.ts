@@ -1839,6 +1839,13 @@ export class BotStore {
     return row ? this.openState<BotWaitingFile[]>(key, String(row.value)) ?? [] : []
   }
 
+  /** The chat turns that ended while files still waited for their message. */
+  endedChatsWithFiles(): BotActivationRow[] {
+    return this.all(`SELECT a.id FROM bot_memory_state s JOIN bot_activations a ON a.id = substr(s.key, ?) AND a.bot_id = s.bot_id
+      WHERE substr(s.key, 1, ?) = ? AND a.lane = 'chat' AND a.status IN ('done', 'failed', 'cancelled')`, WAITING_FILES_KEY.length + 1, WAITING_FILES_KEY.length, WAITING_FILES_KEY)
+      .flatMap(({ id }) => this.activation(String(id)) ?? [])
+  }
+
   /** Drops what waited for a message no activation will write now. */
   dropWaitingFiles(): void {
     this.run(`DELETE FROM bot_memory_state WHERE substr(key, 1, ?) = ? AND substr(key, ?) NOT IN

@@ -168,7 +168,7 @@ export interface PostInput {
    */
   toolImages?: true
   /** The same files the dispatch just checked before deciding whether the request can close. */
-  files?: ReturnType<typeof filesForMessage>
+  files?: ReturnType<typeof filesForMessage> & { final?: boolean }
   /** A service notice that stays in chat without its own notification. */
   quiet?: true
   /** A notice the chat shows once in a row: the same text as the chat's latest message is not posted again. */
@@ -367,7 +367,7 @@ export class BotChatProjection {
     const { ready, missing } = files ?? filesForMessage(this.store.waitingFiles(botId, activationId))
     if (!ready.length && !missing.length) return []
     // An update or a card can deliver part of the work. Leave missing files for the report to check.
-    this.store.keepWaitingFiles(botId, activationId, kind === 'run_report' ? [] : missing)
+    this.store.keepWaitingFiles(botId, activationId, kind === 'run_report' || files?.final ? [] : missing)
     return ready
   }
 

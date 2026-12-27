@@ -8,7 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Your bot withdraws an old Send card when you change or drop the request it belongs to.
 - Your bot can add requests from the same message without losing earlier ones or marking the wrong one done.
-- Your bot keeps attachments across restarts and leaves a request open if a file goes missing before delivery.
+- Your bot keeps attachments across restarts, warns you if a file goes missing and reopens the request it can match.
 - Revoking a bot’s permissions closes old approval cards. Turning off commands clears unused one-time approvals.
 - Bot work can resume if you remove a permission just before it starts waiting.
 - Your bot can start work quietly and post the result directly in chat.

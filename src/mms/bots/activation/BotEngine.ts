@@ -30,7 +30,7 @@ import { consumeReviews, reviewOffers, reviewText, type ReviewOffer } from '../m
 import { botItem, botItems } from '../memory/items'
 import { OwnerAsks, ownerAskBindingsOf, ownerAskLaunchKey, type OwnerAskBinding, type OwnerAskLaunch, type OwnerAskOperation, type OwnerAskReportHold, type OwnerAskTarget } from '../ownerAsks'
 import { OwnerReplies } from '../ownerReplies'
-import { parseJournalRef } from '../../../shared/bots/personal/items'
+import { parseJournalRef, type BotItem } from '../../../shared/bots/personal/items'
 import { isQualifiedId } from '../../../shared/threadRef'
 import type { ScheduledMissedRuns } from '../../../shared/types'
 import { commonStarter, readStarter, type Starter } from '../../../shared/accessByPerson'
@@ -51,7 +51,7 @@ import { facePictureShowsLook, lookFields, normalizeBotLook, type BotLook, type 
 import { BotFacePictures } from '../facePicture'
 import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../profile'
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
-import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotOwnerWait, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
+import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotOwnerWait, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, BotWaitingFile, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { launchedActive, type BotBrowserAskCard, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
 import { askWork, endedLine, jobAskerOf, jobStateOf, jobStep, runOwners, workOf, type JobThreadView, type RunOwner, type WorkClaim } from '../jobs'
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
@@ -8880,18 +8880,24 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const written = declinedRetry
       ? `The retry didn't go out.${uncertainCall ? ` ${uncertainty}` : ''}${plain ? `\n\n${plain}` : ''}`
       : uncertainCall ? `${plain}${plain ? '\n\n' : ''}${uncertainty}` : reported
-    const silent = !uncertainCall && ((report && row.trigger.kind === 'schedule' && !skippedCall && (isSilentOutput(written) || this.quietLevel(row.id))) || (marked?.marked === true && written === ''))
-    if (silent && !asks.length && !waiting && !cards && !questions.length) return
+    // It says the request is done with a file its owner was to see, and that file is gone: known, never read from the
+    // words. An attempt that failed told the bot so, and is its own to report. A chat turn's last reply always says it.
+    const files = filesForMessage(this.store.waitingFiles(row.botId, row.id))
+    const lostInChat = files.missing.length > 0 && row.lane === 'chat' && ENDED_ACTIVATION_STATUSES.has(row.status)
+    const silent = !uncertainCall && !lostInChat && ((report && row.trigger.kind === 'schedule' && !skippedCall && (isSilentOutput(written) || this.quietLevel(row.id))) || (marked?.marked === true && written === ''))
+    if (silent && !asks.length && !waiting && !cards && !questions.length) {
+      this.letGoOfFiles(row)
+      return
+    }
     const lateReport = report && row.trigger.kind === 'schedule' && row.trigger.missed && this.now() - Date.parse(row.trigger.occurrenceAt) > 15 * 60_000
       ? `(Due ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}, this computer was off or asleep) ` : ''
     // Work that ran out of room or waits says so itself, and goes on.
     const outdated = staleReport && !waiting && (written.trim() || report)
       ? 'replaced' in staleReport ? replacedReportText(written) : staleReportText(written) : undefined
-    // It says the request is done with a file its owner was to see, and that file is gone: known, never read from the
-    // words. An attempt that failed told the bot so, and is its own to report.
-    const files = filesForMessage(this.store.waitingFiles(row.botId, row.id))
+    const reopened = lostInChat ? this.closedWithout(row, files.missing) : []
     const notFinal = outdated ?? (managedAsk && askComplete?.complete && files.missing.length
       ? [LOST_FILE_LINE, written.trim()].filter(Boolean).join('\n\n') : undefined)
+      ?? (lostInChat ? [lostFileText(ownerChatTurn(row) ? reopened : []), written.trim()].filter(Boolean).join('\n\n') : undefined)
     const spoken = silent ? '' : notFinal ?? (lateReport ? `${lateReport}${written || 'Done.'}` : written)
     // What to call the owner (docs/plans/what-bots-call-you.md): the one chat turn that holds the ask posts its name
     // question as a message of its own after its reply, the line the bot marked or, when it marked none, Mousse's. A
@@ -8932,7 +8938,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const results = reply ? this.attachWatcherResults(wakes, id) : []
         if (reply) this.chat.post({
           id,
-          files,
+          // A chat turn's last reply has said what is missing: nothing waits for another.
+          files: lostInChat ? { ...files, final: true } : files,
           botId: row.botId,
           author: 'bot',
           kind,
@@ -8948,6 +8955,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           ...(transcriptMessageId ? { transcriptMessageId } : {})
         })
         if (reply && row.lane === 'chat') this.clearChatDraft(row)
+        if (reopened.length) this.ownerAsks.reopen(this.host.ownerAskMemory!, row.botId, reopened)
         const outOfDate = notFinal !== undefined || body.startsWith(STALE_REPORT_LINE)
         if (reply && managedAsk && (askComplete?.complete || outOfDate) && body && !asks.length && this.host.ownerAskMemory)
           this.ownerAsks.finishItem(this.host.ownerAskMemory, row.botId, managedAsk, row, outOfDate)
@@ -8972,6 +8980,36 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch (error) {
       console.warn('a bot message could not be saved', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
       if (isJournalFailure(error)) this.journalFailed(row)
+    }
+  }
+
+  /** What ended chat turn `row` closed that needed `files`, which its owner never got (`OwnerAsks.closedWithout`). */
+  private closedWithout(row: BotActivationRow, files: readonly BotWaitingFile[]): BotItem[] {
+    const memory = this.host.ownerAskMemory
+    if (!memory) return []
+    // An additional owner message may have its own unsaved request. Only explicit links settle that case.
+    const messages = this.readOwnerMessages(row.id)
+    const candidates = messages.length > 1 ? undefined : new Set([
+      ...this.boundOwnerWork(row.botId, row.id).asks,
+      ...this.ownerAsks.forActivation(row.botId, row.id),
+      ...messages.flatMap((id) => this.ownerAsks.forMessage(row.botId, id))
+    ])
+    return this.ownerAsks.closedWithout(memory, row.botId, row.id, candidates, files)
+  }
+
+  /** Files ended chat turn `row` handed over that no message will carry (a stop, a failure, a silent end): what it closed with them opens again. */
+  private letGoOfFiles(row: BotActivationRow): void {
+    if (row.lane !== 'chat' || !ENDED_ACTIVATION_STATUSES.has(row.status)) return
+    try {
+      const files = this.store.waitingFiles(row.botId, row.id).filter((file) => file.kind !== 'picture')
+      if (!files.length || this.chatDraft(row)) return
+      this.store.db.transaction(() => {
+        const items = this.closedWithout(row, files)
+        if (items.length) this.ownerAsks.reopen(this.host.ownerAskMemory!, row.botId, items)
+        this.store.keepWaitingFiles(row.botId, row.id, [])
+      })
+    } catch (error) {
+      console.warn('files of an ended bot turn could not be let go of', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -11106,6 +11144,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A chat turn's card outlives it: the mark of a call its runtime counted stays until the call is sent or settles.
     this.pruneSelfCountedHolds(row.id)
     this.postChatDraft(row)
+    // A turn that is done lets go of its files with its reply, which may still be on its way (`postReply`).
+    if (row.status !== 'done') this.letGoOfFiles(row)
     this.refusedAsks.delete(row.id)
     this.switchCuts.delete(row.id)
     // Its subagents ended with it: what they returned is no one's to read any more.
@@ -11435,7 +11475,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     // A dispatch's message Mousse stopped before writing (its id is the dispatch's, so it is written once).
     this.postMissingReplies()
-    try { this.store.dropWaitingFiles() } catch (error) { console.warn('files of ended bot turns could not be let go of', error) }
+    try {
+      for (const row of this.store.endedChatsWithFiles()) this.letGoOfFiles(row)
+      this.store.dropWaitingFiles()
+    } catch (error) { console.warn('files of ended bot turns could not be let go of', error) }
     // A question no reply will ever carry now (its turn ended without one) is withdrawn.
     try {
       this.store.withdrawStrandedQuestions()
@@ -19047,8 +19090,11 @@ export const NO_ANSWER_REPLY = "I finished without writing you an answer. Ask me
 /** What leads a report that is out of date by what is on record, whose request stays open (`postReply`). */
 export const STALE_REPORT_LINE = 'Not final: something changed while I was working on this, so it still needs another check.'
 
+const LOST_FILE_NOTICE = 'Not final: I couldn’t deliver an attachment.'
 /** What leads a report whose file is gone before it could be sent, whose request stays open (`filesForMessage`). */
-export const LOST_FILE_LINE = 'Not final: I couldn’t deliver an attachment. This request is still open.'
+export const LOST_FILE_LINE = `${LOST_FILE_NOTICE} This request is still open.`
+/** The same for a chat turn, which may answer several requests: names the ones it closed that are open again, if any. */
+const lostFileText = (items: readonly BotItem[]) => items.length ? `${LOST_FILE_NOTICE} Still open: ${items.map((item) => `“${item.text}”`).join(', ')}` : LOST_FILE_NOTICE
 
 /** What leads the report of an attempt that a newer one replaced, when it can't be left out (`mayHaveActed`). */
 export const REPLACED_REPORT_LINE = 'This is from an earlier try that I have since started over. Anything it did may still stand.'

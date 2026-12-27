@@ -1,5 +1,6 @@
 import type { Tool } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
+import type { BotWaitingFiles } from '../../../../shared/bots/personal/authority'
 import type { BotLane } from '../../../../shared/bots/personal/definition'
 import {
   BOT_ITEM_CLOSED, BOT_ITEM_LIST_LIMIT, BOT_ITEM_STATES, MAX_BOT_ITEM_LINK_CHARS, MAX_BOT_ITEM_LINKS, MAX_BOT_ITEM_LIST_LIMIT, MAX_BOT_ITEM_NOTE_CHARS, MAX_BOT_ITEM_TEXT_CHARS, itemLine, type BotItem, type BotItemState, type BotItemTool
@@ -81,6 +82,7 @@ interface ItemScope {
   lane: BotLane
   /** The call's result stays in the chat's own conversation (a turn on the bot's home thread). */
   inConversation: boolean
+  waitingFiles?: BotWaitingFiles
 }
 
 /** What a turn that works on `item` is shown beside it: other asks that may bear on it, and the reviews still open. */
@@ -108,7 +110,8 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
       botId: activation.botId,
       activationId: activation.activationId,
       lane: aside || activation.lane === 'run' ? 'run' : activation.memoryLane ?? 'run',
-      inConversation: !aside && activation.lane === 'chat'
+      inConversation: !aside && activation.lane === 'chat',
+      waitingFiles: aside ? undefined : ctx.turn.bot?.waitingFiles
     }
   }
 
@@ -201,7 +204,8 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         ...(sourceRef !== undefined ? { source: sourceRef } : {}),
         lane: activation.lane,
         activationId: activation.activationId,
-        inConversation: activation.inConversation
+        inConversation: activation.inConversation,
+        attached: args.links ? activation.waitingFiles?.read() : undefined
       })
       if ('error' in result) return refused('invalid_arguments', result.reason, { data: { error: result.error } })
       const zone = store.zone()

@@ -23,7 +23,7 @@ import { wantedFiles, type HandedFilesAnswer } from './attach'
 export const MAX_BOT_HANDED_FILE_BYTES = MAX_BOT_CHAT_ATTACHMENT_BYTES
 
 /** The line the bot reads with what was attached. */
-export const BOT_HANDED_FILES_SHOWN_TEXT = 'Your owner sees these under your next message. Refer to them by name; don\'t paste their paths.'
+export const BOT_HANDED_FILES_SHOWN_TEXT = 'Your owner sees these under your next message. Use names in chat. For separate requests, link each attached id to its item with item_save links.'
 
 const TOOL = 'files_attach'
 
