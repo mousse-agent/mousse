@@ -47,6 +47,8 @@ export function useChannelAudience(view: GroupView): GroupAudience | undefined {
   const readers = channel.memberIds.map((id) => group.members.find((m) => m.memberId === id))
   const bots = channel.botIds.map((id) => group.bots.find((b) => b.botId === id))
   if (readers.includes(undefined) || bots.includes(undefined)) return undefined
+  // A bot's owner runs it, so they read what it reads. One who is not in the channel would be missing from the names.
+  if (bots.some((b) => !channel.memberIds.includes(b!.ownerMemberId))) return undefined
   return {
     version: 0,
     everyone: channel.isGeneral,
