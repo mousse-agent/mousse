@@ -54,6 +54,22 @@
       "expiresAt": "2026-12-26T07:59:19.677Z"
     },
     {
+      "task": "issue-4253-desktop-replies",
+      "session": "pc-0db3bc-f1604d",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4253-desktop-replies",
+      "paths": [
+        "tests/fixtures/groups",
+        "tests/renderer/groupChatPlaces.test.ts",
+        "tests/renderer/groupChatReplies.test.ts",
+        "src/renderer/components/groups/GroupConversation.tsx",
+        "src/renderer/components/chats",
+        "src/renderer/styles/groups.css"
+      ],
+      "claimedAt": "2026-12-27T03:50:07.899Z",
+      "expiresAt": "2026-12-27T05:50:07.899Z"
+    },
+    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
