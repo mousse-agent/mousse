@@ -5877,7 +5877,7 @@ export class OrchestratorService extends EventEmitter {
    * raised. In a subagent everything queued goes; in the thread the Stop was aimed at only what
    * delivers a subagent's result (a steer that missed its turn, whose notice rows the Stop
    * acknowledged) and the entries of runs it cancelled; what a person queued there stays unless
-   * `clearQueue` (as a Stop always did). A message whose turn is still being set up counts as waiting. `apart`: entries
+   * `clearQueue`. A message whose turn is still being set up counts as waiting. `apart`: entries
    * that are work of their own, which stay (`queuedApartFrom`).
    */
   private removeStoppedQueueEntries(result: StopResult, clearQueue: boolean, byAgent = false, apart: ReadonlySet<string> = new Set()): void {

@@ -683,9 +683,8 @@ export class OwnerAsks {
     const { reworded } = item
     if (!reworded || reworded.activationId === workId) return false
     const dispatch = this.store.lastMainDispatch(workId)
-    // A change and a start can share a millisecond. Only old items lack the revision shown to the worker.
-    if (reworded.rev !== undefined ? dispatch?.prompt.askWordingRev === reworded.rev
-      : dispatch?.startedAt && dispatch.startedAt > Date.parse(reworded.at)) return false
+    // By revision, never by time: a change and a start can share a millisecond.
+    if (dispatch?.prompt.askWordingRev === reworded.rev) return false
     if (sending) return true
     const from = reworded.activationId ?? ''
     return !this.store.get(

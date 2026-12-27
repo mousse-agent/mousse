@@ -3736,9 +3736,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
             pack = await this.host.context.chatPreamble({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...compact })
           } else {
             const input = this.runPackInput(row, profile)
-            pack = dispatch.kind !== 'start' && this.host.context.runPackNow
-              ? this.host.context.runPackNow(input)
-              : await this.host.context.runPreamble({ ...input, input: row.trigger.input })
+            pack = dispatch.kind === 'start'
+              ? await this.host.context.runPreamble({ ...input, input: row.trigger.input })
+              : this.host.context.runPackNow(input)
           }
           this.packs.set(row.id, pack)
           this.packProfiles.set(row.id, profile)
@@ -4390,6 +4390,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       : this.spokenDispatches.has(`${row.id}:d${dispatch.n}`)
   }
 
+  /** Starts the conversation of thread `threadId` anew, its transcript kept; why not, when it can't be done. */
+  private clearConversation(threadId: string): string | undefined {
+    try {
+      if (!this.host.clearContext) throw new Error('the conversation cannot be cleared here')
+      this.host.clearContext(threadId)
+      return undefined
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+
   /** The parent run that granted these tools must still hold its private thread, including during provider setup. */
   private holdsWorkerTurn(row: BotActivationRow, n: number): boolean {
     const live = this.live.get(row.id)
@@ -4478,14 +4489,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // turn of an epoch does; a later one resumes the thread's conversation, and its pack holds what is new (§14).
     const epoch = row.lane === 'chat' ? this.chatEpochs.get(row.id) : undefined
     const cleared = row.lane === 'chat' && dispatch.kind === 'start' && (epoch?.fresh ?? true)
-    if (cleared) {
-      try {
-        if (!this.host.clearContext) throw new Error('the home context cannot be cleared here')
-        this.host.clearContext(dispatch.threadId)
-      } catch (error) {
-        return this.block(row, 'bot_context_not_cleared', error instanceof Error ? error.message : String(error))
-      }
-    }
     // Work goes on in its thread's conversation only when that is proven to hold nothing forgotten since. Otherwise it
     // starts a new one, and is given what it was asked again from the records left (`workBrief`).
     const conversation = row.lane === 'run' ? this.store.workerSession(row.botId, dispatch.threadId) : undefined
@@ -4500,14 +4503,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return this.block(row, 'bot_worker_changed', 'The earlier worker’s conversation is no longer available for this request.')
     // A Forget can end the inherited conversation before this work has started even one turn.
     const anew = row.lane === 'run' && dispatch.kind === 'continue' && !conversation && this.store.mayHoldSession(row.botId, dispatch.threadId)
-    if (anew) {
-      try {
-        if (!this.host.clearContext) throw new Error('the work\'s context cannot be cleared here')
-        this.host.clearContext(dispatch.threadId)
-      } catch (error) {
-        return this.block(row, 'bot_context_not_cleared', error instanceof Error ? error.message : String(error))
-      }
-    }
+    const uncleared = cleared || anew ? this.clearConversation(dispatch.threadId) : undefined
+    if (uncleared !== undefined) return this.block(row, 'bot_context_not_cleared', uncleared)
     // The original brief can predate a correction. Give the current wording to this turn and record just its revision.
     const request = this.workerItem(row)
     const revised = request?.reworded && !request.closedAt ? request : undefined
@@ -4521,10 +4518,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       )
       if (changed) {
         if (scope) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.workerScope', ?) WHERE activation_id = ? AND n = ?", scope, row.id, dispatch.n)
-        if (revised?.reworded?.rev !== undefined) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.askWordingRev', ?) WHERE activation_id = ? AND n = ?", revised.reworded.rev, row.id, dispatch.n)
+        if (revised?.reworded) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.askWordingRev', ?) WHERE activation_id = ? AND n = ?", revised.reworded.rev, row.id, dispatch.n)
         if (row.lane === 'run') this.store.bindWorkerSession(row.botId, dispatch.session ?? this.store.sessionStamp(row.botId), { threadId: dispatch.threadId, activationId: row.id, n: dispatch.n, at: startedAt })
         this.store.run('UPDATE bot_counters SET active_ms = active_ms + ? WHERE activation_id = ?', remainingMs, row.id)
-        // Carried/read is distinct from confirmed: late answers, Forget and compaction keep master's gates.
+        // Carried is not yet confirmed (`workTold`), which is what late answers, Forget and compaction go by.
         const delivery = dispatch.prompt.workDelivery
         if (delivery) {
           for (const id of delivery.answers) this.store.markApplied(id)
@@ -4610,8 +4607,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A leading `/` never runs a command: the trigger is text for the model.
     const input = anew ? `${this.workBrief(row, dispatch)}\n\n${this.promptNow(row, dispatch)}` : this.promptNow(row, dispatch)
     const prompt = input.startsWith('/') ? ` ${input}` : input
-    // A compact chat's system text keeps one line on turns its owner did not start: such a turn (a wake-up, a notice,
-    // another bot's message: by how it started, never by what its text says) gets the whole rule here, unless the owner
+    // A compact chat's system text leaves out the rule for turns its owner did not start: such a turn (a wake-up, a
+    // notice, another bot's message: by how it started, never by what its text says) gets it here, unless the owner
     // edited the chat text, which then stands as they wrote it.
     const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_STARTS.has(row.provenance) && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
     // A spoken turn's read-aloud instruction is the orchestrator's to add (`spoken` below), as on every spoken turn.
@@ -4977,7 +4974,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const profile = this.packProfiles.get(row.id) ?? (this.compactPack(row) ? 'compact' : 'full')
       pack = row.lane === 'chat'
         ? this.host.context?.chatPackNow?.({ botId: row.botId, activationId: row.id, work: this.chatWork(row), ...(profile === 'compact' ? { compact: true as const } : {}) })
-        : this.host.context?.runPackNow?.(this.runPackInput(row, profile))
+        : this.host.context?.runPackNow(this.runPackInput(row, profile))
     } catch (error) {
       console.warn('bot memory could not be read after compaction', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
@@ -5175,14 +5172,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!checked.ok) return refuse('policy_unenforceable', checked.error.reason ?? checked.error.message)
     // A context thread serves many activations: one whose conversation may hold something forgotten starts a new one.
     const anew = !this.store.workerSession(row.botId, dispatch.threadId) && this.store.mayHoldSession(row.botId, dispatch.threadId)
-    if (anew) {
-      try {
-        if (!this.host.clearContext) throw new Error('the context cannot be cleared here')
-        this.host.clearContext(dispatch.threadId)
-      } catch (error) {
-        return refuse('bot_context_not_cleared', error instanceof Error ? error.message : String(error))
-      }
-    }
+    const uncleared = anew ? this.clearConversation(dispatch.threadId) : undefined
+    if (uncleared !== undefined) return refuse('bot_context_not_cleared', uncleared)
     // The start marker, only while the main dispatch is unsettled: a consult attaches before the
     // settlement and is waited for, or is refused and starts nothing.
     const attached = this.store.db.transaction(() => {
@@ -8679,7 +8670,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (heldDraft || heldNow) {
         const key = `${row.id}:${main.n}`
         // The chips of a report held back go with the one that replaces it.
-        if (heldNow) this.carried.set(row.id, { ...withCarried(this.carried.get(row.id), this.drained.get(key) ?? [], this.drainedCalls.get(key)) })
+        if (heldNow) this.carried.set(row.id, withCarried(this.carried.get(row.id), this.drained.get(key) ?? [], this.drainedCalls.get(key)))
         this.drained.delete(key)
         this.drainedCalls.delete(key)
         if (heldNow) { this.lateTexts.delete(key); this.replyRows.delete(key) }
@@ -11961,7 +11952,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** A bot's item or a finding given to one changed: a held call made before it is withdrawn. Its Send checks again by itself. */
   private withdrawOutdated(botId?: string): void {
     try {
-      this.actions?.withdrawOutdated(botId ? { botId } : {})
+      this.actions.withdrawOutdated(botId ? { botId } : {})
     } catch (error) {
       console.warn('held calls could not be checked after a request changed', { botId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -13845,9 +13836,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     reviewsHeld: (botId, from, runId) => this.liveTurn(botId, from, runId)?.reviews ?? [],
     evidence: (botId, from, runId, item) => {
       const row = this.store.activation(from)
-      const live = this.live.get(from)
-      if (!row || row.botId !== botId || row.status !== 'running' || isGroupTurn(row) || !live || live.controller.signal.aborted
-        || this.liveMain(from)?.parentRunId !== runId || this.store.sessionEnded(botId, live.session) || !this.grantHolds(row)) return undefined
+      if (!row || !this.liveTurn(botId, from, runId) || row.status !== 'running' || isGroupTurn(row) || !this.grantHolds(row)) return undefined
       const ask = this.ownerAsks.askForItem(botId, item)
       if (!ask || this.ownerAsks.assignee(ask) !== botId) return undefined
       const attempt = this.ownerAsks.currentAttempt(ask)
