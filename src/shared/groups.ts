@@ -22,6 +22,8 @@ export type GroupSummary = {
   /** Why the Group cannot be read right now (a code). From the client it then has no more than its last known name. */
   unreachable?: string
   spaceId?: string
+  /** On a discovered row, when this device joined that Space: the id of the Group. Its server refuses this device for now. */
+  joinedId?: string
   owned?: boolean
   epoch?: number
 }

@@ -300,7 +300,14 @@ export class ManagedHosted {
     })
     // After the caller has noted which of these are only discovered.
     if (this.unjoined.size) queueMicrotask(() => void this.joinListed())
-    return shown.map((group) => (this.unnamed(group) ? { ...group, name: UNREAD_GROUP_NAME } : group))
+    return shown.map((group) => {
+      const joinedId = group.discovered && [...this.spaces].findLast(([, space]) => space === group.spaceId)?.[0]
+      return {
+        ...group,
+        ...(this.unnamed(group) ? { name: UNREAD_GROUP_NAME } : {}),
+        ...(joinedId ? { joinedId } : {})
+      }
+    })
   }
 
   /** Whether the client made this name up from the id of the Space. */

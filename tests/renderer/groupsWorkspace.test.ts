@@ -6232,6 +6232,71 @@ it('keeps one row for a Group whose server first did not answer and then refused
   expect(shown()).toEqual(['by-space'])
 })
 
+// While its server refuses this device for a moment, the client lists a joined Group as discovered, under another id.
+it.each([
+  ['a full read', true],
+  ['a full read of only some of the Groups', true],
+  ['a new list', false]
+])('keeps one row for each joined Group while access cannot be confirmed, and after it is, with %s', async (how, closes) => {
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  await typeMessage('Not sent yet')
+  const [list, info] = [api['groups.list'].bind(api), api['groups.info'].bind(api)]
+  const found = (groupId: string, space: string, joinedId?: string) =>
+    ({ groupId, spaceId: space.repeat(32), name: 'Group from another device', discovered: true, owned: true, epoch: 0, channels: [], ...(joinedId ? { joinedId } : {}) }) as never
+  let refused = true
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => ({
+    groups: [
+      ...(await list(input)).groups.map((g) => (refused ? found('found-' + g.groupId, g.groupId === 'atlas' ? 'a' : 'b', g.groupId) : g)),
+      // Neither is a Group listed here, whatever they are called: one is new, one was joined under an id that is gone.
+      found('new', 'c'),
+      found('again', 'd', 'gone')
+    ],
+    ...(refused && how.includes('some') ? { chatUnavailable: true as const } : {})
+  }))
+  vi.spyOn(api, 'groups.info').mockImplementation(async (input) => {
+    if (refused) throw coded('access_denied')
+    return info(input)
+  })
+  const read = async () => {
+    if (closes) await act(async () => void (await useGroupsStore.getState().refresh()))
+    else await client.relist()
+    await settle()
+  }
+  const ids = () => useGroupsStore.getState().groups.map((g) => g.groupId).sort()
+  await read()
+  // Nothing of the second one is open, so a full read shows it as the client lists it.
+  expect(ids()).toEqual(['again', 'atlas', how === 'a full read' ? 'found-second' : 'second', 'new'].sort())
+  expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+  expect(host.textContent!.includes('Notes for design')).toBe(!closes)
+  expect(host.textContent!.includes('Could not confirm access')).toBe(closes)
+  // A list that comes while access is still refused adds nothing either.
+  await client.relist()
+  await settle()
+  expect(ids()).toHaveLength(4)
+  expect(ids()).toContain('atlas')
+  refused = false
+  await read()
+  expect(ids()).toEqual(['again', 'atlas', 'new', 'second'])
+  expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+  expect(host.textContent).toContain('Notes for design')
+  expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+})
+
+it('keeps one row for the open Group when it answers after a list that still had it refused', async () => {
+  profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  const list = api['groups.list'].bind(api)
+  const found = { groupId: 'found', spaceId: 'a'.repeat(32), joinedId: 'atlas', name: 'Group from another device', discovered: true, owned: true, epoch: 0, channels: [] } as never
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => ({ groups: (await list(input)).groups.map((g) => (g.groupId === 'atlas' ? found : g)) }))
+  await act(async () => void (await useGroupsStore.getState().refresh()))
+  await settle()
+  expect(useGroupsStore.getState().groups.map((g) => g.groupId).sort()).toEqual(['atlas', 'second'])
+  expect(host.textContent).toContain('Notes for design')
+})
+
 it('does not bring back a Group whose access ended while an older list was on its way', async () => {
   const client = profileClient(undefined, [], { watch: true })
   await openDesign()

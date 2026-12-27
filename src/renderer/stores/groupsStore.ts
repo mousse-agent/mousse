@@ -249,6 +249,9 @@ export const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
   ...(hosted ? { hosted } : {})
 })
 
+/** Each Group once: one whose own row is in the list is not shown again as discovered. */
+const once = (groups: GroupSummary[]) => groups.filter((g) => !g.joinedId || !groups.some((own) => own.groupId === g.joinedId))
+
 function checkSummary(group: GroupSummary) {
   if (group.discovered || group.unreachable) {
     if (group.channels.length !== 0) throw new Error()
@@ -990,9 +993,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           const returned = new Map(rows.map((g) => [g.groupId, g]))
           const merged = groups.map((g) => returned.get(g.groupId) ?? g)
           for (const row of rows) if (!merged.some((g) => g.groupId === row.groupId)) merged.push(row)
-          groups = merged
+          groups = once(merged)
         } else {
-          groups = rows
+          groups = once(rows)
           const { row } = unanswered ?? {}
           get().chat?.reconcile(row ? groups.filter((g) => g.groupId !== row.groupId) : groups)
         }
@@ -1534,7 +1537,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           const readable = now && !now.unreachable && !now.discovered
           return readable && g.unreachable && before.has(g) && g.groupId !== target?.groupId ? now : g
         })
-      const added = rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))
+      const added = rows.filter((g) => !groups.some((known) => known.groupId === g.groupId) && !kept.some((own) => own.groupId === g.joinedId))
       const changed = added.length || kept.length < groups.length || kept.some((g, i) => g !== groups[i])
       const offered = invitations ?? invitationsFor(port)
       if (changed || offered !== invitations)
