@@ -353,6 +353,31 @@ describe('a run that is cut short', () => {
   })
 })
 
+describe('a program the bench starts', () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  it.each([
+    ['ends with the helpers it leaves behind', 'sleep 30 & echo $!; exec sleep 30'],
+    ['is ended when it does not want to', "trap '' TERM; sleep 30 & echo $!; wait; wait"],
+    ['leaves no helper when it has ended by itself', 'sleep 30 & echo $!']
+  ])('%s', async (_, script) => {
+    let said = ''
+    const program = own('/bin/sh', ['-c', script], { log: (text: string) => (said += text) })
+    while (!/^\d+\n/.test(said)) await sleep(5)
+    if (!script.includes('exec') && !script.includes('trap')) while (program.running()) await sleep(5)
+    expect(alive(parseInt(said))).toBe(true)
+    await program.stop(100)
+    expect([program.running(), alive(parseInt(said))]).toEqual([false, false])
+  })
+})
+
 describe('the result', () => {
   it('is no pass when something could not be taken down', async () => {
     const { error, trouble } = await session({

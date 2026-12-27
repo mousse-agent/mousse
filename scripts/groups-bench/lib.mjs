@@ -88,27 +88,50 @@ export const plainEnv = () => ({ PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' })
  * Starts a program that ends when the bench does, however the bench ends: the kernel kills it with its parent
  * (`setpriv --pdeathsig`). `log` gets its output. The bench ends a program only through what this gives, never by a
  * process number or name it found somewhere.
+ *
+ * The program and the helpers it starts are a process group of their own. So Ctrl+C in a terminal reaches the bench
+ * alone, which then stops each in its order.
  */
 export function own(program, args, { log, stdio = ['ignore', 'pipe', 'pipe'], ...options }) {
   checkCancelled()
-  const child = spawn('/usr/bin/setpriv', ['--pdeathsig', 'KILL', '--', program, ...args], { stdio, ...options })
+  const child = spawn('/usr/bin/setpriv', ['--pdeathsig', 'KILL', '--', program, ...args], { stdio, detached: true, ...options })
   child.on('error', (error) => log?.(`could not start: ${error.message}\n`))
   for (const stream of [child.stdout, child.stderr]) if (log) stream?.on('data', (data) => log(String(data)))
   const ended = new Promise((resolve) => child.once('close', resolve))
   const running = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null
-  const exited = running() ? new Promise((resolve) => child.once('exit', () => resolve(true))) : true
-  child.once('exit', (code, signal) => log?.(`\nended: ${signal ?? 'status ' + code}\n`))
+  // Whether anything of the group is left. While something is, the kernel gives its number to nobody else; once nothing
+  // is, `gone` stays true and the number is never used again.
+  let gone = child.pid === undefined
+  const signal = (name) => {
+    if (gone) return
+    try {
+      process.kill(-child.pid, name)
+    } catch (error) {
+      if (error.code === 'ESRCH') gone = true
+    }
+  }
+  const allGone = gone || new Promise((resolve) => {
+    const look = () => {
+      signal(0)
+      if (gone) resolve(true)
+      else setTimeout(look, 50)
+    }
+    child.once('exit', (code, by) => {
+      log?.(`\nended: ${by ?? 'status ' + code}\n`)
+      look()
+    })
+  })
   return {
     child,
     ended,
     running,
-    /** Asks it to end, then ends it. Fails if it still runs after that. */
+    /** Asks it to end and gives it and its helpers `ms`, then ends what is left of them. Fails if something still runs. */
     stop: (ms = 5000) =>
       uncut(async () => {
         if (running()) child.kill('SIGTERM')
-        if (await within(exited, ms)) return
-        child.kill('SIGKILL')
-        if (!(await within(exited, 5000))) throw new Failed(`${program.split('/').at(-1)} did not end`)
+        if (await within(allGone, ms)) return
+        signal('SIGKILL')
+        if (!(await within(allGone, 5000))) throw new Failed(`${program.split('/').at(-1)} did not end`)
       })
   }
 }
