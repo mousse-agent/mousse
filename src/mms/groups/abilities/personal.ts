@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto'
 import type { AbilityRight, GroupPermissionCalls, RightHolder } from '../../../shared/groupPermissions'
 import type { Member, Right, RoleMembership, Subject } from '../permissions/policyTypes'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { stableStringify } from '../../run/json'
+import { digest } from './inputs'
 
 type List = GroupPermissionCalls['groups.personal.list']
 type Add = GroupPermissionCalls['groups.personal.add']
@@ -112,8 +111,7 @@ export class GroupPersonalBots {
     requireChoice(typeof about === 'string' && Array.isArray(skills) && Array.isArray(abilities))
     requireChoice(new Set(skills).size === skills.length &&
       new Set(abilities.map(a => a.abilityId)).size === abilities.length)
-    const digest = createHash('sha256').update(stableStringify(choice)).digest('hex')
-    return this.store.admit({ groupId, channelId, mousseBotId, opId, digest }, snapshot => {
+    return this.store.admit({ groupId, channelId, mousseBotId, opId, digest: digest(choice) }, snapshot => {
       const available = catalogue(snapshot, groupId)
       const bot = snapshot.bots.find(b => b.mousseBotId === mousseBotId)
       requireChoice(bot && !bot.joined)
