@@ -194,6 +194,24 @@ describe('private worker admission', () => {
     expect(await call({ ...next, worker: 'fresh' })).toMatchObject({ workId: second.workId, worker: prior, replayed: true })
   })
 
+  it('refuses inherited history if permissions narrow before the next turn waits', async () => {
+    const { call, prior, next } = await available()
+    const second = await call(next)
+    expect(second.worker).toBe(prior)
+    const worker = await start(f, second.workId)
+    await f.bots.tools.wakes!.wait!(botId, second.workId, { brief: 'Finish checking.', dueAt: new Date(f.clock.now + 60 * 60_000).toISOString() })
+    f.bots.narrowGrant(botId, manifest => ({ ...manifest, tools: manifest.tools.filter(tool => tool !== 'write') }))
+    await finish(f, worker.payload, 'completed', { text: 'Waiting.' })
+    f.clock.now += 2 * 60 * 60_000
+    await f.bots.deliverDueReminders()
+    await flush()
+    const payload = payloadOf(f, second.workId, 2)
+    await f.bots.refresh(payload)
+    expect(f.bots.prepare(payload)).toMatchObject({ code: 'bot_worker_changed' })
+    expect(f.store.activation(second.workId)?.status).toBe('failed')
+    expect(f.store.activation(prior)?.status).toBe('done')
+  })
+
   it('drains a claimed worker after rollback but keeps later requests separate', async () => {
     const { turn, call, prior, a, next } = await available('Compare the warranty terms.')
     const second = await call(next)
