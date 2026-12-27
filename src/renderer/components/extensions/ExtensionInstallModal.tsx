@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import type { EffectiveAuthority, ExtensionCatalogListing, ExtensionSummary, ExtensionTrustTier } from '../../../shared/extensions/types'
-import { AlertTriangle, CircleAlert } from '../../lib/icons'
+import { AlertTriangle } from '../../lib/icons'
 import { extensionErrorText, useExtensionsStore, type InspectedLocalPackage } from '../../stores/extensionsStore'
 import { Modal } from '../ui/Modal'
-import { describeAuthority, describeAuthorityDiff, ExtensionLogo, TrustBadge, type AuthorityLine } from './extensionUi'
+import { AuthorityText, describeAuthority, describeAuthorityDiff, ExtensionLogo, MadeBy, type AuthorityLine } from './extensionUi'
 
 /** What the review sheet is for: a marketplace install, a sideloaded package, or an update that asks for more. */
 export type ExtensionInstallTarget =
@@ -58,20 +58,20 @@ function reviewOf(target: ExtensionInstallTarget): Review | null {
   if (!pending) return null
   return {
     name: record.manifest.name,
-    publisher: record.manifest.publisher,
+    publisher: target.summary.publisherName ?? record.manifest.publisher,
     tier: record.trustTier,
     version: pending.version,
     iconDataUrl: target.summary.iconDataUrl,
     authority: pending.approvedAuthority,
-    lines: describeAuthorityDiff(pending.authorityDiff),
+    lines: describeAuthorityDiff(pending.authorityDiff, record.approvedAuthority),
     confirmLabel: 'Approve update'
   }
 }
 
 /**
- * The permission review before anything is installed or widened. It lists what the package may do, local programs
- * first, and the confirm button sends exactly the authority shown: MMS refuses the install if the package derives
- * anything else.
+ * The review before anything is installed or widened. It lists what the package may do, programs first with their exact
+ * command folded, and the confirm button sends exactly the authority shown: MMS refuses the install if the package
+ * derives anything else. A program from a publisher nobody vouches for carries one warning.
  */
 export function ExtensionInstallModal({ target, onClose, onDone }: {
   target: ExtensionInstallTarget
@@ -83,6 +83,7 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const review = reviewOf(target)
+  const warned = review && (review.tier === 'community' || review.tier === 'local') && review.lines.some((line) => line.key === 'local')
 
   const confirm = async () => {
     if (!review) return
@@ -129,20 +130,18 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
         <ExtensionLogo src={review.iconDataUrl} size="lg" name={review.name} />
         <div className="extension-review-title">
           <span className="extension-review-name">{review.name}</span>
-          <span className="extension-review-meta"><span className="extension-publisher">{review.publisher} <TrustBadge tier={review.tier} /></span> · {review.version}</span>
+          <MadeBy publisher={review.publisher} tier={review.tier} />
         </div>
       </div>
+      {warned && <p className="extension-review-warning" role="note"><AlertTriangle size={16} aria-hidden="true" />This can run programs on your computer. Only install it if you trust who made it.</p>}
       {review.lines.length === 0
         ? <p className="settings-muted extension-review-empty">{target.kind === 'update' ? 'Asks for nothing new.' : 'Asks for nothing beyond its own files.'}</p>
-        : <ul className="extension-review-list" aria-label={target.kind === 'update' ? 'New in this update' : 'This extension can'}>
-          {review.lines.map((line) => <li key={line.key} className={`extension-review-line${line.tone ? ` is-${line.tone}` : ''}`} data-authority={line.key}>
-            {line.tone === 'danger' ? <AlertTriangle size={14} aria-hidden="true" /> : line.tone === 'warn' ? <CircleAlert size={14} aria-hidden="true" /> : <span className="extension-review-bullet" aria-hidden="true" />}
-            <span className="extension-review-text">
-              <span>{line.text}</span>
-              {line.detail && <code className="extension-review-detail">{line.detail}</code>}
-            </span>
-          </li>)}
-        </ul>}
+        : <>
+          {target.kind === 'update' && <h4 className="extension-review-new">New in version {review.version}</h4>}
+          <ul className="extension-review-list" aria-label={target.kind === 'update' ? 'New in this update' : 'What it does'}>
+            {review.lines.map((line) => <li key={line.key} data-authority={line.key}><AuthorityText line={line} /></li>)}
+          </ul>
+        </>}
       {review.note && <p className="settings-status-warn extension-review-note">{review.note}</p>}
       {error && <p className="settings-status-bad extension-review-error" role="alert">{error}</p>}
     </>}

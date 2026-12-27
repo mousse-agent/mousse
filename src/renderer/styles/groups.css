@@ -77,24 +77,6 @@
   flex: none;
   margin-left: auto;
 }
-.group-consent {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 20px;
-  background: var(--ui-hover);
-}
-.group-consent > div {
-  flex: 1;
-  min-width: 0;
-}
-.group-consent p {
-  margin-top: 4px;
-  color: var(--text-secondary);
-}
-.group-consent button {
-  flex: none;
-}
 .group-pending-actions {
   display: flex;
   gap: 8px;
@@ -282,6 +264,10 @@
 .group-dialog [role='alert'],
 .group-workspace [role='alert'] {
   color: var(--danger);
+}
+/* Nothing is lost: it is tried again, or waits to be. */
+.group-workspace .group-pending-reason[role='alert'] {
+  color: var(--text-secondary);
 }
 .group-workspace .chat-conversation > p {
   margin: 16px;
@@ -557,53 +543,16 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   align-items: center;
   gap: var(--space-8, 8px);
 }
-.group-bot-empty,
-.group-bot-notice,
 .group-bot-alert {
   margin: 0;
   padding: var(--space-12, 12px) 0;
   font-size: var(--settings-fs-small, 12.5px);
   line-height: 1.5;
-  color: var(--text-secondary);
-}
-.group-bot-notice {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-8, 8px);
-  border-top: 1px solid var(--ui-line);
-}
-.group-bot-alert {
   color: var(--danger);
   border-top: 1px solid var(--ui-line);
 }
 .group-bots .settings-group-rows > :first-child {
   border-top: 0;
-}
-.group-bot-dialog-field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8, 8px);
-}
-.group-bot-dialog-field .ui-select {
-  width: 100%;
-}
-.group-bot-dialog-note {
-  margin: 0;
-  font-size: var(--settings-fs-small, 12.5px);
-  color: var(--text-secondary);
-}
-/* What switching a bot's memory on here means, under its switch. */
-.group-bot-memory-facts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4, 4px);
-  margin: 0;
-  padding-left: 18px;
-  font-size: var(--settings-fs-small, 12.5px);
-  line-height: 1.5;
-  color: var(--text-secondary);
-  list-style: disc;
 }
 /* Group channel messages reuse bot chat bubble and action bar styling (bots.css). */
 .group-transcript {
@@ -655,8 +604,8 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
 .group-question { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 2px; }
 .group-question > .group-message-text { font-weight: 600; }
 .group-question > .bot-question-settled { padding: 0; }
-.group-question-own { display: flex; align-items: flex-end; gap: 6px; scroll-margin: 16px; }
-.group-question-own .bot-card-input { flex: 1; min-width: 0; }
+.group-question-choices { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; list-style: disc; }
+.group-question-choices span { display: block; font-size: var(--bot-meta); color: var(--text-secondary); }
 .group-transcript .bot-from-face {
   display: inline-flex;
 }
@@ -700,42 +649,4 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   .group-conversation .chat-input-area.group-input-area {
     padding: 0 12px 14px;
   }
-}
-.group-mention-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8, 8px);
-  width: 100%;
-  min-width: 0;
-}
-.group-mention-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  flex: none;
-}
-.group-mention-avatar .chat-avatar {
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
-  font-size: 10px;
-}
-.group-mention-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.group-mention-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-tertiary, rgba(128, 128, 128, 0.5));
-  flex: none;
-}
-.group-mention-dot.is-online {
-  background: var(--success, #3ba55c);
 }

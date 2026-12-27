@@ -3,6 +3,15 @@ import { ChevronRight, Clock, Reply } from '../../lib/icons'
 import { formatDurationLong, formatWorkedFor } from '../../utils/responseTimeline'
 import { botGroupTime } from './messageGroups'
 
+/** The line above the first message of a day: "Today", "Yesterday", "3 Nov". */
+export function DayLine({ day }: { day: string }) {
+  return (
+    <div className="bot-day" role="separator" aria-label={day}>
+      <span>{day}</span>
+    </div>
+  )
+}
+
 /** Reply, beside a bubble on hover. */
 export function ReplyButton({ onReply }: { onReply(): void }) {
   return (

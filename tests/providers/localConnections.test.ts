@@ -12,6 +12,10 @@ import { resolveReasoning } from '../../src/shared/modelVariants'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat'
 import { LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
 import { pinnedStreams } from '../../src/mms/providers/local/http'
+import { systemClock } from '../../src/mms/net/clock'
+import { NetDatabase } from '../../src/mms/net/store/database'
+import { DurableRpcDispatcher } from '../../src/mms/net/sync/rpcDispatcher'
+import { newId } from '../../src/shared/net'
 
 // Local model servers against fake servers on 127.0.0.1 only. Every request each server receives is recorded, so a
 // test can say exactly what was sent where (headers and body bytes), and that nothing was sent at all.
@@ -509,7 +513,7 @@ describe('local model servers', () => {
     const off = { chat_template_kwargs: { enable_thinking: false }, thinking_budget_tokens: 0 }
 
     const connect = async (fake: Fake, hosted = false) => {
-      const { service } = await auth()
+      const { service, home } = await auth()
       const connected = await service.local.connect({ address: hosted ? `${fake.root}/v1` : fake.root, hosted })
       if (!connected.ok) throw new Error(connected.message)
       const id = connected.providerId
@@ -528,7 +532,7 @@ describe('local model servers', () => {
         return { cap: max_tokens!, budget: thinking_budget_tokens }
       }
       const picker = () => { const { efforts, defaultEffort, thinkingOff } = listed(); return [efforts, defaultEffort, thinkingOff !== false] }
-      return { service, id, listed, picker, sent, turn }
+      return { service, home, id, listed, picker, sent, turn }
     }
 
     // Each server's documented answer, what the picker shows (levels, default, whether Off is offered), and the request
@@ -595,6 +599,22 @@ describe('local model servers', () => {
       expect(await service.local.refresh(id)).toBe(true)
       expect(listed().efforts).toBeUndefined()
       expect((await turn('high')).cap).toBe(32768)
+    })
+
+    // The desktop's own windows get these facts as plain JSON, which drops an undefined field; a phone's reply is refused.
+    it.each<[string, Record<string, Route>]>([
+      ['a server that lists only names', { '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model' }] }) }],
+      ['LM Studio with no thinking settings', lmStudio()],
+      ['Unsloth Studio with thinking always on', unsloth({ reasoning: true, reasoning_always_on: true })]
+    ])('a phone is sent the models of %s, read again after an answer', async (_name, routes) => {
+      const { service, home, id } = await connect(await server(routes))
+      expect(await service.local.refresh(id)).toBe(true)
+      const db = new NetDatabase({ profileDir: home })
+      cleanups.push(() => db.close())
+      const rpc = new DurableRpcDispatcher({ db, clock: systemClock, authorizeEngine() {} } as never)
+      rpc.register({ method: 'test.models', capability: 'read', mutating: false, handle: async () => service.getConfiguredLlmProviders() })
+      const phone = { id: newId('rpc'), caller: { source: 'engine', node: newId('node') }, signal: signal(), deadlineAt: Date.now() + 10_000, progress() {} }
+      expect(await rpc.dispatch('test.models', {}, undefined, phone as never)).toMatchObject([{ id, models: [{ id: 'm', local: { tools: expect.any(String) } }] }])
     })
 
     // A chat with no tools may run on a model whose window nobody knows. An unnamed server on this network may be one that

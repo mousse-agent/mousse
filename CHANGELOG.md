@@ -7,12 +7,23 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - When Mousse restarts or crashes while a bot or agent is replying, it now goes on in the same conversation. Before, it started a new one and could lose track of what it was doing.
+- Your own bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.
+- You can now remove a bot from a Group or withdraw one that waits for approval, even when bots can no longer be added there.
+- Saved Group messages that a bot can’t answer no longer fill its personal chat queue.
+- Extensions can now connect your accounts with an email and an app password, several of them. Each one is tried before it is saved, and one that stops working shows Reconnect. The next Gmail extension uses this.
+- Everything about an extension is now in the Extensions tab, in plain words: what it still needs, which bots can use it, its switch, and Uninstall. Skills & MCP lists only your own.
+- Uninstalling an extension with its settings and data now also takes it from your bots. Before, they could use it again as soon as it was reinstalled.
+- Your phone can make a bot and change its models again when this computer uses LM Studio, Unsloth Studio or another local model server.
 - With no AI connected, commands that need none, such as /new and /usage, can be sent again.
 - Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
 - Messages that arrive as a new Group channel opens now show up right away.
+- When Groups are off, your bots keep unfinished Group replies on hold and still answer private messages.
+- Groups have more time to open after an update, so a large history is less likely to interrupt startup.
 - Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
 - When you give a device to somebody else who also has Full, what the person before had going from it now ends: replies, waiting messages, goals, schedules, terminals and editor connections. The page says what stops before you save.
+- When a server's answer gets lost, setting up or cancelling a Group now finishes by itself. Mousse also asks before it removes a Group that could not be set up.
+- A Group you make on another device now appears automatically even if the first attempt to load your Groups fails.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
 - When you give a device to somebody else while it is recording, that recording now ends and says so. Before, it was sent again as the new person's message.
 - When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
@@ -28,6 +39,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - If the connection drops while setting up a Group, Mousse no longer says it cannot trust the server.
 - A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
 - A Group channel you were added to while disconnected now gets new messages as soon as you are back. Before, they could stay missing.
+- When a Group's server is busy or away for a moment, its messages, details and unread counts now catch up by themselves. Before, they could stay behind until something else happened.
+- One desktop profile can now open Groups from several private servers and remembers which server each Group uses.
+- Groups show their messages again after the Mousse window is reloaded. Before, every Group could say "Could not load messages" until you hid the window and came back.
 - Voice chat on your computer now also uses the names you listed under "Names to spell right".
 - Names you listed under "Names to spell right" now also work with speech models that take no list. "Tailskill" becomes Tailscale and "Open Code" becomes OpenCode.
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.
@@ -685,6 +699,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse now starts faster after an update or a restart when you have long bot chats.
 - When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 - Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
+- You can have many more threads, terminals and web pages of another computer open at once, and a thread you open no longer waits behind pictures that are still loading. Before, after about a dozen threads with a terminal the next one stayed empty.
 - A bot that waits for a key or password now reads what you write to it at once, and its card stays open. Before, your message could wait 10 minutes.
 - When you ask another model with "ask" or @, your question now shows as your own message in that review. It leaves the message box as soon as you send it, and comes back only if the review could not start.
 - A task an agent sends to a busy subagent now shows as that agent's while it waits, not as your own message.
@@ -692,6 +707,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With nothing typed, Ctrl+Enter (Cmd+Enter on a Mac) now sends your newest waiting message at once. If it then waits for a command, press it again to stop the command. Before, it sent the oldest queued one.
 - An MCP server that a bot added can now be turned off and deleted in Settings, and if that fails, its row says why.
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
+- After you clear or reset a bot's chat, its old messages no longer stay on your other devices.
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
 - Settings → Devices of another of your computers now looks as it does on that computer. With Full there it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
 - A file you download in the browser panel can now be any size. Before, anything over 50 MB was cancelled, and one whose connection dropped could stay behind half finished.
@@ -699,8 +715,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Switching tabs in Files to a file that is only shown, such as one in an old text encoding, no longer writes its text over the file you came from.
 - A file that is one very long line, such as minified JSON, no longer stalls for seconds at every key in Files.
 - A browser of another computer that you watch or control now stays open when the connection to that computer changes, for example from a relay to your home network. Before, it said the other computer was not connected, and you had to take control again.
+- A computer that you pair again no longer asks twice to be let in. Before, Allow on the first question could fail with "That request has ended."
+- Messages such as "Saved" or "could not be saved" after a download now show beside the web page in the browser panel. Before, they were hidden behind the page.
 - Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or give it to somebody else: only that computer can undo it.
 - There you can also let in a device that computer only used, with "Let it".
+- With Full on another of your computers, you can now see in Settings → Devices what each person did there lately and what they may run without asking, and clear that on your own computers.
+- Settings → Devices now says which device it was when somebody with more than one device did something.
+- In Settings → Devices of another of your computers you can now choose which way it uses for a device, try again, and turn a way off or on. A device's last way, and the ways to the computer you are using, can't be turned off from there.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

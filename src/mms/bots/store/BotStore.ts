@@ -13,7 +13,7 @@ import type { BotChatApplet, BotChip, BotError, BotMessageKind } from '../../../
 import type { ProviderSelection } from '../../../shared/harness/types'
 import { readStarter, type Starter } from '../../../shared/accessByPerson'
 import type { BotStuckRows } from '../../../shared/bots/personal/modelSlots'
-import type { BotGroupQuestion, BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQuestionSpec, BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQuestionSpec, BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
 import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
@@ -1310,17 +1310,11 @@ function jobOf(row: Row): BotJob {
 }
 type Param = string | number | null
 
-/** Why a chat Group's turn ended that a restart left without the words it was asked. */
-export const GROUP_WORDS_LOST = 'group_words_lost'
-/** How a turn ends by its owner's Stop, or as the owner took back or changed what it may do; not by a quit of Mousse. */
-const OWNER_ENDED: ReadonlySet<string> = new Set(['stopped', 'grant_replaced', 'grant_revoked'])
 /** The `bot_memory_state` rows that hold what a Group's turns were asked and said (`GroupWords`), by where it belongs. */
 export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
 const resultPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:result`
 const promptPlace = (activationId: string, n: number) => `${GROUP_WORDS_PREFIX}${activationId}:d${n}`
-const silentPlace = (activationId: string, n: number) => `${GROUP_WORDS_PREFIX}${activationId}:silent:${n}`
-const againPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:again`
 const messagePlace = (id: string) => `${GROUP_WORDS_PREFIX}message:${id}`
 /**
  * What stands where an earlier version of Mousse looks for a Group turn's message. It can't read `group-words:` rows, and
@@ -1804,24 +1798,6 @@ export class BotStore {
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'sandbox-needs:%' AND substr(key, 15) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox')", botId, botId)
   }
 
-  /**
-   * That a Group turn used its memory, and every choice of its owner's that let it: kept as long as the turn itself, through a
-   * restart and a cleared history (`cursor:`, which `BotMemoryStore.wipe` keeps), and never moved with the bot.
-   */
-  markGroupMemory(botId: string, activationId: string, choice: string): void {
-    const marked = this.groupMemoryMarks(botId, activationId)
-    if (marked.includes(choice)) return
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', botId, `cursor:group-memory:${activationId}`, JSON.stringify([...marked, choice]))
-  }
-
-  /** Throws when what was kept can't be read. */
-  groupMemoryMarks(botId: string, activationId: string): string[] {
-    const row = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `cursor:group-memory:${activationId}`)
-    const marks: unknown = row ? JSON.parse(String(row.value)) : []
-    if (!Array.isArray(marks) || marks.some((mark) => typeof mark !== 'string')) throw new Error('Unreadable Group memory mark')
-    return marks
-  }
-
   // -- Grants ----------------------------------------------------------------------------------
 
   /** The bot's active grant: the latest approval not revoked since. */
@@ -2025,9 +2001,14 @@ export class BotStore {
     return this.all(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = ? AND status IN (${marks}) ORDER BY created_at, rowid`, botId, lane, ...statuses).map((row) => this.activationOf(row))
   }
 
-  /** A lane's newest activation, in the order they were made (two made in the same millisecond keep it). */
-  newestActivation(botId: string, lane: BotLane): BotActivationRow | undefined {
-    const row = this.get('SELECT * FROM bot_activations WHERE bot_id = ? AND lane = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', botId, lane)
+  /**
+   * The newest turn of the bot's own chat, in the order they were made (two made in the same millisecond keep it): none
+   * of a chat Group's, nor a copy an earlier build made of one (`isGroupTurn`).
+   */
+  newestOwnChatTurn(botId: string): BotActivationRow | undefined {
+    const row = this.get(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = 'chat' AND idempotency_key NOT GLOB 'botmsg:group-*'
+      AND NOT (idempotency_key GLOB 'resume:*' AND COALESCE(json_extract(trigger_json, '$.fromBot.botId'), '') GLOB ?)
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`, botId, `group-${'[0-9a-f]'.repeat(32)}:*`)
     return row ? this.activationOf(row) : undefined
   }
 
@@ -2176,7 +2157,7 @@ export class BotStore {
       ended ? 1 : 0, ended ? this.now() : null,
       id, ...from
     ) > 0
-    if (moved && group) this.keepWords(group, resultPlace(id), this.forgetful(id, patch.result!))
+    if (moved && group) this.keepWords(group, resultPlace(id), patch.result!)
     // None now: nor the words of an earlier one.
     const without = moved && patch.result !== undefined && !patch.result ? this.ofGroup(id) : undefined
     if (without) this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', without, resultPlace(id))
@@ -2189,18 +2170,9 @@ export class BotStore {
     if (group && this.wordsAt(group, resultPlace(id))) return
     this.db.transaction(() => {
       const set = this.run("UPDATE bot_activations SET result = ? WHERE id = ? AND status IN ('done', 'paused', 'waiting_grant', 'blocked') AND (result IS NULL OR result = '')", group ? '' : text, id) > 0
-      if (set && group) this.keepWords(group, resultPlace(id), this.forgetful(id, text))
+      if (set && group) this.keepWords(group, resultPlace(id), text)
     })
   }
-
-  /** The runtime of a Group turn's dispatch `n` said that it has no last message. */
-  setSilent(id: string, n: number): void {
-    const group = this.ofGroup(id)
-    if (group) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', group, silentPlace(id, n), '{}')
-  }
-
-  /** Whether a Group turn's last message is still on its way in this run of Mousse: the bot engine sets it. */
-  groupWordsOwed?: (activationId: string) => boolean
 
   deleteActivation(id: string): void {
     const group = this.ofGroup(id)
@@ -2339,7 +2311,7 @@ export class BotStore {
   insertDispatch(row: Pick<BotDispatchRow, 'activationId' | 'n' | 'kind' | 'clientRequestId' | 'threadId' | 'prompt' | 'policyDigest'> & { mainN?: number; send?: BotDispatchRow['send'] }): void {
     const prompt = hasWorkUpdates(row.prompt) ? { ...row.prompt, workTold: row.prompt.workTold ?? 'pending' } : row.prompt
     const group = this.ofGroup(row.activationId)
-    if (group) this.keepWords(group, promptPlace(row.activationId, row.n), this.forgetful(row.activationId, prompt.text))
+    if (group) this.keepWords(group, promptPlace(row.activationId, row.n), prompt.text)
     this.run(
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
       row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(group ? { ...prompt, text: KEPT_ELSEWHERE, ...APART } : prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
@@ -2925,51 +2897,8 @@ export class BotStore {
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
       row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0
     ) > 0
-    if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), this.forgetful(row.activationId, row.text))
+    if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), row.text)
     return inserted
-  }
-
-  /**
-   * The question a Group turn asked its channel (`BotEngine.askInGroup`), for the Group bridge to post, also after a
-   * restart. Clearing the bot's history takes it, as it takes the turn's words; one the bridge took over is on its way.
-   */
-  saveGroupQuestion(botId: string, activationId: string, question: BotGroupQuestion): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `group-question:${activationId}`, this.stateToWrite(activationId, `group-question:${activationId}`, question))
-    // The bridge may read one long after its turn ended, while its post waits: kept for 30 days, however many there are.
-    const old = new Date(Date.parse(this.now()) - 30 * 86_400_000).toISOString()
-    this.run("DELETE FROM bot_memory_state WHERE bot_id = ?1 AND key GLOB 'group-question:*' AND substr(key, 16) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ?1 AND (ended_at IS NULL OR ended_at > ?2))", botId, old)
-  }
-
-  groupQuestion(activationId: string): BotGroupQuestion | undefined {
-    const row = this.get("SELECT s.value FROM bot_memory_state s JOIN bot_activations a ON a.bot_id = s.bot_id WHERE a.id = ? AND s.key = 'group-question:' || a.id", activationId)
-    return row ? this.openState<BotGroupQuestion>(`group-question:${activationId}`, String(row.value)) : undefined
-  }
-
-  /**
-   * What a chat turn said, in order: its answer, never a card, a notice or an error. Throws `GroupWordsUnreadable` while
-   * it is kept but can't be read.
-   */
-  turnReplies(activationId: string): string[] {
-    const rows = this.all("SELECT id, text FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' AND ask_id IS NULL AND error_json IS NULL ORDER BY seq", activationId)
-    const group = this.ofGroup(activationId)
-    if (!group) return rows.map((row) => String(row.text))
-    const said = rows.map((row) => (row.text ? { text: String(row.text) } : this.wordsAt(group, messagePlace(String(row.id))) ?? { text: '' }))
-    if (said.some((words) => 'unreadable' in words && words.unreadable === 'away')) throw new GroupWordsUnreadable()
-    const kept = said.flatMap((words) => ('text' in words ? [words.text] : []))
-    if (kept.length && kept.length === rows.length) return kept
-    // The chat's copy is not there, or lost: the turn's own is written there again (`BotEngine.postGroupReplyLeft`).
-    if (this.activation(activationId)?.wordsUnreadable?.result === 'away') throw new GroupWordsUnreadable()
-    return []
-  }
-
-  /** Takes away the chat row of a Group turn's reply whose words are lost, so that it can be written again. */
-  dropLostReply(row: BotActivationRow, messageId: string): void {
-    const kept = this.wordsAt(row.botId, messagePlace(messageId))
-    if (!kept || 'text' in kept || kept.unreadable !== 'gone') return
-    this.db.transaction(() => {
-      this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, messagePlace(messageId))
-      this.run('DELETE FROM bot_messages WHERE id = ? AND activation_id = ?', messageId, row.id)
-    })
   }
 
   // -- The words of chat Groups (`GroupWords`) ---------------------------------------------------
@@ -2978,18 +2907,6 @@ export class BotStore {
   private ofGroup(activationId: string | null | undefined): string | undefined {
     const row = activationId ? this.get('SELECT bot_id, idempotency_key FROM bot_activations WHERE id = ?', activationId) : undefined
     return row && isGroupTurnKey(String(row.idempotency_key)) ? String(row.bot_id) : undefined
-  }
-
-  /**
-   * What owners had bots forget since Mousse started, and the Group turns the bot had then. An answer of such a turn may
-   * still be on its way, in whichever step of its end: it is cut where it is kept (`forgetful`), as no step can miss that.
-   * A later turn's words are its own: a password may be a word like "done".
-   */
-  private readonly forgotten: { cut: (text: string) => string; turns: ReadonlySet<string> }[] = []
-
-  /** Words of Group turn `turn` without what was forgotten since it began. */
-  private forgetful(turn: string | null | undefined, text: string, json = false): string {
-    return this.forgotten.reduce((words, { cut, turns }) => (!turn || !turns.has(turn) ? words : json ? cutJson(words, cut) : cut(words)), text)
   }
 
   private keepWords(botId: string, place: string, text: string): void {
@@ -3042,7 +2959,7 @@ export class BotStore {
   stateToWrite(activationId: string, key: string, value: unknown): string {
     const plain = JSON.stringify(value)
     const group = this.ofGroup(activationId)
-    return group ? JSON.stringify({ words: this.words.seal(key, this.forgetful(activationId, plain, true)) }) : plain
+    return group ? JSON.stringify({ words: this.words.seal(key, plain) }) : plain
   }
 
   /** What `stateToWrite` kept. Throws while it can't be read; undefined when a restart lost it. */
@@ -3056,43 +2973,8 @@ export class BotStore {
   }
 
   /**
-   * Whether a Group turn can go no further with what is kept of it: it had not ended and what it was asked can't be read,
-   * or it ended and a restart without a vault lost what it said. The Group still has the message, so it is asked again:
-   * once (`markGroupTurnAgain`), and never a turn of an earlier version. One that stopped until its owner decides is not
-   * lost: it stays as it is, and when the owner has it go on, it ends for its lost words (`GROUP_WORDS_LOST`).
-   */
-  groupTurnLost(row: BotActivationRow): boolean {
-    if (!isGroupTurnKey(row.idempotencyKey) || !isApart(row.trigger) || this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, againPlace(row.id))) return false
-    if (row.endReason === GROUP_WORDS_LOST) return true
-    if (!row.endedAt) return (row.status === 'queued' || row.status === 'running') && row.wordsUnreadable?.input !== undefined
-    // Stopped by its owner, or by what the owner took back: that stands.
-    if (row.status === 'cancelled' && OWNER_ENDED.has(row.endReason ?? '')) return false
-    // What it asked its Group, however else it ended and whatever else it said.
-    const asked = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, `group-question:${row.id}`)
-    const words = asked && (JSON.parse(String(asked.value)) as { words?: unknown }).words
-    const question = isProtectedWords(words) ? this.words.open(`group-question:${row.id}`, words) : undefined
-    if (question && 'unreadable' in question && question.unreadable === 'gone') return true
-    if (row.status !== 'done') return false
-    // Its own copy of the answer is there: that is written to the chat again.
-    if (row.result || row.wordsUnreadable?.result === 'away') return false
-    const said = this.all("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
-    const gone = (id: unknown) => { const kept = this.wordsAt(row.botId, messagePlace(String(id))); return kept !== undefined && 'unreadable' in kept && kept.unreadable === 'gone' }
-    if (said.length) return said.some((message) => gone(message.id))
-    if (row.wordsUnreadable?.result === 'gone') return true
-    // Nothing is there. It said nothing only if its runtime told so: else its answer never came, or is still on its way.
-    const last = this.lastMainDispatch(row.id)?.n
-    const silent = last !== undefined && this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, silentPlace(row.id, last)) !== undefined
-    return !silent && !this.groupWordsOwed?.(row.id)
-  }
-
-  /** Group turn `id` stands in for one that was lost: lost too, it is not asked a third time. */
-  markGroupTurnAgain(botId: string, id: string): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, againPlace(id), '{}')
-  }
-
-  /**
-   * Told of each such cut, in its transaction: a failure undoes it (the Group bridge keeps words of its own,
-   * `GroupBotBridge.forget`). Returns what takes its part back, run when that transaction fails later.
+   * Told of each such cut, in its transaction: a failure undoes it (the saved replies of the bot's Groups hold words of
+   * their own, `forgetSavedReplies`). Returns what takes its part back, run when that transaction fails later.
    */
   onGroupWordsCut?: (botId: string, cut: (text: string) => string) => () => void
 
@@ -3108,7 +2990,7 @@ export class BotStore {
       if (!isProtectedWords(kept)) continue
       const opened = this.words.open(place, kept)
       if ('unreadable' in opened) {
-        // It may hold the password, and nothing could tell later: it goes. What still waited for it is asked again.
+        // It may hold the password, and nothing could tell later: it goes.
         if (opened.unreadable === 'away') this.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify({ words: LOST_WORDS }), botId, place)
         continue
       }
@@ -3116,21 +2998,8 @@ export class BotStore {
       const text = place.startsWith(GROUP_WORDS_PREFIX) ? cut(opened.text) : cutJson(opened.text, cut)
       if (text !== opened.text) this.keepWords(botId, place, text)
     }
-    const forgotten = { cut, turns: new Set(this.all("SELECT id FROM bot_activations WHERE bot_id = ? AND idempotency_key GLOB 'botmsg:group-*'", botId).map(({ id }) => String(id))) }
-    this.forgotten.push(forgotten)
-    this.db.onRollback(() => this.forgotten.splice(this.forgotten.indexOf(forgotten), 1))
     const undo = this.onGroupWordsCut?.(botId, cut)
     if (undo) this.db.onRollback(undo)
-  }
-
-  /** Takes a lost Group turn away with its mention's row, so that the mention can be taken again under its key. */
-  dropLostGroupTurn(row: BotActivationRow, mentionRowId: string): void {
-    for (const { id } of this.all('SELECT id FROM bot_messages WHERE bot_id = ? AND (id = ? OR activation_id = ?)', row.botId, mentionRowId, row.id)) {
-      this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, messagePlace(String(id)))
-      this.run('DELETE FROM bot_messages WHERE id = ?', String(id))
-    }
-    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key IN (?, ?)', row.botId, `draft:${row.id}`, `group-question:${row.id}`)
-    this.deleteActivation(row.id)
   }
 
   message(id: string): BotMessageRow | undefined {

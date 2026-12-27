@@ -213,6 +213,10 @@ export class BotAlone {
   clear(botId: string): void {
     this.host.store.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'alone:*' OR key GLOB 'alone-ask:*')", botId)
   }
+  /** An extension uninstalled with its data: what an automation may do with its tools without asking goes too. */
+  forgetExtension(botId: string, extensionId: string): void {
+    this.host.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?', botId, `alone:*:ext:${extensionId}:*`)
+  }
   cleanPending(botId?: string): void {
     const bots = botId ? [botId] : this.host.store.all("SELECT DISTINCT bot_id FROM bot_memory_state WHERE key GLOB 'alone-ask:*'").map(r => String(r.bot_id))
     for (const id of bots) {

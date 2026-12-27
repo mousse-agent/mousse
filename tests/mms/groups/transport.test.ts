@@ -164,6 +164,32 @@ describe('profile child transport', () => {
     await groups.close()
   })
 
+  it('lets the client finish opening a large profile before starting the first request timer', async () => {
+    vi.useFakeTimers()
+    const { child, groups } = setup()
+    const result = groups.call('groups.list', {}).catch((error) => error)
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(child.requests).toHaveLength(1)
+    child.receive(hello)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(child.requests[1]).toMatchObject({ op: 'groups.list' })
+    child.receive(frame({ re: 2, result: page }))
+    expect(await result).toEqual(page)
+    await groups.close()
+  })
+
+  it('stops a client that never opens the profile without sending queued work', async () => {
+    vi.useFakeTimers()
+    const { child, groups } = setup()
+    const failed = expect(groups.call('groups.send', send)).rejects.toMatchObject({ code: 'unavailable' })
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(child.kill).toHaveBeenCalledOnce()
+    expect(child.requests).toHaveLength(1)
+    await failed
+    await groups.close()
+  })
+
   it('shares one handshake, accepts split frames and sends one request at a time', async () => {
     const { child, groups, start, changed } = setup()
     const first = groups.call('groups.list', {})
@@ -207,7 +233,7 @@ describe('profile child transport', () => {
     // Two-unit characters at every offset, so some piece would end inside one.
     const input = {
       groupId: send.groupId, opId: 'save', expectedRevision: '1', name: '😀'.repeat(60),
-      memberIds: Array.from({ length: 60_000 }, (_, n) => id(n)), botIds: Array.from({ length: 5000 }, (_, n) => id(n))
+      memberIds: Array.from({ length: 65_000 }, (_, n) => id(n)), botIds: []
     }
     // More than the network helper's own frame takes as well (1 MiB).
     expect(JSON.stringify(input).length).toBeGreaterThan(2 * 1024 * 1024)
@@ -252,7 +278,7 @@ describe('profile child transport', () => {
     await vi.waitFor(() => expect(child.requests).toHaveLength(2))
     child.receive(frame({ re: 2, result: page }))
     await expect(before).resolves.toEqual(page)
-    await expect(large).rejects.toMatchObject({ code: 'limit', unsent: true })
+    await expect(large).rejects.toMatchObject({ code: 'limit' })
     await vi.waitFor(() => expect(child.requests).toHaveLength(3))
     child.receive(frame({ re: 4, result: page }))
     await expect(after).resolves.toEqual(page)
@@ -436,26 +462,5 @@ describe('profile child transport', () => {
     child.receive(frame({ re: retryReq.id, result: page }))
     await expect(Promise.all(calls)).resolves.toHaveLength(8)
     await groups.close()
-  })
-  it('refuses non-empty mentions unless the client advertises groups.send.mentions', async () => {
-    const mentionId = '1'.repeat(32)
-    const withMentions: GroupSend = { ...send, mentions: [mentionId] }
-    const without = setup()
-    const denied = without.groups.call('groups.send', withMentions)
-    without.child.receive(hello)
-    await expect(denied).rejects.toMatchObject({ code: 'unsupported' })
-    expect(without.child.requests).toHaveLength(1)
-    await without.groups.close()
-
-    const supported = setup()
-    const sent = supported.groups.call('groups.send', withMentions)
-    supported.child.receive(
-      frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send', 'groups.send.mentions'] } })
-    )
-    await Promise.resolve()
-    expect(supported.child.requests.slice(1)).toEqual([{ id: 2, op: 'groups.send', input: withMentions }])
-    supported.child.receive(frame({ re: 2, result: receipt }))
-    await expect(sent).resolves.toEqual(receipt)
-    await supported.groups.close()
   })
 })

@@ -27,7 +27,7 @@ describe('the provisioned key file', () => {
   })
 })
 
-function provision(home: string) {
+function provision(home: string, extraServerKey?: string) {
   const dir = join(home, 'groups')
   mkdirSync(dir, { mode: 0o700 })
   const group = randomBytes(16).toString('hex')
@@ -44,10 +44,14 @@ function provision(home: string) {
       address: '127.0.0.1:9',
       serverKey: server.getPublicKey('hex', 'uncompressed'),
       spki: randomBytes(32).toString('hex'),
-      groups: [group]
+      groups: [group],
+      servers: extraServerKey
+        ? [{ address: '127.0.0.1:10', ca: 'second.der', serverKey: extraServerKey, spki: randomBytes(32).toString('hex') }]
+        : undefined
     })
   )
   file('ca.der', randomBytes(64))
+  if (extraServerKey) file('second.der', randomBytes(64))
   file(group + '.key', secret32(owner.getPrivateKey()))
 }
 
@@ -86,20 +90,28 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
           ...GROUP_SERVER_METHODS,
           ...GROUP_TRANSFER_METHODS,
           'groups.watch',
-          'groups.messages.meta',
-          'groups.send.mentions'
+          'groups.messages.meta'
         ]
           // The smoke server is at 127.0.0.1: invitations need an address others can reach.
           .filter((op) => op !== 'groups.invite')
           .sort()
       )
       // The full version 2 list: what a window gets, plus hosted Groups, `groups.unwatch`,
-      // `groups.watch.mentions`, resumed watches and large requests and replies in parts, which MMS uses itself or does not forward yet (they stay out of the window's list).
+      // `groups.watch.mentions`, resumed watches and large requests and replies in parts, which MMS uses itself or does not forward yet, and what
+      // was for personal bots answering in a Group, which is retired (they stay out of the window's list).
       const listed = await groups.listed()
       expect(listed).toHaveLength(55)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
+          'groups.bots.approve',
+          'groups.bots.list',
+          'groups.bots.look',
+          'groups.bots.mentions',
+          'groups.bots.prepare',
+          'groups.bots.register',
+          'groups.bots.reply',
+          'groups.bots.reply.status',
           'groups.create.status',
           'groups.hosted.clear',
           'groups.hosted.sync',
@@ -108,6 +120,7 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
           'groups.pass.supply',
           'groups.reply.parts',
           'groups.request.parts',
+          'groups.send.mentions',
           'groups.unwatch',
           'groups.watch.mentions',
           'groups.watch.resume'
@@ -115,6 +128,22 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       )
     } finally {
       await groups.close()
+    }
+  }, 20000)
+
+  it('opens a two-server profile and refuses an ambiguous or unknown destination before adding a device', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'spaces-servers-'))
+    const groups = new GroupService('two', root, vi.fn())
+    try {
+      const second = createECDH('prime256v1')
+      provision(root, second.generateKeys('hex', 'uncompressed'))
+      const add = { action: 'add', operationId: 'add-1', group: randomBytes(16).toString('hex'), memberId: randomBytes(16).toString('hex') } as const
+      await expect(groups.call('groups.devices', add)).rejects.toMatchObject({ code: 'invalid_request' })
+      await expect(groups.call('groups.devices', { ...add, server: '00'.repeat(32) })).rejects.toMatchObject({ code: 'trust_failed' })
+      await expect(groups.capabilities()).resolves.toContain('groups.devices')
+    } finally {
+      await groups.close()
+      rmSync(root, { recursive: true, force: true })
     }
   }, 20000)
 
@@ -127,15 +156,14 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       const botId = randomBytes(16).toString('hex')
       const code = (call: Promise<unknown>) => call.then(() => 'answered', (error: { code?: string }) => error.code)
       // Nothing listens at this profile's server, and these Groups are not its own: refusals, not protocol faults.
-      expect(await code(groups.call('groups.bots.list', { groupId }))).toBe('access_denied')
       expect(['access_denied', 'unavailable', 'trust_failed']).toContain(
-        await code(groups.call('groups.bots.mentions', { groupId, botId }))
+        await code(groups.call('groups.bots.pending', { groupId }))
       )
       expect(['access_denied', 'unavailable', 'trust_failed']).toContain(
-        await code(groups.call('groups.bots.reply.status', { groupId, botId, opId: 'r1' }))
+        await code(groups.call('groups.bots.remove', { groupId, botId, opId: 'r1', expectedRevision: '1' }))
       )
       // Still the same client: it answers again without a restart.
-      await expect(groups.capabilities()).resolves.toContain('groups.bots.register')
+      await expect(groups.capabilities()).resolves.toContain('groups.bots.remove')
     } finally {
       await groups.close()
       rmSync(botHome, { recursive: true, force: true })

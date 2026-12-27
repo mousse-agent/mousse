@@ -20,6 +20,7 @@ import type {
   ExtensionRegistryConfig,
   InstalledExtensionRecord
 } from '../../shared/extensions/types'
+import { OFFICIAL_REGISTRY_ID } from './trust'
 
 const SHA256 = /^[0-9a-f]{64}$/
 
@@ -158,6 +159,8 @@ export class ExtensionStateStore {
       }
       const file = await readJsonFile<InstalledFile>(this.installedJson, { schemaVersion: 1, extensions: {} })
       this.installed = file && typeof file.extensions === 'object' && file.extensions ? file.extensions : {}
+      // Earlier builds kept the tier an added source gave itself (`ExtensionCatalogService.asVouched`).
+      for (const record of Object.values(this.installed)) if (record.source.kind === 'registry' && record.source.registryId !== OFFICIAL_REGISTRY_ID) record.trustTier = 'community'
     })()
     return this.initialized
   }

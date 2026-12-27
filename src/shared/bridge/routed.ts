@@ -1149,9 +1149,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'people.change': write('computer', ['person', 'name', 'level', 'projects', 'clientRequestId'], KEYS, { required: ['person'] }),
   'people.remove': write('computer', ['device', 'confirmed', 'clientRequestId'], KEYS, { required: ['device'], version: 2, since: { confirmed: 2 } }),
   'people.let': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
+  // What a person did there and the "Always" rules they made, less anything of a private thread (`PeopleHost`).
+  'people.activity': read('computer', ['person'], KEYS, { required: ['person'] }),
+  'people.clearRules': write('computer', ['person', 'threadId', 'ruleId', 'clientRequestId'], KEYS, { required: ['person'] }),
   // How that computer is connected to each of its devices, as its own Devices page draws it, without keys, addresses or
   // SSH records (`shared/bridge/remoteDevices.ts`). Full reads it, as it does the people. Never an agent's either.
-  'devices.read': read('computer', [], KEYS, { version: 3 }),
+  'devices.read': read('computer', [], KEYS, { version: 4 }),
+  // One of those ways used first, tried again, off or on: by its kind alone, no address either way (`DevicesHost.change`).
+  'devices.way': write('computer', ['device', 'do', 'way', 'clientRequestId'], KEYS, { required: ['device', 'do'] }),
 
   // ---------------------------------------------------------------- automations
   // An automation is stored and run by the one computer that owns it; another computer lists, adds and edits it
@@ -1319,6 +1324,13 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'runs.events'
 ]
 export const ROUTED_LARGE_READS_PER_CALLER = 2
+/**
+ * Whether a call is one of them. A thread's snapshot without its transcript is small: it is what a window reads beside
+ * the thread's view when it opens one, which never waits behind pictures, files and diffs.
+ */
+export const isRoutedLargeRead = (method: string, params: unknown): boolean =>
+  ROUTED_LARGE_READS.includes(method) &&
+  !(method === 'thread.snapshot' && (params as { transcript?: unknown } | null)?.transcript === false)
 
 /** The most one numbered input call carries; the caller cuts a longer paste into calls of this size, in order. */
 export const ROUTED_PTY_INPUT_MAX_CHARS = 16 * 1024
@@ -1388,10 +1400,9 @@ export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply =>
 export const ROUTED_REPLY_BLOB_VERSION = 1
 /**
  * Whole reads of held replies one caller has under way at once. A read keeps its bytes until it ends, even once they
- * are let go, so this bounds them; one more is refused busy and read in pages. Each stream already takes the link's
- * whole bandwidth.
+ * are let go; one more is refused busy and read in pages. As many as the large reads, so none of those is.
  */
-export const ROUTED_REPLY_READS_PER_CALLER = 2
+export const ROUTED_REPLY_READS_PER_CALLER = ROUTED_LARGE_READS_PER_CALLER
 
 /** What `routed.page` answers: one page of a paged reply. */
 export interface RoutedPage {
@@ -1712,19 +1723,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   },
   {
     methods: [
-      'groups.bots.prepare',
-      'groups.bots.register',
-      'groups.bots.approve',
       'groups.bots.remove',
-      'groups.bots.look',
-      'groups.bots.list',
-      'groups.bots.pending',
-      'groups.bots.mentions',
-      'groups.bots.reply',
-      'groups.bots.reply.status'
+      'groups.bots.pending'
     ],
     reason:
-      'Bots in a Group are run by the computer’s own bot bridge through the profile’s Groups client; windows are not offered them and other computers may not call them.'
+      'Bots in a Group are removed through the profile’s own Groups client on the computer itself; only a local connection may call them.'
   },
   {
     methods: ['quickActions.get', 'quickActions.change'],

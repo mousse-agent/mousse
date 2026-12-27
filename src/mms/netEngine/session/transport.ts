@@ -128,10 +128,12 @@ export interface EngineConnection {
    * is the dialler's, so the path switch never names it.
    */
   readonly reversed?: boolean
-  /** Opens a stream; `method` names the call a `mousse.rpc` stream carries, which decides its class. */
-  open(label: EngineLabel, method?: string): EngineStream
+  /** Opens a stream; `method` and `params` are the call a `mousse.rpc` stream carries, which decides its class. */
+  open(label: EngineLabel, method?: string, params?: unknown): EngineStream
   onStream(listener: (stream: EngineStream) => void): void
   onClose(listener: (reason: string) => void): void
+  /** Something that stays open waits for a place here: whoever holds one it can do without gives it up now. */
+  onFull?: () => void
   close(reason: string): void
   isOpen(): boolean
 }

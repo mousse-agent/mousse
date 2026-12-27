@@ -722,8 +722,6 @@ export type CodexChatInput = {
    * `sandbox.startFailed`.
    */
   bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools' | 'sandbox'>>
-  /** Codex writes no rollout of the thread, and it is not kept to be resumed (`TurnInput.unwritten`). */
-  unwritten?: true
   onText: (text: string) => void
   onThinking?: (text: string) => void
   /** The run put `sep` into the cumulative text at `atOffset` (between two messages): not the model's words. */
@@ -4421,10 +4419,9 @@ export class CodexProviderService {
       // Pinned twice: the request field and the config layer above user and workspace config.
       modelProvider: this.modelProvider,
       config: { ...overrides, model_provider: this.modelProvider },
-      ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {}),
-      ...(input.unwritten ? { ephemeral: true } : {})
+      ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {})
     }
-    const saved = input.unwritten ? undefined : this.settings.threads?.[input.threadId]
+    const saved = this.settings.threads?.[input.threadId]
     const headNow = input.headEntryId ?? null
     const sameInstance = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID)
     const sameCwd = saved && saved.cwd === cwd
@@ -4540,7 +4537,6 @@ export class CodexProviderService {
     let scope = this.scope
     let run: TurnRun | undefined
     let completedDelegateThread: { conn: CodexConnection; id: string } | undefined
-    let unwrittenThread: typeof completedDelegateThread
     let releaseThreads: (() => Promise<void> | undefined) | undefined
     let unopened: { conn: CodexConnection; id: string } | undefined
     // Hands back the batches the turn took that Codex never read (set once the turn's delivery exists).
@@ -4582,11 +4578,8 @@ export class CodexProviderService {
       unopened = { conn, id: codexThreadId }
       signal.throwIfAborted()
       const account = this.threadOwner(conn)
-      if (input.unwritten) unwrittenThread = { conn, id: codexThreadId }
-      else {
-        // The thread is not resumable until the turn's end is recorded (`commitConversation`).
-        this.saveThread(input.threadId, { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) })
-      }
+      // The thread is not resumable until the turn's end is recorded (`commitConversation`).
+      this.saveThread(input.threadId, { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) })
       input.onSession?.({ codexThreadId })
       let current!: TurnRun
       const abortRetryTurn = (turnId: string | undefined): void => {
@@ -4855,7 +4848,7 @@ export class CodexProviderService {
       if (abandoned) current.addNote(abandoned)
       this.release(current)
       current.closeTools('no_result')
-      if (scope === this.scope && !input.unwritten && input.child && !input.bot) completedDelegateThread = { conn, id: codexThreadId }
+      if (scope === this.scope && input.child && !input.bot) completedDelegateThread = { conn, id: codexThreadId }
       outcome = 'answered'
       return {
         text: current.text,
@@ -4902,7 +4895,6 @@ export class CodexProviderService {
       run?.mute()
       run?.cancelQuestions()
       await releaseThreads?.()
-      if (unwrittenThread) void this.unloadThread(unwrittenThread.conn, unwrittenThread.id)
       if (completedDelegateThread) this.scheduleThreadUnload(completedDelegateThread.conn, completedDelegateThread.id)
       this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
       timing.end(outcome)
