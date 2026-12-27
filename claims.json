@@ -33,6 +33,27 @@
       "expiresAt": "2026-12-27T16:23:44.220Z"
     },
     {
+      "task": "issue-4268-desktop-recovery",
+      "session": "pc-0db3bc-0cf5ce",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4268-desktop-recovery",
+      "paths": [
+        "native/spaces-client/SPACES_COMMIT",
+        "src/mms/groups",
+        "src/shared/groups.ts",
+        "src/shared/bridge/routed.ts",
+        "src/renderer/stores/groupOutbox.ts",
+        "src/renderer/stores/profileGroups.ts",
+        "src/renderer/components/groups/GroupConversation.tsx",
+        "tests/mms/groups",
+        "tests/renderer/groupsWorkspace.test.ts",
+        "tests/renderer/groupOutbox.test.ts",
+        "CHANGELOG.md"
+      ],
+      "claimedAt": "2026-12-27T16:25:10.466Z",
+      "expiresAt": "2026-12-27T18:25:10.466Z"
+    },
+    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
