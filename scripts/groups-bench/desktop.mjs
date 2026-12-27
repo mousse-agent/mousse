@@ -1,0 +1,182 @@
+// The real built desktop app, headless, used through its own window: real pointer and keyboard events in, what the
+// chat shows out.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { Failed, own, plainEnv, until, within } from './lib.mjs'
+
+const root = resolve(import.meta.dirname, '../..')
+const electron = join(root, 'node_modules/electron/dist/electron')
+const entry = join(root, 'scripts/groups-bench/desktop-main.mjs')
+
+// What the open chat shows, read from the page. Only rows a person can see count. A row names its sender when it starts
+// a run of theirs; `sender` is carried over the rest of the run, as a reader does. `waiting`: it shows the clock of a
+// message on its way, or that it was not sent.
+const TRANSCRIPT = `(() => {
+  const log = document.querySelector('[role="log"].group-transcript')
+  if (!log || log.getAttribute('aria-busy') === 'true') return null
+  const box = log.getBoundingClientRect()
+  let sender
+  return [...log.querySelectorAll('article[data-message-id]')].map((row) => {
+    const own = row.classList.contains('from-person')
+    sender = own ? 'You' : (row.querySelector('.bot-from-name strong')?.textContent ?? (sender === 'You' ? undefined : sender))
+    const words = row.querySelector('.group-message-text')
+    const at = words.getBoundingClientRect()
+    return { sender: sender ?? 'nobody named', text: words.innerText, waiting: !!row.querySelector('[aria-label="Sending"], [role="alert"]'),
+      visible: words.checkVisibility() && at.height > 0 && at.top >= box.top - 1 && at.bottom <= box.bottom + 1 }
+  })
+})()`
+
+export class Desktop {
+  /** `home`: the run's own folder for this app. Nothing of the person's own Mousse is read or written. */
+  constructor({ home, log }) {
+    this.home = home
+    this.data = join(home, 'mousse')
+    this.log = log
+    mkdirSync(join(home, 'tmp'), { recursive: true, mode: 0o700 })
+    this.env = {
+      ...plainEnv(),
+      HOME: home,
+      TMPDIR: join(home, 'tmp'),
+      MOUSSE_HOME: this.data,
+      MOUSSE_ELECTRON_USER_DATA: join(this.data, 'electron'),
+      MOUSSE_BROWSER_ROOT: join(this.data, 'browser'),
+      MOUSSE_ARTIFACT_ROOT: join(this.data, 'artifacts'),
+      MOUSSE_DISABLE_UPDATES: '1',
+      // The app must find no desktop session of the person's.
+      DBUS_SESSION_BUS_ADDRESS: 'disabled:'
+    }
+  }
+
+  /**
+   * The app's background service, started with the program and entry the app itself would use. The app starts it
+   * detached, where nobody could account for one that is cut off before it has said it is there. Here it is the bench's
+   * own child from its first moment on, and the app finds it running.
+   */
+  async startService() {
+    let said = ''
+    this.service = own(electron, [entry, '--cli', '--ozone-platform=headless', 'service', 'run', '--home', this.data], { cwd: root, env: { ...this.env, MOUSSE_CLI: '1' }, log: (text) => ((said += text), this.log(text)) })
+    await until('the desktop service starts', 45_000, () => {
+      if (said.includes('MMS running')) return true
+      if (!this.service.running()) throw new Failed('the desktop service ended while starting')
+    })
+  }
+
+  /** One start and stop of the app's service makes its profile. Gives the folder its Groups live in. */
+  async makeProfile() {
+    await this.startService()
+    await this.service.stop(10_000)
+    const file = join(this.data, 'installation.json')
+    if (!existsSync(file)) throw new Failed('the desktop service made no profile')
+    const profile = JSON.parse(readFileSync(file, 'utf8')).profiles[0]
+    return join(this.data, profile.rootRelativePath, 'groups')
+  }
+
+  async start() {
+    await this.startService()
+    this.waiting = new Map()
+    this.next = 0
+    this.app = own(electron, [entry, '--ozone-platform=headless', '--ozone-override-screen-size=1280,860', '--password-store=basic'], {
+      cwd: root,
+      // The app's own switch for a service that somebody else runs: it connects to that one and never starts another.
+      env: { ...this.env, MOUSSE_DEV_MANAGED_DAEMON: '1' },
+      log: this.log,
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc']
+    })
+    this.app.child.on('message', (reply) => {
+      this.waiting.get(reply.id)?.(reply)
+      this.waiting.delete(reply.id)
+    })
+    await until('the desktop window shows the app', 60_000, async () => {
+      if (!this.app.running()) throw new Failed('the desktop app ended while starting')
+      return (await this.js(`!!document.querySelector('#root')?.children.length`)) || undefined
+    })
+    await this.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+  }
+
+  /** One DevTools command to the window, through the pipe between the bench and its child (desktop-main.mjs). */
+  async send(method, params = {}) {
+    if (!this.app?.child.connected) throw new Error('the desktop window is not open')
+    const id = ++this.next
+    const answer = new Promise((done) => this.waiting.set(id, done))
+    this.app.child.send({ id, method, params }, () => {})
+    const reply = await within(answer, 15_000)
+    this.waiting.delete(id)
+    if (!reply) throw new Error(`the desktop window did not answer ${method}`)
+    if (reply.error) throw new Error(`${method}: ${reply.error}`)
+    return reply.result
+  }
+
+  async js(expression) {
+    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+    return result.value
+  }
+
+  /** Clicks the control with that name, once it is drawn, still and not covered by anything. */
+  async click(label, ms = 20_000) {
+    const spot = `(() => {
+      const named = [...document.querySelectorAll('button,a,textarea,[role="tab"],[role="button"]')].filter((x) => (x.getAttribute('aria-label') ?? x.textContent.trim()) === ${JSON.stringify(label)} && x.checkVisibility())
+      const it = named.at(-1)
+      if (!it || it.disabled) return null
+      const r = it.getBoundingClientRect(), x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2)
+      const top = document.elementFromPoint(x, y)
+      return top && (it.contains(top) || top.contains(it)) ? { x, y } : null
+    })()`
+    let before
+    const { x, y } = await until(`"${label}" can be clicked on the desktop`, ms, async () => {
+      const now = await this.js(spot)
+      const still = now && before && now.x === before.x && now.y === before.y
+      before = now
+      return still ? now : undefined
+    })
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    for (const type of ['mousePressed', 'mouseReleased']) await this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+  }
+
+  has(label) {
+    return this.js(`[...document.querySelectorAll('button,a,[role="tab"]')].some((x) => (x.getAttribute('aria-label') ?? x.textContent.trim()) === ${JSON.stringify(label)} && x.checkVisibility())`)
+  }
+
+  /** From the first window of a new home to the channel, as a person gets there. */
+  async openChannel(group, channel) {
+    // The setup screen comes a moment after the window, over what is there already.
+    await this.click('Skip setup')
+    await until('the setup screen closes on the desktop', 20_000, async () => ((await this.has('Skip setup')) ? undefined : true))
+    await this.click('Chats')
+    await until(`${group} is listed on the desktop`, 30_000, async () => ((await this.has('Expand ' + group)) || (await this.has('Collapse ' + group))) || undefined)
+    if (await this.has('Expand ' + group)) await this.click('Expand ' + group)
+    await this.click('Open #' + channel)
+    await until('the channel opens on the desktop', 20_000, async () => (await this.transcript()) ?? undefined)
+  }
+
+  async write(channel, text) {
+    await this.click('Message #' + channel)
+    await this.send('Input.insertText', { text })
+    await until('the words are in the box', 5000, async () => (await this.js(`document.activeElement?.value === ${JSON.stringify(text)}`)) || undefined)
+    for (const type of ['keyDown', 'keyUp']) await this.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) })
+  }
+
+  /** The rows of the open chat, or null while none is open. */
+  transcript() {
+    return this.js(TRANSCRIPT)
+  }
+
+  /** Whether the open chat says it lost its server. */
+  reconnecting() {
+    return this.js(`[...document.querySelectorAll('.group-history-actions [role="status"], .group-history-actions [role="alert"]')].some((x) => x.checkVisibility() && x.textContent.startsWith('Reconnecting'))`)
+  }
+
+  async picture(path) {
+    const { data } = await this.send('Page.captureScreenshot', { format: 'png' })
+    writeFileSync(path, Buffer.from(data, 'base64'))
+  }
+
+  /** The app first, which would miss its service. */
+  async stop() {
+    try {
+      await this.app?.stop(10_000)
+    } finally {
+      await this.service?.stop(10_000)
+    }
+  }
+}
