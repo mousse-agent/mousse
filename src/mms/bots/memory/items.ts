@@ -195,7 +195,7 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       const state = input.state ?? current.state
       if (state === 'done' && current.state !== 'done' && current.ownerAsk) {
         const hold = completionHold(store, botId, current, input.reviews, claims)
-        if (hold) return refuse(`${current.id} is not done yet: ${hold}. Nothing was saved.`)
+        if (hold) return refuse(`${current.id} is not done yet: ${hold.reason}. Nothing was saved.`)
       }
       const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, held: _held, ...rest } = current
       const nextNote = note === undefined ? oldNote : note

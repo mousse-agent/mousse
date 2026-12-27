@@ -28,7 +28,7 @@ import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
 import type { BotMemoryStore } from '../memory/BotMemoryStore'
 import { consumeReviews, reviewOffers, reviewText, type ReviewOffer } from '../memory/itemReviews'
 import { botItem, botItems } from '../memory/items'
-import { OwnerAsks, ownerAskBindingsOf, ownerAskLaunchKey, type OwnerAskBinding, type OwnerAskLaunch, type OwnerAskOperation, type OwnerAskTarget } from '../ownerAsks'
+import { OwnerAsks, ownerAskBindingsOf, ownerAskLaunchKey, type OwnerAskBinding, type OwnerAskLaunch, type OwnerAskOperation, type OwnerAskReportHold, type OwnerAskTarget } from '../ownerAsks'
 import { OwnerReplies } from '../ownerReplies'
 import { parseJournalRef } from '../../../shared/bots/personal/items'
 import { isQualifiedId } from '../../../shared/threadRef'
@@ -179,7 +179,8 @@ import { shortModelName } from '../../../shared/modelNames'
 import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
 import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
-import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, parseMemoryRef } from '../../../shared/bots/personal/memory'
+import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, memoryToolOf, parseMemoryRef } from '../../../shared/bots/personal/memory'
+import { stopCost } from '../../run/tools/idempotency'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotChatWork, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
 import type { BotSessionStamp } from '../memory/sessionGeneration'
@@ -3972,6 +3973,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private stoppedRow(row: BotActivationRow): void {
     const reason = row.endReason ?? row.status
+    this.postHeldReport(row)
     this.recorded(row, () => {
       this.chat.post({ botId: row.botId, author: 'bot', kind: 'error', text: '', error: { text: failureText(reason) }, activationId: row.id, lane: row.lane, id: `bm_${row.id}_stop_${reason}` })
       if (row.lane === 'chat') this.journalEnd(row, reason)
@@ -4036,6 +4038,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** End and startup recovery share this consumption path; posting and deleting the key are one transaction. */
   private postChatDraft(row: BotActivationRow, skipLatestN?: number): void {
+    if (row.lane === 'run' && ENDED_ACTIVATION_STATUSES.has(row.status)) return this.postHeldReport(row, skipLatestN)
     if (row.lane !== 'chat' || !ENDED_ACTIVATION_STATUSES.has(row.status)) return
     const draft = this.chatDraft(row)
     if (!draft) return
@@ -4054,6 +4057,63 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const dispatch = this.store.dispatch(row.id, draft.n)
     if (dispatch) this.postReply(row, dispatch, draft.text, false, draft.replyTo)
     else this.clearChatDraft(row)
+  }
+
+  /** What keeps the report of work on a saved owner request from being its answer now (`OwnerAsks.reportHold`). */
+  private reportHold(row: BotActivationRow): OwnerAskReportHold | undefined {
+    const ask = row.trigger.kind === 'work' ? row.trigger.managedAsk : undefined
+    return ask && this.host.ownerAskMemory ? this.ownerAsks.reportHold(this.host.ownerAskMemory, row.botId, ask, row) : undefined
+  }
+
+  /** Whether a report of the work was held back already (`advance`): Mousse sends it back once by itself, never in a loop. */
+  private heldBefore(row: BotActivationRow): boolean {
+    return this.store.get("SELECT 1 FROM bot_work_notes WHERE activation_id = ? AND from_message GLOB ?", row.id, `${BOT_NOTE_SOURCE_PREFIX}${row.id}*`) !== undefined
+  }
+
+  /**
+   * The report `advance` held back, while nothing the work wrote later was posted: dispatch `n` wrote it, and its words are
+   * the activation's result, so a Forget reaches them. The note that sends the work back marks it (`from_message`), which
+   * keeps it across a restart.
+   */
+  private heldReport(row: BotActivationRow): { n: number; text: string } | undefined {
+    if (row.trigger.kind !== 'work' || !row.trigger.managedAsk) return undefined
+    const mark = `${BOT_NOTE_SOURCE_PREFIX}${row.id}:d`
+    const from = this.store.get('SELECT from_message FROM bot_work_notes WHERE activation_id = ? AND from_message GLOB ? ORDER BY id DESC LIMIT 1', row.id, `${mark}*`)?.from_message
+    const n = typeof from === 'string' ? Number(from.slice(mark.length)) : 0
+    if (!n) return undefined
+    if (this.store.dispatches(row.id).some((dispatch) => dispatch.n >= n && this.store.message(`bm_${row.id}_d${dispatch.n}`))) return undefined
+    return { n, text: row.result ?? '' }
+  }
+
+  /** Posts the report held back of work that stopped before it wrote another, once and marked as not final. */
+  private postHeldReport(row: BotActivationRow, skipLatestN?: number): void {
+    const held = row.status === 'done' || row.endReason === 'forgotten' ? undefined : this.heldReport(row)
+    if (!held || held.n === skipLatestN || !saysSomething(held.text)) return
+    // What the turn after it wrote is still on its way, and replaces it.
+    const latest = this.store.lastMainDispatch(row.id)
+    if (latest && latest.n > held.n && this.pendingReplies.has(`${row.id}:${latest.n}`)) return
+    const dispatch = this.store.dispatch(row.id, held.n)
+    if (!dispatch) return
+    this.postReply(row, dispatch, staleReportText(held.text), false)
+    // Posted: a chat cleared later never brings it back.
+    if (this.store.message(`bm_${row.id}_d${held.n}`))
+      this.store.run('UPDATE bot_work_notes SET from_message = ? WHERE activation_id = ? AND from_message = ?', `${BOT_NOTE_SOURCE_PREFIX}${row.id}`, row.id, `${BOT_NOTE_SOURCE_PREFIX}${row.id}:d${held.n}`)
+  }
+
+  /**
+   * Whether a run of the work (its own, a consult's, a subagent's) may have changed something: a call approved or cut off
+   * midway, or any call not known to only read. The bot's own items and memory don't count.
+   */
+  private mayHaveActed(row: BotActivationRow): boolean {
+    if (this.store.unknownCalls(row.id).length || this.store.get("SELECT 1 FROM bot_actions WHERE activation_id = ? AND status IN ('approved', 'running', 'done', 'uncertain') LIMIT 1", row.id)) return true
+    const runs = this.host.runs()
+    if (!runs) return true
+    const ids = [
+      ...this.store.dispatches(row.id).map((dispatch) => dispatch.runId ?? this.receiptRun(dispatch.clientRequestId)),
+      ...runs.delegations.listForRootActivation(row.id).map((delegation) => delegation.childRunId)
+    ]
+    return ids.some((id) => id !== undefined && runs.tools.listForRun(id).some((call) => !call.idempotent && stopCost({ toolName: call.tool }) === 'acts' &&
+      !memoryToolOf(call.tool) && !/(?:^|__)item_(?:save|list)$/.test(call.tool)))
   }
 
   /** What follows any end of an activation: its scratch and pack go, the lane moves on. */
@@ -8277,10 +8337,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const unanswered = cut && row.lane === 'chat' && !reload && run.status === 'completed' && memoryLaneOf(row) === 'chat'
       const retryUnanswered = unanswered && !this.store.dispatches(row.id).some((dispatch) => dispatch.send.unanswered)
       const hold = this.canHoldChatDraft(row, text, retryUnanswered, allowed.length > 0)
+      // A report on a saved owner request that is out of date already is held back, and the work goes on to write it again:
+      // once by itself, and again only for what the owner adds. What it cannot clear itself is posted as not final.
+      const stale = !reload && run.status === 'completed' ? this.reportHold(row) : undefined
+      const heldBack = this.heldReport(row)
+      const holdReport = !reload && run.status === 'completed' && (heldBack?.n === main.n ||
+        (stale !== undefined && 'reason' in stale && (this.store.pendingWorkNotes(row.id).length > 0 || (!stale.matching && !this.heldBefore(row)))))
       // The executor can deliver its final words, and whether a steer cut them, after the terminal event. Wait before
       // making the continuation, so its request and the durable draft contain those words too; and before posting the
       // reply of a turn that read the owner's messages as it answered, so a cut reply is never posted as it stands.
-      if ((hold || this.steeredChats.get(row.id) === main.n) && text === undefined && options.expectText) {
+      if ((hold || holdReport || heldBack || this.steeredChats.get(row.id) === main.n) && text === undefined && options.expectText) {
         const key = `${row.id}:${main.n}`
         const replyTo = this.answeredOwnerMessageOf(row.id)
         if (!this.pendingReplies.has(key)) {
@@ -8302,6 +8368,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const draft = this.chatDraft(row)
         text = [(draft ? replyOrDraft(text, draft.text) : text ?? '').trim(), UNANSWERED_REPLY].filter(Boolean).join('\n\n')
       }
+      // Held before a restart: its words are kept. A turn that was to write it again and wrote nothing leaves it as it was.
+      if (heldBack?.n === main.n) text ??= heldBack.text
+      else if (heldBack && !reload && saysSomething(heldBack.text) && !this.carried.get(row.id)?.text && !saysSomething(text))
+        text = staleReportText(heldBack.text)
       this.steeredChats.delete(row.id)
       this.cutReplies.delete(row.id)
       let heldDraft = false
@@ -8309,7 +8379,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       let waits = true
       const next = this.recorded(row, () => {
         // A chat turn the owner wrote to again while it answered, and that never read it, answers it now in its thread.
-        noted = retryUnanswered || (!reload && run.status === 'completed' && (this.store.pendingWorkNotes(row.id).length > 0 || allowed.length > 0))
+        noted = retryUnanswered || holdReport || (!reload && run.status === 'completed' && (this.store.pendingWorkNotes(row.id).length > 0 || allowed.length > 0))
         const unknown = this.store.unknownCalls(row.id).some((call) => !call.acknowledged)
         // Work that asked its owner a question (`question_ask`) waits for the answer, holding no run slot, and never reports
         // now: its question's bubble is what the owner sees. Answered while its turn was ending, it goes on at once.
@@ -8354,6 +8424,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           this.store.setSandboxNeeds(row.botId, row.id, [...(this.sandboxNeeds.get(row.id) ?? [])])
         } else if (noted) {
           if (hold) heldDraft = this.holdChatDraft(row, main.n, text, this.drained.get(`${row.id}:${main.n}`) ?? [])
+          if (holdReport && heldBack?.n !== main.n && stale && 'reason' in stale)
+            this.store.addWorkNote(row.id, row.botId, heldReportNote(stale.reason), `${BOT_NOTE_SOURCE_PREFIX}${row.id}:d${main.n}`)
           // What this turn found is its result for now: a late final message replaces it, never an older turn's text.
           this.store.moveActivation(row.id, ['running'], 'running', { result: text ?? '' })
         } else if (!reload) {
@@ -8393,12 +8465,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       // What it has is posted first, so a continuation that fails or is stopped never loses it; then the notes continue
       // the same thread, and its report follows with the change.
-      if (heldDraft) {
-        this.drained.delete(`${row.id}:${main.n}`)
-        this.drainedCalls.delete(`${row.id}:${main.n}`)
+      const heldNow = holdReport && noted && next.status === 'running'
+      if (heldDraft || heldNow) {
+        const key = `${row.id}:${main.n}`
+        // The chips of a report held back go with the one that replaces it.
+        if (heldNow) this.carried.set(row.id, { ...withCarried(this.carried.get(row.id), this.drained.get(key) ?? [], this.drainedCalls.get(key)) })
+        this.drained.delete(key)
+        this.drainedCalls.delete(key)
+        if (heldNow) { this.lateTexts.delete(key); this.replyRows.delete(key) }
       } else this.postReply(next, main, text, options.expectText === true)
       if (noted && next.status === 'running') {
-        await this.continueWith(row.id, ['running'], { afterReport: true, ...(retryUnanswered ? { unanswered: true } : {}), ...(allowed.length ? { allowed } : {}) })
+        await this.continueWith(row.id, ['running'], { ...(heldNow ? {} : { afterReport: true }), ...(retryUnanswered ? { unanswered: true } : {}), ...(allowed.length ? { allowed } : {}) })
         return
       }
       if (reload && next.status === 'running') {
@@ -8494,6 +8571,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Posted before its last words came: what waited for this reply goes on once it is written.
     if (this.pendingReplies.delete(key) && row.lane === 'chat') queueMicrotask(() => this.pumpLater(row.botId))
     this.lateTexts.delete(key)
+    // A report on a saved owner request that is out of date by now never reads as its answer. A newer attempt has the
+    // request: the report is left out, unless that one never got going or this one may have changed something.
+    const staleReport = this.reportHold(row)
+    if (staleReport && 'replaced' in staleReport && staleReport.running && !this.mayHaveActed(row)) {
+      for (const held of [this.replyRows, this.drained, this.drainedCalls, this.reportChips]) held.delete(key)
+      this.carried.delete(row.id)
+      return
+    }
     // A held reply (the owner's message reached it, `holdReplyBeforeSteer`, or the turn ended before reading it,
     // `holdChatDraft`) is only a draft: what the turn wrote after it, in this dispatch or the next, replaces it, and it
     // posts as it was when the turn wrote nothing more (`replyOrDraft`).
@@ -8591,7 +8676,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (silent && !asks.length && !waiting && !cards && !questions.length) return
     const lateReport = report && row.trigger.kind === 'schedule' && row.trigger.missed && this.now() - Date.parse(row.trigger.occurrenceAt) > 15 * 60_000
       ? `(Due ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}, this computer was off or asleep) ` : ''
-    const spoken = silent ? '' : lateReport ? `${lateReport}${written || 'Done.'}` : written
+    // Work that ran out of room or waits says so itself, and goes on.
+    const notFinal = staleReport && !waiting && (written.trim() || report)
+      ? 'replaced' in staleReport ? replacedReportText(written) : staleReportText(written) : undefined
+    const spoken = silent ? '' : notFinal ?? (lateReport ? `${lateReport}${written || 'Done.'}` : written)
     // What to call the owner (docs/plans/what-bots-call-you.md): the one chat turn that holds the ask posts its name
     // question as a message of its own after its reply, the line the bot marked or, when it marked none, Mousse's. A
     // reply without words (a card or a question alone) or at a wall carries no unmarked one; a later reply of the turn
@@ -8646,8 +8734,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           ...(transcriptMessageId ? { transcriptMessageId } : {})
         })
         if (reply && row.lane === 'chat') this.clearChatDraft(row)
-        if (reply && managedAsk && askComplete?.complete && body && !asks.length && this.host.ownerAskMemory)
-          this.ownerAsks.finishItem(this.host.ownerAskMemory, row.botId, managedAsk, row)
+        const outOfDate = notFinal !== undefined || body.startsWith(STALE_REPORT_LINE)
+        if (reply && managedAsk && (askComplete?.complete || outOfDate) && body && !asks.length && this.host.ownerAskMemory)
+          this.ownerAsks.finishItem(this.host.ownerAskMemory, row.botId, managedAsk, row, outOfDate)
         // Its own message, written once (its id is the turn's), with no thread: the reply took the turn's.
         if (nameQuestion) this.chat.post({ id: `bm_${row.id}_name`, botId: row.botId, author: 'bot', kind: 'text', text: nameQuestion, activationId: row.id, lane: 'chat' })
         for (const ask of more)
@@ -11199,6 +11288,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         // Its end path already owns the bounded wait for the executor's final words.
         if (this.pendingReplies.has(`${row.id}:${main.n}`)) continue
         if (!ENDED_ACTIVATION_STATUSES.has(row.status) && this.chatDraft(row)) continue
+        // Held back, and stopped before it wrote another: it is posted as not final, or waits for the owner's Resume.
+        if (row.status === 'paused' && this.heldReport(row)) {
+          if (row.endReason !== OWNER_PAUSED) this.postHeldReport(row)
+          continue
+        }
         // An older build's turn already answered for this work, or still does: its report was never meant to show.
         if (row.trigger.kind === 'work' && row.trigger.managedAsk && this.olderRewrite(row.id)) continue
         this.postReply(row, main, row.result ?? '', false)
@@ -11209,6 +11303,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const entry of this.store.all("SELECT a.id FROM bot_activations a JOIN bot_memory_state s ON s.bot_id = a.bot_id AND s.key = 'draft:' || a.id WHERE a.lane = 'chat' AND a.status IN ('done', 'failed', 'cancelled')")) {
       const row = this.store.activation(String(entry.id))
       if (row) this.postChatDraft(row)
+    }
+    for (const entry of this.store.all(`SELECT DISTINCT a.id FROM bot_work_notes n JOIN bot_activations a ON a.id = n.activation_id
+      WHERE n.from_message GLOB '${BOT_NOTE_SOURCE_PREFIX}*:d*' AND a.lane = 'run' AND a.status IN ('failed', 'cancelled')`)) {
+      const row = this.store.activation(String(entry.id))
+      if (row) this.postHeldReport(row)
     }
   }
 
@@ -18689,6 +18788,34 @@ export const UNANSWERED_REPLY = 'My reply got cut off before it reached you. Cou
 
 /** What a turn its owner started posts when it said only the silent marker and nothing reached them (`postReply`). */
 export const NO_ANSWER_REPLY = "I finished without writing you an answer. Ask me again if you still need one."
+
+/** What leads a report that is out of date by what is on record, whose request stays open (`postReply`). */
+export const STALE_REPORT_LINE = 'Not final: something changed while I was working on this, so it still needs another check.'
+
+/** What leads the report of an attempt that a newer one replaced, when it can't be left out (`mayHaveActed`). */
+export const REPLACED_REPORT_LINE = 'This is from an earlier try that I have since started over. Anything it did may still stand.'
+
+/** Whether a turn's last words hold anything to post, past the markers and the runtime's placeholder. */
+function saysSomething(text: string | undefined): boolean {
+  return readSilentReply(readAskComplete(withoutRuntimePlaceholder(text ?? '').text).text).text.trim() !== ''
+}
+
+function withoutStaleLine(text: string): string {
+  return text.startsWith(STALE_REPORT_LINE) ? text.slice(STALE_REPORT_LINE.length).trim() : text.trim()
+}
+
+function staleReportText(text: string): string {
+  return [STALE_REPORT_LINE, withoutStaleLine(text)].filter(Boolean).join('\n\n')
+}
+
+function replacedReportText(text: string): string {
+  return [REPLACED_REPORT_LINE, withoutStaleLine(text)].filter(Boolean).join('\n\n')
+}
+
+/** What work is told when its report was held back (`advance`): why, by reference only, and that it writes it again. */
+function heldReportNote(reason: string): string {
+  return `Your last report was not sent to the owner: something changed before it went out. To do first: ${reason}. Then write the whole report again, with everything you already did. Do not do any of it again.`
+}
 
 /** The line for work refused because the bot already has `MAX_QUEUED_ACTIVATIONS` waiting. */
 function queueFullWorkText(title: string): string {

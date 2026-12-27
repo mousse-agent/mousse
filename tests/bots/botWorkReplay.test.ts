@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BotEngine, REPLACED_REPORT_LINE, STALE_REPORT_LINE } from '../../src/mms/bots/activation/BotEngine'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItem, saveBotItem } from '../../src/mms/bots/memory/items'
 import { decideReview, pendingReviews } from '../../src/mms/bots/memory/itemReviews'
@@ -191,7 +191,8 @@ describe('receiving a finding from another request', () => {
 /**
  * What work did when its report says the request is done. What can make that report out of date: a finding given to it
  * (read or not, before or after its turn ended), a claim it cites (current, replaced), the owner's words (a note, a new
- * wording, taken in or not), and a newer attempt. Only a recorded one holds the request open.
+ * wording, taken in or not), and a newer attempt. Only a recorded one holds the request open. A report out of date by one
+ * is held back and the work writes it again once; what is still out of date then is posted as not final, never as the answer.
  */
 describe('finishing a saved request', () => {
   const REPORT = 'The Miele wins.'
@@ -199,6 +200,19 @@ describe('finishing a saved request', () => {
   type Worker = Awaited<ReturnType<typeof start>>
   const done = `${REPORT}\n[ASK_COMPLETE]`
   const state = (turn: Chat) => botItem(memory, botId, turn.item)!.state
+  /** Everything the chat shows with the report's words, or of the work once it ended. */
+  const shown = () => f.bots.service.chatList(botId, { limit: 100 }).messages.filter((message) => message.kind === 'run_report' || message.text.includes(REPORT)).map((message) => message.text)
+  const notFinal = `${STALE_REPORT_LINE}\n\n${REPORT}`
+  const turns = (work: string) => f.store.dispatches(work).filter((dispatch) => dispatch.kind !== 'consult').length
+  const listed = async (turn: Chat) => (await use(turn)('item_list', {})).text
+  /** A crash and a start, whose recovery reads the memory in the database it opened, as in the app. */
+  const restart = async () => {
+    Object.defineProperty(f.host, 'ownerAskMemory', { configurable: true, get: () => {
+      if (memory.db !== f.host.store.db) memory = new BotMemoryStore({ db: f.host.store.db, clock: () => f.clock.now })
+      return memory
+    } })
+    await f.restart({ crashed: true })
+  }
   const reports = () => f.bots.service.chatList(botId, { limit: 100 }).messages.filter((message) => message.kind === 'run_report').map((message) => message.text)
   const cite = async (turn: Chat, worker: Worker, source: string, supersedes?: string) => {
     const saved = await use(worker)('item_save', { id: turn.item, reliesOn: { claim: 'It costs what the shop says.', source, ...(supersedes ? { supersedes } : {}) } })
@@ -246,49 +260,225 @@ describe('finishing a saved request', () => {
     const { turn, worker, work } = await working()
     await change(turn, worker, work)
     await finish(f, worker.payload, 'completed', { text: done })
-    expect(reports()).toEqual([REPORT])
+    expect(shown()).toEqual([REPORT])
     expect(state(turn)).toBe('done')
+    expect(turns(work)).toBe(1)
+    await restart()
+    expect(shown()).toEqual([REPORT])
   })
 
-  it.each<[string, (turn: Chat, worker: Worker) => Promise<(() => void) | void> | void]>([
-    ['it never read the finding it was given', (turn) => { send(turn) }],
-    ['a finding was given to it while its report was on the way', (turn) => () => { send(turn) }],
-    ['a finding it read was corrected before the correction was matched', async (turn, worker) => {
-      const { finding } = send(turn)
-      await read(worker, finding)
-      return () => { find(turn, 'The total includes delivery.', 'Delivery included', finding) }
-    }],
-    ['a finding it cites was replaced', async (turn, worker) => {
+  // `then`: what a second report that did nothing about the change is, once.
+  it.each<[string, 'open' | 'done', (turn: Chat, worker: Worker) => Promise<(() => void) | void> | void]>([
+    ['it never read the finding it was given', 'open', (turn) => { send(turn) }],
+    ['a finding was given to it while its report was on the way', 'open', (turn) => () => { send(turn) }],
+    ['a finding it cites was replaced', 'open', async (turn, worker) => {
       const first = find(turn, 'It costs £240.', '£240')
       await cite(turn, worker, first)
       return () => { find(turn, 'It costs £250.', '£250', first) }
     }],
-    ['the owner changed what they asked for', (turn) => { reword(turn) }],
-    ['the owner added something after its turn ended', (turn, { payload }) => () => { f.store.addWorkNote(payload.activationId, botId, 'Cordless ones only.', turn.message.id) }]
-  ])('posts the report but keeps it open when %s, and tells only the bot', async (_name, change) => {
-    const { turn, worker } = await working()
+    // The turn that writes it again starts after the owner's words and is told of them: its report answers them.
+    ['the owner changed what they asked for', 'done', (turn) => { reword(turn) }],
+    ['the owner added something after its turn ended', 'done', (turn, { payload }) => () => { f.store.addWorkNote(payload.activationId, botId, 'Cordless ones only.', turn.message.id) }]
+  ])('holds the report back and has it written again once when %s', async (_name, then, change) => {
+    const { turn, worker, work } = await working()
     const late = await change(turn, worker)
     // The run has ended and its last words are still on their way: where a change can come between them.
-    await finish(f, worker.payload)
-    expect(reports()).toEqual([])
+    if (late) f.runs.markTerminal(worker.payload.runId, 'completed')
+    else await finish(f, worker.payload)
     late?.()
     await lastWords(worker)
-    expect(reports()).toEqual([REPORT])
+    expect(shown()).toEqual([])
     expect(state(turn)).toBe('building')
-    expect((await use(turn)('item_list', {})).text).toContain('recheck it before you close it')
+    const prompt = f.store.dispatch(work, 2)!.prompt.text
+    expect(prompt).toContain('was not sent to the owner')
+    expect(prompt).not.toContain('already sent')
+    const again = await start(f, work, 2)
+    await finish(f, again.payload, 'completed', { text: done })
+    // A change nobody dealt with never starts a third turn.
+    expect(turns(work)).toBe(2)
+    expect(shown()).toEqual([then === 'open' ? notFinal : REPORT])
+    expect(state(turn)).toBe(then === 'open' ? 'building' : 'done')
+    if (then === 'open') expect(await listed(turn)).toContain('recheck it before you close it')
+    await restart()
+    expect(shown()).toHaveLength(1)
   })
 
-  it('a late report of an earlier attempt leaves the request to the attempt that replaced it', async () => {
-    const { turn, worker, attempt } = await working()
+  it.each([['with', done], ['without', REPORT]])('posts only the report it wrote after it read the finding, %s its marker before', async (_name, first) => {
+    const { turn, worker, work } = await working()
+    const { finding } = send(turn)
+    f.chips.set(`${work}:d1`, [{ icon: 'web', text: 'searched the shops' }])
+    await finish(f, worker.payload, 'completed', { text: first })
+    expect(shown()).toEqual([])
+    const again = await start(f, work, 2)
+    expect(again.prepared.preamble).toContain(finding)
+    await read(again, finding)
+    await finish(f, again.payload, 'completed', { text: 'The Bosch wins at £270.\n[ASK_COMPLETE]' })
+    expect(shown()).toEqual(['The Bosch wins at £270.'])
+    // What the first turn did shows on the one report.
+    expect(f.store.message(`bm_${work}_d2`)!.chips.map((chip) => chip.text)).toEqual(['searched the shops'])
+    expect(state(turn)).toBe('done')
+  })
+
+  it('a report without its marker that is still out of date is not posted as the answer either', async () => {
+    const { turn, worker, work } = await working()
+    send(turn)
+    await finish(f, worker.payload, 'completed', { text: REPORT })
+    await finish(f, (await start(f, work, 2)).payload, 'completed', { text: REPORT })
+    expect(shown()).toEqual([notFinal])
+    expect(state(turn)).toBe('building')
+    expect(await listed(turn)).toContain('recheck it before you close it')
+  })
+
+  it('does not send it back for a correction only another request can settle, and says it is not final', async () => {
+    const { turn, worker, work } = await working()
+    const { finding } = send(turn)
+    await read(worker, finding)
+    find(turn, 'The total includes delivery.', 'Delivery included', finding)
+    await finish(f, worker.payload, 'completed', { text: done })
+    expect(turns(work)).toBe(1)
+    expect(shown()).toEqual([notFinal])
+    expect(state(turn)).toBe('building')
+    expect(await listed(turn)).toContain('recheck it before you close it')
+  })
+
+  it('what comes in after the work ended marks its late report as not final', async () => {
+    const { turn, worker, work } = await working()
+    await finish(f, worker.payload)
+    send(turn)
+    await lastWords(worker)
+    expect(shown()).toEqual([notFinal])
+    expect(turns(work)).toBe(1)
+    expect(state(turn)).toBe('building')
+    await lastWords(worker)
+    await restart()
+    expect(shown()).toEqual([notFinal])
+  })
+
+  it.each<[string, (work: string, turn: Chat) => Promise<unknown>]>([
+    ['the owner stopped it before it wrote another', (work) => f.bots.service.workStop(botId, work, 'local')],
+    ['the owner stopped it as it wrote another', async (work) => {
+      const { payload } = await start(f, work, 2)
+      await f.bots.service.workStop(botId, work, 'local')
+      await finish(f, payload, 'interrupted')
+    }],
+    ['its second turn failed', async (work) => finish(f, (await start(f, work, 2)).payload, 'failed')],
+    ['its second turn wrote nothing', async (work) => finish(f, (await start(f, work, 2)).payload, 'completed', { text: '' })],
+    ['its second turn said only its marker', async (work, turn) => {
+      const again = await start(f, work, 2)
+      await read(again, `j${memory.db.statement("SELECT MAX(seq) AS seq FROM bot_journal WHERE source_key GLOB 'evidence:*'").get()!.seq}`)
+      await finish(f, again.payload, 'completed', { text: '[ASK_COMPLETE]' })
+      expect(await listed(turn)).toContain('recheck it before you close it')
+    }]
+  ])('posts the report it held back once, as not final, when %s', async (_name, end) => {
+    const { turn, worker, work } = await working()
+    send(turn)
+    await finish(f, worker.payload, 'completed', { text: done })
+    expect(shown()).toEqual([])
+    await end(work, turn)
+    expect(shown()).toEqual([notFinal])
+    expect(state(turn)).toBe('building')
+    await restart()
+    expect(shown()).toEqual([notFinal])
+  })
+
+  it('a Forget of what the work was given takes the report held back with it', async () => {
+    const { turn, worker, work } = await working()
+    send(turn)
+    await finish(f, worker.payload, 'completed', { text: done })
+    expect(f.store.activation(work)!.result).toBe(done)
+    const seq = memory.db.statement("SELECT seq FROM bot_journal WHERE source_key = ?").get(`bm:${turn.message.id}`)!.seq
+    expect(memory.forget(botId, { refs: [`j${seq}`], by: 'owner_ui' })).not.toHaveProperty('error')
+    await f.bots.service.workStop(botId, work, 'local')
+    await restart()
+    expect(shown()).toEqual([])
+  })
+
+  it.each(['before its next turn was written', 'before its next turn started', 'while its next turn ran'])('a crash %s keeps the report held back and has it written again', async (when) => {
+    const { turn, worker, work } = await working()
+    const { finding } = send(turn)
+    if (when === 'before its next turn was written')
+      vi.spyOn(f.bots as unknown as { continueWith(): Promise<string> }, 'continueWith').mockResolvedValue('none')
+    await finish(f, worker.payload, 'completed', { text: done })
+    if (when === 'while its next turn ran') await start(f, work, 2)
+    await restart()
+    expect(shown()).toEqual([])
+    expect(f.store.activation(work)).toMatchObject({ status: 'running', result: done })
+    expect(f.store.all('SELECT id FROM bot_work_notes WHERE activation_id = ?', work)).toHaveLength(1)
+    const again = await start(f, work, f.store.lastMainDispatch(work)!.n)
+    await read(again, finding)
+    await finish(f, again.payload, 'completed', { text: done })
+    expect(shown()).toEqual([REPORT])
+    expect(state(turn)).toBe('done')
+  })
+
+  it('a crash as a failed turn ended still posts the report it held back, once', async () => {
+    const { turn, worker, work } = await working()
+    send(turn)
+    await finish(f, worker.payload, 'completed', { text: done })
+    // The end was written and Mousse stopped before the chat was.
+    f.store.moveActivation(work, ['running'], 'failed', { endReason: 'failed' })
+    await restart()
+    expect(shown()).toEqual([notFinal])
+    f.store.deleteMessages(botId)
+    await restart()
+    expect(shown()).toEqual([])
+  })
+
+  it('a note the owner adds to every report is answered each time, with nothing posted between', async () => {
+    const { turn, worker, work } = await working()
+    let current: Worker = worker
+    for (const [index, note] of ['Cordless ones only.', 'Under £200.'].entries()) {
+      f.bots.noteWork(botId, work, note, turn.message.activationId!)
+      await finish(f, current.payload, 'completed', { text: done })
+      expect(shown()).toEqual([])
+      expect(f.store.dispatch(work, index + 2)!.prompt.text).toContain(note)
+      current = await start(f, work, index + 2)
+    }
+    await finish(f, current.payload, 'completed', { text: done })
+    expect(shown()).toEqual([REPORT])
+    expect(state(turn)).toBe('done')
+  })
+
+  /** The first attempt's run ended with its words still on their way, and the owner had it done again. */
+  async function replaced(during: (worker: Worker) => void = () => {}) {
+    const { turn, worker, work, attempt } = await working()
+    during(worker)
     await finish(f, worker.payload)
     // The new wording comes before the second attempt starts, so it is that attempt's own request.
     reword(turn)
     const second = await caller(turn)({ ...request, retryFrom: attempt })
+    return { turn, worker, work, second: second.runId as string }
+  }
+  const ranTool = (tool: string) => ({ payload }: Worker) => {
+    f.runs.tools.start({ invocationId: `inv-${tool}`, runId: payload.runId, attemptId: f.runs.getRun(payload.runId)!.activeAttemptId!, tool, argsDigest: 'd', now: 'n' })
+    f.runs.tools.commit(`inv-${tool}`, 'n')
+  }
+
+  it.each(['WebSearch', 'mcp__mousse__item_save'])('leaves out the late report of an attempt a newer one replaced (it ran %s)', async (tool) => {
+    const { turn, worker, second } = await replaced(ranTool(tool))
     await lastWords(worker)
-    expect(reports()).toEqual([REPORT])
-    expect(state(turn)).toBe('building')
-    await finish(f, (await start(f, second.runId)).payload, 'completed', { text: done })
+    expect(shown()).toEqual([])
+    await finish(f, (await start(f, second)).payload, 'completed', { text: 'The Bosch wins.\n[ASK_COMPLETE]' })
+    expect(shown()).toEqual(['The Bosch wins.'])
     expect(state(turn)).toBe('done')
+    // Said again once the request is closed, it still is not its answer.
+    await lastWords(worker)
+    await restart()
+    expect(shown()).toEqual(['The Bosch wins.'])
+  })
+
+  it.each<[string, (worker: Worker) => void, (second: string) => unknown]>([
+    ['it may have changed something', ranTool('Bash'), () => {}],
+    ['the newer one is not known to have started', () => {}, (second) => f.store.run("UPDATE bot_owner_ask_launches SET state = 'uncertain' WHERE work_id = ?", second)],
+    ['the newer one failed', () => {}, async (second) => finish(f, (await start(f, second)).payload, 'failed')]
+  ])('posts a replaced attempt\'s report as from an earlier try when %s', async (_name, during, after) => {
+    const { turn, worker, second } = await replaced(during)
+    await after(second)
+    await lastWords(worker)
+    expect(shown()).toEqual([`${REPLACED_REPORT_LINE}\n\n${REPORT}`])
+    expect(state(turn)).toBe('building')
+    await restart()
+    expect(shown()).toHaveLength(1)
   })
 
   it('the chat closes it itself only once it read what is open, and is not asked again', async () => {
@@ -331,6 +521,7 @@ describe('finishing a saved request', () => {
     const claim = await cite(turn, worker, first)
     const newer = find(turn, 'It costs £250.', '£250', first)
     await finish(f, worker.payload, 'completed', { text: REPORT })
+    await finish(f, (await start(f, worker.payload.activationId, 2)).payload, 'completed', { text: REPORT })
     const call = use(turn)
     const refused = await call('item_save', { id: turn.item, state: 'done' })
     expect(refused.isError).toBe(true)

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { botItem, saveBotItem } from './memory/items'
+import { completionHold } from './memory/itemEvidence'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
 import type { BotStore } from './store/BotStore'
 import { BOT_JOB_ENDED } from '../../shared/bots/personal/jobs'
@@ -33,6 +34,9 @@ export interface OwnerAskLaunchResult {
  * replays the original operation; the operation and the run it carries on are kept in that payload (`$op`, `$after`).
  */
 export type OwnerAskOperation = 'continue' | 'recover'
+
+/** Why the report of work on an ask is not its answer now (`OwnerAsks.reportHold`). */
+export type OwnerAskReportHold = { replaced: true; running: boolean } | { reason: string; matching?: true }
 
 /**
  * What an unattended event (a wake, a job's notice, a handed-on message) was issued for, fixed when it was issued and
@@ -561,17 +565,37 @@ export class OwnerAsks {
   }
 
   /**
-   * Work `work` reported ask `ask` done: closes its item, unless the report is out of date by what is on record now. The
-   * item then stays open and says so to the bot, which rechecks it; the owner gets the report as it is.
+   * What on record keeps the report of work `work` from being the answer to ask `ask` now; undefined when nothing does.
+   * `replaced`: a newer attempt has the ask, `running` while that one is known to have started and not to have failed.
+   * Else `reason` says it for the bot to read, and `matching` that this work cannot clear it by itself.
    */
-  finishItem(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }) {
+  reportHold(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }): OwnerAskReportHold | undefined {
+    const attempt = this.currentAttemptRow(ask)
+    if (attempt && work.idempotencyKey !== `work:${attempt.request_key}`) {
+      const next = typeof attempt.work_id === 'string' ? this.store.activation(attempt.work_id)?.status : undefined
+      return { replaced: true, running: attempt.state === 'launched' && next !== 'failed' && next !== 'cancelled' }
+    }
+    const id = this.item(botId, ask)
+    const item = id && botItem(memory, botId, id)
+    if (!item || item.closedAt) return undefined
+    const hold = completionHold(memory, botId, item, undefined, [])
+    if (hold && !hold.matching) return hold
+    if (this.missedOwner(work.id, item)) return { reason: `read ${item.id} again (item_list): your owner added to it or changed it` }
+    return hold
+  }
+
+  /**
+   * Work `work` reported on ask `ask`: closes its item, unless the report is out of date by what is on record now
+   * (`stale`, or `reportHold`). The item then stays open and says so to the bot, which rechecks it.
+   */
+  finishItem(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }, stale = false) {
     const id = this.item(botId, ask)
     const item = id && botItem(memory, botId, id)
     if (!item || item.closedAt) return
+    const hold = this.reportHold(memory, botId, ask, work)
     // An earlier attempt's late report: the ask is with the attempt that replaced it.
-    const attempt = this.currentAttempt(ask)
-    if (attempt && work.idempotencyKey !== `work:${attempt}`) return
-    if (!this.missedOwner(work.id, item)) {
+    if (hold && 'replaced' in hold) return
+    if (!hold && !stale) {
       const result = saveBotItem(memory, botId, { id: item.id, state: 'done', lane: 'chat' })
       if (!('error' in result)) return
     }

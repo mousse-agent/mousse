@@ -61,7 +61,7 @@ export interface BotItem {
   activationId?: string
   /** A saved ask whose words changed: when, and in which turn. Work that did not take that in cannot finish it. */
   reworded?: { at: string; activationId?: string }
-  /** Its work reported it done, but something newer is open: shown to the bot alone, until the item's next change. */
+  /** Its work reported, but something newer is open: shown to the bot alone, until the item's next change. */
   held?: true
 }
 
@@ -141,7 +141,7 @@ export function itemLine(item: BotItem, input: ItemLineInput): string {
   if (item.closedAt) parts.push(`closed ${input.day(item.closedAt)}`)
   const by = BY_WORDS[item.by]
   if (by && !item.closedAt) parts.push(by)
-  if (item.held) parts.push('its work reported it done, but something changed since: recheck it before you close it')
+  if (item.held) parts.push('its work reported, but something changed since: recheck it before you close it')
   return parts.join(' · ')
 }
 
