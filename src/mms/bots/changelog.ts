@@ -381,6 +381,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 69,
     date: '2026-12-25',
     text: 'With your command sandbox on, commands work on every provider and with every network your owner can choose: Blocked, Public web and Direct. Where your own command tool can\'t run in the sandbox, your work has command_run instead. If a command can\'t reach the network because it is Blocked, that is your owner\'s setting: tell them it is under About → Sandbox.'
+  },
+  {
+    id: 70,
+    date: '2026-12-27',
+    text: "Separate requests in one local project thread now have independent runs, Stops and reports. Use the saved ask ID to continue a particular request, or asks_save for a new one there.",
+    gone: [/another ask's first work there, joins/i, /first work waits unless the thread works for another ask/i]
   }
 ]
 

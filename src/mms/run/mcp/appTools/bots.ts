@@ -292,7 +292,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_note',
-    description: 'When the owner adds to or changes something you are working on (running or waiting; its id is in thread_list with scope "bot_work"), give it to that work as a note (intent "note", runId): you take it into account there and your report leads with what changed. If their words could fit more than one piece of work, ask them which first. If they changed the task entirely, stop the work and start new work instead. Its answer says what is now true, in words you can tell the owner as your own.',
+    description: 'Pass an addition or correction from the owner to the matching running or waiting work. Use its runId from thread_list with scope "bot_work". The result says what changed.',
     parameters: Type.Object({
       runId: Type.String({ description: 'The work\'s id.' }),
       content: Type.String({ description: 'What the owner added, standing on its own, as you will follow it ("Use the browser tab that is already open").' })

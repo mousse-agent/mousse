@@ -76,7 +76,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
       'Send to your work, or to another thread.',
       'intent "note" with runId gives your running work what the owner added or changed.',
       ...(holds('subagent_send') ? ['subagent (its title) sends one of your subagents more work; read what it returned first.'] : []),
-      lookUp('thread_send', 'your owner\'s threads (thread, threadId, queue), attention, interrupts or notify')
+      lookUp('thread_send', 'your owner\'s threads (thread, threadId, ask, queue), attention, interrupts or notify')
     ].join(' '),
     keep: { intent: { loose: { type: 'string' } }, runId: 'The work\'s id (thread_list scope "bot_work").', subagent: 'Its title.', content: 'The message, standing on its own.' }
   },

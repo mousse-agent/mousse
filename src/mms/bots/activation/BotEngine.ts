@@ -346,7 +346,6 @@ function boundRunOf(scope: OwnerWorkScope, threadId: string, ask?: string): Boun
 /** Where a saved ask's own work on a thread stands (`BotEngine.askTarget`); `behind`: other work ran there since. */
 type AskTarget = Omit<OwnerAskTarget, 'last'> & { last?: NonNullable<OwnerAskTarget['last']> & { behind?: true } }
 
-/** The runs of a thread that did more than one piece of work, oldest first, and whose work each is (`runWork`). */
 /**
  * A thread's runs, oldest first (without messages that joined another run), and whose work each is (`runOwners`).
  * `owns`: whether a run is proven to be a job's, for a saved ask of the attempt the job is for.
@@ -11689,7 +11688,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private askAt(botId: string, threadId: string): string | undefined {
     const active = isQualifiedId(threadId) ? undefined : this.host.runs()?.getActiveRun(threadId)?.runId
-    if (active) return this.askOfRun(botId, threadId, active)?.ask
+    if (active) {
+      const owner = this.askOfRun(botId, threadId, active)
+      return owner?.attempt && owner.attempt === this.ownerAsks.currentAttempt(owner.ask) ? owner.ask : undefined
+    }
     const asks = this.ownerAsks.asksOn(botId, threadId)
     return asks.length === 1 ? asks[0] : undefined
   }
@@ -11720,13 +11722,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private currentJobOn(botId: string, threadId: string): BotJob | undefined {
     const latest = this.store.latestJobOn(botId, threadId)
     const work = this.workOn(threadId)
-    const newest = work?.runs.at(-1)
-    if (!work || !newest) return latest
-    const owner = work.owners(newest.runId)?.at(-1)
-    if (owner?.ask) return this.store.jobsOfOwnerAsk(botId, owner.ask).find((job) => job.threadId === threadId)
+    if (!work) return latest
+    const newest = work.runs.at(-1)
+    if (!newest) return undefined
+    const owners = work.owners(newest.runId)
+    if (!owners || owners.length > 1) return undefined
+    const [owner] = owners
+    if (owner?.ask) {
+      if (!owner.attempt || owner.attempt !== this.ownerAsks.currentAttempt(owner.ask) || this.ownerAsks.assignee(owner.ask) !== botId) return undefined
+      return this.store.jobsOfOwnerAsk(botId, owner.ask).find((job) => job.threadId === threadId && work.owns(newest.runId, job))
+    }
     if (owner) return this.store.openJobsOn(threadId).find((job) => job.botId === botId && workOf(job) === owner.work)
     // A job with no saved ask loses its bindings as it ends: the newest run is its, unless an ask came after it.
-    return work.owners(newest.runId) && !latest?.ownerAsk ? latest : undefined
+    return !latest?.ownerAsk ? latest : undefined
   }
 
   /**
@@ -13140,7 +13148,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private restartWay(botId: string, threadId: string, ask?: string): string {
     const current = this.currentJobOn(botId, threadId)
     const job = ask ? this.store.jobsOfOwnerAsk(botId, ask)[0] ?? current : current
-    if (job && current && job.id !== current.id) return `The thread has other work since, so a restart choice can't name it: tell your owner, and their own message about it carries it on.`
+    if (job && job.id !== current?.id) return `A restart choice can't identify this job alone. Your owner's own message about it can carry it on.`
     return `Ask them with question_ask, giving a choice that carries restart: ["${job?.id ?? '<job id>'}"]; their tap restarts exactly that job.`
   }
 
@@ -13323,6 +13331,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return last !== undefined && this.ownerAsks.isCurrentThread(botId, last, threadId)
     },
     joins: (botId, ask, threadId, runId) => {
+      if (!ask) {
+        const work = this.workOn(threadId)
+        return !work || work.owners(runId)?.every((owner) => !owner.ask) === true
+      }
       const of = this.askOfRun(botId, threadId, runId)
       return of?.ask === ask && of.attempt !== undefined && of.attempt === this.ownerAsks.currentAttempt(ask)
     },
@@ -14609,10 +14621,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           const title = job.title.trim() || job.id
           if (isQualifiedId(job.threadId))
             return { problem: `${job.id} ("${title}") runs on another computer, and Mousse can't restart it from here. Leave it out, and tell your owner to open it there and press Continue.` }
-          // The thread's run is that job's only while the job is still the thread's latest.
+          // A restart must name the only job of the latest run.
           const latest = this.currentJobOn(botId, job.threadId)
-          if (latest?.id !== job.id)
-            return { problem: `${job.id} ("${title}") is an earlier job of its thread${latest ? `, which now works on ${latest.id}` : ''}. Leave it out${latest ? `, or name ${latest.id}` : ''}.` }
+          if (!latest) return { problem: `The last run can't be attributed to ${job.id} ("${title}") alone. Leave it out. Your owner can send a message about it instead.` }
+          if (latest.id !== job.id)
+            return { problem: `${job.id} ("${title}") is an earlier job of its thread, which now works on ${latest.id}. Leave it out, or name ${latest.id}.` }
           let seen: JobThreadView | undefined
           try {
             const thread = this.host.jobThread?.(job.threadId)

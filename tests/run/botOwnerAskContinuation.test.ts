@@ -1070,6 +1070,41 @@ describe('two owner asks on one thread', () => {
     expect(steerRun).not.toHaveBeenCalled()
   })
 
+  it('an unsaved message from another bot cannot join the running ask', async () => {
+    const w = await world()
+    const beta = (await w.otherBot('Beta')).botId
+    const turn = await w.ownerTurn('Check back on the docs later.', beta)
+    const dueAt = new Date(w.f.clock.now + 60_000).toISOString()
+    await w.f.bots.addWake(beta, turn.id, { brief: 'Check back on the docs.', dueAt })
+    await finish(w.f, turn.turn.payload, 'completed', { text: 'Later.' })
+    const { a, owner, steerRun } = await both(w)
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Saved.' })
+    const wake = await w.wakeFires(dueAt, beta)
+    const sent = await wake.call('thread_send', { threadId: a.threadId, content: 'Check the docs.' })
+    expect(sent.data).toMatchObject({ delivery: 'queued', notJoined: 'other_ask_running' })
+    expect(steerRun).not.toHaveBeenCalled()
+  })
+
+  it.each(['shared', 'unknown'])('a %s last run cannot authorize a restart choice for either job', async (kind) => {
+    const w = await world()
+    const { a, b, owner, send, job } = await both(w)
+    const runB = (await send()).data!.runId as string
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun)
+    running(w, runB)
+    ended(w, runB)
+    const last = other(w, a.threadId, { noticeRuns: [a.firstRun, kind === 'shared' ? runB : 'missing'] }, 'thread-notice')
+    running(w, last)
+    ended(w, last)
+    await w.jobEnded(a.threadId)
+    const more = await w.ownerTurn('What can I restart?')
+    for (const ask of [a.ask, b]) {
+      const card = questionAsksOf({ question: 'Restart?', choices: [{ label: 'Restart', restart: [job(ask)!.id] }, 'No'], other: false })
+      if ('problem' in card) throw new Error(card.problem)
+      expect(w.f.bots.askOwner(w.botId, more.id, card)).toMatchObject({ asked: false, text: expect.stringContaining(job(ask)!.id) })
+    }
+  })
+
   it('an unnamed message to a thread two asks work in says to name one, and sends nothing', async () => {
     const w = await world()
     const { a, b, owner, send } = await both(w)
