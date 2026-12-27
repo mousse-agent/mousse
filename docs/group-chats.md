@@ -196,7 +196,11 @@ actions you can use. For settings specific to one channel, open **Channel info**
 1. Open the channel on the desktop that will run the bot. Choose **Channel info** and **Add bot**.
    In a private channel you need permission to manage it. Bots cannot post where only admins can post.
 2. Give it a name, choose a model and optionally add instructions. Leave out anything private.
-   Choose who can ask it, including yourself. Save and wait for **Ready**.
+   Save and wait for **Ready**.
+
+   Under **Who can ask it**, only you have access at first. **Add people** finds others in the channel by name, up
+   to 100 people with you. **Everyone** lets in everyone in that channel, also who joins it later. In #general that
+   is the whole Group. Their questions use your model and account. You can go back to a list at any time.
 3. Type `@` and pick the bot from the list. Type the question and send it. A typed or pasted name alone
    is ordinary text. If two bots have the same name, check the owner before choosing.
 4. To change who can ask or to pause replies, open **Channel info** on the same computer, profile and
@@ -206,7 +210,8 @@ Everyone in the channel can read the answer. The selected model runs on the bot 
 the bot’s instructions and the single message that addressed it, without tools, personal memory, files, private
 conversations or channel history. The picker lists channel bots. Only the computer running a bot knows who
 can ask it. A bot can appear in #general even when set up for a different channel. It answers only in its own
-channel and only for the people its owner chose.
+channel and only for the people its owner let in. **Everyone** never reaches into another channel, and bots cannot
+ask bots.
 
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.

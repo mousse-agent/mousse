@@ -8,10 +8,11 @@ import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { parseWireBotLook } from './groupBotLooks'
-import { Picker, RosterAvatar } from './GroupEditors'
+import { RosterAvatar } from './GroupEditors'
 import { GroupFact, GroupPane } from './GroupPane'
+import { GroupResponderPeople } from './GroupResponderPeople'
 import { sameNames } from './sameNames'
-import { ALLOWED_MAX, canAddBot, INSTRUCTIONS_MAX, useGroupResponders, type GroupResponders } from './useGroupResponders'
+import { canAddBot, INSTRUCTIONS_MAX, useGroupResponders, type GroupResponders } from './useGroupResponders'
 import '../../styles/group-responders.css'
 
 const modelKey = ({ instanceId, model }: ResponderModel) => JSON.stringify([instanceId, model])
@@ -172,17 +173,12 @@ export function GroupResponderDialog({
   const [model, setModel] = useState(start ? modelKey(start) : '')
   const [instructions, setInstructions] = useState(start?.instructions ?? '')
   const [allowed, setAllowed] = useState(start?.allowed ?? [me])
+  const [everyone, setEveryone] = useState(!!start?.everyone)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(sent ? 'Can’t confirm yet. Try again to finish.' : '')
   const nameField = useRef<HTMLInputElement>(null)
   const models = responders.listed?.models ?? []
   const picked = models.find((m) => modelKey(m) === model)
-  const members = group.members.filter((m) => channel.memberIds.includes(m.memberId))
-  const marks = sameNames(members.map((m) => ({ id: m.memberId, name: m.name })))
-  const people = members
-    .map((m) => ({ id: m.memberId, name: m.name, mark: marks.get(m.memberId) }))
-    .sort((a, b) => Number(b.id === me) - Number(a.id === me))
-  const chosen = allowed.filter((id) => channel.memberIds.includes(id))
   const named = validName(name, false)
   const locked = saving || !!sent
   const account = responders.listed?.account
@@ -207,7 +203,7 @@ export function GroupResponderDialog({
       instanceId: picked!.instanceId,
       model: picked!.model,
       instructions: instructions.trim(),
-      allowed: chosen
+      ...(everyone ? { allowed: [me], everyone } : { allowed: allowed.filter((id) => channel.memberIds.includes(id)) })
     }
     setSaving(true)
     setError('')
@@ -308,14 +304,12 @@ export function GroupResponderDialog({
           Its answers can give these away, so leave out anything private.
           {left <= 200 && ` ${left} characters left.`}
         </p>
-        <Picker
-          title="People"
-          heading="Who can ask it"
-          items={people}
-          chosen={chosen}
-          onChange={setAllowed}
-          locked={me}
-          max={ALLOWED_MAX}
+        <GroupResponderPeople
+          view={view}
+          allowed={allowed}
+          onAllowed={setAllowed}
+          everyone={everyone}
+          onEveryone={setEveryone}
           disabled={locked}
         />
         {error && <p ref={problem} role="alert">{error}</p>}

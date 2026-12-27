@@ -666,7 +666,7 @@ const responderInputs = {
     instanceId: modelPart, model: modelPart,
     instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
     allowed: list(id, undefined, 100)
-  }, { botId: id })
+  }, { botId: id, everyone: (v) => v === true })
 } satisfies Record<keyof ResponderCalls, Rule>
 
 export function validResponderInput<M extends keyof ResponderCalls>(
@@ -674,6 +674,6 @@ export function validResponderInput<M extends keyof ResponderCalls>(
 ): value is ResponderCalls[M][0] {
   if (!responderInputs[method](value)) return false
   if (method !== 'groups.responders.save') return true
-  const { allowed, memberId } = value as ResponderCalls['groups.responders.save'][0]
-  return Array.from(allowed).every(id) && allowed.includes(memberId)
+  const { allowed, everyone, memberId } = value as ResponderCalls['groups.responders.save'][0]
+  return Array.from(allowed).every(id) && allowed.includes(memberId) && (!everyone || allowed.length === 1)
 }
