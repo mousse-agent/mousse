@@ -371,11 +371,24 @@ export class OwnerAsks {
     return typeof id === 'string' ? id : undefined
   }
 
-  /** Every bot's launches on `threadId` that were not refused, oldest first: what says whose work each run there is. */
-  launchesOn(threadId: string): Array<{ ask: string; key: string; runId?: string }> {
+  /**
+   * Every bot's launches on `threadId` that were not refused, oldest first: what says whose work each run there is.
+   * `attempt`: the key of the launch it is part of, its own or, for a continuation, that of the attempt it carries on.
+   */
+  launchesOn(threadId: string): Array<{ ask: string; key: string; attempt: string; runId?: string }> {
     return this.store.all(
-      "SELECT ask_id, request_key, run_id FROM bot_owner_ask_launches WHERE (thread_id = ? OR (kind = 'send' AND destination = ?)) AND state <> 'refused' ORDER BY rowid", threadId, threadId
-    ).map((row) => ({ ask: String(row.ask_id), key: String(row.request_key), ...(typeof row.run_id === 'string' ? { runId: row.run_id } : {}) }))
+      `SELECT ask_id, request_key, run_id, (
+         SELECT base.request_key FROM bot_owner_ask_launches AS base WHERE base.ask_id = launch.ask_id AND base.attempt <= launch.attempt
+           AND base.state <> 'refused' AND json_extract(base.payload_json, '$."$op"') IS NULL ORDER BY base.attempt DESC LIMIT 1
+       ) AS base_key FROM bot_owner_ask_launches AS launch
+       WHERE (thread_id = ? OR (kind = 'send' AND destination = ?)) AND state <> 'refused' ORDER BY rowid`, threadId, threadId
+    ).map((row) => ({ ask: String(row.ask_id), key: String(row.request_key), attempt: String(row.base_key ?? row.request_key), ...(typeof row.run_id === 'string' ? { runId: row.run_id } : {}) }))
+  }
+
+  /** The saved asks bot `botId` works on that now work in `threadId`, the first to come there first. */
+  asksOn(botId: string, threadId: string): string[] {
+    return [...new Set(this.launchesOn(threadId).map((launch) => launch.ask))]
+      .filter((ask) => this.assignee(ask) === botId && this.isCurrentThread(botId, ask, threadId))
   }
 
   forWork(botId: string, workId: string): string | undefined {

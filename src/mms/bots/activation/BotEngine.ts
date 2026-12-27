@@ -52,7 +52,7 @@ import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../p
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotOwnerWait, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { launchedActive, type BotBrowserAskCard, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
-import { askWork, endedLine, jobAskerOf, jobStateOf, jobStep, runWork, workOf, type JobThreadView, type WorkClaim } from '../jobs'
+import { askWork, endedLine, jobAskerOf, jobStateOf, jobStep, runOwners, workOf, type JobThreadView, type RunOwner, type WorkClaim } from '../jobs'
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
 import {
@@ -164,7 +164,7 @@ import { TERMINAL_RUN_STATUSES, isAgentNoteRow, type AgentNotePayload, type BotT
 import type { BotSubagentOutcome } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
 import { readRunResultText } from '../../run/delegation/hold'
-import { rootedInWebhook, runEngineTreeFacts } from '../../run/webhookProvenance'
+import { inboxCauses, rootedInWebhook, runEngineTreeFacts, startingRows } from '../../run/webhookProvenance'
 import { priceFor } from '../../usageHistory/pricing'
 import { createBotAuthority, extensionServerOf, runtimeExpandedPath, type BotFileReadState } from '../authority/botAuthority'
 import { type BotChatImages, BotChatService, chatInput } from '../chat/BotChatService'
@@ -347,7 +347,15 @@ function boundRunOf(scope: OwnerWorkScope, threadId: string, ask?: string): Boun
 type AskTarget = Omit<OwnerAskTarget, 'last'> & { last?: NonNullable<OwnerAskTarget['last']> & { behind?: true } }
 
 /** The runs of a thread that did more than one piece of work, oldest first, and whose work each is (`runWork`). */
-interface ThreadWork { runs: RunRecord[]; of: Map<string, ReadonlySet<string>> }
+/**
+ * A thread's runs, oldest first (without messages that joined another run), and whose work each is (`runOwners`).
+ * `owns`: whether a run is proven to be a job's, for a saved ask of the attempt the job is for.
+ */
+interface ThreadWork {
+  runs: RunRecord[]
+  owners: (runId: string) => readonly RunOwner[] | undefined
+  owns: (runId: string, job: Pick<BotJob, 'id' | 'botId' | 'ownerAsk'>) => boolean
+}
 
 /** How a job's run was cut off by a restart, as its notice says (`jobStopCauseOf`): a Stop is never one. */
 const RESTART_STOP_CAUSES: ReadonlySet<string> = new Set(['requested_restart', 'crash', 'disk_full', 'restart'])
@@ -2979,11 +2987,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const threads = new Set<string>()
       for (const job of this.store.openJobs()) {
         if (job.botId !== row.botId || job.activationId !== row.id) continue
-        // The job still waits behind other work there: only its own waiting runs end, never the run ahead of them.
+        // The job only waits behind other work there, or has no run left: its own waiting runs end, never another's.
         const work = this.workOn(job.threadId)
-        const going = work?.runs.filter((run) => !TERMINAL_RUN_STATUSES.has(run.status) && work.of.get(run.runId)?.has(workOf(job))) ?? []
-        if (work && going.length && going.every((run) => run.status === 'queued') && this.othersWork(work, job)) this.host.runs()?.stopRuns(going, 'user')
-        else threads.add(job.threadId)
+        const going = work?.runs.filter((run) => !TERMINAL_RUN_STATUSES.has(run.status) && work.owns(run.runId, job)) ?? []
+        if (work && going.every((run) => run.status === 'queued') && this.othersWork(work, job)) {
+          if (going.length) this.host.runs()?.stopRuns(going, 'user')
+        } else threads.add(job.threadId)
       }
       return [...threads]
     } catch {
@@ -11589,7 +11598,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row || row.botId !== botId) throw new BotEngineError('bot_not_found', 'Only a bot\'s own turn hands work to a thread.')
     const replyTo = row.trigger.kind === 'work' ? row.trigger.replyTo : undefined
     const ownerText = replyTo ? this.store.message(replyTo)?.text : row.lane === 'chat' ? this.ownerWords(botId, from) : undefined
-    const ownerAsk = input.ownerAsk ?? this.askAt(botId, input.threadId, input.runId)
+    const ownerAsk = input.ownerAsk ?? (input.runId && !isQualifiedId(input.threadId) ? this.askOfRun(botId, input.threadId, input.runId)?.ask : this.askAt(botId, input.threadId))
     const { askedBy, request } = jobAskerOf(row, ownerText, input.sent)
     const job = this.store.db.transaction(() => {
       const opened = this.store.openJob({ id: `job_${randomUUID()}`, botId, activationId: from, threadId: input.threadId, title: jobLine(input.title || 'Untitled thread', 200), request, askedBy: ownerAsk ? 'owner' : askedBy, ...(ownerAsk ? { ownerAsk } : {}), ...(input.project ? { project: input.project } : {}), ...(input.runId ? { runId: input.runId } : {}) })
@@ -11603,57 +11612,102 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   // -- Whose work a thread's runs are ----------------------------------------------------------------------------
 
   /**
-   * Whose work each run of `threadId` is, from the launch receipts and the open jobs' bindings (`runWork`). Undefined
-   * while the thread has only ever done one piece of work (its state is then that work's), for a thread of another
-   * computer, and with no run engine. `always`: also for one piece of work, to tell it from a run of nobody's.
+   * Whose work each run of `threadId` is, from the launch receipts, the open jobs' bindings and what the runs record of
+   * their causes (`runOwners`). Undefined for a thread of another computer, with no run engine, and where no saved ask
+   * ever went and at most one job is open: that job follows the thread, whoever writes there.
    */
-  private workOn(threadId: string, always = false): ThreadWork | undefined {
+  private workOn(threadId: string): ThreadWork | undefined {
     const engine = this.host.runs()
     if (!engine || isQualifiedId(threadId)) return undefined
     const jobs = this.store.openJobsOn(threadId)
+    const launches = this.ownerAsks.launchesOn(threadId)
+    if (!launches.length && jobs.length < 2) return undefined
+    // The attempt a job is for: the newest one its bindings name, else (an older build's job) the ask's newest here.
+    const attemptOf = (job: Pick<BotJob, 'id' | 'botId' | 'ownerAsk'>): string | undefined => {
+      const own = launches.filter((launch) => launch.ask === job.ownerAsk)
+      const keys = new Set(this.store.jobBindings(job).map((bound) => bound.key))
+      return (own.filter((launch) => keys.has(launch.key)).at(-1) ?? own.at(-1))?.attempt
+    }
     const claims: WorkClaim[] = [
-      ...this.ownerAsks.launchesOn(threadId).map(({ ask, ...receipt }) => ({ work: askWork(ask), ...receipt })),
-      ...jobs.flatMap((job) => this.store.jobBindings(job).map((bound) => ({ work: workOf(job), ...bound })))
+      ...launches.map((launch) => ({ work: askWork(launch.ask), ...launch })),
+      ...jobs.flatMap((job) => this.store.jobBindings(job).map(({ key, runId }) => {
+        const attempt = launches.find((launch) => launch.key === key)?.attempt ?? attemptOf(job)
+        return { work: workOf(job), ...(job.ownerAsk ? { ask: job.ownerAsk } : {}), ...(attempt ? { attempt } : {}), ...(key ? { key } : {}), ...(runId ? { runId } : {}) }
+      }))
     ]
-    if (!always && new Set([...claims.map((claim) => claim.work), ...jobs.map(workOf)]).size < 2) return undefined
-    const runs = engine.listRuns(threadId, { limit: 200 }).reverse()
-    return { runs, of: runWork(runs, claims) }
+    const all = engine.listRuns(threadId).reverse()
+    const byId = new Map(all.map((run) => [run.runId, run]))
+    const { owners, named } = runOwners(threadId, all, claims, { run: (runId) => byId.get(runId) ?? engine.getRun(runId), wakeCauses: (runId) => inboxCauses(engine, startingRows(engine, runId)) })
+    return {
+      runs: all.filter((run) => !run.outcome?.joinedRunId), owners,
+      owns: (runId, job) => {
+        const attempt = attemptOf(job)
+        const own = (owner: RunOwner) => owner.work === workOf(job) && owner.attempt === attempt
+        const run = byId.get(runId)
+        // Its own receipt says the run took its work, also where nothing says what else the run is.
+        return owners(runId)?.some(own) === true || (run !== undefined && named(run).some(own))
+      }
+    }
   }
 
-  /** Whether a run of other work than `job`'s goes on or waits on the thread. */
-  private othersWork(work: ThreadWork, job: Pick<BotJob, 'id' | 'ownerAsk'>): boolean {
-    return work.runs.some((run) => work.of.has(run.runId) && !TERMINAL_RUN_STATUSES.has(run.status) && !work.of.get(run.runId)!.has(workOf(job)))
+  /** Whether a run not proven to be `job`'s goes on or waits on the thread. */
+  private othersWork(work: ThreadWork, job: Pick<BotJob, 'id' | 'botId' | 'ownerAsk'>): boolean {
+    return work.runs.some((run) => !TERMINAL_RUN_STATUSES.has(run.status) && !work.owns(run.runId, job))
   }
 
   /**
-   * How `job` itself stands on its thread, which stands as `seen`: by the last run that is its own, so a thread that has
-   * gone on to other work neither hides that run's end nor lends it another's. Undefined when nothing says which run is
-   * the job's (its send is not confirmed, or an old record names none): it stays as it is until something does.
+   * How `job` itself stands on its thread, which stands as `seen`: by the last run proven to be its own, so a thread that
+   * has gone on to other work neither hides that run's end nor lends it another's. Undefined when nothing says which run
+   * is the job's (its send is not confirmed): it stays as it is until something does. A job with no saved ask that an
+   * older build tied to no run goes by the last run that is nobody else's.
    */
-  private jobSeen(job: Pick<BotJob, 'id' | 'ownerAsk' | 'threadId'>, seen: JobThreadView, work: ThreadWork | undefined): JobThreadView | undefined {
+  private jobSeen(job: Pick<BotJob, 'id' | 'botId' | 'ownerAsk' | 'threadId'>, seen: JobThreadView, work: ThreadWork | undefined): JobThreadView | undefined {
     if (!work || seen.status === 'gone') return seen
-    const last = work.runs.filter((run) => work.of.get(run.runId)?.has(workOf(job))).at(-1)
+    const untied = !job.ownerAsk && !this.store.jobBindings(job).length
+    const last = [...work.runs].reverse().find((run) => (untied ? work.owners(run.runId)?.length === 0 : work.owns(run.runId, job)))
     if (!last) return undefined
     const others = this.othersWork(work, job)
     if (last.status === 'queued') return others ? { status: 'queued', ...(seen.title ? { title: seen.title } : {}) } : seen
     if (!TERMINAL_RUN_STATUSES.has(last.status)) return seen
-    if (!others && last.runId === work.runs.filter((run) => work.of.has(run.runId)).at(-1)?.runId) return seen
+    if (!others && last.runId === work.runs.at(-1)?.runId) return seen
     const exact = this.host.jobThread?.(job.threadId, last.runId)
     // A reader that can't tell one run from the thread says nothing of this one.
     return exact && (exact.runId === last.runId || !BOT_JOB_ENDED.has(jobStateOf(exact.status) ?? 'running')) ? exact : undefined
   }
 
+  /** The one saved ask of the bot, and its attempt, that run `runId` of `threadId` is proven to work on: none when it works on several. */
+  private askOfRun(botId: string, threadId: string, runId: string): { ask: string; attempt?: string } | undefined {
+    const owners = this.workOn(threadId)?.owners(runId)
+    const [owner] = owners?.length === 1 ? owners : []
+    return owner?.ask && this.ownerAsks.assignee(owner.ask) === botId ? { ask: owner.ask, ...(owner.attempt ? { attempt: owner.attempt } : {}) } : undefined
+  }
+
   /**
-   * The bot's saved ask that works on `threadId` now: that of run `runId`, or of the run going on there. An idle thread,
-   * one of another computer, and a run nothing ties to an ask have the ask that took the thread last.
+   * The bot's saved ask that works on `threadId` now: that of the turn running there, or, of an idle thread and one of
+   * another computer, the only ask that works in it. None while the running turn is nobody's, or can't be told, and none
+   * for a thread several asks work in: which came last says nothing.
    */
-  private askAt(botId: string, threadId: string, runId?: string): string | undefined {
-    const newest = this.ownerAsks.forThread(botId, threadId)
-    const work = newest ? this.workOn(threadId) : undefined
-    const run = work && (runId ?? this.host.runs()?.getActiveRun(threadId)?.runId)
-    const of = run ? work.of.get(run) : undefined
-    if (!of || of.has(askWork(newest!))) return newest
-    return this.ownerAsks.launchesOn(threadId).map((launch) => launch.ask).find((ask) => of.has(askWork(ask)) && this.ownerAsks.assignee(ask) === botId) ?? newest
+  private askAt(botId: string, threadId: string): string | undefined {
+    const active = isQualifiedId(threadId) ? undefined : this.host.runs()?.getActiveRun(threadId)?.runId
+    if (active) return this.askOfRun(botId, threadId, active)?.ask
+    const asks = this.ownerAsks.asksOn(botId, threadId)
+    return asks.length === 1 ? asks[0] : undefined
+  }
+
+  /**
+   * The saved ask a message to `threadId` that names none is for: the one the thread works on (`askAt`), else the only
+   * one that works in it or has work open there. It decides whose work the message is, never that it joins a turn
+   * (`joins`). Throws when several could be meant. A thread every ask has left names the last one, for the refusal.
+   */
+  private askForSend(botId: string, threadId: string): string | undefined {
+    const now = this.askAt(botId, threadId)
+    if (now) return now
+    const asks = this.ownerAsks.asksOn(botId, threadId)
+    if (!asks.length) return this.ownerAsks.forThread(botId, threadId)
+    const open = new Set(this.store.openJobsOn(threadId).map((job) => job.ownerAsk))
+    const working = asks.length > 1 ? asks.filter((ask) => open.has(ask)) : asks
+    if (working.length === 1) return working[0]
+    throw new Error(`Several saved asks work in that thread (${asks.join(', ')}), and nothing says which one this is for. Nothing was sent: name it with ask, or save new work with asks_save and name that.`)
   }
 
   /** The one saved ask turn scope `scope` was issued for on `threadId`, when it was for exactly one there. */
@@ -11662,47 +11716,58 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return given.length === 1 ? given[0] : undefined
   }
 
-  /** The bot's job a thread's newest run belongs to: the only one a restart of that run may name. */
+  /** The bot's job a thread's newest run belongs to: the only one a restart of that run may name. None when nothing says whose it is. */
   private currentJobOn(botId: string, threadId: string): BotJob | undefined {
+    const latest = this.store.latestJobOn(botId, threadId)
     const work = this.workOn(threadId)
-    const of = work && [...work.of.values()].at(-1)
-    const ask = of && this.ownerAsks.launchesOn(threadId).map((launch) => launch.ask).reverse().find((candidate) => of.has(askWork(candidate)))
-    return (ask && this.store.jobsOfOwnerAsk(botId, ask).find((job) => job.threadId === threadId)) || this.store.latestJobOn(botId, threadId)
+    const newest = work?.runs.at(-1)
+    if (!work || !newest) return latest
+    const owner = work.owners(newest.runId)?.at(-1)
+    if (owner?.ask) return this.store.jobsOfOwnerAsk(botId, owner.ask).find((job) => job.threadId === threadId)
+    if (owner) return this.store.openJobsOn(threadId).find((job) => job.botId === botId && workOf(job) === owner.work)
+    // A job with no saved ask loses its bindings as it ends: the newest run is its, unless an ask came after it.
+    return work.owners(newest.runId) && !latest?.ownerAsk ? latest : undefined
   }
 
   /**
-   * Where ask `ask`'s own work stands on `threadId` (`target`: where the thread does): its run that goes on, or its last
-   * one and how that ended. Another ask's run there, its Stop or its restart says nothing of this one.
+   * Where ask `ask`'s own work stands on `threadId` (`target`: where the thread does): the run of its current attempt that
+   * goes on, or its last one and how that ended. Another ask's run there, its Stop or its restart says nothing of this one.
    */
   private askTarget(threadId: string, ask: string, target: OwnerAskTarget | undefined): AskTarget | undefined {
     const engine = this.host.runs()
     const work = target && this.workOn(threadId)
     if (!work || !engine) return target
-    const runs = work.runs.filter((run) => work.of.has(run.runId))
-    const mine = runs.filter((run) => work.of.get(run.runId)!.has(askWork(ask)))
+    const attempt = this.ownerAsks.currentAttempt(ask)
+    const mine = work.runs.filter((run) => work.owners(run.runId)?.some((owner) => owner.ask === ask && owner.attempt === attempt))
     const active = mine.find((run) => run.runId === target!.active)
     if (active) return { active: active.runId }
     const last = mine.at(-1)
-    if (!last || last.status === 'queued') return {}
-    const next = runs[runs.indexOf(last) + 1]
+    if (last?.status === 'queued') return {}
+    const after = last ? work.runs.slice(work.runs.indexOf(last) + 1) : work.runs
+    const next = after.find((run) => work.owners(run.runId))
+    // A run nobody can place that was stopped may have been this ask's own: that Stop holds for it too.
+    const doubt = [...after].reverse().find((run) => !work.owners(run.runId) && (run.status === 'interrupted' || run.status === 'cancelled') && (run.outcome?.interruptedBy === 'user' || run.outcome?.interruptedBy === 'launcher'))
+    const shown = last ?? doubt
+    if (!shown) return {}
     return { last: {
-      runId: last.runId, status: last.status, ...(last.outcome?.interruptedBy ? { cause: last.outcome.interruptedBy } : {}),
+      runId: shown.runId, status: shown.status, ...(shown.outcome?.interruptedBy ? { cause: shown.outcome.interruptedBy } : {}),
       // A Stop after other work began there was that work's; one before it (a higher fence on the next run) was this one's.
-      stoppedSince: next ? runStopGeneration(engine.store, next.runId) > runStopGeneration(engine.store, last.runId) : engine.isStale(last.runId),
-      ...(next ? { behind: true as const } : {})
+      stoppedSince: doubt !== undefined || (next ? runStopGeneration(engine.store, next.runId) > runStopGeneration(engine.store, shown.runId) : engine.isStale(shown.runId)),
+      ...(after.length ? { behind: true as const } : {})
     } }
   }
 
   /**
    * Whether a message that waits on `threadId` (its request key) stays when a Stop ends the runs `stopped` there: it is
-   * for a saved ask none of them worked on, so it has a Stop of its own (`BotThreads.waitsForItself`).
+   * for a saved ask, and each of them is proven to be other work, so it has a Stop of its own (`BotThreads.waitsForItself`).
+   * An earlier attempt of the ask is the same work, and a run nobody can place may be it: then the Stop takes both.
    */
   waitsForItself(threadId: string, requestKey: string, stopped: readonly string[]): boolean {
     const key = ownerAskLaunchKey(requestKey)
     if (!key || !stopped.length) return false
-    const work = this.workOn(threadId, true)
     const ask = this.ownerAsks.launchesOn(threadId).find((launch) => launch.key === key)?.ask
-    return Boolean(work && ask && !stopped.some((runId) => work.of.get(runId)?.has(askWork(ask))))
+    const work = ask ? this.workOn(threadId) : undefined
+    return work !== undefined && stopped.every((runId) => work.owners(runId)?.every((owner) => owner.ask !== ask) === true)
   }
 
   /** The notes still waiting on `threadId` for ask `ask`, whose run ended with other work to follow: dropped, never read by it. */
@@ -13123,8 +13188,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         : scope.asks.has(candidate) || restarting(candidate)
       let ask = input.ask
       if (!ask && input.kind === 'send') {
-        // The ask the turn's event was issued for there, else the one the thread works on now: never one that only waits.
-        const tracked = (owner ? undefined : this.askGiven(botId, input.destination, scope)) ?? this.askAt(botId, input.destination)
+        // The ask the turn's event was issued for there, else the one the thread works on, or its only one.
+        const tracked = (owner ? undefined : this.askGiven(botId, input.destination, scope)) ?? this.askForSend(botId, input.destination)
         const current = tracked ? this.ownerAsks.currentThread(botId, tracked) : undefined
         if (tracked && current !== input.destination)
           throw new Error(`That thread belongs to an earlier attempt of saved ask ${tracked}${current ? `, which now works in thread ${current}` : ''}. Send its work there.`)
@@ -13235,7 +13300,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     },
     checkThread: (botId, from, threadId, options) => {
       const scope = this.assignedOwnerWork(botId, from)
-      const ask = this.askAt(botId, threadId, options?.runId)
+      const ask = (options?.runId ? this.askOfRun(botId, threadId, options.runId)?.ask : this.askAt(botId, threadId))
+        // A thread every ask has left takes no work or Stop for them.
+        ?? (this.ownerAsks.asksOn(botId, threadId).length ? undefined : this.ownerAsks.forThread(botId, threadId))
       if (ask && !this.ownerAsks.isCurrentThread(botId, ask, threadId)) {
         const current = this.ownerAsks.currentThread(botId, ask)
         throw new Error(`This thread belongs to an earlier attempt of saved ask ${ask}${current ? `, which now works in thread ${current}` : ''}.`)
@@ -13250,9 +13317,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const ask = this.askAt(botId, threadId)
       return ask && this.ownerAsks.isCurrentThread(botId, ask, threadId) ? ask : undefined
     },
-    joins: (_botId, ask, threadId, runId) => {
-      const of = this.workOn(threadId)?.of.get(runId)
-      return !of?.size || of.has(askWork(ask))
+    hasAsks: (botId, threadId) => {
+      // An ask this bot handed on still works there: its thread is no plainer for that.
+      const last = this.ownerAsks.asksOn(botId, threadId)[0] ?? this.ownerAsks.forThread(botId, threadId)
+      return last !== undefined && this.ownerAsks.isCurrentThread(botId, last, threadId)
+    },
+    joins: (botId, ask, threadId, runId) => {
+      const of = this.askOfRun(botId, threadId, runId)
+      return of?.ask === ask && of.attempt !== undefined && of.attempt === this.ownerAsks.currentAttempt(ask)
     },
     givenOther: (botId, from, threadId) => {
       const given = this.askGiven(botId, threadId, this.assignedOwnerWork(botId, from))
@@ -13475,8 +13547,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const job = input.device || input.from?.length ? undefined : this.store.latestJobOn(botId, threadId)
       const fromThread = { threadId, title: jobLine(input.title, 200) }
       // The ask whose run sent it, fixed now: the thread may work for another by the time the bot reads it.
-      const ask = input.device || input.from?.length ? undefined : this.askAt(botId, threadId)
-      const attempt = ask && this.ownerAsks.isCurrentThread(botId, ask, threadId) ? this.ownerAsks.currentAttempt(ask) : undefined
+      const sender = input.device || input.from?.length ? undefined : this.host.runs()?.getActiveRun(threadId)?.runId
+      const { ask, attempt } = (sender ? this.askOfRun(botId, threadId, sender) : undefined) ?? {}
       const elsewhere = input.device !== undefined && parseQualifiedId(threadId)?.node === input.device.node
       // The computer it came from, named with the Mousse version it runs (metadata for the bot, never a chat line).
       const fromNode = elsewhere ? input.device!.node : input.from?.length === 1 ? input.from[0] : undefined
@@ -15556,7 +15628,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let seen: JobThreadView | undefined
     try {
       seen = thread ? this.host.jobThread?.(thread) : undefined
-      if (thread && seen) seen = this.jobSeen({ id: '', ownerAsk: ask, threadId: thread }, seen, this.workOn(thread))
+      if (thread && seen) seen = this.jobSeen({ id: '', botId, ownerAsk: ask, threadId: thread }, seen, this.workOn(thread))
     } catch {
       seen = undefined
     }

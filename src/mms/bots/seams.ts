@@ -103,10 +103,13 @@ export interface BotToolHost {
       title?: string; project?: string; sent?: string
     }): { jobId: string } | undefined
     /** `send`: a message of work, which a restart the owner's tap chose for that thread may be; no other call is one. */
-    /** `runId`: the run the call names, whose ask decides instead of the one the thread works on now. */
+    /** `runId`: the run the call names, whose own ask decides. */
     checkThread(botId: string, from: string, threadId: string, options?: { send?: true; runId?: string }): void
+    /** The one saved ask the thread works on now: that of its running turn, or the only one an idle thread has. */
     trackedThread(botId: string, threadId: string): string | undefined
-    /** Whether more work for `ask` may go into run `runId` of the thread: only while that run works on the same ask. */
+    /** Whether any saved ask of the bot works in the thread, running or not. */
+    hasAsks(botId: string, threadId: string): boolean
+    /** Whether more work for `ask` may go into run `runId` of the thread: only a run proven to be of its current attempt, and of nothing else. */
     joins(botId: string, ask: string, threadId: string, runId: string): boolean
     /** Whether the turn was issued for one ask on the thread while it now works on another: it may inform that one, never steer it. */
     givenOther(botId: string, from: string, threadId: string): boolean

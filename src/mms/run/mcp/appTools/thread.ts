@@ -1863,6 +1863,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const owner = ownerAskTools(ctx)
     return owner?.policy.trackedThread(owner.botId, threadId)
   }
+  const hasOwnerAsks = (ctx: ToolCallContext, threadId: string): boolean => {
+    const owner = ownerAskTools(ctx)
+    return owner?.policy.hasAsks(owner.botId, threadId) === true
+  }
   /** The bot notes still waiting on `threadId` for another ask than `ask` (`AgentNotePayload.assignment`), dropped unread. */
   const dropPinnedNotes = (threadId: string, ask: string): void => {
     const stale = engine.inbox.listPending(threadId).filter((row) => {
@@ -2939,7 +2943,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   /** Runs one queue command as the caller: journaled under a request key scoped to the caller's thread, so a retry returns the first result. */
   const queueCommand = (tool: string, args: Record<string, unknown>, ctx: ToolCallContext, threadId: string, command: AgentQueueCommand, summary: string | ((result: AgentQueueResult) => string)): ToolOutcome => {
     checkAssignedThread(ctx, threadId)
-    if (command.op === 'enqueue' && trackedOwnerThread(ctx, threadId))
+    if (command.op === 'enqueue' && hasOwnerAsks(ctx, threadId))
       throw new McpToolError('mousse_scope_denied', 'That thread works for a saved ask. Send its work with thread_send and the ask: it joins or waits behind a running turn, or starts one when the thread is idle. To only tell it something, send intent "note".')
     if (!host.queueCommand) return notAvailable(tool)
     const actor = actorOf(ctx)
@@ -3363,7 +3367,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         // decided with the ask (`reserveOwnerAsk`).
         // A restart this same turn already admitted there replays below (`restarted`), whatever has opened on the thread since.
         const ownRestart = ctx.turn.bot && engine.store.getReceipt(`${botRequestPrefix('thread_send', ctx.caller.threadId, ctx.turn.bot.activationId)}restart:${threadId}`) !== null
-        if (args.ask === undefined && args.intent !== 'note' && !ownRestart && !trackedOwnerThread(ctx, threadId)) checkAssignedThread(ctx, threadId, { send: true })
+        if (args.ask === undefined && args.intent !== 'note' && !ownRestart && !hasOwnerAsks(ctx, threadId)) checkAssignedThread(ctx, threadId, { send: true })
         if (ownBotWork(threadId, ctx)) return noteOwnBotWork(threadId, args, ctx)
         if (args.intent === 'note') {
           // A note is information that grants nothing: it may reach a related thread this turn was not given, but there it
@@ -3403,7 +3407,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         assertNotBotThread(host, threadId, 'thread_send')
         const target = ctx.turn.bot ? ownerAskTarget(threadId) : undefined
         // This turn's own restart of a thread with no saved ask, asked again: nothing new to reserve, it replays below.
-        const saved = ownRestart && args.ask === undefined && !trackedOwnerThread(ctx, threadId) ? undefined : reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content }, target)
+        const saved = ownRestart && args.ask === undefined && !hasOwnerAsks(ctx, threadId) ? undefined : reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content }, target)
         // A saved message that became the thread's next turn as it joined was settled with no run: it is still queued.
         if (saved?.launch.threadId) return json({ threadId, runId: saved.launch.runId, ask: saved.launch.ask, attempt: saved.launch.key, replayed: true, ...(saved.launch.runId ? {} : { delivery: 'queued' satisfies SendDelivery }) })
         // The run a restart cut off there, carried on by this message (`OwnerAskTarget`, `unsavedSend`): admitted once.
