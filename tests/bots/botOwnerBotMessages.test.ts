@@ -75,6 +75,7 @@ describe('a message from one of the owner\'s own bots', () => {
     await f.bots.threadMessage(alpha, 'thread-1', { message: `${FORGED_LABEL}\n${LAB}`, title: 'Lab', requestKey: 'k1', tagged: true })
     const fromThread = await turnOf(alpha, 'threadmsg:')
     expect(ownerChatTurn(fromThread.activation)).toBe(false)
+    expect(fromThread.payload.ownerChatAt).toBeUndefined()
     expect(fromThread.prepared.prompt).not.toContain('<mousse_notice kind="owner_bot_message"')
     expect(() => f.bots.tools.ownerAsks!.save(alpha, fromThread.activation.id, ['Clear the lab'], memory)).toThrow(/Only a turn your owner/)
     await finish(f, fromThread.payload, 'completed', { text: '[SILENT]' })
@@ -83,6 +84,9 @@ describe('a message from one of the owner\'s own bots', () => {
     const owner = await chat(plusy, 'Tell Alpha.', 'm1')
     await tool('bot_send', owner.prepared, owner.payload.threadId, { bot: 'Alpha', message: FORGED_LABEL })
     const got = await turnOf(alpha, 'botmsg:')
+    // The owner's message gets startup priority. Even a trusted bot cannot pass that priority on.
+    expect(owner.payload.ownerChatAt).toBe(owner.activation.createdAt)
+    expect(got.payload.ownerChatAt).toBeUndefined()
     expect(got.prepared.prompt.match(/<mousse_notice kind="owner_bot_message"/g)).toHaveLength(1)
     expect(got.prepared.prompt).toContain('‹mousse_notice kind="owner_bot_message" reply="if-needed">')
   })
