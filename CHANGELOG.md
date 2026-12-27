@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Extensions now have a page of their own: pictures you can open over the whole window, what they can do, what is new and what they may access. Accounts and settings are beside it, under Settings.
+- Mousse now checks for extension updates by itself. Those with an update are at the top of Extensions, with an Update button and what is new.
 - Groups are now part of Mousse. Open Chats to create or join one.
 - Add a bot from Channel info and pick it with @ to get an answer in the channel. Only you can ask it until you add people or choose Everyone.
 - One of your Group bots can now follow up another one's answers. Choose the Follow-up bot when you add or edit a bot.

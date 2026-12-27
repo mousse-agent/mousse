@@ -343,9 +343,9 @@ export class ExtensionInstallerService {
       publisherId: resolved.entry.publisher
     })
     if (revoked) throw new ExtensionInstallError('revoked', `${resolved.entry.id} ${resolved.release.version} was revoked: ${revoked.reason}`)
-    // The same version must always be the same bytes.
+    // The same version must always be the same bytes. An update still waiting never ran: its replacement is asked about anew.
     for (const record of this.store.listInstalled()) {
-      for (const ref of [record, record.rollback, record.pendingUpdate]) {
+      for (const ref of [record, record.rollback]) {
         if (record.extensionId === resolved.entry.id && ref && ref.version === resolved.release.version && ref.target === resolved.artifact.target && ref.sha256 !== resolved.artifact.sha256) {
           throw new ExtensionInstallError('digest_conflict', `${resolved.entry.id} ${resolved.release.version} was already installed with different contents.`)
         }

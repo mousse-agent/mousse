@@ -1,12 +1,19 @@
 import { existsSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createHttpsBoundedFetch, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
+import { createHttpsBoundedFetch, EXTENSION_CATALOG_CHECK_EVERY_MS, EXTENSION_CATALOG_FIRST_CHECK_MS, EXTENSION_CATALOG_FRESH_MS, EXTENSION_CATALOG_SYNC_MAX_MS, EXTENSION_ICON_MAX_MS, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
 import { createHttpsArtifactDownloader, ExtensionInstallerService, type ExtensionInstallerOptions } from '../../src/mms/extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from '../../src/mms/extensions/ExtensionIntegrationBridge'
+import { registerExtensionMethods, type ExtensionDomainServices } from '../../src/mms/extensions/registerMethods'
 import { ExtensionStateStore } from '../../src/mms/extensions/ExtensionStateStore'
+import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import { MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS } from '../../src/mms/protocol/types'
+import type { HandlerContext } from '../../src/mms/protocol/handlers'
+import type { ExtensionListResponse } from '../../src/shared/extensions/types'
 import { ownedTemp } from '../support/tmp'
 import {
   OFFICIAL_REGISTRY_ID,
@@ -522,11 +529,12 @@ describe('catalog sync and icons', () => {
 
     const syncA = catalog.sync(OFFICIAL_REGISTRY_ID)
     await requested
-    // While A waits for its icon, a newer catalog with a revocation is accepted.
+    // A answers before its icon is here. While that is on its way, a newer catalog with a revocation is accepted.
     const newer = withIcon(2, [{ extensionId: EXT_ID, reason: 'compromised', revokedAt: '2026-12-09T00:00:00.000Z' }])
     await catalog.acceptCatalog(h.registry, newer, signEnvelope(newer, h.privateKey))
-    releaseIcon()
     expect((await syncA)[0]).toMatchObject({ ok: true, catalogVersion: 1 })
+    releaseIcon()
+    await vi.waitFor(async () => expect(await catalog.iconPath(OFFICIAL_REGISTRY_ID, EXT_ID)).toBeDefined())
 
     for (const reader of [catalog, new ExtensionCatalogService({ store: h.store, mousseVersion: MOUSSE_VERSION, officialRegistry: h.registry, now: () => h.clock.now })]) {
       const cached = await reader.getCached(OFFICIAL_REGISTRY_ID)
@@ -546,6 +554,209 @@ describe('catalog sync and icons', () => {
     ])
     expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
     expect((await h.catalog.getCached(OFFICIAL_REGISTRY_ID))?.lastSeenCatalogVersion).toBe(3)
+  })
+})
+
+describe('checking for updates by itself', () => {
+  const START = Date.parse('2026-12-09T12:00:00.000Z')
+  const EXPIRES = '2026-12-16T00:00:00.000Z'
+  let h: Harness
+  /** `null` while the source can't be reached. */
+  let served: Uint8Array | null
+  let fetches: number
+  let catalog: ExtensionCatalogService
+  const source: BoundedFetch = async (url, { signal }) => {
+    if (url === h.registry.catalogUrl) fetches += 1
+    await new Promise((resolve) => setImmediate(resolve))
+    if (signal?.aborted || !served) throw new Error('unreachable')
+    return { bytes: url === h.registry.catalogUrl ? served : signEnvelope(served, h.privateKey), url }
+  }
+  const service = () => new ExtensionCatalogService({ store: h.store, mousseVersion: MOUSSE_VERSION, platform: 'linux', arch: 'x64', officialRegistry: h.registry, now: () => h.clock.now, fetch: source })
+  beforeEach(async () => {
+    h = await createHarness()
+    h.clock.now = new Date(START)
+    served = catalogBytes({ releases: [release('1.0.0')], catalogVersion: 1, expiresAt: EXPIRES })
+    fetches = 0
+    catalog = service()
+  })
+  afterEach(async () => {
+    vi.useRealTimers()
+    await h.cleanup()
+  })
+
+  it.each<[string, { cached: boolean; at: number; offline?: boolean }, { fetches: number; results: boolean[] }]>([
+    ['never read', { cached: false, at: START }, { fetches: 1, results: [true] }],
+    ['read under an hour ago', { cached: true, at: START + EXTENSION_CATALOG_FRESH_MS - 1 }, { fetches: 0, results: [] }],
+    ['read an hour ago', { cached: true, at: START + EXTENSION_CATALOG_FRESH_MS }, { fetches: 1, results: [true] }],
+    ['read in the future (the clock was set back)', { cached: true, at: START - 1 }, { fetches: 1, results: [true] }],
+    ['expired', { cached: true, at: Date.parse(EXPIRES) }, { fetches: 1, results: [true] }],
+    ['offline with a catalog that still works', { cached: true, at: START + EXTENSION_CATALOG_FRESH_MS, offline: true }, { fetches: 1, results: [] }],
+    ['offline with an expired one', { cached: true, at: Date.parse(EXPIRES), offline: true }, { fetches: 1, results: [false] }],
+    ['offline with none', { cached: false, at: START, offline: true }, { fetches: 1, results: [false] }]
+  ])('a catalog %s: checked when due, and a failure is told only when nothing usable is left', async (_name, { cached, at, offline }, expected) => {
+    if (cached) await catalog.sync()
+    fetches = 0
+    h.clock.now = new Date(at)
+    if (offline) served = null
+    // Another start of the service knows the last check from the file.
+    const results = await service().syncDue()
+    expect({ fetches, results: results.map((result) => result.ok) }).toEqual(expected)
+  })
+
+  it('leaves a source that is switched off alone', async () => {
+    await h.store.updateRegistries(() => [{ ...h.registry, enabled: false }])
+    expect(await catalog.syncDue()).toEqual([])
+    expect(fetches).toBe(0)
+  })
+
+  it('checks asked for at the same time share one fetch, and the next one fetches again', async () => {
+    const [due, asked] = await Promise.all([catalog.syncDue(), catalog.sync()])
+    expect([due[0]!.ok, asked[0]!.ok, fetches]).toEqual([true, true, 1])
+    await catalog.sync()
+    expect(fetches).toBe(2)
+  })
+
+  it('hosts that only trickle hold back no other source, no answer past what a client waits for, and no other icon', async () => {
+    const OTHER = 'acme.other'
+    const v1 = release('1.0.0')
+    const requests: string[] = []
+    const trickling = createServer((request, response) => {
+      requests.push(request.url!)
+      response.writeHead(200, { 'content-type': 'image/png' })
+      const drip = setInterval(() => response.write('.'), 20)
+      response.on('close', () => clearInterval(drip))
+    })
+    await new Promise<void>((resolve) => trickling.listen(0, '127.0.0.1', resolve))
+    const deadlines: Array<{ ms: number; pass: () => void }> = []
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController()
+      deadlines.push({ ms, pass: () => controller.abort() })
+      return controller.signal
+    })
+    const running = (ms: number) => deadlines.filter((deadline) => deadline.ms === ms)
+    let checked: ExtensionCatalogService | undefined
+    try {
+      await h.publish([v1])
+      await h.installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+      await h.store.updateRegistries(() => ['slow-a', 'slow-b'].map((id) => ({ ...h.registry, id, official: false, catalogUrl: `https://slow.example/${id}.json` })))
+      const revoking = JSON.parse(Buffer.from(catalogBytes({ releases: [v1], catalogVersion: 2, expiresAt: EXPIRES, revocations: [{ extensionId: EXT_ID, reason: 'compromised', revokedAt: '2026-12-09T00:00:00.000Z' }] })).toString('utf8'))
+      revoking.extensions = [{ ...revoking.extensions[0], iconUrl: 'https://slow.example/icon.png' }, { ...revoking.extensions[0], id: OTHER, iconUrl: 'https://cdn.acme.dev/icon.png' }]
+      served = Buffer.from(JSON.stringify(revoking))
+      const http = createHttpsBoundedFetch({ allowLoopbackHttp: true })
+      let installer: ExtensionInstallerService | undefined
+      let toldWithIcon = false
+      checked = new ExtensionCatalogService({
+        store: h.store, mousseVersion: MOUSSE_VERSION, platform: 'linux', arch: 'x64', officialRegistry: h.registry, now: () => h.clock.now,
+        fetch: async (url, options) => {
+          if (url.startsWith('https://slow.example')) return http(`http://127.0.0.1:${(trickling.address() as AddressInfo).port}${new URL(url).pathname}`, options)
+          return url.endsWith('.png') ? { bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]), contentType: 'image/png', url } : source(url, options)
+        },
+        onSynced: async () => {
+          await installer!.applyRevocations()
+          toldWithIcon = (await checked!.iconPath(OFFICIAL_REGISTRY_ID, OTHER)) !== undefined
+        }
+      })
+      installer = installerFor(h, { catalog: checked })
+
+      const all = checked.sync()
+      await vi.waitFor(() => expect(h.store.getInstalled(EXT_ID)!.status).toBe('revoked'))
+      // Every source's time runs at once, so together they take no longer than one.
+      expect(EXTENSION_CATALOG_SYNC_MAX_MS).toBeLessThan(MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS)
+      expect(running(EXTENSION_CATALOG_SYNC_MAX_MS)).toHaveLength(3)
+      for (const deadline of running(EXTENSION_CATALOG_SYNC_MAX_MS)) deadline.pass()
+      // Answered while the official source's first icon still trickles, and so is the next check, which doesn't ask for it twice.
+      expect((await all).map((result) => result.ok)).toEqual([true, false, false])
+      await checked.sync(OFFICIAL_REGISTRY_ID)
+      expect(fetches).toBe(2)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(requests.filter((path) => path === '/icon.png')).toHaveLength(1)
+
+      expect(toldWithIcon).toBe(false)
+      running(EXTENSION_ICON_MAX_MS)[0]!.pass()
+      await vi.waitFor(() => expect(toldWithIcon).toBe(true))
+    } finally {
+      checked?.keepFresh()()
+      timeout.mockRestore()
+      trickling.closeAllConnections()
+      trickling.close()
+    }
+  })
+
+  it('checks a little after start and then every few hours, until it is stopped', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const signals: AbortSignal[] = []
+    vi.spyOn(catalog, 'syncDue').mockImplementation(async (signal) => { signals.push(signal!); throw new Error('unreachable') })
+    const stop = catalog.keepFresh()
+    vi.advanceTimersByTime(EXTENSION_CATALOG_FIRST_CHECK_MS - 1)
+    expect(signals).toHaveLength(0)
+    vi.advanceTimersByTime(1)
+    expect(signals).toHaveLength(1)
+    vi.advanceTimersByTime(2 * EXTENSION_CATALOG_CHECK_EVERY_MS)
+    expect(signals).toHaveLength(3)
+    expect(signals[2]!.aborted).toBe(false)
+    stop()
+    expect(signals[2]!.aborted).toBe(true)
+    vi.advanceTimersByTime(2 * EXTENSION_CATALOG_CHECK_EVERY_MS)
+    expect(signals).toHaveLength(3)
+
+    catalog.keepFresh()()
+    vi.advanceTimersByTime(2 * EXTENSION_CATALOG_CHECK_EVERY_MS)
+    expect(signals).toHaveLength(3)
+  })
+
+  const installedRow = async () => {
+    const domains = new DomainHandlerRegistry()
+    registerExtensionMethods(domains, async () => ({ store: h.store, catalog: h.catalog, installer: h.installer, secrets: { status: () => ({}) }, changed: async () => undefined }) as unknown as ExtensionDomainServices)
+    const { extensions: [row] } = await domains.dispatch({
+      connection: { id: 'c', binding: { profileId: 'p', epoch: 1 }, capabilities: new Set(), clientType: 'gui', emitConnectionEvent: async () => undefined }
+    } as unknown as HandlerContext, 'extensions.list', { profileId: 'p' }) as ExtensionListResponse
+    return row!
+  }
+
+  it('an update that waits for approval and is withdrawn no longer waits: the one offered instead is asked about', async () => {
+    const [v1, v2, v3] = [release('1.0.0'), release('1.2.0', { remote: true }), release('1.3.0', { remote: true })]
+    await h.publish([v1])
+    await h.installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    const waiting = async () => {
+      const { record, availableUpdate } = await installedRow()
+      return [record.version, record.status, record.pendingUpdate?.version, availableUpdate?.version]
+    }
+    // What the page's Update sends: no approval.
+    const update = () => h.installer.update({ extensionId: EXT_ID, expectedGeneration: 1 })
+    await h.publish([v1, v2])
+    await update()
+    expect(await waiting()).toEqual(['1.0.0', 'update-pending-approval', '1.2.0', '1.2.0'])
+    await h.publish([v1])
+    expect(await waiting()).toEqual(['1.0.0', 'ready', undefined, undefined])
+    await h.publish([v1, v3])
+    expect(await waiting()).toEqual(['1.0.0', 'ready', undefined, '1.3.0'])
+    await update()
+    expect(await waiting()).toEqual(['1.0.0', 'update-pending-approval', '1.3.0', '1.3.0'])
+    // The same version with other contents: also another update, asked about again.
+    const again = release('1.3.0', { remote: true, extra: { 'extra.txt': 'more' } })
+    const sha = h.store.getInstalled(EXT_ID)!.pendingUpdate!.sha256
+    await h.publish([v1, again])
+    expect(await waiting()).toEqual(['1.0.0', 'ready', undefined, '1.3.0'])
+    await rejectsWithCode(h.installer.update({ extensionId: EXT_ID, expectedGeneration: 1, approvedAuthority: v3.authority, expectedSha256: sha }), 'digest_conflict')
+    await update()
+    expect(await waiting()).toEqual(['1.0.0', 'update-pending-approval', '1.3.0', '1.3.0'])
+    expect(h.store.getInstalled(EXT_ID)!.pendingUpdate!.sha256).toBe(sha256HexSync(again.zip))
+  })
+
+  it('the installed list has the listing, with the installed version’s notes apart from the new one’s', async () => {
+    const [v1, v2] = [release('1.0.0'), release('1.1.0')]
+    await h.publish([v1])
+    await h.installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    const offered = JSON.parse(Buffer.from(catalogBytes({ releases: [v1, v2], catalogVersion: 2, expiresAt: EXPIRES })).toString('utf8'))
+    Object.assign(offered.extensions[0], { description: 'Long', examples: ['Do it'], features: [{ title: 'One' }] })
+    offered.extensions[0].versions[0].notes = 'old news'
+    offered.extensions[0].versions[1].notes = 'new news'
+    const bytes = Buffer.from(JSON.stringify(offered))
+    await h.catalog.acceptCatalog(h.registry, bytes, signEnvelope(bytes, h.privateKey))
+
+    const row = await installedRow()
+    expect(row.availableUpdate).toMatchObject({ version: '1.1.0', notes: 'new news' })
+    expect(row.listing).toEqual({ id: EXT_ID, publisher: 'acme', name: 'Acme Tools', summary: 'Tools from Acme.', description: 'Long', examples: ['Do it'], features: [{ title: 'One' }], publishedAt: '2026-12-01T00:00:00.000Z', notes: 'old news' })
   })
 })
 
