@@ -401,7 +401,7 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
           if (!reply.activationId) continue
           const sources = new Set(store.db.statement("SELECT seq FROM bot_journal WHERE bot_id = ? AND activation_id = ? AND kind = 'owner_msg' AND redacted_at IS NULL")
             .all(botId, reply.activationId).map((row) => row.seq))
-          const sameTurn = items.filter((item) => item.ownerAsk && sources.has(item.source))
+          const sameTurn = items.filter((item) => item.ownerAsk && item.source !== undefined && sources.has(item.source))
           for (const part of parts) {
             const match = sameTurn.find((item) => namesPromise(words(item), part, ownTurn(item)))
             if (!match) continue
