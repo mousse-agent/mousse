@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Hash, Lock, UserPlus, Users, X } from '../../lib/icons'
 import {
   canApprove,
@@ -10,6 +10,7 @@ import {
   type GroupView
 } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
+import type { Responder } from '../../../shared/groupResponders'
 import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
 import { GroupDevices } from './GroupDevices'
 import { GroupTransfer } from './GroupTransfer'
@@ -17,7 +18,8 @@ import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation, type UnderMessage } from './GroupConversation'
 import { GroupPendingBots } from './GroupPendingBots'
 import { GroupBotNotes } from './GroupBotNotes'
-import { parseWireBotLook } from './groupBotLooks'
+import { GroupBots, GroupResponderDialog } from './GroupResponders'
+import { canAddBot, useGroupResponders } from './useGroupResponders'
 import '../../styles/groups.css'
 
 function totals(people: number, bots: number) {
@@ -122,6 +124,16 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   const bots = group.bots.filter((b) => whole || channel.botIds.includes(b.botId))
   const Icon = whole || channel.isGeneral ? Hash : Lock
   const title = whole ? 'Group info' : 'Channel info'
+  const responders = useGroupResponders(view)
+  const [setup, setSetup] = useState<{ bot?: Responder } | null>(null)
+  const endSetup = useCallback(() => setSetup(null), [])
+  // For the channel shown, so another one never gets the bot that was meant for this one.
+  useEffect(endSetup, [group.groupId, channel.channelId, endSetup])
+  const addBot = responders.failed !== 'absent' && canAddBot(view) && (
+    <button className="settings-btn" disabled={disabled || !responders.listed} onClick={() => setSetup({})}>
+      {whole ? `Add bot to #${channel.name}` : 'Add bot'}
+    </button>
+  )
   const close = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
     const previous = document.activeElement
@@ -153,6 +165,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
     )
   }
   return (
+    <>
     <aside
       className="group-details"
       aria-label={title}
@@ -186,13 +199,14 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             : group.name}{' '}
           · {totals(members.length, bots.length)}
         </p>
-        {whole && (invitations?.allowed(view) || manage || canLeave || canDelete) && (
+        {whole && (invitations?.allowed(view) || addBot || manage || canLeave || canDelete) && (
           <div className="group-info-actions">
             {invitations?.allowed(view) && (
               <button className="settings-btn" onClick={() => show('invite')}>
                 Invite people
               </button>
             )}
+            {addBot}
             {manage && (
               <button className="settings-btn" disabled={disabled} onClick={() => show('manage')}>
                 {admin ? 'Manage Group' : 'Manage your bots'}
@@ -218,18 +232,21 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             )}
           </div>
         )}
-        {!whole && can('groups.channels.update') && channel.canManage && !channel.isGeneral && (
-          <button className="settings-btn" disabled={disabled} onClick={() => show('access')}>
-            Manage access
-          </button>
-        )}
-        {!whole && channel.isGeneral && (
-          <>
-            <p>Everyone in this Group</p>
-            <button className="settings-btn" onClick={() => show('group')}>
-              Group info
-            </button>
-          </>
+        {!whole && channel.isGeneral && <p>Everyone in this Group</p>}
+        {!whole && (
+          <div className="group-info-actions">
+            {addBot}
+            {can('groups.channels.update') && channel.canManage && !channel.isGeneral && (
+              <button className="settings-btn" disabled={disabled} onClick={() => show('access')}>
+                Manage access
+              </button>
+            )}
+            {channel.isGeneral && (
+              <button className="settings-btn" onClick={() => show('group')}>
+                Group info
+              </button>
+            )}
+          </div>
         )}
       </div>
       {whole ? (
@@ -282,6 +299,8 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
       {whole && <GroupTransfer view={view} />}
       {whole && <GroupDevices view={view} />}
       {whole && <GroupBotNotes groupId={group.groupId} />}
+      {/* Before the people, who can be many: whether a bot just added is ready shows without scrolling. */}
+      <GroupBots view={view} bots={bots} whole={whole} responders={responders} onEdit={(bot) => setSetup({ bot })} />
       <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
           <SettingsRow
@@ -289,20 +308,6 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             leading={<RosterAvatar name={m.name} />}
             title={m.name + (m.memberId === group.myMemberId ? ' (you)' : '')}
             control={m.role === 'member' ? null : m.role}
-          />
-        ))}
-      </SettingsGroup>
-      <SettingsGroup title={'Bots · ' + bots.length}>
-        {bots.map((b) => (
-          <SettingsRow
-            key={b.botId}
-            className={b.inactive ? 'is-inactive' : undefined}
-            leading={<RosterAvatar name={b.name} bot look={parseWireBotLook(b.look)} />}
-            title={b.name}
-            description={
-              whole ? group.members.find((m) => m.memberId === b.ownerMemberId)?.name : undefined
-            }
-            control={b.inactive ? 'Inactive' : undefined}
           />
         ))}
       </SettingsGroup>
@@ -315,6 +320,10 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             : null}
       </p>
     </aside>
+    {setup && (
+      <GroupResponderDialog view={view} bot={setup.bot} responders={responders} onClose={endSetup} />
+    )}
+    </>
   )
 }
 
