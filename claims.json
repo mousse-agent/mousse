@@ -33,21 +33,6 @@
       "expiresAt": "2026-12-27T16:23:44.220Z"
     },
     {
-      "task": "extension-accounts-per-bot",
-      "session": "pc-0db3bc-b54697",
-      "machine": "pc-0db3bc",
-      "branch": "extension-accounts-per-bot",
-      "paths": [
-        "src/mms/extensions",
-        "src/mms/integrations/mcp/McpManager.ts",
-        "src/mms/bots/mcp/BotMcp.ts",
-        "src/renderer/components/extensions",
-        "src/shared/extensions"
-      ],
-      "claimedAt": "2026-12-27T17:09:34.162Z",
-      "expiresAt": "2026-12-27T20:09:02.220Z"
-    },
-    {
       "task": "mcp-delete-bot-made",
       "session": "pc-0db3bc-e83400",
       "machine": "pc-0db3bc",
