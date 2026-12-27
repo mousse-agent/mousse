@@ -52,6 +52,24 @@ function setup(fx: MemoryFixture) {
 }
 
 describe('memory tools', () => {
+  it('only a live bot call acknowledges the requested finding, never a neighbouring row', async () => {
+    const { store } = memoryFixture()
+    const ref = `j${store.append({ botId: 'ada', kind: 'notice', who: 'bot', sourceKey: 'evidence:price:found', text: 'The price changed.' })}`
+    const other = `j${store.append({ botId: 'ada', kind: 'owner_msg', who: 'owner', sourceKey: 'bm:change', text: 'How much?' })}`
+    const reviewRead = vi.fn()
+    const read = botMemoryTools({
+      memory: store, activationOf: (threadId) => activations[threadId],
+      ownerAsks: { reviewRead } as BotMemoryToolHost['ownerAsks']
+    }).find((tool) => tool.name === 'memory_read')!
+    const call = context('ada-run', 'r', 'act-run')
+    await read.handler({ ref }, context('ada-run', 'r'))
+    await read.handler({ ref }, { ...call, signal: AbortSignal.abort() })
+    await read.handler({ ref: other }, call)
+    expect(reviewRead).not.toHaveBeenCalled()
+    await read.handler({ ref }, call)
+    expect(reviewRead).toHaveBeenCalledExactlyOnceWith('ada', 'act-run', 'r', ref)
+  })
+
   it('refuse a thread that is no bot activation, or a turn of another activation', async () => {
     const fx = memoryFixture()
     const { call, tools } = setup(fx)

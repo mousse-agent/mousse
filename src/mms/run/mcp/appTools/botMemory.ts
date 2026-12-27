@@ -210,7 +210,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
         ? store.read(botId, { ref, ...(cursor ? { cursor } : {}), ...(!outside ? { secrets: 'all' as const } : passwords.includes(parseMemoryRef(ref)?.id ?? '') ? { secrets: 'current' as const } : {}), ...(int(args.before) !== undefined ? { before: int(args.before)! } : {}), ...(int(args.after) !== undefined ? { after: int(args.after)! } : {}) })
         : store.read(botId, { activationId: activationId!, ...(cursor ? { cursor } : {}) })
       if ('error' in result) return error(result.error)
-      if (ref && !cursor && !ctx.signal.aborted && result.rows.some((row) => row.ref === ref && row.kind === 'notice'))
+      if (ref && !cursor && ctx.turn.bot && ctx.signal?.aborted === false && result.rows.some((row) => row.ref === ref && row.kind === 'notice'))
         hostNow()?.ownerAsks?.reviewRead?.(botId, turn, ctx.caller.runId, ref)
       if (result.rows.some((row) => row.secret)) store.endNoticesConversation(botId, turn)
       const stats = runStats(ctx.caller.runId)
