@@ -58,7 +58,7 @@ export async function turnNetworkingOnForGroups({
       invitation?.addEventListener('abort', stop)
     })
     if (moved()) return false
-    if (!ready) throw new Error("Networking is on, but Groups aren't ready yet. Try again in a moment.")
+    if (!ready) throw new Error("Groups aren't ready yet. Try again in a moment.")
     return true
   } catch (error) {
     if (!moved()) useGroupsNetworking.setState({ error: errorText(error) })

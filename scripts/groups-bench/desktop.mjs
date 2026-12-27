@@ -244,7 +244,7 @@ export class Desktop {
     await this.click('Create or Join')
     // The dialog opens on its other side.
     await this.click('Create a Group')
-    if (approve) await this.click('Turn on networking')
+    if (approve) await this.click('Connect to Mousse')
     await this.fill('Group name', name)
     await this.click('Create Group')
     if (approve) {

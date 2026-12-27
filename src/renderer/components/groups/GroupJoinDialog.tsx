@@ -196,7 +196,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
         <>
           {step === 'paste' && action('Review invitation', flow.review)}
           {step === 'review' && action(
-            turnOn ? 'Turn on networking' : 'Continue',
+            turnOn ? 'Connect to Mousse' : 'Continue',
             () => flow.confirm(),
             disabled || (preview?.kind === 'managed' && turning)
           )}
@@ -257,7 +257,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
           )}
           {readers}
           {turnOn ? (
-            <p>Turn on networking to contact Mousse. Devices you paired can then reach this computer too.</p>
+            <p>Connecting also lets devices you’ve paired reach this computer.</p>
           ) : (
             <p>Continue to contact {preview.kind === 'managed' ? 'Mousse' : 'this server'}.</p>
           )}
