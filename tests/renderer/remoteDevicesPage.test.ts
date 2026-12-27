@@ -138,6 +138,17 @@ describe('Settings → Devices of another computer', () => {
     expect([...sent('netEngine.remove'), ...sent('bridge.revoke')]).toEqual([])
   })
 
+  it.each<[string, Partial<NetEngineDevice>, string[]]>([
+    ['is paired there by hand', {}, ['Remove Laptop…']],
+    ['its Mousse ID brought', { fromAccount: true }, []],
+    ['is on its Mousse ID and paired by hand', { onAccount: true }, []]
+  ])('offers Remove for a device that %s only when it may take it off', async (_what, fields, offered) => {
+    links = await told([device({ node: LAPTOP, name: 'Laptop', ...fields })])
+    await pick()
+    await open(LAPTOP)
+    expect([...document.querySelectorAll('button')].map((item) => item.getAttribute('aria-label') ?? '').filter((label) => /^(Remove|Unlink) /.test(label))).toEqual(offered)
+  })
+
   it('shows what was done there from a device in the words of that computer, and asks it again only when it opens', async () => {
     const rule = (id: string) => ({ threadId: 'nod_mac:t1', threadName: 'Release notes', rule: { id, permissionKey: 'bash', action: 'command' as const, summary: `npm run ${id}`, grantedUnder: 'full' as const, active: true, createdAt: '' } })
     // Its clock is an hour behind.

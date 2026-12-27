@@ -183,6 +183,11 @@ export interface EnginePeerRow {
    * and lets it in at the same access. That ends with the account (`accountLeft`); this computer's use of it stays.
    */
   accountOnly?: boolean
+  /**
+   * Its owner is removing it from this computer's Mousse ID too: `asking` until the server answered, `left` once it is
+   * off it. A start goes on with the Remove, so a stop in between never leaves what was paired by hand.
+   */
+  leaving?: 'asking' | 'left'
   /** The ways the owner turned off for the device, each with what brings it back. */
   waysOff?: EngineWaysOff
   /**
@@ -315,6 +320,7 @@ export type EnginePeerChange = Partial<
   forgetting?: true | null
   accountGrant?: string | null
   accountOnly?: true | null
+  leaving?: 'asking' | 'left' | null
   waysOff?: EngineWaysOff | null
   deviceKind?: EnginePeerRow['deviceKind']
   proofRefused?: ProofRefused | null
@@ -355,6 +361,7 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   forgetting: 'forgetting',
   accountGrant: 'account_grant',
   accountOnly: 'account_only',
+  leaving: 'leaving',
   waysOff: 'ways_off',
   deviceKind: 'device_kind',
   proofRefused: 'proof_refused',
@@ -402,6 +409,7 @@ const ADDED_COLUMNS = [
   'forgetting',
   'account_grant',
   'account_only',
+  'leaving',
   'ways_off',
   'reach',
   'typed',
@@ -1348,7 +1356,7 @@ export class DeviceRegistry {
       }
       this.dropRows(localId)
       this.db.database
-        .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL WHERE local_id=?")
+        .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,leaving=NULL WHERE local_id=?")
         .run(localId)
     })
   }
@@ -1545,6 +1553,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.forgetting === 'true' ? { forgetting: true } : {}),
     ...(typeof row.account_grant === 'string' ? { accountGrant: row.account_grant } : {}),
     ...(row.account_only === 'true' ? { accountOnly: true } : {}),
+    ...(row.leaving === 'asking' || row.leaving === 'left' ? { leaving: row.leaving } : {}),
     ...(waysOff ? { waysOff } : {}),
     ...(ended ? { ended } : {}),
     ...(typeof row.telling === 'string' ? { telling: Number(row.telling) } : {}),

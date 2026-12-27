@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { NetEngineRemovalHost } from '../../../../shared/netEngine/local'
 import { useEnds } from '../../../lib/access'
-import { ExternalLink } from '../../../lib/icons'
-import { openPlusDevices } from '../usePlusAccount'
 import type { DeviceView } from './deviceView'
 import { usePage } from './pageApi'
 import { deliberate } from './parts'
@@ -13,8 +11,8 @@ const list = (names: readonly string[]): string =>
 
 /**
  * The page's one Remove: "I don't want this device any more". It ends the link here and on the device; where other
- * computers of this owner have the device too, one tick takes it off them as well. A device of the Mousse ID is
- * unlinked from that on the website.
+ * computers of this owner have the device too, one tick takes it off them as well. A device of the Mousse ID leaves
+ * that too.
  */
 export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => void }) {
   const page = usePage()
@@ -24,7 +22,7 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
   const [also, setAlso] = useState(true)
   const { place } = page
   const identity = !!page.status?.identity
-  const ends = useEnds(view.fromAccount ? undefined : { device: node, remove: true }, place.node)
+  const ends = useEnds({ device: node, remove: true }, place.node)
   useEffect(() => {
     if (!hand || !identity) return
     let live = true
@@ -37,29 +35,6 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
     }
   }, [hand, identity, node])
 
-  if (view.fromAccount)
-    return (
-      <>
-        <b>Unlink {name}?</b>
-        <p className="dp-muted">It leaves your Mousse ID, so every computer drops it. To use it again, sign in on it again.</p>
-        <div className="dp-actions end">
-          <button type="button" className="settings-btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="settings-btn danger"
-            onClick={deliberate(() => {
-              openPlusDevices(page.status?.plus)
-              onClose()
-            })}
-          >
-            <ExternalLink size={14} aria-hidden="true" /> Unlink on the website
-          </button>
-        </div>
-      </>
-    )
-
   const remove = () => {
     onClose()
     const everywhere = also && hosts.length ? { hosts: hosts.map(({ host, grant }) => ({ host, grant })) } : {}
@@ -68,12 +43,30 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
       place.node ? { method: 'deviceAccess.remove', params: { node: place.node, device: node } } : view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
     )
   }
+
+  if (view.fromAccount)
+    return (
+      <>
+        <b>Unlink {name}?</b>
+        <p className="dp-muted">It leaves your Mousse ID, so every computer drops it. To use it again, sign in on it again.</p>
+        {ends && <p>{ends}</p>}
+        <div className="dp-actions end">
+          <button type="button" className="settings-btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="settings-btn danger-fill" disabled={page.busy || ends === undefined} onClick={deliberate(remove)}>
+            Unlink
+          </button>
+        </div>
+      </>
+    )
+
   return (
     <>
       <b>Remove {name}?</b>
       <p className="dp-muted">
-        {view.online ? `It disconnects now, ${place.at} and on it.` : `It’s gone from ${place.node ? place.name : 'here'} now. It drops ${place.name} when it’s next online.`} To use it again, pair it
-        again.
+        {view.online ? `It disconnects now, ${place.at} and on it.` : `It’s gone from ${place.node ? place.name : 'here'} now. It drops ${place.name} when it’s next online.`}
+        {view.engine?.onAccount && ' It leaves your Mousse ID too, so every computer drops it.'} To use it again, pair it again.
       </p>
       {ends && <p>{ends}</p>}
       {hosts.length > 0 && (
