@@ -73,18 +73,23 @@ export type Kept = Omit<ResponderChange, 'botId'> & {
   /** It never was on yet: a new save for a bot of its name here goes on with it. */
   unfinished?: true
   enabled: boolean
+  /** Once enrolled, local settings can never authorize an answer again. */
+  enrolled?: true
   /** The last mention that is done with. Missing: mentions up to now are not answered (`prime`). */
   cursor?: string
   /** The mention being answered. */
-  pending?: { cursor: string; messageId: string; memberId: string; asks: number; reply?: string }
+  pending?: { cursor: string; messageId: string; memberId: string; asks: number; proof?: { grant: string; textDigest: string }; reply?: string }
 }
 const pending: Rule = (v) =>
-  shape(v, { cursor: count, messageId: id, memberId: id, asks: (n) => Number.isSafeInteger(n) }, { reply: (r) => typeof r === 'string' })
+  shape(v, { cursor: count, messageId: id, memberId: id, asks: (n) => Number.isSafeInteger(n) }, {
+    reply: (r) => typeof r === 'string',
+    proof: (p) => shape(p, { grant: (g) => typeof g === 'string' && !!g, textDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) })
+  })
 export const validKept = (value: unknown): value is Kept =>
   shape(
     value,
     { ...place, ...settings, opId: token, expectedRevision: count, account: owner, v: (v) => v === 1, profile: (v) => typeof v === 'string', enabled: (v) => typeof v === 'boolean', saves: (v) => Array.isArray(v) && v.length >= 1 && v.every(savedAs) },
-    { botId: id, everyone, followUp: id, unfinished: (v) => v === true, cursor: count, pending }
+    { botId: id, everyone, followUp: id, enrolled: (e) => e === true, unfinished: (v) => v === true, cursor: count, pending }
   ) && oneRule(value) && notItself(value)
 
 const strict = <T>(value: unknown, valid: boolean): T => {
