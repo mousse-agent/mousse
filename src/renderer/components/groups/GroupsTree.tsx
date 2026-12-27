@@ -7,6 +7,8 @@ import { openPendingGroup, standsFor, useGroupCreations } from '../../stores/gro
 import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { GroupDeparture } from './GroupDeparture'
+import { GroupMenu } from './GroupMenu'
+import { openInGroup } from './groupSection'
 import { UnsentGroupMessages } from './UnsentGroupMessages'
 import '../../styles/groups.css'
 
@@ -16,7 +18,7 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
   const button = (event.target as HTMLElement).closest('button')
   const branch = button?.closest('section')
   if (!button || !branch) return
-  const toggle = branch.querySelector<HTMLButtonElement>('button[aria-expanded]')
+  const toggle = branch.querySelector<HTMLButtonElement>('[data-toggle]')
   const open = toggle?.getAttribute('aria-expanded') === 'true'
   const buttons = [
     ...event.currentTarget.querySelectorAll('button:not(:disabled)')
@@ -105,47 +107,35 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
         const waiting = !unreachable && canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
         return (
           <section key={groupId} aria-label={name}>
-            <div className="group-line">
+            <div className="group-line group-head">
               <button
                 className="group-link"
+                data-toggle={bare ? undefined : ''}
+                aria-expanded={bare ? undefined : unfolded}
                 aria-label={
-                  discovered
-                    ? 'Open ' + name
-                    : 'Group info for ' +
-                      name +
-                      (unreachable ? ', not reachable right now: ' + unreachableWords(unreachable) : '') +
-                      (waiting > 0 ? ', ' + waiting + (waiting === 1 ? ' join request' : ' join requests') : '')
+                  (discovered ? 'Open ' : bare ? 'Group settings for ' : unfolded ? 'Collapse ' : 'Expand ') +
+                  name +
+                  (unreachable ? ', not reachable right now: ' + unreachableWords(unreachable) : '')
                 }
-                onClick={() => void open(groupId, undefined, discovered ? undefined : 'group')}
+                onClick={() => (bare ? void open(groupId, undefined, discovered ? undefined : 'group') : toggle(groupId))}
               >
-                <span className="group-symbol">
-                  <Hash size={16} />
-                </span>
+                {bare ? <Hash size={14} /> : <Toggle size={14} />}
                 <span className="chat-list-name">{name}</span>
                 {unreachable && <span className="group-off">{unreachableWords(unreachable)}</span>}
                 {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
-                {waiting > 0 && (
-                  <small
-                    className="group-requests-count"
-                    title="Join requests"
-                    aria-label={waiting + (waiting === 1 ? ' join request' : ' join requests')}
-                  >
-                    <User size={12} />
-                    {waiting}
-                  </small>
-                )}
               </button>
-              {!bare && (
+              {waiting > 0 && (
                 <button
-                  className="settings-icon-btn"
-                  title={unfolded ? 'Collapse' : 'Expand'}
-                  aria-label={(unfolded ? 'Collapse ' : 'Expand ') + name}
-                  aria-expanded={unfolded}
-                  onClick={() => toggle(groupId)}
+                  className="group-requests-count"
+                  title="Join requests"
+                  aria-label={waiting + (waiting === 1 ? ' join request' : ' join requests') + ' in ' + name}
+                  onClick={() => void openInGroup(groupId, 'group', 'people')}
                 >
-                  <Toggle size={15} />
+                  <User size={12} />
+                  {waiting}
                 </button>
               )}
+              {!bare && <GroupMenu group={group} waiting={waiting} />}
             </div>
             {unfolded && (
               <div className="group-branches">
@@ -192,7 +182,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                   <button
                     className="group-link"
                     disabled={!online}
-                    onClick={() => void open(groupId, undefined, 'create')}
+                    onClick={() => void openInGroup(groupId, 'create')}
                   >
                     <Plus size={14} />
                     Add channel
@@ -217,9 +207,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 aria-current={(failed && selected) || undefined}
                 onClick={show}
               >
-                <span className="group-symbol">
-                  <Hash size={16} />
-                </span>
+                <Hash size={14} />
                 <span className="chat-list-name">{name}</span>
                 {failed ? (
                   <span className="group-off">{why}</span>

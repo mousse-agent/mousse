@@ -1,6 +1,7 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
 import { LargeReplies } from './groups/largeReplies'
+import { registerResponders } from './groups/bots/registerResponders'
 import { registerGroupBotNotes, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
 import { homedir } from 'os'
 import { join } from 'path'
@@ -322,6 +323,7 @@ export class MousseMainService extends MmsProfileServices {
       async (profileId) => (await profile(profileId)).hostedGroups
     )
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
+    registerResponders(this.domains, async (profileId) => (await profile(profileId)).groupResponders, largeGroupReplies)
     registerGroupBotNotes(this.domains, async (profileId) => {
       const services = await profile(profileId)
       return { localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }
