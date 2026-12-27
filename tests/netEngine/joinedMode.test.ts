@@ -60,6 +60,22 @@ const settled = (host: Computer, joiner: Computer, both: boolean) =>
   })
 const modeOf = (on: Computer, other: Computer) => modeHere(on, rowFor(on, other)!.localId)
 
+it('keeps whose a computer is that is let in while this one is still starting', async () => {
+  const { host, joiner } = await two()
+  const lists = host.fake!.hold('grants.list')
+  const starting = host.mms.netEngine.pairing().recover()
+  // Its owner has said Allow, and whose it is; the helper has not let it in yet.
+  const answers = host.fake!.hold('approval.answer')
+  const joined = joins('a code on its screen', host, joiner, ME)
+  await eventually(() => expect(host.fake!.held('approval.answer')).toBe(1))
+  lists()
+  await starting
+  answers()
+  await joined
+  await settled(host, joiner, true)
+  expect(whoIs(host, joiner)).toMatchObject({ id: ME, level: 'full' })
+}, 60_000)
+
 describe.each(Object.keys(WAYS))('joining a computer by %s', (how) => {
   it.each([
     ['with Full', { level: 'full' }, true, { level: 'full' }],

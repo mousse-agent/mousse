@@ -26,6 +26,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
+- A device you let in right after Mousse started now keeps whose it is. Before, Mousse could forget your answer and give the device no access.
 - An automation in a thread now runs in that thread's permission mode. One that opens a new thread each time keeps a mode you can change. One that was held to a stricter mode than its thread is paused once, so you decide.
 - Settings, Speech can show another of your computers again: pick it at the top to see and change the models, voice and speed it uses itself.
 - A bot is now either private, shown only on its own computer, or shown on every device you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
@@ -703,6 +704,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
 - After you clear or reset a bot's chat, its old messages no longer stay on your other devices.
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
+- Away from home, your computers find each other through the relay in about half a second, not two.
 - Settings → Devices of another of your computers now looks as it does on that computer. With Full there it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
 - A file you download in the browser panel can now be any size. Before, anything over 50 MB was cancelled, and one whose connection dropped could stay behind half finished.
 - Text files up to 10 MB now open in Files, also from another computer. Before, the limit was 512 KB. Files over about 4 MB are for reading only, and a Markdown file over 512 KB shows as plain text.
