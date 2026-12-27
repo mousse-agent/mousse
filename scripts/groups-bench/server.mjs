@@ -33,6 +33,7 @@ export class Server {
 
   /** `host`: how the clients call it, as its certificate says. */
   async prepare(host = 'IP:127.0.0.1') {
+    this.host = host.split(':')[1]
     const openssl = (...args) => run('/usr/bin/openssl', args, { cwd: this.folder, env: plainEnv() })
     writeFileSync(this.file('leaf.ext'), `subjectAltName=${host}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n`)
     await openssl('req', '-x509', ...EC, '-keyout', 'ca.key', '-out', 'ca.pem', '-days', '2', '-subj', '/CN=groups-bench', '-addext', 'basicConstraints=critical,CA:TRUE')
@@ -57,12 +58,12 @@ export class Server {
     return { group, general, ownerId, memberId }
   }
 
-  /** What a native client needs to reach this server, in the client's own `profile.json`. */
-  provision(folder, { profileId, groups, keys = {} }) {
+  /** What a native client needs to reach this server, in the client's own `profile.json`. `port`: that of a relay before it. */
+  provision(folder, { profileId, groups, keys = {}, port = this.port }) {
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     writeFileSync(join(folder, 'ca.der'), this.ca, { mode: 0o600 })
     for (const group of Object.keys(keys)) copyFileSync(this.file(keys[group]), join(folder, group + '.key'))
-    writeFileSync(join(folder, 'profile.json'), JSON.stringify({ version: 1, profileId, address: this.address, serverKey: this.key, spki: this.spki, groups }), { mode: 0o600 })
+    writeFileSync(join(folder, 'profile.json'), JSON.stringify({ version: 1, profileId, address: `127.0.0.1:${port}`, serverKey: this.key, spki: this.spki, groups }), { mode: 0o600 })
   }
 
   /** How it is started: with its files, for the one person who may make Groups. */

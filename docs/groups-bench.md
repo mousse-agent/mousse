@@ -5,9 +5,10 @@ One command runs the real desktop app and the real Android app against one Space
 ```sh
 node scripts/groups-bench.mjs run            # a private server, both apps
 node scripts/groups-bench.mjs run --managed  # the managed server, whose address the phone app refuses
+node scripts/groups-bench.mjs run --sends    # messages and answers get lost on the way; also with --managed
 ```
 
-A run takes two to three minutes; about half of it is the emulator's start. It ends with status 0 when every check held, 1 when one failed, and 2 when nothing was tested because something is missing first.
+A run takes one to three minutes, and one with `--sends` about six. It ends with status 0 when every check held, 1 when one failed, and 2 when nothing was tested because something is missing first.
 
 ## What a run does
 
@@ -39,8 +40,42 @@ The report says how each step was seen:
 | `phone screen` | Android's accessibility tree of the screen, used with taps and typed keys |
 | `native client` | The second device's answer. No app is involved |
 | `server record` | The server's database file, opened by the bench itself. It checks each author's signature, and that the device which signed is the one that sent. Read while the server runs, while it is stopped, after its restart and at the end |
+| `relay` | Runs with `--sends` only: what a device sent and what became of it, as the relay on its way noted it |
 | `connections` | Managed runs only: the kernel's table of connections, for the programs the run started |
 | `server command line`, `bench` | Setting up, starting, stopping and faults |
+
+## When a message or its answer gets lost
+
+`run --sends` is another scenario. An app that gets no answer to a message cannot know whether the server has it. So it has to send the same message again, and the server has to take it once. The bench makes both cases happen and says which one it was:
+
+- **A lost request.** The message does not reach the server.
+- **A lost answer.** The server has the message, and the app does not hear of it.
+
+Each of the two apps gets a relay of its own on its way to the server (`scripts/groups-bench/relay.mjs`). It passes everything on until it is told to lose the requests or the answers of messages to one Group. Then it ends that one connection. To know a message from the rest it has the certificate and key of the run's own server. The apps check that certificate and the server's signatures as always, and nothing in the apps or the server is changed.
+
+There are two Groups, `Tide bench` and `Reef bench`, with the same people and devices, so whatever went to the wrong one would be let in. Each has a #general, and the first also has #plans.
+
+| Part | What happens |
+|---|---|
+| 1 | Everything works, in each place and from each device |
+| 2 | The desktop's request is lost in Tide. A second message waits behind it. Reef works meanwhile. The app tries again by itself until it gets through |
+| 3 | The answer to the desktop is lost in Reef, while Tide works. Then a further message |
+| 4 | The same two for Jo, the other way round: a lost request in Reef, a lost answer in Tide. The app waits for Retry, which is pressed once in vain and once more when the way is good. The desktop goes without an answer for half a minute in Reef, says "May not have been sent", and Mina presses Retry |
+| 5 | Restarts before it is settled: the server's with a lost request, then each app's with a lost answer and with a lost request |
+
+Which case it was is not taken from the relay's word. After every loss the server's files are read: the message must not be there after a lost request, and once after a lost answer. Then these must hold:
+
+- **Once and in order**, on both screens, on the second device and in the server's files, also what was written after it.
+- **One message.** Every try has the same ID and the same signed words. The server's files hold that ID, and give every try the same number. The desktop shows the message in one row from its first moment on, at the end with that ID.
+- **Not shown as sent when it is not.** A message without an answer must say so on the device that wrote it: with the clock, or "May not have been sent".
+- **In its place.** Each message names its Group. Every channel's whole content is read on both apps and in the server's files, where also the device's key must be the one it has in that Group.
+
+`lostSends` in the report has every try of each message that was lost, with its ID and the server's number. With `--managed`, Jo's part is again a native client's. It does not try again by itself: the bench asks it to, with the ID of the first try. That shows the server and the client library, not an app.
+
+A run also ends with remarks: what an app did that breaks none of these rules and that one should know. At the pinned commits these are:
+
+- **A message of one's own can be on the screen twice while its answer is lost**: as delivered, and as "May not have been sent". The phone shows this once the channel is opened again, the desktop once it has given up after 30 seconds. Retry makes it one again.
+- **A message that did not reach the server is gone when the app closes.** Both apps keep it in memory alone. The desktop asks before its window closes; the phone cannot when Android ends it.
 
 ## On the managed server
 
@@ -116,6 +151,12 @@ A bench that cannot fail proves nothing. Three faults break something real, and 
 - `run --fault lost-history`, with or without `--managed`: the server comes back with the files it had before the first message. The server's record has to give it away.
 - `run --managed --fault old-passes`: when the server starts again, Plus still gives passes for its earlier start. The server has to refuse them, so the desktop app must not get back in.
 
+With `--sends` there are three others, each with or without `--managed`:
+
+- `run --sends --fault never-mended`: the desktop's messages go on being lost when the bench takes the way for mended. The desktop's screen has to give it away.
+- `run --sends --fault sent-twice`: words whose answer was lost are sent again as a new message, as an app would that does not keep the ID. Mina's second device sends them. The server's record has to give it away.
+- `run --sends --fault other-group`: the words of a message for Tide are also written in Reef, by the second device. The desktop's screen has to give it away.
+
 If no check notices the fault, the run fails and says that.
 
 ## What it leaves alone
@@ -141,4 +182,5 @@ If the bench itself is killed (`kill -9`), the server, the app with its service,
 - The second device proves the server and the client library, not what an app shows.
 - Debug and unpackaged builds, one emulator, one computer. Nothing here says how it behaves on a real phone or network, on iOS, macOS or Windows, or how fast it is.
 - **The phone app's messages on the managed server** ([why](#why-the-phone-app-stops-there)), and Mousse Plus itself ([what the stand-in is not](#what-the-stand-in-is-not)).
-- An interrupted send, a lost answer, several Groups at once and load are the next steps of [#4262](https://github.com/mousse-agent/mousse/issues/4262).
+- Lost messages are lost at once, with their connection. One that hangs until the app's time is up is not tried, and neither is a loss in anything but sending: making a Group, joining, reading.
+- Load is the next step of [#4262](https://github.com/mousse-agent/mousse/issues/4262).

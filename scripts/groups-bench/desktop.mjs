@@ -10,7 +10,8 @@ const ENTRY = 'scripts/groups-bench/desktop-main.mjs'
 
 // What the open chat shows, read from the page. Only rows a person can see count. A row names its sender when it starts
 // a run of theirs; `sender` is carried over the rest of the run, as a reader does. `waiting`: it shows the clock of a
-// message on its way, or that it was not sent.
+// message on its way, or that it was not sent, which `says` has in the app's words. `id` is the message's ID as the app
+// knows it, and `row` the app's own name for the row, which has to stay the same while the message is on its way.
 const TRANSCRIPT = `(() => {
   const log = document.querySelector('[role="log"].group-transcript')
   if (!log || log.getAttribute('aria-busy') === 'true') return null
@@ -21,7 +22,7 @@ const TRANSCRIPT = `(() => {
     sender = own ? 'You' : (row.querySelector('.bot-from-name strong')?.textContent ?? (sender === 'You' ? undefined : sender))
     const words = row.querySelector('.group-message-text')
     const at = words.getBoundingClientRect()
-    return { sender: sender ?? 'nobody named', text: words.innerText, waiting: !!row.querySelector('[aria-label="Sending"], [role="alert"]'),
+    return { id: row.dataset.messageId, row: row.dataset.row, says: row.querySelector('[role="alert"]')?.innerText.split(' ·')[0], sender: sender ?? 'nobody named', text: words.innerText, waiting: !!row.querySelector('[aria-label="Sending"], [role="alert"]'),
       visible: words.checkVisibility() && at.height > 0 && at.top >= box.top - 1 && at.bottom <= box.bottom + 1 }
   })
 })()`
@@ -142,10 +143,10 @@ export class Desktop {
     return result.value
   }
 
-  /** Clicks the control with that name, once it is drawn, still and not covered by anything. */
-  async click(label, ms = 20_000) {
+  /** Clicks the control with that name, `inside` what this selector names, once it is drawn, still and not covered by anything. */
+  async click(label, ms = 20_000, inside = 'body') {
     const spot = `(() => {
-      const named = [...document.querySelectorAll('button,a,textarea,[role="tab"],[role="button"]')].filter((x) => (x.getAttribute('aria-label') ?? x.textContent.trim()) === ${JSON.stringify(label)} && x.checkVisibility())
+      const named = [...document.querySelectorAll(${JSON.stringify(inside)})].flatMap((place) => [...place.querySelectorAll('button,a,textarea,[role="tab"],[role="button"]')]).filter((x) => (x.getAttribute('aria-label') ?? x.textContent.trim()) === ${JSON.stringify(label)} && x.checkVisibility())
       const it = named.at(-1)
       if (!it || it.disabled) return null
       const r = it.getBoundingClientRect(), x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2)
@@ -206,8 +207,20 @@ export class Desktop {
   async openChannel(group, channel) {
     await until(`${group} is listed on the desktop`, 30_000, async () => ((await this.has('Expand ' + group)) || (await this.has('Collapse ' + group))) || undefined)
     if (await this.has('Expand ' + group)) await this.click('Expand ' + group)
-    await this.click('Open #' + channel)
-    await until('the channel opens on the desktop', 20_000, async () => (await this.transcript()) ?? undefined)
+    // Every Group has a #general, so its own part of the list says which one is meant.
+    await this.click('Open #' + channel, 20_000, `.groups-tree section[aria-label=${JSON.stringify(group)}]`)
+    await until('the channel opens on the desktop', 20_000, async () => (await this.shows(group, channel)) && ((await this.transcript()) ?? undefined))
+  }
+
+  /** Whether the chat that is open names this Group and channel above its messages. */
+  async shows(group, channel) {
+    const names = await this.js(`[...document.querySelectorAll('.group-conversation .chat-conversation-header > div:not(.group-header-actions) button')].map((x) => x.textContent)`)
+    return (names[0] === '#' + channel && names[1] === group) || undefined
+  }
+
+  /** Asks again to send the message with these words, which the app says was not sent. */
+  retry(row) {
+    return this.click('Retry', 10_000, `article[data-row=${JSON.stringify(row)}]`)
   }
 
   /**
@@ -221,18 +234,20 @@ export class Desktop {
   }
 
   /**
-   * Makes a Group on Mousse's own server through the app's dialogs, signing in on the way: `approve` is what the person
-   * does on the website with the code of this app's sign-in. Gives the invite link that the app then shows.
+   * Makes a Group on Mousse's own server through the app's dialogs. The first time it signs in on the way: `approve` is
+   * what the person does on the website with the code of this app's sign-in. Gives the invite link that the app then shows.
    */
   async makeHostedGroup(name, approve) {
     await this.click('Create or Join')
     // The dialog opens on its other side.
     await this.click('Create a Group')
-    await this.click('Turn on networking')
+    if (approve) await this.click('Turn on networking')
     await this.fill('Group name', name)
     await this.click('Create Group')
-    await this.click('Continue in browser')
-    await approve(await this.signInCode())
+    if (approve) {
+      await this.click('Continue in browser')
+      await approve(await this.signInCode())
+    }
     const link = await until('the desktop shows an invite link', 60_000, async () => (await this.field('Invite link')) || undefined)
     await this.click('Done')
     return link
@@ -271,10 +286,10 @@ export class Desktop {
     writeFileSync(path, Buffer.from(data, 'base64'))
   }
 
-  /** The app first, which would miss its service. */
-  async stop() {
+  /** The app first, which would miss its service. `ms`: how long its window may take, which can ask before it closes. */
+  async stop(ms = 10_000) {
     try {
-      await this.app?.stop(10_000)
+      await this.app?.stop(ms)
     } finally {
       await this.service?.stop(10_000)
     }

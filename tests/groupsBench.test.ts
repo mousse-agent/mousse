@@ -6,20 +6,24 @@
 import { spawnSync } from 'node:child_process'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createSecureServer } from 'node:https'
 import { createServer, type AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import WebSocket, { WebSocketServer } from 'ws'
 import { cargo, disagreeing, withBuilds } from '../scripts/groups-bench/builds.mjs'
 import { decodeCbor, encodeCbor, signedBy, signRecord } from '../scripts/groups-bench/cbor.mjs'
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { NativeDevice } from '../scripts/groups-bench/device.mjs'
 import { cancellable, connected, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
-import { namesCut, Phone, readChat, readScreen } from '../scripts/groups-bench/phone.mjs'
+import { inGroup, namesCut, Phone, readChat, readScreen, readWhole } from '../scripts/groups-bench/phone.mjs'
 import { makeIssuer, Plus, signPass } from '../scripts/groups-bench/plus.mjs'
 import { differences, readRecord } from '../scripts/groups-bench/record.mjs'
+import { Relay } from '../scripts/groups-bench/relay.mjs'
 import { checkPaths, pathsOf, redact } from '../scripts/groups-bench/run.mjs'
+import { lostSends, wrongIn, wrongInRecord } from '../scripts/groups-bench/sends.mjs'
 import { Server } from '../scripts/groups-bench/server.mjs'
 import { outcome, session } from '../scripts/groups-bench/session.mjs'
 
@@ -105,9 +109,15 @@ describe("the server's files", () => {
 
   it('give each message with its sender and device, in the order the server numbered them', () => {
     expect(readRecord(data, GROUP, CHANNEL)).toEqual([
-      { seq: 1, text: 'one', sender: 'Mina', device: LAPTOP },
-      { seq: 2, text: 'two', sender: 'Mina', device: TABLET }
+      { seq: 1, id: rows[0].id, text: 'one', sender: 'Mina', device: LAPTOP },
+      { seq: 2, id: rows[1].id, text: 'two', sender: 'Mina', device: TABLET }
     ])
+  })
+
+  it('are refused when a message is in a channel that nobody wrote in', () => {
+    expect(readRecord(data, GROUP, CHANNEL, [CHANNEL])).toHaveLength(2)
+    db.prepare('UPDATE messages SET channel = ? WHERE seq = 2').run(bytes('ab'.repeat(16)))
+    expect(() => readRecord(data, GROUP, CHANNEL, [CHANNEL])).toThrow('in a channel that nobody wrote in')
   })
 
   it.each([
@@ -143,6 +153,171 @@ describe("the phone's screen", () => {
   it('does not count a message that is not sent as delivered', () => {
     const rows = chat('Select message', 'Mina', 'one', 'You:', 'two', 'Not sent ·')
     expect(differences([{ text: 'one', sender: 'Mina' }, { text: 'two', sender: 'You' }], rows ?? [])).not.toEqual([])
+  })
+
+  // As Android 15 gave them for a message without an answer.
+  const whole = (...names: string[]) => readWhole(readScreen([node('widget.ListView', 'Messages'), ...names.map((name) => node('widget.TextView', name)), node('widget.Button', 'Emoji'), node('widget.EditText', ''), node('widget.Button', 'Send')].join('')))
+  const unsure = ['You:', 'two', 'May not have been sent', ' · ', 'Retry', ' · ', 'Remove']
+  const one = { sender: 'Mina', text: 'one' }
+  const two = { sender: 'You', text: 'two' }
+  it.each<[string, string[], object[]]>([
+    ['a message without an answer', ['Select message', 'Mina', 'one', ...unsure], [one, { ...two, waiting: true, says: 'May not have been sent' }]],
+    ['one in an empty chat', unsure, [{ ...two, waiting: true, says: 'May not have been sent' }]],
+    ['one on its way', ['Select message', 'Mina', 'one', 'You:', 'two'], [one, { ...two, waiting: true, says: undefined }]],
+    ['one that is there as delivered too', ['Select message', 'You:', 'two', ...unsure], [two, { ...two, waiting: true, says: 'May not have been sent' }]],
+    ['only delivered ones', ['Select message', 'Mina', 'one', 'Select message', 'You:', 'two'], [one, two]]
+  ])('tells %s apart', (_, names, rows) => {
+    expect(whole(...names)).toEqual(rows)
+  })
+
+  it('finds a channel in the Group that is meant', () => {
+    const at = (kind: string, name: string, y: number) => `<node class="android.widget.${kind}" text="${name}" enabled="true" bounds="[0,${y}][10,${y + 2}]">`
+    const list = readScreen(['Group info for Tide bench', 'Collapse Tide bench', 'Open #general', 'Open #plans', 'Group info for Reef bench', 'Open #general'].map((name, row) => at('Button', name, row * 10)).join(''))
+    expect(inGroup(list, 'Tide bench', 'Open #general')?.y).toBe(21)
+    expect(inGroup(list, 'Reef bench', 'Open #general')?.y).toBe(51)
+    expect(inGroup(list, 'Reef bench', 'Open #plans')).toBeUndefined()
+    expect(inGroup(list, 'Reef', 'Open #general')).toBeUndefined()
+  })
+})
+
+describe('interrupted sends', () => {
+  const HERE = 'aa'.repeat(16)
+  const THERE = 'bb'.repeat(16)
+
+  describe('what a place holds', () => {
+    const [laptop, phone] = [{}, {}]
+    const message = (text: string, seat: object, state: { recorded?: boolean; confirmed?: boolean } = {}) => ({ text, seat, sender: seat === laptop ? 'Mina' : 'Jo', recorded: true, confirmed: true, ...state })
+    const row = (text: string, more = {}) => ({ text, sender: 'Mina', ...more })
+    const waiting = { waiting: true }
+    const elsewhere = { called: 'Reef bench #general', messages: [message('for Reef', laptop)] }
+    /** `one` arrived. `two` did not reach the server, or it did and nobody told the laptop. */
+    const wrong = (state: { recorded: boolean }, rows: object[], here = laptop) => {
+      const place = { called: 'Tide bench #general', messages: [message('one', laptop), message('two', laptop, { ...state, confirmed: false })] }
+      return wrongIn(place, [place, elsewhere], (sent: { seat: object }) => sent.seat === here, rows)
+    }
+
+    it.each<[string, { recorded: boolean }, object[], object?]>([
+      ['a lost request as waiting', { recorded: false }, [row('one'), row('two', waiting)]],
+      ['a lost request nowhere else', { recorded: false }, [row('one')], phone],
+      ['a lost answer as waiting', { recorded: true }, [row('one'), row('two', waiting)]],
+      ['a lost answer as delivered beside it', { recorded: true }, [row('one'), row('two'), row('two', waiting)]],
+      ['a lost answer as delivered elsewhere', { recorded: true }, [row('one'), row('two')], phone]
+    ])('takes %s', (_, state, rows, here) => {
+      expect(wrong(state, rows, here)).toEqual([])
+    })
+
+    it.each<[string, { recorded: boolean }, object[], string, object?]>([
+      ['shown as sent when it is not', { recorded: false }, [row('one'), row('two')], '"two" is shown as sent, and the server does not have it'],
+      ['gone from the device that wrote it', { recorded: false }, [row('one')], 'not confirmed yet: missing: "two"'],
+      ['waiting twice', { recorded: true }, [row('one'), row('two', waiting), row('two', waiting)], 'not confirmed yet: 2 times: "two"'],
+      ['delivered twice', { recorded: true }, [row('one'), row('two'), row('two'), row('two', waiting)], '2 times: "two"'],
+      ['missing elsewhere', { recorded: true }, [row('one')], 'missing: "two"', phone],
+      ['waiting though it was confirmed', { recorded: false }, [row('one', waiting), row('two', waiting)], 'not confirmed yet: not sent in this run: "one"'],
+      ['from another Group', { recorded: true }, [row('one'), row('for Reef'), row('two', waiting)], '"for Reef" belongs in Reef bench #general'],
+      ['out of sight', { recorded: true }, [row('one', { visible: false }), row('two', waiting)], '"one" is out of sight']
+    ])('sees a message %s', (_, state, rows, problem, here) => {
+      expect(wrong(state, rows, here).join('\n')).toContain(problem)
+    })
+
+    it.each<[string, object[], string]>([
+      ['one that never reached it', [row('one', { id: 'a' }), row('two', { id: 'b' })], 'not sent in this run: "two"'],
+      ['one with another ID than it was sent with', [row('one', { id: 'x' })], '"one" has another ID than when it was sent'],
+      ['one of another Group', [row('one', { id: 'a' }), row('for Reef', { id: 'c' })], '"for Reef" belongs in Reef bench #general']
+    ])("sees in the server's files %s", (_, rows, problem) => {
+      const place = { called: 'Tide bench #general', messages: [message('one', laptop), message('two', laptop, { recorded: false, confirmed: false })] }
+      const sends = [{ text: 'one', id: 'a' }, { text: 'two', id: 'b' }]
+      expect(wrongInRecord(place, [place, elsewhere], [row('one', { id: 'a' })], sends)).toEqual([])
+      expect(wrongInRecord(place, [place, elsewhere], rows, sends).join('\n')).toContain(problem)
+    })
+  })
+
+  describe.runIf(onLinux)('the relay', () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    const author = publicKey.export({ type: 'spki', format: 'der' }).subarray(-65)
+    const map = (fields: Record<number, unknown>) => new Map(Object.entries(fields).map(([key, value]) => [Number(key), value]))
+    const frame = (kind: string, id: Buffer, body: Buffer) => encodeCbor(map({ 1: 1, 2: kind, 3: id, 5: body }))
+    const signed = (text: string, group: string) => signRecord(map({ 1: 'mousse-spaces-message-v1', 3: Buffer.from(group, 'hex'), 4: randomBytes(16), 5: randomBytes(16), 6: randomBytes(16), 7: author, 10: text }), privateKey)
+
+    /** A made-up server with real TLS that numbers what it takes, a relay before it, and a device that sends through that. */
+    async function way() {
+      const folder = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+      onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+      const binary = join(folder, 'keygen')
+      writeFileSync(binary, '#!/bin/sh\necho 04\n', { mode: 0o700 })
+      const server = new Server({ binary, folder, log: () => {} })
+      await server.prepare()
+      const read = (name: string) => readFileSync(server.file(name))
+      const taken: Buffer[] = []
+      const http = createSecureServer({ cert: read('leaf.pem'), key: read('leaf.key') }).listen(server.port, '127.0.0.1')
+      const sockets = new WebSocketServer({ server: http }).on('connection', (socket) =>
+        socket.on('message', (data: Buffer) => {
+          const asked = decodeCbor(data)
+          const message = decodeCbor(asked.get(5)).get(1)
+          if (!taken.some((one) => one.equals(message))) taken.push(message)
+          socket.send(frame('ok', asked.get(3), encodeCbor(map({ 2: 1 + taken.findIndex((one) => one.equals(message)) }))))
+        }))
+      const relay = new Relay({ device: 'laptop', server })
+      await relay.start()
+      const leave = () => {
+        for (const socket of sockets.clients) socket.terminate()
+        http.close()
+      }
+      onTestFinished(async () => {
+        await relay.stop().catch(() => {})
+        leave()
+      })
+      /** Gives the number the server answered with, or `cut` when the connection ended without an answer. */
+      const send = (message: Buffer, kind = 'send') =>
+        new Promise<number | 'cut'>((done) => {
+          const socket = new WebSocket(`wss://127.0.0.1:${relay.port}/`, ['spaces'], { ca: read('ca.pem') })
+          socket.on('error', () => {}).once('close', () => done('cut'))
+          socket.once('open', () => socket.send(kind === 'send' ? frame(kind, randomBytes(16), encodeCbor(map({ 1: message }))) : message))
+          socket.once('message', (data: Buffer) => {
+            done(decodeCbor(decodeCbor(data).get(5)).get(2))
+            socket.close()
+          })
+        })
+      return { relay, send, leave, texts: () => taken.map((message) => decodeCbor(decodeCbor(message).get(1)).get(10)) }
+    }
+
+    it('loses a message before the server, or the answer after it, and only in that Group', async () => {
+      const { relay, send, texts } = await way()
+      const [first, second, other] = [signed('first', HERE), signed('second', HERE), signed('other', THERE)]
+
+      relay.lose('request', HERE)
+      expect(await send(first)).toBe('cut')
+      expect(texts()).toEqual([])
+      expect(await send(other)).toBe(1)
+      relay.mend()
+      expect(await send(first)).toBe(2)
+
+      relay.lose('answer', HERE)
+      expect(await send(second)).toBe('cut')
+      expect(texts()).toEqual(['other', 'first', 'second'])
+      relay.mend()
+      expect(await send(second)).toBe(3)
+      expect(texts()).toHaveLength(3)
+
+      const [{ id: one }] = relay.of('first')
+      const [{ id: two }] = relay.of('second')
+      expect(lostSends({ laptop: relay })).toEqual([
+        { text: 'first', device: 'laptop', ids: [one], tries: [{ lost: 'request', seq: null }, { lost: null, seq: 2 }] },
+        { text: 'second', device: 'laptop', ids: [two], tries: [{ lost: 'answer', seq: 3 }, { lost: null, seq: 3 }] }
+      ])
+    })
+
+    it('has no connection for a device while the server is away', async () => {
+      const { relay, send, leave } = await way()
+      leave()
+      expect(await send(signed('first', HERE))).toBe('cut')
+      expect(relay.sends).toEqual([])
+    })
+
+    it('fails the run when something passes that it cannot read', async () => {
+      const { relay, send } = await way()
+      expect(await send(Buffer.from('not a frame'), 'anything')).toBe('cut')
+      await expect(relay.stop()).rejects.toThrow('the relay of laptop met something it does not know')
+    })
   })
 })
 
@@ -696,6 +871,8 @@ describe('the command line', () => {
     [['run', '--fault', 'lost-history '], '--fault takes phone-cut-off or lost-history on a private server'],
     [['run', '--fault', 'old-passes'], '--fault takes phone-cut-off or lost-history on a private server'],
     [['run', '--managed', '--fault', 'phone-cut-off'], '--fault takes lost-history or old-passes on a managed server'],
+    [['run', '--sends', '--fault', 'lost-history'], '--fault takes never-mended or sent-twice or other-group on a private server with --sends'],
+    [['run', '--fault', 'sent-twice'], '--fault takes phone-cut-off or lost-history on a private server'],
     [['prepare', '--only', 'constructor'], '--only takes desktop, server, phone, keys, managed']
   ])('refuses %j', (args, problem) => {
     const { status, stderr } = bench(...args)

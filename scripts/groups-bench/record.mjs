@@ -1,6 +1,7 @@
 // What the server holds, read from its database file without the server or any client: the rows of the channel, each
 // message decoded from the bytes its author signed and checked against that author's key.
 import { createHash } from 'node:crypto'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { decodeCbor, signedBy } from './cbor.mjs'
@@ -38,12 +39,29 @@ export function readGeneral(data, group) {
   }
 }
 
-/** The channel's messages in the server's order: `{ seq, text, sender, device }`, the device by its public key. */
-export function readRecord(data, group, channel) {
+/** The IDs of all its channels by name. */
+export function readChannels(data, group) {
+  const db = open(data, group)
+  try {
+    return Object.fromEntries(db.prepare('SELECT name, hex(id) AS id FROM channels').all().map(({ name, id }) => [name, id.toLowerCase()]))
+  } finally {
+    db.close()
+  }
+}
+
+/** Every Group that has files on the server. */
+export const readGroups = (data) => readdirSync(join(data, 'spaces')).filter((name) => /^[0-9a-f]{32}$/.test(name)).sort()
+
+/**
+ * The channel's messages in the server's order: `{ seq, id, text, sender, device }`, the device by its public key. A
+ * message in a channel that is not among `channels`, those the bench knows, is refused.
+ */
+export function readRecord(data, group, channel, channels) {
   const db = open(data, group)
   try {
     const names = new Map(db.prepare('SELECT hex(id) AS id, display FROM members').all().map((row) => [row.id.toLowerCase(), row.display]))
     const owners = new Map(db.prepare('SELECT hex(pub) AS pub, hex(member_id) AS member FROM devices WHERE NOT revoked').all().map((row) => [row.pub.toLowerCase(), row.member.toLowerCase()]))
+    if (channels) for (const { id } of db.prepare('SELECT DISTINCT hex(channel) AS id FROM messages').all()) if (!channels.includes(id.toLowerCase())) throw new Error('a message is in a channel that nobody wrote in')
     const rows = db.prepare('SELECT seq, hex(id) AS id, hex(member) AS member, hex(author) AS author, hex(digest) AS digest, signed FROM messages WHERE hex(channel) = ? ORDER BY seq').all(channel.toUpperCase())
     return rows.map((row) => {
       const message = openMessage(Buffer.from(row.signed))
@@ -51,7 +69,7 @@ export function readRecord(data, group, channel) {
       for (const [column, value] of Object.entries(same)) if (row[column].toLowerCase() !== value) throw new Error(`message ${row.seq} is stored under another ${column} than its author signed`)
       if (message.group !== group || message.channel !== channel) throw new Error(`message ${row.seq} was signed for another channel`)
       if (owners.get(message.device) !== message.member) throw new Error(`message ${row.seq} was signed by a device its sender does not have`)
-      return { seq: row.seq, text: message.text, sender: names.get(message.member), device: message.device }
+      return { seq: row.seq, id: message.id, text: message.text, sender: names.get(message.member), device: message.device }
     })
   } finally {
     db.close()

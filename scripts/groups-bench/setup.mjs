@@ -2,9 +2,9 @@
 // Group and Mina's second device is too. Each gives who sits where, for scenario.mjs.
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
-import { addDevice, askToJoin, findHosted, NativeDevice, NativeSeat } from './device.mjs'
+import { addDevice, askToJoin, findHosted, makeChannel, NativeDevice, NativeSeat } from './device.mjs'
 import { connected, Failed, until } from './lib.mjs'
-import { readGeneral } from './record.mjs'
+import { readChannels, readGeneral } from './record.mjs'
 import { GROUP } from './scenario.mjs'
 
 /**
@@ -14,6 +14,17 @@ import { GROUP } from './scenario.mjs'
 const REFUSED = 'invalid_request'
 
 const profileId = () => randomBytes(16).toString('hex')
+
+/**
+ * The second Group and the further channel of a run with interrupted sends (sends.mjs). They have the same two people and
+ * devices as the first Group, so whatever ends up in the wrong place would be let in there.
+ */
+export const OTHER = 'Reef bench'
+export const SIDE = 'plans'
+/** The relays between the devices and the server, which such a run also has. */
+const startWays = async (ways = {}) => {
+  for (const way of Object.values(ways)) await way.start()
+}
 
 /** Both at once, as each is slow. When one fails, the other has settled before the failure goes on. */
 async function together(...starts) {
@@ -26,24 +37,30 @@ async function together(...starts) {
  * loopback. `up`: what the run started, which it takes down again.
  */
 export async function privateGroup({ up, step, needs, place, fault, started }) {
-  const { server, desktop, phone } = up
-  let minaFolder, group
-  const devices = {}
-  await step('The server gets its keys and certificate', 'bench', () => server.prepare())
+  const { server, desktop, phone, ways } = up
+  let minaFolder
+  // Every device has a key of its own in each Group.
+  const groups = (ways ? [GROUP, OTHER] : [GROUP]).map((name, at) => ({ name, alias: `groups-bench-${at}`, ownerKey: `mina-${at}.key`, devices: {} }))
+  await step('The server gets its keys and certificate', 'bench', async () => {
+    await server.prepare()
+    await startWays(ways)
+  })
   await together(
     step('The desktop app makes its profile', 'bench', async () => void (minaFolder = await desktop.makeProfile())),
     step('An emulator of its own starts, with the phone app', 'bench', async () => {
       await phone.start()
       started()
       await phone.install(needs.phone)
-      devices.phone = await phone.makeKey(needs.keys)
+      for (const { alias, devices } of groups) devices.phone = await phone.makeKey(needs.keys, alias)
     })
   )
-  await step('Mina makes the Group and lets Jo in', 'server command line', async () => {
-    devices.desktop = await server.keygen('mina.key')
-    group = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: devices.phone })
-    server.provision(minaFolder, { profileId: profileId(), groups: [group.group], keys: { [group.group]: 'mina.key' } })
-    await phone.provision({ server, profileId: profileId(), group: group.group, publicKey: devices.phone })
+  await step(`Mina makes ${ways ? 'two Groups' : 'the Group'} and lets Jo in`, 'server command line', async () => {
+    for (const one of groups) {
+      one.devices.desktop = await server.keygen(one.ownerKey)
+      Object.assign(one, await server.makeGroup({ name: one.name, owner: 'Mina', ownerKey: one.ownerKey, member: 'Jo', memberPublicKey: one.devices.phone }))
+    }
+    server.provision(minaFolder, { profileId: profileId(), groups: groups.map(({ group }) => group), keys: Object.fromEntries(groups.map(({ group, ownerKey }) => [group, ownerKey])), port: ways?.desktop.port })
+    await phone.provision({ server, port: ways?.jo.port, profileId: profileId(), enrollments: groups.map(({ group, alias, devices }) => ({ group, alias, publicKey: devices.phone })) })
     server.provision(place('tablet'), { profileId: profileId(), groups: [] })
     await server.start()
   })
@@ -51,13 +68,15 @@ export async function privateGroup({ up, step, needs, place, fault, started }) {
     const first = new NativeDevice({ binary: needs.client, folder: minaFolder })
     try {
       up.tablet = new NativeDevice({ binary: needs.client, folder: place('tablet') })
-      await addDevice({ approver: first, added: up.tablet })
+      for (const { name } of groups) await addDevice({ approver: first, added: up.tablet, group: name })
+      if (ways) await makeChannel(first, { group: GROUP, channel: SIDE })
     } finally {
       // The desktop app opens this folder next, and only one client may have it.
       await first.stop()
     }
-    devices['second device'] = server.devicesOf(group).find((key) => !Object.values(devices).includes(key))
+    for (const one of groups) one.devices['second device'] = server.devicesOf(one).find((key) => !Object.values(one.devices).includes(key))
   })
+  const [group] = groups
   if (fault === 'lost-history') {
     await server.stop()
     server.keepCopy()
@@ -67,7 +86,7 @@ export async function privateGroup({ up, step, needs, place, fault, started }) {
     await desktop.start()
     await desktop.enter()
   })
-  return { group, jo: phone, devices }
+  return { group, jo: phone, devices: group.devices, groups: groups.map((one) => ({ ...one, channels: readChannels(server.data, one.group) })) }
 }
 
 /**
@@ -77,18 +96,21 @@ export async function privateGroup({ up, step, needs, place, fault, started }) {
  * `connections`: gets which programs were connected to the server.
  */
 export async function managedGroup({ up, step, needs, place, fault, started, connections }) {
-  const { server, plus, desktop, phone } = up
+  const { server, plus, desktop, phone, ways } = up
   const devices = {}
-  const newDevice = () => {
+  const newIn = (group, devices) => {
     const known = Object.values(devices)
     const added = server.devicesOf(group).filter((key) => !known.includes(key))
     if (added.length !== 1) throw new Failed(`the server has ${added.length} new devices in the Group, not 1`)
     return added[0]
   }
+  const newDevice = () => newIn(group, devices)
   let minaFolder, group, link
   await step('The managed server starts, with the Plus stand-in as its parent', 'bench', async () => {
     await server.prepare(plus.issuer.public)
     await plus.start(server)
+    await startWays(ways)
+    if (ways) plus.ports = new Map([['desktop app', ways.desktop.port], ["Jo's native client", ways.jo.port]])
     await server.start()
   })
   await together(
@@ -124,7 +146,7 @@ export async function managedGroup({ up, step, needs, place, fault, started, con
   }
   const jo = client('Jo', "Jo's native client", 'jo')
   up.jo = new NativeSeat(jo.options)
-  let asked
+  let asked, tablet
   await step("Jo's native client asks to join with the invite link", 'native client', async () => {
     up.jo.openApp()
     asked = await askToJoin(up.jo.client, { link, name: 'Jo' })
@@ -136,7 +158,7 @@ export async function managedGroup({ up, step, needs, place, fault, started, con
     devices[up.jo.device] = newDevice()
   })
   await step("Mina's second device finds the Group and is let in at once", 'native client', async () => {
-    const tablet = client('Mina', "Mina's second device", 'tablet')
+    tablet = client('Mina', "Mina's second device", 'tablet')
     up.tablet = new NativeDevice(tablet.options)
     await findHosted(up.tablet, (await plus.list(tablet.endpoint, new Map())).get(1))
     devices['second device'] = newDevice()
@@ -172,7 +194,7 @@ export async function managedGroup({ up, step, needs, place, fault, started, con
 
   await step('At this moment the desktop app is connected to the managed server, and the phone app is not', 'connections', () => {
     // The desktop app's are of its service and what that started. All of the phone's come out of the run's own adb.
-    connections['desktop app'] = connected(desktop.service.child.pid, server.port)
+    connections['desktop app'] = connected(desktop.service.child.pid, ways?.desktop.port ?? server.port)
     connections['phone app'] = connected(phone.server.child.pid, server.port)
     if (!connections['desktop app'].includes('mousse-spaces-client')) throw new Failed('the desktop app has no connection to the managed server')
     if (connections['phone app'].length) throw new Failed('the phone app is connected to the managed server')
@@ -184,5 +206,25 @@ export async function managedGroup({ up, step, needs, place, fault, started, con
     await server.start()
     await until('the desktop is connected again before the fault', 60_000, async () => (plus.passes.some(({ to, boot }) => to === 'desktop app' && boot === server.boot.toString('hex')) && !(await desktop.reconnecting())) || undefined)
   }
-  return { group, jo: up.jo, devices }
+  const groups = [{ name: GROUP, ...group, devices }]
+  if (ways) {
+    const other = { name: OTHER, devices: {} }
+    groups.push(other)
+    await step('Mina makes a second Group in the app and lets Jo in', 'desktop screen', async () => {
+      const link = await desktop.makeHostedGroup(OTHER)
+      other.group = (await plus.group([group.group])).id.toString('hex')
+      other.devices.desktop = newIn(other, other.devices)
+      const asked = await askToJoin(up.jo.client, { link, name: 'Jo' })
+      await desktop.letIn('Jo', asked.comparison)
+      await asked.finish()
+      await up.jo.openChannel('general', OTHER)
+      other.devices[up.jo.device] = newIn(other, other.devices)
+    })
+    await step("Mina's second device finds that Group too, and makes a channel in the first", 'native client', async () => {
+      await findHosted(up.tablet, (await plus.list(tablet.endpoint, new Map())).get(1))
+      other.devices['second device'] = newIn(other, other.devices)
+      await makeChannel(up.tablet, { group: GROUP, channel: SIDE })
+    })
+  }
+  return { group, jo: up.jo, devices, groups: groups.map((one) => ({ ...one, channels: readChannels(server.data, one.group) })) }
 }
