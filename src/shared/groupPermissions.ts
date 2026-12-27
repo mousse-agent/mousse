@@ -193,11 +193,15 @@ export type ApprovalCard = Channel & {
   /** What changed since the card before it, which was void. */
   changed?: ('readers' | 'question' | 'text' | 'rights' | 'source')[]
   expires: number
+  /** `sent` and `today`: the message it became, under which it can be ended. */
+  sentAs?: string
   /** `today`: until when it may be repeated. Fixed when it was allowed. */
   until?: number
   /** Whether the bot may repeat it: only when the asker may ask for private answers. */
   canToday: boolean
 }
+/** Waiting for this person as a bot's owner, outside any card: somebody would come in through a role or an office. */
+export type PendingAgreement = Group & RightAgreement & { botId: string; expectedVersion: number }
 export type ApprovalDecision = 'once' | 'today' | 'reject'
 
 /** What a restricted read, action or refusal leaves behind. It has no content. */
@@ -214,8 +218,11 @@ export type GroupPermissionCalls = {
   /** What works in this Group now, for this person. Anything missing or not proven is absent, and is then not offered. */
   'groups.features': [Group, { methods: GroupPermissionMethod[] }]
 
-  /** Of a channel, or of a private conversation in it. */
-  'groups.audience': [Channel & { conversationId?: string }, GroupAudience]
+  /**
+   * Of a channel, or of a private conversation in it. `proposed`: who would read this channel (or, with `new`, a new
+   * one) with these people and bots in it, so a dialog can say so before anything is saved.
+   */
+  'groups.audience': [Channel & { conversationId?: string; proposed?: PrivateWith & { new?: true } }, GroupAudience]
 
   /** Who would read a private conversation with these, before a word of it is written. */
   'groups.private.preview': [Channel & PrivateWith & { under?: string }, GroupAudience]
@@ -245,7 +252,7 @@ export type GroupPermissionCalls = {
   'groups.personal.list': [Group, { bots: JoinableBot[]; template: Omit<BotRights, 'botId' | 'version'> }]
   'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId'> & { mousseBotId: string; opId: string }, { botId: string }]
 
-  'groups.approvals.list': [Record<string, never>, { cards: ApprovalCard[] }]
+  'groups.approvals.list': [Record<string, never>, { cards: ApprovalCard[]; agreements: PendingAgreement[] }]
   'groups.approvals.decide': [{ approvalId: string; opId: string; digest: string; decision: ApprovalDecision }, ApprovalCard]
   /** Other words or fewer readers: the card before it is void, and this one has a digest of its own. */
   'groups.approvals.revise': [{ approvalId: string; opId: string; digest: string; text?: string; memberIds?: string[]; withoutOthersSource?: true }, ApprovalCard]
@@ -273,6 +280,14 @@ export type GroupPermissionEvent = Group & {
   what: 'audience' | 'private' | 'requests' | 'roles' | 'rights' | 'approvals'
   channelId?: string
   conversationId?: string
+}
+
+/** What Mousse, never the bot, says of a message (`GroupPage.messages[].mark`). */
+export type GroupMessageMark = {
+  /** Sent after a card: whose OK. */
+  okBy?: string
+  /** A repeat of an answer allowed for today: the question it first answered. */
+  earlierTo?: string
 }
 
 /** Refusals a window has words for, beside those of every Group request. */

@@ -1,4 +1,4 @@
-import type { GroupPermissionEvent, GroupPermissionMethod } from './groupPermissions'
+import type { GroupMessageMark, GroupPermissionEvent, GroupPermissionMethod } from './groupPermissions'
 
 export type ChannelSummary = {
   channelId: string
@@ -63,6 +63,7 @@ export type GroupPage = Channel & {
     mentions?: string[]
     /** One of the `clientMessageIds` asked about: the client matched this message to its own record of that send. */
     clientMessageId?: string
+    mark?: GroupMessageMark
   }[]
 }
 /**
