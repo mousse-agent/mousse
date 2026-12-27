@@ -10,15 +10,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { BotTurnPayload, PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
-import { botFixture, createBot, start, flush } from '../bots/botFixture'
+import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { botItem } from '../../src/mms/bots/memory/items'
+import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
+import { botFixture, chatOf, createBot, flush } from '../bots/botFixture'
 import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
 import { starterManifest } from '../../src/mms/bots/chat/projection'
 import { botManifestDigest, compileBotThread } from '../../src/mms/bots/grants/compile'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import type { ProviderSelection } from '../../src/shared/harness/types'
+import type { TurnInput } from '../../src/mms/harness/adapter'
 import type { Harness } from '../../src/mms/harness/gateway'
 import { adapterDriver } from '../../src/mms/run/testkit/harness'
-import { CLAUDE, claudeAdapter, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
+import { CLAUDE, claudeAdapter, holdTurnStarts, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -29,6 +33,7 @@ let previousHome: string | undefined
 let d: Phase6Daemon
 let pi: ScriptedAdapter
 let claude: ScriptedAdapter
+let onPi: (input: TurnInput) => Promise<string> | string
 let homeThread: string
 let worker: string
 let owned: Set<string>
@@ -61,7 +66,8 @@ const prepared = (payload: BotTurnPayload): PreparedBotTurn => {
 }
 
 const boot = () => {
-  pi = piAdapter(() => 'The cordless one.\n[ASK_COMPLETE]')
+  onPi = () => 'The cordless one.\n[ASK_COMPLETE]'
+  pi = piAdapter((input) => onPi(input))
   claude = claudeAdapter(() => 'Another answer.')
   const runtime = { identity: async () => account, subjectUnsure: (subject: string) => subject === 'guess', signOut: async () => {}, notSignedIn: () => notSignedIn }
   const caps = { botControl: 'exact', toolControl: 'exact', budgets: 'hard', spendLimits: 'reserved', runtime } as const
@@ -120,60 +126,245 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-it('admits and runs a second saved ask through the bot, journal, orchestrator and gateway together', async () => {
+/**
+ * A pilot bot over this test's daemon: its real engine, journal and memory, its owner's chat turns and its work all run
+ * by the orchestrator. `chat` sends the owner's message and gives what the bot does in that turn its tools.
+ */
+const pilot = async () => {
   const f = botFixture()
-  try {
-    f.host.threads.ensureExecutionThread = (key, name, project, ownership) => d.store.ensureExecutionThread(key, name, project, ownership, { botOwned: true })
-    const { memory, journal, pack } = createProfileBotMemory({
-      memory: { db: f.store.db, clock: () => f.clock.now, log: () => {} },
-      activations: f.store,
-      journal: {
-        asksFirstEnabled: () => true, readThread: id => d.store.loadThreadData(id),
-        transcriptStamp: id => d.store.transcriptStamp(id), listThreads: () => []
-      }
+  f.host.threads.ensureExecutionThread = (key, name, project, ownership) => d.store.ensureExecutionThread(key, name, project, ownership, { botOwned: true })
+  const { memory, journal, pack } = createProfileBotMemory({
+    memory: { db: f.store.db, clock: () => f.clock.now, log: () => {} },
+    activations: f.store,
+    journal: {
+      asksFirstEnabled: () => true, readThread: id => d.store.loadThreadData(id),
+      transcriptStamp: id => d.store.transcriptStamp(id), listThreads: () => []
+    }
+  })
+  f.host.ownerAskMemory = memory
+  await f.bots.reconcileOnStartup()
+  const { botId } = await createBot(f, { reply: 'Hi.' })
+  f.host.workerPilot = botId
+  f.candidates[0] = SELECTION
+  f.host.runs = () => d.engine
+  f.host.journal = journal
+  f.host.context = pack
+  f.host.clearContext = id => d.orch.clearConversationContext(id)
+  f.host.workerIdle = input => d.orch.workerIdle(input)
+  f.host.workerCompatible = input => d.orch.workerCompatible(input)
+  f.host.notifyEffects = () => d.orch.notifyEffects()
+  const chatThread = f.store.registry(botId)!.homeThreadId!
+  /** The turns the runtimes were given for work, not for the chat. */
+  const workTurns = () => [...pi.turns, ...claude.turns].filter((seen) => seen.threadId !== chatThread)
+  let inChat: (runId: string) => Promise<void> = async () => {}
+  /** Each turn as the bots prepared it, by its run. */
+  const turns = new Map<string, PreparedBotTurn>()
+  /** Changes a turn as the bot prepared it. */
+  const hooks: { prepared?: (made: PreparedBotTurn) => void } = {}
+  /** Wires the bots into the daemon. */
+  const attach = () => {
+    const prepare = f.bots.prepare.bind(f.bots)
+    vi.spyOn(f.bots, 'prepare').mockImplementation((payload) => {
+      const made = prepare(payload)
+      if ('refused' in made) return made
+      hooks.prepared?.(made)
+      turns.set(payload.runId, made)
+      return made
     })
-    f.host.ownerAskMemory = memory
-    await f.bots.reconcileOnStartup()
-    const { botId } = await createBot(f, { reply: 'Hi.' })
-    f.host.workerPilot = botId
-    const { message } = await f.bots.service.chatSend({ botId, text: 'Compare drills and check the top choice.', clientRequestId: 'drills' })
-    const from = message.activationId!
-    const { payload } = await start(f, from)
-    memory.append({ botId, activationId: from, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:' + message.id, text: message.text })
-    const asks = f.bots.tools.ownerAsks!
-    const [first, second] = asks.save(botId, from, ['Compare drills.', 'Check the top choice.'], memory)
-    f.candidates[0] = SELECTION
-    f.host.runs = () => d.engine
-    f.host.journal = journal
-    f.host.context = pack
-    f.host.workerIdle = input => d.orch.workerIdle(input)
-    f.host.workerCompatible = input => d.orch.workerCompatible(input)
+    onPi = async (input) => {
+      if (input.threadId !== chatThread) return 'The cordless one.\n[ASK_COMPLETE]'
+      await inChat(input.runId!)
+      return 'On it.'
+    }
     Object.assign(pi, { threadQuiet: () => true })
     d.orch.setBotThreads(f.bots)
     d.engine.setBotPort(f.bots)
     d.orch.setBotDispatcher(f.bots)
-    const launch = async (ask: string, brief: string, worker?: string) => {
-      const request = { title: brief, brief, ...(worker ? { worker } : {}) }
-      const receipt = asks.reserve(botId, from, payload.threadId, { kind: 'work', destination: 'bot', ask, payload: request })!
-      const result = await f.bots.tools.work.start(botId, from, { ...request, key: receipt.key })
-      asks.settle(botId, from, receipt, { workId: result.workId })
-      const dispatch = f.store.lastMainDispatch(result.workId)!
-      d.orch.notifyEffects()
-      await waitFor(() => f.store.activation(result.workId)?.status !== 'running', brief)
-      await flush()
-      expect(d.engine.getRun(dispatch.runId!)?.outcome?.error).toBeUndefined()
-      expect(f.store.activation(result.workId)?.status).toBe('done')
-      return { ...result, dispatch }
+  }
+  attach()
+  /** Mousse stops and starts again, its bots after its daemon as in the app. */
+  const restart = async () => {
+    f.bots.close()
+    await d.shutdown()
+    boot()
+    f.bots = new BotEngine(f.host)
+    attach()
+    await f.bots.reconcileOnStartup()
+  }
+  type Tools = { from: string; save: (...texts: string[]) => string[]; create: (args: Record<string, unknown>) => Promise<{ workId: string; attempt: string; worker?: string; replayed?: true }> }
+  const chat = async <T>(text: string, act: (tools: Tools) => Promise<T>): Promise<T> => {
+    let result: { value: T } | { error: unknown } | undefined
+    inChat = async (runId) => {
+      const from = turns.get(runId)!.activationId
+      const { id } = f.store.get("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'owner'", from) as { id: string }
+      memory.append({ botId, activationId: from, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: `bm:${id}`, text })
+      const app = appToolRegistry(d.engine, fakeAppToolHost({ botRole: () => 'home' }).host, { bots: () => ({ host: f.bots.tools }) })
+      app.turns.register(appTurn({ threadId: chatThread, runId, bot: turns.get(runId)!.authority }))
+      try {
+        result = { value: await act({
+          from,
+          save: (...texts) => f.bots.tools.ownerAsks!.save(botId, from, texts, memory).map((saved) => saved.ask),
+          create: async (args) => {
+            const answer = await app.registry.call('thread_create', { kind: 'subagent', ...args }, app.request({ threadId: chatThread, runId, toolCallId: `mcp:${sends += 1}` }))
+            if (answer.isError) throw new Error(answer.text)
+            return JSON.parse(answer.text)
+          }
+        }) }
+      } catch (error) { result = { error } }
     }
-    const a = await launch(first!.ask, 'Compare drills.')
-    const { threadId, runId } = a.dispatch
-    await waitFor(() => d.orch.workerIdle({ botId, threadId, homeThreadId: payload.threadId, runId: runId! }), 'idle after A')
-    expect(journal.workerCaptured?.({ botId, threadId, activationId: a.workId })).toMatchObject({ runId })
-    const b = await launch(second!.ask, 'Check the top choice.', a.workId)
-    expect(b.worker).toBe(a.workId)
-    expect(b.dispatch.threadId).toBe(threadId)
-    expect(pi.turns[1]?.priorHistory).toContain('The cordless one.')
-    expect(pi.turns[1]?.cwd).not.toBe(pi.turns[0]?.cwd)
+    const from = (await f.bots.service.chatSend({ botId, text, clientRequestId: `chat-${sends += 1}` })).message.activationId!
+    await waitFor(() => ['done', 'failed'].includes(f.store.activation(from)!.status), text)
+    expect(f.store.activation(from)!.status).toBe('done')
+    if (!result) throw new Error('the chat turn never ran')
+    if ('error' in result) throw result.error
+    return result.value
+  }
+  const ended = async (workId: string) => {
+    await waitFor(() => ['done', 'failed', 'cancelled'].includes(f.store.activation(workId)!.status), `work ${workId}`)
+    await flush()
+    return f.store.activation(workId)!
+  }
+  /** Work the bot did and reported, its thread free for other work. */
+  const worked = async (workId: string) => {
+    expect((await ended(workId)).status).toBe('done')
+    const { threadId, runId } = f.store.lastMainDispatch(workId)!
+    await waitFor(() => d.orch.workerIdle({ botId, threadId, homeThreadId: chatThread, runId: runId! }), `idle after ${workId}`)
+    expect(journal.workerCaptured?.({ botId, threadId, activationId: workId })).toMatchObject({ runId })
+    return { threadId, runId: runId! }
+  }
+  const itemOf = (ask: string) => botItem(memory, botId, f.bots.tools.ownerAsks && String(f.store.get('SELECT item_id FROM bot_owner_asks WHERE ask_id = ?', ask)!.item_id))!
+  return { f, botId, chatThread, chat, ended, worked, workTurns, turns, hooks, itemOf, restart }
+}
+
+it('admits and runs a second saved ask through the bot, journal, orchestrator and gateway together', async () => {
+  const { f, chat, worked, workTurns } = await pilot()
+  try {
+    await chat('Compare drills and check the top choice.', async ({ save, create }) => {
+      const [first, second] = save('Compare drills.', 'Check the top choice.')
+      const a = await create({ ask: first, title: 'Compare drills', brief: 'Compare drills.' })
+      const { threadId } = await worked(a.workId)
+      const b = await create({ ask: second, title: 'Check it', brief: 'Check the top choice.', worker: a.workId })
+      expect(b.worker).toBe(a.workId)
+      expect(await worked(b.workId)).toMatchObject({ threadId })
+      expect(workTurns()[1]?.priorHistory).toContain('The cordless one.')
+      expect(workTurns()[1]?.cwd).not.toBe(workTurns()[0]?.cwd)
+    })
+  } finally {
+    f.close()
+  }
+})
+
+it.each([
+  ['of account once the worker is claimed', 'bot_worker_changed'],
+  ['of file access once the worker is claimed', 'bot_worker_changed'],
+  ['of account while its turn is set up', 'bot_worker_changed'],
+  ['of account once its turn is bound', 'binding_stale']
+])('a change %s ends the claimed work unsent, and only a new request for it runs, on a thread of its own', async (when, code) => {
+  const { f, botId, chat, ended, worked, workTurns, hooks, itemOf } = await pilot()
+  try {
+    const change = () => { account = 'someone else' }
+    const claimed = await chat('Compare drills and check the top choice.', async ({ save, create }) => {
+      const [first, second] = save('Compare drills.', 'Check the top choice.') as [string, string]
+      const a = await create({ ask: first, title: 'Compare drills', brief: 'Compare drills.' })
+      const on = await worked(a.workId)
+      if (when === 'of account once the worker is claimed' || when === 'of file access once the worker is claimed') f.host.workerCompatible = (input) => {
+        const suits = d.orch.workerCompatible(input)
+        if (when === 'of account once the worker is claimed') change()
+        else f.store.setFileAccess(botId, f.store.fileAccess(botId).revision, () => ({ kind: 'wholeComputer', access: 'read' }))
+        return suits
+      }
+      if (when === 'of account while its turn is set up') hooks.prepared = (made) => {
+        if (!made.workerPredecessorRunId) return
+        const bind = made.beforeBind!
+        made.beforeBind = () => { change(); return bind() }
+      }
+      const start = harness().startTurn.bind(harness())
+      if (when === 'of account once its turn is bound') vi.spyOn(harness(), 'startTurn').mockImplementation((spec) => { if (spec.sameAccountOnly) change(); return start(spec) })
+      const request = { ask: second, title: 'Check it', brief: 'Check the top choice.', worker: a.workId }
+      const b = await create(request)
+      expect(b.worker).toBe(a.workId)
+      const row = await ended(b.workId)
+      expect(row).toMatchObject({ status: 'failed', threadId: on.threadId })
+      expect(row.endReason).toContain(code)
+      // The same request again is that same work, on the worker it was given: nothing starts.
+      const { runId } = f.store.lastMainDispatch(b.workId)!
+      expect(await create(request)).toMatchObject({ workId: b.workId, attempt: b.attempt, worker: a.workId, replayed: true })
+      expect(await create({ ...request, worker: 'fresh' })).toMatchObject({ workId: b.workId, worker: a.workId, replayed: true })
+      expect(f.store.dispatches(b.workId).map((dispatch) => dispatch.runId)).toEqual([runId])
+      expect(f.store.dispatch(b.workId, 1)!.prompt).toMatchObject({ continuedFrom: a.workId, continuedRun: on.runId })
+      return { a, b, first, second, request, ...on, bRun: runId! }
+    })
+    const { a, b, first, second, request, threadId, bRun } = claimed
+    // Only the first work ever reached a runtime.
+    expect(workTurns()).toHaveLength(1)
+    // The owner is told, and nothing is tried again by itself.
+    expect(f.store.listActivations().filter((row) => row.trigger.kind === 'work')).toHaveLength(2)
+    // What failed is found by its own request, which stays open; the work before it stays done.
+    expect(f.bots.listWork(botId).recent).toEqual(expect.arrayContaining([expect.objectContaining({ workId: b.workId, title: 'Check it', status: 'failed' }), expect.objectContaining({ workId: a.workId, status: 'done' })]))
+    expect(itemOf(second).state).toBe('building')
+    expect(f.bots.tools.ownerAsks!.attempt(botId, second)).toBe(b.attempt)
+    expect(itemOf(first).state).toBe('done')
+    expect(f.store.dispatchByRun(bRun)?.activationId).toBe(b.workId)
+    expect(chatOf(f, botId).filter((message) => message.activationId === b.workId)).toEqual([expect.objectContaining({ kind: 'error', error: expect.objectContaining({ text: expect.stringMatching(code === 'binding_stale' ? /account of this provider changed.*Send the message again/ : /^The provider, account or settings changed.*Ask me again/) }) })])
+
+    // The owner asks again: it runs under the account signed in now, with nothing of the earlier thread.
+    const retried = await chat('Try the check again.', async ({ create }) => {
+      const again = await create({ ...request, retryFrom: b.attempt })
+      // Asked twice, it is one retry.
+      expect(await create(request)).toMatchObject({ workId: again.workId, attempt: again.attempt, replayed: true })
+      return again
+    })
+    expect(retried).toMatchObject({ worker: 'fresh' })
+    expect(retried.workId).not.toBe(b.workId)
+    const fresh = await worked(retried.workId)
+    expect(fresh.threadId).not.toBe(threadId)
+    expect(workTurns()).toHaveLength(2)
+    expect(workTurns()[1]).toMatchObject({ threadId: fresh.threadId })
+    expect(JSON.stringify(workTurns()[1])).not.toContain('The cordless one.')
+    expect(itemOf(second).state).toBe('done')
+    // The first attempt is still what it was.
+    expect(f.store.activation(b.workId)).toMatchObject({ status: 'failed', threadId })
+    expect(f.store.dispatches(b.workId).map((dispatch) => dispatch.runId)).toEqual([bRun])
+  } finally {
+    f.close()
+  }
+})
+
+it.each(['owner', 'someone else'])('claimed work that Mousse stopped before its turn began keeps its worker after a restart signed in as %s, and is held to its account', async (now) => {
+  const { f, chat, ended, worked, workTurns, turns, itemOf, restart } = await pilot()
+  try {
+    const { a, b, second, threadId, runId } = await chat('Compare drills and check the top choice.', async ({ save, create }) => {
+      const [first, second] = save('Compare drills.', 'Check the top choice.') as [string, string]
+      const a = await create({ ask: first, title: 'Compare drills', brief: 'Compare drills.' })
+      const on = await worked(a.workId)
+      f.host.workerCompatible = (input) => {
+        const suits = d.orch.workerCompatible(input)
+        holdTurnStarts(d.engine, on.threadId)
+        return suits
+      }
+      const b = await create({ ask: second, title: 'Check it', brief: 'Check the top choice.', worker: a.workId })
+      expect(b.worker).toBe(a.workId)
+      return { a, b, second, ...on }
+    })
+    const claimed = f.store.lastMainDispatch(b.workId)!
+    expect(d.engine.getRun(claimed.runId!)!.status).toBe('queued')
+    account = now
+    await restart()
+    const row = await ended(b.workId)
+    expect(row.threadId).toBe(threadId)
+    const last = f.store.lastMainDispatch(b.workId)!
+    expect(last.prompt).toMatchObject({ continuedFrom: a.workId, continuedRun: runId })
+    expect(turns.get(last.runId!)?.workerPredecessorRunId).toBe(runId)
+    if (now === 'owner') {
+      expect(row.status).toBe('done')
+      expect(workTurns()).toHaveLength(1)
+      expect(workTurns()[0]!.priorHistory).toContain('The cordless one.')
+      expect(itemOf(second).state).toBe('done')
+    } else {
+      expect(row).toMatchObject({ status: 'failed', endReason: expect.stringContaining('bot_worker_changed') })
+      expect(workTurns()).toHaveLength(0)
+      expect(itemOf(second).state).toBe('building')
+    }
   } finally {
     f.close()
   }

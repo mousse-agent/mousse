@@ -19020,6 +19020,8 @@ const FAILURE_LINES: Readonly<Record<string, string>> = {
   failed: 'My turn failed before I finished. Try again.',
   // A bot turn Mousse could not start (`executeBotEffect`).
   bot_prepare_failed: 'I couldn\'t get ready to work, so I stopped. Try again.',
+  // Work given an earlier worker's conversation (`claimWorker`), refused before anything was sent.
+  bot_worker_changed: 'The provider, account or settings changed since my earlier work, so I didn\'t go on from it. Ask me again and I\'ll start fresh.',
   bot_state_invalid: 'My chat wasn\'t ready for a new turn, so I stopped. Try again.'
 }
 
