@@ -223,6 +223,8 @@ import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
 import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionWait'
 import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
+import { GROUP_PERMISSION_METHODS, GROUP_CONSENT_METHODS } from '../../shared/groupPermissions'
+import { confirmGroupChange } from './groupConsent'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -252,6 +254,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set(GROUP_PERMISSION_METHODS)
 
 
 export interface GuiIpcServices {
@@ -319,8 +322,7 @@ const EARLIER_PAGE_MESSAGES = 300
  */
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
   ...GROUP_CHAT_METHODS,
-  'groups.features',
-  'groups.audience',
+  ...GROUP_PERMISSION_METHODS,
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
   ...GROUP_TRANSFER_METHODS,
@@ -684,7 +686,7 @@ export function registerGuiIpc(
     }
   }
 
-  registerHandler('platform:request', async (_event, request: unknown): Promise<PlatformResponse<unknown>> => {
+  registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
       if (!request || typeof request !== 'object' || Array.isArray(request)) {
         throw new PlatformRequestError('platform_invalid_request', 'Expected a platform request object')
@@ -706,7 +708,25 @@ export function registerGuiIpc(
       if (!GROUP_ACCESS_METHODS.has(method) && Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
       }
-      const askedFor = guiMms.getWindowBinding()?.profileId
+      const binding = guiMms.getWindowBinding()
+      const askedFor = binding?.profileId
+      const sameProfile = () => {
+        const now = guiMms.getWindowBindingForSender(event.sender.id)
+        return binding && now?.profileId === binding.profileId && now.epoch === binding.epoch
+      }
+      if (GROUP_WINDOW_METHODS.has(method)) {
+        const window = BrowserWindow.getAllWindows().find((win) => win.webContents === event.sender)
+        const frame = event.senderFrame
+        const current = () => window && !window.isDestroyed() && windows.roleOf(window) !== 'pill' &&
+          frame && frame === window.webContents.mainFrame && sameProfile()
+        if (!window || !current()) throw new PlatformRequestError('access_denied', 'A local window is required')
+        if (GROUP_CONSENT_METHODS.has(method)) {
+          const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
+          if (!capabilities.includes(method)) throw new PlatformRequestError('not_available', 'Group request unavailable')
+          if (!current() || !window.isFocused() || !(await confirmGroupChange(window)) || !current() || !window.isFocused())
+            throw new PlatformRequestError('access_denied', 'Group change was not confirmed')
+        }
+      }
       const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined
       let value: unknown
       if (botSend?.spoken === true && typeof botSend.botId === 'string') {
@@ -721,6 +741,8 @@ export function registerGuiIpc(
       // The profile button's account, for the next start. A window's first request binds it; one that changed profile
       // while this was asked is not noted.
       const answeredFor = guiMms.getWindowBinding()?.profileId
+      if (GROUP_WINDOW_METHODS.has(method) && !sameProfile())
+        throw new PlatformRequestError('unavailable', 'Window changed')
       if (method === 'netEngine.status' && (askedFor ?? answeredFor) === answeredFor) warmStart?.noteAccount(answeredFor, value)
       return {
         ok: true,

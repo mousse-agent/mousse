@@ -23,6 +23,8 @@ const electron = vi.hoisted(() => ({
   banners: [] as Array<() => void>,
   sound: vi.fn()
 }))
+const groupConsent = vi.hoisted(() => vi.fn(async () => false))
+vi.mock('../src/main/ipc/groupConsent', () => ({ confirmGroupChange: groupConsent }))
 
 vi.mock('../src/main/pill/textDelivery', () => ({ pasteText: vi.fn(), undoPaste: vi.fn() }))
 vi.mock('../src/main/notifications/completionSound', () => ({ playThreadCompletionSound: electron.sound }))
@@ -79,6 +81,7 @@ let pill: ReturnType<typeof testWindow>
 let preloadSender: ReturnType<typeof testWindow>
 let roles: WindowRoles
 let pillApi: MousseAPI['pill']
+let platformApi: MousseAPI['platformRequest']
 let sequence: number
 let completedChannels: { system: boolean; toast: boolean; sound: boolean }
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
@@ -98,6 +101,7 @@ beforeAll(async () => {
   await import('../src/preload/index')
   const api = electron.expose.mock.calls.find(([name]) => name === 'mousse')![1] as MousseAPI
   pillApi = api.pill
+  platformApi = api.platformRequest
 })
 
 beforeEach(() => {
@@ -679,6 +683,39 @@ describe('a message in a Group', () => {
     bus.emit('window-connection-event', { senderId, event: { type: 'groups.watch', profileId: 'profile', data: { ...at, reason: 'message', head: String(++head) } } })
     await new Promise((resolve) => setTimeout(resolve))
   }
+
+  it('keeps the audience in the requesting app window and blocks unprompted role edits in preload', async () => {
+    const request = { method: 'groups.audience', params: at }
+    await expect(invoke('platform:request', pill, request)).resolves.toMatchObject({ ok: false })
+    await expect(invoke('platform:request', main, request)).resolves.toMatchObject({ ok: true, value: { connection: 1 } })
+    await expect(platformApi.request('groups.roles.remove', {})).rejects.toMatchObject({ code: 'access_denied' })
+    expect(electron.preloadInvoke).not.toHaveBeenCalled()
+  })
+
+  it('requires the focused main window and fresh native consent before a Group role change', async () => {
+    const method = 'groups.roles.remove'
+    const params = { groupId: at.groupId, roleId: 'c'.repeat(32), expectedVersion: 2, opId: 'remove' }
+    const change = () => invoke('platform:request', main, { method, params })
+    const changed: unknown[] = []
+    let enabled = false
+    request.mockImplementation(async (op, input): Promise<any> => {
+      if (op === 'groups.capabilities') return { capabilities: enabled ? [method] : [] }
+      if (op === method) changed.push(input)
+      return {}
+    })
+    main.focused = true
+    await expect(change()).resolves.toMatchObject({ ok: false })
+    expect(groupConsent).not.toHaveBeenCalled()
+    enabled = true
+    await expect(change()).resolves.toMatchObject({ ok: false })
+    groupConsent.mockImplementationOnce(async () => { main.focused = false; return true })
+    await expect(change()).resolves.toMatchObject({ ok: false })
+    expect(changed).toEqual([])
+    main.focused = true
+    groupConsent.mockResolvedValueOnce(true)
+    await expect(change()).resolves.toMatchObject({ ok: true })
+    expect(changed).toEqual([params])
+  })
 
   it('is alerted by the main window, not the pill, and a click opens its channel there', async () => {
     await hear(2)
