@@ -381,6 +381,8 @@ export interface ExtensionCatalogVersion {
   targets: ExtensionCatalogArtifact[]
   /** Pulled by its publisher: not offered for new installs, keeps running where installed. */
   yanked?: boolean
+  /** What is new in this version, as plain text. */
+  notes?: string
 }
 
 /** One preview screenshot listed in a catalog entry. */
@@ -389,6 +391,21 @@ export interface ExtensionCatalogScreenshot {
   url: string
   /** Optional short caption / alt text. */
   alt?: string
+}
+
+/** Icon names a listing's `features` may use. A name this version doesn't know shows a plain check. */
+export const EXTENSION_FEATURE_ICONS = [
+  'mail', 'mail-search', 'search', 'write', 'send', 'tag', 'calendar', 'clock', 'file', 'folder', 'image', 'chat',
+  'people', 'bell', 'check', 'chart', 'globe', 'lock', 'download', 'code'
+] as const
+export type ExtensionFeatureIcon = (typeof EXTENSION_FEATURE_ICONS)[number]
+
+/** One thing an extension can do, on its page under "What it can do". */
+export interface ExtensionCatalogFeature {
+  title: string
+  detail?: string
+  /** One of `EXTENSION_FEATURE_ICONS`. */
+  icon?: string
 }
 
 /** One extension's storefront listing and releases. */
@@ -403,6 +420,12 @@ export interface ExtensionCatalogEntry {
   screenshots?: ExtensionCatalogScreenshot[]
   homepageUrl?: string
   license?: string
+  /** Paragraphs, separated by an empty line. */
+  description?: string
+  /** At most 8. */
+  features?: ExtensionCatalogFeature[]
+  /** Things to ask for, in a person's words (at most 6). */
+  examples?: string[]
   /** Newest first is not required; consumers sort by semver. */
   versions: ExtensionCatalogVersion[]
 }
@@ -616,7 +639,9 @@ export interface ExtensionMediaResponse {
 export interface ExtensionSummary {
   record: InstalledExtensionRecord
   /** Latest version the catalog offers for this target, when newer. */
-  availableUpdate?: { version: string; authorityDiff: EffectiveAuthorityDiff }
+  availableUpdate?: { version: string; authorityDiff: EffectiveAuthorityDiff; notes?: string }
+  /** Its listing in the catalog it came from, with the installed version's own date and notes. */
+  listing?: Omit<ExtensionCatalogEntry, 'versions'> & { publishedAt?: string; notes?: string }
   /** Bots this extension is connected to (from `BotManifest.extensions`). */
   connectedBotIds: string[]
   /** Its required settings without a value (`accounts`: none connected): it isn't set up yet. */

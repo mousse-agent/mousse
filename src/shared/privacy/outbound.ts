@@ -67,7 +67,7 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     label: 'Mousse Extensions registry (GitHub)',
     kind: 'contacted',
     hosts: ['raw.githubusercontent.com'],
-    when: 'When you browse or refresh the Extensions marketplace, or check for updates to installed extensions.',
+    when: 'About every six hours while Mousse runs, and when you open Extensions or check for updates there.',
     sends: 'a request for the signed official extensions catalog.',
     sources: ['src/mms/extensions/trust.ts']
   },

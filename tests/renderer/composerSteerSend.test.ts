@@ -236,17 +236,38 @@ describe('a steer from the composer', () => {
 })
 
 describe('the composer while the thread works with no turn of its own running here', () => {
-  /** The thread as the sidebar shows it, while this window has no running turn for it. */
-  const showThread = async (activity: 'processing' | 'waiting' | 'completed') => {
+  /** The thread as the sidebar shows it, while this window has no running turn for it; `monitor`: its agent left one running. */
+  const showThread = async (activity: 'processing' | 'waiting' | 'completed', monitor = false) => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    useAppStore.setState({ turnStates: { 'thread-a': { phase: 'completed', turnId: 'run-1' } } as never, threadActivity: { 'thread-a': activity } })
+    const work = { threadId: 'thread-a', items: [{ id: 'm1', kind: 'command', description: 'Watch the build' }], providerWork: false }
+    await act(async () => useAppStore.setState({
+      turnStates: { 'thread-a': { phase: 'completed', turnId: 'run-1' } } as never, threadActivity: { 'thread-a': activity },
+      backgroundWorkByThread: (monitor ? { 'thread-a': work } : {}) as never
+    }))
   }
 
-  it('steers while the thread shows working or waiting (its subagents, a turn ending), and sends as usual once it is done', async () => {
+  // The service reports Waiting for 8 seconds after every turn, before Done (`THREAD_DONE_DELAY_MS`).
+  it('is ready for the next message as soon as its reply ends, while the thread still shows Waiting with nothing running', async () => {
+    orchestrator.steer = vi.fn(async () => true)
+    orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [] }))
+    await showThread('waiting', true)
+    await mount()
+    expect(composerInput().placeholder).toContain('Sends after this reply')
+    expect(host.querySelector('button[aria-label="Stop run"]')).not.toBeNull()
+
+    await showThread('waiting')
+    expect(composerInput().placeholder).toContain('Ask anything')
+    expect(host.querySelector('button[aria-label="Stop run"]')).toBeNull()
+    await send('Next task', { ctrlKey: true })
+    expect(orchestrator.steer).not.toHaveBeenCalled()
+    expect(orchestrator.sendToThread).toHaveBeenCalledExactlyOnceWith('thread-a', expect.objectContaining({ content: 'Next task' }))
+  })
+
+  it('steers while the thread shows working, or waiting for its background work, and sends as usual once it is done', async () => {
     orchestrator.steer = vi.fn(async () => true)
     orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [] }))
     orchestrator.send = vi.fn(async () => ({ message: '', actions: [] }))
-    await showThread('waiting')
+    await showThread('waiting', true)
     await mount()
     await send('Use the id', { ctrlKey: true })
     expect(orchestrator.steer).toHaveBeenCalledWith('Use the id', 'thread-a')

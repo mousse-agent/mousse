@@ -3822,6 +3822,12 @@ export class BotStore {
     this.run('DELETE FROM bot_messages WHERE bot_id = ?', botId)
   }
 
+  /** The words, cards and files of the bot's messages that name `part`, as they are stored. */
+  wordsNaming(botId: string, part: string): string {
+    return this.all("SELECT ifnull(text, '') || char(10) || ifnull(cards_json, '') || char(10) || ifnull(attachments_json, '') AS words FROM bot_messages WHERE bot_id = ? AND instr(words, ?) > 0", botId, part)
+      .map((row) => row.words as string).join('\n')
+  }
+
   /** The bot's threads, for the delete and the purge. */
   botThreads(botId: string): Array<{ threadId: string; role: BotThreadKind; activationId: string | null }> {
     return this.all('SELECT * FROM bot_threads WHERE bot_id = ? ORDER BY role, thread_id', botId).map((row) => ({ threadId: row.thread_id as string, role: roleOfRow(row), activationId: str(row.activation_id) }))
