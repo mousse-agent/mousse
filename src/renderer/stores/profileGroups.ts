@@ -537,7 +537,8 @@ const CHAT_EDIT_OPS = {
   'groups.channels.posting': 'groups.channels.posting',
   'groups.channels.mute': 'groups.channels.mute',
   'groups.leave': 'groups.leave',
-  'groups.delete': 'groups.delete'
+  'groups.delete': 'groups.delete',
+  'groups.bots': 'groups.bots.remove'
 } as const satisfies Partial<Record<keyof GroupsAdapter, GroupMethod>>
 export const CHAT_EDIT_METHODS = Object.keys(CHAT_EDIT_OPS) as (keyof typeof CHAT_EDIT_OPS)[]
 export type ChatEdit = (typeof CHAT_EDIT_METHODS)[number]
@@ -1147,6 +1148,8 @@ export function profileGroups(profile: string) {
   function attachCapabilities(capabilities: readonly string[]) {
     const has = (method: string) => capabilities.includes(method)
     const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter((method) => has(CHAT_EDIT_OPS[method])))
+    // Removing a bot affects other people: only where a lost answer can be read back.
+    if (!has('groups.commands.status')) edits.delete('groups.bots')
     port.edits = edits
     port.sendMentions = has(GROUP_SEND_MENTIONS)
     port.botOps = ['groups.bots.register', 'groups.bots.remove', 'groups.commands.status'].every(has)
@@ -1159,6 +1162,9 @@ export function profileGroups(profile: string) {
     for (const method of CHAT_EDIT_METHODS)
       if (edits.has(method)) port[method] = ((input: never) => call(CHAT_EDIT_OPS[method], input)) as never
       else delete port[method]
+    // The client takes exactly its own fields.
+    if (edits.has('groups.bots'))
+      port['groups.bots'] = ({ action: _, ...input }) => call('groups.bots.remove', input)
     if (has('groups.commands.status'))
       port['groups.commands.status'] = (input) => call('groups.commands.status', input)
     else delete port['groups.commands.status']
