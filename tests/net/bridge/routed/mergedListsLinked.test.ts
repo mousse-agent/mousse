@@ -7,9 +7,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { EnginePeerRow } from '../../../../src/mms/netEngine/store'
 import { cleanupAll, linked } from './routerFixture'
 
-// The word of a change is passed on only in a build that has Groups (`GROUPS_PREVIEW`).
-vi.mock('../../../../src/shared/groupsPreview', () => ({ GROUPS_PREVIEW: true }))
-
 afterAll(cleanupAll)
 
 const folders: string[] = []

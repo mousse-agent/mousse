@@ -1,10 +1,10 @@
 /**
- * What a real profile does for Groups by itself, in a build with them and in one without (`GROUPS_PREVIEW`): the profile
- * has a chat profile and a bot that an earlier version bound to a Group bot, and is signed in to Plus. Watched where it leaves the service: the
- * chat client's requests, and the Plus routes asked of the networking helper.
+ * What a real profile does for Groups by itself: the profile has a chat profile and a bot that an earlier version bound
+ * to a Group bot, and is signed in to Plus. Watched where it leaves the service: the chat client's requests, and the
+ * Plus routes asked of the networking helper.
  *
- * Inputs without Groups: a start with a bound bot, a sign-in, Plus saying that Groups changed, another computer saying
- * it, a sign-out with an account's Groups here, and one with none.
+ * Inputs: a start with a bound bot, a sign-in, Plus saying that Groups changed, another computer saying it, and a
+ * sign-out with an account's Groups here.
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -14,8 +14,6 @@ import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const build = vi.hoisted(() => ({ groups: false }))
-vi.mock('../../../src/shared/groupsPreview', () => ({ get GROUPS_PREVIEW() { return build.groups } }))
 /** Every request the chat client was sent, whoever started it. */
 const client = vi.hoisted(() => ({ asked: [] as string[], start: undefined as unknown as () => unknown }))
 vi.mock('../../../src/mms/groups/pipe', async (original) => ({
@@ -55,7 +53,7 @@ client.start = () => {
 let home: string
 const cleanup: (() => unknown)[] = []
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), 'groups-preview-'))
+  home = mkdtempSync(join(tmpdir(), 'groups-at-start-'))
   client.asked.length = 0
   mkdirSync(join(home, 'groups'), { mode: 0o700 })
   writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify({ version: 1, profileId: hex(1) }))
@@ -67,8 +65,7 @@ afterEach(async () => {
 })
 
 /** The profile, started; `plus` lists what its helper was asked of Plus's Groups. */
-function start(groups: boolean) {
-  build.groups = groups
+function start() {
   const auth = new ProviderAuthService(join(home, 'provider-auth.json'))
   const services = new MmsProfileServices(
     MousseConfigStore.loadProfile(home),
@@ -100,35 +97,22 @@ async function everything(profile: ReturnType<typeof start>) {
   await settled()
 }
 
-it('asks nothing of a Group or of Plus in a build without Groups, and leaves what is saved', async () => {
-  const profile = start(false)
-  await everything(profile)
-  expect([client.asked, profile.plus]).toEqual([[], []])
-  expect(readFileSync(join(home, 'groups', 'bot-bindings.json'), 'utf8')).toBe(BINDINGS)
-}, 60_000)
-
-it('lists the Groups of the account in a build with Groups, answers for no bot, and leaves what was bound', async () => {
-  const profile = start(true)
+it('lists the Groups of the account by itself, answers for no bot, and leaves what was bound', async () => {
+  const profile = start()
   await everything(profile)
   expect(profile.plus).toContain('plus.spaces probe')
   expect(client.asked.filter((op) => op.startsWith('groups.bots.'))).toEqual([])
   expect(readFileSync(join(home, 'groups', 'bot-bindings.json'), 'utf8')).toBe(BINDINGS)
 }, 60_000)
 
-it('still takes the Groups of an account off this computer when it signs out of a build without Groups', async () => {
+it('takes the Groups of an account off this computer when it signs out', async () => {
   const journal = join(home, 'groups', 'managed.json')
   writeFileSync(journal, JSON.stringify({ v: 1, creations: {}, owner: createHash('sha256').update(ACCOUNT).digest('hex') }))
-  const profile = start(false)
+  const profile = start()
   profile.status({ state: 'connected', linked_account: ACCOUNT })
   await settled()
-  expect(client.asked).toEqual([])
+  expect(client.asked).not.toContain('groups.hosted.clear')
   profile.status({ state: 'unlinked' })
   await vi.waitFor(() => expect(JSON.parse(readFileSync(journal, 'utf8'))).toEqual({ v: 1, creations: {} }))
-  expect(client.asked).toEqual(['hello', 'groups.hosted.clear'])
-  // Signed out from the start, there is nothing left to take off.
-  client.asked.length = 0
-  await profile.services.stop()
-  start(false).status({ state: 'unlinked' })
-  await settled()
-  expect(client.asked).toEqual([])
+  expect(client.asked.filter((op) => op === 'groups.hosted.clear')).toHaveLength(1)
 }, 60_000)

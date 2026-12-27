@@ -1,35 +1,6 @@
 # Group channels in desktop Chats
 
-## Groups are hidden for now
-
-Groups stay out of sight until their first release is complete
-([the plan](plans/groups-where-teams-work.md), section 2). Nightly and stable builds don't have them. To see them,
-build with the switch on:
-
-```sh
-VITE_MOUSSE_GROUPS_PREVIEW=1 npm run dev                   # development, in this checkout's own home
-VITE_MOUSSE_GROUPS_PREVIEW=1 npm run dist:linux            # an app for the team; dist:win and dist:mac take it too
-```
-
-- Only `1` turns it on. It is an environment variable of the build, not of the running app, and not read from a `.env`
-  file. The phone app takes the same name.
-- One value is built into the app and the service (`scripts/groups-preview.mjs`, read as `GROUPS_PREVIEW` in
-  `src/shared/groupsPreview.ts`). Restart the service after changing it: a window and a service from different builds
-  don't agree.
-- Off, the Chats sidebar has no Groups, and Settings, its search and the bots' settings tools don't name the Group
-  notification setting. The changelog and "What's new" leave out what is about Groups. No window lists, reads or watches a Group, so there are no notifications either. The service
-  doesn't ask Plus for Groups.
-- Off, nothing saved is removed: Groups and half-made Groups are there again in a build with the switch on. Two things go on as before, on this computer only: kept messages are deleted when
-  their time is over, and signing out of Mousse ID takes that account's Groups off this computer.
-- A test sees what people get, so Groups are off in it. One that is about Groups in the window mocks
-  `src/shared/groupsPreview`, as `tests/renderer/groupsWorkspace.test.ts` does.
-
-`CHANGELOG.md` itself keeps every line, and a build with the switch on shows them all. Write the feature with a capital
-there ("a Group", "Groups"): that is how a line is known to be about it (`changeWithoutGroups` in
-`scripts/groups-preview.mjs`). A line that is also about something else needs its wording without Groups in that file, or
-it is left out whole.
-
-The rest of this page describes a build with the switch on.
+Groups are part of every desktop build: nothing turns them on or off.
 
 ## Opening a channel
 
