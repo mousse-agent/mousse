@@ -8,6 +8,7 @@ import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGr
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { GroupDeparture } from './GroupDeparture'
 import { GroupMenu } from './GroupMenu'
+import { NeedsYourOk } from './NeedsYourOk'
 import { openInGroup } from './groupSection'
 import { UnsentGroupMessages } from './UnsentGroupMessages'
 import '../../styles/groups.css'
@@ -97,6 +98,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
   return (
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
       <GroupDeparture />
+      {!filtering && <NeedsYourOk groups={listed} />}
       {filteredGroups.map(({ group, channels }) => {
         const { groupId, name, discovered, unreachable } = group
         // Only offered, or never read here: nothing to unfold.

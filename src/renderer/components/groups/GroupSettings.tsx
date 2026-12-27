@@ -12,6 +12,7 @@ import {
   validName,
   type GroupView
 } from '../../stores/groupsStore'
+import { useOffered } from '../../stores/groupPermissions'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { GroupBotNotes } from './GroupBotNotes'
@@ -19,6 +20,7 @@ import { GroupDevices } from './GroupDevices'
 import { RosterAvatar, SearchField } from './GroupEditors'
 import { GroupPendingBots } from './GroupPendingBots'
 import { GroupBots, useBotSetup } from './GroupResponders'
+import { GroupRoles } from './GroupRoles'
 import { GroupTransfer } from './GroupTransfer'
 import { onPanelEscape, usePanelFocus } from './groupPanel'
 import { useGroupSection, type GroupSection } from './groupSection'
@@ -297,6 +299,7 @@ function RemoveFromGroup({ view, removal, called, onClose }: {
 const SECTIONS: { id: GroupSection; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'people', label: 'People & requests' },
+  { id: 'roles', label: 'Roles' },
   { id: 'bots', label: 'Bots' },
   { id: 'permissions', label: 'Permissions' },
   { id: 'advanced', label: 'Advanced' }
@@ -319,6 +322,7 @@ export function GroupSettings({ view }: { view: GroupView }) {
   const removable = new Set(can('groups.bots') ? removableBots(group).map((b) => b.botId) : [])
   const moderate = admin && can('groups.moderate')
   const waiting = canApprove(group) ? (requests.get(group.groupId)?.items.length ?? 0) : 0
+  const roles = useOffered(group.groupId)('groups.roles.list')
   const setup = useBotSetup(view, `Add bot to #${channel.name}`)
   const [removal, setRemoval] = useState<{ change: Removal; called: string } | null>(null)
   const [changed, setChanged] = useState(false)
@@ -331,7 +335,7 @@ export function GroupSettings({ view }: { view: GroupView }) {
   const close = useRef<HTMLButtonElement>(null)
   usePanelFocus(close)
   const shown = SECTIONS.filter(
-    ({ id }) => id !== 'advanced' || canLeave || canDelete || !!devices || (!!transfer && group.role === 'owner')
+    ({ id }) => (id !== 'roles' || roles) && (id !== 'advanced' || canLeave || canDelete || !!devices || (!!transfer && group.role === 'owner'))
   )
   const at = shown.find((s) => s.id === section) ?? shown[0]
   const page = (id: GroupSection) => ({ className: 'group-settings-section', hidden: at.id !== id, 'data-section': id })
@@ -443,6 +447,11 @@ export function GroupSettings({ view }: { view: GroupView }) {
               {!members.length && <p>No matches</p>}
             </SettingsGroup>
           </div>
+          {roles && (
+            <div {...page('roles')}>
+              <GroupRoles view={view} />
+            </div>
+          )}
           <div {...page('bots')}>
             <GroupBots
               view={view}
