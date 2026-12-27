@@ -550,7 +550,7 @@ describe('personal bot transfer engine', () => {
       for (const seq of [missing, removed, neighbour]) src.memory.setState(botId, `review:${seq}:${pricing.item}`, { v: 1, rev: 1, status: 'pending' })
       src.memory.setState(botId, 'progress:nightly', { text: 'Read up to page 9', seq: missing })
       src.memory.setState(botId, 'chat_summary', { v: 1, throughSeq: missing, lines: ['kept', 'lost'], sources: [neighbour, missing],
-        digests: [{ id: 'd1', fromSeq: neighbour, throughSeq: missing, seq: missing, unread: `j${missing}, j${neighbour}, j${neighbour}–j${missing}`, fingerprint: 'x', headline: 'Rivals', text: `Digest (j${neighbour}, j${missing})`, firstAt: '2026-11-07T09:00:00.000Z', lastAt: '2026-11-07T09:00:00.000Z' }] })
+        text: `Digest of 7 Nov (j${neighbour}–j${neighbour}; not read whole: j${neighbour})`, digests: [{ id: 'd1', fromSeq: neighbour, throughSeq: missing, seq: missing, unread: `j${missing}, j${neighbour}, j${neighbour}–j${missing}`, fingerprint: 'x', headline: 'Rivals', text: `Digest (j${neighbour}, j${missing})`, firstAt: '2026-11-07T09:00:00.000Z', lastAt: '2026-11-07T09:00:00.000Z' }] })
       await transferDirect(src.fixture, dst.fixture, botId, 'trf_missingrefs001')
 
       const [first, second, newer] = ['One rival has a free plan.', 'Prices end in nine.', 'Plans are yearly.'].map((text) => rowOf(dst.memory, text))
@@ -574,7 +574,7 @@ describe('personal bot transfer engine', () => {
       const last = rowOf(dst.memory, 'Neighbouring row')
       expect(dst.memory.getState(botId, 'progress:nightly')).toEqual({ text: 'Read up to page 9' })
       const summary = dst.memory.getState<{ throughSeq: number; sources: number[]; digests: Array<Record<string, unknown>> }>(botId, 'chat_summary')!
-      expect(summary).toMatchObject({ throughSeq: last.seq, sources: [last.seq, 0] })
+      expect(summary).toMatchObject({ throughSeq: last.seq, sources: [last.seq, 0], text: `Digest of 7 Nov (j${last.seq}–j${last.seq}; not read whole: j${last.seq})` })
       expect(summary.digests[0]).toMatchObject({ fromSeq: last.seq, throughSeq: last.seq, unread: `j${last.seq}, j${last.seq}–j${last.seq}`, text: `Digest (j${last.seq}, j0)` })
       expect(summary.digests[0]).not.toHaveProperty('seq')
       dst.memory.forget(botId, { refs: [`j${first!.seq}`], by: 'chat' })
@@ -593,14 +593,17 @@ describe('personal bot transfer engine', () => {
     const add = (sourceKey: string, text: string, json?: Record<string, unknown>) => source.memory.append({ botId, kind: 'notice', lane: 'chat', who: 'bot', sourceKey, text, ...(json ? { json } : {}) })!
     const [rule, kept] = [add('m1', 'Please phone me after twelve only'), add('m2', 'Please sign as Ada')]
     const chatted = add('m3', 'The locker is green')
-    const text = `Standing constraints:\n- Ring in the afternoon (j${rule}).\n- Sign as Ada (j${kept}).\nDecisions:\n- none\nOpen threads:\n- none\nFinished work:\n- none\nKey facts:\n- The locker is green (j${chatted}).`
-    add('digest:d2:x', `My digest\nHeadline: Lockers\n${text}`, { op: 'digest', id: 'd2', fromSeq: chatted, throughSeq: chatted })
+    const text = `Standing constraints:\n- Ring in the afternoon (j${rule}).\n- Sign as Ada (j${kept}).\nDecisions:\n- none\nOpen threads:\n- none\nFinished work:\n- none\nKey facts:\n- The locker is green, see j${chatted}.pdf (j${kept}, i4 and j${chatted}).`
+    add('digest:d2:x', `My digest of the chat, j${chatted}–j${chatted}.\nHeadline: Lockers\n${text}`, { op: 'digest', id: 'd2', fromSeq: chatted, throughSeq: chatted })
     await transferDirect(source.fixture, target.fixture, botId, 'trf_digestrefs0001')
     const row = (words: string) => target.memory.journal(botId).find((entry) => entry.text.includes(words))!
     const [there, digest] = [row('Please phone me'), row('My digest')]
     expect(there.seq).not.toBe(rule)
+    const locker = row('The locker is green').seq
     expect(digest.text).toContain(`Ring in the afternoon (j${there.seq}).`)
-    expect(digest.json).toMatchObject({ fromSeq: row('The locker is green').seq, throughSeq: row('The locker is green').seq })
+    expect(digest.text).toContain(`My digest of the chat, j${locker}–j${locker}.`)
+    expect(digest.text).toContain(`see j${chatted}.pdf (j${row('sign as Ada').seq}, i4 and j${locker}).`)
+    expect(digest.json).toMatchObject({ fromSeq: locker, throughSeq: locker })
     target.memory.forget(botId, { refs: [`j${there.seq}`], by: 'chat' })
     expect(target.memory.search(botId, { query: 'afternoon' })).toEqual([])
     expect(target.memory.search(botId, { query: 'sign Ada' }).map((hit) => hit.kind)).toContain('chat digest')

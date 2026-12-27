@@ -295,9 +295,11 @@ function remapUnread(unread: string, seqMap: Map<number, number>, sortedOld: num
   }).join(', ') || undefined
 }
 
-/** A digest's words with the rows it cites (`(j12, j15)`) by their numbers here: a forget reads them. */
+/** A digest's words with the rows it cites (`(j12, j15)`) and its range by their numbers here: a forget reads them. */
 function remapCitations(text: string, seqMap: ReadonlyMap<number, number>): string {
-  return text.replace(/\bj(\d+)\b/g, (_ref, seq: string) => `j${seqMap.get(Number(seq)) ?? 0}`)
+  // Only those: a file may be called j12.pdf.
+  return text.replace(/^My digest of the chat, .*|\((?:[ij]\d+(?:\s*(?:,|;|–|-|and)\s*)?)+(?:not read whole: [^)]*)?\)/g, (refs) =>
+    refs.replace(/\bj(\d+)\b/g, (_ref, seq: string) => `j${seqMap.get(Number(seq)) ?? 0}`))
 }
 
 /** What a digest's row in the journal says it read, by the numbers here. */

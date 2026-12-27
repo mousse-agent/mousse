@@ -1472,7 +1472,6 @@ export class BotMemoryStore {
     // The words may run over several lines of a digest.
     const holds = (text: string) => forgotten.holds(text.replace(/\s+/g, ' '))
     const again = new Set<number | undefined>()
-    const listed = new Set(summary?.digests?.map((digest) => digest.seq))
     if (summary?.digests?.length) {
       const result = staleDigests(summary, {
         forgotten: forgotten.rows,
@@ -1488,10 +1487,9 @@ export class BotMemoryStore {
     }
     // Their copies in the journal, which search reads: also of digests the summary holds no more.
     for (const row of this.all('SELECT * FROM bot_journal WHERE bot_id = ? AND source_key GLOB ? AND redacted_at IS NULL', botId, `${CHAT_DIGEST_KEY}*`).map(journalRowOf)) {
-      const { fromSeq = row.seq, throughSeq = row.seq } = (row.json ?? {}) as { fromSeq?: number; throughSeq?: number }
-      const read = !listed.has(row.seq) && [...forgotten.rows].some((seq) => seq >= fromSeq && seq <= throughSeq)
+      const { throughSeq = row.seq } = (row.json ?? {}) as { throughSeq?: number }
       const text = withoutForgottenConstraints(row.text, throughSeq, forgotten.rows)
-      if (again.has(row.seq) || read || holds(text)) forgotten.redact(row)
+      if (again.has(row.seq) || holds(text)) forgotten.redact(row)
       else if (text !== row.text) this.run('UPDATE bot_journal SET text = ? WHERE seq = ?', text, row.seq)
     }
     const sources = summary?.sources

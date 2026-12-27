@@ -222,6 +222,11 @@ describe('the standing constraints in force', () => {
     if (where === 'left the summary') fx.store.write(() => fx.store.setState('ada', 'chat_summary', { ...state, digests: digests!.slice(2) }))
     const found = (query: string) => fx.store.search('ada', { query }).filter((hit) => hit.kind === 'chat digest').length
     expect([found('afternoon'), found('softly mail Ada')]).toEqual([1, 1])
+    // A row between the messages it read, which it never read itself, leaves it as it is.
+    const notRead = fx.store.append({ botId: 'ada', kind: 'tool_result', who: 'tool', sourceKey: 'between', text: 'Opening hours of the pool' })!
+    fx.store.db.statement("UPDATE bot_journal SET json = json_set(json, '$.throughSeq', ?) WHERE source_key GLOB 'digest:*' AND instr(text, 'afternoon')").run(notRead)
+    fx.store.forget('ada', { refs: [`j${notRead}`], by: 'owner_ui' })
+    expect([found('afternoon'), found('softly mail Ada')]).toEqual([1, 1])
     fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
     expect([found('afternoon'), found('softly mail Ada')]).toEqual([0, 1])
   })
