@@ -270,7 +270,11 @@ describe('thread.db maintenance lane and quiesce', () => {
     mkdirSync(dir, { recursive: true })
     // Only quiesce's own wait runs out here: the timer that ends an unanswered checkpoint's worker never fires.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const client = new ThreadDbClient({ script: workerScript, syncTimeoutMs: 300 })
+    const client = new ThreadDbClient({ script: workerScript })
+    const held = new Int32Array(new SharedArrayBuffer(4))
+    // Short only while the checkpoint is held: a busy computer may need longer for the worker's start or a save.
+    const usual = (client as unknown as { syncTimeoutMs: number }).syncTimeoutMs
+    Object.defineProperty(client, 'syncTimeoutMs', { get: () => (Atomics.load(held, 0) === 1 ? 300 : usual) })
     try {
       const maintenance = await startedMaintenance(client, join(out, 'abandoned-checkpoint-spare'))
       client.callSync('create', dir)
@@ -278,7 +282,6 @@ describe('thread.db maintenance lane and quiesce', () => {
       client.quiesce(dir)
       const call = maintenance.callCancellable.bind(maintenance)
       let resume: (() => Promise<unknown>) | undefined
-      const held = new Int32Array(new SharedArrayBuffer(4))
       maintenance.callCancellable = (op, args) => {
         if (args[0] !== dir) return call(op, args)
         // Taken by the worker, paused before it opens the database; released by `resume`.

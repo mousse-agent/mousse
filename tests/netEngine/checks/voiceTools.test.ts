@@ -92,7 +92,7 @@ describe('voice tools in a voice chat held on another computer', () => {
     bots.publish(BOT, bots.save(definition).draftHash)
     bots.approve(BOT, botManifestDigest(definition.permissions))
     host.mms.botPrivacy.set(BOT, false)
-    threadId = host.mms.threads.createThread('Voice').id
+    threadId = host.mms.threads.createThread('Voice', undefined, undefined, { started: true }).id
     for (const viewer of [listener, bystander]) {
       const node = hostOn.get(viewer)!
       await vi.waitFor(() => expect(viewer.mms.bridge.remoteBots.row(node, BOT)).toBeDefined(), { timeout: 30_000 })

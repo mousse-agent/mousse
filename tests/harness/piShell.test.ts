@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLocalBashOperations } from '@earendil-works/pi-coding-agent'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { containedBashOperations, resolveTimeoutMs } from '../../src/mms/harness/pi/extension/shell'
 
 // The contained shell (POSIX in the app) against pinned Pi's own bash operations, both on the same
@@ -125,16 +125,26 @@ describe.runIf(runs)('contained bash operations, against pinned Pi’s bash', ()
     expect(ours.exitCode).toBe(theirs.exitCode)
   })
 
-  // POSIX only: on Windows the stand-in gate (sh, then env.exe, then Git Bash) starts slower than Pi's
-  // 100 ms grace for late output when other test files load the machine.
+  // The grace for late output is 100 ms, reset by each chunk. Its clock is stepped by hand: how soon a busy computer
+  // runs the job says nothing about the shell.
+  // POSIX only, as the app runs the contained shell.
   it.skipIf(windows)('keeps output a background job writes after the shell exited, as Pi does', async () => {
-    const dir = scratch()
-    const command = '(sleep 0.05; for i in {1..20}; do echo line$i; done) &'
-    const ours = await output(contained(async () => {}).ops, command, dir)
-    const theirs = await output(pi, command, dir)
-    // Under load Pi's own capture can stop early too (its idle grace); ours keeps at least what Pi keeps, and here all of it.
-    expect(ours.text.trim().split('\n')).toEqual(expect.arrayContaining(theirs.text.trim().split('\n')))
-    expect(ours.text).toContain('line20')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const command = '(until [ -e go ]; do sleep 0.01; done; for i in {1..20}; do echo line$i; done) &'
+      const lines = Array.from({ length: 20 }, (_, i) => `line${i + 1}\n`).join('')
+      for (const ops of [contained(async () => {}).ops, pi]) {
+        const dir = scratch()
+        const running = output(ops, command, dir)
+        // The shell exited, and its grace has started.
+        while (!vi.getTimerCount()) await new Promise((done) => setImmediate(done))
+        vi.advanceTimersByTime(99)
+        writeFileSync(join(dir, 'go'), '')
+        expect((await running).text).toBe(lines)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('runs no startup file before the group is recorded, and the command still gets BASH_ENV', async () => {
