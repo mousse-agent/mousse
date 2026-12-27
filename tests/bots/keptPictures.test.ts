@@ -6,8 +6,10 @@
  * Inputs: where the file is (the files folder, another folder, the turn's scratch folder, which goes as the turn ends), what
  * happens to it (deleted, drawn anew), how the words name it (Markdown, spaces, parentheses, a reference, HTML, a plain
  * mention beside it), a gallery; what is not kept (a file the bot may not read, no picture by its bytes, one over the
- * limit); a message cleared while its picture is copied.
+ * limit); when copies go: Forget by the owner and by the bot, of one of two messages with one picture and of both, a
+ * clear, a reset, "forget history", a Forget while pictures are copied, and what is left over when Mousse starts.
  */
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +17,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { replyImages } from '../../src/renderer/components/bots/botReplyImages'
 import { readBotFilePage } from '../../src/mms/bridge/remote/botFiles'
 import { keepReplyCard, resetReplyCards } from '../../src/mms/bots/chat/replyCards'
+import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { replyPictureFiles } from '../../src/mms/webPictures/replyWebImage'
 import { botFileRef } from '../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
@@ -121,10 +124,86 @@ it('keeps no copy of a file the bot may not read, of no picture and of one over 
   expect(kept()).toHaveLength(1)
 })
 
-it('a chat cleared while a picture is copied stays cleared', async () => {
+/** Forget over a real journal and memory in the same `bots.db`: the owner's, or the bot's own (`memory_forget`). */
+async function forgetting(): Promise<(message: BotChatMessage, by?: 'owner_ui' | 'chat') => void> {
+  const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+  f.host.journal!.appendInTx = (tx, row) => { memory.appendInTx(tx, row) }
+  f.host.ownerAskMemory = memory
+  await f.bots.reconcileOnStartup()
+  return (message, by = 'owner_ui') => {
+    const { seq } = f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${message.id}`)!
+    expect(memory.forget(botId, { refs: [`j${seq as number}`], by })).not.toHaveProperty('error')
+  }
+}
+
+/** Holds each copying once its copy is in the folder, before its message names it. Answers what lets them go on. */
+function holdCopying(): () => void {
+  const engine = f.bots as unknown as { keepPicture(row: unknown, path: string): Promise<string | undefined> }
+  const keep = engine.keepPicture.bind(engine)
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  vi.spyOn(engine, 'keepPicture').mockImplementation(async (row, path) => {
+    const copy = await keep(row, path)
+    await held
+    return copy
+  })
+  return release
+}
+
+it.each(['owner_ui', 'chat'] as const)('a copy two messages show goes with the second one forgotten (%s)', async (by) => {
+  const forget = await forgetting()
   const shot = file(join(outside, 'shot.png'), picture('shot'))
-  await replies(() => `![Shot](${shot})`)
-  f.store.deleteMessages(botId)
+  const first = await replies(() => `![Shot](${shot})`)
+  const second = await replies((_, activationId) => {
+    keepReplyCard(activationId, { type: 'gallery', files: [{ path: shot }] })
+    return 'Again.'
+  })
+  await vi.waitFor(() => expect([first().text, second().attachments?.[0]?.path]).toEqual([expect.stringContaining('shown-files'), expect.stringContaining('shown-files')]))
+  expect(kept()).toHaveLength(1)
+  forget(first(), by)
+  expect(kept()).toHaveLength(1)
+  expect(readFileSync(second().attachments![0]!.path)).toEqual(picture('shot'))
+  forget(second(), by)
+  await vi.waitFor(() => expect(kept()).toEqual([]))
+  expect(readFileSync(shot)).toEqual(picture('shot'))
+})
+
+it.each(['clearChat', 'resetBot', 'forget history'] as const)('no copy is left after %s, and the bot\'s own files stay', async (how) => {
+  const chart = file(join(folder, 'chart.png'), picture('chart'))
+  const other = file(join(folder, 'other.png'), picture('other'))
+  await replies(() => `![Chart](${chart})\n\n![Other](${other})`)
+  await vi.waitFor(() => expect(kept()).toHaveLength(2))
+  const own = file(join(folder, 'shown-files', 'notes.md'), Buffer.from('its own'))
+  if (how === 'forget history') await f.bots.wipeMemory(botId, 'saved', 'local')
+  else await f.bots[how](botId, 'local')
+  await vi.waitFor(() => expect(kept()).toEqual(['notes.md']))
+  expect([chart, other, own].map((path) => readFileSync(path).toString('latin1').slice(-5))).toEqual(['chart', 'other', 's own'])
+})
+
+it('a message forgotten while its picture is copied keeps no copy, and the next message keeps its own', async () => {
+  const forget = await forgetting()
+  const [one, two] = ['one', 'two'].map((name) => file(join(outside, `${name}.png`), picture(name)))
+  const release = holdCopying()
+  const forgotten = await replies(() => `![One](${one})`)
+  const stays = await replies(() => `![Two](${two})`)
+  await vi.waitFor(() => expect(kept()).toHaveLength(2))
+  forget(forgotten())
+  expect(kept()).toHaveLength(2)
+  release()
   await vi.waitFor(() => expect(kept()).toHaveLength(1))
-  expect(chatOf(f, botId)).toEqual([])
+  rmSync(two!)
+  expect(shownIn(stays())).toEqual(['two'])
+  expect(forgotten().text).not.toContain('png')
+})
+
+it('a copy Mousse had no time to remove goes when it starts', async () => {
+  const shot = file(join(outside, 'shot.png'), picture('shot'))
+  const message = await replies(() => `![Shot](${shot})`)
+  await vi.waitFor(() => expect(message().text).toContain('shown-files'))
+  mkdirSync(join(folder, 'shown-files', '0123abcd'))
+  file(join(folder, 'shown-files', '0123abcd', 'old.png'), picture('old'))
+  file(join(folder, 'shown-files', `.${randomUUID()}.part`), picture('cut off'))
+  await f.bots.reconcileOnStartup()
+  expect(kept()).toHaveLength(1)
+  expect(shownIn(message())).toEqual(['shot'])
 })

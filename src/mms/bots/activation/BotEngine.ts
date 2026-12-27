@@ -10555,7 +10555,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
     }
     // A picture its last message shows from there is copied first. Closed by then, Mousse empties it at its next start.
-    const keeping = this.chat.picturesKept(row.id)
+    const keeping = this.chat.picturesKept(row.botId)
     if (keeping) void keeping.then(empty)
     else empty()
   }
@@ -10705,6 +10705,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.syncItemMemoryListener()
     // Nobody types to a bot that just started: what was held while its owner typed posts now.
     try { this.chat.releaseHeld() } catch (error) { console.warn('messages held while the owner typed could not be posted', error) }
+    // A Forget or a clear Mousse stopped in the middle of leaves no copy of a picture behind.
+    try { for (const { botId } of this.store.listRegistry()) this.chat.dropUnshownPictures(botId) } catch (error) {
+      console.warn('copies of pictures bots no longer show could not be checked at startup', error)
+    }
     try {
       try { new PageChecks(this.store).cleanupOrphanFiles() } catch (error) { console.warn('orphan page-change files could not be removed', error) }
       try { new PageChecks(this.store).recoverFlights() } catch (error) { console.warn('interrupted page checks could not be recovered', error) }
@@ -11305,7 +11309,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     if (this.itemMemory?.store !== memory) {
       this.itemMemory?.off()
-      this.itemMemory = { store: memory, off: memory.onItemsChanged((botId) => { this.changed({ botId }) }) }
+      const offs = [memory.onItemsChanged((botId) => { this.changed({ botId }) }), memory.onForget((botId) => { this.chat.dropUnshownPictures(botId) })]
+      this.itemMemory = { store: memory, off: () => { for (const off of offs) off() } }
     }
     return memory
   }
@@ -13603,6 +13608,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.db.transaction(() => this.store.deleteMessages(botId))
     this.forgetHeard(botId)
     this.dropWebPictures(botId)
+    this.chat.dropUnshownPictures(botId)
     // The chat's runtime conversation goes too: the next turn starts a new epoch from a cleared context.
     try {
       this.host.context?.endChatEpoch?.(botId, 'cleared')
@@ -13680,6 +13686,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       try { this.host.models?.clearLimited?.(instanceId) } catch { /* the next limit marks it again */ }
     }
     this.forgetHeard(botId)
+    this.chat.dropUnshownPictures(botId)
     this.host.memory?.reset(botId)
     this.armDue()
     this.cleared(botId)

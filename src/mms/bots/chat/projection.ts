@@ -36,7 +36,7 @@ import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
 import { takeToolFiles } from './toolImages'
 import { takeReplyCards } from './replyCards'
-import { showKeptPictures, withKeptPictures } from './keptPictures'
+import { dropBotPictures, showKeptPictures, withKeptPictures } from './keptPictures'
 import { isOwnWords } from './messagePictures'
 import { replyPictureFiles } from '../../webPictures/replyWebImage'
 import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWords, wakeEventLabel, watcherHow, WATCHER_TAIL_CHARS } from '../../../shared/bots/personal/wakes'
@@ -290,7 +290,7 @@ function questionView(question: BotQuestionRow, waits: boolean): BotChatQuestion
 /** The chat rows of every bot of a profile, and the summaries built from `bots.db`. */
 export class BotChatProjection {
   private replyParts: BotReplyParts | undefined
-  /** The copying of each activation's shown pictures under way (`keepPictures`). */
+  /** The copying of each bot's shown pictures under way (`keepPictures`). */
   private readonly keeping = new Map<string, Promise<void>>()
 
   constructor(private readonly options: {
@@ -535,7 +535,8 @@ export class BotChatProjection {
         if (copy) kept.set(path, copy)
       }
       const now = this.store.message(id)
-      if (!kept.size || now?.text !== row.text) return
+      if (!kept.size) return
+      if (now?.text !== row.text) return this.dropUnshownPictures(row.botId)
       const fromCopy = <T extends { path: string }>(file: T): T => {
         const copy = kept.get(file.path)
         return copy ? { ...file, path: join(pictures.folder(row.botId), SHOWN_FILES_FOLDER, ...copy.split('/')) } : file
@@ -548,15 +549,25 @@ export class BotChatProjection {
     })().catch((error: unknown) => {
       console.warn('the pictures a bot shows could not be kept', { messageId: id, error: error instanceof Error ? error.message : String(error) })
     })
-    const { activationId } = row
-    if (!activationId) return
-    const done = Promise.all([this.keeping.get(activationId), work]).then(() => { if (this.keeping.get(activationId) === done) this.keeping.delete(activationId) })
-    this.keeping.set(activationId, done)
+    const { botId } = row
+    const done = Promise.all([this.keeping.get(botId), work]).then(() => { if (this.keeping.get(botId) === done) this.keeping.delete(botId) })
+    this.keeping.set(botId, done)
   }
 
-  /** Settles once the pictures the activation's messages show are kept; undefined when none is being copied. */
-  picturesKept(activationId: string): Promise<void> | undefined {
-    return this.keeping.get(activationId)
+  /** Settles once the pictures the bot's messages show are kept; undefined when none is being copied. */
+  picturesKept(botId: string): Promise<void> | undefined {
+    return this.keeping.get(botId)
+  }
+
+  /**
+   * After words of the bot's chat went for good (Forget, a clear, a reset): the copies no message names any more go too.
+   * It waits for the copying under way, since a message names its copy only at the end of it.
+   */
+  dropUnshownPictures(botId: string): void {
+    const { pictures } = this.options
+    const keeping = this.keeping.get(botId)
+    if (keeping) void keeping.then(() => this.dropUnshownPictures(botId))
+    else if (pictures) dropBotPictures(pictures.folder(botId), () => this.store.wordsNaming(botId, SHOWN_FILES_FOLDER))
   }
 
   /** The row again, after its card changed (an answer): `bots.message` with the same seq. A held row shows once it posts. */
