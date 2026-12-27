@@ -65,7 +65,7 @@ describe('a device whose threads run here', () => {
     await vi.waitFor(() => expect(status(runId)).toBe(as), { timeout: 15_000 })
   }
   const thread = (name: string) => {
-    const { id } = owner.mms.threads.createThread(name)
+    const { id } = owner.mms.threads.createThread(name, undefined, undefined, { started: true })
     owner.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
     return id
   }

@@ -91,8 +91,10 @@ const CROSS_ROUTED = !!CHECK_ROUTE && !!CROSS_ROLE
 if (REAL_HELPER)
   process.env.MOUSSE_NET_ENGINE_HELPER_LISTEN_IP ||=
     CROSS_ROLE === 'host' || (CROSS_ROLE && !CHECK_ROUTE) ? '0.0.0.0' : '127.0.0.1'
-/** In a real-helper tcp run, how many computers' loopback ports (from 47301) the class map names. */
+/** In a real-helper tcp run, how many computers' loopback ports the class map names. */
 const CLASS_MAPPED_PORTS = 32
+/** Those ports, found free (`freePort`) before the run's first helper starts. */
+let classPorts: Promise<number[]> | undefined
 /** The class `tcp` is mapped to for this run (`MOUSSE_NET_ENGINE_CHECK_CLASS`): tailnet, then public. */
 export const CHECK_CLASS: 'tailnet' | 'public' =
   process.env.MOUSSE_NET_ENGINE_CHECK_CLASS === 'public' ? 'public' : 'tailnet'
@@ -407,13 +409,12 @@ export class Fabric {
       // starts, so each helper, which reads the map once, knows the computers made after it. Other loopback ports
       // stay `lan` (a LAN address that changes, as in reconnect).
       if (CHECK_ROUTE === 'tcp' && !CROSS_ROLE) {
-        computer.port = 47300 + ++this.made
-        if (computer.port > 47300 + CLASS_MAPPED_PORTS)
+        const mine = this.made++
+        const ports = await (classPorts ??= freePorts(CLASS_MAPPED_PORTS))
+        computer.port = ports[mine]
+        if (computer.port === undefined)
           throw new Error(`a routes run maps ${CLASS_MAPPED_PORTS} computers' ports`)
-        process.env.MOUSSE_NET_TEST_CLASS_MAP ||= Array.from(
-          { length: CLASS_MAPPED_PORTS },
-          (_, i) => `${47301 + i}=${CHECK_CLASS}`
-        ).join(',')
+        process.env.MOUSSE_NET_TEST_CLASS_MAP ||= ports.map((port) => `${port}=${CHECK_CLASS}`).join(',')
       }
       if (this.mappedPorts.has(name)) computer.port = this.mappedPorts.get(name)
       mms.netEngine.launcher = async () => {
@@ -1268,6 +1269,13 @@ export async function freePort(): Promise<number> {
     })
     if (free) return port
   }
+}
+
+/** `count` different free loopback ports (`freePort`). */
+async function freePorts(count: number): Promise<number[]> {
+  const ports = new Set<number>()
+  while (ports.size < count) ports.add(await freePort())
+  return [...ports]
 }
 
 /** Taps Use on every "Addresses <B> offered" on `owner`, as its window would, until stopped. */
