@@ -398,8 +398,8 @@ export class CodexAdapter implements ProviderAdapter {
     return (await this.service()?.stopThread?.(threadId)) ?? 'not_active'
   }
 
-  threadQuiet(threadId: string): boolean {
-    return this.service()?.threadQuiet?.(threadId) ?? false
+  threadQuiet(threadId: string): boolean | undefined {
+    return this.service()?.threadQuiet?.(threadId)
   }
 
   async stopNativeHelpers(threadId: string): Promise<void> {

@@ -85,6 +85,13 @@ export interface PreparedBotTurn {
    */
   beforeBind?(): { policy: BindPolicy } | { refused: string; code: string }
   /**
+   * The thread's history holds other work: the run of the main dispatch before this one. The turn then runs only as
+   * every run there did (`BotEngineHost.workerCompatible`), checked before its history is prepared, once it is bound,
+   * and right before its runtime is reached. Otherwise it fails, and nothing of the history is sent
+   * (`bot_worker_changed`, or `binding_stale` for a change found last).
+   */
+  workerPredecessorRunId?: string
+  /**
    * `none`: the first dispatch of a run, on a new thread that must have no history.
    * `cleared`: the first dispatch of a chat activation, on the home thread, whose context the engine
    * has just cleared (`clearConversationContext`): the transcript stays, the native context is empty.

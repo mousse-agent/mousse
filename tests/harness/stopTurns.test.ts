@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeInstanceConfig, type HarnessDriver } from '../../src/mms/harness/driver'
+import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
+import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
+import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { createHarnessGateway, type Harness, type TurnSpec } from '../../src/mms/harness/gateway'
 import { instanceStateDir } from '../../src/mms/harness/instances'
@@ -148,8 +151,17 @@ describe('whether a thread is quiet (`threadQuiet`)', () => {
     delete adapter.threadQuiet
     expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(false)
     expect(harness.threadQuiet!('thread-1', [])).toBe(true)
+    adapter.threadQuiet = () => undefined
+    expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(false)
+    expect(harness.threadQuiet!('thread-1', [])).toBe(true)
     await harness.stop()
     expect(harness.threadQuiet!('thread-1', [])).toBe(false)
+  })
+
+  it('an agent that is not running, or one with nothing to say of its threads, says it can\'t tell', () => {
+    const acp = { driver: 'opencode', label: 'OpenCode', capabilities: piCapabilities } as never
+    for (const adapter of [new CodexAdapter(() => null), new ClaudeSubscriptionAdapter(() => null), new AcpAdapter(() => null, acp), new AcpAdapter(() => ({ chat: async () => '', configured: () => true }), acp)])
+      expect(adapter.threadQuiet('thread-1')).toBeUndefined()
   })
 })
 

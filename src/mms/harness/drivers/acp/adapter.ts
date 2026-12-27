@@ -276,8 +276,8 @@ export class AcpAdapter implements ProviderAdapter {
     return client?.stopThread ? client.stopThread(threadId) : 'not_active'
   }
 
-  threadQuiet(threadId: string): boolean {
-    return this.client()?.threadQuiet?.(threadId) ?? false
+  threadQuiet(threadId: string): boolean | undefined {
+    return this.client()?.threadQuiet?.(threadId)
   }
 
   /**

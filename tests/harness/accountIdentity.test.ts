@@ -7,6 +7,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { DriverContext } from '../../src/mms/harness/driver'
+import { antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
+import { codexDriver } from '../../src/mms/harness/drivers/codex'
+import { createRpcRuntime } from '../../src/mms/harness/drivers/pi/engines/rpc'
+import { piCredentialSubject } from '../../src/mms/harness/drivers/pi/profile'
 import { InstanceCounterStore } from '../../src/mms/harness/instances'
 import { claudeAccountSubject } from '../../src/mms/harness/vendors/claude/accountSubject'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -118,5 +123,26 @@ describe('gateway account state', () => {
     } finally {
       harness.stop()
     }
+  })
+})
+
+describe('an account named by something that may stand for another one (`subjectUnsure`)', () => {
+  const context = (over: object = {}) => ({ instanceId: 'x', builtIn: true, config: {}, env: { env: {} }, stateDir: '/nowhere', profileHome: '/nowhere', findBinary: () => undefined, changed: () => {}, ...over }) as unknown as DriverContext
+
+  it('is a Codex email with no workspace, a cloud profile\'s name, and the first Antigravity entry\'s sign-in', () => {
+    const codex = codexDriver({ builtIn: () => ({}) as never }).create(context())
+    expect(codex.subjectUnsure!('chatgpt:me@example.com')).toBe(true)
+    expect(codex.subjectUnsure!(JSON.stringify(['chatgpt:terminal-workspace:ws-1', 'me@example.com']))).toBe(false)
+    expect(codex.subjectUnsure!('api_key:0123')).toBe(false)
+
+    const unused = (() => { throw new Error('unused') }) as never
+    const pi = createRpcRuntime(context({ instanceId: 'pi:amazon-bedrock' }), 'amazon-bedrock', 'Bedrock', () => undefined, { runtime: unused, catalog: unused })
+    expect(pi.subjectUnsure!(piCredentialSubject('amazon-bedrock', undefined, { AWS_PROFILE: 'work' })!)).toBe(true)
+    expect(pi.subjectUnsure!(piCredentialSubject('openai', { type: 'api_key', key: 'sk-1' }, {})!)).toBe(false)
+
+    const service = { useAgyFinder: () => {} } as never
+    const antigravity = antigravityDriver({ builtIn: () => service, entry: () => service })
+    expect(antigravity.create(context()).subjectUnsure!('any')).toBe(true)
+    expect(antigravity.create(context({ builtIn: false })).subjectUnsure!('any')).toBe(false)
   })
 })

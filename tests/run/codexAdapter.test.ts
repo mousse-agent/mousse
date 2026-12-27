@@ -1171,6 +1171,11 @@ describe('CodexAdapter', () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(adapter.threadQuiet('thread-1')).toBe(false)
       expect(adapter.threadQuiet('thread-2')).toBe(true)
+      // While a replaced app-server is still closing, it can't tell for the others.
+      ;(codex as unknown as { processes: Set<unknown> }).processes.add({ conn: {} })
+      expect(adapter.threadQuiet('thread-1')).toBe(false)
+      expect(adapter.threadQuiet('thread-2')).toBeUndefined()
+      ;(codex as unknown as { processes: Set<unknown> }).processes.clear()
     })
 
     it('waits for a command Codex ends itself and kills nothing', async () => {

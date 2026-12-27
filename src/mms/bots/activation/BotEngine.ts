@@ -539,6 +539,13 @@ export interface BotEngineHost {
    * caller admits the work in the same step. False also when that can't be told. Absent: no thread takes other work.
    */
   workerIdle?(input: { botId: string; threadId: string; homeThreadId: string; runId: string }): boolean
+  /**
+   * Whether new work on `selection` would run on private work thread `threadId` as all work there did, `runId` (its last
+   * main dispatch) included: the same provider instance, home, settings, model and effort, on the same proven account.
+   * Synchronous, asks no provider. False also when that can't be told. The turn is held to it again when it starts
+   * (`PreparedBotTurn.workerPredecessorRunId`). Absent: no thread takes other work.
+   */
+  workerCompatible?(input: { threadId: string; runId: string; selection: ProviderSelection }): boolean
   /** `bots.changed`. */
   changed?(event: { botId?: string; activationId?: string }): void
   /**

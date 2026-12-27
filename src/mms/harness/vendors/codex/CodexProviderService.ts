@@ -3853,14 +3853,14 @@ export class CodexProviderService {
 
   /**
    * `ProviderAdapter.threadQuiet`: no turn, sweep, helper or command of the thread, each confirmed ended by the process
-   * that ran it. While a replaced app-server is still closing no thread is quiet: what it still runs is not known.
+   * that ran it. While a replaced app-server is still closing it can't tell: what that one still runs is not known.
    */
-  threadQuiet(threadId: string): boolean {
-    return !this.activeThreads.has(threadId) && !this.pendingSweeps.has(threadId) && !this.unproven.has(threadId) &&
-      ![...this.turns.values()].some((run) => run.mousseThreadId === threadId) &&
-      ![...this.runningCommands.values()].some((command) => command.owner === threadId) &&
-      ![...this.orphans.values()].includes(threadId) &&
-      [...this.processes].every((entry) => entry.conn === this.app?.conn)
+  threadQuiet(threadId: string): boolean | undefined {
+    if (this.activeThreads.has(threadId) || this.pendingSweeps.has(threadId) || this.unproven.has(threadId) ||
+      [...this.turns.values()].some((run) => run.mousseThreadId === threadId) ||
+      [...this.runningCommands.values()].some((command) => command.owner === threadId) ||
+      [...this.orphans.values()].includes(threadId)) return false
+    return [...this.processes].every((entry) => entry.conn === this.app?.conn) || undefined
   }
 
   /**

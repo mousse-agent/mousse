@@ -303,6 +303,15 @@ export interface HarnessGateway {
    * ran its turns; each must prove it.
    */
   threadQuiet?(threadId: string, instanceIds: readonly string[]): boolean
+  /**
+   * Whether a turn on `resolved` would run now as `binding` did: on the same instance, home, settings, model and effort,
+   * and on an account proven to be the same one. The proof is the last account read in this process, so it asks no
+   * provider and starts nothing; an account nobody read yet, or one its driver is unsure of (`subjectUnsure`), is no
+   * proof. Throws when the instance takes no turns (signed out).
+   */
+  runsAs?(binding: ExecutionBinding, resolved: ResolvedTurnSelection): boolean
+  /** Reads the instance's signed-in account again, so `runsAs` answers for now. */
+  readAccount?(instanceId: string): Promise<void>
   /** Closes the process a bot's chat keeps warm on the thread, on whichever instance holds it (`ProviderAdapter.releaseBotProcess`). */
   releaseBotProcess?(threadId: string): boolean
   /** Whether `instanceId`'s runtime implements native manual compaction (`DriverRuntime.compactConversation`). */
@@ -633,6 +642,11 @@ export interface TurnSpec {
    * runtime's default instructions or are appended to them. Not policy.
    */
   instructions?: { text: string; placement: 'replace' | 'append' }
+  /**
+   * The turn carries history that only the account of its binding may see: that account is read again right before the
+   * runtime is reached, and the turn ends with `binding_stale` unless it is proven to be the same (`runsAs`).
+   */
+  sameAccountOnly?: true
   /** `ephemeral`: the turn runs in a session of its own that is not kept for the thread. Default `thread`. */
   session?: 'thread' | 'ephemeral'
   /**
@@ -885,6 +899,8 @@ interface ProbeState {
   accountCheck?: Promise<string | undefined>
   /** The signed-in account without its home (`accountFingerprint`), to tell two instances on one account. In memory only. */
   fingerprint?: string
+  /** The account the last read named (`accountIdentity`), when its driver is sure of it. In memory only; absent: no proof. */
+  provenAccount?: string
   /** The last start-up check: what it found, for which executable and config revision. */
   handshake?: { runs: ProbeResult['runs']; fingerprint?: BinaryFingerprint; revision: number }
   /**
@@ -1519,6 +1535,7 @@ export class Harness implements HarnessGateway {
       .then((accountId) => {
         clearTimeout(timer)
         if (state.accountCheck === checking) state.accountCheck = undefined
+        if (!accountId) delete state.provenAccount
         return accountId
       })
     state.accountCheck = checking
@@ -1538,17 +1555,44 @@ export class Harness implements HarnessGateway {
       if (!this.stopped && !state.probing) this.changed(record.instanceId)
     }
     // Signed out: no account to share with another instance any more.
-    if (reading.state === 'signed_out' || reading.state === 'expired') delete state.fingerprint
+    if (reading.state === 'signed_out' || reading.state === 'expired') {
+      delete state.fingerprint
+      delete state.provenAccount
+    }
     return reading.state === 'signed_in' ? this.noteSubject(record, reading.subject) : undefined
   }
 
   /** Records the account `subject` names; a different one than last time moves the generation on. */
   private noteSubject(record: InstanceRecord, subject: string | undefined): string | undefined {
     if (!subject) return undefined
-    this.probeState(record.instanceId).fingerprint = this.counters.accountFingerprint(subject)
+    const state = this.probeState(record.instanceId)
+    state.fingerprint = this.counters.accountFingerprint(subject)
     const accountId = this.counters.accountIdentity(record.env.homeId, subject)
+    if (record.runtime.subjectUnsure?.(subject)) delete state.provenAccount
+    else state.provenAccount = accountId
     this.counters.noteAccount(record.instanceId, accountId)
     return accountId
+  }
+
+  runsAs(binding: ExecutionBinding, resolved: ResolvedTurnSelection): boolean {
+    const record = this.records.get(resolved.instanceId)
+    if (!record || record.stopped || resolved.instanceId !== binding.instanceId || resolved.driver !== binding.driver) return false
+    this.admissionGate(record)
+    const model = record.runtime.concreteModel ? record.runtime.concreteModel(resolved.model) : resolved.model
+    return model === binding.model && resolved.effort === binding.effort && this.onBoundAccount(record, binding)
+  }
+
+  async readAccount(instanceId: string): Promise<void> {
+    const record = this.recordOrUndefined(instanceId)
+    if (record) await this.currentAccount(record)
+  }
+
+  /** Whether the instance still has the home and settings of `binding`, and the account last read is proven to be its. */
+  private onBoundAccount(record: InstanceRecord, binding: ExecutionBinding): boolean {
+    const counters = this.counters.get(binding.instanceId)
+    return record.env.homeId === binding.homeId && counters.configRevision === binding.configRevision &&
+      counters.accountGeneration === binding.accountGeneration && binding.accountId !== undefined &&
+      this.probes.get(binding.instanceId)?.provenAccount === binding.accountId
   }
 
   private probeState(instanceId: string): ProbeState {
@@ -1648,6 +1692,12 @@ export class Harness implements HarnessGateway {
         if (preparedImages) {
           this.refuseStopped(record, entry)
           priorImageCount += preparedImages.length
+        }
+        // Setting up awaits: the account may have changed since the binding was made.
+        if (spec.sameAccountOnly) {
+          await this.currentAccount(record)
+          this.refuseStopped(record, entry)
+          if (!this.onBoundAccount(record, spec.binding)) this.staleBinding(spec.binding, 'the signed-in account')
         }
         const input: TurnInput = {
           ...spec.input,
@@ -2072,7 +2122,7 @@ export class Harness implements HarnessGateway {
         missing: ['toolControl'],
         instanceId: binding.instanceId
       })
-    const stale = (what: string) => harnessFail('binding_stale', `This run started before ${what} of this provider changed, so it cannot continue on it. Send the message again.`, binding.instanceId)
+    const stale = (what: string) => this.staleBinding(binding, what)
     if (record.env.homeId !== binding.homeId) stale('the home')
     if (this.counters.get(binding.instanceId).configRevision !== binding.configRevision) stale('the settings')
     const binary = this.probes.get(binding.instanceId)?.lastGood?.fingerprint
@@ -2103,6 +2153,10 @@ export class Harness implements HarnessGateway {
     } catch (error) {
       console.warn('[harness] could not drop a native session', { instanceId: binding.instanceId, error: errorText(error) })
     }
+  }
+
+  private staleBinding(binding: ExecutionBinding, what: string): never {
+    return harnessFail('binding_stale', `This run started before ${what} of this provider changed, so it cannot continue on it. Send the message again.`, binding.instanceId)
   }
 
   /**

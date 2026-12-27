@@ -365,8 +365,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     return this.service()?.hasLiveProcess?.(threadId) ?? false
   }
 
-  threadQuiet(threadId: string): boolean {
-    return this.service()?.threadQuiet?.(threadId) ?? false
+  threadQuiet(threadId: string): boolean | undefined {
+    return this.service()?.threadQuiet?.(threadId)
   }
 
   releaseBotProcess(threadId: string): boolean {

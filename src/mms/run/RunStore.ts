@@ -459,17 +459,16 @@ export class RunStore {
       .map(toRun)
   }
 
-  /** Every provider instance used on the thread, including earlier attempts. An unknown binding cannot prove idleness. */
-  threadInstances(threadId: string): string[] | undefined {
-    const rows = this.db.statement(`SELECT DISTINCT json_extract(a.execution_binding, '$.instanceId') AS instance
+  /**
+   * The binding of every attempt on the thread, but those of `exceptRunId`. Undefined when a run started without one:
+   * what it ran on is not known.
+   */
+  threadBindings(threadId: string, exceptRunId?: string): ExecutionBinding[] | undefined {
+    const rows = this.db.statement(`SELECT DISTINCT a.execution_binding AS binding
       FROM runs r LEFT JOIN run_attempts a ON a.run_id = r.run_id
-      WHERE r.thread_id = ? AND (r.started_at IS NOT NULL OR a.started_at IS NOT NULL OR a.execution_binding IS NOT NULL)`).all(threadId)
-    const instances: string[] = []
-    for (const { instance } of rows) {
-      if (typeof instance !== 'string' || !instance) return undefined
-      instances.push(instance)
-    }
-    return instances
+      WHERE r.thread_id = ? AND r.run_id IS NOT ? AND (r.started_at IS NOT NULL OR a.started_at IS NOT NULL OR a.execution_binding IS NOT NULL)`).all(threadId, exceptRunId ?? null)
+    const bindings = rows.map((row) => json<ExecutionBinding>(row.binding))
+    return bindings.every((binding) => binding !== null) ? bindings as ExecutionBinding[] : undefined
   }
 
   /** Newest first. */

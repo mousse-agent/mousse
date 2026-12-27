@@ -1253,6 +1253,11 @@ const NAMING_FAILURE_COOLDOWN_MS = 60_000
 /** How long a turn's start waits for its running list (`runningNoteFor`) before it starts without the note. */
 const RUNNING_NOTE_BUDGET_MS = 2_500
 
+/** Whether two turns were bound to the same instance, home, settings, model and effort, on the same known account. */
+function ranAlike(a: ExecutionBinding, b: ExecutionBinding): boolean {
+  return a.accountId !== undefined && (['instanceId', 'driver', 'homeId', 'configRevision', 'accountGeneration', 'accountId', 'model', 'effort'] as const).every((key) => a[key] === b[key])
+}
+
 /** What the running list tells of a thread: its title, project, bot and parent. */
 function runningThreadInfo(thread: Thread | undefined, botOf: (threadId: string) => string | undefined): RunningThreadInfo | undefined {
   if (!thread) return undefined
@@ -13998,10 +14003,45 @@ export class OrchestratorService extends EventEmitter {
     if (this.stopsInProgress.has(threadId)) return 'Stop in progress'
     if (this.providerStopFailed.has(threadId)) return 'its agent could not be stopped'
     if (engine.epoch === null || !engine.daemonEpochs.cleanSince(last.requestedAt, engine.epoch)) return 'Mousse ended abruptly since its last run'
-    const instances = engine.store.threadInstances(threadId)
-    if (!instances?.length) return 'the agent it ran on is not known'
-    if (!this.harness.threadQuiet?.(threadId, instances)) return 'its agent may still run something'
+    const bindings = engine.store.threadBindings(threadId)
+    if (!bindings?.length) return 'the agent it ran on is not known'
+    if (!this.harness.threadQuiet?.(threadId, bindings.map((binding) => binding.instanceId))) return 'its agent may still run something'
     return undefined
+  }
+
+  /** `BotEngineHost.workerCompatible`. A refusal is logged with its reason. */
+  workerCompatible({ threadId, runId, selection }: { threadId: string; runId: string; selection: ProviderSelection }): boolean {
+    let reason: string | undefined
+    try {
+      const resolved = this.harness.resolveStored(selection, { purpose: 'turn', scope: this.threadScope(threadId) })
+      reason = this.workerMismatch(threadId, runId, undefined, (binding) => this.harness.runsAs?.(binding, resolved) ?? false)
+    } catch (error) {
+      reason = `it could not be checked (${error instanceof Error ? error.message : String(error)})`
+    }
+    if (reason) logInfo('orchestrator', `a bot's work thread does not suit other work: ${reason} ${JSON.stringify({ threadId, runId })}`)
+    return reason === undefined
+  }
+
+  /**
+   * Why a turn may not go on in a private work thread's history, or undefined when every run there, `runId` (the
+   * dispatch before it) included, ran as the turn does (`same`). `current`: the turn's own run, once it started.
+   */
+  private workerMismatch(threadId: string, runId: string, current: string | undefined, same: (binding: ExecutionBinding) => boolean): string | undefined {
+    const { store } = this.runEngine
+    const last = store.getRun(runId)
+    if (last?.threadId !== threadId || last.source !== 'bot' || runId === current || !this.runEngine.bindingForRun(runId)) return 'what the work before it ran on is not known'
+    const bindings = store.threadBindings(threadId, current)
+    if (!bindings) return 'what an earlier run there ran on is not known'
+    return bindings.every(same) ? undefined : 'its provider, account, settings or model are not proven the same'
+  }
+
+  /** Fails a bot's turn that may not go on in its thread's history (`PreparedBotTurn.workerPredecessorRunId`). */
+  private holdWorkerTurn(bot: PreparedBotTurn | undefined, threadId: string, runId: string, same: (binding: ExecutionBinding) => boolean): void {
+    if (!bot?.workerPredecessorRunId) return
+    const reason = this.workerMismatch(threadId, bot.workerPredecessorRunId, runId, same)
+    if (!reason) return
+    logInfo('orchestrator', `a bot's turn does not go on in its work thread: ${reason} ${JSON.stringify({ threadId, runId })}`)
+    throw new AppError({ code: 'bot_worker_changed', message: 'The provider, account or model of this work changed, so it can\'t go on in the same conversation.', errorInfo: { category: 'unavailable', retryable: false } })
   }
 
   /**
@@ -18978,6 +19018,9 @@ export class OrchestratorService extends EventEmitter {
         // Read-only with no folder to hold it in: refuse rather than run with every tool.
         throw new AppError({ code: 'read_only_needs_folder', message: 'This read-only subagent has no folder to be held read-only in, so it cannot run.', errorInfo: { category: 'unavailable', retryable: false } })
       }
+      // Before any of the thread's history is prepared for this provider and account.
+      if (opts?.bot?.workerPredecessorRunId) await this.harness.readAccount?.(instance.instanceId)
+      this.holdWorkerTurn(opts?.bot, session.threadId, engineRunId, (binding) => this.harness.runsAs?.(binding, instance) ?? false)
       // Prepare fork, merge-back, and provider-switch transfers before binding.
       const modelOverride = opts?.modelOverride ?? session.modelOverride
       const planning: { failed: boolean; nativeFork?: boolean } = { failed: false }
@@ -19001,6 +19044,8 @@ export class OrchestratorService extends EventEmitter {
         cwd: opts?.bot ? opts.bot.scratch : session.projectCwd,
         ...this.turnApprovals(session.threadId, engineRunId, opts)
       }, botNow?.policy ?? opts?.bot?.policy)
+      // Binding read the account again.
+      this.holdWorkerTurn(opts?.bot, session.threadId, engineRunId, (earlier) => ranAlike(earlier, binding))
       turnBoundaryMark(session.threadId, 'bind')
       // Every runtime owns its loop, context and tools and receives prior turns as a prompt preamble.
       // An edited prompt's first turn: the model is told the files were not rewound, and which ones differ.
@@ -19353,6 +19398,7 @@ export class OrchestratorService extends EventEmitter {
             control: turnControl,
             host: adapterHost,
             ...(app ? { app } : {}),
+            ...(opts?.bot?.workerPredecessorRunId ? { sameAccountOnly: true as const } : {}),
             // A bot turn: the activation's shared counts and spend (its instructions are in the preamble).
             ...(opts?.bot ? {
               counters: opts.bot.runtimeCounters ?? opts.bot.authority.counters,
