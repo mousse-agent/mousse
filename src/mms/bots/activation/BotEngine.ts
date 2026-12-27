@@ -11961,7 +11961,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** A bot's item or a finding given to one changed: a held call made before it is withdrawn. Its Send checks again by itself. */
   private withdrawOutdated(botId?: string): void {
     try {
-      this.actions?.withdrawOutdated(botId ? { botId } : {})
+      this.actions.withdrawOutdated(botId ? { botId } : {})
     } catch (error) {
       console.warn('held calls could not be checked after a request changed', { botId, error: error instanceof Error ? error.message : String(error) })
     }

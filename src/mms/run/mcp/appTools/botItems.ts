@@ -184,19 +184,19 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
       }
       const recording = args.reliesOn !== undefined || args.found !== undefined || affects !== undefined
       const binding = recording && id && activation.mainRun
-        ? host.ownerAsks?.evidence?.(activation.botId, activation.activationId, activation.mainRun, id)
+        ? host.ownerAsks?.evidence(activation.botId, activation.activationId, activation.mainRun, id)
         : undefined
       if (recording && !binding) return refused('invalid_arguments', 'Evidence needs an open ask assigned to this turn.')
       if (affects) {
         const decided = decideReview(store, activation.botId, id!, binding!.ask, affects as { finding: string; items: string[] })
-        if (!('error' in decided) && decided.items.length) host.ownerAsks?.reviewsChanged?.()
+        if (!('error' in decided) && decided.items.length) host.ownerAsks?.reviewsChanged()
         return 'error' in decided ? refused('invalid_arguments', decided.error) : json({ affects: decided })
       }
       const result = saveBotItem(store, activation.botId, {
         ...(id ? { id } : {}),
         ...(binding ? { evidence: { ...binding, found: args.found, reliesOn: args.reliesOn } } : {}),
         ...(host.ownerAsks && !id ? { ownPromise: true } : {}),
-        ...(activation.mainRun ? { reviews: host.ownerAsks?.reviewsHeld?.(activation.botId, activation.activationId, activation.mainRun) } : {}),
+        ...(activation.mainRun ? { reviews: host.ownerAsks?.reviewsHeld(activation.botId, activation.activationId, activation.mainRun) } : {}),
         ...(str(args.text) ? { text: str(args.text)! } : {}),
         ...(args.state !== undefined ? { state: args.state as BotItemState } : {}),
         ...(typeof args.note === 'string' ? { note: args.note } : {}),
@@ -234,7 +234,7 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         if (!item.ownerAsk) return []
         const attempt = host.ownerAsks?.attempt(activation.botId, item.ownerAsk)
         const exact = item.id === str(args.query)
-        const mine = exact && activation.mainRun && host.ownerAsks?.evidence?.(activation.botId, activation.activationId, activation.mainRun, item.id)
+        const mine = exact && activation.mainRun && host.ownerAsks?.evidence(activation.botId, activation.activationId, activation.mainRun, item.id)
         const evidence = mine ? evidenceFor(store, activation.botId, item) : []
         return [{
           item: item.id, ask: item.ownerAsk, ...(attempt ? { attempt } : {}), ...(exact ? { version: `${item.id}@${item.rev}` } : {}),

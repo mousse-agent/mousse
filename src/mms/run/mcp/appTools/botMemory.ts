@@ -211,7 +211,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
         : store.read(botId, { activationId: activationId!, ...(cursor ? { cursor } : {}) })
       if ('error' in result) return error(result.error)
       if (ref && !cursor && ctx.turn.bot && ctx.signal?.aborted === false && result.rows.some((row) => row.ref === ref && row.kind === 'notice'))
-        hostNow()?.ownerAsks?.reviewRead?.(botId, turn, ctx.caller.runId, ref)
+        hostNow()?.ownerAsks?.reviewRead(botId, turn, ctx.caller.runId, ref)
       if (result.rows.some((row) => row.secret)) store.endNoticesConversation(botId, turn)
       const stats = runStats(ctx.caller.runId)
       stats.reads++

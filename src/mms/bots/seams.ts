@@ -103,8 +103,10 @@ export interface BotToolHost {
     settle(botId: string, from: string, launch: OwnerAskLaunch, result: OwnerAskLaunchResult & {
       title?: string; project?: string; sent?: string
     }): { jobId: string } | undefined
-    /** `send`: a message of work, which a restart the owner's tap chose for that thread may be; no other call is one. */
-    /** `runId`: the run the call names, whose own ask decides. */
+    /**
+     * `send`: a message of work, which a restart the owner's tap chose for that thread may be; no other call is one.
+     * `runId`: the run the call names, whose own ask decides.
+     */
     checkThread(botId: string, from: string, threadId: string, options?: { send?: true; runId?: string }): void
     /** The one saved ask the thread works on now: that of its running turn, or the only one an idle thread has. */
     trackedThread(botId: string, threadId: string): string | undefined
@@ -116,12 +118,14 @@ export interface BotToolHost {
     givenOther(botId: string, from: string, threadId: string): boolean
     /** A job's thread on another computer ended (`thread_wait` there); `stoppedBy`: who or what stopped it, when known. */
     remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
-    reviewRead?(botId: string, from: string, runId: string, ref: string): void
-    reviewsChanged?(): void
+    /** The live main turn `runId` opened finding `ref` with memory_read. */
+    reviewRead(botId: string, from: string, runId: string, ref: string): void
+    /** A finding was given to other items. */
+    reviewsChanged(): void
     /** The reviews the live main turn `runId` holds, for its own item saves (`BotItemSave.reviews`). */
-    reviewsHeld?(botId: string, from: string, runId: string): ReviewOffer[]
+    reviewsHeld(botId: string, from: string, runId: string): ReviewOffer[]
     /** Only a live owner chat or the principal worker for the current attempt may record claims. */
-    evidence?(botId: string, from: string, runId: string, item: string): { ask: string; attempt?: string; outside: boolean } | undefined
+    evidence(botId: string, from: string, runId: string, item: string): { ask: string; attempt?: string; outside: boolean } | undefined
     item(botId: string, from: string, input: { ask?: string; id?: string; source?: string; state?: string }): string | undefined
     attempt(botId: string, ask: string): string | undefined
   }

@@ -70,7 +70,7 @@ describe('the open items tools', () => {
       memory: fx.store,
       scopedTurn: () => scoped,
       ownerAsks: {
-        item: () => item!.id, attempt: () => 'a1',
+        item: () => item!.id, attempt: () => 'a1', reviewsHeld: () => [],
         evidence: (_bot, _from, runId) => current && runId === 'r' ? { ask: 'ask1', attempt: 'a1', outside: true } : undefined
       } as BotMemoryToolHost['ownerAsks']
     }
@@ -103,7 +103,7 @@ describe('the open items tools', () => {
     const host: BotMemoryToolHost = {
       activationOf: () => ({ ...activations['ada-run']!, role: 'activation', starter: 'local' }),
       memory: fx.store,
-      ownerAsks: { item: () => id, attempt: () => 'a1', evidence: (_bot, _from, runId) => live && runId === 'r' ? { ask: 'ask1', attempt: 'a1', outside: false } : undefined } as BotMemoryToolHost['ownerAsks']
+      ownerAsks: { item: () => id, attempt: () => 'a1', reviewsHeld: () => [], evidence: (_bot, _from, runId) => live && runId === 'r' ? { ask: 'ask1', attempt: 'a1', outside: false } : undefined } as BotMemoryToolHost['ownerAsks']
     }
     const tools = new Map(botItemTools(host).map((tool) => [tool.name, tool]))
     const run = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
