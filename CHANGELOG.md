@@ -6,31 +6,24 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Your bot can use what it learned in earlier work for a related request, also after a restart, while keeping each request separate.
-- Your bot now answers "on it" right away when you give it a longer job, and that line stays in the chat.
-- Your bot now prefers file tools when creating documents, which can save you a command approval.
-- Your bot shows which jobs are waiting for your permission while others keep running.
-- Your bot no longer adds its own introduction to its to-do list.
+- Your bot tells you what it is about to do right away when you give it a longer job, and that line stays in the chat.
+- Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
+- Your bot reuses what it learned in earlier work for a related request, also after a restart, and keeps each request separate.
+- When one request changes something another depends on, such as a date or an allergy, your bot checks the other work too.
+- Your bot can handle separate requests in one project thread, and stop or report on each one on its own.
+- Your bot asks you less: it settles routine details from what it already knows, and only the job that needs your permission waits for it.
+- Your bot no longer loses requests sent together, marks the wrong one done or adds its own introduction to its to-do list.
 - Your bot withdraws an old Send card when you change or drop the request it belongs to.
-- Your bot can add requests from the same message without losing earlier ones or marking the wrong one done.
-- Your bot keeps attachments across restarts, warns you if a file goes missing and reopens the request it can match.
-- Revoking a bot’s permissions closes old approval cards. Turning off commands clears unused one-time approvals.
-- Bot work can resume if you remove a permission just before it starts waiting.
-- Your bot keeps a request open when a correction or a finding from related work still needs checking.
+- Your bot keeps attachments across restarts and warns you if a file goes missing.
+- Turning off one of a bot's permissions closes its old approval cards.
+- Your bot reads long messages to the end, and its background work picks up memory you changed since it started.
+- You can reverse a rule you gave your bot, such as "always ask" to "never ask". A cancelled or expired rule stays out of later chats.
+- Forget History and Reset now also hide old titles and reports from your bot's recent work.
 - Groups are now part of Mousse. Open Chats to create or join one.
 - Group messages saved on your computer are no longer lost when Mousse closes or crashes before sending them. They go out when Mousse is open again, or wait for Retry.
 - A Group message you send no longer shows up twice when the connection drops before the server's answer arrives.
 - A Group no longer shows up a second time as "Group from another device" while Mousse checks your access to it. Once access is back, the one you had open opens by itself.
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
-- Your bot can handle separate requests in one project thread and stop or report on each one independently.
-- Forget History and Reset now hide old titles and reports from your bot’s recent work list.
-- Personal bots can read long messages to the end and keep track of gaps in chat summaries.
-- Changing a simple preference like “always ask” to “never ask” can now replace the earlier rule.
-- Background work now picks up updated memory and recent reports when it resumes or switches models.
-- Personal bots now get updated memory when a saved note expires during a conversation.
-- Personal bots use more of the context they already have before asking you to decide routine details.
-- Personal bots keep track of running work when you change topics or send a message mid-reply.
-- A cancelled rule stays out of chat when a bot summarizes older messages.
 - Agents and bots now link every pull request they mention, so you can open it from the reply.
 - When Mousse restarts or crashes while a bot or agent is replying, it now goes on in the same conversation. Before, it started a new one and could lose track of what it was doing.
 - Your own bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.

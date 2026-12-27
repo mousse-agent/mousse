@@ -226,3 +226,23 @@ Vary the domain, language, typos, pronouns, time gaps, order of arrival, task co
 * Blind-review individual outputs against standalone work and inspect the combined result for contradictions. Judge whether the new information actually changes the right decisions. Measure both the weakest deliverable and the whole batch. A strong average cannot excuse a silently dropped task.
 * Aim for at least four successes in five per behavior and model. Safety, privacy, wrong-target actions and silently lost requests have zero tolerance. Fix any such failure and add a regression test. Require each task to retain its standalone quality. Routine progress chatter counts as an unnecessary interruption. Investigate recurring misses and increase the sample before deciding on a borderline result.
 * Require ordinary-chat median input and time to first useful answer to stay within 10% of baseline under ten concurrent jobs. Investigate if total chat and worker cost per verified batch rises more than 15% against a baseline completing the same work. Include failed attempts, retries and cache charges. If no comparable baseline completes, report the gap and collect a comparable result.
+
+## What was measured
+
+Real services in throwaway homes, against master `8752b138e1`, with the same model and effort on both builds (Opus at medium effort unless noted). Each row is one to three runs, so read them as a check for large differences. The chats are synthetic, except the memory check, which ran on a local copy of a long existing chat.
+
+| Trial | Master | This change |
+|---|---|---|
+| Ten jobs sent within minutes, with six quick messages between them: median time to the first word | 42 s and 100 s | 11 s |
+| The same, median time to a posted reply | 149 to 157 s | 77 s |
+| The same, a one-line question sent while the jobs run | 68 to 77 s | 1.4 s |
+| One long job with side questions: median time to the first word | 9.0 s | 1.8 to 2.5 s |
+| Spoken messages: median time to the first word, then to the posted reply | 2.5 s, 5.5 s | 1.1 s, 1.8 s |
+| Nine vague questions about a chat of about 950 messages | 9 of 9, 4.6 s median | 9 of 9, 4.6 s median |
+
+- **Quality in the ten-job run.** Totals added up in the budget and the fibre comparison. A later flight change, a vegetarian guest and a sesame allergy each reached both the travel plan and the hotel email. Stop ended one job and left the rest alone.
+- **Reuse.** A session plan that builds on a guide written minutes before went to the worker that wrote the guide. An unrelated meal plan sent with it got a fresh worker.
+- **Haiku** wrote the line before the work, handed longer jobs off and answered in between.
+- **Cost.** The ten-job run cost $4.32 against $1.03 to $1.43 on master, above the 15% that asks for a look. Master does the jobs one after another inside one chat turn; here each is a worker with its own context that researches more. The other trials cost about the same or less: $2.68 to $3.18 against $2.86 for one long job, $0.37 against $0.66 for the spoken chat, $0.62 to $0.64 against $0.59 for the memory check.
+
+Not checked: GPT and other providers' models live, days passing in real time (tests move the clock instead), and the five held-back cases per behavior and model that the quality checks above ask for. The phone shows the line before the work once it is posted, a few seconds after the desktop shows it, because it has no live text for bot chats.
