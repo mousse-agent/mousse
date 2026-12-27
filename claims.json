@@ -98,6 +98,19 @@
       "expiresAt": "2026-12-27T21:46:23.401Z"
     },
     {
+      "task": "groups-bot-people",
+      "session": "pc-0db3bc-d75116",
+      "machine": "pc-0db3bc",
+      "branch": "groups-bot-people",
+      "paths": [
+        "src/mms/groups/bots",
+        "src/renderer/components/groups",
+        "src/shared/groupResponders.ts"
+      ],
+      "claimedAt": "2026-12-27T20:29:08.207Z",
+      "expiresAt": "2026-12-27T22:29:08.207Z"
+    },
+    {
       "task": "groups-join-continuity",
       "session": "pc-0db3bc-b9d286",
       "machine": "pc-0db3bc",
