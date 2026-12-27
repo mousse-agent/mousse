@@ -48,6 +48,21 @@
       "expiresAt": "2026-12-27T21:26:46.881Z"
     },
     {
+      "task": "groups-4277-passes",
+      "session": "pc-0db3bc-57aa04",
+      "machine": "pc-0db3bc",
+      "branch": "groups-4277-passes",
+      "paths": [
+        "src/mms/groups/GroupService.ts",
+        "src/mms/groups/hosted/ManagedHosted.ts",
+        "tests/mms/groups/managedHosted.test.ts",
+        "scripts/groups-bench/plus.mjs",
+        "tests/groupsBench.test.ts"
+      ],
+      "claimedAt": "2026-12-27T19:27:44.522Z",
+      "expiresAt": "2026-12-27T21:27:44.522Z"
+    },
+    {
       "task": "groups-nightly-bots",
       "session": "pc-0db3bc-21a8ff",
       "machine": "pc-0db3bc",
