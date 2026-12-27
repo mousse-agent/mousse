@@ -34,6 +34,7 @@ describe('Groups local dispatch', () => {
     const resolve = vi.fn(async () => new GroupService('other', '', vi.fn(), () => undefined))
     registerGroupMethods(domains, resolve)
     expect([...domains.methods()].sort()).toEqual([
+      'groups.audience',
       'groups.bots.pending',
       'groups.bots.remove',
       'groups.channels.create',
@@ -47,6 +48,7 @@ describe('Groups local dispatch', () => {
       'groups.create',
       'groups.delete',
       'groups.devices',
+      'groups.features',
       'groups.history',
       'groups.info',
       'groups.invite',

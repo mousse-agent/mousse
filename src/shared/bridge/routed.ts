@@ -1704,7 +1704,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'Group history, invites, join requests, channel and permission edits, and joins go through the profile’s own Groups client on the computer itself; only a local connection may call them.'
   },
   {
-    methods: ['groups.capabilities'],
+    methods: ['groups.capabilities', 'groups.features', 'groups.audience'],
     reason: 'A local window asks what the profile’s own Groups client on its computer offers; only a local connection may call it.'
   },
   {

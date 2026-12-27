@@ -1,4 +1,5 @@
 import type { ResponderCalls } from '../../shared/groupResponders'
+import type { GroupAudience, GroupPermissionCalls } from '../../shared/groupPermissions'
 import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
 import {
   isGroupMessageText as text,
@@ -99,6 +100,44 @@ const unreachableSummary = exact({
   channels: (v) => Array.isArray(v) && v.length === 0
 })
 const member = exact({ memberId: id, name, role })
+export const validFeatureInput = exact(group)
+export const validAudienceInput = exact(channel)
+const channelAudience = exact({
+  ...channel, revision: count, open: flag,
+  readers: list(exact({
+    memberId: id, name, role, because: list((why) => why === 'member' || why === 'botOwner')
+  }), 'memberId', ANY),
+  bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', ANY)
+})
+
+/** One client snapshot. Never combine a list of members from one revision with bots from another. */
+export function readChannelAudience(
+  place: GroupPermissionCalls['groups.audience'][0], value: unknown
+): GroupAudience | undefined {
+  if (!validAudienceInput(place) || !channelAudience(value)) return
+  const reply = value as {
+    groupId: string; channelId: string; revision: string; open: boolean
+    readers: { memberId: string; name: string; because: string[] }[]
+    bots: { botId: string; name: string; ownerMemberId: string }[]
+  }
+  const version = Number(reply.revision)
+  if (reply.groupId !== place.groupId || reply.channelId !== place.channelId ||
+      !Number.isSafeInteger(version) || !reply.readers.length) return
+  const owners = new Map(reply.bots.map((bot) => [bot.ownerMemberId, bot.botId]))
+  const readers: GroupAudience['readers'] = []
+  for (const { memberId, name, because } of reply.readers) {
+    const botId = owners.get(memberId)
+    if (!because.length || because.includes('botOwner') !== !!botId) return
+    owners.delete(memberId)
+    if (because.includes('member')) readers.push({ memberId, name, why: 'member' })
+    else readers.push({ memberId, name, why: 'bot_owner', botId })
+  }
+  if (owners.size) return
+  return {
+    version, everyone: reply.open, readers, laterReadEarlier: true,
+    bots: reply.bots.map(({ botId, name }) => ({ botId, name }))
+  }
+}
 const look: Rule = (v) =>
   typeof v === 'string' && v.length <= 64 && /^v1(?:\|[a-z0-9_]{1,16}){5}$/.test(v)
 const bot = exact(

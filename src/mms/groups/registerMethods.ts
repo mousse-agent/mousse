@@ -1,4 +1,6 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
+import type { GroupPermissionCalls } from '../../shared/groupPermissions'
+import { validFeatureInput, validAudienceInput } from './validation'
 import { CHAT_CAPABILITY } from '../../shared/chats'
 import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
 import { GROUP_UNSENT_METHODS, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupBotNotesCalls, type GroupUnsentCalls, type GroupUnsentMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
@@ -79,6 +81,45 @@ export function registerGroupMethods(
     } catch {
       return false
     }
+  }
+  for (const method of ['groups.features', 'groups.audience'] as const) {
+    domains.register<GroupPermissionCalls[typeof method][0]>({
+      method, scope: 'profile', capability: CHAT_CAPABILITY, requiredCapabilities: [CHAT_CAPABILITY],
+      refs: method === 'groups.features' ? 'none' : {
+        result: { bots: ['readers[].botId', 'bots[].botId'], text: ['readers[].name', 'bots[].name'] }
+      },
+      validate(params) {
+        if (!(method === 'groups.features' ? validFeatureInput : validAudienceInput)(params))
+          throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        return structuredClone(params) as GroupPermissionCalls[typeof method][0]
+      },
+      async handle(context, params, binding) {
+        const c = context.connection
+        if (!binding || c?.clientType !== 'gui' || c.bridgeCaller || context.routedAgent)
+          throw new DomainRpcError('access_denied', 'A local window is required')
+        const check = () => {
+          if (c.lifetime?.aborted || c.binding?.profileId !== binding.profileId || c.binding.epoch !== binding.epoch)
+            throw new DomainRpcError('unavailable', 'Window changed')
+        }
+        check()
+        const groups = await resolve(binding.profileId).catch(() => {
+          throw new DomainRpcError('unavailable', 'Group profile unavailable')
+        })
+        check()
+        if (groups.profileId !== binding.profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
+        if ('channelId' in params) {
+          const result = await groups.audience(params, c.lifetime)
+          check()
+          return large.answer(c, result)
+        }
+        const caps = await groups.capabilities(c.lifetime)
+        check()
+        if (!caps.includes('groups.audience')) return { methods: [] }
+        const info = await groups.call('groups.info', params, c.lifetime, true)
+        check()
+        return { methods: info.groupId === params.groupId ? ['groups.audience'] : [] }
+      }
+    })
   }
   for (const method of methods)
     domains.register<GroupCalls[GroupMethod][0]>({

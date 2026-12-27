@@ -319,6 +319,8 @@ const EARLIER_PAGE_MESSAGES = 300
  */
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
   ...GROUP_CHAT_METHODS,
+  'groups.features',
+  'groups.audience',
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
   ...GROUP_TRANSFER_METHODS,
