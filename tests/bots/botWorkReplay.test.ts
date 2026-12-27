@@ -482,8 +482,8 @@ describe('a finding that lands while the request waits', () => {
     },
     'Send': async (_work, worker) => {
       await callForBot({ bot: worker.prepared.authority, mcp: f.host.mcp!, name: 'Mail__send', args: {}, toolCallId: 'send-1', signal: new AbortController().signal })
-      const held = f.store.all('SELECT id, args_digest FROM bot_actions')[0]!
-      return () => f.bots.service.answerAction({ botId, actionId: String(held.id), digest: String(held.args_digest), answer: 'not_now' })
+      // The finding itself ends this wait: the card was made before it, so it is withdrawn unsent.
+      return async () => expect(f.store.all('SELECT status FROM bot_actions')).toEqual([{ status: 'withdrawn' }])
     },
     'more room': (_work, worker) => {
       for (let i = 0; i < 4; i += 1) worker.prepared.authority.counters.charge('request')
@@ -534,7 +534,7 @@ describe('a finding that lands while the request waits', () => {
     await finish(f, next.payload, 'completed', { text: 'Still on it.' })
     const all = f.store.listActivations(botId).length
     await settled()
-    expect(dispatches(work)).toBe(1)
+    expect(dispatches(work)).toBe(kind === 'Send' ? 2 : 1)
     await go(wait)
     const worker = await start(f, work, 2)
     worker.prepared.steer!.attached()

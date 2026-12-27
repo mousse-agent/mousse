@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { BOT_ITEM_CLOSED, MAX_BOT_ITEM_NOTE_CHARS, parseJournalRef, type BotItem } from '../../../shared/bots/personal/items'
 import type { BotMemoryStore } from './BotMemoryStore'
 import { guardMemoryText } from './guard'
+import type { ReviewOffer } from './itemReviews'
 import type { BotItemSave } from './items'
 
 const kinds = ['reliesOn', 'found'] as const
@@ -119,7 +120,7 @@ function replacementOf(store: BotMemoryStore, botId: string, seq: number): numbe
  * the bot's to judge, and a finding nobody connected to the ask holds nothing. `adding`: claims the same save records.
  * `matching`: another item's decision has to come first, so this ask's own work cannot clear it.
  */
-export function completionHold(store: BotMemoryStore, botId: string, item: BotItem, reviews: BotItemSave['reviews'], adding: readonly Claim[]): { reason: string; matching?: true } | undefined {
+export function completionHold(store: BotMemoryStore, botId: string, item: BotItem, reviews: ReadonlyArray<Pick<ReviewOffer, 'key' | 'read' | 'revision' | 'attempt'>> | undefined, adding: readonly Claim[]): { reason: string; matching?: true } | undefined {
   const attempt = store.db.statement(`SELECT request_key FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused'
     AND json_extract(payload_json, '$."$op"') IS NULL ORDER BY attempt DESC LIMIT 1`).get(item.ownerAsk!)?.request_key
   for (const { key, status } of store.db.statement(`SELECT key, json_extract(value, '$.status') AS status FROM bot_memory_state WHERE bot_id = ? AND key GLOB ? AND json_extract(value, '$.status') IN ('pending', 'matching')

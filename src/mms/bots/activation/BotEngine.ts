@@ -1148,6 +1148,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (row.trigger.kind === 'schedule' && (!schedule || schedule.paused)) return undefined
       return { ...server, pairLevel: this.actionLevel(tool, pair.level, Object.hasOwn(tool, 'readOnlyHint'), row.botId), ...(schedule ? { scheduleRevision: schedule.revision } : {}) }
     },
+    readFindings: row => (this.live.get(row.id)?.reviews ?? []).filter((review) => review.read && !review.match).map((review) => review.key),
+    outdated: (row, read) => {
+      const ask = row.trigger.kind === 'work' ? row.trigger.managedAsk : undefined
+      const hold = ask && this.host.ownerAskMemory ? this.ownerAsks.callHold(this.host.ownerAskMemory, row.botId, ask, row, read) : undefined
+      return hold && ('replaced' in hold ? { reason: 'a newer attempt has this request' } : hold)
+    },
     obsolete: action => {
       const row = this.store.activation(action.activation_id)
       const held = JSON.parse(action.binding_json)
@@ -11889,10 +11895,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     if (this.itemMemory?.store !== memory) {
       this.itemMemory?.off()
-      const offs = [memory.onItemsChanged((botId) => { this.changed({ botId }) }), memory.onSessionsEnded(() => { this.endForgottenWork() })]
+      const offs = [memory.onItemsChanged((botId) => { this.withdrawOutdated(botId); this.changed({ botId }) }), memory.onSessionsEnded(() => { this.endForgottenWork() })]
       this.itemMemory = { store: memory, off: () => { for (const off of offs) off() } }
     }
     return memory
+  }
+
+  /** A bot's item or a finding given to one changed: a held call made before it is withdrawn. Its Send checks again by itself. */
+  private withdrawOutdated(botId?: string): void {
+    try {
+      this.actions?.withdrawOutdated(botId ? { botId } : {})
+    } catch (error) {
+      console.warn('held calls could not be checked after a request changed', { botId, error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /**
@@ -13751,7 +13766,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           this.stepJob(job, { status, title: job.title, runId, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
       }
     },
-    reviewsChanged: () => this.store.db.afterCommit(() => this.steerChanged()),
+    reviewsChanged: () => this.store.db.afterCommit(() => { this.withdrawOutdated(); this.steerChanged() }),
     reviewRead: (botId, from, runId, ref) => {
       const live = this.liveTurn(botId, from, runId)
       const row = this.store.activation(from)
@@ -15805,7 +15820,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (ENDED_ACTIVATION_STATUSES.has(current.status)) return 'ended' as const
       if (noteTurn && !this.joinsWork(current, noteTurn.trigger.starter)) return 'other_starter' as const
       const wait = workWaitRule(current)
-      if (current.status === 'blocked' && wait && !wait.takesNotes(current)) return wait.noteRefusal
+      // What the owner adds to a saved request whose call waits for Send makes that call out of date: the note is taken, and
+      // the card withdrawn with it below.
+      const corrects = !own && (!from || owners) && current.endReason === 'approval' && current.trigger.kind === 'work' && Boolean(current.trigger.managedAsk && this.host.ownerAskMemory)
+      if (current.status === 'blocked' && wait && !wait.takesNotes(current) && !corrects) return wait.noteRefusal
       // Only work that will take it: waiting, running, or waiting to go on. Other paused or blocked work may never continue.
       if (!['queued', 'running', 'waiting_grant'].includes(current.status) && !workWaits(current)) return 'held' as const
       // A retry of the same request (`requestKey`) was noted already: it adds nothing.
@@ -15817,6 +15835,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.addWorkNote(workId, botId, text, from ? (own ? `${BOT_NOTE_SOURCE_PREFIX}${from}` : this.noteSourceOf(from)) : undefined)
       if ((botAsksFirst(this.host.settings?.get()) || this.actions.forWork(workId)) && (!from || owners))
         this.store.run(`INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, '1') ON CONFLICT(bot_id, key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`, botId, `cursor:action-note:${workId}`)
+      this.actions.withdrawOutdated({ activationId: workId })
       return 'noted' as const
     })
   }

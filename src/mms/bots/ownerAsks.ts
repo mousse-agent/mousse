@@ -36,7 +36,7 @@ export interface OwnerAskLaunchResult {
 export type OwnerAskOperation = 'continue' | 'recover'
 
 /** Why the report of work on an ask is not its answer now (`OwnerAsks.reportHold`). */
-export type OwnerAskReportHold = { replaced: true; running: boolean } | { reason: string; matching?: true }
+export type OwnerAskReportHold = { replaced: true; running: boolean } | { reason: string; matching?: true; words?: true }
 
 /**
  * What an unattended event (a wake, a job's notice, a handed-on message) was issued for, fixed when it was issued and
@@ -604,9 +604,10 @@ export class OwnerAsks {
   /**
    * What on record keeps the report of work `work` from being the answer to ask `ask` now; undefined when nothing does.
    * `replaced`: a newer attempt has the ask, `running` while that one is known to have started and not to have failed.
-   * Else `reason` says it for the bot to read, and `matching` that this work cannot clear it by itself.
+   * Else `reason` says it for the bot to read, `matching` that this work cannot clear it by itself, and `words` that it is
+   * the owner's words or a note, which its next turn starts with. `read`: the findings it read in a turn that has not ended.
    */
-  reportHold(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }): OwnerAskReportHold | undefined {
+  reportHold(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }, read: readonly string[] = []): OwnerAskReportHold | undefined {
     const attempt = this.currentAttemptRow(ask)
     if (attempt && work.idempotencyKey !== `work:${attempt.request_key}`) {
       const next = typeof attempt.work_id === 'string' ? this.store.activation(attempt.work_id) : undefined
@@ -616,10 +617,16 @@ export class OwnerAsks {
     const id = this.item(botId, ask)
     const item = id && botItem(memory, botId, id)
     if (!item || item.closedAt) return undefined
-    const hold = completionHold(memory, botId, item, undefined, [])
+    const hold = completionHold(memory, botId, item, read.map((key) => ({ key, read: true, revision: item.rev, attempt: attempt && String(attempt.request_key) })), [])
     if (hold && !hold.matching) return hold
-    if (this.missedOwner(work.id, item)) return { reason: `read ${item.id} again (item_list): your owner added to it or changed it` }
+    if (this.missedOwner(work.id, item)) return { reason: `read ${item.id} again (item_list): your owner added to it or changed it`, words: true }
     return hold
+  }
+
+  /** What on record makes a call work `work` made for ask `ask` out of date: as for its report, or a note it has not had. */
+  callHold(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }, read: readonly string[]): OwnerAskReportHold | undefined {
+    if (this.store.pendingWorkNotes(work.id).length) return { reason: 'a note was added to it', words: true }
+    return this.reportHold(memory, botId, ask, work, read)
   }
 
   /**
