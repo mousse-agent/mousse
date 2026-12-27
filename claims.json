@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-clear-starts-view-over",
-      "session": "pc-0db3bc-5f79a6",
-      "machine": "pc-0db3bc",
-      "branch": "bot-clear-starts-view-over",
-      "paths": [
-        "src/mms/bridge/live/bots.ts"
-      ],
-      "claimedAt": "2026-12-26T20:22:21.166Z",
-      "expiresAt": "2026-12-26T22:22:21.166Z"
-    },
-    {
       "task": "bot-persistent-workers",
       "session": "pc-0db3bc-f783c5",
       "machine": "pc-0db3bc",
@@ -187,6 +176,18 @@
       ],
       "claimedAt": "2026-12-27T22:14:52.903Z",
       "expiresAt": "2026-12-28T00:14:52.903Z"
+    },
+    {
+      "task": "groups-request-decisions",
+      "session": "pc-edd4ed-19d9c5",
+      "machine": "pc-edd4ed",
+      "branch": "groups-request-decisions",
+      "paths": [
+        "src/mms/groups/requests",
+        "tests/mms/groups/groupRequests.test.ts"
+      ],
+      "claimedAt": "2026-12-27T22:34:50.035Z",
+      "expiresAt": "2026-12-28T00:34:50.035Z"
     },
     {
       "task": "remote-devices-activity-2",
