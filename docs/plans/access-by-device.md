@@ -2,7 +2,7 @@
 
 What another device may do on this computer: one mode for each device, checked in one place. The words are the [glossary](../GLOSSARY.md)'s.
 
-**Status:** agreed, being built. It replaces "Access by person", which gave a mode to a person and asked whose each device is. Whose a device is says nothing about what it should be able to do, and nobody wants to fill it in. What that plan built and this one keeps (one gate, what a reader gets, who started the work, asking the thread that started you, a thread keeps its mode) is described here as it is.
+**Status:** built. It replaces "Access by person", which gave a mode to a person and asked whose each device is. Whose a device is says nothing about what it should be able to do, and nobody wants to fill it in. What that plan built and this one keeps (one gate, what a reader gets, who started the work, asking the thread that started you, a thread keeps its mode) is described here as it is.
 
 ## 1. The modes
 
