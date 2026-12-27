@@ -409,6 +409,8 @@ describe('a bot\'s extension connection end to end', () => {
     for (const botId of [paused, other]) expect(exceptions(botId)).toEqual(['srv-notes:make'])
     f.bots.service.setExtensionConnection(off, EXT, true)
     expect(f.store.botExtensionConnected(off, EXT)).toBe(true)
+    // Switching, uninstalling and adding it back leave nothing in any bot's chat.
+    expect(f.store.all("SELECT text FROM bot_messages WHERE kind = 'notice'")).toEqual([])
   })
 
   it('an uninstall with its data goes on past a bot whose files are damaged, and that bot has no access either', async () => {
