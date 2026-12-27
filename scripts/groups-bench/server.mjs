@@ -9,8 +9,10 @@ import { readDevices } from './record.mjs'
 const EC = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes']
 
 export class Server {
-  constructor({ binary, folder, log }) {
+  /** `limits`: a program and its arguments that starts the server with less of the computer than all of it. */
+  constructor({ binary, folder, log, limits = [] }) {
     this.binary = binary
+    this.limits = limits
     this.folder = folder
     this.data = join(folder, 'data')
     this.log = log
@@ -80,7 +82,8 @@ export class Server {
   }
 
   async start() {
-    this.process = own(this.binary, await this.command(), { cwd: this.folder, env: { ...plainEnv(), ...this.env }, log: this.log })
+    const [program, ...args] = [...this.limits, this.binary, ...(await this.command())]
+    this.process = own(program, args, { cwd: this.folder, env: { ...plainEnv(), ...this.env }, log: this.log })
     await until('the server listens', 20_000, () => {
       if (!this.running()) throw new Failed('the server ended while starting')
       return new Promise((done) => {

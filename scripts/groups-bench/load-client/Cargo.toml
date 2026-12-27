@@ -1,0 +1,17 @@
+# The people of a load run (docs/groups-bench.md, "Under load"): many native clients in one program. It is built against
+# the Spaces sources that `prepare` checks out at the pinned commit, and its lock file names the versions pinned there.
+[package]
+name = "groups-load"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+spaces-client = { path = "../../../native/spaces-client/source/mousse-spaces/crates/spaces-client" }
+spaces-core = { path = "../../../native/spaces-client/source/mousse-spaces/crates/spaces-core" }
+spaces-store = { path = "../../../native/spaces-client/source/mousse-spaces/crates/spaces-store" }
+hex = "0.4"
+rustix = { version = "1", features = ["thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
