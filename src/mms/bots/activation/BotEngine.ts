@@ -4524,7 +4524,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (revised?.reworded) this.store.run("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.askWordingRev', ?) WHERE activation_id = ? AND n = ?", revised.reworded.rev, row.id, dispatch.n)
         if (row.lane === 'run') this.store.bindWorkerSession(row.botId, dispatch.session ?? this.store.sessionStamp(row.botId), { threadId: dispatch.threadId, activationId: row.id, n: dispatch.n, at: startedAt })
         this.store.run('UPDATE bot_counters SET active_ms = active_ms + ? WHERE activation_id = ?', remainingMs, row.id)
-        // Carried/read is distinct from confirmed: late answers, Forget and compaction keep master's gates.
+        // Carried is not yet confirmed (`workTold`), which is what late answers, Forget and compaction go by.
         const delivery = dispatch.prompt.workDelivery
         if (delivery) {
           for (const id of delivery.answers) this.store.markApplied(id)
@@ -4610,8 +4610,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A leading `/` never runs a command: the trigger is text for the model.
     const input = anew ? `${this.workBrief(row, dispatch)}\n\n${this.promptNow(row, dispatch)}` : this.promptNow(row, dispatch)
     const prompt = input.startsWith('/') ? ` ${input}` : input
-    // A compact chat's system text keeps one line on turns its owner did not start: such a turn (a wake-up, a notice,
-    // another bot's message: by how it started, never by what its text says) gets the whole rule here, unless the owner
+    // A compact chat's system text leaves out the rule for turns its owner did not start: such a turn (a wake-up, a
+    // notice, another bot's message: by how it started, never by what its text says) gets it here, unless the owner
     // edited the chat text, which then stands as they wrote it.
     const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_STARTS.has(row.provenance) && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
     // A spoken turn's read-aloud instruction is the orchestrator's to add (`spoken` below), as on every spoken turn.
