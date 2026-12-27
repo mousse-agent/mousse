@@ -13998,13 +13998,9 @@ export class OrchestratorService extends EventEmitter {
     if (this.stopsInProgress.has(threadId)) return 'Stop in progress'
     if (this.providerStopFailed.has(threadId)) return 'its agent could not be stopped'
     if (engine.epoch === null || !engine.daemonEpochs.cleanSince(last.requestedAt, engine.epoch)) return 'Mousse ended abruptly since its last run'
-    const instances = new Set<string>()
-    for (const run of engine.listRuns(threadId, { limit: 200 })) {
-      const binding = engine.bindingForRun(run.runId)
-      if (binding) instances.add(binding.instanceId)
-      else if (run.startedAt) return 'the agent it ran on is not known'
-    }
-    if (!this.harness.threadQuiet?.(threadId, [...instances])) return 'its agent may still run something'
+    const instances = engine.store.threadInstances(threadId)
+    if (!instances?.length) return 'the agent it ran on is not known'
+    if (!this.harness.threadQuiet?.(threadId, instances)) return 'its agent may still run something'
     return undefined
   }
 

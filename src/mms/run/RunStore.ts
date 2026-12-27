@@ -459,6 +459,19 @@ export class RunStore {
       .map(toRun)
   }
 
+  /** Every provider instance used on the thread, including earlier attempts. An unknown binding cannot prove idleness. */
+  threadInstances(threadId: string): string[] | undefined {
+    const rows = this.db.statement(`SELECT DISTINCT json_extract(a.execution_binding, '$.instanceId') AS instance
+      FROM runs r LEFT JOIN run_attempts a ON a.run_id = r.run_id
+      WHERE r.thread_id = ? AND (r.started_at IS NOT NULL OR a.started_at IS NOT NULL OR a.execution_binding IS NOT NULL)`).all(threadId)
+    const instances: string[] = []
+    for (const { instance } of rows) {
+      if (typeof instance !== 'string' || !instance) return undefined
+      instances.push(instance)
+    }
+    return instances
+  }
+
   /** Newest first. */
   listRuns(threadId: string, options: { limit?: number } = {}): RunRecord[] {
     return this.db

@@ -116,6 +116,24 @@ it('a private thread whose last dispatch is over takes other work, loaded or not
   expect(d.orch.hasSession(worker)).toBe(false)
 })
 
+it.each(['older run', 'earlier attempt'])('an unknown provider on an %s prevents reuse', async (missing) => {
+  const runId = await worked()
+  const db = d.engine.store.db
+  if (missing === 'older run') {
+    db.statement('UPDATE runs SET ordinal = 202 WHERE run_id = ?').run(runId)
+    db.statement(`WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n < 201)
+      INSERT INTO runs(run_id, thread_id, ordinal, status, source, requested_at, starter)
+      SELECT 'old-' || n, ?, n, 'cancelled', 'bot', '2026-01-01', 'local' FROM history`).run(worker)
+    expect(idle(runId)).toBe(true)
+    db.statement("UPDATE runs SET started_at = requested_at WHERE run_id = 'old-1'").run()
+  } else {
+    db.statement('UPDATE run_attempts SET ordinal = 2 WHERE run_id = ?').run(runId)
+    db.statement(`INSERT INTO run_attempts(attempt_id, run_id, ordinal, reason, status, started_at)
+      VALUES ('earlier', ?, 1, 'initial', 'interrupted', '2026-01-01')`).run(runId)
+  }
+  expect(idle(runId)).toBe(false)
+})
+
 it('a thread that is missing, not private, another bot\'s or another chat\'s is refused', async () => {
   const runId = await worked()
   expect(idle(runId, { threadId: 'gone' })).toBe(false)
