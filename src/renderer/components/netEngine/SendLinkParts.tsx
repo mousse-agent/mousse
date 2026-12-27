@@ -254,8 +254,8 @@ export function CodeEntry({ join }: { join: NetEngineLinkJoin }) {
 
 /**
  * The Connect dialog's routes (1b §1.3): every destination the ticket names, with its class (Connect approves
- * them). When it may use this computer (`back`), the addresses it gets of this one: its routes of the link's kinds go
- * with the pairback; this computer's routes of other kinds are unticked boxes under "Other ways to reach this computer".
+ * them). When it may use this computer (`back`), this computer's routes of the link's kinds go with the pairback, as
+ * their tooltip says; its routes of other kinds are unticked boxes under "Other ways to reach this computer".
  */
 export function JoinRoutes({
   preview,
@@ -279,9 +279,9 @@ export function JoinRoutes({
       {!!preview.destinations?.length && (
         <p
           className="settings-muted engine-destinations"
-          title={`Connect lets this computer dial these addresses: ${preview.destinations
-            .map((item) => item.label)
-            .join(', ')}.`}
+          title={`Connect lets this computer dial these addresses: ${preview.destinations.map((item) => item.label).join(', ')}.${
+            sameWay.length ? ` ${name} gets this computer’s: ${sameWay.map((item) => item.label).join(', ')}.` : ''
+          }`}
         >
           {preview.destinations
             .map((item) =>
@@ -289,11 +289,6 @@ export function JoinRoutes({
               item.cls === 'relay' ? 'Through a relay' : `${ROUTE_WORDS[item.cls]} ${item.label}`
             )
             .join(', ')}
-        </p>
-      )}
-      {!!sameWay.length && (
-        <p className="settings-muted engine-destinations" title={`${name} reaches this computer there.`}>
-          This computer: {sameWay.map((item) => `${ROUTE_WORDS[item.cls]} ${item.label}`).join(', ')}
         </p>
       )}
       {!!others.length && (
