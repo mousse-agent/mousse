@@ -175,6 +175,8 @@ import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
 import FlaskConicalIcon from '@hugeicons/core-free-icons/FlaskConicalIcon'
 import SquareIcon from '@hugeicons/core-free-icons/SquareIcon'
 import SquareLock01Icon from '@hugeicons/core-free-icons/SquareLock01Icon'
+import SquareUnlock01Icon from '@hugeicons/core-free-icons/SquareUnlock01Icon'
+import MessageLock01Icon from '@hugeicons/core-free-icons/MessageLock01Icon'
 import StarIcon from '@hugeicons/core-free-icons/StarIcon'
 import StickyNote01Icon from '@hugeicons/core-free-icons/StickyNote01Icon'
 import StopIcon from '@hugeicons/core-free-icons/StopIcon'
@@ -339,6 +341,8 @@ export const Unlink = /* @__PURE__ */ createIcon('Unlink', Unlink01Icon)
 export const ListTree = /* @__PURE__ */ createIcon('ListTree', Structure01Icon)
 export const Loader2 = /* @__PURE__ */ createIcon('Loader2', Loading03Icon)
 export const Lock = /* @__PURE__ */ createIcon('Lock', SquareLock01Icon)
+export const LockOpen = /* @__PURE__ */ createIcon('LockOpen', SquareUnlock01Icon)
+export const MessageLock = /* @__PURE__ */ createIcon('MessageLock', MessageLock01Icon)
 export const KeyRound = /* @__PURE__ */ createIcon('KeyRound', Key01Icon)
 export const MessageSquare = /* @__PURE__ */ createIcon('MessageSquare', BubbleChatIcon)
 export const MessageSquarePlus = /* @__PURE__ */ createIcon('MessageSquarePlus', BubbleChatAddIcon)
