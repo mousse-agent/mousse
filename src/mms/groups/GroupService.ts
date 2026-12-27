@@ -75,7 +75,7 @@ export type ManagedOp =
  * `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a private key or a pass. A join or a joined
  * Group names the public key the pass binds (`devicePublicKey`); a creation's key is in MMS's own journal.
  */
-export type PassNeeded = {
+export type DevicePassNeeded = {
   purpose: 'open' | 'initialize' | 'join'
   groupId?: string
   spaceId?: string
@@ -83,6 +83,15 @@ export type PassNeeded = {
   joinOpId?: string
   devicePublicKey?: string
   inviteId?: string
+}
+export type PassNeeded = DevicePassNeeded | {
+  purpose: 'bot'
+  groupId: string
+  spaceId: string
+  botKeyHash: string
+  botPublicKey: string
+  /** Captured here before a renewal can queue behind another one. Never taken from the child. */
+  generation: number
 }
 export type PassBrokerFn = (events: PassNeeded[]) => Promise<void>
 
@@ -114,8 +123,19 @@ class Refused extends DomainRpcError {
 const ID = /^[0-9a-f]{32}$/u
 const PUBKEY = /^04[0-9a-f]{128}$/u
 const HANDLE = /^[A-Za-z0-9_-]{1,128}$/u
-function passNeeded(value: Record<string, unknown>): PassNeeded | undefined {
+function passNeeded(value: Record<string, unknown>, generation: () => number): PassNeeded | undefined {
   const { ev, purpose, groupId, spaceId, creationOpId, joinOpId, devicePublicKey, inviteId, ...rest } = value
+  if (ev === 'pass.needed' && purpose === 'bot') {
+    const { botKeyHash, botPublicKey } = value
+    if (
+      Object.keys(value).length !== 6 ||
+      typeof groupId !== 'string' || !HANDLE.test(groupId) ||
+      typeof spaceId !== 'string' || !ID.test(spaceId) ||
+      typeof botKeyHash !== 'string' || !/^[0-9a-f]{64}$/u.test(botKeyHash) ||
+      typeof botPublicKey !== 'string' || !PUBKEY.test(botPublicKey)
+    ) return undefined
+    return { purpose, groupId, spaceId, botKeyHash, botPublicKey, generation: generation() }
+  }
   if (
     ev !== 'pass.needed' ||
     Object.keys(rest).length ||
@@ -221,6 +241,7 @@ class Session {
     released: () => void,
     private readonly events: {
       push(event: Record<string, unknown>): boolean
+      linkGeneration(): number
       passNeeded(event: PassNeeded): void
       stopped(): void
     }
@@ -440,7 +461,7 @@ class Session {
     // when one is waiting, or is answered directly by the pass broker when idle (e.g. live-watch renewal).
     if (value && typeof value === 'object' && !Array.isArray(value) && 'ev' in value && !('re' in value)) {
       const raw = value as Record<string, unknown>
-      const event = raw.ev === 'groups.changed' ? undefined : passNeeded(raw)
+      const event = raw.ev === 'groups.changed' ? undefined : passNeeded(raw, this.events.linkGeneration)
       if (event) {
         const request = this.queue[0]
         if (this.timer && request) {
@@ -638,10 +659,12 @@ export class GroupService {
 
   private broker?: PassBrokerFn
   private hostedInvites?: () => boolean
+  private linkGeneration?: () => number
   /** Who answers the child's `pass.needed` events. */
-  setPassBroker(broker: PassBrokerFn | undefined, hostedInvites?: () => boolean) {
+  setPassBroker(broker: PassBrokerFn | undefined, hostedInvites?: () => boolean, linkGeneration?: () => number) {
     this.broker = broker
     this.hostedInvites = hostedInvites
+    this.linkGeneration = linkGeneration
   }
 
   private listFilter?: (groups: GroupSummary[]) => GroupSummary[]
@@ -728,6 +751,7 @@ export class GroupService {
         },
         {
           push: (event) => this.pushed(session, event),
+          linkGeneration: () => this.linkGeneration?.() ?? 0,
           passNeeded: (event) => this.handlePassNeeded(session, event),
           stopped: () => this.ended(session)
         }
@@ -1449,7 +1473,7 @@ export class GroupService {
         !!value && typeof value === 'object' && !Array.isArray(value)
       // Supplying a pass never asks for another one.
       if (internal) {
-        const { result } = await session.call(op, input, false, valid).catch((error: unknown) => {
+        const { result } = await session.call(op, input, false, valid, guard).catch((error: unknown) => {
           throw error instanceof DomainRpcError ? failure(error.code) : failure()
         })
         if (clear) this.discoveredIds.clear()
