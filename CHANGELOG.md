@@ -741,6 +741,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Switching tabs in Files to a file that is only shown, such as one in an old text encoding, no longer writes its text over the file you came from.
 - A file that is one very long line, such as minified JSON, no longer stalls for seconds at every key in Files.
 - A browser of another computer that you watch or control now stays open when the connection to that computer changes, for example from a relay to your home network. Before, it said the other computer was not connected, and you had to take control again.
+- The window now opens at the zoom you left it at. On Linux, the AppImage lost it at every start.
 - A computer that you pair again no longer asks twice to be let in. Before, Allow on the first question could fail with "That request has ended."
 - Messages such as "Saved" or "could not be saved" after a download now show beside the web page in the browser panel. Before, they were hidden behind the page.
 - Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or lower what it may do there, and says who can undo it.

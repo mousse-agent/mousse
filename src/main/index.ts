@@ -576,7 +576,7 @@ function startGuiApp(): void {
     createdWindow.webContents.once('destroyed', () => clearGuestShortcuts(createdWindowId))
 
     attachContextMenu(mainWindow.webContents, () => mainWindow)
-    attachZoomShortcuts(mainWindow.webContents)
+    attachZoomShortcuts(mainWindow.webContents, join(app.getPath('userData'), 'window-zoom.json'))
     attachFileFullScreen(mainWindow, { displayBounds: (bounds) => screen.getDisplayMatching(bounds).bounds })
     attachMenuShortcutGate(mainWindow.webContents, () => getWindowShortcuts(createdWindowId))
     // Dev-only: buffer the renderer console so Mousse tools can read it.
