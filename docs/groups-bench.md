@@ -58,7 +58,7 @@ The messages, the restart and the checks after each message are those of a run o
 
 - **Passes and keys.** The stand-in counts every request it got over HTTP and every pass it gave, by the device that signed in. The server's record says which key signed each message. The desktop app must have made the Group with a pass it asked for itself, have a pass for both starts of the server, and have signed messages there with the same key. The phone app must have asked for a pass itself, and its key must not be in the Group. All this is in `paths` in the report.
 - **Connections.** Once the phone has refused, the kernel's table must show the desktop app's Groups client connected to the server, and nothing from the phone.
-- **A control.** A native client without the run's root certificate must refuse the server with the same words as the phone app. The others have that certificate and get the same kind of pass.
+- **A control.** A native client without the run's root certificate must refuse the server with the same code as the phone app (`invalid_request`). The other native clients have that certificate, get the same kind of pass, and connect.
 
 ### Why the phone app stops there
 
@@ -66,7 +66,7 @@ A managed server must prove itself with a certificate. The phone app's Groups co
 
 ### What the stand-in is not
 
-It answers sign-in, the account, the list of Groups, and reserving, finding and passes. Passes last two minutes. Everything else (relays, the device directory, mail, change events) gets "not found". It has no plan limits beyond fixed numbers, never renews the server's lease, does not stop or move a server, and holds everything in memory. So a run says that the apps and the server work with passes, not that Mousse Plus gives the right ones.
+It answers only the sign-in, the account, and what Groups need: list them, reserve one, say where one is and give a pass. Passes last two minutes. Everything else (relays, the device directory, mail, change events) gets "not found". It has no plan limits beyond fixed numbers, never renews the server's lease, does not stop or move a server, and holds everything in memory. So a run says that the apps and the server work with passes, not that Mousse Plus gives the right ones.
 
 The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. A run has no system keyring, so the app keeps its made-up keys as plain files in the run's folder. The phone and the desktop window find no name of the internet during the run, and the desktop's networking helper is told only the stand-in's address. So a run does not reach the real Mousse Plus.
 
