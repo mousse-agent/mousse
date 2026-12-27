@@ -681,6 +681,8 @@ interface TurnExecutionOptions extends SenderDevice {
   source?: string
   /** As `QueuedMessage.taskRunId`. */
   taskRunId?: string
+  /** As `QueuedMessage.keepsStopHold`. */
+  keepsStopHold?: true
   queueItemId?: string
   claimOwnerToken?: string
   returnQueuedNotices?: () => void
@@ -1126,6 +1128,8 @@ export interface TurnStartPayload extends SenderDevice {
   source?: string
   /** As `QueuedMessage.taskRunId`. */
   taskRunId?: string
+  /** As `QueuedMessage.keepsStopHold`. */
+  keepsStopHold?: true
   queueItemId?: string
   claimOwnerToken?: string
   /** The caller already set `session.turnAdmitted`; the turn inherits it. */
@@ -5704,7 +5708,7 @@ export class OrchestratorService extends EventEmitter {
       }
       const apart = opts.clearQueue === true ? new Set<string>() : this.queuedApartFrom(result, reason)
       this.removeStoppedQueueEntries(result, opts.clearQueue === true, opts.actor !== undefined, apart)
-      if (opts.releaseQueuedOfBot || apart.size) this.releaseQueuedAfterStop(threadId, opts.releaseQueuedOfBot, apart)
+      if (opts.releaseQueuedOfBot || apart.size) this.releaseQueuedAfterStop(threadId, opts.releaseQueuedOfBot, apart, reason !== 'agent')
     }
     // A replayed Stop reaches the provider only for threads that have no work newer than the Stop: a process
     // that a later run started (and its helpers) is not the one this Stop was for.
@@ -9416,6 +9420,7 @@ export class OrchestratorService extends EventEmitter {
         {
           source: payload.source,
           taskRunId: payload.taskRunId,
+          keepsStopHold: payload.keepsStopHold,
           sentFrom: payload.sentFrom,
           localSender: payload.localSender,
           queueItemId: payload.queueItemId,
@@ -16599,9 +16604,10 @@ export class OrchestratorService extends EventEmitter {
    * first, in the order they were queued, and run once the stopped turn has ended, as a message a person sends after
    * their own Stop does; that turn then lifts the hold on the rest, as any turn that starts does. Messages anyone else
    * queued stay held until then, also after a restart, and so does its own once the conversation has changed since. Best effort: a queue that cannot be saved stays held.
-   * `apart`: messages that are work of their own (`queuedApartFrom`), released the same way whoever pressed Stop.
+   * `apart`: messages that are work of their own (`queuedApartFrom`), released the same way whoever pressed Stop; with
+   * `byPerson`, their turn leaves the rest held (`keepsStopHold`).
    */
-  private releaseQueuedAfterStop(threadId: string, botId: string | undefined, apart: ReadonlySet<string>): void {
+  private releaseQueuedAfterStop(threadId: string, botId: string | undefined, apart: ReadonlySet<string>, byPerson: boolean): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     if (!session || session.deleted || threadId === '__unbound__') return
     const own = (item: QueuedMessage): boolean => item.state === 'pending' && item.intent === 'normal' && !item.internal && !item.heldForChangedHistory
@@ -16612,7 +16618,8 @@ export class OrchestratorService extends EventEmitter {
       const first = listPendingQueue(items).filter(own).map((entry) => entry.id)
       if (first.length === 0) return items
       released = true
-      return liftStopHold(reorderQueuedMessages(items, [...first, ...pending.filter((id) => !first.includes(id))]), new Set(first))
+      const lifted = liftStopHold(reorderQueuedMessages(items, [...first, ...pending.filter((id) => !first.includes(id))]), new Set(first))
+      return byPerson ? lifted.map((item) => (apart.has(item.id) && first.includes(item.id) ? { ...item, keepsStopHold: true as const } : item)) : lifted
     }
     try {
       session.queue = this.queueStore ? this.queueStore.mutate(threadId, release) : release(session.queue)
@@ -18715,8 +18722,9 @@ export class OrchestratorService extends EventEmitter {
     this.noteQueueWait(session)
     this.applyRequestedAbort(session, turn)
     if (admission.accepted) nameAcceptedFirstBranch()
-    // The thread runs again: what a Stop held in its queue goes on after this turn, as after any turn that ends.
-    if (!turn.abort.signal.aborted) this.releaseStopHold(session)
+    // The thread runs again: what a Stop held in its queue goes on after this turn, as after any turn that ends. Not for
+    // work of its own that a person's Stop left waiting: they stopped the rest, and it stays theirs to send.
+    if (!turn.abort.signal.aborted && !opts?.keepsStopHold) this.releaseStopHold(session)
     // A person's turn lets the settle notices held for them go on after it too.
     if (!turn.abort.signal.aborted && isFollowUpSource(opts?.source ?? 'gui')) this.releaseHeldNotices(session)
     // A new turn: an archive its agent asked for at the end of an earlier one, and that was kept, no longer stands.
@@ -20009,6 +20017,7 @@ export class OrchestratorService extends EventEmitter {
         claimOwnerToken: claimToken,
         source: queued.source,
         ...(queued.taskRunId ? { taskRunId: queued.taskRunId } : {}),
+        ...(queued.keepsStopHold ? { keepsStopHold: true as const } : {}),
         sentFrom: queued.sentFrom,
         localSender: queued.localSender,
         admissionHeld,

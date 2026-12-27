@@ -356,7 +356,7 @@ describe('two saved asks on one thread, over the whole daemon', () => {
     const w = await world(async (input, mcp) => {
       if (input.threadId === threadId) {
         turns.push(input.prompt)
-        return input.prompt.includes(SECOND) ? 'Wrote the release notes.' : { hold: true }
+        return turns.length === 1 ? { hold: true } : 'Wrote the release notes.'
       }
       const save = async (text: string) => {
         const saved = await callTool(mcp, 'asks_save', { asks: [text] })
@@ -422,5 +422,28 @@ describe('two saved asks on one thread, over the whole daemon', () => {
     expect(runs().map((run) => [run.runId, run.status])).toEqual([[first!.runId, 'interrupted'], [second!.runId, 'completed']])
     expect(turns.filter((prompt) => prompt.includes(SECOND))).toHaveLength(1)
     expect(daemon.store.jobsOfOwnerAsk(BOT, asks[0]!)[0]).toMatchObject({ state: 'stopped' })
+  })
+
+  it.each(['person', 'bot'] as const)('what a person queued behind both, after a Stop by the %s', async (who) => {
+    const { daemon, threadId, turns, say, runs, first } = await waiting()
+    const { orchestrator } = daemon.mms
+    orchestrator.enqueueForThread(threadId, 'My own words.', { starter: 'local' })
+    const mine = () => orchestrator.listQueue(threadId).find((item) => item.content.includes('My own words.'))
+    if (who === 'person') await orchestrator.stopThread(threadId, 'user', { starter: 'local', runId: first!.runId, clientRequestId: 'person-stop' })
+    else await say('Stop the login work.')
+    await vi.waitFor(() => expect(runs()[1]!.status).toBe('completed'), { timeout: 30_000 })
+    if (who === 'bot') {
+      // A bot's Stop holds it only until the thread runs again, as its tool says.
+      await vi.waitFor(() => expect(turns.some((prompt) => prompt.includes('My own words.'))).toBe(true), { timeout: 30_000 })
+      return
+    }
+    // The second ask's run is its own: it does not send what the person's Stop held for them.
+    await vi.waitFor(() => expect(daemon.mms.runEngine.getActiveRun(threadId)).toBeFalsy(), { timeout: 30_000 })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(mine()).toMatchObject({ state: 'pending', heldAfterStop: true })
+    expect(turns.some((prompt) => prompt.includes('My own words.'))).toBe(false)
+    // Their next message carries the thread on, and it with it.
+    void orchestrator.send({ content: 'Carry on.' }, false, { threadId, source: 'gui', starter: 'local' })
+    await vi.waitFor(() => expect(turns.some((prompt) => prompt.includes('My own words.'))).toBe(true), { timeout: 30_000 })
   })
 })
