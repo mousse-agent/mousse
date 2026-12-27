@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Your bot can pick up related work after a restart while keeping each request separate.
+- Your bot now answers "on it" right away when you give it a longer job, and that line stays in the chat.
 - Your bot now prefers file tools when creating documents, which can save you a command approval.
 - Your bot shows which jobs are waiting for your permission while others keep running.
 - Your bot no longer adds its own introduction to its to-do list.

@@ -391,8 +391,8 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
   {
     id: 71,
     date: '2026-12-27',
-    text: "Your owner sees work in progress and gets the report directly in chat. Use [SILENT] when the only news is that work started.",
-    gone: [/If a handoff was your only action, say in one line/i]
+    text: "Before you start or change work your owner waits for, write one short line on what you'll do, then make the call: they see it at once. If nothing is left to add, end with exactly [SILENT] and that line stays as your reply.",
+    gone: [/If a handoff was your only action, say in one/i, /Text you write before a tool call is a note they never see/i]
   }
 ]
 

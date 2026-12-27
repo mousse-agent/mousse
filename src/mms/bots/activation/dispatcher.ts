@@ -25,7 +25,8 @@ export interface BotTurnDispatcher {
   /** The dispatch's run ended (the executor saw it terminal); `text` is the final message, if any. */
   /** `messageId`: the thread's message holding `text` (`OrchestratorResponse.messageId`). */
   /** `unanswered`: a steer cut the turn and the model wrote nothing after it (`TurnResult.steerUnanswered`). */
-  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean }): void
+  /** `earlier`: the reply row before the final one (`OrchestratorResponse.earlier`). */
+  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean; earlier?: { text: string; messageId: string } }): void
   /** The bot's name when `threadId` is one of its threads: ordinary sends there are refused. */
   ownerOf(threadId: string): string | undefined
   /** The chat thread (home) of the bot `threadId` is one of, if it is a bot's: its chat replies' events are filtered. */

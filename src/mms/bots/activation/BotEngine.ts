@@ -152,7 +152,7 @@ import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComput
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
 import { reminderWords, sameReminder } from '../reminderMatch'
 import { PAUSED_HINT_PREFIX, PAUSED_HINT_TEXT } from '../../../shared/bots/personal/state'
-import { MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeDeadline, wakeEventLabel, wakeFiredLabel, wakeInput, pendingWakeKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
+import { MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeDeadline, wakeEventLabel, wakeFiredLabel, wakeInput, pendingWakeKey, SILENT_REPLY, isOnlySilent, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
 import { commandMaxMinutes, normalizeGuardrailSettings, type GuardrailSettings, type LlmProviderOption } from '../../../shared/settings'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, catalogueWithout, namedPowerOf, type BotAllowed, type BotSwitchedOff } from '../instructions'
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
@@ -10770,7 +10770,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * A consult: its end, and its final message for the waiting `consult` call. Idempotent; the
    * executor's final message may come after the run's terminal event settled the dispatch.
    */
-  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean; /** Only the run's end is known (`settleRun`): its last message may still come. */ runOnly?: true }): void {
+  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean; earlier?: { text: string; messageId: string }; /** Only the run's end is known (`settleRun`): its last message may still come. */ runOnly?: true }): void {
     // A work's subagent: what it returned is its run's result, which its delegation publishes.
     if (payload.delegationId !== undefined) return this.settleDelegatedSubagent(payload.runId)
     const runs = this.host.runs()
@@ -10784,6 +10784,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const sessionEnded = this.dispatchEnded(row, dispatch)
     if (sessionEnded) outcome = outcome.runOnly ? { runOnly: true } : {}
     if (run.status === 'completed' && !sessionEnded) this.confirmWorkDelivery(row.id, dispatch.n, 'completed')
+    // The owner watched it write those words before its last step, so `[SILENT]` after them only adds nothing: they are its
+    // reply ("On it, comparing the fares.", then the work it started). No one watches a notice's turn.
+    if (outcome.earlier && row.lane === 'chat' && !unattendedChatTurn(row) && isOnlySilent(outcome.text)) outcome = { ...outcome, ...outcome.earlier }
     if (outcome.unanswered) this.cutReplies.set(row.id, dispatch.n)
     const key = `${row.id}:${dispatch.n}`
     // A failed turn's final message is the provider's error, never the bot's words: it is not a reply. The exception is a

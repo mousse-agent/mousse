@@ -394,9 +394,9 @@ export async function start(f: BotFixture, activationId: string, n = 1): Promise
  * subagent's final message is its run's result, kept in the run's terminal write as the orchestrator keeps it, and the
  * reconciler's pass hands what its delegation published to the bots (`deliverBotResults`).
  */
-export async function finish(f: BotFixture, payload: BotTurnPayload, status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; messageId?: string; outcome?: RunOutcome; unanswered?: boolean } = {}): Promise<void> {
+export async function finish(f: BotFixture, payload: BotTurnPayload, status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; messageId?: string; outcome?: RunOutcome; unanswered?: boolean; earlier?: { text: string; messageId: string } } = {}): Promise<void> {
   f.runs.markTerminal(payload.runId, status, options.outcome, payload.delegationId !== undefined && options.text !== undefined ? { resultText: options.text } : undefined)
-  f.bots.settle(payload, { ...(options.text !== undefined ? { text: options.text } : {}), ...(options.messageId ? { messageId: options.messageId } : {}), ...(options.unanswered ? { unanswered: true } : {}) })
+  f.bots.settle(payload, { ...(options.text !== undefined ? { text: options.text } : {}), ...(options.messageId ? { messageId: options.messageId } : {}), ...(options.unanswered ? { unanswered: true } : {}), ...(options.earlier ? { earlier: options.earlier } : {}) })
   f.runs.deliverBotResults()
   await flush()
 }

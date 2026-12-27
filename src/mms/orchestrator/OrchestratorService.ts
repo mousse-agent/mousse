@@ -9541,6 +9541,7 @@ export class OrchestratorService extends EventEmitter {
     let text: string | undefined
     let messageId: string | undefined
     let unanswered = false
+    let earlier: OrchestratorResponse['earlier']
     try {
       const externalSignal = AbortSignal.any([signal, prepared.authority.time.signal])
       const inline = prepared.inlineImages ? await prepared.inlineImages(externalSignal) : undefined
@@ -9563,11 +9564,12 @@ export class OrchestratorService extends EventEmitter {
       text = response.error ? response.partial : response.message
       if (!response.error && response.messageId) messageId = response.messageId
       unanswered = !response.error && Boolean(response.steerUnanswered)
+      if (!response.error) earlier = response.earlier
     } catch (error) {
       const settled = engine.getRun(payload.runId)
       if (!settled || (!TERMINAL_RUN_STATUSES.has(settled.status) && settled.status !== 'queued')) throw error
     } finally {
-      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}) })
+      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}), ...(earlier ? { earlier } : {}) })
     }
   }
 
@@ -19733,6 +19735,7 @@ export class OrchestratorService extends EventEmitter {
     // own: the row that ends the turn (the open one, else the last closed one) holds the rest.
     const shownReplies = this.transcript.closedReplies().map((reply) => stripActionBlocks(reply.content))
     const earlierReplies = this.activeAssistantMessageId ? shownReplies : shownReplies.slice(0, -1)
+    const earlierReply = this.activeAssistantMessageId ? this.transcript.closedReplies().at(-1) : this.transcript.closedReplies().at(-2)
     // The streamed row never held the applet fences, so it is matched on the reply text alone.
     const finalReplyText = unshownReplyText(replyOnlyText, earlierReplies)
     // The fences end that last row, judged on the row alone (an earlier row is a reply of its own; `appendStagedApplets`).
@@ -19893,7 +19896,8 @@ export class OrchestratorService extends EventEmitter {
       message: opts?.bot && steerUnanswered ? finalText : (opts?.bot ? finalText : displayText) || 'Done.',
       actions,
       ...(opts?.bot && steerUnanswered ? { steerUnanswered: true } : {}),
-      ...(opts?.bot && finalMessageId ? { messageId: finalMessageId } : {})
+      ...(opts?.bot && finalMessageId ? { messageId: finalMessageId } : {}),
+      ...(opts?.bot && earlierReply ? { earlier: { text: stripActionBlocks(earlierReply.content), messageId: earlierReply.id } } : {})
     }
     // The answer is complete: windows show the turn finished now. Its checkpoint may wait minutes for the repository's
     // lease behind another thread's. The run stays `finalizing` until the checkpoint is recorded: the thread's next
