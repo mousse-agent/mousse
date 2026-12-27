@@ -455,7 +455,8 @@ export function replaceDigest(state: ChatSummaryState, digest: ChatDigest, zone:
 
 /**
  * After a forget: a digest whose rows changed (`fingerprintOf` its range differs now) or that holds forgotten words is
- * stale. Its text becomes the deterministic lines of what is left of its range and its headline goes, until it is
+ * stale, and so is every later one kept in full, which carries over constraints of those before it in words of its own.
+ * Its text becomes the deterministic lines of what is left of its range and its headline goes, until it is
  * written again. Withhold its constraints until the rewrite has checked the remaining messages.
  */
 export function staleDigests(
@@ -466,7 +467,8 @@ export function staleDigests(
 ): { state: ChatSummaryState; stale: ChatDigest[] } {
   const stale: ChatDigest[] = []
   const digests = (state.digests ?? []).map((digest) => {
-    if (input.fingerprintOf(digest) === digest.fingerprint && !input.holdsForgotten(`${digest.headline}\n${digest.text ?? ''}`)) return digest
+    const inherits = stale.length > 0 && digest.text !== undefined
+    if (!inherits && input.fingerprintOf(digest) === digest.fingerprint && !input.holdsForgotten(`${digest.headline}\n${digest.text ?? ''}`)) return digest
     const lines = [...input.rowsOf(digest)].reverse().map((row) => summaryLine(row, zone)).filter((line): line is string => Boolean(line))
     const { text, unread: _unread, ...rest } = digest
     const left = withinBudget(lines, BOT_CHAT_DIGEST.digest).join('\n') || '- (nothing left: removed at the owner\'s request)'

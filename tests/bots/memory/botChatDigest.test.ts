@@ -200,6 +200,17 @@ describe('the standing constraints in force', () => {
     expect(await read()).toEqual(everywhere())
   })
 
+  it('drops an inherited constraint worded unlike its forgotten source, and writes the later digests again', async () => {
+    const { fx, fold, packs, summary } = chat()
+    const { first } = await fold('- Ring only after lunch.')
+    await fold('Could not tell.')
+    const shown = () => packs.chatPackNow({ botId: 'ada', activationId: 'now' })
+    expect(shown()).toContain('Ring only after lunch.')
+    fx.store.forget('ada', { refs: [`j${first}`], by: 'owner_ui' })
+    expect(shown()).not.toContain('Ring only after lunch.')
+    expect(summary()!.digests!.map((digest) => digest.stale)).toEqual([true, true])
+  })
+
   it('are found again after a forget reaches several digests: the oldest is written again first, and each carries them on', async () => {
     const { fx, calls, size, fold, read, everywhere, turn, settle } = chat()
     const refs: string[] = []

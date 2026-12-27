@@ -326,6 +326,19 @@ describe('private worker admission', () => {
     expect((await caller(later)({ ...request, worker: prior })).worker).toBe('fresh')
   })
 
+  it('still offers it after several runs nobody asked for, such as a schedule\'s', async () => {
+    const { turn, prior } = await available()
+    await finish(f, turn.payload, 'completed', { text: 'Done.' })
+    for (const n of [1, 2, 3]) {
+      f.clock.now += 60_000
+      const run = await f.bots.activate({ botId, input: 'Check the build', clientRequestId: `run-${n}` })
+      await finish(f, (await start(f, run.id)).payload, 'completed', { text: 'Fine.' })
+    }
+    const preamble = vi.spyOn(f.host.context!, 'chatPreamble')
+    await chat()
+    expect(preamble.mock.calls.at(-1)?.[0].work?.workers).toEqual([{ workId: prior, title: request.title }])
+  })
+
   it('retains the original predecessor across another turn of the new request', async () => {
     const { call, next, a } = await available()
     const second = await call(next)

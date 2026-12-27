@@ -106,7 +106,10 @@ function fileId(path: string): string | undefined {
   }
 }
 
-/** Tool pictures can be incidental. Only an explicit handoff is evidence for closing a request. */
+/**
+ * Tool pictures can be incidental. Only an explicit handoff is evidence for closing a request. A file saved again at its
+ * path is the same handoff in its latest version, also under a new `fileId`: many tools save by replacing the file.
+ */
 function missingToolFile(file: BotWaitingFile): boolean {
   return file.kind === 'lost' || (file.kind === 'file' && fileId(file.path) === undefined)
 }
