@@ -244,6 +244,17 @@ describe('each row belongs to the work that wrote it', () => {
 describe('whether a work\'s thread is fully copied', () => {
   const proof = (work: string, n = 1) => ({ threadId, activationId: work, n, runId: `run-${work}-${n}` })
 
+  it('proves the last work again on the first catch-up after closing thread storage', async () => {
+    whole('A'); copy('A')
+    whole('B'); copy('B')
+    expect(captured('B')).toEqual(proof('B'))
+    threads.closeThreadStorage()
+    restart()
+    await memory.journal.catchUp()
+    expect(captured('B')).toEqual(proof('B'))
+    expect(captured('A')).toBeUndefined()
+  })
+
   it('says so for the work that last ran there, for its last dispatch, and for no other', () => {
     whole('A'); copy('A')
     expect(captured('A')).toEqual(proof('A'))
