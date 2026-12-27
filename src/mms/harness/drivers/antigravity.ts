@@ -194,6 +194,7 @@ export function antigravityDriver(options: {
         // Mousse's own install, while it is what runs; the user's own `agy` is found as on PATH.
         managed: () => service.managedRuntime(),
         validateOverride: (path) => void manualAntigravityBinary(path),
+        commitConversation: (threadId, headEntryId) => service.commitConversation(threadId, headEntryId),
         forgetConversation: (threadId) => service.forgetConversation(threadId),
         oneShotTransport: (spec) => service.oneShotTransport(spec),
         setLiveHost: (host) => service.setLiveHost(host),

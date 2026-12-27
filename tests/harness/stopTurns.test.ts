@@ -50,7 +50,7 @@ function turnSpec(instanceId: string, binding: TurnSpec['binding'], options: { t
       usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
     control: { delivery: noDelivery(), heartbeat: noop },
-    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+    host: { tools: {} }
   }
 }
 

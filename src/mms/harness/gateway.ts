@@ -308,6 +308,8 @@ export interface HarnessGateway {
    * or compacted nothing (`DriverRuntime.compactConversation`).
    */
   compactConversation(request: NativeCompactRequest): Promise<ProviderCheckpoint | null>
+  /** The thread's turn on `instanceId` ended with its history at `headEntryId` (`DriverRuntime.commitConversation`). */
+  commitConversation(request: { threadId: string; instanceId: string; headEntryId: string | null }): void
   /**
    * Drops the thread's native session on `instanceId`, so its next turn starts a new one with the full history
    * (a runtime compaction whose result Mousse did not take).
@@ -2432,6 +2434,10 @@ export class Harness implements HarnessGateway {
     const record = this.recordOrUndefined(request.instanceId)
     const runtime = record?.runtime
     return runtime?.compactConversation ? runtime.compactConversation(request) : null
+  }
+
+  commitConversation(request: { threadId: string; instanceId: string; headEntryId: string | null }): void {
+    this.recordOrUndefined(request.instanceId)?.runtime.commitConversation?.(request.threadId, request.headEntryId)
   }
 
   forgetConversation(request: { threadId: string; instanceId: string }): void {

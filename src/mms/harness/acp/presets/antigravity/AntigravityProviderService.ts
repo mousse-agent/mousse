@@ -826,11 +826,6 @@ export class AntigravityProviderService {
     this.acp.commitConversation(threadId, headEntryId)
   }
 
-  /** The head cursor a turn that did not finish left (`AcpSessions.commitInterrupted`). */
-  commitInterrupted(threadId: string, headEntryId: string | null): void {
-    this.acp.commitInterrupted(threadId, headEntryId)
-  }
-
   /** Per-thread private working directory for standalone ("No Project") chats. */
   standaloneWorkspace(threadId: string): string {
     return ensureThreadWorkspace(threadWorkspaceFolder(this.profileDir, threadId))

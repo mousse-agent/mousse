@@ -10,9 +10,8 @@ import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
-import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { FakeClaudeCli, resultFrame, roster, textDelta } from './fakeClaudeCli'
-import { CLAUDE, phase6Daemon, waitFor } from './phase6Fixture'
+import { CLAUDE, claudeDriverOver, phase6Daemon, waitFor } from './phase6Fixture'
 
 describe('stopping a Claude turn and continuing the thread (issue #142)', () => {
   let home: string | undefined
@@ -63,7 +62,7 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
       runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
     })
     stops.push(async () => service.stop())
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     stops.push(d.stop)
     const thread = d.store.createThread('Subagent')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
@@ -102,7 +101,7 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
       probe: () => ({ kind: 'signed_in', account: { subject: 'test-account', credential: 'subscription' } })
     })
     stops.push(async () => service.stop())
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     stops.push(d.stop)
     const thread = d.store.createThread('Subagent')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
@@ -147,7 +146,7 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
       probe: () => ({ kind: 'signed_in', account: { subject: 'test-account', credential: 'subscription' } })
     })
     stops.push(async () => service.stop())
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     stops.push(d.stop)
     const thread = d.store.createThread('Subagent')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)

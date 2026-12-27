@@ -68,13 +68,15 @@ function fixture(extra: Partial<ConstructorParameters<typeof ClaudeSubscriptionP
   mkdirSync(join(home, 'providers', 'claude-subscription'), { recursive: true })
   writeFileSync(settingsPath, JSON.stringify({ loginPolicy: 'cli', binaryPath: binary, models: [{ id: 'sonnet', label: 'Sonnet' }] }))
   const cli = new FakeClaudeCli()
-  const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
+  /** The service of a daemon; called again, the next daemon's over the same files. */
+  const serve = () => new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
     launchConfig: () => ({ binaryPath: binary }),
     query: cli.query,
     live: { noticeDelayMs: 10 },
     runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })),
     ...extra
   })
+  const service = serve()
   const chat = (extra: Partial<ClaudeSubscriptionChatInput> = {}) =>
     service.chat({
       threadId: 'thread', cwd: home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(),
@@ -91,7 +93,7 @@ function fixture(extra: Partial<ConstructorParameters<typeof ClaudeSubscriptionP
   }
   const saved = (threadId = 'thread') =>
     savedClaudeSession(dirname(settingsPath), threadId) as { sessionId: string; turns?: Array<{ prompt?: string; headEntryId?: string | null }>; fork?: { from: string; at: string } } | undefined
-  return { home, cli, service, chat, turn, prompts, saved }
+  return { home, cli, service, serve, chat, turn, prompts, saved }
 }
 
 /** Three turns on one session, with the file Claude Code would have written for them. */
@@ -126,6 +128,46 @@ describe('reading a cut from a Claude Code session file', () => {
     appendFileSync(file, [JSON.stringify({ type: 'custom-title', uuid: 'title', customTitle: 'Renamed' }), 'null', '42'].join('\n') + '\n')
     expect(sessionEnd(claudeHome, 'session')).toBe('p1-snapshot')
     expect(cutBefore(claudeHome, 'session', 'p1')).toBeUndefined()
+  })
+})
+
+describe('a turn whose end the service that ran it did not see', () => {
+  const ask = (home: string, prompt: string, head: string | null) => ({ threadId: 'thread', cwd: home, model: 'sonnet', prompt, permissionMode: 'full' as const, onText: vi.fn(), headEntryId: head, history: head ?? '' })
+
+  // Its Claude Code outlives a crash of the service until the turn is done, and writes to the session it runs in.
+  it('goes on in a copy of the session, from then on the thread\'s own', async () => {
+    const f = fixture()
+    await f.chat()
+    const next = f.serve()
+    next.commitConversation('thread', 'h1')
+    // Compacting in place would share the file too: Mousse compacts its own copy of the history instead.
+    expect(await next.compactConversation('thread', 'h1', undefined, undefined, new AbortController().signal)).toBeNull()
+    await next.chat(ask(f.home, 'go on', 'h1'))
+    const copy = f.cli.last.options.sessionId
+    expect(f.cli.last.options).toMatchObject({ resume: SESSION, forkSession: true, sessionId: expect.any(String) })
+    expect(f.cli.last.options.resumeSessionAt).toBeUndefined()
+    expect(f.cli.last.text(0)).not.toContain('Previous conversation')
+    expect(f.saved().sessionId).toBe(copy)
+    expect(f.saved().turns).toHaveLength(2)
+    next.commitConversation('thread', 'h2')
+    await next.stop()
+
+    await f.serve().chat(ask(f.home, 'and on', 'h2'))
+    expect(f.cli.last.options.resume).toBe(copy)
+    expect(f.cli.last.options.forkSession).toBeUndefined()
+  })
+
+  it('gets the history as text when Claude Code cannot open the session', async () => {
+    const f = fixture()
+    await f.chat()
+    const next = f.serve()
+    next.commitConversation('thread', 'h1')
+    f.cli.reply = (message, process) => {
+      if (process.options.resume) process.emit(resultFrame({ error: `No conversation found with session ID: ${SESSION}` }))
+      else process.answer(String(message.uuid), 'from text')
+    }
+    expect(await next.chat(ask(f.home, 'go on', 'h1'))).toBe('from text')
+    expect(f.cli.last.text(0)).toContain('Previous conversation')
   })
 })
 
@@ -171,7 +213,7 @@ describe('an undo or an edit on a Claude thread', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     abort.abort()
     await expect(stopped).rejects.toThrow()
-    f.service.commitInterrupted('thread', 'h1+stopped')
+    f.service.commitConversation('thread', 'h1+stopped')
     const [p1, p2] = f.prompts()
     expect(f.saved().turns?.map((turn) => turn.prompt)).toEqual([p1, p2])
     const end1 = writeTurn(claudeHome, SESSION, p1, null)

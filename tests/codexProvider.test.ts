@@ -1373,7 +1373,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
       stop.abort(new Error('stopped'))
       expect(await stopped).toBeInstanceOf(Error)
-      service.commitInterrupted('t', 'h2')
+      service.commitConversation('t', 'h2')
       // At once: the stopped turn is still being interrupted.
       expect(await compact(service, 'h2')).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h2' })
       const order = server.messages.map((message) => message.method)
@@ -2383,19 +2383,40 @@ describe('CodexProviderService options (managed Codex)', () => {
     const threadOf = (message: { params?: unknown }) => (message.params as { threadId: string }).threadId
 
     await expect(chat(service, { history: 'H1' })).rejects.toBeInstanceOf(CodexTurnFailure)
-    expect(service.failedThreadKept('t')).toBe(true)
-    // The continuation: the adapter fingerprints the history the turn carries now, and the same Codex thread goes on.
-    service.commitInterrupted('t', 'H1 + request')
-    await chat(service, { history: 'H1 + request', prompt: 'continue' })
+    expect(service.keepsThread('t', 'thr-1')).toBe(true)
+    // The continuation says so, and the same Codex thread goes on.
+    service.commitConversation('t', 'H1 + request')
+    await chat(service, { history: 'H1 + request', prompt: 'continue', continuesFailedRequest: true })
     expect(server.requests('thread/start')).toHaveLength(1)
     expect(server.requests('turn/start').map(threadOf)).toEqual(['thr-1', 'thr-1'])
     service.commitConversation('t', 'H2')
 
     // Control: a failed turn nobody continues leaves the thread's next turn on a fresh Codex thread, as before.
     await expect(chat(service, { history: 'H2' })).rejects.toBeInstanceOf(CodexTurnFailure)
+    service.commitConversation('t', 'H2 + request')
     await chat(service, { history: 'H2 + request' })
     expect(server.requests('thread/start')).toHaveLength(2)
     expect(server.requests('turn/start').map(threadOf).at(-1)).toBe('thr-2')
+  })
+
+  it.each([
+    { left: 'H1 + request', resumes: true },
+    // The thread's history gained a message Codex never got (`null`), or was changed since.
+    { left: null, resumes: false },
+    { left: 'another history', resumes: false }
+  ])('a turn a restart cut off, its history left at $left: the next turn from "H1 + request" goes on in its Codex thread ($resumes)', async ({ left, resumes }) => {
+    const server = turnServer({ provider: () => MANAGED, turn: () => null })
+    const cut = chat(managed(server), { history: 'H1' })
+    cut.catch(() => undefined)
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    const after = turnServer({ provider: () => MANAGED })
+    const service = managed(after)
+    service.commitConversation('t', left)
+    await chat(service, { history: 'H1 + request' })
+    expect(after.requests('thread/resume').map((message) => (message.params as { threadId: string }).threadId)).toEqual(resumes ? ['thr-1'] : [])
+    expect(after.requests('thread/start')).toHaveLength(resumes ? 0 : 1)
   })
 
   it('a models source replaces model/list and no fallback model is listed before it', async () => {
@@ -2836,7 +2857,7 @@ describe('a usage limit on a Codex turn', () => {
     const service = create(server)
     await expect(chat(service, 'H1')).rejects.toMatchObject({ code: 'provider_usage_limit' })
     // The adapter reports the history the failed turn left: H1 and its request.
-    service.commitInterrupted('t', 'H1 + request')
+    service.commitConversation('t', 'H1 + request')
     await chat(service, 'H1 + request')
     expect(server.methods().filter((method) => method === 'thread/start')).toHaveLength(1)
     expect(server.messages.filter((message) => message.method === 'turn/start').map((message) => (message.params as { threadId: string }).threadId)).toEqual(['thr-1', 'thr-1'])

@@ -68,7 +68,6 @@ class ScriptedRuntime implements ProviderAdapter {
       return result('', true)
     }
     sink.text({ phase: 'complete', content: reply, contentIndex: 0 })
-    host.context.headEntryIdAfterTurn(reply)
     return result(reply, false)
   }
 

@@ -283,7 +283,7 @@ describe('harness gateway: instances', () => {
       input: { runId: 'r', attemptId: 'a', threadId: 't', cwd: null, instanceId, model: 'm', llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
       sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
       control: { delivery: noDelivery(), heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+      host: { tools: {} }
     })
     await vi.waitFor(() => expect(entered).toBe(true))
     const stateDir = instanceStateDir(profileHome, instanceId)
@@ -782,7 +782,7 @@ describe('harness gateway: an update that waits for chats', () => {
         input: { runId: name, attemptId: name, threadId: name, cwd: null, instanceId: 'claude', model: 'm', llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
         sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
         control: { delivery: noDelivery(), heartbeat: noop },
-        host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+        host: { tools: {} }
       })
       return {
         result: handle.result,

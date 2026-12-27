@@ -95,7 +95,7 @@ export interface TurnInput {
   /**
    * This attempt goes on with a turn whose provider request failed after the provider answered or a tool ran: the
    * runtime's session holds the turn up to that failure (the adapter said so with `TurnSink.sessionKept`), and `prompt`
-   * is only a short note to continue. The adapter resumes that session at `nativeHistory`; it never starts a new one
+   * is only a short note to continue. The adapter resumes that session at `headEntryId`; it never starts a new one
    * with the turn's request in it.
    */
   continuesFailedRequest?: true
@@ -554,18 +554,6 @@ export interface AdapterHost {
    * it sends steer images, and falls back to the originals when it fails (`steerImages.ts`). Absent: images go as they are.
    */
   prepareImages?: (images: readonly ChatImageAttachment[]) => Promise<ChatImageAttachment[]>
-  context: {
-    /**
-     * Commits the turn's reply (with metrics reported through `TurnSink.providerMetrics`) and
-     * returns the immutable `ChatMessage.id` head cursor that the runtime stores for session resume.
-     */
-    headEntryIdAfterTurn(text: string, options?: { noReply?: boolean }): string | null
-    /**
-     * The current immutable `ChatMessage.id` head cursor without appending a reply. A runtime that
-     * keeps its session after a stopped or failed turn records this cursor so the next turn resumes.
-     */
-    headEntryIdNow?(): string | null
-  }
 }
 
 /** Per-model facts the orchestrator needs outside a turn (SPEC §13.1 `describe`). */
