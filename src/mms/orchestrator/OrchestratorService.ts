@@ -9127,10 +9127,14 @@ export class OrchestratorService extends EventEmitter {
     try {
       // Only threads where one of its messages has a run that has not started: one query, so the settings save that
       // switches it off never reads the queue of every thread the bot ever messaged.
-      threads = [...new Set(bot.threadIds.flatMap((from) => [
-        ...engine.store.receiptThreadsWithWaitingRuns(`thread_send:${from}:`, 'send'),
-        ...engine.store.receiptThreadsWithWaitingRuns(`thread_create:${from}:`, 'send')
-      ]))]
+      threads = [...new Set([
+        ...bot.threadIds.flatMap((from) => [
+          ...engine.store.receiptThreadsWithWaitingRuns(`thread_send:${from}:`, 'send'),
+          ...engine.store.receiptThreadsWithWaitingRuns(`thread_create:${from}:`, 'send')
+        ]),
+        // A saved ask's message names its ask, not its sender: the sender is read from the message below.
+        ...engine.store.receiptThreadsWithWaitingRuns(OWNER_ASK_REQUEST_PREFIX, 'send')
+      ])]
     } catch (error) {
       console.warn('the threads a bot messaged could not be read', { error: error instanceof Error ? error.message : String(error) })
       return 0

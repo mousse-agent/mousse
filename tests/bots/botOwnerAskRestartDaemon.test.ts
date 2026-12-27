@@ -401,6 +401,15 @@ describe('two saved asks on one thread, over the whole daemon', () => {
     return { daemon, bots, threadId: threadId!, asks, turns, say, runs, first, second }
   }
 
+  it('taking "use your threads" from the bot withdraws the ask that waits, and it never runs', async () => {
+    const { daemon, bots, threadId, turns, runs } = await waiting()
+    bots.withdrawThreadMessages(BOT)
+    expect(runs()[1]!.status).toBe('cancelled')
+    expect(runs()[0]!.status).toBe('running')
+    expect(daemon.mms.orchestrator.listQueue(threadId).filter((item) => item.content.includes(SECOND))).toEqual([])
+    expect(turns).toHaveLength(1)
+  })
+
   // Who stops A while B waits behind it: the person in the thread, or the bot when its owner tells it to.
   it.each(['person', 'bot'] as const)('a Stop of the first by the %s leaves the second waiting, and it runs exactly once', async (who) => {
     const { daemon, threadId, asks, turns, say, runs, first, second } = await waiting()
