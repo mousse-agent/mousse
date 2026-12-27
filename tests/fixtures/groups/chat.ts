@@ -1,9 +1,12 @@
-import type { GroupMethod, GroupSend } from '../../../src/shared/groups'
+import type { GroupMethod, GroupReceipt, GroupSend } from '../../../src/shared/groups'
 import type { GroupDisplayMessage } from '../../../src/renderer/components/groups/GroupConversation'
 import type { atlas } from './atlas'
 
-/** `at` is part of this sample only: Spaces sends no times yet. */
-export type SampleMessage = GroupDisplayMessage
+/**
+ * `at`: Spaces stores when a message was sent, but the native client leaves it out, so only this sample shows times.
+ * `replyTo`: the message that a reply also sent to the channel answers. Replies exist in this sample only.
+ */
+export type SampleMessage = GroupDisplayMessage & { replyTo?: string }
 
 const MINUTE = 60_000
 /** Who wrote it, when (minutes before the last message of its day), and the words. */
@@ -14,15 +17,26 @@ const YESTERDAY: Line[] = [
   ['lee', 3, 'The crane caught my eye first. The date is a bit small though.'],
   ['jo', 0, 'Agreed. I can make the date bigger tonight.']
 ]
+/** What Sam asks in #design. */
+export const QUESTION = 'Which poster should we use for Saturday?'
 const TODAY: Line[] = [
   ['jo', 29, 'Morning! The date is bigger now, and the address sits right under it.'],
   ['sam', 26, 'Much easier to read from across the room.'],
   ['lee', 23, 'Cream paper would suit the crane. I’ll ask what 30 copies cost.'],
   ['lee', 5, '30 copies can be ready on Friday afternoon. They need the file by tomorrow.'],
   ['sam', 2, 'Good to know, thanks.'],
-  ['sam', 2, 'Which poster should we use for Saturday?'],
+  ['sam', 2, QUESTION],
   ['lee', 0, 'I can put them up on Friday evening once we have picked one.']
 ]
+
+/** What came back under Sam's question (minutes before now). */
+const REPLIES: Line[] = [
+  ['lee', 4, 'The crane. My neighbour asked about it when she saw the draft.'],
+  ['sam', 3, 'I’d go with the crane too. The plain one looks like a notice.'],
+  ['lee', 1, 'Then it’s up to you, Jo. The print shop needs the file by tomorrow.']
+]
+export const posterReplies = (now: number): SampleMessage[] =>
+  REPLIES.map(([memberId, before, text], index) => ({ memberId, text, at: new Date(now - before * MINUTE).toISOString(), messageId: 'reply-' + (index + 1), sequence: String(index + 1) }))
 
 /** The poster talk in Atlas #design: yesterday from 16:38, today until three minutes before `now`. */
 export function posterChat(now: number): SampleMessage[] {
@@ -39,7 +53,7 @@ export function posterChat(now: number): SampleMessage[] {
 
 /**
  * Atlas with a chat that works: Jo (you), Sam and Lee in #design. Answers the Group calls the window makes, so its real
- * store, outbox and components run. `sending`: what becomes of a message sent here; one that waits goes through on `release`.
+ * store, outbox and components run. `sending`: what becomes of a message sent here; those that wait go through one by one on `release`.
  */
 export function atlasChat(
   api: ReturnType<typeof atlas>,
@@ -57,14 +71,48 @@ export function atlasChat(
   for (const channel of api.group.channels) channel.unread = 0
   const dated = messages.some((m) => m.at)
   const logs = new Map([['atlas/design', messages]])
+  /** Messages on their way, the longest waiting first. A channel and its replies each send one at a time. */
+  const waiting: (() => void)[] = []
+  /** The answer to each message taken, by the ID its sender gave it. */
+  const receipts = new Map<string, GroupReceipt>()
   const sample = {
     sending,
-    /** Lets the message that waits through. */
-    release: () => {},
+    /** Lets the message that waits longest through. */
+    release: () => waiting.shift()?.(),
+    dated,
+    messages: (groupId: string, channelId: string): readonly SampleMessage[] => logs.get(`${groupId}/${channelId}`) ?? [],
+    /** This person's ID in a Group, whichever one is open. */
+    me: (groupId: string) => (groupId === api.other.groupId ? api.other : api.group).myMemberId,
+    /** What the server does with a message on its way: makes it wait, refuses it, or writes it, once however often it comes. */
+    async take({ groupId, channelId, clientMessageId }: GroupSend, write: () => Pick<GroupReceipt, 'messageId' | 'sequence'>): Promise<GroupReceipt> {
+      if (sample.sending === 'waits') await new Promise<void>((resolve) => waiting.push(resolve))
+      if (sample.sending === 'fails') throw Object.assign(new Error(), { code: 'invalid_request' })
+      const known = receipts.get(clientMessageId)
+      if (known) return known
+      const { messageId, sequence } = write()
+      const receipt = { groupId, channelId, clientMessageId, messageId, sequence }
+      receipts.set(clientMessageId, receipt)
+      return receipt
+    },
+    /** Writes a message of this member's to the channel. */
+    post(groupId: string, channelId: string, text: string, replyTo?: string): SampleMessage {
+      const log = sample.messages(groupId, channelId)
+      const sequence = String(log.length + 1)
+      const message: SampleMessage = {
+        messageId: 'sent-' + sequence,
+        sequence,
+        memberId: sample.me(groupId),
+        text,
+        ...(dated ? { at: new Date().toISOString() } : {}),
+        ...(replyTo ? { replyTo } : {})
+      }
+      logs.set(`${groupId}/${channelId}`, [...log, message])
+      return message
+    },
     async request(method: string, input: never): Promise<unknown> {
       const { groupId, channelId } = input as { groupId: string; channelId: string }
       const log = logs.get(`${groupId}/${channelId}`) ?? []
-      switch (method as GroupMethod | 'groups.away') {
+      switch (method as GroupMethod | 'groups.away' | 'groups.capabilities') {
         case 'groups.away':
           return {}
         case 'groups.capabilities':
@@ -82,13 +130,8 @@ export function atlasChat(
           return { groupId, channelId, head: String(log.length), messages: log.filter((m) => Number(m.sequence) > Number(after)) }
         }
         case 'groups.send': {
-          const { clientMessageId, text } = input as GroupSend
-          if (sample.sending === 'waits') await new Promise<void>((resolve) => (sample.release = resolve))
-          if (sample.sending === 'fails') throw Object.assign(new Error(), { code: 'invalid_request' })
-          const sequence = String(log.length + 1)
-          const message: SampleMessage = { messageId: 'sent-' + sequence, sequence, memberId: api.group.myMemberId, text, ...(dated ? { at: new Date().toISOString() } : {}) }
-          logs.set(`${groupId}/${channelId}`, [...log, message])
-          return { groupId, channelId, clientMessageId, messageId: message.messageId, sequence }
+          const message = input as GroupSend
+          return sample.take(message, () => sample.post(groupId, channelId, message.text))
         }
         default:
           throw Object.assign(new Error('Unavailable in this sample'), { code: 'unavailable' })

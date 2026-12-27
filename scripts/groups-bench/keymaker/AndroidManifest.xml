@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ryspa.mousse.benchkeys">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <application android:hasCode="true" />
+    <instrumentation android:name=".MakeKey" android:targetPackage="com.ryspa.mousse.client" />
+</manifest>

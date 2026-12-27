@@ -14,13 +14,13 @@ const server = await createServer({
     ]
   },
   optimizeDeps: { exclude: ['@onnxruntime-web-dist'] },
-  define: { __MOUSSE_GROUPS_PREVIEW__: 'true', __MOUSSE_VERSION__: '"preview"', __MOUSSE_CHANGELOG__: '""' },
+  define: { __MOUSSE_VERSION__: '"preview"', __MOUSSE_CHANGELOG__: '""' },
   server: { host: '127.0.0.1', port: 5429, strictPort: true }
 })
 await server.listen()
 console.log('http://127.0.0.1:5429/tests/fixtures/groups/preview.html?view=channel&theme=dark')
 console.log('Views: collapsed, general, tree, create, group, manage, channel, access, offline, requests, bots')
-console.log('Chat: chat, with times=none for messages without times, and sending=waits or fails')
+console.log('Chat: chat, with times=none for messages without times, and sending=waits or fails. Sam’s question has replies to try')
 console.log(
   'Group creation: new-group, join-side, zero, ready, server, review, connected, signin, pending, pending-slow, failed, remove, full, refused, latency, consent'
 )

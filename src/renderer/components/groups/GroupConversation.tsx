@@ -36,6 +36,9 @@ export type GroupDisplayMessage = GroupPage['messages'][number] & {
   botRun?: GroupBotRunMeta
 }
 
+/** What a surface may draw under a message, such as a count of its replies. It says nothing about the message itself. */
+export type UnderMessage = (message: GroupDisplayMessage) => ReactNode
+
 function groupSenderKey(message: GroupDisplayMessage): string {
   return message.botId ? `bot:${message.botId}` : `member:${message.memberId}`
 }
@@ -126,7 +129,8 @@ function GroupMessageRow({
   rowKey,
   outgoing,
   chat,
-  chatKey
+  chatKey,
+  under
 }: {
   groupId: string
   channelId: string
@@ -142,8 +146,9 @@ function GroupMessageRow({
   onReply: (sender: string, text: string) => void
   rowKey: string
   outgoing?: Outgoing
-  chat: ProfileChat
+  chat: Pick<ProfileChat, 'outbox'>
   chatKey: string
+  under?: ReactNode
 }) {
   const [stepsOpen, setStepsOpen] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
@@ -196,6 +201,7 @@ function GroupMessageRow({
             onRemove={() => chat.outbox.remove(chatKey, outgoing.input.clientMessageId)}
           />
         )}
+        {under}
       </article>
     )
   }
@@ -268,6 +274,7 @@ function GroupMessageRow({
           </span>
         </div>
       </div>
+      {under}
     </article>
   )
 }
@@ -332,18 +339,20 @@ function openErrorMessage(code?: string): string {
   return 'Could not load messages.'
 }
 
-function GroupChatComposer({
+/** The message box of a channel, or of another conversation in it with a `label` and a draft of its own. */
+export function GroupChatComposer({
   chat,
   view,
   composerArea,
-  disabled
+  disabled,
+  label = 'Message #' + view.channel.name
 }: {
-  chat: ProfileChat
+  chat: Pick<ProfileChat, 'store' | 'key' | 'edit' | 'send'>
   view: GroupView
   composerArea: RefObject<HTMLDivElement | null>
   disabled: boolean
+  label?: string
 }) {
-  const { channel } = view
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
@@ -372,8 +381,8 @@ function GroupChatComposer({
         notices={notices}
         input={draft}
         onInputChange={handleInputChange}
-        ariaLabel={'Message #' + channel.name}
-        placeholder={'Message #' + channel.name}
+        ariaLabel={label}
+        placeholder={label}
         allowAttachments={false}
         isTextValid={isGroupMessageText}
         onSend={handleSend}
@@ -394,7 +403,7 @@ type TranscriptChannel = { groupId: string; channelId: string; name: string; myM
  * A channel's messages. It follows the latest message only while the reader is at the end (or just sent one here);
  * otherwise the message they are reading stays where it is, also when older ones are added or removed above it.
  */
-function GroupTranscript({
+export function GroupTranscript({
   chat,
   chatKey,
   channel,
@@ -402,9 +411,11 @@ function GroupTranscript({
   mentionsOf,
   busy,
   empty,
-  onReply
+  onReply,
+  under,
+  label = '#' + channel.name + ' messages'
 }: {
-  chat: ProfileChat
+  chat: Pick<ProfileChat, 'outbox' | 'place' | 'keepPlace'>
   chatKey: string
   channel: TranscriptChannel
   history: ShownHistory | undefined
@@ -412,6 +423,8 @@ function GroupTranscript({
   busy?: boolean
   empty?: boolean
   onReply?: (sender: string, text: string) => void
+  under?: UnderMessage
+  label?: string
 }) {
   const log = useRef<HTMLDivElement>(null)
   const place = useRef(chat.place())
@@ -478,7 +491,7 @@ function GroupTranscript({
       ref={log}
       className="chat-transcript group-transcript"
       role="log"
-      aria-label={'#' + channel.name + ' messages'}
+      aria-label={label}
       aria-busy={busy || undefined}
       onScroll={onScroll}
     >
@@ -505,6 +518,7 @@ function GroupTranscript({
                 canReply={!!onReply}
                 questions={questions}
                 onReply={onReply ?? ignoreReply}
+                under={under?.(message)}
               />
             </Fragment>
           )
@@ -595,10 +609,12 @@ export function GroupChannelPreview({
 
 export function GroupConversation({
   chat,
-  view
+  view,
+  under
 }: {
   chat: ProfileChat
   view: GroupView
+  under?: UnderMessage
 }) {
   const { channel, group } = view
   const id = chat.key(view)
@@ -744,6 +760,7 @@ export function GroupConversation({
         mentionsOf={mentionsOf}
         empty={status === 'ready' && !!history}
         onReply={canPost ? handleReply : undefined}
+        under={under}
       />
       {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (
         <div className="group-history-actions">

@@ -55,8 +55,6 @@ There is no ready-made Intel Mac build: 0.3.0 is the last stable release with on
 - Windows file and product versions take only numbers, so a nightly's `Mousse.exe` shows `0.1.2.<run number>` in Explorer. `mousse-cli --version` and Settings show the full version.
 - Nightlies use their own app icon, a periwinkle glass on a raised navy tile, so they are easy to tell apart from stable. Packaging copies `resources/nightly/icon.png` and `icon.ico` over the stable icons when the version is a nightly.
 
-Groups are left out of nightly and stable builds until their first release: nothing here sets `VITE_MOUSSE_GROUPS_PREVIEW` ([how the team turns them on](group-chats.md#groups-are-hidden-for-now)).
-
 Which number to bump, while Mousse is below 1.0:
 
 - **Patch** (`0.1.x`): fixes and features that keep existing data, daemons and peers working.
@@ -200,7 +198,6 @@ Then check it from the service's own home: `MOUSSE_HOME="$(tr '\0' '\n' < /proc/
 - **Adding a line.** A pull request with a change people will notice adds one line under `## Unreleased`: plain words, one short line, no jargon, no em dashes. Nobody moves lines at release time.
 - **Which version a line belongs to.** The build files each Unreleased line under the oldest release tag that contains the commit that added it (git blame), or under the version being built when no tag has it yet. A line under a `## <version> (<yyyy-mm-dd>)` heading stays there; use one to fix where an old line landed. Rewording or moving an Unreleased line counts as adding it again, so a line already released is first moved under its version heading, then reworded. A nightly's date is the day in its version; a stable release's is its tagged commit's day. Nightly builds list every nightly; stable builds list stable versions only, with the nightlies' lines folded into the stable version they led to. Before publishing a stable release, its notes can be curated by moving its lines under a `## X.Y.Z (date)` heading.
 - **Release builds need the history.** `package.yml` checks out with `fetch-depth: 0` and sets `MOUSSE_CHANGELOG_STRICT=1`, so a checkout without history or tags fails the build instead of filing every line under the new version.
-- **Groups.** A build without Groups leaves the lines about them out of the app, and a version with no other line with them. See [Groups are hidden for now](group-chats.md#groups-are-hidden-for-now).
 - **When "What's new" shows.** Only in a packaged build (a development build may share the installed app's user data; `MOUSSE_WHATS_NEW_IN_DEV=1` turns it on to check it), and only when this computer runs a newer version than the one whose changes it last showed (`whats-new.json` in Electron's user data folder, written atomically), and only when some version in between has lines. It never shows on a fresh install, on the same version, or after a downgrade. The first launch of the first version with this feature reads the version an in-app update replaced from `updates.json`. Closing it (Escape, the close button or a click outside) records the version; quitting without closing shows it again next launch.
 
 ## Contract versions, not component versions

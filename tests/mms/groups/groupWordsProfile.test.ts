@@ -22,8 +22,6 @@ import { earlierMention } from '../../bots/earlierGroupTurns'
 const vault = osVault()
 vi.mock('../../../src/mms/providers/secretCodec', async (original) => ({ ...(await original<object>()), createSecretCodec: () => vault }))
 
-const build = vi.hoisted(() => ({ groups: true }))
-vi.mock('../../../src/shared/groupsPreview', () => ({ get GROUPS_PREVIEW() { return build.groups } }))
 
 type Chat = ClaudeSubscriptionProviderService['chat']
 const hex = (c: string) => c.repeat(32)
@@ -196,7 +194,7 @@ describe('when the owner has the bot forget a password', () => {
     expect(JSON.stringify(bridgeStore().load(binding()))).not.toContain('canary')
   })
 
-  it.each([true, false])('is gone wholly or not at all, also after restarts, and what an earlier version wrote is converted, Groups: %s', async (groups) => {
+  it('is gone wholly or not at all, also after restarts, and what an earlier version wrote is converted', async () => {
     const id = remember()
     await waits('b')
     const folder = dirname(files(home).find((path) => path.includes('bot-bridge'))!)
@@ -214,7 +212,6 @@ describe('when the owner has the bot forget a password', () => {
     expect(plain()).toEqual([`${hex('a')}-${hex('f')}.json`])
     const posts = () => [binding(), old].map((one) => bridgeStore().load(one).pending[0])
     const restart = async () => { await main.stop(); await open() }
-    build.groups = groups
     try {
       await open()
       expect(plain()).toEqual([])
@@ -235,7 +232,6 @@ describe('when the owner has the bot forget a password', () => {
       expect(readFileSync(join(folder, `${hex('a')}-${hex('9')}.json`), 'utf8')).toBe(untouched)
       expect(readFileSync(bindings, 'utf8')).toBe(kept)
     } finally {
-      build.groups = true
       rmSync(bindings)
       await restart()
     }
@@ -301,31 +297,26 @@ it.each(damages)('puts no word of a Group turn on disk when its thread’s meta.
   expect(store.activation(id)).toMatchObject({ status: 'paused', endedAt: null })
 }, 60_000)
 
-it.each([[true, '6'], [false, 'a']] as const)('asks the model nothing of a Group turn cut off by a restart, however often Mousse starts or its owner resumes it, and answers private notices, Groups: %s', async (groups, n) => {
-  const word = `canary-held${groups}`
+it('asks the model nothing of a Group turn cut off by a restart, however often Mousse starts or its owner resumes it, and answers private notices', async () => {
+  const word = 'canary-held'
   const held = await interrupted(word)
   const turns = seen.length
   const askedFor = (what: string) => seen.slice(turns).filter((input) => input.prompt.includes(what)).length
-  build.groups = groups
-  try {
-    await open()
-    await expect(bots.receiveBotMessage({ botId: 'inv', from: { node: `group-${hex('a')}`, botId: hex('e'), name: 'x', chain: 0 }, message: 'canary-refused', messageId: `${hex('b')}-${hex('f')}`, device: { limit: 'ask' }, origin: 'webhook' })).rejects.toMatchObject({ code: 'groups_off' })
-    bots.service.pause('inv')
-    await bots.service.resume('inv')
-    // The same side of the chat, so it runs after anything of the Group's that would.
-    await tell(`canary-meanwhile${groups}`, n)
-    expect(store.lastEndedActivation('inv')).toMatchObject({ status: 'done', result: `Found canary-meanwhile${groups}` })
-    await main.stop()
-    await open()
-    await tell(`canary-later${groups}`, groups ? 'b' : 'c')
-    expect([askedFor(word), askedFor('canary-refused'), askedFor(`canary-meanwhile${groups}`), askedFor(`canary-later${groups}`)]).toEqual([0, 0, 1, 1])
-    expect(store.activation(held)).toMatchObject({ status: 'paused', endedAt: null, trigger: { input: expect.stringContaining(word) } })
-    expect(main.runEngine.store.listNonTerminalRuns()).toEqual([])
-    await saved()
-    expect([onDisk(word), onDisk('canary-refused')]).toEqual([[], []])
-  } finally {
-    build.groups = true
-  }
+  await open()
+  await expect(bots.receiveBotMessage({ botId: 'inv', from: { node: `group-${hex('a')}`, botId: hex('e'), name: 'x', chain: 0 }, message: 'canary-refused', messageId: `${hex('b')}-${hex('f')}`, device: { limit: 'ask' }, origin: 'webhook' })).rejects.toMatchObject({ code: 'groups_off' })
+  bots.service.pause('inv')
+  await bots.service.resume('inv')
+  // The same side of the chat, so it runs after anything of the Group's that would.
+  await tell('canary-meanwhile', '6')
+  expect(store.lastEndedActivation('inv')).toMatchObject({ status: 'done', result: 'Found canary-meanwhile' })
+  await main.stop()
+  await open()
+  await tell('canary-later', 'b')
+  expect([askedFor(word), askedFor('canary-refused'), askedFor('canary-meanwhile'), askedFor('canary-later')]).toEqual([0, 0, 1, 1])
+  expect(store.activation(held)).toMatchObject({ status: 'paused', endedAt: null, trigger: { input: expect.stringContaining(word) } })
+  expect(main.runEngine.store.listNonTerminalRuns()).toEqual([])
+  await saved()
+  expect([onDisk(word), onDisk('canary-refused')]).toEqual([[], []])
 }, 60_000)
 
 it('answers its private notices again when their thread’s meta.json is cut short, and keeps what was said there', async () => {

@@ -24,6 +24,7 @@
     "tests/gitServiceConfiguredUpstream.test.ts",
     "tests/gitServiceWrites.test.ts",
     "tests/gitSpawnWorker.test.ts",
+    "tests/groupsBench.test.ts",
     "tests/guiMmsController.test.ts",
     "tests/harness/claudeMcpCommandLine.test.ts",
     "tests/harness/agentLock.test.ts",
