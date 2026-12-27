@@ -1,10 +1,11 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
-import { useStore } from 'zustand'
+import { useStore, type StoreApi } from 'zustand'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
-import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSummary } from '../../../shared/groups'
+import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { Lock, LockOpen } from '../../lib/icons'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
@@ -21,6 +22,7 @@ import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { draftMentions, draftText, MAX_MENTIONS, mentionChoices, selectedIds, type GroupEdit } from './groupMentions'
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
+import { useAskPrivately, useNewPrivate, useUnderMessages } from './PrivateConversations'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import '../../styles/bots.css'
 import '../../styles/botTag.css'
@@ -128,6 +130,7 @@ function GroupMessageRow({
   canReply,
   questions,
   onReply,
+  onAskPrivately,
   rowKey,
   outgoing,
   chat,
@@ -146,9 +149,10 @@ function GroupMessageRow({
   canReply: boolean
   questions: GroupQuestions
   onReply: (sender: string, text: string) => void
+  onAskPrivately?: (messageId: string) => void
   rowKey: string
   outgoing?: Outgoing
-  chat: Pick<ProfileChat, 'outbox'>
+  chat: { outbox: TranscriptOutbox }
   chatKey: string
   under?: ReactNode
 }) {
@@ -173,6 +177,12 @@ function GroupMessageRow({
     if (tools.current) clampBotTools(tools.current)
   }
 
+  const askPrivately = onAskPrivately && !outgoing && (
+    <button type="button" className="bot-reply-button" title="Ask privately" aria-label="Ask privately" onClick={() => onAskPrivately(message.messageId)}>
+      <Lock size={14} />
+    </button>
+  )
+
   if (isOwn) {
     const sending = outgoing?.state === 'queued'
     return (
@@ -185,6 +195,7 @@ function GroupMessageRow({
           <span className="bot-you-actions">
             <CopyButton text={text} />
             {canReply && <ReplyButton onReply={() => onReply(sender, text)} />}
+            {askPrivately}
           </span>
           <div className="bot-you-content">
             <div ref={bubble} data-mousse="user-message" className="bot-you-bubble">
@@ -240,6 +251,7 @@ function GroupMessageRow({
                 <strong>{sender}</strong>
               </span>
             )}
+            {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
             <div className="group-message-text" dir="auto" data-read-aloud-key={`group:${groupId}:${channelId}:${message.messageId}`}>
               {asked ? asked.lead : text}
             </div>
@@ -272,6 +284,7 @@ function GroupMessageRow({
               />
               <CopyButton text={text} />
               {canReply && <ReplyButton onReply={() => onReply(sender, text)} />}
+              {askPrivately}
             </span>
           </span>
         </div>
@@ -352,20 +365,38 @@ const NOT_KEPT: Record<NotKept, { title: string; tooltip?: string }> = {
   later: { title: 'Mousse can’t send this just now. Try again in a moment.' }
 }
 
+/** The lock of a message box. Closed, what is written goes to the readers it names and never to the channel. */
+export type ComposerPrivacy = {
+  closed: boolean
+  /** Absent where a box is always private. */
+  toggle?: () => void
+  /** The readers of exactly this message are known, so it can go. */
+  ready: boolean
+  sending?: boolean
+  send(): void
+  /** Who would read it, above the box, before anything is typed. */
+  readers?: ReactNode
+  notices?: ReactNode
+}
+
 /** The message box of a channel, or of another conversation in it with a `label` and a draft of its own. */
 export function GroupChatComposer({
   chat,
   view,
   composerArea,
-  disabled,
-  label = 'Message #' + view.channel.name
+  disabled: off,
+  label = 'Message #' + view.channel.name,
+  privacy
 }: {
-  chat: Pick<ProfileChat, 'store' | 'key' | 'edit' | 'send'>
+  chat: Pick<ProfileChat, 'store' | 'key' | 'edit'> & { send(view: GroupView, text: string, anyway?: boolean): unknown }
   view: GroupView
   composerArea: RefObject<HTMLDivElement | null>
   disabled: boolean
   label?: string
+  privacy?: ComposerPrivacy
 }) {
+  const disabled = off || !!privacy?.sending
+  const closed = !!privacy?.closed
   const message = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const draft = draftText(message)
   const { active, bots } = useMemo(() => mentionChoices(view), [view])
@@ -417,15 +448,20 @@ export function GroupChatComposer({
     picked: draftMentions(message),
     pick: (value: string, edit: GroupEdit) => chat.edit(view, value, edit)
   }
+  const sendPrivately = privacy?.send
+  const ready = !!privacy?.ready
   const send = useCallback((anyway?: boolean) => {
-    if (valid && !disabled) void chat.send(view, draft, anyway)
-  }, [valid, disabled, chat, view, draft])
+    if (!valid || disabled) return
+    if (!closed) void chat.send(view, draft, anyway)
+    else if (ready) sendPrivately?.()
+  }, [valid, disabled, chat, view, draft, closed, ready, sendPrivately])
   const handleSend = useCallback(() => send(), [send])
 
   const notices = (
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
-      {selected.size > 0 && (
+      {privacy?.notices}
+      {selected.size > 0 && (!closed || tooMany) && (
         <ComposerNotice
           tone={tooMany ? 'error' : 'info'}
           title={tooMany ? `Mention up to ${MAX_MENTIONS} bots.` : 'Mentioning ' + bots
@@ -435,7 +471,7 @@ export function GroupChatComposer({
         />
       )}
       {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
-      {valid && notKept && (
+      {valid && notKept && !closed && (
         <ComposerNotice
           tone="warning"
           wrap
@@ -447,29 +483,53 @@ export function GroupChatComposer({
           }
         />
       )}
+      {privacy?.readers}
     </div>
   )
 
   return (
-    <div className="chat-input-area group-input-area" ref={composerArea}>
+    <div className="chat-input-area group-input-area" data-private={closed || undefined} ref={composerArea}>
       <BotComposer
         field={composerField}
         disabled={disabled}
         notices={notices}
         input={draft}
         onInputChange={handleInputChange}
-        ariaLabel={label}
-        placeholder={label}
+        ariaLabel={closed && privacy?.toggle ? 'Ask privately' : label}
+        placeholder={closed && privacy?.toggle ? 'Ask privately' : label}
         allowAttachments={false}
         groupMentions={groupMentions}
-        isTextValid={tooMany ? () => false : isGroupMessageText}
+        leadingActions={
+          privacy?.toggle && (
+            <button
+              type="button"
+              className="group-lock"
+              aria-pressed={closed}
+              title={closed ? 'Private. Press to write to the channel' : 'Ask privately'}
+              aria-label="Private"
+              disabled={disabled}
+              onClick={privacy.toggle}
+            >
+              {closed ? <Lock size={16} /> : <LockOpen size={16} />}
+            </button>
+          )
+        }
+        isTextValid={tooMany || (closed && !ready) ? never : isGroupMessageText}
         onSend={handleSend}
       />
     </div>
   )
 }
 
+const never = () => false
 const NONE: readonly Outgoing[] = []
+/** What a transcript needs of the messages on their way: a channel's outbox, or a private conversation's. */
+export type TranscriptOutbox = {
+  store: StoreApi<{ channels: ReadonlyMap<string, readonly Outgoing[]>; written: ReadonlyMap<string, GroupSend> }>
+  settle(channel: string, head: string): void
+  retry(channel: string, id: string): void
+  remove(channel: string, id: string): Promise<boolean>
+}
 /** The channels whose last read was refused, so their details are read once and not for every refusal. */
 const refused = new Set<string>()
 /** A reader this close to the end is reading the latest messages: new ones scroll into view. */
@@ -490,10 +550,12 @@ export function GroupTranscript({
   busy,
   empty,
   onReply,
+  onAskPrivately,
   under,
+  lead,
   label = '#' + channel.name + ' messages'
 }: {
-  chat: Pick<ProfileChat, 'outbox' | 'place' | 'keepPlace'>
+  chat: Pick<ProfileChat, 'place' | 'keepPlace'> & { outbox: TranscriptOutbox }
   chatKey: string
   channel: TranscriptChannel
   history: ShownHistory | undefined
@@ -501,7 +563,10 @@ export function GroupTranscript({
   busy?: boolean
   empty?: boolean
   onReply?: (sender: string, text: string) => void
+  onAskPrivately?: (messageId: string) => void
   under?: UnderMessage
+  /** Before the first message. */
+  lead?: ReactNode
   label?: string
 }) {
   const log = useRef<HTMLDivElement>(null)
@@ -573,6 +638,7 @@ export function GroupTranscript({
       aria-busy={busy || undefined}
       onScroll={onScroll}
     >
+      {lead}
       {removed && <p className="chat-start-hint">Older messages were removed.</p>}
       {empty && !visible.length && !removed && <p className="chat-start-hint">No messages yet.</p>}
       {visible.map(({ key: rowKey, message, mentions: carried, outgoing: unconfirmed }, index) => {
@@ -596,6 +662,7 @@ export function GroupTranscript({
                 canReply={!!onReply}
                 questions={questions}
                 onReply={onReply ?? ignoreReply}
+                onAskPrivately={onAskPrivately}
                 under={under?.(message)}
               />
             </Fragment>
@@ -688,7 +755,7 @@ export function GroupChannelPreview({
 export function GroupConversation({
   chat,
   view,
-  under
+  under: replies
 }: {
   chat: ProfileChat
   view: GroupView
@@ -816,6 +883,15 @@ export function GroupConversation({
       stop()
     }
   }, [chat, view, id])
+  const ask = useAskPrivately(chat, view)
+  const own = useUnderMessages(view, undefined, history?.messages, ask)
+  const privacy = useNewPrivate(chat, view)
+  const askPrivately = useMemo(() => ask && ((messageId: string) => ask(messageId, { memberIds: [], botIds: [] })), [ask])
+  const under: UnderMessage = (message) => {
+    const mine = own.under(message)
+    const other = replies?.(message)
+    return mine && other ? <>{other}{mine}</> : mine || other
+  }
   const handleReply = (sender: string, text: string) => {
     const quote = formatReplyQuote(sender, text)
     const current = draftText(chat.store.getState().drafts.get(id) ?? '')
@@ -838,8 +914,10 @@ export function GroupConversation({
         mentionsOf={mentionsOf}
         empty={status === 'ready' && !!history}
         onReply={canPost ? handleReply : undefined}
+        onAskPrivately={askPrivately}
         under={under}
       />
+      {own.rest}
       {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (
         <div className="group-history-actions">
           {status === 'error' && <span role="alert">{errorMessage}</span>}
@@ -866,6 +944,7 @@ export function GroupConversation({
           view={view}
           composerArea={composerArea}
           disabled={closed}
+          privacy={privacy}
         />
       )}
     </>
