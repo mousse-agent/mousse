@@ -165,6 +165,8 @@ let sessionsSeq = 0
 let syncSeq = 0
 /** Moves on when the window goes to another profile. */
 let profileSeq = 0
+/** Differs once the window went to another profile. */
+export const extensionsProfile = (): number => profileSeq
 let lastCatalogQuery: string | undefined
 const mediaInFlight = new Map<string, Promise<ExtensionMediaResponse>>()
 
@@ -248,8 +250,6 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
       set({ syncing: false, syncErrors: failures })
       const synced = (result as { synced?: unknown[] } | undefined)?.synced
       if (options?.due && !synced?.length && failures.length === 0) return
-      mediaInFlight.clear()
-      set({ media: {} })
       await get().loadCatalog(lastCatalogQuery)
     },
 
@@ -331,8 +331,10 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
         const empty: ExtensionMediaResponse = { screenshots: [] }
         return Promise.resolve(empty)
       }
-      const run = mediaApi(request)
+      const run: Promise<ExtensionMediaResponse> = mediaApi(request)
         .then((result) => {
+          // A catalog came while this was read: its pictures may be the old ones.
+          if (mediaInFlight.get(key) !== run) return get().loadMedia(request)
           set((state) => ({ media: { ...state.media, [key]: result } }))
           return result
         })
@@ -450,7 +452,12 @@ export function connectExtensionsStore(): () => void {
   const offChanged = extensions.onChanged((event) => {
     const state = useExtensionsStore.getState()
     void state.refresh()
-    if (event.reason === 'catalog' || event.reason === 'registries') void state.loadCatalog(lastCatalogQuery)
+    if (event.reason === 'catalog' || event.reason === 'registries') {
+      // Its pictures may be others now. Those on screen stay until they are read again.
+      mediaInFlight.clear()
+      useExtensionsStore.setState({ media: {} })
+      void state.loadCatalog(lastCatalogQuery)
+    }
     if (event.reason === 'reconnected') void state.reattachPanels()
     // An account taken away leaves the choices it was in.
     if (event.reason === 'connections' || event.reason === 'settings') {

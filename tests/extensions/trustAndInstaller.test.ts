@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createHttpsBoundedFetch, EXTENSION_CATALOG_CHECK_EVERY_MS, EXTENSION_CATALOG_FIRST_CHECK_MS, EXTENSION_CATALOG_FRESH_MS, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
+import { createHttpsBoundedFetch, EXTENSION_CATALOG_CHECK_EVERY_MS, EXTENSION_CATALOG_FIRST_CHECK_MS, EXTENSION_CATALOG_FRESH_MS, EXTENSION_CATALOG_SYNC_MAX_MS, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
 import { createHttpsArtifactDownloader, ExtensionInstallerService, type ExtensionInstallerOptions } from '../../src/mms/extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from '../../src/mms/extensions/ExtensionIntegrationBridge'
 import { registerExtensionMethods, type ExtensionDomainServices } from '../../src/mms/extensions/registerMethods'
@@ -612,6 +614,45 @@ describe('checking for updates by itself', () => {
     expect(fetches).toBe(2)
   })
 
+  it('an icon host that only trickles holds back neither the revocations just read nor the next check', async () => {
+    const [v1, trickling] = [release('1.0.0'), createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'image/png' })
+      const drip = setInterval(() => response.write('.'), 20)
+      response.on('close', () => clearInterval(drip))
+    })]
+    await new Promise<void>((resolve) => trickling.listen(0, '127.0.0.1', resolve))
+    const deadlines: AbortController[] = []
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => { deadlines.push(new AbortController()); return deadlines.at(-1)!.signal })
+    try {
+      await h.publish([v1])
+      await h.installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+      const revoking = JSON.parse(Buffer.from(catalogBytes({ releases: [v1], catalogVersion: 2, expiresAt: EXPIRES, revocations: [{ extensionId: EXT_ID, reason: 'compromised', revokedAt: '2026-12-09T00:00:00.000Z' }] })).toString('utf8'))
+      revoking.extensions[0].iconUrl = 'https://cdn.acme.dev/icon.png'
+      served = Buffer.from(JSON.stringify(revoking))
+      const http = createHttpsBoundedFetch({ allowLoopbackHttp: true })
+      let installer: ExtensionInstallerService | undefined
+      const checked = new ExtensionCatalogService({
+        store: h.store, mousseVersion: MOUSSE_VERSION, platform: 'linux', arch: 'x64', officialRegistry: h.registry, now: () => h.clock.now,
+        fetch: (url, options) => (url.endsWith('.png') ? http(`http://127.0.0.1:${(trickling.address() as AddressInfo).port}/`, options) : source(url, options)),
+        onSynced: async () => { await installer!.applyRevocations() }
+      })
+      installer = installerFor(h, { catalog: checked })
+      const first = checked.sync()
+      await vi.waitFor(() => expect(h.store.getInstalled(EXT_ID)!.status).toBe('revoked'))
+      expect(timeout).toHaveBeenLastCalledWith(EXTENSION_CATALOG_SYNC_MAX_MS)
+      deadlines[0]!.abort()
+      expect((await first)[0]).toMatchObject({ ok: true, catalogVersion: 2 })
+      const second = checked.sync()
+      await vi.waitFor(() => expect(fetches).toBe(2))
+      deadlines[1]!.abort()
+      await second
+    } finally {
+      timeout.mockRestore()
+      trickling.closeAllConnections()
+      trickling.close()
+    }
+  })
+
   it('checks a little after start and then every few hours, until it is stopped', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const signals: AbortSignal[] = []
@@ -634,6 +675,36 @@ describe('checking for updates by itself', () => {
     expect(signals).toHaveLength(3)
   })
 
+  const installedRow = async () => {
+    const domains = new DomainHandlerRegistry()
+    registerExtensionMethods(domains, async () => ({ store: h.store, catalog: h.catalog, installer: h.installer, secrets: { status: () => ({}) }, changed: async () => undefined }) as unknown as ExtensionDomainServices)
+    const { extensions: [row] } = await domains.dispatch({
+      connection: { id: 'c', binding: { profileId: 'p', epoch: 1 }, capabilities: new Set(), clientType: 'gui', emitConnectionEvent: async () => undefined }
+    } as unknown as HandlerContext, 'extensions.list', { profileId: 'p' }) as ExtensionListResponse
+    return row!
+  }
+
+  it('an update that waits for approval and is withdrawn no longer waits: the one offered instead is asked about', async () => {
+    const [v1, v2, v3] = [release('1.0.0'), release('1.2.0', { remote: true }), release('1.3.0', { remote: true })]
+    await h.publish([v1])
+    await h.installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    const waiting = async () => {
+      const { record, availableUpdate } = await installedRow()
+      return [record.version, record.status, record.pendingUpdate?.version, availableUpdate?.version]
+    }
+    // What the page's Update sends: no approval.
+    const update = () => h.installer.update({ extensionId: EXT_ID, expectedGeneration: 1 })
+    await h.publish([v1, v2])
+    await update()
+    expect(await waiting()).toEqual(['1.0.0', 'update-pending-approval', '1.2.0', '1.2.0'])
+    await h.publish([v1])
+    expect(await waiting()).toEqual(['1.0.0', 'ready', undefined, undefined])
+    await h.publish([v1, v3])
+    expect(await waiting()).toEqual(['1.0.0', 'ready', undefined, '1.3.0'])
+    await update()
+    expect(await waiting()).toEqual(['1.0.0', 'update-pending-approval', '1.3.0', '1.3.0'])
+  })
+
   it('the installed list has the listing, with the installed version’s notes apart from the new one’s', async () => {
     const [v1, v2] = [release('1.0.0'), release('1.1.0')]
     await h.publish([v1])
@@ -645,13 +716,9 @@ describe('checking for updates by itself', () => {
     const bytes = Buffer.from(JSON.stringify(offered))
     await h.catalog.acceptCatalog(h.registry, bytes, signEnvelope(bytes, h.privateKey))
 
-    const domains = new DomainHandlerRegistry()
-    registerExtensionMethods(domains, async () => ({ store: h.store, catalog: h.catalog, installer: h.installer, secrets: { status: () => ({}) }, changed: async () => undefined }) as unknown as ExtensionDomainServices)
-    const { extensions: [row] } = await domains.dispatch({
-      connection: { id: 'c', binding: { profileId: 'p', epoch: 1 }, capabilities: new Set(), clientType: 'gui', emitConnectionEvent: async () => undefined }
-    } as unknown as HandlerContext, 'extensions.list', { profileId: 'p' }) as ExtensionListResponse
-    expect(row!.availableUpdate).toMatchObject({ version: '1.1.0', notes: 'new news' })
-    expect(row!.listing).toEqual({ id: EXT_ID, publisher: 'acme', name: 'Acme Tools', summary: 'Tools from Acme.', description: 'Long', examples: ['Do it'], features: [{ title: 'One' }], publishedAt: '2026-12-01T00:00:00.000Z', notes: 'old news' })
+    const row = await installedRow()
+    expect(row.availableUpdate).toMatchObject({ version: '1.1.0', notes: 'new news' })
+    expect(row.listing).toEqual({ id: EXT_ID, publisher: 'acme', name: 'Acme Tools', summary: 'Tools from Acme.', description: 'Long', examples: ['Do it'], features: [{ title: 'One' }], publishedAt: '2026-12-01T00:00:00.000Z', notes: 'old news' })
   })
 })
 

@@ -234,6 +234,11 @@ async function listView(services: ExtensionDomainServices): Promise<ExtensionLis
         const { version, notes } = resolved.release
         summary.availableUpdate = { version, authorityDiff: diffEffectiveAuthority(record.approvedAuthority, resolved.artifact.effectiveAuthority), ...(notes ? { notes } : {}) }
       }
+      // One that waits for an answer but was withdrawn or replaced since can't be approved: Update asks about the release offered now.
+      if (record.pendingUpdate && record.pendingUpdate.version !== summary.availableUpdate?.version) {
+        const { pendingUpdate: _gone, ...rest } = record
+        summary.record = { ...rest, status: record.status === 'update-pending-approval' ? 'ready' : record.status }
+      }
       if (entry) {
         const { versions, ...listing } = entry
         const installed = versions.find((release) => release.version === record.version)

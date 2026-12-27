@@ -21,6 +21,9 @@ const ACCESS_ICONS: Record<string, IconComponent> = {
   'agent:summon-panel': SidebarRight, 'workspace:read': Folder, 'workspace:write': Edit
 }
 
+/** A source names its own icons: one not in the table, `constructor` too, is a check. */
+const iconIn = (icons: Record<string, IconComponent>, name = ''): IconComponent => (Object.hasOwn(icons, name) ? icons[name]! : Check)
+
 /** What the page says about an extension, from its listing or, without one, from its own package. */
 interface PageFacts {
   name: string
@@ -180,7 +183,7 @@ function Overview({ extensionId, registryId, facts }: { extensionId: string; reg
         {paragraphs.map((text, index) => <p key={index} className="extension-lead">{text}</p>)}
         {facts.features.length > 0 && <Part title="What it can do">
           <ul className="extension-features">{facts.features.map(({ title, detail, icon }, index) => {
-            const Icon = FEATURE_ICONS[icon as ExtensionFeatureIcon] ?? Check
+            const Icon = iconIn(FEATURE_ICONS, icon)
             return <li key={index}><Icon size={18} aria-hidden="true" /><span><b>{title}</b>{detail && <span>{detail}</span>}</span></li>
           })}</ul>
         </Part>}
@@ -192,7 +195,7 @@ function Overview({ extensionId, registryId, facts }: { extensionId: string; reg
         {facts.news && <Part title="What’s new" note={facts.news.version}><p className="extension-news">{facts.news.text}</p></Part>}
         {access.length > 0 && <Part title="Access">
           <ul className="extension-access">{access.map((line) => {
-            const Icon = ACCESS_ICONS[line.key] ?? Check
+            const Icon = iconIn(ACCESS_ICONS, line.key)
             return <li key={line.key} data-authority={line.key}><Icon size={15} aria-hidden="true" /><span><AuthorityText line={line} /></span></li>
           })}</ul>
         </Part>}

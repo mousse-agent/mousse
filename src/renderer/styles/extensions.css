@@ -354,7 +354,8 @@ html[data-theme='high-contrast'] .extension-primary { border: 1px solid var(--ui
 }
 
 .extension-logo-xl:not(.has-logo) { background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
-.extension-logo-xl.has-logo { box-shadow: 0 10px 28px rgb(0 0 0 / 0.28); }
+/* The shadow of the logo's own shape: many are round or have clear corners. */
+.extension-logo-xl.has-logo { filter: drop-shadow(0 10px 14px rgb(0 0 0 / 0.28)); }
 
 .extension-logo-img {
   width: 100%;
@@ -463,6 +464,7 @@ button.extension-picture:focus-visible {
 .extension-page-title {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .extension-page-title h1 {
@@ -471,7 +473,6 @@ button.extension-picture:focus-visible {
   font-weight: 620;
   letter-spacing: -0.025em;
   line-height: 1.15;
-  overflow-wrap: anywhere;
 }
 
 .extension-page-title p {

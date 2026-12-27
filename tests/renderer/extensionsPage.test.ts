@@ -385,6 +385,48 @@ describe('Extensions page', () => {
     expect([...host.querySelectorAll('[data-action="update"]')].map((button) => button.closest('[data-extension-id]')!.getAttribute('data-extension-id'))).toEqual(['acme.ask-b', 'acme.broken'])
   })
 
+  it('Update all leaves out one updated by hand meanwhile, and stops when the window goes to another profile', async () => {
+    const one = (id: string, version: string): ExtensionSummary => ({ ...studio({ extensionId: `acme.${id}`, version }), ...(version === '1.2.0' ? { availableUpdate: { version: '2.0.0', authorityDiff: {} as never } } : {}) })
+    let versions: Record<string, string> = {}
+    const api = await mount([])
+    api.list.mockImplementation(async () => ({ extensions: Object.entries(versions).map(([id, version]) => one(id, version)), registries: [] }))
+    const updates: Array<{ id: string; finish: () => Promise<void> }> = []
+    ;(api.update as unknown as ReturnType<typeof vi.fn>).mockImplementation(({ extensionId }: { extensionId: string }) => new Promise((resolve) => {
+      const id = extensionId.slice('acme.'.length)
+      updates.push({
+        id,
+        finish: async () => {
+          await act(async () => { versions = { ...versions, [id]: '2.0.0' }; resolve({ generation: 8 }) })
+          await flush()
+        }
+      })
+    }))
+    const begin = async () => {
+      versions = { a: '1.2.0', b: '1.2.0', c: '1.2.0', d: '1.2.0' }
+      updates.length = 0
+      await act(async () => useExtensionsStore.getState().refresh())
+      await click(radio('Installed'))
+      await click(host.querySelector('[data-action="update-all"]')!)
+      expect(updates.map((row) => row.id)).toEqual(['a'])
+    }
+    await begin()
+    for (const id of ['b', 'c']) await click(host.querySelector(`[data-extension-id="acme.${id}"] [data-action="update"]`)!)
+    // `b` is done and `c` still running when the turn comes to them.
+    await updates[1]!.finish()
+    await updates[0]!.finish()
+    expect(updates.map((row) => row.id)).toEqual(['a', 'b', 'c', 'd'])
+    await updates[2]!.finish()
+    await updates[3]!.finish()
+    expect(host.querySelector('.extensions-error')).toBeNull()
+
+    await begin()
+    disconnect()
+    disconnect = connectExtensionsStore()
+    await flush()
+    await updates[0]!.finish()
+    expect(updates.map((row) => row.id)).toEqual(['a'])
+  })
+
   it('in the Marketplace an installed one has the gear and ⋯, and the rest Install', async () => {
     const api = await mount([studio()])
     api.catalog.mockResolvedValue({ listings: [cutterListing, { ...notesListing, entry: { ...notesListing.entry, id: 'acme.studio', name: 'Studio' } }], staleRegistryIds: [] })
@@ -467,12 +509,14 @@ describe('Extensions page', () => {
   it('Overview shows what the listing says, and all it may do with the exact command behind a button', async () => {
     const authority = { ...cutterAuthority, permissions: [...cutterAuthority.permissions, 'skills' as const, 'secrets' as const], secretSlots: ['apiKey'] }
     await mount([{ ...studio({ approvedAuthority: authority }), listing: {
-      id: 'acme.studio', publisher: 'acme', name: 'Studio', summary: 'Edits video.', description: 'One.\n\n<b>Two</b>', features: [{ title: 'Cut', detail: 'By what is said', icon: 'unknown-here' }], examples: ['Cut the pauses'],
+      id: 'acme.studio', publisher: 'acme', name: 'Studio', summary: 'Edits video.', description: 'One.\n\n<b>Two</b>', features: ['unknown-here', 'constructor'].map((icon) => ({ title: 'Cut', detail: 'By what is said', icon })), examples: ['Cut the pauses'],
       homepageUrl: 'https://acme.dev/studio', notes: 'First one', publishedAt: '2026-12-01T00:00:00.000Z'
     } }])
     await click(installedRow())
     await flush()
     expect([...overview()!.querySelectorAll('.extension-lead')].map((row) => row.textContent)).toEqual(['One.', '<b>Two</b>'])
+    // A name Mousse has no icon for, whatever it is, gets the check.
+    expect(overview()!.querySelectorAll('.extension-features svg')).toHaveLength(2)
     expect([...overview()!.querySelectorAll('h2')].map((row) => row.textContent)).toEqual(['What it can do', 'Try asking', 'What’s new', 'Access', 'Information'])
     const command = overview()!.querySelector<HTMLElement>('.settings-more-body')!
     expect([command.hidden, command.textContent]).toEqual([true, '${extensionRoot}/bin/render --stdio'])
@@ -580,6 +624,19 @@ describe('Marketplace sync', () => {
     await press('Escape')
     expect(dialog()).toBeNull()
     expect(host.querySelector('[data-extension-page="acme.cutter"]')).not.toBeNull()
+
+    // The service read a newer catalog by itself: the pictures shown stay until the new ones are read, also when the old ones were still on their way.
+    const shown = () => [...host.querySelectorAll('[data-extension-gallery="acme.cutter"] img')].map((image) => image.getAttribute('src'))
+    const answers: Array<(url: string) => Promise<void>> = []
+    media.mockImplementation(() => new Promise((resolve) => { answers.push(async (dataUrl) => { await act(async () => resolve({ screenshots: [{ dataUrl }] })); await flush() }) }))
+    const [[changed]] = api.onChanged.mock.calls as unknown as [[(event: unknown) => void]]
+    const catalogRead = () => act(async () => changed({ extensionIds: [], reason: 'catalog' }))
+    await catalogRead()
+    await catalogRead()
+    expect(shown()).toEqual([shotUrl, shotUrl])
+    await answers[0]!(shotUrl)
+    await answers[1]!(logoUrl)
+    expect(shown()).toEqual([logoUrl])
   })
 })
 

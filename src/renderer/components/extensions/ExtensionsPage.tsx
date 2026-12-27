@@ -1,6 +1,6 @@
-import { useEffect, useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import type { ExtensionCatalogListing, ExtensionSummary } from '../../../shared/extensions/types'
-import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
+import { extensionErrorText, extensionsProfile, useExtensionsStore } from '../../stores/extensionsStore'
 import { RowMenu } from '../integrations/RowMenu'
 import { SettingsSearch } from '../settings/SettingsSearch'
 import { Segmented } from '../settings/SettingsRow'
@@ -57,6 +57,8 @@ export function ExtensionsPage() {
   const [pageTab, setPageTab] = useState<ExtensionPageTab>('overview')
   const [registriesOpen, setRegistriesOpen] = useState(false)
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
+  /** `pending` as it is now, for Update all, which outlives the render that began it. */
+  const running = useRef(new Set<string>())
   const [updatingAll, setUpdatingAll] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -99,14 +101,15 @@ export function ExtensionsPage() {
 
   /** Runs one change of an extension; its controls wait meanwhile. Returns what went wrong. */
   const run = async (extensionId: string, task: () => Promise<unknown>): Promise<string | null> => {
-    setPending((was) => new Set(was).add(extensionId))
+    setPending(new Set(running.current.add(extensionId)))
     try {
       await task()
       return null
     } catch (cause) {
       return extensionErrorText(cause)
     } finally {
-      setPending((was) => new Set([...was].filter((id) => id !== extensionId)))
+      running.current.delete(extensionId)
+      setPending(new Set(running.current))
     }
   }
   const change = async (summary: ExtensionSummary, task: () => Promise<unknown>) => {
@@ -121,11 +124,11 @@ export function ExtensionsPage() {
   }
   const target = ({ record }: ExtensionSummary) => ({ extensionId: record.extensionId, expectedGeneration: record.generation })
   const askFor = (summary: ExtensionSummary) => setToApprove((was) => [...was.filter((row) => row.record.extensionId !== summary.record.extensionId), summary])
-  /** Updates it. One that asks for more waits for an answer, now or from an earlier try: that is asked. */
+  /** Updates it, unless it was updated meanwhile or is being changed. One that asks for more waits for an answer, now or from an earlier try: that is asked. */
   const updateOne = async (extensionId: string): Promise<string | null> => {
     const current = () => useExtensionsStore.getState().installed.find((row) => row.record.extensionId === extensionId)
     const summary = current()
-    if (!summary) return null
+    if (!summary || !updateOf(summary) || running.current.has(extensionId)) return null
     const failure = summary.record.pendingUpdate ? null : await run(extensionId, () => update(target(summary)))
     const waiting = current()
     if (!failure && waiting?.record.pendingUpdate) askFor(waiting)
@@ -135,8 +138,11 @@ export function ExtensionsPage() {
     setError(null)
     setUpdatingAll(true)
     const failures: string[] = []
+    const profile = extensionsProfile()
     for (const { record } of summaries) {
       const failure = await updateOne(record.extensionId)
+      // The rest were this profile's.
+      if (extensionsProfile() !== profile) return
       if (failure) failures.push(`${record.manifest.name}: ${failure}`)
     }
     setUpdatingAll(false)
