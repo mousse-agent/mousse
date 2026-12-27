@@ -201,6 +201,17 @@
       "expiresAt": "2026-12-28T00:34:50.035Z"
     },
     {
+      "task": "paused-resume",
+      "session": "pc-0db3bc-0be222",
+      "machine": "pc-0db3bc",
+      "branch": "paused-resume",
+      "paths": [
+        "src/mms/run/MessageQueue.ts"
+      ],
+      "claimedAt": "2026-12-27T22:55:41.628Z",
+      "expiresAt": "2026-12-28T00:55:41.628Z"
+    },
+    {
       "task": "remote-devices-activity-2",
       "session": "pc-0db3bc-6bcf22",
       "machine": "pc-0db3bc",
