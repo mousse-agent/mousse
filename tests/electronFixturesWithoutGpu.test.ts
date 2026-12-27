@@ -65,7 +65,8 @@ const ENTRY_POINTS = [
   'tests/fixtures/thread-open-blank/main.ts',
   'tests/fixtures/turn-window/main.ts',
   'tests/fixtures/wallpaper/main.ts',
-  'tests/fixtures/warm-start-column/main.ts'
+  'tests/fixtures/warm-start-column/main.ts',
+  'tests/fixtures/window-zoom/main.ts'
 ]
 
 /** Modules that use Electron's `app` but only run inside an entry point that imports them, after its own call. */
@@ -110,6 +111,7 @@ const COMPUTED_LAUNCHES: Record<string, Array<{ starts: string; how: string }>> 
   'tests/renderer/code-block-copy-electron.test.ts': [{ starts: 'tests/fixtures/code-block-copy/main.ts', how: 'esbuild bundle of tests/fixtures/code-block-copy/main.ts in a temporary folder' }],
   'tests/renderer/table-wrap-electron.test.ts': [{ starts: 'tests/fixtures/table-wrap/main.ts', how: 'esbuild bundle of tests/fixtures/table-wrap/main.ts in a temporary folder' }],
   'tests/renderer/mermaid-size-electron.test.ts': [{ starts: 'tests/fixtures/mermaid-size/main.ts', how: 'esbuild bundle of tests/fixtures/mermaid-size/main.ts in a temporary folder' }],
+  'tests/windowZoom-electron.test.ts': [{ starts: 'tests/fixtures/window-zoom/main.ts', how: 'esbuild bundle of tests/fixtures/window-zoom/main.ts in a temporary folder' }],
   'tests/nativeTabs-electron.test.ts': [
     { starts: 'tests/fixtures/native-tabs/main.ts', how: 'esbuild bundle of native-tabs/main.ts, host.ts, browsing.ts, phoneView.ts, firstPicture.ts, exit.ts, focus.ts or guards.ts in a temporary folder' },
     { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host' },
