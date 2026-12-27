@@ -2439,10 +2439,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Inserts a queued activation (inside a transaction), refused at once when its lane is full; how many were refused.
+   * Inserts a queued activation inside a transaction. Returns true when its lane was full and the activation was refused.
    * `retryOf`: Resume's retry, which keeps what started its original and what reached it, whatever its key says.
    */
-  private insertQueued(botId: string, id: string, key: string, trigger: BotActivationTrigger, lane: BotLane, admitted: ReturnType<BotEngine['admissible']>, retryOf?: { provenance: BotActivationProvenance; readOutside: boolean }): number {
+  private insertQueued(botId: string, id: string, key: string, trigger: BotActivationTrigger, lane: BotLane, admitted: ReturnType<BotEngine['admissible']>, retryOf?: { provenance: BotActivationProvenance; readOutside: boolean }): boolean {
     const { published, grant } = admitted
     this.store.insertActivation({
       id,
@@ -2455,7 +2455,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       createdAt: this.store.now(),
       lane
     }, limitsOf(intersectManifest(published.permissions, grant.manifest)), retryOf ?? { readOutside: this.startsOutside(botId, key, lane, trigger) })
-    return this.refuseOverQueue(botId, lane)
+    return this.refuseOverQueue(botId, lane, id)
   }
 
   /**
@@ -2545,29 +2545,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Cancels the newest waiting activations of a lane beyond `MAX_QUEUED_ACTIVATIONS` (inside a transaction): how many. A
-   * ceiling no real bot reaches, there only for a runaway (a loop queueing work), so what already waits is never
-   * dropped; what came last is refused, and its owner told. In the run lane, work that waits to go on counts too, except
-   * work waiting on a card. Running work is never refused, nor counted.
+   * Refuse only the new activation. Older work can already exceed the limit when held Group turns count again.
+   * In the run lane, work waiting to continue counts too, except work waiting on a card.
    */
-  private refuseOverQueue(botId: string, lane: BotLane = 'run'): number {
+  private refuseOverQueue(botId: string, lane: BotLane, id: string): boolean {
     const queued = this.store.laneActivations(botId, lane, ['queued']).filter((row) => !this.groupTurnHeld(row))
     const waiting = lane === 'run' ? this.store.laneActivations(botId, 'run', ['blocked']).filter(row => workWaits(row) && workWaitRule(row) !== WORK_WAIT_RULES.approval) : []
     const ceiling = this.host.maxQueuedActivations ?? MAX_QUEUED_ACTIVATIONS
-    if (queued.length + waiting.length <= ceiling) return 0
-    // Only queued rows are refused: work that waits to go on was taken on already.
-    const newest = [...queued].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
-    const over = newest.slice(0, queued.length + waiting.length - ceiling)
-    for (const activation of over) {
-      if (!this.store.moveActivation(activation.id, ['queued'], 'cancelled', { endReason: 'queue_full' })) continue
-      // Nothing is refused without a word: work the chat took on answers its message, a scheduled run is noted on its
-      // automation, and anything else (the owner's message) says so in the chat.
-      if (activation.trigger.kind === 'work')
-        this.chat.post({ botId, author: 'bot', kind: 'error', text: '', error: { text: queueFullWorkText(activation.trigger.title) }, ...(activation.trigger.replyTo ? { replyTo: activation.trigger.replyTo } : {}), activationId: activation.id, lane, id: `bm_${activation.id}_dropped` })
-      else if (activation.trigger.kind === 'schedule') this.droppedScheduledRun(botId, activation.trigger)
-      else this.chat.post({ botId, author: 'bot', kind: 'error', text: '', error: { text: failureText('queue_full') }, activationId: activation.id, lane, id: `bm_${activation.id}_dropped` })
-    }
-    return over.length
+    if (queued.length + waiting.length <= ceiling) return false
+    const activation = queued.find((row) => row.id === id)
+    if (!activation || !this.store.moveActivation(id, ['queued'], 'cancelled', { endReason: 'queue_full' })) return false
+    // Nothing is refused without a word: work the chat took on answers its message, a scheduled run is noted on its
+    // automation, and anything else (the owner's message) says so in the chat.
+    if (activation.trigger.kind === 'work')
+      this.chat.post({ botId, author: 'bot', kind: 'error', text: '', error: { text: queueFullWorkText(activation.trigger.title) }, ...(activation.trigger.replyTo ? { replyTo: activation.trigger.replyTo } : {}), activationId: activation.id, lane, id: `bm_${activation.id}_dropped` })
+    else if (activation.trigger.kind === 'schedule') this.droppedScheduledRun(botId, activation.trigger)
+    else this.chat.post({ botId, author: 'bot', kind: 'error', text: '', error: { text: failureText('queue_full') }, activationId: activation.id, lane, id: `bm_${activation.id}_dropped` })
+    return true
   }
 
   /**
@@ -2723,7 +2717,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         lane: 'run'
         // A request's message and a watched page's text come from outside, whoever wrote the schedule.
       }, limitsOf(intersectManifest(admitted.published.permissions, admitted.grant.manifest)), { readOutside: !input.ownerBegan || page?.kind === 'changed' || (input.occurrenceKey ?? '').startsWith(webhookOccurrenceKey('')) })
-      if (inserted) this.refuseOverQueue(botId, 'run')
+      if (inserted) this.refuseOverQueue(botId, 'run', id)
       // An earlier run of this schedule that stopped for the owner to decide waits for a Continue that no window offers,
       // and would stay held beside every later run. This run does the same job again, so that one ends now. One the
       // owner's Pause cut off is not among them: it goes on at Resume. A run for a request to the automation's URL carries
