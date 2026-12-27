@@ -165,3 +165,76 @@ it('prevents two owners’ devices deciding differently, and hides the stream fr
   expect(sent.size).toBeLessThanOrEqual(1)
   await expect(new GroupApprovals({ ...ports, ownerId: 'Ana' }).list()).rejects.toMatchObject({ code: 'cannot_check' })
 })
+
+describe('Allow for Today', () => {
+  it('repeats the original bytes and question only, through restart, until the fixed local midnight', async () => {
+    const { open, service, restart, context, ports, sent, tick } = setup()
+    const tap = await open()
+    const today = await service.decide({ ...tap, decision: 'today' })
+    expect(today.until).toBe(new Date(2026, 11, 28).getTime())
+    ports.isolatedDraft = async () => ({ text: 'changed', files: [] })
+    tick(599_999)
+    await restart().repeat(tap.approvalId, 'next')
+    await restart().repeat(tap.approvalId, 'next')
+    expect(sent.size).toBe(2)
+    const [first, second] = sent.values()
+    expect(second).toMatchObject({ text: first.text, files: first.files, mark: { earlierTo: context.question, okBy: 'Sam' } })
+    tick(1)
+    await expect(restart().repeat(tap.approvalId, 'later')).rejects.toMatchObject({ code: 'approval_void' })
+    expect(sent.size).toBe(2)
+    expect((await service.list()).cards).toEqual([])
+  })
+
+  it('does not resend a repeat accepted before the receipt was lost', async () => {
+    const { open, service, restart, ports, sent } = setup()
+    const tap = await open()
+    await service.decide({ ...tap, decision: 'today' })
+    const publish = ports.publish
+    ports.publish = async delivery => { await publish(delivery); throw new Error('lost') }
+    await expect(service.repeat(tap.approvalId, 'next')).rejects.toMatchObject({ code: 'cannot_check' })
+    await restart().recover()
+    await restart().repeat(tap.approvalId, 'next')
+    expect(sent.size).toBe(2)
+    const end = { approvalId: tap.approvalId, opId: 'end' }
+    expect((await service.methods['groups.approvals.end'](end)).state).toBe('ended')
+    expect((await restart().end(end)).state).toBe('ended')
+    await expect(service.repeat(tap.approvalId, 'again')).rejects.toMatchObject({ code: 'approval_void' })
+    expect(sent.size).toBe(2)
+  })
+
+  it.each(['reader left', 'right revoked', 'source changed', 'question edited', 'bot paused', 'new reader came and went'])(
+    'ends on %s', async change => {
+      const { open, service, restart, context, ports, sent } = setup()
+      const tap = await open()
+      await service.decide({ ...tap, decision: 'today' })
+      if (change === 'reader left') {
+        context.audience.readers.pop()
+        context.stays.pop()
+        context.audience.version++
+      }
+      if (change === 'right revoked') context.rightsVersion = 'r2'
+      if (change === 'source changed') context.sourceVersion = 's2'
+      if (change === 'question edited') context.question += '?'
+      if (change === 'bot paused') ports.current = async () => 'denied'
+      if (change === 'new reader came and went') context.lastAddition = ++context.audience.version
+      await expect(restart().repeat(tap.approvalId, 'again')).rejects.toMatchObject({ code: 'approval_void' })
+      expect((await service.list()).cards).toEqual([])
+      expect(sent.size).toBe(1)
+    })
+
+  it('holds on clock rollback or unknown rights, and rejects an unauthorized repeat without ending the grant', async () => {
+    const { open, service, restart, ports, sent, tick } = setup()
+    const tap = await open()
+    await service.decide({ ...tap, decision: 'today' })
+    tick(-1)
+    await expect(restart().repeat(tap.approvalId, 'again')).rejects.toMatchObject({ code: 'cannot_check' })
+    tick(2)
+    const current = ports.current
+    ports.current = async () => 'hold'
+    await expect(restart().repeat(tap.approvalId, 'again')).rejects.toMatchObject({ code: 'cannot_check' })
+    ports.current = async (id, selection, repeat) => repeat === 'other' ? 'denied' : current(id, selection, repeat)
+    await expect(restart().repeat(tap.approvalId, 'other')).rejects.toMatchObject({ code: 'approval_void' })
+    await restart().repeat(tap.approvalId, 'again')
+    expect(sent.size).toBe(2)
+  })
+})

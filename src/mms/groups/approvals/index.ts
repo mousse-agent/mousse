@@ -139,7 +139,10 @@ export class GroupApprovals {
   async decide(input: Decide): Promise<ApprovalCard> {
     input = structuredClone(input)
     const { row, retry, operations } = await this.operation('decide', input)
-    if (retry) return card(await this.deliver(row))
+    if (retry) {
+      if (row.approvalId !== input.approvalId) fail('approval_void')
+      return card(row.pending?.repeat ? row : await this.deliver(row))
+    }
     if (row.state !== 'open' && row.state !== 'nothing') fail('approval_void')
     if (this.stream.time(row) >= row.context.started + DAY) fail('expired')
     if (input.decision === 'reject') return card(await this.stream.write({ ...row, operations, state: 'rejected' }))
@@ -207,6 +210,10 @@ export class GroupApprovals {
       const current = await this.refresh(row, true)
       if (!current.pending) return current
       const context = await this.current(row.context.requestId, row.selection, repeat)
+      if (!context && repeat) {
+        await this.stream.write({ ...row, pending: undefined })
+        fail('approval_void')
+      }
       if (!context || !sameRequest(row.context, context) || changes(row.context, context, !row.until).length) fail()
       const expires = row.until ?? row.context.started + DAY
       if (this.stream.time(row) >= expires) fail('expired')
@@ -225,10 +232,44 @@ export class GroupApprovals {
     })
   }
 
-  async recover(): Promise<void> {
-    for (const row of await this.stream.read()) {
-      await this.refresh(await this.deliver(row))
+  /** A repeat takes no new words, files or destination. The new signed request
+   * must independently qualify for this exact place before it enters the outbox. */
+  async repeat(approvalId: string, requestId: string): Promise<void> {
+    const rows = await this.stream.read()
+    const original = rows.find(r => r.approvalId === approvalId) ?? fail('approval_void')
+    if (!requestId || rows.some(r => r.context.requestId === requestId)) fail('approval_void')
+    const id = digest(['repeat', requestId])
+    const intent = digest([approvalId, requestId])
+    const previous = rows.flatMap(r => r.operations).find(op => op.id === id)
+    if (previous) {
+      if (previous.intent !== intent) fail('stale_revision')
+      if (original.pending?.repeat === requestId) await this.deliver(original)
+      return
     }
+    const row = await this.refresh(original)
+    if (row.state !== 'today' || !row.until || !row.sentAs || !row.context.canToday) fail('approval_void')
+    if (row.pending) fail()
+    const c = await this.current(row.context.requestId, row.selection, requestId)
+    if (!c || !sameRequest(row.context, c) || changes(row.context, c, false).length) fail('approval_void')
+    const next = await this.stream.write({
+      ...row, pending: { id: randomUUID(), repeat: requestId }, operations: [...row.operations, { id, intent }]
+    })
+    const result = await this.deliver(next)
+    if (result.state !== 'today') fail('approval_void')
+  }
+
+  async recover(): Promise<void> {
+    let held = false
+    for (const row of await this.stream.read()) {
+      try {
+        if (row.state === 'open' && row.context.release === 'owner_only') await this.queue(row)
+        else await this.refresh(await this.deliver(row))
+      } catch {
+        // A disconnected Group must not strand an independent receipt in another.
+        held = true
+      }
+    }
+    if (held) fail()
   }
 
   async end(input: End): Promise<ApprovalCard> {
