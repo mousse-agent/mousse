@@ -203,7 +203,8 @@ describe('scheduled job webhook trigger', () => {
         ['missing signature', signedPost(b.port(), job.id, body)],
         ['malformed signature', signedPost(b.port(), job.id, body, { signature: 'sha256=zz' })],
         ['stale timestamp', signedPost(b.port(), job.id, body, { secret, ts: now - 301 })],
-        ['future timestamp', signedPost(b.port(), job.id, body, { secret, ts: now + 301 })],
+        // Well past the 300 s allowed: the clock goes on until the request is read.
+        ['future timestamp', signedPost(b.port(), job.id, body, { secret, ts: now + 360 })],
         ['no timestamp', send(b.port(), { path: `/hooks/${job.id}`, headers: { 'X-Mousse-Signature': signWebhookBody(secret, now, body) }, body })],
         ['unknown job', signedPost(b.port(), 'no-such-job', body, { secret })],
         ['job with no webhook', signedPost(b.port(), plain.id, body, { secret })]
