@@ -44,6 +44,11 @@
  * - `--idle-watch <seconds>` watches after everything ended and counts the turns that start then, with no new message.
  * - The report has the bot's words and file names, with sign-in values and home paths taken out. Prompts, file contents and
  *   the service's credentials are never copied into it, but the bot can quote what it was told: read it before sharing.
+ * - Cost. `usage.costUsd` is what this scenario cost, or `null` when any part of it has no price of its own; `usage.cost` then
+ *   says why (`gaps`) and how much is known (`knownUsd`, never a total). Compare two runs on cost only when both have
+ *   `usage.cost.complete`. `chatUsd` and `workUsd` stay when their own turns are all priced. The service keeps one sum per
+ *   piece of work, so work that reports usage more than once (a retry, a resume, subagents, a runtime that reports each
+ *   request) can't be shown to be priced in full, and neither can threads.
  * - `unavailable` names what was not measured, or only in part. A value that is missing is `null`, never 0.
  *
  * Exit code: 0 when every message was answered and all work ended, 1 when not (the report is still written), 2 for a
@@ -467,11 +472,14 @@ export function answerOf(send, rows, { activations, launches, jobs }) {
 /** Reads one of the service's databases; a table or column that build does not have is noted, never a zero. */
 function reader(file, missing) {
   const db = existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : undefined
+  let incomplete = !db
   if (!db) missing.push({ metric: basename(file), why: 'this build wrote no such database' })
   else db.exec('PRAGMA busy_timeout = 5000')
   return {
+    get incomplete() { return incomplete },
     rows(table, where = '1', ...values) {
       if (!db?.prepare("SELECT 1 FROM sqlite_master WHERE name = ? AND type = 'table'").get(table)) {
+        incomplete = true
         if (db && !missing.some((entry) => entry.metric === table)) missing.push({ metric: table, why: 'this build has no such table' })
         return []
       }
@@ -527,14 +535,143 @@ function spansOf(bots, runs, botId, since) {
     }
   }))
   const add = (kind, row, activationId) => spans.push({ kind, id: row.run_id, activationId, threadId: row.thread_id, runId: row.run_id, startedBy: row.source, status: row.status, startedAt: time(row.started_at), endedAt: time(row.completed_at) })
+  const missingChildren = new Set()
   for (const { id } of activations.values()) for (const child of bots.rows('bot_subagent_runs', 'activation_id = ?', id)) {
     const own = run(child.child_run_id)
-    if (own) add('subagent', own, id)
+    if (own?.started_at != null) add('subagent', own, id)
+    else if ([child.reserved_at, child.started_at, child.charged_at].some((at) => time(at) >= since)) missingChildren.add(id)
   }
   const jobs = bots.rows('bot_jobs', 'bot_id = ?', botId)
-  for (const threadId of new Set(jobs.map((job) => job.thread_id)))
-    for (const row of runs.rows('runs', 'thread_id = ?', threadId)) if (!spans.some((span) => span.runId === row.run_id)) add('thread', row, jobs.find((job) => job.thread_id === threadId).activation_id)
-  return { activations, jobs, spans: spans.filter((span) => span.startedAt !== null && span.startedAt >= since).sort((a, b) => a.startedAt - b.startedAt) }
+  // Whose work a run of a thread is: its launch, its job's binding or the notice of its end names it, or the run it goes on from.
+  const starter = new Map()
+  const names = (runId, activationId) => {
+    if (!runId || !activationId) return
+    // Two different activations can point at a shared run. Neither owns it exclusively.
+    starter.set(runId, starter.has(runId) && starter.get(runId) !== activationId ? null : activationId)
+  }
+  for (const launch of bots.rows('bot_owner_ask_launches', 'bot_id = ?', botId)) names(launch.run_id, launch.activation_id)
+  const bindings = bots.rows('bot_memory_state', "bot_id = ? AND key GLOB 'job-binding:*'", botId)
+  for (const job of jobs) {
+    for (const row of bindings) if (row.key.startsWith(`job-binding:${job.id}:`)) {
+      const binding = object(row.value)
+      if (binding.v === 1) names(binding.run, job.activation_id)
+    }
+    for (const one of activations.values()) if (one.idempotency_key.startsWith(`job:${job.id}:`)) names(object(one.trigger_json).issued?.run, job.activation_id)
+  }
+  const starterOf = (row) => {
+    const seen = new Set()
+    while (row && !seen.has(row.run_id)) {
+      if (starter.has(row.run_id)) return starter.get(row.run_id)
+      seen.add(row.run_id)
+      row = run(object(row.outcome).continuationOf)
+    }
+    return null
+  }
+  for (const threadId of new Set(jobs.map((job) => job.thread_id))) {
+    for (const row of runs.rows('runs', 'thread_id = ?', threadId))
+      if (!spans.some((span) => span.runId === row.run_id)) add('thread', row, starterOf(row))
+  }
+  const started = spans.filter((span) => span.startedAt !== null).sort((a, b) => a.startedAt - b.startedAt)
+  return { activations, jobs, missingChildren, spans: started.filter((span) => span.startedAt >= since), before: started.filter((span) => span.startedAt < since) }
+}
+
+/** What each piece of the bot's work has counted and cost so far. Read it before a run: the service only keeps sums. */
+export function spendOf(profileDir, botId) {
+  const bots = reader(join(profileDir, 'bots', 'bots.db'), [])
+  try {
+    return sumsOf(bots, bots.rows('bot_activations', 'bot_id = ?', botId).map((row) => row.id))
+  } finally {
+    bots.close()
+  }
+}
+
+function sumsOf(bots, ids) {
+  return new Map(ids.map((id) => {
+    const [counters] = bots.rows('bot_counters', 'activation_id = ?', id)
+    const [spend] = bots.rows('bot_spend', 'activation_id = ?', id)
+    return [id, { requests: counters?.requests ?? 0, toolCalls: counters?.tool_calls ?? 0, input: counters?.input_tokens ?? 0, output: counters?.output_tokens ?? 0, micros: spend?.committed_usd_micros ?? 0 }]
+  }))
+}
+
+/**
+ * What the scenario cost, from the sums the service keeps. Only work this scenario's messages led to counts, and only what
+ * was added since it began. A price is taken as whole only when one turn made one report: the service adds up the reports
+ * that had a price and does not say when one had none.
+ */
+function costOf({ bots, runs, botId, run, activations, jobs, spans, before, missingChildren, sums, spendBefore }) {
+  const since = run.startedAt
+  const gaps = []
+  const partial = new Set()
+  const gap = (why, lane) => { if (!gaps.includes(why)) gaps.push(why); if (lane) partial.add(lane) }
+  const sent = new Set(run.sends.flatMap((send) => (send.serverId ? [send.serverId] : [])))
+  const isNew = (row) => time(row.created_at) >= since
+
+  // Which work is this scenario's. With a bot that did nothing before but say hello, all that started since is.
+  const mine = new Set([...sent].flatMap((id) => run.rows.get(id)?.row.activationId ?? []))
+  for (const note of bots.rows('bot_work_notes', 'bot_id = ?', botId)) if (sent.has(note.from_message)) mine.add(note.activation_id)
+  for (const question of bots.rows('bot_questions', 'bot_id = ?', botId)) if (sent.has(question.answer_message)) mine.add(question.activation_id)
+  const all = [...activations.values()]
+  if (all.every((row) => isNew(row) || row.idempotency_key.startsWith('create:'))) for (const row of all) if (isNew(row)) mine.add(row.id)
+  for (let size = -1; size !== mine.size;) {
+    size = mine.size
+    for (const row of all) {
+      const { kind, from, replyTo } = object(row.trigger_json)
+      const job = jobs.find((one) => row.idempotency_key.startsWith(`job:${one.id}:`))
+      if ((kind === 'work' && (mine.has(from) || sent.has(replyTo))) || (job && mine.has(job.activation_id))) mine.add(row.id)
+    }
+  }
+
+  const known = { chat: 0, run: 0 }
+  const ran = { chat: false, run: false }
+  let others = 0
+  const ledger = bots.rows('bot_spend_reservations')
+  for (const row of all) {
+    if (missingChildren.has(row.id)) gap(`${row.id} has a subagent without a matching run start`, row.lane)
+    const own = (list) => list.filter((span) => span.activationId === row.id && span.kind !== 'thread')
+    const now = own(spans)
+    const earlier = own(before).filter((span) => span.endedAt === null || span.endedAt > since)
+    if (!now.length && !(mine.has(row.id) && earlier.length)) continue
+    ran[row.lane] = true
+    if (!mine.has(row.id)) { others += now.length; gap(`${row.id} ran, and nothing says it was for this scenario; its cost is left out`, row.lane); continue }
+    const old = spendBefore?.get(row.id)
+    if (!isNew(row) && !old) { gap(`${row.id} is older than the scenario, and what it had cost before is not known; its cost is left out`, row.lane); continue }
+    if (earlier.length) gap(`${row.id} was running already when the scenario began`, row.lane)
+    const micros = sums.get(row.id).micros - (old?.micros ?? 0)
+    const reports = now.reduce((sum, span) => sum + Number(span.usage?.reports ?? 0), 0)
+    const silent = now.filter((span) => !(span.usage?.reports > 0) && span.kind !== 'subagent').length
+    if (now.some((span) => span.endedAt === null)) gap(`${row.id} still runs`, row.lane)
+    if (ledger.some((held) => held.activation_id === row.id && (held.settled_at === null || time(held.settled_at) >= since))) {
+      gap(`${row.id} was charged from amounts held for its spend limit, which can be more than it cost; its cost is left out`, row.lane)
+      continue
+    }
+    known[row.lane] += micros
+    if (silent) gap(`${silent} ${silent === 1 ? 'turn' : 'turns'} of ${row.id} reported no usage`, row.lane)
+    if (now.some((span) => span.kind === 'subagent')) gap(`${row.id} had subagents, and the service does not say whether each was priced`, row.lane)
+    if (reports && !micros) gap(`the model runtime gave no price for ${row.id}`, row.lane)
+    else if (reports > 1) gap(`${row.id} reported usage ${reports} times, and the service does not say whether each had a price`, row.lane)
+  }
+
+  const launched = bots.rows('bot_owner_ask_launches', 'bot_id = ?', botId).some((launch) => launch.kind !== 'work' && !['refused', 'failed'].includes(launch.state) && isNew(launch))
+  if (launched || jobs.some(isNew) || spans.some((span) => span.kind === 'thread')) gap('work went to threads, whose cost the bot does not keep')
+  if (bots.rows('bot_activations', 'bot_id <> ?', botId).some(isNew)) gap('another bot ran')
+  const journal = bots.rows('bot_journal', "bot_id = ? AND (source_key GLOB 'digest:*' OR kind = 'tool_call')", botId).filter((row) => time(row.at) >= since)
+  const [pending] = bots.rows('bot_memory_state', "bot_id = ? AND key = 'chat_digest_pending'", botId)
+  if (journal.some((row) => row.kind !== 'tool_call') || (pending && time(object(pending.value).at) >= since)) gap('older chat was summarised, and what that cost is not kept', 'chat')
+  if (journal.some((row) => row.kind === 'tool_call' && `${row.text} ${row.json}`.includes('make_image'))) gap('a picture was made, and what that cost is not kept')
+  if (!ran.chat && !ran.run) gap('no turn ran')
+  if (run.outcome === 'timed_out') gap('the scenario timed out, so its work may not be over')
+  if (bots.incomplete || runs.incomplete) {
+    gap('a database or table needed to check the cost is missing')
+    partial.add('chat')
+    partial.add('run')
+  }
+
+  const usd = (micros) => micros / 1e6
+  const total = known.chat + known.run
+  return { others, cost: {
+    complete: !gaps.length, knownUsd: total ? usd(total) : null,
+    chatUsd: ran.chat && !partial.has('chat') ? usd(known.chat) : null, workUsd: ran.run && !partial.has('run') ? usd(known.run) : null, gaps
+  } }
 }
 
 function filesOf(folder) {
@@ -546,8 +683,11 @@ function filesOf(folder) {
   }).sort((a, b) => (a.path < b.path ? -1 : 1))
 }
 
-/** The report of a run `drive` made, from what it saw and what the service recorded. Times are ms from the first send's slot. */
-export function measure({ profileDir, botId, run, conditions, clean, filesBefore = [] }) {
+/**
+ * The report of a run `drive` made, from what it saw and what the service recorded. Times are ms from the first send's slot.
+ * `spendBefore`: `spendOf` from before the run, for a bot that had worked already.
+ */
+export function measure({ profileDir, botId, run, conditions, clean, filesBefore = [], spendBefore }) {
   const unavailable = [
     { metric: 'usefulAnswerMs', why: 'only a person can say which answer was useful; firstReplyMs is the first reply of any kind, a hand-off line included' },
     { metric: 'firstStreamedWordMs', why: 'replies are timed when their message is in the chat, not while they stream' },
@@ -557,7 +697,7 @@ export function measure({ profileDir, botId, run, conditions, clean, filesBefore
   const bots = reader(join(profileDir, 'bots', 'bots.db'), unavailable)
   const runs = reader(join(profileDir, 'run', 'run.db'), unavailable)
   try {
-    const { activations, jobs, spans } = spansOf(bots, runs, botId, run.startedAt)
+    const { activations, jobs, spans, before, missingChildren } = spansOf(bots, runs, botId, run.startedAt)
     const asks = bots.rows('bot_owner_asks', 'bot_id = ?', botId)
     const launches = bots.rows('bot_owner_ask_launches', 'bot_id = ?', botId)
     const notes = bots.rows('bot_work_notes', 'bot_id = ?', botId)
@@ -589,9 +729,18 @@ export function measure({ profileDir, botId, run, conditions, clean, filesBefore
     if (reported.length < turns.length) unavailable.push({ metric: 'usage', why: `${turns.length - reported.length} of ${turns.length} turns reported no tokens; the totals leave them out` })
     if (spans.some((span) => span.kind === 'subagent' || span.kind === 'thread')) unavailable.push({ metric: 'usage of subagents and handed-off threads', why: 'the bot keeps tokens per turn of its own only; perActivation also counts subagents' })
     const mine = [...new Set(turns.map((span) => span.activationId))]
-    const spent = mine.flatMap((id) => bots.rows('bot_spend', 'activation_id = ?', id))
-    const micros = spent.reduce((sum, row) => sum + Number(row.committed_usd_micros), 0)
-    if (!micros) unavailable.push({ metric: 'usage.costUsd', why: 'the model runtime gave no price' })
+    const sums = sumsOf(bots, activations.keys())
+    const { cost, others } = costOf({ bots, runs, botId, run, activations, jobs, spans, before, missingChildren, sums, spendBefore })
+    if (others) unavailable.push({ metric: 'tokens of this scenario alone', why: `${others} turns that nothing ties to this scenario are in the token totals` })
+    if (!cost.complete) unavailable.push({ metric: 'usage.costUsd', why: cost.gaps.join('; ') })
+    unavailable.push({ metric: 'cost of a chat summary that failed', why: 'the service keeps no record of one' })
+    // Only what was added in this run; the service's sums go back to the start of each piece of work.
+    const added = (id) => {
+      const old = spendBefore?.get(id) ?? (time(activations.get(id).created_at) >= run.startedAt ? {} : undefined)
+      const of = (key) => (old ? sums.get(id)[key] - (old[key] ?? 0) : null)
+      return { activationId: id, requests: of('requests') || null, toolCalls: of('toolCalls'), input: of('input') || null, output: of('output') || null }
+    }
+    if (mine.some((id) => added(id).toolCalls === null)) unavailable.push({ metric: 'usage.perActivation', why: 'work older than the scenario has sums from before it, and those were not read when it began' })
     unavailable.push({ metric: 'compactions', why: 'a runtime that does not tell of a compaction looks the same as one that made none' })
     if (run.idleWatchedMs === null) unavailable.push({ metric: 'idle.turnsStarted', why: run.outcome === 'timed_out' ? 'work never went quiet' : 'not watched: give --idle-watch' })
     if (run.waitsOnOwner) unavailable.push({ metric: 'work behind a question', why: 'something waits for its owner, and this script never answers' })
@@ -608,8 +757,8 @@ export function measure({ profileDir, botId, run, conditions, clean, filesBefore
         usage: usage?.reports > 0 ? { model: usage.model, input: usage.input, cacheRead: usage.cache_read, cacheWrite: usage.cache_write, output: usage.output, lastPrompt: usage.last_prompt, freshContext: usage.fresh_context === 1, context: usage.context_gen, compactions: usage.compactions, tools: usage.tools, toolChars: usage.tools_chars, systemChars: usage.system_chars } : null
       })),
       usage: {
-        chat: tokens(reported.filter((span) => span.kind === 'chat')), work: tokens(reported.filter((span) => span.kind === 'work')), costUsd: micros ? micros / 1e6 : null,
-        perActivation: mine.flatMap((id) => bots.rows('bot_counters', 'activation_id = ?', id)).map((row) => ({ activationId: row.activation_id, requests: row.requests || null, toolCalls: row.tool_calls, input: row.input_tokens || null, output: row.output_tokens || null }))
+        chat: tokens(reported.filter((span) => span.kind === 'chat')), work: tokens(reported.filter((span) => span.kind === 'work')), costUsd: cost.complete ? cost.knownUsd : null, cost,
+        perActivation: mine.map(added)
       },
       compactions: reported.length ? total(reported, 'compactions') : null,
       idle: { watchedMs: run.idleWatchedMs, turnsStarted: idle && idle.length, startedBy: idle && idle.map((span) => span.startedBy) },
@@ -673,13 +822,14 @@ async function main() {
     const { slots } = await client.request('bots.model.get', { botId })
     const conditions = { ...commitOf(repo), scenario: scenario.sha256, instance: slots.talk?.instanceId ?? null, model: slots.talk?.model ?? null, effort: slots.talk?.effort ?? null, workModel: slots.work?.model ?? null, continuedBot: Boolean(values.bot), workerPilot: Boolean(pilotCli), platform: process.platform }
     const filesBefore = filesOf(join(client.profileDir, 'bots', 'files', botId))
+    const spendBefore = spendOf(client.profileDir, botId)
     console.error(`bot ${botId}: sending ${scenario.messages.length} messages`)
     const run = await drive(client, botId, scenario.messages, { ...limits, receipts: () => receiptsOf(client.profileDir, botId) })
-    const report = { ...measure({ profileDir: client.profileDir, botId, run, conditions, clean, filesBefore }), botId }
+    const report = { ...measure({ profileDir: client.profileDir, botId, run, conditions, clean, filesBefore, spendBefore }), botId }
     const text = `${JSON.stringify(report, null, 2)}\n`
     if (values.out) writeFileSync(values.out, text, { mode: 0o600 })
     else process.stdout.write(text)
-    console.error(`${report.outcome}: ${report.concurrency.max} runs at once at most, ${report.concurrency.maxUnansweredBefore} earlier messages unanswered at a send, median first reply ${report.timing.medianFirstReplyMs ?? '-'} ms; ${report.unavailable.length} notes on what is not measured`)
+    console.error(`${report.outcome}: ${report.concurrency.max} runs at once at most, ${report.concurrency.maxUnansweredBefore} earlier messages unanswered at a send, median first reply ${report.timing.medianFirstReplyMs ?? '-'} ms, cost ${report.usage.costUsd === null ? 'not measured in full' : `$${report.usage.costUsd}`}; ${report.unavailable.length} notes on what is not measured`)
     process.exitCode = report.outcome === 'answered' ? 0 : 1
   } catch (error) {
     console.error(clean(error.message))

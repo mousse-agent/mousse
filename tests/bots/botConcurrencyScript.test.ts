@@ -6,6 +6,9 @@
  * A message with `replyToAnswer` alone waits, and quotes the bot's real answer: never a hand-off line, a question or a
  * reply that could be another message's, and never after the deadline.
  *
+ * What a scenario cost decides whether the pilot goes on, so a sum with a part missing must say so: shown on the service's
+ * own stores, written as it writes them.
+ *
  * Also here, because a mistake in them is silent and costly: which homes it refuses, how overlap is counted, and that a
  * message nobody answered is reported.
  */
@@ -13,12 +16,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { answerOf, claimHome, cleaner, connect, drive, measure, overlaps, readScenario, receiptsOf, serviceEnv } from '../../scripts/bot-concurrency.mjs'
+import { answerOf, claimHome, cleaner, connect, drive, measure, overlaps, readScenario, receiptsOf, serviceEnv, spendOf } from '../../scripts/bot-concurrency.mjs'
 import { loadLocalMmsClient } from '../../scripts/load-local-mms-client.mjs'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import type { BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
-import type { BotStore } from '../../src/mms/bots/store/BotStore'
+import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { readOwnerRecord } from '../../src/mms/ownership/MmsOwnerLease'
 import { MmsProtocolServer } from '../../src/mms/protocol/server'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
@@ -26,6 +29,8 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
+import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
+import { RunStore } from '../../src/mms/run/RunStore'
 import { DEFAULT_MAX_TURNS, EffectWorker } from '../../src/mms/run/EffectWorker'
 import { callTool, type Mcp } from '../run/appToolVendorFixture'
 
@@ -121,7 +126,7 @@ describe('scripts/bot-concurrency.mjs', () => {
     const ownerMessages = () => store!.all("SELECT id FROM bot_messages WHERE bot_id = ? AND author = 'owner'", BOT).length
     const world = await service(async (prompt, mcp, sink) => {
       if (prompt.includes('Look up invented fares.')) {
-        sink.usage({ input: 100, output: 20, cacheRead: 30, cacheWrite: 4 })
+        sink.usage({ input: 100, output: 20, cacheRead: 30, cacheWrite: 4, costUsd: 0.25 })
         workRuns.release()
         await chatSawIt.reached
         return `The fare is 12. ${SECRET}`
@@ -161,6 +166,8 @@ describe('scripts/bot-concurrency.mjs', () => {
     expect(report.messages[0]!.binding.turn).toBe(chat.activationId)
     expect(report.messages[0]!.binding.asks[0]!.launches).toMatchObject([{ kind: 'work', workId: work.activationId }])
     expect(report.usage.work).toMatchObject({ turnsReported: 1, input: 100, cacheRead: 30, cacheWrite: 4, output: 20 })
+    // Only the work had a price: it stands, and is never the scenario's cost.
+    expect(report.usage).toMatchObject({ costUsd: null, cost: { complete: false, knownUsd: 0.25, chatUsd: null, workUsd: 0.25 } })
     expect(report.compactions).toBe(1)
     expect(report.idle.turnsStarted).toBe(0)
     expect(report.replies.some((reply) => reply.text.includes('The fare is 12.'))).toBe(true)
@@ -453,6 +460,178 @@ describe('scripts/bot-concurrency.mjs', () => {
     ['none', [], 0, 0]
   ] as Array<[string, Array<[number, number | null]>, number, number]>)('overlap: %s', (_name, spans, max, togetherMs) => {
     expect(overlaps(spans.map(([startedAt, endedAt], id) => ({ id: String(id), startedAt, endedAt })))).toMatchObject({ max, togetherMs })
+  })
+
+  describe('what the scenario cost', () => {
+    // Inputs: how often work reported usage and whether each report had a price, whether the work is older than the
+    // scenario, whether one of its messages led to it, and spend the bot's own turns do not hold (threads, subagents,
+    // summaries, pictures, another bot, a spend limit).
+    const SINCE = Date.UTC(2026, 11, 27, 12)
+    const at = (seconds: number) => new Date(SINCE + seconds * 1000).toISOString()
+    function ledger() {
+      const profileDir = temp()
+      let now = SINCE
+      const store = new BotStore({ profileHome: profileDir, clock: () => now })
+      const db = new ProfileDatabase({ profileHome: profileDir })
+      const runs = new RunStore(db)
+      cleanup.push(() => { store.close(); db.close() })
+      const rows = new Map<string, unknown>()
+      let turns = 0
+      const work = (id: string, seconds: number, trigger: Record<string, unknown> = {}, botId = BOT) => store.insertActivation({
+        id, botId, revision: 'r', grantDigest: 'g', idempotencyKey: `work:${id}`, status: 'done', createdAt: at(seconds), lane: 'run',
+        trigger: { starter: 'local', kind: 'work', input: 'x', title: 'x', from: 'chat', ...trigger } as never
+      }, {})
+      const chat = (id: string, seconds: number, key = `chat:${id}`, trigger: Record<string, unknown> = {}) => store.insertActivation({
+        id, botId: BOT, revision: 'r', grantDigest: 'g', idempotencyKey: key, status: 'done', createdAt: at(seconds), lane: 'chat', trigger: { starter: 'local', kind: 'manual', input: 'x', ...trigger } as never
+      }, {})
+      /** A run of `threadId` from `from` to `to` seconds. */
+      const ranOn = (threadId: string, from: number, to: number | null, outcome?: Record<string, unknown>) => {
+        const { runId } = runs.createRun({ threadId, starter: 'local', source: 'test', requestedAt: at(from) })
+        db.statement('UPDATE runs SET status = ?, started_at = ?, completed_at = ?, outcome = ? WHERE run_id = ?').run(to === null ? 'running' : 'completed', at(from), to === null ? null : at(to), outcome ? JSON.stringify(outcome) : null, runId)
+        return runId
+      }
+      /** The next turn of `id`, with one usage report per price; null is a report with none. */
+      const turn = (id: string, from: number, to: number | null, prices: Array<number | null>, lane: 'chat' | 'run' = 'run') => {
+        const n = store.all('SELECT n FROM bot_dispatches WHERE activation_id = ?', id).length + 1
+        store.insertDispatch({ activationId: id, n, kind: n === 1 ? 'start' : 'continue', clientRequestId: `d${++turns}`, threadId: `thread-${id}`, prompt: { text: 'x' }, policyDigest: 'g' })
+        store.setDispatchRun(id, n, ranOn(`thread-${id}`, from, to))
+        now = SINCE + from * 1000
+        store.startTurnUsage({ activationId: id, dispatchN: n, botId: BOT, lane, startedBy: 'x', contextGen: 'c', freshContext: true, startedAt: now, systemChars: 1, preambleChars: 1, promptChars: 1 })
+        for (const usd of prices) {
+          store.addTurnUsage(id, n, { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, at: now })
+          store.recordObservedUsage(id, { requests: 1, input: 10, output: 1, ...(usd === null ? {} : { usdMicros: usd * 1e6 }) })
+        }
+      }
+      // Every bot said hello before the scenario, which is not part of it.
+      chat('hello', -100, 'create:hello')
+      turn('hello', -99, -98, [5], 'chat')
+      /** The scenario's one message, taken by chat turn `chat`. */
+      const send = (activationId = 'chat') => rows.set('m', { row: { id: 'm', author: 'owner', activationId }, seenAt: SINCE })
+      const ask = () => { chat('chat', 1); turn('chat', 1, 2, [0.1], 'chat'); send() }
+      const report = (spendBefore?: ReturnType<typeof spendOf>) => measure({
+        profileDir, botId: BOT, conditions: {}, clean: String, spendBefore,
+        run: { sends: [{ id: 'ask', atMs: 0, submittedAt: SINCE, ackedAt: SINCE, serverId: 'm', submission: 0, error: null }], rows, startedAt: SINCE, endedAt: SINCE + 60_000, outcome: 'answered', waitsOnOwner: 0, maxPollGapMs: 0, failedPolls: 0, idleWatchedMs: null }
+      })
+      const job = (id: string, activationId: string, threadId: string, runId?: string) => {
+        const opened = store.openJob({ id, botId: BOT, activationId, threadId, title: 'x', request: 'x', askedBy: 'self' })
+        if (runId) store.bindJob(opened, { runId })
+      }
+      return { profileDir, store, work, chat, turn, ranOn, send, ask, report, job, tick: (seconds: number) => { now = SINCE + seconds * 1000 } }
+    }
+    type Ledger = ReturnType<typeof ledger>
+
+    it.each<[string, (l: Ledger) => void, { costUsd: number | null; knownUsd?: number; chatUsd?: number | null; workUsd?: number | null; why?: string }]>([
+      ['one priced chat turn', () => {}, { costUsd: 0.1, chatUsd: 0.1, workUsd: null }],
+      ['chat and its work, each priced', (l) => { l.work('w', 3); l.turn('w', 3, 4, [0.2]) }, { costUsd: 0.3, chatUsd: 0.1, workUsd: 0.2 }],
+      ['a priced chat, unpriced work', (l) => { l.work('w', 3); l.turn('w', 3, 4, [null]) }, { costUsd: null, knownUsd: 0.1, chatUsd: 0.1, workUsd: null, why: 'gave no price' }],
+      ['a retry with no price after a priced turn', (l) => { l.work('w', 3); l.turn('w', 3, 4, [0.2]); l.turn('w', 5, 6, [null]) }, { costUsd: null, knownUsd: 0.3, chatUsd: 0.1, workUsd: null, why: '2 times' }],
+      ['one turn with a priced and an unpriced report', (l) => { l.work('w', 3); l.turn('w', 3, 4, [0.2, null]) }, { costUsd: null, knownUsd: 0.3, chatUsd: 0.1, why: '2 times' }],
+      ['a retry that reported nothing', (l) => { l.work('w', 3); l.turn('w', 3, 4, [0.2]); l.turn('w', 5, 6, []) }, { costUsd: null, knownUsd: 0.3, chatUsd: 0.1, why: 'reported no usage' }],
+      ['work that still runs', (l) => { l.work('w', 3); l.turn('w', 3, null, [0.2]) }, { costUsd: null, chatUsd: 0.1, why: 'still runs' }],
+      ['a subagent', (l) => {
+        l.work('w', 3); l.turn('w', 3, 6, [0.2])
+        l.store.reserveSubagentRun({ activationId: 'w', childRunId: l.ranOn('child', 4, 5), delegationId: 'd', threadId: 'child', mainN: 1, spec: {} as never })
+      }, { costUsd: null, knownUsd: 0.3, chatUsd: 0.1, why: 'subagents' }],
+      ['a subagent missing from the run database', (l) => {
+        l.work('w', 3); l.turn('w', 3, 6, [0.2])
+        l.store.reserveSubagentRun({ activationId: 'w', childRunId: 'lost', delegationId: 'd', threadId: 'child', mainN: 1, spec: {} as never })
+      }, { costUsd: null, knownUsd: 0.3, chatUsd: 0.1, workUsd: null, why: 'subagent' }],
+      ['a thread', (l) => { l.tick(3); l.job('j', 'chat', 't', l.ranOn('t', 3, 4)) }, { costUsd: null, knownUsd: 0.1, chatUsd: 0.1, why: 'threads' }],
+      ['a spend limit', (l) => {
+        l.work('w', 3); l.turn('w', 3, 4, [0.2])
+        l.store.run("INSERT INTO bot_spend_reservations(id, activation_id, input_bound, wire_cap, usd_micros, cost_limited, created_at, settled_at) VALUES('bs_1', 'w', 1, 1, 1, 1, ?, ?)", at(3), at(4))
+      }, { costUsd: null, knownUsd: 0.1, chatUsd: 0.1, why: 'spend limit' }],
+      ['a build without child records', (l) => l.store.run('DROP TABLE bot_subagent_runs'), { costUsd: null, why: 'missing' }],
+      ['a summary of older chat', (l) => l.store.run("INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, 'chat_digest_pending', ?)", BOT, JSON.stringify({ at: at(3) })), { costUsd: null, knownUsd: 0.1, chatUsd: null, why: 'summarised' }],
+      ['a picture', (l) => l.store.run("INSERT INTO bot_journal(bot_id, at, kind, source_key, who, text, json) VALUES(?, ?, 'tool_call', 'k', 'bot', '', ?)", BOT, at(3), JSON.stringify({ tool: 'use_tool', input: { tool: 'make_image' } })), { costUsd: null, chatUsd: 0.1, why: 'picture' }],
+      ['another bot', (l) => l.work('theirs', 3, {}, 'other'), { costUsd: null, chatUsd: 0.1, why: 'another bot' }]
+    ])('counts it once, or says what is missing: %s', (_name, more, expected) => {
+      const l = ledger()
+      l.ask()
+      more(l)
+      const { usage, unavailable } = l.report(spendOf(l.profileDir, 'nobody'))
+      expect(usage.costUsd).toBe(expected.costUsd)
+      expect(usage.cost.complete).toBe(expected.costUsd !== null)
+      if (expected.knownUsd !== undefined) expect(usage.cost.knownUsd).toBeCloseTo(expected.knownUsd, 6)
+      if (expected.chatUsd !== undefined) expect(usage.cost.chatUsd).toBe(expected.chatUsd)
+      if (expected.workUsd !== undefined) expect(usage.cost.workUsd).toBe(expected.workUsd)
+      const why = unavailable.filter((entry) => entry.metric === 'usage.costUsd').map((entry) => entry.why)
+      expect(why).toEqual(expected.why ? [expect.stringContaining(expected.why)] : [])
+    })
+
+    /** A bot that had worked before: `old` cost 0.4 in one turn. */
+    function reused(until = -8) {
+      const l = ledger()
+      l.chat('before', -11)
+      l.turn('before', -11, -10, [0.05], 'chat')
+      l.work('old', -10, { from: 'before' })
+      l.turn('old', -9, until, [0.4])
+      return l
+    }
+
+    it('in a home used before, counts only what this scenario added', () => {
+      const l = reused()
+      const before = spendOf(l.profileDir, BOT)
+      l.ask()
+      // The scenario's message went to the older work too, which resumed.
+      l.store.addWorkNote('old', BOT, 'x', 'm')
+      l.turn('old', 3, 4, [0.2])
+      const { usage } = l.report(before)
+      expect(usage.cost).toMatchObject({ complete: true, gaps: [], workUsd: 0.2 })
+      expect(usage.costUsd).toBeCloseTo(0.3, 6)
+      expect(usage.perActivation.find((one) => one.activationId === 'old')).toMatchObject({ requests: 1, input: 10, output: 1 })
+      // Without the sums from before there is nothing to take off: named, never the sum of all time.
+      const blind = l.report()
+      expect(blind.usage).toMatchObject({ costUsd: null, cost: { complete: false, chatUsd: 0.1, knownUsd: 0.1 } })
+      expect(blind.usage.perActivation.find((one) => one.activationId === 'old')).toMatchObject({ requests: null, input: null })
+    })
+
+    it.each<[string, () => Ledger, (l: Ledger) => void, string | undefined]>([
+      ['older work that stayed idle costs nothing', reused, () => {}, undefined],
+      ['older work that went on by itself is left out, and named', reused, (l) => l.turn('old', 3, 4, [0.2]), 'nothing says it was for this scenario'],
+      ['a wake of unknown origin is left out, and named', reused, (l) => { l.chat('woken', 3, 'wake:r'); l.turn('woken', 3, 4, [0.2], 'chat') }, 'nothing says it was for this scenario'],
+      ['older work that ran on across the start is left out', () => reused(1), () => {}, undefined],
+      ['a message that joined a turn already running', () => reused(1), (l) => l.store.addWorkNote('old', BOT, 'x', 'm'), 'was running already']
+    ])('in a home used before: %s', (_name, make, more, why) => {
+      const l = make()
+      const before = spendOf(l.profileDir, BOT)
+      l.ask()
+      more(l)
+      const { usage, unavailable } = l.report(before)
+      expect(usage.cost.knownUsd).toBeCloseTo(0.1, 6)
+      expect(unavailable.some((entry) => entry.metric === 'tokens of this scenario alone')).toBe(Boolean(why?.includes('nothing says')))
+      expect(usage.costUsd).toBe(why ? null : 0.1)
+      expect(usage.cost.gaps).toEqual(why ? [expect.stringContaining(why)] : [])
+    })
+
+    it('does not credit a later unrelated run to the only job on a thread', () => {
+      const l = ledger()
+      l.ask()
+      const first = l.ranOn('t', 3, 4)
+      l.job('j', 'chat', 't', first)
+      const unrelated = l.ranOn('t', 5, 6)
+      const { spans } = l.report()
+      expect(spans.filter((span) => span.kind === 'thread').map((span) => [span.runId, span.activationId])).toEqual([[first, 'chat'], [unrelated, null]])
+    })
+
+    it('gives each run of a shared thread to the work that started it, and to none when nothing says', () => {
+      const l = reused()
+      const first = l.ranOn('t', -5, -4)
+      l.tick(-5)
+      l.job('j1', 'old', 't', first)
+      const before = spendOf(l.profileDir, BOT)
+      l.ask()
+      l.tick(3)
+      const second = l.ranOn('t', 3, 4)
+      l.store.run("UPDATE bot_jobs SET ended_at = ?, state = 'done'", at(-4))
+      l.job('j2', 'chat', 't', second)
+      const resumed = l.ranOn('t', 5, 6, { continuationOf: second })
+      const stranger = l.ranOn('t', 7, 8)
+      const { spans } = l.report(before)
+      expect(spans.filter((span) => span.kind === 'thread').map((span) => [span.runId, span.activationId])).toEqual([[second, 'chat'], [resumed, 'chat'], [stranger, null]])
+      l.store.bindJob({ id: 'j1', botId: BOT }, { runId: second })
+      expect(l.report(before).spans.find((span) => span.runId === resumed)?.activationId).toBeNull()
+    })
   })
 
   it('takes a new, empty or own home, and refuses every other', () => {
