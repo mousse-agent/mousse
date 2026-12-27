@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
 - Agents and bots now link every pull request they mention, so you can open it from the reply.
 - When Mousse restarts or crashes while a bot or agent is replying, it now goes on in the same conversation. Before, it started a new one and could lose track of what it was doing.
 - Your own bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.
