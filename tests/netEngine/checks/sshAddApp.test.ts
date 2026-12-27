@@ -41,6 +41,8 @@ let lastError = ''
 describe('phase1b.ssh-add-app', () => {
   const fabric = new Fabric()
   fabric.network.minor = 1
+  // As the real helper: B could call A back on A's own connection.
+  fabric.network.bothWays = true
   let b: Computer
   let served: Array<Record<string, unknown>>
   let made = 0
@@ -144,6 +146,7 @@ describe('phase1b.ssh-add-app', () => {
     const { resolved, list } = await begin(a)
     expect(list.profiles.map((profile) => profile.selector)).toContain(bSelector())
     const from = fabric.crossed.length
+    const asked = vi.spyOn(b.mms.netEngine['helper']!['channel'], 'request')
     // Connect reads the list it was shown: B is signed in to once more, for prepare (§3.4's four sessions).
     const listed = served.filter((request) => request.op === 'profiles').length
     expect(listed).toBeGreaterThan(0)
@@ -161,6 +164,12 @@ describe('phase1b.ssh-add-app', () => {
       }, 30_000)
     )
     await step('two_way', async () => expect(await grantsAt(a.endpoint, b.endpoint)).toEqual([]))
+    // It has none, so it doesn't try: A's helper would refuse each stream, once a second for as long as A is connected.
+    await step('called_back', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+      expect(asked.mock.calls.filter(([op]) => op === 'stream.open')).toEqual([])
+      asked.mockRestore()
+    })
     // Added over SSH, A may come in by every way B has on, like any paired device.
     await eventually(async () =>
       expect((await grantsAt(b.endpoint, a.endpoint)).map((grant) => grant.ways)).toEqual([[...GRANT_WAYS]])
