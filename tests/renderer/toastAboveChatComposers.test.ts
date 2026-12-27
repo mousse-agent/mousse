@@ -68,7 +68,7 @@ it('sits above the message box of a Group', async () => {
     group: { groupId: 'a'.repeat(32), name: 'Atlas', revision: '1', myMemberId: me, role: 'member', members: [{ memberId: me, name: 'Mina', role: 'member' }], bots: [], channels: [] },
     channel: { channelId: 'c'.repeat(32), name: 'general', adminsOnly: false }
   }
-  const store = createStore(() => ({ drafts: new Map(), history: new Map(), liveMentions: new Map(), revision: 0, live: 'off' as const }))
+  const store = createStore(() => ({ drafts: new Map(), notKept: new Map(), history: new Map(), liveMentions: new Map(), revision: 0, live: 'off' as const }))
   const chat = {
     store, key: () => 'k', invalidate: vi.fn(), open: vi.fn(async () => {}), place: () => undefined, sent: () => undefined,
     keepPlace: vi.fn(), forgetDrafts: vi.fn(), edit: vi.fn(), send: vi.fn(),

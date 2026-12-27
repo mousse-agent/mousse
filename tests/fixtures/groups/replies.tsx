@@ -28,7 +28,7 @@ const counted = (n: number) => (n === 1 ? '1 reply' : n + ' replies')
 /** One message and the replies under it, with a draft, an outbox and a reading place of their own. */
 function createThread(sample: ReturnType<typeof atlasChat>, channel: Channel, parent: SampleMessage, replies: readonly SampleMessage[]) {
   const id = [channel.groupId, channel.channelId, parent.messageId].join('/')
-  const conversation = createStore<ConversationState>(() => ({ drafts: new Map(), history: new Map(), liveMentions: new Map(), revision: 0, live: 'on' }))
+  const conversation = createStore<ConversationState>(() => ({ drafts: new Map(), notKept: new Map(), history: new Map(), liveMentions: new Map(), revision: 0, live: 'on' }))
   // Counted from the question, which has another place in the channel.
   const store = createStore(() => ({ messages: [parent, ...replies].map((m, i) => ({ ...m, sequence: String(i + 1) })), also: false }))
   let arrived = store.getState().messages
