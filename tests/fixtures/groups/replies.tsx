@@ -119,7 +119,11 @@ function RepliesPanel({ thread, view, onClose }: { thread: Thread; view: GroupVi
   const { group, channel } = view
   const { messages, also } = useStore(thread.store)
   const composerArea = useRef<HTMLDivElement>(null)
-  useEffect(() => composerArea.current?.querySelector('textarea')?.focus(), [thread])
+  useEffect(() => {
+    const box = composerArea.current?.querySelector('textarea')
+    box?.focus()
+    box?.setSelectionRange(box.value.length, box.value.length)
+  }, [thread])
   const back = 'Back to #' + channel.name
   return (
     <aside
