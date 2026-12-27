@@ -1,8 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
-import { groupAnswerText, type GroupAnswer } from '../../shared/groupQuestions'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
-import { GROUP_CACHED, GROUP_SEND_MENTIONS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
+import { GROUP_CACHED, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCachedInput,
   GroupCachedReply,
@@ -86,8 +85,6 @@ function conversation(
     // `full`: the client already watches as many Groups as it can.
     live: 'off' as 'off' | 'on' | 'reconnecting' | 'full'
   }))
-  /** Answers on their way or whose delivery is unknown: the same answer again reuses its message ID, so it posts once. */
-  const answering = new Map<string, string>()
   function show(id: string, history: GroupHistory, { members, bots }: Pick<GroupInfo, 'members' | 'bots'>) {
     const next = new Map(store.getState().history)
     next.delete(id)
@@ -485,7 +482,7 @@ function conversation(
       failing?.retry.hurry()
     },
     /** Shows the message in the channel at once and empties the draft; the outbox delivers it in the background. */
-    send(view: GroupView, text: string, mentions: readonly string[] = []) {
+    send(view: GroupView, text: string) {
       const { group, channel } = view
       if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isGroupMessageText(text)) return
       const id = key(view)
@@ -497,33 +494,9 @@ function conversation(
         channelId: channel.channelId,
         clientMessageId: crypto.randomUUID().replaceAll('-', ''),
         text,
-        mentions: [...new Set(mentions)].sort().slice(0, 32)
+        mentions: []
       })
     },
-    /** Answer a bot's question in this channel, apart from what is being written there. Its message ID once it is known to be sent. */
-    async answer(view: GroupView, botId: string, answer: GroupAnswer): Promise<string | undefined> {
-      const { group, channel } = view
-      const text = groupAnswerText(answer)
-      if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isGroupMessageText(text)) return undefined
-      const attempt = JSON.stringify([key(view), botId, text])
-      const clientMessageId = answering.get(attempt) ?? crypto.randomUUID().replaceAll('-', '')
-      answering.delete(attempt)
-      answering.set(attempt, clientMessageId)
-      // Only the latest may still be tried again.
-      if (answering.size > 16) answering.delete(answering.keys().next().value!)
-      try {
-        const input = { groupId: group.groupId, channelId: channel.channelId, clientMessageId, text, mentions: [botId] }
-        const receipt = await call('groups.send', input)
-        answering.delete(attempt)
-        outbox.delivered(key(view), input, receipt)
-        return receipt.messageId
-      } catch {
-        return undefined
-      } finally {
-        // Also after no clear word: the channel says whether it arrived.
-        invalidate()
-      }
-    }
   }
 }
 export type ProfileChat = ReturnType<typeof conversation>
@@ -551,14 +524,8 @@ export type TransferPort = {
   accept(input: TransferAcceptInput): Promise<TransferAcceptResult>
   status(input: TransferStatusInput): Promise<TransferOfferResult>
 }
-// Cross-member bot registration and owner approval (issue #3287). Only attached when advertised.
-export const MEMBER_BOT_METHODS = [
-  'groups.bots.prepare',
-  'groups.bots.register',
-  'groups.bots.approve',
-  'groups.bots.pending',
-  'groups.bots.remove'
-] as const
+// Bots that wait for their owner's approval, and taking one out. Only attached when advertised.
+export const MEMBER_BOT_METHODS = ['groups.bots.pending', 'groups.bots.remove'] as const
 type MemberBotMethod = (typeof MEMBER_BOT_METHODS)[number]
 export type ChatPort = Pick<
   GroupsAdapter,
@@ -567,7 +534,7 @@ export type ChatPort = Pick<
   Partial<
     Pick<
       GroupsAdapter,
-      ChatEdit | 'groups.invite' | 'join' | ApprovalMethod | MemberBotMethod | 'groups.bots.look'
+      ChatEdit | 'groups.invite' | 'join' | ApprovalMethod | MemberBotMethod
     >
   > & {
     chat: ProfileChat
@@ -578,12 +545,8 @@ export type ChatPort = Pick<
     transfer?: TransferPort
     // Only what the client advertised in its hello (Rule 7). The rest stays absent.
     edits: ReadonlySet<ChatEdit>
-    /** The client offers sending bot mention markers (`groups.send.mentions`). */
-    sendMentions?: boolean
-    /** The client offers a member's own bots: register, remove, list, and the status read for a lost one. */
+    /** The client can remove a member's own bot, and says what became of a removal whose answer was lost. */
     botOps?: boolean
-    /** The client offers sharing bot looks (`groups.bots.look` and `includeLook` on `groups.info`). */
-    botLook?: boolean
   }
 
 /** The Group client or the service can't answer now. Any other failure of `groups.capabilities` or `groups.hosted.state` is an older service's. */
@@ -636,7 +599,6 @@ export function profileGroups(profile: string) {
   }
   let showing: Promise<unknown> | undefined
   let showAgain = false
-  let botLook = false
   let messageMeta = false
   let olderPages = false
   const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile), beforeRead)
@@ -1140,7 +1102,7 @@ export function profileGroups(profile: string) {
       if (page.hostedInvites) port['groups.invite'] ??= (input) => call('groups.invite', input)
       return page
     },
-    'groups.info': (input) => call('groups.info', botLook ? { ...input, includeLook: true } : input),
+    'groups.info': (input) => call('groups.info', { ...input, includeLook: true }),
     'groups.channels.info': (input) => call('groups.channels.info', input),
     edits: new Set()
   }
@@ -1151,14 +1113,9 @@ export function profileGroups(profile: string) {
     // Removing a bot affects other people: only where a lost answer can be read back.
     if (!has('groups.commands.status')) edits.delete('groups.bots')
     port.edits = edits
-    port.sendMentions = has(GROUP_SEND_MENTIONS)
-    port.botOps = ['groups.bots.register', 'groups.bots.remove', 'groups.commands.status'].every(has)
-    botLook = has('groups.bots.look')
+    port.botOps = ['groups.bots.remove', 'groups.commands.status'].every(has)
     messageMeta = has('groups.messages.meta')
     olderPages = has('groups.history')
-    port.botLook = botLook && has('groups.commands.status')
-    if (port.botLook) port['groups.bots.look'] = (input) => call('groups.bots.look', input)
-    else delete port['groups.bots.look']
     for (const method of CHAT_EDIT_METHODS)
       if (edits.has(method)) port[method] = ((input: never) => call(CHAT_EDIT_OPS[method], input)) as never
       else delete port[method]
@@ -1213,7 +1170,7 @@ export function profileGroups(profile: string) {
       if (token !== generation || !current() || state().connected) return
       if (ask === hostedAsks) whose(hosted)
       attachCreation(hosted)
-      // Not known is not none: a window that took it so would send a bot's tag as plain text until it reconnects.
+      // Not known is not none: a window that took it so would offer nothing more until it reconnects.
       let advertised: GroupCapabilities | undefined
       let waited = false
       for (;;) {

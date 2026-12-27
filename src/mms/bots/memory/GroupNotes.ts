@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
 import { ensurePrivateDirectory } from '../../data/privateAcl'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
-import { guardMemoryText, relativeDateRefusal } from './guard'
 
 /** Longest text of one note, and how much one Group's notes hold together. A bot reads them all at once. */
 export const MAX_GROUP_NOTE_CHARS = 400
@@ -54,44 +53,19 @@ export class GroupNotes {
     this.root = join(profileHome, 'bots', 'group-notes')
   }
 
-  /** Whether notes can be kept and read here now. */
-  protects(): boolean {
-    return this.vault() !== undefined
+  /** The bots that have notes of one account in one Group. */
+  bots(account: string, groupId: string): string[] {
+    if (!PART.account.test(account) || !PART.groupId.test(groupId)) return []
+    try {
+      return fs.readdirSync(this.root).filter((botId) => PART.botId.test(botId) && fs.existsSync(join(this.root, botId, account, groupId)))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
   }
 
   list(place: GroupNotesPlace): GroupNote[] {
     return this.load(place).notes
-  }
-
-  save(place: GroupNotesPlace, input: string, replaces?: string): { note: GroupNote } | { refused: string } {
-    const text = input.trim().replace(/\s+/g, ' ')
-    if (!text) return { refused: 'A note needs text.' }
-    if (text.length > MAX_GROUP_NOTE_CHARS) return { refused: `A note holds at most ${MAX_GROUP_NOTE_CHARS} characters.` }
-    const guard = guardMemoryText(text)
-    if (!guard.ok) return { refused: guard.reason === 'credential' ? 'Group notes never hold a password, key or code.' : guard.message }
-    const relative = relativeDateRefusal(text, this.now())
-    if (relative) return { refused: relative }
-    if (!this.vault()) return { refused: 'This computer can’t protect notes right now, so nothing was saved.' }
-    const file = this.load(place)
-    if (replaces !== undefined && !file.notes.some((note) => note.id === replaces)) return { refused: `There is no note ${replaces} here. Read the notes again.` }
-    const kept = file.notes.filter((note) => note.id !== replaces)
-    const same = kept.find((note) => note.text === text)
-    if (same) {
-      if (replaces !== undefined) this.write(place, { ...file, notes: kept })
-      return { note: same }
-    }
-    if (kept.length >= MAX_GROUP_NOTES) return { refused: `This Group's notes are full (${MAX_GROUP_NOTES}). Replace or forget one first.` }
-    const note = { id: `g${file.next}`, text, at: new Date(this.now()).toISOString() }
-    this.write(place, { ...file, next: file.next + 1, notes: [...kept, note] })
-    return { note }
-  }
-
-  forget(place: GroupNotesPlace, id: string): boolean {
-    const file = this.load(place)
-    const notes = file.notes.filter((note) => note.id !== id)
-    if (notes.length === file.notes.length) return false
-    this.write(place, { ...file, notes })
-    return true
   }
 
   /** The owner deletes every note of one Group. */

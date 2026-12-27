@@ -2,8 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useStore } from 'zustand'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
-import { BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
-import { readGroupQuestion, type GroupAnswer } from '../../../shared/groupQuestions'
+import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
+import { readGroupQuestion } from '../../../shared/groupQuestions'
 import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSummary } from '../../../shared/groups'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
@@ -14,17 +14,10 @@ import { BubbleTime, clampBotTools, ReplyButton, SendingIcon, useReclampOpenTool
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
 import { BotFace } from '../bots/face/BotFace'
-import type { PlainMentionConfig } from '../ChatComposer'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { parseWireBotLook } from './groupBotLooks'
-import { useGroupBotOnline } from './groupBotPresence'
-import { answerKey, GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
-import {
-  formatMentionList,
-  mentionQueryAt,
-  resolveBotMentions
-} from './groupMentions'
+import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import '../../styles/bots.css'
 import '../../styles/botTag.css'
 
@@ -52,12 +45,10 @@ function formatReplyQuote(sender: string, text: string): string {
 
 function MentionChips({
   mentions,
-  group,
-  botLooks
+  group
 }: {
   mentions: readonly string[]
   group: Pick<GroupInfo, 'members' | 'bots'>
-  botLooks?: ReadonlyMap<string, BotLook>
 }) {
   if (!mentions.length) return null
   return (
@@ -65,7 +56,7 @@ function MentionChips({
       {mentions.map((id) => {
         const bot = group.bots.find((b) => b.botId === id)
         if (bot) {
-          const look = botLooks?.get(bot.botId) ?? parseWireBotLook(bot.look)
+          const look = parseWireBotLook(bot.look)
           if (look) {
             return (
               <span
@@ -119,13 +110,10 @@ function GroupMessageRow({
   group,
   message,
   mentions,
-  botLooks,
   starts,
   ends,
   canReply,
   questions,
-  unanswerable,
-  onAnswer,
   onReply,
   rowKey,
   outgoing,
@@ -137,14 +125,10 @@ function GroupMessageRow({
   group: Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
   message: GroupDisplayMessage
   mentions?: readonly string[]
-  botLooks?: ReadonlyMap<string, BotLook>
   starts: boolean
   ends: boolean
   canReply: boolean
   questions: GroupQuestions
-  /** Why this person can't answer a bot's question here. */
-  unanswerable: (botId: string) => string | undefined
-  onAnswer: (botId: string, answer: GroupAnswer) => Promise<string | undefined>
   onReply: (sender: string, text: string) => void
   rowKey: string
   outgoing?: Outgoing
@@ -162,7 +146,7 @@ function GroupMessageRow({
   const sender = isBot
     ? (senderBot?.name ?? 'Former bot')
     : memberName(message.memberId)
-  const senderLook = isBot ? (botLooks?.get(message.botId!) ?? parseWireBotLook(senderBot?.look)) : undefined
+  const senderLook = isBot ? parseWireBotLook(senderBot?.look) : undefined
   // Bot run details only ever show for bot messages that carry them; person messages never show them.
   const runMeta = isBot ? message.botRun : undefined
   const hasSteps = Boolean(runMeta && ((runMeta.chips?.length ?? 0) > 0 || (runMeta.commands?.length ?? 0) > 0))
@@ -187,7 +171,7 @@ function GroupMessageRow({
               <div className="group-message-text" dir="auto">
                 {text}
               </div>
-              {!!mentions?.length && <MentionChips mentions={mentions} group={group} botLooks={botLooks} />}
+              {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
               {message.at && <BubbleTime at={message.at} />}
               {outgoing?.state === 'queued' && <SendingIcon />}
             </div>
@@ -244,12 +228,9 @@ function GroupMessageRow({
                 question={asked.question}
                 botName={sender}
                 settlement={questions.settled.get(message.messageId)}
-                mine={questions.answers.get(answerKey(group.myMemberId, message.messageId))}
-                unavailable={unanswerable(message.botId!)}
-                onAnswer={(answer) => onAnswer(message.botId!, answer)}
               />
             )}
-            {!!mentions?.length && <MentionChips mentions={mentions} group={group} botLooks={botLooks} />}
+            {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
             {stepsOpen && hasSteps && (
               <BotSteps botId={message.botId!} chips={runMeta?.chips ?? []} commands={runMeta?.commands} />
             )}
@@ -342,124 +323,31 @@ function openErrorMessage(code?: string): string {
 function GroupChatComposer({
   chat,
   view,
-  botLooks,
   composerArea,
   disabled
 }: {
   chat: ProfileChat
   view: GroupView
-  botLooks?: ReadonlyMap<string, BotLook>
   composerArea: RefObject<HTMLDivElement | null>
   disabled: boolean
 }) {
-  const { channel, group } = view
+  const { channel } = view
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
-  const sendMentions = useGroupsStore((s) => s.sendMentions)
-  const botOnline = useGroupBotOnline()
-  const [sentNotice, setSentNotice] = useState<string | null>(null)
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
     [composerArea]
   )
-  const channelBotIds = channel.botIds ?? []
-  const channelBots = useMemo(
-    () => group.bots.filter((b) => !b.inactive && channelBotIds.includes(b.botId)),
-    [group.bots, channelBotIds]
-  )
-  const outsideBots = useMemo(
-    () => group.bots.filter((b) => !b.inactive && !channelBotIds.includes(b.botId)),
-    [group.bots, channelBotIds]
-  )
-  const matchedChannelBots = resolveBotMentions(draft, channelBots)
-  const matchedOutsideBots = resolveBotMentions(draft, outsideBots)
   const valid = isGroupMessageText(draft)
   const tooLong = !valid && groupMessageTooLong(draft)
 
-  const plainMentions = useMemo<PlainMentionConfig>(
-    () => ({
-      ariaLabel: 'Mention a bot',
-      findQuery: (text, caret) => {
-        const hit = mentionQueryAt(text, caret)
-        return hit ? { index: hit.start, query: hit.query } : null
-      },
-      match: (query) => {
-        const wanted = query.trim().toLowerCase()
-        return channelBots
-          .filter((b) => b.name.toLowerCase().includes(wanted))
-          .map((bot) => {
-            const look = botLooks?.get(bot.botId) ?? parseWireBotLook(bot.look)
-            const online = botOnline(bot)
-            return {
-              key: bot.botId,
-              insertText: bot.name,
-              content: (
-                <span className="group-mention-row">
-                  <span className="group-mention-avatar" aria-hidden>
-                    {look ? (
-                      <BotFace look={look} state="idle" size={18} view="head" still />
-                    ) : (
-                      <ChatAvatar name={bot.name} />
-                    )}
-                  </span>
-                  <span className="group-mention-name">{bot.name}</span>
-                  {online !== undefined && (
-                    <span
-                      className={'group-mention-dot' + (online ? ' is-online' : '')}
-                      aria-label={online ? 'Online' : 'Offline'}
-                    />
-                  )}
-                </span>
-              )
-            }
-          })
-      },
-      footer: sendMentions ? undefined : "Bot mentions aren't active in this Group build yet."
-    }),
-    [channelBots, botLooks, sendMentions, botOnline]
-  )
-
-  const handleInputChange = useCallback(
-    (value: string) => {
-      chat.edit(view, value)
-      setSentNotice(null)
-    },
-    [chat, view]
-  )
-
+  const handleInputChange = useCallback((value: string) => chat.edit(view, value), [chat, view])
   const handleSend = useCallback(() => {
-    if (!valid) return
-    const mentionIds = sendMentions ? matchedChannelBots.map((b) => b.botId) : []
-    if (!sendMentions && matchedChannelBots.length) {
-      const names = formatMentionList(
-        matchedChannelBots.map((b) => b.name),
-        ''
-      )
-      const verb = matchedChannelBots.length === 1 ? "wasn't" : "weren't"
-      setSentNotice(
-        `Goes out as plain text. ${names} ${verb} notified because bot mentions aren't active in this Group build yet.`
-      )
-    } else {
-      setSentNotice(null)
-    }
-    chat.send(view, draft, mentionIds)
-  }, [valid, sendMentions, matchedChannelBots, chat, view, draft])
+    if (valid) chat.send(view, draft)
+  }, [valid, chat, view, draft])
 
   const notices = (
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
-      {matchedChannelBots.length > 0 && !sendMentions && (
-        <ComposerNotice
-          tone="info"
-          title={`Bot mentions aren't active in this Group build yet. ${formatMentionList(matchedChannelBots.map((b) => b.name))} will send as plain text.`}
-        />
-      )}
-      {matchedOutsideBots.length > 0 && (
-        <ComposerNotice
-          tone="info"
-          title={`${formatMentionList(matchedOutsideBots.map((b) => b.name), '')} ${matchedOutsideBots.length === 1 ? "isn't" : "aren't"} in #${channel.name}.`}
-        />
-      )}
-      {!draft && sentNotice && <ComposerNotice tone="info" title={sentNotice} />}
       {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
     </div>
   )
@@ -476,7 +364,6 @@ function GroupChatComposer({
         placeholder={'Message #' + channel.name}
         allowAttachments={false}
         isTextValid={isGroupMessageText}
-        plainMentions={plainMentions}
         onSend={handleSend}
       />
     </div>
@@ -500,23 +387,18 @@ function GroupTranscript({
   chatKey,
   channel,
   history,
-  botLooks,
   mentionsOf,
   busy,
   empty,
-  answering,
   onReply
 }: {
   chat: ProfileChat
   chatKey: string
   channel: TranscriptChannel
   history: ShownHistory | undefined
-  botLooks?: ReadonlyMap<string, BotLook>
   mentionsOf?: (message: GroupDisplayMessage) => readonly string[] | undefined
   busy?: boolean
   empty?: boolean
-  /** How this person answers a bot's question here. Absent while the channel is not open: its questions only show. */
-  answering?: { unanswerable: (botId: string) => string | undefined; onAnswer: (botId: string, answer: GroupAnswer) => Promise<string | undefined> }
   onReply?: (sender: string, text: string) => void
 }) {
   const log = useRef<HTMLDivElement>(null)
@@ -525,7 +407,7 @@ function GroupTranscript({
   const messages = history?.messages
   const outgoing = useStore(chat.outbox.store, (s) => s.channels.get(chatKey) ?? NONE)
   const written = useStore(chat.outbox.store, (s) => s.written)
-  const questions = useMemo(() => groupQuestionsOf(messages ?? [], mentionsOf), [messages, mentionsOf])
+  const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
   // A settled question says so itself; only one out of sight leaves its line.
   const visible = useMemo(
     () =>
@@ -594,13 +476,10 @@ function GroupTranscript({
               group={{ myMemberId: channel.myMemberId, members: history?.members ?? [], bots: history?.bots ?? [] }}
               message={message}
               mentions={carried ?? mentionsOf?.(message)}
-              botLooks={botLooks}
               starts={starts}
               ends={ends}
               canReply={!!onReply}
               questions={questions}
-              unanswerable={answering?.unanswerable ?? notOpen}
-              onAnswer={answering?.onAnswer ?? noAnswer}
               onReply={onReply ?? ignoreReply}
             />
           )
@@ -609,8 +488,6 @@ function GroupTranscript({
   )
 }
 const ignoreReply = () => {}
-const notOpen = () => ''
-const noAnswer = async () => undefined
 
 /** Why the open channel could not be read again, above the messages it keeps showing. */
 export function ChannelErrorBar({
@@ -693,12 +570,10 @@ export function GroupChannelPreview({
 
 export function GroupConversation({
   chat,
-  view,
-  botLooks
+  view
 }: {
   chat: ProfileChat
   view: GroupView
-  botLooks?: ReadonlyMap<string, BotLook>
 }) {
   const { channel, group } = view
   const id = chat.key(view)
@@ -822,12 +697,6 @@ export function GroupConversation({
       stop()
     }
   }, [chat, view, id])
-  const sendMentions = useGroupsStore((s) => s.sendMentions)
-  const unanswerable = (botId: string) => {
-    if (!group.bots.some((b) => b.botId === botId && !b.inactive) || !(channel.botIds ?? []).includes(botId)) return 'This bot is no longer here.'
-    if (!canPost) return 'Only admins can answer in this channel.'
-    return sendMentions ? undefined : "Answering a bot isn't active in this Group build yet."
-  }
   const handleReply = (sender: string, text: string) => {
     const quote = formatReplyQuote(sender, text)
     const current = chat.store.getState().drafts.get(id) ?? ''
@@ -847,10 +716,8 @@ export function GroupConversation({
         chatKey={id}
         channel={{ groupId: group.groupId, channelId: channel.channelId, name: channel.name, myMemberId: group.myMemberId }}
         history={history && { ...history, members: group.members, bots: group.bots }}
-        botLooks={botLooks}
         mentionsOf={mentionsOf}
         empty={status === 'ready' && !!history}
-        answering={{ unanswerable, onAnswer: (botId, answer) => chat.answer(view, botId, answer) }}
         onReply={canPost ? handleReply : undefined}
       />
       {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (
@@ -877,7 +744,6 @@ export function GroupConversation({
         <GroupChatComposer
           chat={chat}
           view={view}
-          botLooks={botLooks}
           composerArea={composerArea}
           disabled={closed}
         />

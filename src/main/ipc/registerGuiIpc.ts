@@ -23,7 +23,7 @@ import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, Subagent
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
-import { GROUP_BOT_BINDING_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_OWN_BOT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
@@ -250,7 +250,7 @@ import type {
   GitHubCreateRepositoryInput
 } from '../../shared/github'
 
-const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update', 'groups.bots.bindings.set'])
+const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
 
 
 export interface GuiIpcServices {
@@ -321,15 +321,11 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
   ...GROUP_TRANSFER_METHODS,
-  ...GROUP_BOT_BINDING_METHODS,
+  ...GROUP_OWN_BOT_METHODS,
   'groups.capabilities',
-  // Cross-member bots in Group info; MMS still checks what the child advertised (Rule 7).
-  'groups.bots.prepare',
-  'groups.bots.register',
-  'groups.bots.approve',
+  // Bots in Group info; MMS still checks what the child advertised (Rule 7).
   'groups.bots.pending',
   'groups.bots.remove',
-  'groups.bots.look',
   'groups.watch',
   'groups.unwatch',
   'groups.away',
@@ -1664,7 +1660,6 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
-      if (change?.kind === 'groups.botPresence') target('groups:bot-presence', { profileId: binding.profileId })
       if (change?.kind === 'groups.forgotten') {
         const { groupId, channelId, before } = event.data as GroupForgotten
         target('groups:forgotten', { profileId: binding.profileId, groupId, channelId, before })

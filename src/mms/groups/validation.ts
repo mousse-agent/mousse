@@ -166,7 +166,8 @@ const editInputs = {
   'groups.pending.list': exact(group, { cursor: id }),
   'groups.pending.decide': exact({ ...edit, requestId: id, approve: flag }),
   'groups.commands.status': exact({ ...group, ...op }),
-  'groups.channels.create': exact({ ...edit, ...roster }),
+  // A new channel has no bots: none can be added to one.
+  'groups.channels.create': exact({ ...edit, ...roster, botIds: list(id, undefined, 0) }),
   'groups.channels.update': exact({ ...edit, ...roster, channelId: id }),
   'groups.history': exact({ ...channel, before: sequence }, { includeMeta: (v) => v === true }),
   'groups.permissions': exact({ ...edit, membersCanAddChannels: flag, membersCanInvite: flag }),
@@ -190,7 +191,7 @@ const editOutputs = {
   'groups.commands.status': exact({
     ...op,
     state: (s) => s === 'committed',
-    result: (r) => memberInvite(r) || saved(r) || registered(r) || transferReceipt(r) || revision(r) || muteState(r)
+    result: (r) => memberInvite(r) || saved(r) || transferReceipt(r) || revision(r) || muteState(r)
   }),
   'groups.channels.create': saved,
   'groups.channels.update': saved,
@@ -212,41 +213,16 @@ const editOutputs = {
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
-// Bot ops (mousse-spaces #59, #60, #65). Exact shapes: nothing else, so no private key, ever crosses into MMS.
-const publicKey: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{130}$/.test(v)
-const registered = exact({ revision: count, botId: id })
-const ownBot = { ...group, botId: id }
+// Members' own bots: read, and taken out.
 const botInputs = {
-  'groups.bots.prepare': exact({ ...group, ...op, name }),
-  'groups.bots.register': (v: unknown) =>
-    exact({ ...edit, name })(v) || exact({ ...edit, name, ownerMemberId: id, publicKey })(v),
-  'groups.bots.approve': exact({ ...edit, botId: id, publicKey }),
   'groups.bots.remove': exact({ ...edit, botId: id }),
-  'groups.bots.look': exact({ ...edit, botId: id, look }),
   'groups.bots.list': exact(group),
-  'groups.bots.pending': exact(group),
-  'groups.bots.mentions': exact(ownBot, { after: count }),
-  'groups.bots.reply': exact({ ...channel, ...op, botId: id, text }),
-  'groups.bots.reply.status': exact({ ...ownBot, ...op })
+  'groups.bots.pending': exact(group)
 } satisfies Record<keyof GroupBotCalls, Rule>
-// A mention too large for one reply frame alone comes with its text shortened and `truncated: true` (#60).
-const mention = exact(
-  { cursor: sequence, channelId: id, messageId: id, memberId: id, sequence, text },
-  { truncated: (v) => v === true }
-)
 const botOutputs = {
-  'groups.bots.prepare': exact({ ...group, name, publicKey }),
-  'groups.bots.register': registered,
-  'groups.bots.approve': revision,
   'groups.bots.remove': revision,
-  'groups.bots.look': revision,
   'groups.bots.list': exact({ ...group, bots: list(exact({ botId: id, name }), 'botId', ANY) }),
-  'groups.bots.pending': exact({ ...group, bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', ANY) }),
-  'groups.bots.mentions': exact({ ...ownBot, start: count, head: count, mentions: list(mention, 'cursor', 12) }),
-  'groups.bots.reply': exact({ messageId: id, sequence }),
-  'groups.bots.reply.status': (v: unknown) =>
-    exact({ state: (s) => s === 'committed' || s === 'purged', messageId: id, sequence })(v) ||
-    exact({ state: (s) => s === 'not_committed', messageId: id })(v)
+  'groups.bots.pending': exact({ ...group, bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', ANY) })
 } satisfies Record<keyof GroupBotCalls, Rule>
 
 // Creating on the profile's own server (D4). Handles are the client's opaque one-use tokens.
@@ -376,10 +352,8 @@ const inputs: Record<GroupMethod, Rule> = {
     ...channel,
     clientMessageId: id,
     text,
-    mentions: (v) =>
-      Array.isArray(v) &&
-      Reflect.ownKeys(v).length === v.length + 1 &&
-      list(id, undefined, 32)(v)
+    // A mention only ever called a bot, and none answers: what a person types is words.
+    mentions: (v) => Array.isArray(v) && Reflect.ownKeys(v).length === 1
   })
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
@@ -442,7 +416,7 @@ export function validReply<M extends GroupMethod>(
   if (!outputs[method](value)) return false
   if ((method === 'groups.open' || method === 'groups.history') && !aboveFloor(value)) return false
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
-  if (Object.hasOwn(botOutputs, method)) return validBot(method as keyof GroupBotCalls, anyInput, value)
+  if (Object.hasOwn(botOutputs, method)) return !('groupId' in (value as object)) || (value as { groupId: string }).groupId === (anyInput as { groupId: string }).groupId
   if (Object.hasOwn(serverOutputs, method)) return validServer(method as keyof GroupServerCalls, anyInput, value)
   if (Object.hasOwn(transferOutputs, method)) return validTransfer(method as keyof GroupTransferCalls, anyInput, value)
   const result = value as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][1]
@@ -594,29 +568,6 @@ export function watchEvent(value: Record<string, unknown>): { event: GroupWatchE
   return { event: event as GroupWatchEvent | GroupFloorEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
 }
 
-// Bot replies echo the Group and bot they answer. Mentions come strictly after max(after, start), in order, up to the
-// head: never one from before the bot's start, so an older mention can never invoke it.
-function validBot(method: keyof GroupBotCalls, input: unknown, value: unknown): boolean {
-  const i = input as Record<string, unknown>
-  const r = value as Record<string, unknown>
-  if ('groupId' in r && r.groupId !== i.groupId) return false
-  if (method === 'groups.bots.prepare') return r.name === i.name
-  // A registration names its new bot; every other reply names the bot it was asked about.
-  if ('botId' in r && 'botId' in i && r.botId !== i.botId) return false
-  if (method !== 'groups.bots.mentions') return true
-  const page = value as GroupCalls['groups.bots.mentions'][1]
-  const start = BigInt(page.start)
-  const head = BigInt(page.head)
-  if (head < start) return false
-  let last = typeof i.after === 'string' && BigInt(i.after) > start ? BigInt(i.after) : start
-  for (const m of page.mentions) {
-    const cursor = BigInt(m.cursor)
-    if (cursor <= last || cursor > head) return false
-    last = cursor
-  }
-  return true
-}
-
 // Each reply answers its request: the same action, Group and operation.
 function validServer(method: keyof GroupServerCalls, input: unknown, value: unknown): boolean {
   const i = input as Record<string, unknown>
@@ -651,8 +602,7 @@ const hostedInputs: Record<HostedGroupMethod, Rule> = {
       displayName: name
     },
     {
-      projectId: (v) => typeof v === 'string' && v.length <= 256,
-      agentIds: (v) => Array.isArray(v) && v.length <= 64 && v.every((a) => typeof a === 'string' && a.length <= 256)
+      projectId: (v) => typeof v === 'string' && v.length <= 256
     }
   ),
   'groups.hosted.status': exact(hostedOp),

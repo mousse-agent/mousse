@@ -309,11 +309,6 @@ export interface ChatComposerProps {
    */
   isTextValid?: (value: string) => boolean
   /**
-   * Plain-text `@` mention picker (e.g. Group channels): reuses the composer's suggestion list and keyboard handling
-   * while inserting `@<insertText> ` as plain text rather than a `mousse://bot/<id>` chip token.
-   */
-  plainMentions?: PlainMentionConfig
-  /**
    * Receives the inline `@skill` token (if any) so the parent can send this
    * prompt in skill mode without flipping the global chat mode. `steer` is set
    * when the text was sent as a steer during a run: it goes into the running turn.
@@ -427,35 +422,17 @@ export interface ComposerReviewProps {
   onSubmit: () => void
 }
 
-/** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
-export interface PlainMentionItem {
-  key: string
-  content: ReactNode
-  /** Plain text inserted after `@` when picked (e.g. the bot's name). */
-  insertText: string
-}
-
-export interface PlainMentionConfig {
-  ariaLabel: string
-  /** Finds an active `@query` ending at `caret`. Defaults to `findMentionQueryAtCaret`. */
-  findQuery?: (text: string, caret: number) => { index: number; query: string } | null
-  /** Returns matching rows for `query`. */
-  match: (query: string) => PlainMentionItem[]
-  /** Optional footer shown beneath the listbox rows. */
-  footer?: ReactNode
-}
-
-/** A row of the `@` list: a file or folder, a bot to tag, a plain mention, or a model. Skills are offered by `/`, not here. */
+/** A row of the `@` list: a file or folder, a bot to tag, or a model. Skills are offered by `/`, not here. */
 type ComposerMention =
   | FileMentionItem
   | { kind: 'bot'; bot: TaggableBot }
-  | { kind: 'plain'; item: PlainMentionItem }
   | { kind: 'model'; row: Exclude<ReviewMenuRow, { kind: 'head' }> }
 
 /** Model rows the `@` list shows: a few while nothing is typed, more once a query narrows them. */
 const MODEL_MENTION_ROWS_IDLE = 5
 const MODEL_MENTION_ROWS = 8
 
+/** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
 interface ChipHit {
   kind: 'thread' | 'attachment'
   index: number
@@ -528,7 +505,6 @@ export function ChatComposer({
   placeholder,
   allowAttachments = true,
   isTextValid,
-  plainMentions,
   onSend,
   onSendNewestNow,
   sendLabel,
@@ -749,13 +725,10 @@ export function ChatComposer({
   threadTagsOnRef.current = threadTagRefusal !== undefined
   const reviewOnRef = useRef(false)
   reviewOnRef.current = review !== undefined
-  const plainMentionQueryRef = useRef(plainMentions?.findQuery)
-  plainMentionQueryRef.current = plainMentions?.findQuery
   const setCaret = useCallback((next: number, value = inputValueRef.current) => {
     caretRef.current = next
     const inQuery = (at: number) =>
       findMentionQueryAtCaret(value, at) !== null ||
-      (plainMentionQueryRef.current?.(value, at) ?? null) !== null ||
       findSlashQueryAtCaret(value, at) !== null ||
       findEmojiQueryAtCaret(value, at) !== null ||
       (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null) ||
@@ -934,11 +907,8 @@ export function ChatComposer({
   // stored search belongs to the current thread, project and query, so a pick can never choose a
   // row from an earlier query or another thread.
   const mentionQuery = !disabled && !readOnly && skillsPickerQuery === null
-    ? (plainMentions
-        ? (plainMentions.findQuery ?? findMentionQueryAtCaret)(input, caret)
-        : findMentionQueryAtCaret(input, caret) ?? (review ? findModelMentionAtCaret(input, caret) : null))
+    ? findMentionQueryAtCaret(input, caret) ?? (review ? findModelMentionAtCaret(input, caret) : null)
     : null
-  const plainMentionItems: PlainMentionItem[] = mentionQuery && plainMentions ? plainMentions.match(mentionQuery.query) : []
   const mentionScopeKey = mentionScope?.scopeKey
   currentMentionRef.current = { scopeKey: mentionScopeKey ?? '', query: mentionQuery?.query ?? '' }
   const mentionResult =
@@ -946,41 +916,37 @@ export function ChatComposer({
     isMentionResultCurrent(mentionSearch, { scopeKey: mentionScopeKey, query: mentionQuery.query })
       ? mentionSearch
       : null
-  const fileMentions: FileMentionItem[] = mentionQuery && !plainMentions && mentionResult && !mentionResult.failed
+  const fileMentions: FileMentionItem[] = mentionQuery && mentionResult && !mentionResult.failed
     ? fileMentionSuggestions(mentionResult.results, { limit: MENTION_ROW_LIMIT })
     : []
   // Bots to tag come first, when this composer offers any (a bot's chat, a thread's).
-  const botMentions = mentionQuery && !plainMentions && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
+  const botMentions = mentionQuery && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
   // Models to review with come first, where the thread offers reviews (Favorites and Recent ones before the rest); a
   // model with several accounts opens to them with Right or its chevron, or when the query names one.
   const [modelMentionsOpen, setModelMentionsOpen] = useState<ReadonlySet<string>>(() => new Set())
-  const modelMentions: ComposerMention[] = mentionQuery && !plainMentions && review?.models.length
+  const modelMentions: ComposerMention[] = mentionQuery && review?.models.length
     ? reviewMenuRows(review.models, {
         query: mentionQuery.query,
         expanded: modelMentionsOpen,
         limit: mentionQuery.query ? MODEL_MENTION_ROWS : MODEL_MENTION_ROWS_IDLE
       }).flatMap((row) => (row.kind === 'head' ? [] : [{ kind: 'model' as const, row }]))
     : []
-  const mentionItems: ComposerMention[] = plainMentions
-    ? plainMentionItems.map((item) => ({ kind: 'plain' as const, item }))
-    : [
-        ...modelMentions,
-        ...botMentions.map((bot) => ({ kind: 'bot' as const, bot })),
-        ...fileMentions
-      ]
-  const mentionFooter = plainMentions
-    ? (plainMentions.footer ?? null)
-    : mentionResult?.failed
-      ? 'File search needs a project'
-      : mentionResult?.indexing
-        ? 'Indexing files…'
-        : mentionResult?.truncated && mentionResult.results.length > 0
-          ? 'First matches only'
-          : null
+  const mentionItems: ComposerMention[] = [
+    ...modelMentions,
+    ...botMentions.map((bot) => ({ kind: 'bot' as const, bot })),
+    ...fileMentions
+  ]
+  const mentionFooter = mentionResult?.failed
+    ? 'File search needs a project'
+    : mentionResult?.indexing
+      ? 'Indexing files…'
+      : mentionResult?.truncated && mentionResult.results.length > 0
+        ? 'First matches only'
+        : null
   // With nothing to pick and nothing to say the list stays closed, so Enter sends the text as typed.
   const showMentionPicker =
     !disabled && !readOnly && !suggestionsDismissed && mentionQuery !== null &&
-    (plainMentions ? mentionItems.length > 0 : mentionItems.length > 0 || mentionFooter !== null)
+    (mentionItems.length > 0 || mentionFooter !== null)
 
   // `#query` at the caret: the owner's threads to tag, in the same list as `@`. The threads this window lists answer at
   // once; the title search of every computer adds the rest as it comes, and names the computers it did not reach.
@@ -1765,14 +1731,6 @@ export function ChatComposer({
       setSuggestionsDismissed(true)
       setSelectedSuggestion(0)
       setModelMentionsOpen(new Set())
-      return
-    }
-    // A plain mention inserts `@<name> ` directly as plain text (no chip token).
-    if (item.kind === 'plain') {
-      const gap = input.slice(range.end).startsWith(' ') ? '' : ' '
-      commitEdit(applyMentionPick(input, range, `@${item.item.insertText}${gap}`))
-      setSuggestionsDismissed(true)
-      setSelectedSuggestion(0)
       return
     }
     // A bot leaves its chip in place of the `@query`, and a space after it unless the text goes on with one.
@@ -2588,11 +2546,9 @@ export function ChatComposer({
 
       {showMentionPicker && (
         <ComposerSuggestionList
-          ariaLabel={plainMentions ? plainMentions.ariaLabel : modelMentions.length ? 'Models, bots and files' : botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
+          ariaLabel={modelMentions.length ? 'Models, bots and files' : botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
           rows={mentionItems.map(
-            (item): SuggestionRow => item.kind === 'plain'
-              ? { key: item.item.key, content: item.item.content }
-              : item.kind === 'model'
+            (item): SuggestionRow => item.kind === 'model'
               ? item.row.kind === 'model'
                 ? {
                     key: item.row.key,

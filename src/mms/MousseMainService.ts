@@ -1,7 +1,7 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
 import { LargeReplies } from './groups/largeReplies'
-import { registerGroupBotBindings, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
+import { registerOwnGroupBots, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
 import { homedir } from 'os'
 import { join } from 'path'
 import { MousseConfigStore } from './config/MousseConfigStore'
@@ -313,11 +313,7 @@ export class MousseMainService extends MmsProfileServices {
       this.domains,
       async (profileId) => (await profile(profileId)).groups,
       async (profileId) => (await profile(profileId)).hostedGroups,
-      async (profileId, groupId) => {
-        const services = await profile(profileId)
-        services.groupLeft(groupId)
-        await services.groupBotBindings.leave(groupId)
-      },
+      async (profileId, groupId) => (await profile(profileId)).groupLeft(groupId),
       largeGroupReplies
     )
     registerGroupCapabilities(
@@ -326,9 +322,9 @@ export class MousseMainService extends MmsProfileServices {
       async (profileId) => (await profile(profileId)).hostedGroups
     )
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
-    registerGroupBotBindings(this.domains, async (profileId) => {
+    registerOwnGroupBots(this.domains, async (profileId) => {
       const services = await profile(profileId)
-      return { bindings: services.groupBotBindings, groups: services.groups, localBot: (id) => services.isLocalBot(id), note: (binding) => services.noteGroupBot(binding), memory: () => services.groupMemory(), presence: () => services.groupBotPresence(), tools: async (id) => (await services.personalBots?.groupToolOptions(id)) ?? [] }
+      return { groups: services.groups, localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }
     }, largeGroupReplies)
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.

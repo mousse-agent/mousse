@@ -1,25 +1,18 @@
 import * as fs from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { GroupQuestion } from '../../../shared/groupQuestions'
-import type { BotMention } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 
 /**
- * What this computer keeps of its Group bots' replies, questions and answers, and how an owner has one of them
- * forgotten. It needs no Group, account or running bridge, so it works the same in a build without Groups.
+ * What an earlier version of Mousse kept on this computer of its Group bots' replies, questions and answers. No bot
+ * answers in a Group any more, so nothing here is sent or added to: it stays protected, and an owner can still have a bot
+ * forget what is in it. It needs no Group or account.
  */
 
-/** A Group bot this profile runs, bound to a local Mousse bot, and the people allowed to invoke it. */
-export interface GroupBotBinding {
+/** Which Group bot a state is kept for. */
+export interface GroupBotPlace {
   groupId: string
-  /** The Group bot's ID (`groups.bots.register`). */
   botId: string
-  /** The local Mousse bot that answers. */
-  mousseBotId: string
-  /** Member IDs whose mentions invoke the bot. Anyone else's mention is read and skipped. */
-  allowed: readonly string[]
-  /** What its owner lets it use there now: of its memory choices, only those of the account signed in (`BotBindings.current`). */
-  tools?: readonly string[]
 }
 
 /** A reply kept before it is handed to the client, until it has a final outcome. */
@@ -109,7 +102,11 @@ export interface AnsweredGroupQuestion {
 }
 
 /** A mention taken from the feed. `redo`: how often its words were lost since, and it was taken up again. */
-export type AskingMention = Omit<BotMention, 'cursor' | 'truncated' | 'text'> & {
+export type AskingMention = {
+  channelId: string
+  messageId: string
+  memberId: string
+  sequence: string
   mousseBotId: string
   slow?: true
   redo?: number
@@ -142,10 +139,10 @@ export interface GroupBotBridgeState {
 }
 
 export interface GroupBotBridgeStore {
-  load(binding: GroupBotBinding): GroupBotBridgeState
-  save(binding: GroupBotBinding, state: GroupBotBridgeState): void
+  load(binding: GroupBotPlace): GroupBotBridgeState
+  save(binding: GroupBotPlace, state: GroupBotBridgeState): void
   /** Every Group bot a state is kept for, bound or not. */
-  kept(): GroupBotBinding[]
+  kept(): GroupBotPlace[]
 }
 
 /** How much is kept of what a question was asked for, in characters. */
@@ -199,19 +196,10 @@ export function without(state: GroupBotBridgeState, mousseBotId: string, cut: Cu
     ...(state.answered ? { answered: state.answered.map(answered) } : {})
   }
 }
-export const key = (binding: GroupBotBinding) => `${binding.groupId}-${binding.botId}`
-const keptAs = (name: string): GroupBotBinding => ({ groupId: name.slice(0, name.indexOf('-')), botId: name.slice(name.indexOf('-') + 1), mousseBotId: '', allowed: [] })
+export const key = (binding: GroupBotPlace) => `${binding.groupId}-${binding.botId}`
+const keptAs = (name: string): GroupBotPlace => ({ groupId: name.slice(0, name.indexOf('-')), botId: name.slice(name.indexOf('-') + 1) })
 const empty = (): GroupBotBridgeState => ({ handled: [], pending: [] })
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
-
-export function memoryBridgeStore(): GroupBotBridgeStore {
-  const states = new Map<string, GroupBotBridgeState>()
-  return {
-    load: (binding) => structuredClone(states.get(key(binding)) ?? empty()),
-    save: (binding, state) => void states.set(key(binding), structuredClone(state)),
-    kept: () => [...states.keys()].map(keptAs)
-  }
-}
 
 /** Not a state: it is kept for a repair, and nothing in it is used. */
 class DamagedState extends Error {
@@ -403,7 +391,7 @@ export function fileBridgeStore(
   return {
     /** Leaves no text of an earlier version readable. Call it once at the start; it is tried again with each use. */
     convert,
-    load(binding: GroupBotBinding): GroupBotBridgeState {
+    load(binding: GroupBotPlace): GroupBotBridgeState {
       const name = key(binding)
       ready(name)
       let text: string
@@ -425,30 +413,19 @@ export function fileBridgeStore(
       if (waits && encrypt(name) !== undefined) write(name, opened)
       return opened
     },
-    save(binding: GroupBotBinding, state: GroupBotBridgeState): void {
+    save(binding: GroupBotPlace, state: GroupBotBridgeState): void {
       ready(key(binding))
       write(key(binding), state)
     },
     kept: () => io.list(dir).filter((file) => file.endsWith('.json')).map((file) => keptAs(file.slice(0, -5))),
-    /** Forget the state of bindings that are no longer active. */
-    prune(active: readonly GroupBotBinding[]): void {
-      const keep = new Set(active.map((binding) => `${key(binding)}.json`))
-      for (const name of io.list(dir)) if (name.endsWith('.json') && !keep.has(name)) io.remove(join(dir, name))
-    }
-  } satisfies GroupBotBridgeStore & { convert(): void; prune(active: readonly GroupBotBinding[]): void }
+  } satisfies GroupBotBridgeStore & { convert(): void }
 }
 
 /**
  * Takes what an owner had that bot forget out of all that is kept here for it. Throws when that can't be saved. Returns
- * what puts it back, for when the bot's record can't forget it after all. `working` is how to reach the state a running
- * poll works on: its own copy would come back over what is saved here.
+ * what puts it back, for when the bot's record can't forget it after all.
  */
-export function forgetSavedReplies(
-  store: GroupBotBridgeStore,
-  mousseBotId: string,
-  cut: Cut,
-  working?: (binding: GroupBotBinding) => ((mousseBotId: string, cut: Cut) => () => void) | undefined
-): () => void {
+export function forgetSavedReplies(store: GroupBotBridgeStore, mousseBotId: string, cut: Cut): () => void {
   const undo: (() => void)[] = []
   const putBack = () => {
     for (const back of undo) {
@@ -461,11 +438,6 @@ export function forgetSavedReplies(
   }
   try {
     for (const binding of store.kept()) {
-      const inUse = working?.(binding)
-      if (inUse) {
-        undo.push(inUse(mousseBotId, cut))
-        continue
-      }
       let before: GroupBotBridgeState
       try {
         before = store.load(binding)
