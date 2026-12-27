@@ -98,6 +98,21 @@
       "expiresAt": "2026-12-27T21:27:44.522Z"
     },
     {
+      "task": "groups-4277-setup",
+      "session": "pc-0db3bc-2a2870",
+      "machine": "pc-0db3bc",
+      "branch": "groups-4277-setup",
+      "paths": [
+        "src/renderer/components/groups/GroupsTree.tsx",
+        "src/renderer/components/groups/GroupWorkspace.tsx",
+        "src/renderer/components/groups/GroupEditors.tsx",
+        "src/renderer/styles/groups.css",
+        "src/renderer/stores/groupsStore.ts"
+      ],
+      "claimedAt": "2026-12-27T19:46:23.401Z",
+      "expiresAt": "2026-12-27T21:46:23.401Z"
+    },
+    {
       "task": "groups-join-continuity",
       "session": "pc-0db3bc-b9d286",
       "machine": "pc-0db3bc",
