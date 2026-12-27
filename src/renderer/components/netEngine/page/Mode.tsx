@@ -92,7 +92,6 @@ export function useMode(tickable: Tickable = [], disabled?: boolean): { question
     question: (
       <div className="mode">
         <ModeChoice label="What may it do here?" value={draft} tickable={tickable} disabled={disabled} onChange={setDraft} />
-        {draft.level && draft.level !== 'read' && <p className="mode-means">{LEVEL_MEANS[draft.level]}</p>}
       </div>
     ),
     ...(access ? { access } : {}),

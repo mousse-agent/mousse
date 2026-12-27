@@ -254,9 +254,8 @@ export function CodeEntry({ join }: { join: NetEngineLinkJoin }) {
 
 /**
  * The Connect dialog's routes (1b §1.3): every destination the ticket names, with its class (Connect approves
- * them). When it may use this computer (`back`), the line that says how the other computer reaches this one: the same way,
- * its routes of the link's kinds going with the pairback; this computer's routes of other kinds are unticked boxes
- * under "Other ways to reach this computer".
+ * them). When it may use this computer (`back`), the addresses it gets of this one: its routes of the link's kinds go
+ * with the pairback; this computer's routes of other kinds are unticked boxes under "Other ways to reach this computer".
  */
 export function JoinRoutes({
   preview,
@@ -266,7 +265,7 @@ export function JoinRoutes({
   onShare
 }: {
   preview: NetEngineJoinPreview
-  /** The other computer's name, for the line on how it reaches this one. */
+  /** The other computer's name. */
   name: string
   /** It may use this computer, so it needs a way to reach it. */
   back: boolean
@@ -292,16 +291,9 @@ export function JoinRoutes({
             .join(', ')}
         </p>
       )}
-      {back && (
-        <p
-          className="settings-muted engine-same-way"
-          title="On the same network it finds this computer by itself."
-        >
-          {sameWay.length
-            ? `${name} reaches this computer the same way: ${sameWay
-                .map((item) => `${ROUTE_WORDS[item.cls]} ${item.label}`)
-                .join(', ')}`
-            : `${name} reaches this computer on the same network.`}
+      {!!sameWay.length && (
+        <p className="settings-muted engine-destinations" title={`${name} reaches this computer there.`}>
+          This computer: {sameWay.map((item) => `${ROUTE_WORDS[item.cls]} ${item.label}`).join(', ')}
         </p>
       )}
       {!!others.length && (

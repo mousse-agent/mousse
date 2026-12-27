@@ -789,6 +789,15 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   padding-top: 10px;
 }
 
+/* Its buttons stand on one line with the other card's. */
+.dp-page > .engine-check {
+  flex: 1;
+}
+
+.dp-page > .engine-check > .devices-dialog-actions {
+  margin-top: auto;
+}
+
 .dp-ask {
   padding-top: 9px;
   font-size: 13.5px;
