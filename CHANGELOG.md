@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Your own bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.
 - You can now remove a bot from a Group or withdraw one that waits for approval, even when bots can no longer be added there.
 - Saved Group messages that a bot can’t answer no longer fill its personal chat queue.
 - Extensions can now connect your accounts with an email and an app password, several of them. Each one is tried before it is saved, and one that stops working shows Reconnect. The next Gmail extension uses this.

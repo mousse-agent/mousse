@@ -4,17 +4,16 @@ import { atomicWriteFileSync } from '../../data/AtomicFs'
 import { ensurePrivateDirectory } from '../../data/privateAcl'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 
-/** Longest text of one note, and how much one Group's notes hold together. A bot reads them all at once. */
-export const MAX_GROUP_NOTE_CHARS = 400
-export const MAX_GROUP_NOTES = 60
+/** How many notes one Group had room for. */
+const MAX_GROUP_NOTES = 60
 
-/** Whose notes: one signed-in account's bot in one Group. Set by Mousse from the turn, never by the bot. */
+/** Whose notes: one signed-in account's bot in one Group. */
 export interface GroupNotesPlace {
   botId: string
   account: string
   groupId: string
 }
-export interface GroupNote {
+interface GroupNote {
   id: string
   text: string
   at: string
@@ -30,9 +29,12 @@ const SEALED = 'notes.sealed'
 const PLAIN = 'notes.json'
 
 /**
- * What a bot keeps from a chat Group, for that Group alone. Each account, bot and Group has a folder of its own on the
- * bot's computer (`<profile>/bots/group-notes/<bot>/<account>/<group>`), apart from `bots.db`: the bot's private memory,
- * its search and its summaries have no way to it.
+ * What a personal bot kept from a chat Group, for that Group alone, while such bots answered there (issue #4247). None is
+ * written any more: their owner sees how many there are and deletes them.
+ *
+ * Each account, bot and Group has a folder of its own on the bot's computer
+ * (`<profile>/bots/group-notes/<bot>/<account>/<group>`), apart from `bots.db`: the bot's private memory, its search and
+ * its summaries have no way to it.
  *
  * - On disk they are only as the OS vault encrypted them (DPAPI, Keychain or the Linux keyring, `SecretCodec`), together
  *   with whose they are: a file copied to another place does not open there. Without a vault (`osProtected`) nothing is

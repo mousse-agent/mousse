@@ -10,13 +10,13 @@ import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec
  */
 
 /** Which Group bot a state is kept for. */
-export interface GroupBotPlace {
+interface GroupBotPlace {
   groupId: string
   botId: string
 }
 
 /** A reply kept before it is handed to the client, until it has a final outcome. */
-export interface PendingGroupReply {
+interface PendingGroupReply {
   opId: string
   channelId: string
   /** Who asked: an answer kept for them is dropped once they may no longer mention the bot (absent in older states). */
@@ -55,7 +55,7 @@ export interface PendingGroupReply {
 export type Gone = 'question' | 'asked' | 'answer'
 
 /** A question the bot asked a channel, open until an answer counts. */
-export interface OpenGroupQuestion {
+interface OpenGroupQuestion {
   /** Names its posts here (`opId`); never in the channel. */
   questionId: string
   /** Its words' fingerprint (`wordsKey`): an answer is recognised by it also while the words cannot be read. */
@@ -79,10 +79,10 @@ export interface OpenGroupQuestion {
   sealed?: string
 }
 /** A question without its words. */
-export type AskedGroupQuestion = Omit<OpenGroupQuestion, 'text' | 'sealed'>
+type AskedGroupQuestion = Omit<OpenGroupQuestion, 'text' | 'sealed'>
 
 /** An answer that counted, until the bot has carried on with it. */
-export interface AnsweredGroupQuestion {
+interface AnsweredGroupQuestion {
   question: AskedGroupQuestion
   memberId: string
   messageId: string
@@ -101,7 +101,7 @@ export interface AnsweredGroupQuestion {
 }
 
 /** A mention taken from the feed. `redo`: how often its words were lost since, and it was taken up again. */
-export type AskingMention = {
+type AskingMention = {
   channelId: string
   messageId: string
   memberId: string
@@ -114,7 +114,7 @@ export type AskingMention = {
   cut?: true
 }
 
-export interface GroupBotBridgeState {
+interface GroupBotBridgeState {
   /** Open questions, oldest first (bounded). */
   questions?: OpenGroupQuestion[]
   answered?: AnsweredGroupQuestion[]
@@ -137,7 +137,7 @@ export interface GroupBotBridgeState {
   revoked?: true
 }
 
-export interface GroupBotBridgeStore {
+interface GroupBotBridgeStore {
   load(binding: GroupBotPlace): GroupBotBridgeState
   save(binding: GroupBotPlace, state: GroupBotBridgeState): void
   /** Every Group bot a state is kept for, bound or not. */
@@ -206,7 +206,7 @@ class DamagedState extends Error {
 }
 
 /** File operations the store uses, replaceable in tests. */
-export interface BridgeFiles {
+interface BridgeFiles {
   readFile(path: string): string
   writeFile(path: string, data: string): void
   rename(from: string, to: string): void

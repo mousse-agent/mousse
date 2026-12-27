@@ -33,7 +33,7 @@ export const MAX_BOT_MESSAGE_CHARS = 16_000
 /** The key of the chat turn a bot's message starts: `botmsg:<sender's bot id>:<message id>`. */
 export const BOT_MESSAGE_KEY_PREFIX = 'botmsg:'
 /** The node a Group mention's sender is named under (issue #3287, D5): `group-<groupId>`. */
-export const GROUP_TURN_NODE_PREFIX = 'group-'
+const GROUP_TURN_NODE_PREFIX = 'group-'
 /** Whether an earlier version made this turn for a person's mention in a chat Group. No bot answers there now: it is kept, and never runs. */
 export function isGroupTurnKey(key: string): boolean {
   return key.startsWith(BOT_MESSAGE_KEY_PREFIX + GROUP_TURN_NODE_PREFIX)
