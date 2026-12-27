@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { BellOff, ChevronRight, EyeOff, Pin, Plus, RefreshCw, Search, X } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
-import { GROUPS_PREVIEW } from '../../../shared/groupsPreview'
 import type { BotMarks } from '../../../shared/bots/personal/marks'
 import { botComputers, botFilterOn, effectiveBotFilter, hiddenBotCount, shownBots } from '../../lib/botList'
 import { foldText } from '../../commands/paletteRank'
@@ -170,7 +169,6 @@ function BotPinButton({ bot, pinned }: { bot: BotSummary; pinned: boolean }) {
   </span>
 }
 
-/** The sidebar's Groups, only in a build that has them (`GROUPS_PREVIEW`). */
 function GroupsSection({ active, searchQuery, searching }: { active: boolean; searchQuery: string; searching: boolean }) {
   const groupSession = useGroupsStore((s) => s.connected)
   const creation = useGroupsStore((s) => s.creation)
@@ -321,7 +319,7 @@ export function ChatsSidebar() {
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    {GROUPS_PREVIEW && <GroupsSection active={chatsWorkspace && !opening} searchQuery={searchQuery} searching={searching} />}
+    <GroupsSection active={chatsWorkspace && !opening} searchQuery={searchQuery} searching={searching} />
     {/* A right-click on another row opens its menu as this one hears it and closes: only this menu's own closes it. */}
     {botMenu && <BotRowMenuAt key={`${botMenu.botId}:${botMenu.x}:${botMenu.y}`} at={botMenu} onClose={() => setBotMenu((shown) => (shown === botMenu ? null : shown))} />}
   </div>

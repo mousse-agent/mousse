@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Groups are now part of Mousse. Open Chats to create or join one.
 - A Group message you send no longer shows up twice when the connection drops before the server's answer arrives.
 - A Group no longer shows up a second time as "Group from another device" while Mousse checks your access to it. Once access is back, the one you had open opens by itself.
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
@@ -22,7 +23,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With no AI connected, commands that need none, such as /new and /usage, can be sent again.
 - Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
 - Messages that arrive as a new Group channel opens now show up right away.
-- When Groups are off, your bots keep unfinished Group replies on hold and still answer private messages.
 - Groups have more time to open after an update, so a large history is less likely to interrupt startup.
 - Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.

@@ -1,6 +1,5 @@
 /**
- * A chat Group's turn that an earlier version saved: personal bots answer in no Group now, so in a build with Groups and in
- * one without (`GROUPS_PREVIEW`) it never reaches a model, holds up nothing of the bot's own, and keeps all it has, for
+ * A chat Group's turn that an earlier version saved: personal bots answer in no Group now, so it never reaches a model, holds up nothing of the bot's own, and keeps all it has, for
  * good. Over the real bot engine, `bots.db` and run database; the executor's queue (`turn.start`) is drained into a
  * scripted provider.
  *
@@ -11,10 +10,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-
-const build = vi.hoisted(() => ({ groups: true }))
-vi.mock('../../src/shared/groupsPreview', () => ({ get GROUPS_PREVIEW() { return build.groups } }))
+import { afterEach, beforeEach, expect, it } from 'vitest'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { isBotTurnPayload } from '../../src/mms/run/types'
 import { osVault } from '../fixtures/osVault'
@@ -30,7 +26,6 @@ let asked: string[]
 let vault: { answers?: boolean }
 
 beforeEach(async () => {
-  build.groups = true
   asked = []
   const codec = osVault((vault = {}))
   f = botFixture({ codec: () => codec })
@@ -114,9 +109,8 @@ const states = {
   }
 } satisfies Record<string, () => Promise<string>>
 
-const builds = [true, false]
-const rows = (Object.keys(states) as Array<keyof typeof states>).flatMap((state) => [true, false].flatMap((crashed) => builds.map((groups) => [state, crashed, groups] as const)))
-it.each(rows)('one %s is kept and goes to no model, crashed: %s, Groups: %s, and the bot’s own turns run', async (state, crashed, groups) => {
+const rows = (Object.keys(states) as Array<keyof typeof states>).flatMap((state) => [true, false].map((crashed) => [state, crashed] as const))
+it.each(rows)('one %s is kept and goes to no model, crashed: %s, and the bot’s own turns run', async (state, crashed) => {
   await f.bots.service.chatSend({ botId: bot, text: 'Hi', clientRequestId: 'c0' })
   const chat = f.store.laneActivations(bot, 'chat', ['running'])[0]!
   f.bots.tools.reminders.add(bot, chat.id, { dueAt: new Date(f.clock.now + HOUR).toISOString(), text: 'reminder-word' })
@@ -129,7 +123,6 @@ it.each(rows)('one %s is kept and goes to no model, crashed: %s, Groups: %s, and
   if (state !== 'cut off by Pause') await early()
   await flush()
 
-  build.groups = groups
   await f.restart({ crashed })
   await drain()
   await f.restart({ crashed })
@@ -184,10 +177,9 @@ it.each(Object.keys(states) as Array<keyof typeof states>)('one %s is kept as it
 })
 
 // Two saved mentions wait behind the first, more than the queue takes: they leave room for a personal message.
-it.each(builds)('leaves the whole queue to the bot’s own messages, Groups: %s', async (groups) => {
+it('leaves the whole queue to the bot’s own messages', async () => {
   await states['waiting for its place']()
   await mention('another-word', '3')
-  build.groups = groups
   await f.restart({ crashed: true })
   f.host.maxQueuedActivations = 1
   await early()
@@ -204,9 +196,8 @@ it.each(builds)('leaves the whole queue to the bot’s own messages, Groups: %s'
   expect(groupTurns().map((row) => row.endedAt)).toEqual([null, null, null])
 })
 
-it.each(builds)('takes no mention, not even one it has, and writes nothing of it, Groups: %s', async (groups) => {
+it('takes no mention, not even one it has, and writes nothing of it', async () => {
   await mention('ahead-word', '2')
-  build.groups = groups
   await f.restart({ crashed: true })
   const saved = JSON.stringify([f.store.listActivations(bot), f.store.all('SELECT * FROM bot_messages')])
   for (const n of ['1', '2']) await expect(send(`group-${hex('a')}`, 'canary-asked', mentionId(n))).rejects.toMatchObject({ code: 'groups_off' })
@@ -215,10 +206,9 @@ it.each(builds)('takes no mention, not even one it has, and writes nothing of it
   expect([JSON.stringify([f.store.listActivations(bot), f.store.all('SELECT * FROM bot_messages')]), asked]).toEqual([saved, []])
 })
 
-it.each(builds)('sends no limit’s answer to a turn of a Group, Groups: %s', async (groups) => {
+it('sends no limit’s answer to a turn of a Group', async () => {
   await states['at its limit']()
   const [turn] = groupTurns()
-  build.groups = groups
   await f.restart()
   await f.bots.respond({ escalationId: f.store.escalations({ activationId: turn!.id }).at(-1)!.id, answer: 'allow_more', amount: 5 })
   await flush()
@@ -252,13 +242,12 @@ const own = {
 }
 const limitedTurns = () => f.store.listActivations(bot).filter((row) => row.status === 'failed' && row.endReason === 'usage_limit')
 
-it.each([[true, false], [false, false], [false, true]])('Resume answers no Group turn that a usage limit ended in the private chat, Groups: %s, crashed: %s', async (groups, crashed) => {
+it.each([false, true])('Resume answers no Group turn that a usage limit ended in the private chat, crashed: %s', async (crashed) => {
   await mention('canary-asked', '1')
   await flush()
   await limit('canary-asked')
   expect(limitedTurns().map((row) => row.id)).toEqual([groupTurns()[0]!.id])
   const before = [f.store.listActivations(bot).length, JSON.stringify(chatOf(f, bot))]
-  build.groups = groups
   await f.restart({ crashed })
   await resume()
   await flush()
@@ -290,7 +279,6 @@ it.each([['owner', 'ended by the limit too'], ['paired', 'ended by the limit too
   // Behind a paired bot's turn it starts as that one ends, and meets the same limit by itself.
   if (group === 'ended by the limit too' && who === 'owner') await limit('canary-asked')
   expect(limitedTurns()).toHaveLength(group === 'held' ? 1 : 2)
-  build.groups = false
   await f.restart()
   await resume()
   await flush()
@@ -304,7 +292,7 @@ it.each([['owner', 'ended by the limit too'], ['paired', 'ended by the limit too
 })
 
 // Resume of an earlier build queued the Group's turn again as one of the bot's own (`resume:<id>`), its words readable.
-it.each((['queued', 'running', 'failed'] as const).flatMap((status) => [[status, true], [status, false]] as const))('a copy that an earlier build made of a Group turn, %s, is asked of no model and kept, Groups: %s; the owner’s own is answered', async (status, groups) => {
+it.each(['queued', 'running', 'failed'] as const)('a copy that an earlier build made of a Group turn, %s, is asked of no model and kept; the owner’s own is answered', async (status) => {
   await own.owner()
   await mention('canary-asked', '1')
   await flush()
@@ -315,7 +303,6 @@ it.each((['queued', 'running', 'failed'] as const).flatMap((status) => [[status,
   f.store.run(`INSERT INTO bot_activations(id, bot_id, revision, grant_digest, trigger_json, idempotency_key, status, end_reason, created_at, lane, provenance, read_outside)
     SELECT 'act_copy', bot_id, revision, grant_digest, ?, 'resume:' || id, ?, ?, ?, lane, provenance, read_outside FROM bot_activations WHERE id = ?`,
   JSON.stringify(turn!.trigger), status, status === 'failed' ? 'usage_limit' : null, new Date(f.clock.now).toISOString(), turn!.id)
-  build.groups = groups
   await f.restart({ crashed: true })
   await resume()
   // A queued copy must leave the last place free.

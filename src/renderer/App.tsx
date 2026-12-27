@@ -1,7 +1,6 @@
 import { Suspense, lazy, useEffect, useRef, useCallback, useState, startTransition, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 
 import { useChatsStore } from './stores/chatsStore'
-import { GROUPS_PREVIEW } from '../shared/groupsPreview'
 import { useProfileGroups, useViewedGroup } from './stores/profileGroups'
 import { followPushedList } from './lib/followPushedList'
 import { OrchestratorChat } from './components/OrchestratorChat'
@@ -171,7 +170,7 @@ export default function App() {
     if (!profileReady) return
     useChatsStore.getState().activate(profileId)
   }, [profileId, profileReady])
-  useProfileGroups(GROUPS_PREVIEW && profileReady ? profileId : null, sidebarMode === 'chats' || chatsListShown)
+  useProfileGroups(profileReady ? profileId : null, sidebarMode === 'chats' || chatsListShown)
 
   const setThreadPanelWidth = useAppStore((s) => s.setMainAreaWidth)
 

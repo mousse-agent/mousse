@@ -125,7 +125,7 @@ async function build({ parts, phone: given }) {
   }
   for (const [part, checkout] of [['desktop', root], ['phone', phone]]) if (parts.includes(part) && !existsSync(join(checkout, 'node_modules'))) throw new Missing(`run "npm ci" in ${checkout} first`)
   mkdirSync(folder, { recursive: true })
-  const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH}`, VITE_MOUSSE_GROUPS_PREVIEW: '1', CARGO_INCREMENTAL: '0' }
+  const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH}`, CARGO_INCREMENTAL: '0' }
   // A build folder shared with another checkout can hold the other's code.
   delete env.CARGO_TARGET_DIR
   delete env.CARGO_BUILD_BUILD_DIR

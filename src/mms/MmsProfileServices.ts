@@ -182,7 +182,6 @@ import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { fileBridgeStore, forgetSavedReplies } from './groups/bots/savedReplies'
-import { GROUPS_PREVIEW } from '../shared/groupsPreview'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { GroupNotes } from './bots/memory/GroupNotes'
 import { randomUUID } from 'crypto'
@@ -2012,10 +2011,9 @@ export class MmsProfileServices {
     const managedHosted = this.managedHosted
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       groupMessages.setAccount(linked ? account : null)
-      // Without Groups, only a sign-out is followed, once: it still takes that account's Groups off this computer.
-      if (GROUPS_PREVIEW || (!linked && managedHosted.groupsOwner() !== 'local')) void managedHosted.onLinkChanged(gen, linked, account)
+      void managedHosted.onLinkChanged(gen, linked, account)
     })
-    const offGroups = GROUPS_PREVIEW ? this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard)) : () => {}
+    const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
       offLinkChange()
       offGroups()
@@ -4272,7 +4270,7 @@ export class MmsProfileServices {
   /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
   groupsMovedOn(node: NodeId): boolean {
     if (!this.groupsMark.shared(node)) return false
-    if (GROUPS_PREVIEW) this.managedHosted?.heard()
+    this.managedHosted?.heard()
     return true
   }
 
