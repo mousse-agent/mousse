@@ -77,7 +77,7 @@
         "tests/mms/groups/validation.test.ts"
       ],
       "claimedAt": "2026-12-27T14:32:04.852Z",
-      "expiresAt": "2026-12-27T16:32:04.852Z"
+      "expiresAt": "2026-12-27T16:43:02.450Z"
     },
     {
       "task": "mcp-delete-bot-made",
