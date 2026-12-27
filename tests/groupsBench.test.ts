@@ -17,6 +17,7 @@ import { cargo, disagreeing, withBuilds } from '../scripts/groups-bench/builds.m
 import { decodeCbor, encodeCbor, signedBy, signRecord } from '../scripts/groups-bench/cbor.mjs'
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { NativeDevice } from '../scripts/groups-bench/device.mjs'
+import { busAddress } from '../scripts/groups-bench/keyring.mjs'
 import { cancellable, connected, Failed, listens, Missing, own, sleep, turn } from '../scripts/groups-bench/lib.mjs'
 import { Clients, loadSummary, watchOver } from '../scripts/groups-bench/load.mjs'
 import { shareCores, used } from '../scripts/groups-bench/machine.mjs'
@@ -823,6 +824,11 @@ it('the phone looks no name up once every network has the DNS server that is not
   for (const said of ['', network(100, ''), [network(100, cut), network(101, '')].join('\n'), network(100, 'UsePrivateDns: true PrivateDnsServerName: dns.example ')]) expect(namesCut(said)).toBe(false)
 })
 
+it('a D-Bus address says any folder, and is plain text in the configuration of the bus', () => {
+  expect(busAddress('/tmp/groups-1/k_a.b/bus')).toBe('unix:path=/tmp/groups-1/k_a.b/bus')
+  expect(busAddress('/tmp/a b&<c>,;=%"é/bus')).toBe('unix:path=/tmp/a%20b%26%3cc%3e%2c%3b%3d%25%22%c3%a9/bus')
+})
+
 describe('under load', () => {
   // Three Groups of two listeners: 240 messages in the busy one, after 100 and 200 of which a listener comes back, 24 in
   // the quiet one and one in the last.
@@ -1614,7 +1620,10 @@ describe('the stand-in for Mousse Plus', () => {
     expect(() => plus.approve({ person: 'Mina', device: 'desktop app', code: 'AAAA-AAAA' })).toThrow(Failed)
     plus.approve({ person: 'Mina', device: 'desktop app', code: link.get(2) })
     expect((await poll(other)).status).toBe(401)
-    const endpoint = (await poll()).said.get(2)
+    const { said: approved } = await poll()
+    const endpoint = approved.get(2)
+    // The app keeps apart what belongs to different accounts by this name.
+    expect(approved.get(3)).toBe('mina@example.invalid')
     const token = (audience: string, key = mine) => ask('/v1/token', signRecord(of({ 1: 'mousse-plus-token-v1', 2: endpoint, 3: audience }), key.privateKey))
     expect((await token('https://api.mousse.work')).status).toBe(400)
     expect((await token(plus.url, other)).status).toBe(401)

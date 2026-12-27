@@ -350,3 +350,133 @@ it('holds the messages of a Group that refuses, and letting them go interrupts n
   expect(send.mock.calls.map(([sent]) => sent.groupId)).toEqual(['other', 'g'])
   expect(outbox.store.getState().channels.get('o')?.[0]?.state).toBe('sent')
 })
+
+it('sends the messages of an account for that one alone, also from an earlier window', async () => {
+  online = false
+  outbox.own('mina')
+  outbox.add('c', input(1))
+  outbox.own('jo')
+  outbox.add('c', input(2))
+  expect(texts()).toEqual(['Message 2'])
+  // While it is not known, nobody's are shown or sent. What is written then belongs to the last one, if they are back.
+  outbox.own(undefined)
+  expect(texts()).toEqual([])
+  outbox.add('c', input(3))
+  online = true
+  expect(outbox.own('jo')).toBe(true)
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-2', 'id-3'])
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn }, outbox.park())
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(texts()).toEqual([])
+  expect(outbox.sending()).toBe(true)
+  expect(send).toHaveBeenCalledTimes(2)
+  outbox.own('mina')
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-2', 'id-3', 'id-1'])
+})
+
+it('gives a message written while nobody was known to no one, and does not send it again by itself', async () => {
+  deliver = async () => {
+    throw refuse('unavailable')
+  }
+  outbox.add('c', input(1))
+  await pass(0)
+  outbox.interrupt(true)
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(states()).toEqual(['failed'])
+  expect(send).toHaveBeenCalledOnce()
+  expect(outbox.own('mina')).toBe(false)
+  expect(texts()).toEqual([])
+})
+
+it('goes by the newest list at once, also for a message added after it, and lets a channel that no list had yet send', async () => {
+  deliver = async (sent) => ({ ...accept(sent), groupId: sent.groupId })
+  outbox.listed(new Set(['c', 'd']))
+  outbox.allow(new Set(['d']), ['saved-late'])
+  outbox.add('c', input(1))
+  outbox.add('saved-late', { ...input(2), groupId: 'late' })
+  outbox.add('new', { ...input(3), groupId: 'new' })
+  outbox.add('d', { ...input(4), groupId: 'd' })
+  await pass(5000)
+  expect(send.mock.calls.map(([sent]) => sent.groupId)).toEqual(['new', 'd'])
+  expect([...outbox.store.getState().missing]).toEqual(['c', 'saved-late'])
+  // One more list without it changes nothing. One that has it lets it go.
+  outbox.listed(new Set(['d']))
+  await pass(5000)
+  expect(send).toHaveBeenCalledTimes(2)
+  outbox.allow(new Set(['c', 'd', 'new', 'saved-late']))
+  await pass(8000)
+  expect(send.mock.calls.map(([sent]) => sent.groupId).slice(2).sort()).toEqual(['g', 'late'])
+  expect(outbox.store.getState().missing.size).toBe(0)
+})
+
+it('lets a list end no attempt under way', async () => {
+  let answer = () => {}
+  deliver = (sent) => new Promise((resolve) => (answer = () => resolve(accept(sent))))
+  outbox.listed(new Set(['c']))
+  outbox.add('c', input(1))
+  outbox.listed(new Set(['c']))
+  await pass(1000)
+  answer()
+  await pass(0)
+  expect(states()).toEqual(['sent'])
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it.each([['the same account', 'mina', true], ['another account', 'jo', false], ['a service that names none', '', false]])(
+  'keeps a message written while nobody was known for the account from before, also past a switch of profile: %s signs in',
+  async (_who, next, theirs) => {
+    online = false
+    outbox.own('mina')
+    outbox.own(undefined)
+    outbox.add('c', input(1))
+    online = true
+    outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn }, outbox.park())
+    // Until it is known who is there, it is neither shown nor sent. Closing the window loses it all the same.
+    outbox.listed(new Set(['c']))
+    await pass(5000)
+    expect([texts(), send.mock.calls, outbox.sending()]).toEqual([[], [], true])
+    expect(outbox.own(next)).toBe(theirs)
+    outbox.listed(new Set(['c']))
+    await pass(5000)
+    expect(texts()).toEqual(theirs ? ['Message 1'] : [])
+    expect(send).toHaveBeenCalledTimes(theirs ? 1 : 0)
+    expect(outbox.sending()).toBe(false)
+  }
+)
+
+it('has it kept that a message was given up, again and again until it is, and warns until then', async () => {
+  let full = true
+  const mark = vi.fn(async () => {
+    if (full) throw refuse('storage_unavailable')
+    return { order: 1 }
+  })
+  const make = (parked?: ReturnType<typeof outbox.park>) => createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn, mark }, parked)
+  const given = { channel: 'c', input: { ...input(1), createdAt: 1 }, order: 1, state: 'failed' as const, maybe: true, myMemberId: 'me', groupName: 'Atlas', channelName: 'general', unwritten: true as const }
+  outbox.park()
+  outbox = make()
+  outbox.restore([given], [], [])
+  outbox.listed(new Set(['c']))
+  await pass(0)
+  expect([states(), outbox.sending(), mark.mock.calls]).toEqual([['failed'], true, [['id-1', 'failed', true]]])
+  await pass(30_000)
+  expect([mark.mock.calls.length, outbox.sending()]).toEqual([2, true])
+  // A window that is gone asks no more.
+  outbox.park()
+  await pass(60_000)
+  expect(mark).toHaveBeenCalledTimes(2)
+  outbox = make()
+  outbox.restore([given], [], [])
+  await pass(0)
+  full = false
+  await pass(30_000)
+  expect([mark.mock.calls.length, outbox.sending()]).toEqual([4, false])
+  await pass(60_000)
+  expect(mark).toHaveBeenCalledTimes(4)
+  expect(send).not.toHaveBeenCalled()
+})

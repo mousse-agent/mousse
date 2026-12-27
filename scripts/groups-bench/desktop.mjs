@@ -30,14 +30,16 @@ const TRANSCRIPT = `(() => {
 export class Desktop {
   /**
    * `home`: the run's own folder for this app. Nothing of the person's own Mousse is read or written. `managed`: the
-   * debug builds of its networking helper and Groups client, for a managed server instead of a private one.
+   * debug builds of its networking helper and Groups client, for a managed server instead of a private one. `keyring`:
+   * the run's own (keyring.mjs). Without it the app finds none, as on a computer that has none.
    */
-  constructor({ home, log, managed }) {
+  constructor({ home, log, managed, keyring }) {
     this.home = home
     this.managed = managed
     this.root = managed ? join(home, 'app') : root
     this.data = join(home, 'mousse')
     this.log = log
+    this.store = `--password-store=${keyring ? 'gnome-libsecret' : 'basic'}`
     mkdirSync(join(home, 'tmp'), { recursive: true, mode: 0o700 })
     this.env = {
       ...plainEnv(),
@@ -49,10 +51,11 @@ export class Desktop {
       MOUSSE_ARTIFACT_ROOT: join(this.data, 'artifacts'),
       MOUSSE_DISABLE_UPDATES: '1',
       // The app must find no desktop session of the person's.
-      DBUS_SESSION_BUS_ADDRESS: 'disabled:',
+      DBUS_SESSION_BUS_ADDRESS: keyring?.address ?? 'disabled:',
+      ...(!keyring && { GROUPS_BENCH_NO_KEYRING: '1' }),
       ...(managed && {
         MOUSSE_NET_HELPER: managed.helper,
-        // There is no keystore without a desktop session: the helper's key is a file in the run's folder.
+        // The helper's key is a file in the run's folder: its keystore is not what is tested here.
         MOUSSE_NET_ENGINE_INSECURE_FILE_KEY: '1',
         MOUSSE_NET_QUIC: '0'
       })
@@ -85,7 +88,7 @@ export class Desktop {
     // Without an address of its own the app would go to the real Mousse Plus.
     if (this.managed && !this.env.MOUSSE_NET_PLUS_URL) throw new Failed('the desktop app was not told of the Plus stand-in')
     let said = ''
-    this.service = own(electron, [join(this.root, ENTRY), '--cli', '--ozone-platform=headless', ...(this.managed ? ['--password-store=basic'] : []), 'service', 'run', '--home', this.data], { cwd: this.root, env: { ...this.env, MOUSSE_CLI: '1' }, log: (text) => ((said += text), this.log(text)) })
+    this.service = own(electron, [join(this.root, ENTRY), '--cli', '--ozone-platform=headless', this.store, 'service', 'run', '--home', this.data], { cwd: this.root, env: { ...this.env, MOUSSE_CLI: '1' }, log: (text) => ((said += text), this.log(text)) })
     await until('the desktop service starts', 45_000, () => {
       if (said.includes('MMS running')) return true
       if (!this.service.running()) throw new Failed('the desktop service ended while starting')
@@ -106,7 +109,7 @@ export class Desktop {
     await this.startService()
     this.waiting = new Map()
     this.next = 0
-    this.app = own(electron, [join(this.root, ENTRY), '--ozone-platform=headless', '--ozone-override-screen-size=1280,860', '--password-store=basic'], {
+    this.app = own(electron, [join(this.root, ENTRY), '--ozone-platform=headless', '--ozone-override-screen-size=1280,860', this.store], {
       cwd: this.root,
       // The app's own switch for a service that somebody else runs: it connects to that one and never starts another.
       env: { ...this.env, MOUSSE_DEV_MANAGED_DAEMON: '1' },

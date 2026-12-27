@@ -77,6 +77,32 @@
   flex: none;
   margin-left: auto;
 }
+.group-unsent {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.group-unsent li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+}
+.group-unsent li + li {
+  border-top: 1px solid var(--ui-line);
+}
+.group-unsent li > div {
+  flex: 1;
+  min-width: 0;
+}
+.group-unsent small {
+  color: var(--text-secondary);
+}
+.group-unsent p {
+  margin: 2px 0 0;
+  max-height: 120px;
+  overflow: auto;
+}
 .group-pending-actions {
   display: flex;
   gap: 8px;
@@ -594,7 +620,8 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   margin: 0;
   color: var(--text-secondary);
 }
-.group-transcript .group-message-text {
+.group-transcript .group-message-text,
+.group-unsent .group-message-text {
   white-space: pre-wrap;
   user-select: text;
   -webkit-user-select: text;

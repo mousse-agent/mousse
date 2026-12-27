@@ -6,6 +6,8 @@ import {
   type GroupSummary,
   type GroupCapability,
   type GroupMethod,
+  type GroupPage,
+  type GroupReceipt,
   type GroupNotLive, type GroupWatchEvent,
   type GroupWatchInput,
   type GroupWatchReply
@@ -13,6 +15,7 @@ import {
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
+import type { UnsentMessages } from './unsentMessages'
 import { chatMethods, methods, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
@@ -49,7 +52,8 @@ const forwarded: readonly GroupCapability[] = [
   ...methods,
   GROUP_WATCH,
   'groups.messages.meta',
-  'groups.messages.sent'
+  'groups.messages.sent',
+  'groups.send.recoverable'
 ]
 
 function failure(code = 'unavailable') {
@@ -774,6 +778,8 @@ export class GroupService {
       validReply(method, input, value, allowEnrolledHandle)
     try {
       const result = await this.passing(session, method, input, requireChat, valid, guard)
+      // The server has it, whoever still waits for this answer.
+      this.settle(method, result)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       if (method === 'groups.list' && result && typeof result === 'object' && 'groups' in result) {
         const page = result as GroupCalls['groups.list'][1]
@@ -932,8 +938,9 @@ export class GroupService {
     return !this.away.has(connection)
   }
 
-  /** A window closed: it leaves every watch. */
+  /** A window closed: it leaves every watch, and another window goes on with what it had not sent yet. */
   forget(connection: string) {
+    if (this.unsent?.release(connection)) this.relist()
     this.away.delete(connection)
     for (const [groupId, watch] of [...this.watches]) if (watch.windows.delete(connection)) this.release(groupId, watch)
   }
@@ -1292,6 +1299,37 @@ export class GroupService {
         // Only the fixed code leaves this process; events stay here.
         throw failure(error.code)
       }
+    }
+  }
+
+  /** The messages written here that no server confirmed yet. */
+  unsent?: UnsentMessages
+
+  /**
+   * Sends a message this window has (`UnsentMessages.list`), exactly as it was saved. The window listed the Groups
+   * itself before, for this account and since Mousse started: access and enrollment can have changed since it was written.
+   */
+  async sendUnsent(id: string, window: string, signal?: AbortSignal): Promise<GroupReceipt> {
+    const { unsent } = this
+    if (this.disposed || !unsent) throw failure()
+    const input = unsent.request(id, window)
+    if (!signal || this.listedIn.get(signal) !== this.era) throw failure()
+    try {
+      return await this.call('groups.send', input, signal, true, { still: () => unsent.still(id, window) })
+    } catch (error) {
+      unsent.answered(id, (error as { code?: string } | null)?.code)
+      throw error
+    }
+  }
+
+  /** A receipt, or a message the client matched to its send, ends the wait of the message kept here. Nothing else does. */
+  private settle(method: GroupMethod, result: unknown) {
+    if (method === 'groups.send') {
+      const { groupId, channelId, clientMessageId } = result as GroupReceipt
+      this.unsent?.confirmed(groupId, channelId, clientMessageId)
+    } else if (method === 'groups.open' || method === 'groups.history') {
+      const { groupId, channelId, messages } = result as GroupPage
+      for (const { clientMessageId } of messages) if (clientMessageId) this.unsent?.confirmed(groupId, channelId, clientMessageId)
     }
   }
 

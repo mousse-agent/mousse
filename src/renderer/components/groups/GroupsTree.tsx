@@ -7,6 +7,7 @@ import { openPendingGroup, standsFor, useGroupCreations } from '../../stores/gro
 import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { GroupDeparture } from './GroupDeparture'
+import { UnsentGroupMessages } from './UnsentGroupMessages'
 import '../../styles/groups.css'
 
 const NOT_LIVE = "No live updates until this Group's server is updated"
@@ -59,7 +60,8 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
     edits,
     requests,
     approvals,
-    loadRequests
+    loadRequests,
+    chat
   } = useGroupsStore()
   const pending = useGroupCreations((s) => s.items)
   const shownPending = useGroupCreations((s) => s.shown)
@@ -245,6 +247,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
           </section>
         )
       })}
+      {chat && !filtering && <UnsentGroupMessages chat={chat} />}
       {listAlert && (
         <p role={groups.length ? 'status' : 'alert'}>
           {listAlert}{' '}

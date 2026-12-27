@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ALWAYS, needSpace, preparedBuilds, revision, root, withBuilds } from './builds.mjs'
 import { Desktop } from './desktop.mjs'
+import { Keyring, needKeyring } from './keyring.mjs'
 import { Failed, Missing, plainEnv, run as call } from './lib.mjs'
 import { ManagedServer } from './managed.mjs'
 import { findSdk, Phone } from './phone.mjs'
@@ -24,6 +25,7 @@ const LONGEST = 12 * 60_000
 async function prerequisites({ avd, managed }) {
   const builds = preparedBuilds(managed ? [...ALWAYS, 'managed'] : ALWAYS)
   const sdk = findSdk()
+  needKeyring()
   for (const file of ['/dev/kvm', '/usr/bin/openssl', '/usr/bin/setpriv']) if (!existsSync(file)) throw new Missing(`${file} was not found`)
   // For the run's folder, and for the emulator's throwaway layer beside its AVD.
   for (const [path, gigabytes] of [[tmpdir(), 8], [homedir(), 20], [root, 20]]) needSpace(path, gigabytes)
@@ -102,10 +104,11 @@ async function bench({ fault, avd, managed, sends }) {
   // Everything the run starts, by what it is. The setup adds the devices that have no app.
   const up = { plus: managed ? new Plus({ people: ['Mina', 'Jo'] }) : undefined }
   up.server = new (managed ? ManagedServer : Server)({ binary: needs.server, folder: place('server'), log: logTo('server') })
-  up.desktop = new Desktop({ home: place('desktop'), log: logTo('desktop'), managed: managed && { client: needs.client, helper: needs.helper } })
+  up.keyring = new Keyring({ home: place('keyring'), log: logTo('keyring') })
+  up.desktop = new Desktop({ home: place('desktop'), log: logTo('desktop'), keyring: up.keyring, managed: managed && { client: needs.client, helper: needs.helper } })
   up.phone = new Phone({ sdk: needs.sdk, avd: needs.avd, run: id, home: place('phone'), log: logTo('emulator') })
   if (sends) up.ways = { desktop: new Relay({ device: 'desktop app', server: up.server }), jo: new Relay({ device: managed ? "Jo's native client" : 'phone app', server: up.server }) }
-  const { server, desktop, phone, plus, ways } = up
+  const { server, desktop, keyring, phone, plus, ways } = up
   let pictures = 0
   const picture = async (name, of = ['desktop', 'phone']) => {
     const file = (from) => join(out, `${pictures}-${name}-${from}.png`)
@@ -115,6 +118,7 @@ async function bench({ fault, avd, managed, sends }) {
   }
 
   async function whole() {
+    await step('The desktop gets a system keyring of its own', 'bench', () => keyring.start())
     const { group, groups, jo, devices } = await (managed ? managedGroup : privateGroup)({ up, step, needs, place, fault, connections: report.connections, started: () => (report.android.version = phone.android) })
     const record = () => readRecord(server.data, group.group, group.general)
     const shared = { server, desktop, jo, tablet: up.tablet, run: id, fault, step, picture }
@@ -138,7 +142,7 @@ async function bench({ fault, avd, managed, sends }) {
     cleanUp: {
       'the second device': () => up.tablet?.stop(),
       "Jo's native client": () => up.jo?.closeApp(),
-      'the desktop app': () => desktop.stop(),
+      'the desktop app and its keyring': () => desktop.stop().finally(() => keyring.stop()),
       'the emulator': () => phone.stop(),
       'the server': () => server.stop(),
       ...Object.fromEntries(Object.values(ways ?? {}).map((way) => [`the relay of the ${way.device}`, () => way.stop()])),

@@ -1571,6 +1571,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         set({ listError: null })
         void get().open(own.groupId)
       }
+      // Rows that this list lacks may stay on screen. What waits to be sent goes by the list alone.
+      get().chat?.relisted(rows)
       return true
     },
     toggle(id) {

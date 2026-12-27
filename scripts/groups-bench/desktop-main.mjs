@@ -14,9 +14,9 @@ for (const name of ['showErrorBox', 'showMessageBox', 'showMessageBoxSync'])
     console.error('native dialog:', name, JSON.stringify(args.filter((arg) => typeof arg === 'string' || arg?.message)))
     return name === 'showMessageBox' ? Promise.resolve({ response: 0, checkboxChecked: false }) : 0
   }
-// The app keeps its networking keys through the system's keyring, and a run has none. This is Electron's own way to do
-// without one: these made-up keys lie in the run's folder.
-if (process.env.MOUSSE_NET_HELPER) safeStorage.setUsePlainTextEncryption(true)
+// The app keeps its networking keys through the system's keyring. This is Electron's own way to do without one: these
+// made-up keys then lie in the run's folder.
+if (process.env.MOUSSE_NET_HELPER && process.env.GROUPS_BENCH_NO_KEYRING) safeStorage.setUsePlainTextEncryption(true)
 app.disableHardwareAcceleration()
 app.commandLine.appendSwitch('disable-gpu')
 app.commandLine.appendSwitch('force-prefers-reduced-motion')

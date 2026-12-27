@@ -147,7 +147,7 @@ export class Plus {
   linkPoll(envelope) {
     const link = (record) => this.links.get(record.get(2).toString('hex'))
     const { endpoint } = link(this.proven(envelope, 'mousse-plus-link-v1', (record) => link(record)?.key))
-    return endpoint ? map({ 1: 1, 2: endpoint.id }) : map({ 1: 0 })
+    return endpoint ? map({ 1: 1, 2: endpoint.id, 3: `${endpoint.account.name.toLowerCase()}@example.invalid` }) : map({ 1: 0 })
   }
 
   token(envelope) {
