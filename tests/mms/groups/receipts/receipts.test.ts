@@ -5,7 +5,11 @@ import {
   type ReceiptStore,
   type VerifiedOwnerReceipt
 } from '../../../../src/mms/groups/receipts'
-import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
+import { DomainHandlerRegistry, DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
+import { GroupService } from '../../../../src/mms/groups/GroupService'
+import { LargeReplies } from '../../../../src/mms/groups/largeReplies'
+import { registerPermissions } from '../../../../src/mms/groups/registerPermissions'
+import { CHAT_CAPABILITY } from '../../../../src/shared/chats'
 
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const groupId = hex(1)
@@ -47,6 +51,33 @@ function setup(viewer = 'sam', rows = [entry(1)]) {
   const list = receiptHandlers('profile', store)['groups.receipts.list']
   return { access, rows, current, records, store, list }
 }
+
+it('returns the minimized page through local dispatch and drops it when the window changes profile', async () => {
+  const { store, records } = setup()
+  const domains = new DomainHandlerRegistry()
+  const service = new GroupService('profile', '', vi.fn(), () => undefined, () => true, () => true)
+  const method = 'groups.receipts.list'
+  registerPermissions(domains, async () => service, new LargeReplies(), {
+    methods: [method],
+    async available() { return [method] },
+    async resolve(profile, group) { return group === groupId ? receiptHandlers(profile, store) : {} },
+    subscribe: () => () => {}
+  })
+  const binding = { profileId: 'profile', epoch: 1 }
+  const dispatch = (clientType: 'gui' | 'cli') => domains.dispatch({
+    get mms(): never { throw new Error('The test must not access a live profile') },
+    globalSequence: () => 1,
+    connection: { id: 'window', clientType, binding, capabilities: new Set([CHAT_CAPABILITY]) }
+  }, method, query)
+  await expect(dispatch('cli')).rejects.toMatchObject({ code: 'access_denied' })
+  expect(records).not.toHaveBeenCalled()
+  await expect(dispatch('gui')).resolves.toMatchObject({ receipts: [{ askerId, result: 'read' }] })
+  records.mockImplementationOnce(async () => {
+    binding.epoch++
+    return [entry(1)]
+  })
+  await expect(dispatch('gui')).rejects.toMatchObject({ code: 'unavailable' })
+})
 
 it('projects only the display fields, preserving the bot chain without passing through private identifiers', async () => {
   const row = entry(8)
