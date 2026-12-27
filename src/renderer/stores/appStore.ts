@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { WarmStartView } from '../../shared/warmStart'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
 import type { ExpiryPreset } from '../../shared/threadExpiry'
+import type { ModelOverride } from '../../shared/providerInstances'
 import type { RunSettings } from '../../shared/settings'
 import type { ComposerWorkspace } from '../lib/newThread'
 import { createJSONStorage, persist } from 'zustand/middleware'
@@ -220,7 +221,6 @@ function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads'
   const target = s.threads.find((thread) => thread.id === id)
   return {
     activeThreadId: id,
-    promotedComposerDraft: null,
     openingThreadId: null,
     // The cue stays with the thread it was shown for (a held one shown while its view is still coming).
     ...(s.openingCueThreadId !== null && s.openingCueThreadId !== id ? { openingCueThreadId: null } : {}),
@@ -234,11 +234,26 @@ function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads'
   }
 }
 
-function moveComposerDraftEntry<T>(entries: Record<string, T>, from: string, to: string): Record<string, T> {
+/** A new chat's draft given another key: made into a thread, or kept aside while a new chat for another place shows. */
+export interface ComposerDraftMove {
+  from: string
+  to: string
+}
+
+function moveComposerDraftEntry<T>(entries: Record<string, T>, { from, to }: ComposerDraftMove): Record<string, T> {
   if (!(from in entries)) return entries
   const next = { ...entries, [to]: entries[from] }
   delete next[from]
   return next
+}
+
+function movedComposerDrafts(s: Pick<AppState, 'composerDrafts' | 'composerReferences' | 'composerWorkspaceDrafts'>, moves: readonly ComposerDraftMove[]) {
+  return {
+    composerDraftMoves: moves,
+    composerDrafts: moves.reduce(moveComposerDraftEntry, s.composerDrafts),
+    composerReferences: moves.reduce(moveComposerDraftEntry, s.composerReferences),
+    composerWorkspaceDrafts: moves.reduce(moveComposerDraftEntry, s.composerWorkspaceDrafts)
+  }
 }
 
 /**
@@ -632,6 +647,8 @@ export interface AppState {
   privateThreadExpiry: ExpiryPreset | 'never'
   /** Where a new thread in a project with no remembered checkout starts (`runs.newThreadWorktree`). */
   newThreadWorktree: boolean
+  /** The model a Quick chat starts on: the last one used (null: none was). Undefined until settings are read. */
+  lastUsedModel: ModelOverride | null | undefined
   /** The new-chat defaults from Settings → Runs. */
   setRunDefaults: (runs: Pick<RunSettings, 'privateThreadExpiry' | 'newThreadWorktree'>) => void
   setComposerWorkspaceDraft: (threadId: string | null, workspace?: ComposerWorkspace) => void
@@ -742,9 +759,14 @@ export interface AppState {
   setThreadsSidebarOpen: (open: boolean) => void
   setMainAreaOpen: (open: boolean) => void
   openingComposerDraft: { token: symbol; previous: readonly (string | null)[] } | null
-  promotedComposerDraft: string | null
-  showComposerDraft: (token: symbol, workspace: ComposerWorkspace) => void
-  adoptComposerDraft: (token: symbol, id: string) => boolean
+  /** The last drafts given another key, in order; the files attached to them follow (`composerMedia`). */
+  composerDraftMoves: readonly ComposerDraftMove[]
+  /** Counts the presses that opened a new chat: each gives its message box focus. */
+  newChatFocusKey: number
+  /** Shows the blank new chat, once `moves` put another place's draft aside and brought back the one for this place. */
+  showComposerDraft: (token: symbol, workspace: ComposerWorkspace, moves?: readonly ComposerDraftMove[]) => void
+  /** Gives a new chat's draft to its thread, and shows it if the blank new chat shows. `aside`: the key it was kept under. */
+  adoptComposerDraft: (token: symbol, id: string, aside?: string) => boolean
   setActiveThreadId: (id: string | null) => void
   /**
    * Optimistic thread switch in one store update: highlight immediately and restore a
@@ -1585,6 +1607,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   rememberNewThreadPick: (node, pick) => set((state) => ({ newThreadPicks: withNewThreadPick(state.newThreadPicks, node, pick) })),
   privateThreadExpiry: 'never',
   newThreadWorktree: true,
+  lastUsedModel: undefined,
   setRunDefaults: ({ privateThreadExpiry, newThreadWorktree }) => set({ privateThreadExpiry, newThreadWorktree }),
   workspacePending: {},
   setWorkspacePending: (profileId, threadId, pending) => set((state) => {
@@ -1854,23 +1877,33 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     return { stopRequests, turnStates: { ...s.turnStates, [threadId]: request.daemon } }
   }),
   openingComposerDraft: null,
-  promotedComposerDraft: null,
-  showComposerDraft: (token, workspace) => set((s) => ({
-    ...switchPatch(s, null),
-    sidebarMode: 'projects',
-    scheduledOpen: false,
-    usageOpen: false,
-    extensionsOpen: false,
-    openingComposerDraft: {
-      token,
-      previous: s.activeThreadId === null && s.openingThreadId === null && s.openingComposerDraft
-        ? s.openingComposerDraft.previous
-        : [s.activeThreadId, s.openingThreadId]
-    },
-    composerWorkspaceDrafts: { ...s.composerWorkspaceDrafts, __blank__: workspace }
-  })),
-  adoptComposerDraft: (token, id) => {
+  composerDraftMoves: [],
+  newChatFocusKey: 0,
+  showComposerDraft: (token, workspace, moves = []) => set((s) => {
+    const moved = movedComposerDrafts(s, moves)
+    return {
+      ...switchPatch(s, null),
+      ...moved,
+      newChatFocusKey: s.newChatFocusKey + 1,
+      sidebarMode: 'projects',
+      scheduledOpen: false,
+      usageOpen: false,
+      extensionsOpen: false,
+      openingComposerDraft: {
+        token,
+        previous: s.activeThreadId === null && s.openingThreadId === null && s.openingComposerDraft
+          ? s.openingComposerDraft.previous
+          : [s.activeThreadId, s.openingThreadId]
+      },
+      composerWorkspaceDrafts: { ...moved.composerWorkspaceDrafts, __blank__: workspace }
+    }
+  }),
+  adoptComposerDraft: (token, id, aside) => {
     const s = get()
+    if (aside) {
+      set(movedComposerDrafts(s, [{ from: aside, to: id }]))
+      return false
+    }
     if (s.openingComposerDraft?.token !== token) return false
     if (!s.composerWorkspaceDrafts.__blank__) {
       set({ openingComposerDraft: null })
@@ -1880,10 +1913,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set({
       ...(show ? switchPatch(s, id) : {}),
       openingComposerDraft: null,
-      promotedComposerDraft: id,
-      composerDrafts: moveComposerDraftEntry(s.composerDrafts, '__blank__', id),
-      composerReferences: moveComposerDraftEntry(s.composerReferences, '__blank__', id),
-      composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id)
+      ...movedComposerDrafts(s, [{ from: '__blank__', to: id }])
     })
     return show
   },
@@ -2177,7 +2207,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       tasks: [],
       activeThreadId: null,
       openingComposerDraft: null,
-      promotedComposerDraft: null,
+      composerDraftMoves: [],
+      lastUsedModel: undefined,
       projects: [],
       threads: [],
       threadActivity: {},

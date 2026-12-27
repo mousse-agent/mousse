@@ -108,7 +108,7 @@ beforeEach(async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   useAppStore.setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, pendingPromptSends: {}, turnStates: {}, threadActivity: { 'thread-a': 'processing' },
-    activeThreadId: 'thread-a', openingComposerDraft: null, promotedComposerDraft: null,
+    activeThreadId: 'thread-a', openingComposerDraft: null, composerDraftMoves: [],
     composerDrafts: {}, composerWorkspaceDrafts: {}, projects: [], lastNewThreadProjectId: null, sidebarMode: 'projects',
     threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never,
     messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }] as never
@@ -512,6 +512,68 @@ it('lets the person type in New Thread while the service is still making its dra
   await act(async () => { finish(newDraft) })
   expect(composerInput().value).toBe('Draft written before the service replied')
   expect(window.mousse.threads.select).toHaveBeenCalledExactlyOnceWith(newDraft.id)
+})
+
+it('shows New Thread in another project at once, on this computer or another, with its box in use, and keeps the words of the one before', async () => {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { createAndSelectProjectThread, selectThread } = await import('../../src/renderer/lib/threadActions')
+  const project = (id: string, node?: string) => ({ id, name: id, path: `/${id}`, createdAt: '', order: 0, ...(node ? { node } : {}) })
+  useAppStore.setState({ projects: [project('orchard'), project('lighthouse', 'node-b')] as never })
+  await mount()
+  const made: Array<(thread: typeof newDraft) => void> = []
+  // Words typed for another computer also make a chat there (`remoteChatPreparation.ts`), which is not these two.
+  window.mousse.threads.create = vi.fn((_name?: string, _projectId?: string, opts?: { node?: string }) => new Promise((resolve) => { if (!opts?.node) made.push(resolve as never) }))
+  window.mousse.threads.select = vi.fn(async () => undefined)
+  const press = (id: string) => act(async () => { void createAndSelectProjectThread(id) })
+  const shownProject = () => useAppStore.getState().composerWorkspaceDrafts.__blank__?.projectId
+
+  await press('orchard')
+  expect(document.activeElement).toBe(composerInput())
+  await typeDraft('Orchard words')
+  await typeDraft('Orchard words, still being typed')
+  await press('lighthouse')
+  expect(shownProject()).toBe('lighthouse')
+  expect(composerInput().value).toBe('')
+  expect(document.activeElement).toBe(composerInput())
+  await typeDraft('Lighthouse words')
+  // Back to the first: the same chat, whose thread is already being made.
+  await press('orchard')
+  expect(shownProject()).toBe('orchard')
+  expect(composerInput().value).toBe('Orchard words, still being typed')
+  expect(composerInput().selectionStart).toBe(composerInput().value.length)
+  expect(made).toHaveLength(2)
+
+  // Each thread takes its own words. The box of the one on screen stays in use as its thread is made.
+  await act(async () => made[1]!({ ...newDraft, id: 'lighthouse-chat' }))
+  expect(useAppStore.getState().activeThreadId).toBeNull()
+  const box = composerInput()
+  await typeDraft('Orchard words, still being typed now')
+  await act(async () => made[0]!({ ...newDraft, id: 'orchard-chat' }))
+  expect(useAppStore.getState().activeThreadId).toBe('orchard-chat')
+  expect(composerInput()).toBe(box)
+  expect(document.activeElement).toBe(box)
+  expect(box.value).toBe('Orchard words, still being typed now')
+  await act(async () => { await selectThread('lighthouse-chat') })
+  expect(composerInput().value).toBe('Lighthouse words')
+  expect(useAppStore.getState().composerWorkspaceDrafts['lighthouse-chat']).toMatchObject({ projectId: 'lighthouse', node: 'node-b' })
+})
+
+it('brings back the words of a new chat whose thread could not be made while another project showed', async () => {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { createAndSelectProjectThread } = await import('../../src/renderer/lib/threadActions')
+  useAppStore.setState({ projects: ['orchard', 'lighthouse'].map((id) => ({ id, name: id, path: `/${id}`, createdAt: '', order: 0 })) as never })
+  await mount()
+  let fail!: (error: Error) => void
+  window.mousse.threads.create = vi.fn((_name?: string, projectId?: string) => projectId === 'orchard'
+    ? new Promise<never>((_resolve, reject) => { fail = reject })
+    : new Promise<never>(() => undefined))
+  await act(async () => { void createAndSelectProjectThread('orchard') })
+  await typeDraft('Orchard words')
+  await act(async () => { void createAndSelectProjectThread('lighthouse') })
+  await act(async () => { fail(new Error('Service unavailable')) })
+  expect(composerInput().value).toBe('')
+  await act(async () => { void createAndSelectProjectThread('orchard') })
+  expect(composerInput().value).toBe('Orchard words')
 })
 
 it('keeps a late selection echo out of a new draft and leaves a later thread selected', async () => {
