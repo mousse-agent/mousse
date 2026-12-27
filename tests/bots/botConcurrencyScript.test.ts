@@ -26,6 +26,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
+import { DEFAULT_MAX_TURNS, EffectWorker } from '../../src/mms/run/EffectWorker'
 import { callTool, type Mcp } from '../run/appToolVendorFixture'
 
 const cleanup: Array<() => unknown> = []
@@ -168,6 +169,66 @@ describe('scripts/bot-concurrency.mjs', () => {
     expect(report.spans.map((span) => span.usage)).toContain(null)
     expect(report.unavailable.map((entry) => entry.metric)).toContain('usage')
   })
+
+  it.each([['during startup', DEFAULT_MAX_TURNS], ['after startup', 10]] as const)('answers chat with ten jobs %s and drops only the stopped result', async (_, running) => {
+    const titles = Array.from({ length: 10 }, (_, i) => `Entry ${i}`)
+    const release = deferred()
+    // Only the worker's startup clock moves. The run database captures Date.now when it opens.
+    if (running === 10) {
+      const start = EffectWorker.prototype.start
+      const spy = vi.spyOn(EffectWorker.prototype, 'start').mockImplementation(function (this: EffectWorker) {
+        vi.setSystemTime(Date.now() - 61_000)
+        try { start.call(this) } finally { vi.useRealTimers() }
+      })
+      cleanup.push(() => spy.mockRestore())
+    }
+    const live = new Set<number>()
+    let started = false
+    const world = await service(async (prompt, mcp) => {
+      const brief = prompt.match(/Verify entry (\d+)\./)
+      if (brief) {
+        const i = Number(brief[1])
+        live.add(i)
+        await release.reached
+        return `Verified entry ${i}.\n[ASK_COMPLETE]`
+      }
+      if (started) return prompt.includes('What is three plus four?') ? 'Seven.' : '[SILENT]'
+      started = true
+      const saved = await callTool(mcp, 'asks_save', { asks: titles })
+      const { asks } = JSON.parse(saved.text!) as { asks: Array<{ ask: string }> }
+      for (const [i, title] of titles.entries()) {
+        await callTool(mcp, 'thread_create', { kind: 'subagent', ask: asks[i]!.ask, title, brief: `Verify entry ${i}.` })
+      }
+      return '[SILENT]'
+    })
+    const pending = drive(world.client, BOT, [{ id: 'batch', atMs: 0, text: `Check these separately: ${titles.join(', ')}` }], { timeoutMs: 12_000, pollMs: 20, quietMs: 200 })
+    const { client, store } = world
+    let run: Awaited<typeof pending>
+    try {
+      await vi.waitFor(async () => {
+        expect(live.size).toBe(running)
+        expect((await client.request('bots.get', { botId: BOT })).summary.chat).toBeFalsy()
+      }, { timeout: 3000 })
+      await client.request('bots.chat.send', { botId: BOT, clientRequestId: 'arithmetic', text: 'What is three plus four?' })
+      await vi.waitFor(() => {
+        expect(store.get("SELECT id FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND text = 'Seven.'", BOT)).toBeTruthy()
+      }, { timeout: 3000 })
+      const jobs = store.all(`SELECT l.work_id FROM bot_owner_ask_launches l JOIN bot_owner_asks a ON a.ask_id = l.ask_id
+        WHERE l.bot_id = ? ORDER BY a.ordinal`, BOT)
+      expect(jobs).toHaveLength(10)
+      expect(await client.request('bots.work.stop', { botId: BOT, workId: jobs[1]!.work_id })).toMatchObject({ stopped: true })
+    } finally {
+      release.release()
+      run = await pending
+    }
+    const report = measure({ profileDir: client.profileDir, botId: BOT, run, conditions: {}, clean: cleaner({ home: world.home, env: {} }) })
+    expect(report.outcome).toBe('answered')
+    expect(report.concurrency.max).toBe(running + 1)
+    expect(report.messages[0]!.binding.asks).toHaveLength(10)
+    const results = report.replies.filter((row) => row.text.startsWith('Verified entry'))
+    expect(results.map((row) => row.text).sort()).toEqual(titles.flatMap((_, i) => i === 1 ? [] : [`Verified entry ${i}.`]))
+    expect(results.every((row) => row.replyTo === report.messages[0]!.binding.messageId)).toBe(true)
+  }, 30_000)
 
   it('replies to the answer itself, the work report and not its hand-off line, while other messages go at their time', async () => {
     const riversSaved = deferred()

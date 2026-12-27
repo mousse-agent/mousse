@@ -3406,7 +3406,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         !row.trigger.managedAsk || row.trigger.starter === 'unknown' || row.modelOverride || row.trigger.slot) return undefined
     const origin = this.store.activation(row.trigger.from)
     const grant = this.store.activeGrant(row.botId)
-    if (!origin || origin.botId !== row.botId || !this.privateWorkerOrigin(origin) || !grant || grant.digest !== row.grantDigest) return undefined
+    if (!origin || origin.botId !== row.botId || !this.personalOwnerChat(origin) || !grant || grant.digest !== row.grantDigest) return undefined
     const defaults = this.defaultsOff(row.botId)
     const grantId = this.store.get('SELECT grant_id FROM bot_grants WHERE bot_id = ? AND revoked_at IS NULL ORDER BY grant_id DESC LIMIT 1', row.botId)?.grant_id
     return createHash('sha256').update(JSON.stringify([
@@ -4947,7 +4947,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private reviewsFor(row: BotActivationRow): ReviewOffer[] {
     const store = this.host.ownerAskMemory
     if (!store || isGroupTurn(row)) return []
-    if (row.lane === 'chat') return row.provenance === 'owner_message' && !this.ownerBotOf(row) && ownerChatTurn(row)
+    if (row.lane === 'chat') return this.personalOwnerChat(row)
       ? reviewOffers(store, row.botId) : []
     const ask = row.trigger.kind === 'work' && row.trigger.managedAsk
     return ask ? reviewOffers(store, row.botId, { ask, id: row.id }) : []
@@ -9512,7 +9512,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!runs) throw new BotEngineError('bots_unavailable', 'The run engine is not running.')
       const sent = await runs.sendWithStart(
         { kind: 'send', threadId: dispatch.threadId, clientRequestId: dispatch.clientRequestId, source: 'bot', starter: row.trigger.starter, ...dispatch.send },
-        (runId): BotTurnPayload => ({ kind: 'bot', runId, threadId: dispatch.threadId, activationId: row.id, dispatchN: dispatch.n })
+        (runId): BotTurnPayload => ({
+          kind: 'bot', runId, threadId: dispatch.threadId, activationId: row.id, dispatchN: dispatch.n,
+          ...(dispatch.kind === 'start' && this.personalOwnerChat(row) ? { ownerChatAt: row.createdAt } : {})
+        })
       )
       if (sent.status !== 'accepted') throw new BotEngineError('bot_dispatch_refused', `The bot's run was refused (${sent.reason}).`)
       this.store.setDispatchRun(row.id, dispatch.n, sent.runId)
@@ -15649,10 +15652,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   private canChooseWorker(row: BotActivationRow): boolean {
-    return this.host.workerPilot === row.botId && this.privateWorkerOrigin(row)
+    return this.host.workerPilot === row.botId && this.personalOwnerChat(row)
   }
 
-  private privateWorkerOrigin(row: BotActivationRow): boolean {
+  private personalOwnerChat(row: BotActivationRow): boolean {
     return row.lane === 'chat' && row.provenance === 'owner_message'
       && ownerChatTurn(row) && !isGroupTurn(row) && !this.ownerBotOf(row)
   }
