@@ -674,3 +674,30 @@
   color: var(--text-primary);
   white-space: pre-wrap;
 }
+/* One narrow column: the words first, then what to do about them. */
+.group-private .composer-notice[data-wrap] {
+  flex-wrap: wrap;
+}
+.group-private .composer-notice[data-wrap] .composer-notice-text {
+  flex: 1 1 calc(100% - 32px);
+}
+.group-private .composer-notice[data-wrap] .composer-notice-text + button {
+  margin-left: auto;
+}
+.group-approval-files span {
+  flex: 0 1 auto;
+}
+.group-approval-files li {
+  flex-wrap: wrap;
+}
+/* The line takes a second row before it pushes the buttons out. Who can read is never cut. */
+.group-workspace .chat-conversation-header > div:not(.group-header-actions) {
+  flex: 1;
+  min-width: 0;
+}
+.group-workspace .group-header-actions {
+  flex: none;
+}
+.group-subtitle .group-audience > span {
+  white-space: normal;
+}
