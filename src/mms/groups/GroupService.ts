@@ -1037,14 +1037,19 @@ export class GroupService {
     if (value.ev === 'groups.wake') {
       if (session !== this.session || this.disposed) return true
       const era = this.era
+      const generation = this.linkGeneration?.()
+      const current = () => this.era === era && this.session === session && !session.over &&
+        !this.disposed && generation === this.linkGeneration?.()
       return this.delegationWakes.accept(value, async (wakeId, signal) => {
-        const still = () => !signal.aborted && this.era === era && this.session === session && !session.over && !this.disposed
+        const still = () => !signal.aborted && current()
+        if (!still()) throw failure()
+        for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
         if (!still()) throw failure()
         const reply = await session.call('groups.wake.take', { wakeId }, true,
           (v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v), { still })
         if (!still() || reply.events.length) throw failure()
         return reply.result
-      })
+      }, current)
     }
     if (session === this.session && typeof value.groupId === 'string' &&
         (value.reason === 'permissions' || value.reason === 'revision' || value.reason === 'ended'))

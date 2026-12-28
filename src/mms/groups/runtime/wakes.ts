@@ -6,6 +6,7 @@ type Wake = { groupId: string; requestId: string }
 type Binding = {
   ports: AbilityPorts
   open(value: unknown, signal: AbortSignal): Promise<Verified>
+  close?(): Promise<void>
 }
 type Resolve = (wake: Wake, signal: AbortSignal) => Promise<Binding | undefined>
 
@@ -33,7 +34,8 @@ export class DelegationWakes {
     }
   }
 
-  accept(frame: Record<string, unknown>, take: (id: string, signal: AbortSignal) => Promise<unknown>) {
+  accept(frame: Record<string, unknown>, take: (id: string, signal: AbortSignal) => Promise<unknown>,
+    current: () => boolean) {
     const { groupId, requestId, wakeId } = frame
     const token = /^[A-Za-z0-9_:.-]{1,128}$/
     if (frame.ev !== 'groups.wake' || Object.keys(frame).length !== 4 ||
@@ -44,11 +46,16 @@ export class DelegationWakes {
     if (!resolve || this.active.has(wakeId)) return true
     const stop = new AbortController()
     this.active.set(wakeId, { groupId, stop })
+    let acquired: Binding | undefined
     const run = async () => {
-      if (stop.signal.aborted) return
+      if (stop.signal.aborted || !current()) return
       const binding = await resolve({ groupId, requestId }, stop.signal)
-      if (!binding || stop.signal.aborted) return
-      const { ports } = binding
+      acquired = binding
+      if (!binding || stop.signal.aborted || !current()) return
+      const ports: AbilityPorts = {
+        ...binding.ports,
+        active: (profile, group) => !stop.signal.aborted && current() && binding.ports.active(profile, group)
+      }
       if (ports.profileId !== this.profileId || ports.groupId !== groupId) return
       let used = false
       await dispatchDelegation(ports, {
@@ -63,11 +70,15 @@ export class DelegationWakes {
       }, requestId, stop.signal)
     }
     // Do not re-enter the native pipe while it is still parsing an event batch.
-    void Promise.resolve().then(run).catch(() => {
-      // Only the verified journal can resolve an uncertain action. Never replay it here.
-    }).finally(() => {
-      this.active.delete(wakeId)
+    void Promise.resolve().then(run).finally(async () => {
       stop.abort()
+      try {
+        await acquired?.close?.()
+      } finally {
+        this.active.delete(wakeId)
+      }
+    }).catch(() => {
+      // Only the verified journal can resolve an uncertain action. Never replay it here.
     })
     return true
   }
