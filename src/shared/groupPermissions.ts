@@ -131,6 +131,15 @@ export type GroupRoles = Group & { version: number; roles: GroupRole[]; canEdit:
 
 /** Who may use one ability. No one listed means only the owner (or, for a Group bot, nobody yet). */
 export type RightHolder = { kind: 'everyone' } | { kind: 'role'; roleId: string } | { kind: 'person'; memberId: string }
+/** Owner-local resource identity includes the isolated installation. A saved
+ * selection remains visible when its tool becomes unavailable. */
+export type AbilityResource = {
+  id: string
+  name: string
+  on: boolean
+  /** Owner only. The digest binds the live configuration and both tool schemas. */
+  tool?: { name: string; account?: string; digest: string; changed?: true }
+}
 export type AbilityRight = {
   abilityId: string
   /** What it is called and what comes out, from Mousse's own catalogue. */
@@ -140,7 +149,9 @@ export type AbilityRight = {
   version: number
   to: RightHolder[]
   /** What it covers, such as calendars or folders: those chosen, of those there are. */
-  scope?: { id: string; name: string; on: boolean }[]
+  scope?: AbilityResource[]
+  /** Fixed labels from Mousse's catalogue, never supplied by a tool. */
+  fields?: { input: string[]; output: string[] }
   /** For `act`: it may run without a yes when only the asker's own words shaped it. */
   alone?: boolean
   /** Its tool changed: nobody can use it until its owner looked at it. */
@@ -177,7 +188,15 @@ export type BotRightsChange = Group & {
   botId: string
   about: string
   skills: string[]
-  abilities: { abilityId: string; version: number; to: RightHolder[]; scope?: string[]; alone?: boolean }[]
+  abilities: {
+    abilityId: string
+    version: number
+    to: RightHolder[]
+    scope?: string[]
+    /** Owner-local calendar approvals, one per selected resource. */
+    tools?: { id: string; digest: string }[]
+    alone?: boolean
+  }[]
   privateAnswers?: RightHolder[]
 }
 /** One of this person's own bots, and whether it can join. */
