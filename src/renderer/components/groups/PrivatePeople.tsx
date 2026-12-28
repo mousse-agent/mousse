@@ -14,14 +14,14 @@ export function PrivatePeople({ view: { group, channel }, to, mentioned, there, 
   to: PrivateWith
   /** Bots named in the words: in it as long as they are. */
   mentioned: string[]
-  /** Already in it. */
+  /** Already in it. Its bots were chosen when it began and stay the same: only people are offered then. */
   there?: PrivateWith
   disabled: boolean
   open?: boolean
   onChange(to: PrivateWith): void
 }) {
   const out = new Set([...(there?.memberIds ?? []), ...(there?.botIds ?? []), ...mentioned, group.myMemberId])
-  const bots = group.bots.filter((b) => !b.inactive && channel.botIds.includes(b.botId) && !out.has(b.botId))
+  const bots = there ? [] : group.bots.filter((b) => !b.inactive && channel.botIds.includes(b.botId) && !out.has(b.botId))
   const people = group.members.filter((m) => !out.has(m.memberId))
   const marks = sameNames([...bots.map((b) => ({ id: b.botId, name: b.name })), ...people.map((m) => ({ id: m.memberId, name: m.name }))])
   // A role adds the people who are in it now, each by name: who joins it later does not come in.
@@ -61,5 +61,5 @@ export function PrivatePeople({ view: { group, channel }, to, mentioned, there, 
     const kind = bots.some((b) => b.botId === id) ? 'botIds' : 'memberIds'
     onChange({ ...to, [kind]: to[kind].includes(id) ? to[kind].filter((one) => one !== id) : [...to[kind], id] })
   }
-  return <ChipPicker items={items} chosen={[...to.botIds, ...to.memberIds, ...whole]} onToggle={toggle} disabled={disabled} label="Add a bot or a person" open={open} />
+  return <ChipPicker items={items} chosen={[...to.botIds, ...to.memberIds, ...whole]} onToggle={toggle} disabled={disabled} label={there ? 'Add a person' : 'Add a bot or a person'} open={open} />
 }

@@ -396,9 +396,13 @@ it('starts a private conversation and adds somebody to it with what the first se
   await settle()
   await until(() => expect(aside()).toContain('can read this'))
   await press('Add people to this conversation')
-  // Kim is in it now, and can't be chosen again.
+  // Its bots stay as they are, so none is offered. Kim is in it now, and can't be chosen again.
   await until(() => expect(document.body.querySelector('[role="checkbox"][aria-label="Leo"]')).toBeTruthy())
   expect(document.body.querySelector('[role="checkbox"][aria-label="Kim"]')).toBeNull()
+  const names = [...document.body.querySelectorAll('[role="checkbox"]')].map((box) => box.getAttribute('aria-label'))
+  const { bots } = useGroupsStore.getState().view!.group
+  expect(bots.length).toBeGreaterThan(1)
+  for (const bot of bots) expect(names).not.toContain(bot.name)
   onlyOffered()
 })
 
