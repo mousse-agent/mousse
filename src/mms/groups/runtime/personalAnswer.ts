@@ -30,7 +30,7 @@ function distinct(values: unknown, key: (item: unknown) => string | undefined): 
 }
 
 function grantKey(g: unknown) {
-  if (!fields(g, ['ability', 'abilityVersion', 'scope', 'to', 'groupOwner', 'agreed', 'alone'], ['tools']) ||
+  if (!fields(g, ['ability', 'abilityVersion', 'scope', 'to', 'groupOwner', 'agreed', 'alone'], ['tools', 'off']) ||
       g.abilityVersion !== 1 || !id(g.groupOwner) || typeof g.alone !== 'boolean' ||
       (g.alone && g.ability !== 'create_event')) return
   const roles = new Set<string>()
@@ -48,10 +48,11 @@ function grantKey(g: unknown) {
   })) return
   if (!Array.isArray(g.scope) || !distinct(g.scope, item => hash(item) ? item : undefined)) return
   if (g.ability === 'answer' || g.ability === 'private_answers')
-    return !g.scope.length && !('tools' in g) ? g.ability : undefined
+    return !g.scope.length && !('tools' in g) && !('off' in g) ? g.ability : undefined
   if (g.ability !== 'free_busy' && g.ability !== 'create_event') return
   const scope = new Set(g.scope)
-  if (!('tools' in g)) return scope.size ? undefined : g.ability
+  if ('off' in g && !distinct(g.off, item => hash(item) && scope.has(item) ? item : undefined)) return
+  if (!('tools' in g)) return !scope.size && Array.isArray(g.to) && !g.to.length ? g.ability : undefined
   if (!distinct(g.tools, tool => {
     if (fields(tool, ['id', 'digest']) && hash(tool.id) && hash(tool.digest) && scope.delete(tool.id)) return tool.id
   }) || scope.size) return
@@ -65,11 +66,15 @@ export function validRunner(value: unknown): value is Runner {
       !id(value.channelId) || !token(value.mousseBotId) || !token(value.opId)) return false
   const a = value.admission
   return fields(a, ['owner', 'name', 'about', 'skills', 'grants']) && id(a.owner) &&
-    words(a.name) && !!a.name.trim() && !/\p{Cc}/u.test(a.name) && [...a.name].length <= 120 &&
+    words(a.name) && !!a.name.trim() && !/\p{Cc}/u.test(a.name) && [...a.name].length <= 64 &&
     words(a.about) && a.about.length <= 2000 && distinct(a.skills, skill => {
-      if (fields(skill, ['id', 'text']) && token(skill.id) && words(skill.text) && skill.text.trim()) return skill.id
+      if (fields(skill, ['id', 'text'], ['on']) && (!('on' in skill) || skill.on === false) &&
+          token(skill.id) && words(skill.text) && skill.text.trim()) return skill.id
     }) && distinct(a.grants, grantKey)
 }
+
+// The sealed record omits true and retains unticked skills with their old text.
+const enabled = (skill: { id: string; on?: boolean }) => skill.on !== false
 
 /** The local binding identifies the bot. Only the current sealed choices
  * supply the words and joins used for an answer. */
@@ -102,15 +107,18 @@ export async function personalAnswer(binding: PersonalBinding, asker: string,
       current.rolesVersion !== snapshot.rolesVersion || !current.enabled.includes('answer') ||
       !port.chat.list().bots.some(b => b.id === mousseBotId) ||
       rights.skills.length !== admission.skills.length || rights.abilities.filter(a => a.abilityId === 'answer').length !== 1 ||
-      !admission.skills.every(s => rights.skills.some(r => r.on && r.id === s.id) &&
-        current.skills.some(r => r.id === s.id && r.text === s.text))) return
+      !admission.skills.every(s => rights.skills.some(r => r.on === enabled(s) && r.id === s.id) &&
+        (!enabled(s) || current.skills.some(r => r.id === s.id && r.text === s.text)))) return
   const grant = admission.grants.find(g => g.ability === 'answer')
   const answer = rights.abilities.find(a => a.abilityId === 'answer')
   const member = current.members.find(m => m.memberId === asker)
   if (!grant || grant.abilityVersion !== 1 || !answer || answer.version !== 1 || answer.paused ||
       answer.kind !== 'answer' || !member || member.guest || grant.groupOwner !== current.groupOwner ||
       rights.groupOwner !== current.groupOwner) return
-  const allowed = grant.to.some(holder => answer.to.some(h => {
+  // Native may_answer includes the bot owner independently of the chosen
+  // additional holders. The caller also requires a live allowed row on each read.
+  const own = asker === memberId && member.stay === admission.owner
+  const allowed = own || grant.to.some(holder => answer.to.some(h => {
     if (holder === 'everyone') return h.kind === 'everyone'
     if ('person' in holder) return h.kind === 'person' && h.memberId === asker && holder.person === asker && holder.stay === member.stay
     return h.kind === 'role' && h.roleId === holder.role && grant.agreed?.some(j =>
@@ -122,5 +130,5 @@ export async function personalAnswer(binding: PersonalBinding, asker: string,
   // signed version and exact sealed choices once more before returning text.
   const latest = await live.runner(botId, signal)
   if (!currentOwner() || !latest || digest(latest) !== pin) return
-  return { pin, instructions: [admission.about, ...admission.skills.map(s => s.text)].join('\n') }
+  return { pin, instructions: [admission.about, ...admission.skills.filter(enabled).map(s => s.text)].join('\n') }
 }

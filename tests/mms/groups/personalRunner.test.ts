@@ -23,8 +23,11 @@ const runner = {
 it('accepts the sealed answer alongside private and scoped choices, without granting them to the answer', () => {
   const id = '7'.repeat(64)
   const grants = [grant, { ...grant, ability: 'private_answers' },
-    { ...grant, ability: 'free_busy', scope: [id], tools: [{ id, digest: '8'.repeat(64) }] }]
+    { ...grant, ability: 'free_busy', scope: [id], tools: [{ id, digest: '8'.repeat(64) }], off: [id] },
+    { ...grant, ability: 'create_event', to: [], agreed: [], tools: [] }]
   expect(validRunner({ ...runner, admission: { ...runner.admission, grants } })).toBe(true)
+  expect(validRunner({ ...runner, admission: { ...runner.admission,
+    grants: [{ ...grants[2], off: ['9'.repeat(64)] }] } })).toBe(false)
 })
 
 it.each([
@@ -34,13 +37,14 @@ it.each([
   ['private instructions', { ...runner, admission: { ...runner.admission, instructions: 'private' } }],
   ['extra skill data', { ...runner, admission: { ...runner.admission, skills: [{ ...skill, path: 'other' }] } }],
   ['duplicate skill', { ...runner, admission: { ...runner.admission, skills: [skill, skill] } }],
+  ['invalid toggle', { ...runner, admission: { ...runner.admission, skills: [{ ...skill, on: 0 }] } }],
   ['ambiguous grant', { ...runner, admission: { ...runner.admission, grants: [grant, grant] } }]
 ])('refuses runner data with %s', (_, value) => {
   expect(validRunner(value)).toBe(false)
 })
 
 it.each([
-  { abilityVersion: 2 }, { alone: true }, { tools: [] }, { to: [{ role, person: asker }] },
+  { abilityVersion: 2 }, { alone: true }, { tools: [] }, { off: [] }, { to: [{ role, person: asker }] },
   { to: [{ person: asker }] }, { agreed: [{ ...join, role: memberId }] }, { agreed: [{ ...join, joinId: 'old' }] },
   { agreed: [join, { ...join, joinId: '9'.repeat(64) }] }
 ])('refuses malformed answer consent %j', patch => {
@@ -48,14 +52,14 @@ it.each([
   expect(validRunner({ ...runner, admission })).toBe(false)
 })
 
-async function fixture() {
+async function fixture(own = false) {
   const signal = new AbortController().signal
   const identity = { profileId: '2'.repeat(32), ownerId: '3'.repeat(64), epoch: '4'.repeat(64),
     groupId, actor: { memberId, stay: memberId } }
   const node = newId('node') as NodeId
   const device = { device: 'phone', computer: 'desktop', pairing: 'pair', period: '5'.repeat(32) }
   const resumed: PersonalBinding[] = []
-  const state = { expired: false, joinId: join.joinId, version: 2, reads: 0, change: () => {} }
+  const state = { expired: false, joinId: join.joinId, version: 2, reads: 0, change: () => {}, retiredOn: false }
   const live = await livePersonal({
     profileId: 'p', groupId, lifetime: signal, current: () => true,
     methods: [...admissionOps, ...phoneOps, 'groups.rights.read'],
@@ -69,19 +73,26 @@ async function fixture() {
           members: [memberId, asker].map(stay => ({ memberId: stay, stay })),
           rolesVersion: 7, roles: [{ id: role, joins: [{ ...join, joinId: state.joinId }] }], joined: ['local']
         }
-        case 'groups.rights.read':
+        case 'groups.rights.read': {
           if (input.includeRunner === true) {
             state.reads++
             state.change()
           }
+          const edited = state.version > 2
+          const sealed = own ? { ...runner, admission: { ...runner.admission,
+            skills: [skill, { id: 'retired', text: 'Never include this', on: false }],
+            grants: [{ ...grant, agreed: [], to: edited ? [{ person: asker, stay: asker }] : [] }]
+          } } : runner
+          const to = own ? (edited ? [{ kind: 'person', memberId: asker }] : []) : [{ kind: 'role', roleId: role }]
           return {
             groupId, botId, version: state.version, rolesVersion: 7, personal: true, set: true,
             canEdit: true, groupOwner: memberId, about: 'Edited', agreements: [],
-            skills: [{ id: 'plan', on: true }],
-            abilities: [{ abilityId: 'answer', kind: 'answer', version: 1, to: [{ kind: 'role', roleId: role }] }],
+            skills: [{ id: 'plan', on: true }, ...(own ? [{ id: 'retired', on: state.retiredOn }] : [])],
+            abilities: [{ abilityId: 'answer', kind: 'answer', version: 1, to }],
             // Even an overbroad native reply must be narrowed at the public boundary.
-            runner: structuredClone(runner)
+            ...(!own || input.includeRunner === true ? { runner: structuredClone(sealed) } : {})
           }
+        }
         default: throw Error(op)
       }
     }
@@ -127,8 +138,23 @@ it.each(['pairing', 'login'])('does not restore the bot after a delayed read fro
   expect(resumed).toEqual([])
 })
 
-it('reopens the same bot under a new login without posting a pending reply or replaying the old feed', async () => {
-  const { status, resumed } = await fixture()
+it('keeps an empty holder list owner-only and rejects mismatched skill switches', async () => {
+  const { status, resumed, live, signal, state } = await fixture(true)
+  await status()
+  const answer = (id: string) => personalAnswer(resumed[0], id, live, signal)
+  expect(await answer(asker)).toBeUndefined()
+  expect((await answer(memberId))?.instructions).toBe('Edited\nSealed Group skill')
+  state.retiredOn = true
+  expect(await answer(memberId)).toBeUndefined()
+})
+
+it.each(['new login', 'first owner reply', 'edit after lost reply', 'unknown before model', 'denied before send'])(
+  'binds the personal feed and pending reply to current consent: %s', async scenario => {
+  const own = scenario !== 'new login'
+  const lost = scenario === 'edit after lost reply'
+  const unknown = scenario === 'unknown before model'
+  const denied = scenario === 'denied before send'
+  const { status, resumed, live, state } = await fixture(own)
   await status()
   const binding = resumed[0]
   expect(binding).toBeDefined()
@@ -136,7 +162,11 @@ it('reopens the same bot under a new login without posting a pending reply or re
   const codec = osVault()
   const store = new ResponderStore(root, 'p', () => codec)
   const model = { instanceId: 'provider', model: 'small' }
-  const sent: unknown[] = []
+  const sent: Record<string, unknown>[] = []
+  const lookups: unknown[] = []
+  const prompts: string[] = []
+  let attempted!: () => void
+  const attempt = new Promise<void>(resolve => { attempted = resolve })
   const asked: string[] = []
   const after: unknown[] = []
   let finish!: () => void
@@ -154,43 +184,65 @@ it('reopens the same bot under a new login without posting a pending reply or re
     unwatch() {},
     async managed(method: string, input: Record<string, unknown>) {
       if (method === 'groups.bots.reply') {
-        sent.push(input.text)
+        sent.push(input)
+        attempted()
+        if (lost) throw { code: 'unavailable' }
         return { messageId: '9'.repeat(32), sequence: '7' }
+      }
+      if (method === 'groups.bots.reply.status') {
+        lookups.push(input.opId)
+        return { state: 'not_committed', messageId: '9'.repeat(32) }
       }
       if (method !== 'groups.bots.mentions') throw Error(method)
       after.push(input.after)
-      const page = { groupId, botId, start: '0', head: '6', mentions: [] }
+      const page = { groupId, botId, start: own ? '4' : '0', head: '6', mentions: [] }
       if (input.after === undefined) return { ...page, head: '4' }
       if (input.after === '6') {
         finish()
         return page
       }
+      const decision = unknown && input.after === '5' ? {} : { allowed: !(denied && asked.length) }
       return { ...page, mentions: [
         { channelId, cursor: '5', sequence: '5', messageId: '5'.repeat(32), memberId: asker, text: 'unknown' },
-        { channelId, cursor: '6', sequence: '6', messageId: '6'.repeat(32), memberId: asker, text: 'fresh', allowed: true }
+        { channelId, cursor: '6', sequence: '6', messageId: '6'.repeat(32), memberId: own ? memberId : asker, text: 'fresh', ...decision }
       ].filter(row => Number(row.cursor) > Number(input.after)) }
     }
   } as unknown as GroupRespondersDeps['groups']
   const responders = new GroupResponders({
     groups, root, profileId: 'p', owner: () => 'account', codec: () => codec,
-    models: { list: () => [{ ...model, label: 'Model' }], reply: async (_, text) => { asked.push(text); return 'answer' } },
+    models: { list: () => [{ ...model, label: 'Model' }], reply: async (settings, text) => {
+      asked.push(text)
+      prompts.push(settings.instructions)
+      return 'answer'
+    } },
     route: () => model,
     rights: () => ({ mode: 'checked', still: () => true, call: async () => { throw Error('ordinary rights') } }),
-    recoverPersonal: async () => binding,
-    personal: async current => current.epoch === binding.epoch ? { pin: 'current', instructions: 'Edited' } : undefined
+    recoverPersonal: async (_, id, signal) => (await live.runner(id, signal))?.binding,
+    personal: (current, id, signal) => personalAnswer(current, id, live, signal)
   })
   try {
-    store.save({ groupId, channelId, botId, memberId, account: 'account', profile: 'p', v: 1, ...model,
+    if (!own) store.save({ groupId, channelId, botId, memberId, account: 'account', profile: 'p', v: 1, ...model,
       name: 'Pip', instructions: '', allowed: [memberId], opId: 'original', expectedRevision: '0',
       enabled: true, enrolled: true, saves: [{ opId: 'original', request: '7'.repeat(64) }],
       personal: { ...binding, epoch: '0'.repeat(64) }, cursor: '1',
       pending: { cursor: '2', messageId: '2'.repeat(32), memberId: asker, asks: 1,
         proof: { grant: 'old', textDigest: '3'.repeat(64) }, reply: 'previous answer' } })
     responders.start()
+    if (own) await responders.admitted(binding)
+    if (lost) {
+      await attempt
+      responders.stop()
+      state.version++
+      responders.start()
+    }
     await drained
     expect(after[0]).toBeUndefined()
-    expect(asked).toEqual(['fresh'])
-    expect(sent).toEqual(['answer'])
+    expect(asked).toEqual(unknown ? [] : ['fresh'])
+    expect(prompts).toEqual(unknown ? [] : ['Edited\nSealed Group skill'])
+    expect(sent).toEqual(unknown || denied ? [] : [
+      { groupId, botId, channelId, opId: expect.any(String), replyTo: '6'.repeat(32), text: 'answer' }
+    ])
+    expect(lookups).toEqual(lost ? [sent[0].opId] : [])
   } finally {
     responders.stop()
     rmSync(root, { recursive: true, force: true })
