@@ -34,7 +34,7 @@ export type OwnerRecord = {
   until?: number
   sentAs?: string
   pending?: { id: string; repeat?: string }
-  operations: { id: string; intent: string }[]
+  operations: { id: string; intent: string; repeatSentAs?: string }[]
 }
 
 export type Delivery = {
@@ -101,8 +101,14 @@ function checkConsent(row: OwnerRecord) {
     (row.until !== undefined && (!row.context.canToday || !Number.isSafeInteger(row.until) ||
       row.until <= row.issued || row.until > row.context.started + DAY)) ||
     (row.state === 'sending' && (!row.pending?.id || row.sentAs || row.pending.repeat)) ||
-    (row.state === 'today' && (!row.sentAs || !row.until || (row.pending && !row.pending.repeat))) ||
-    (row.pending && row.state !== 'sending' && row.state !== 'today')) fail()
+    ((row.state === 'today' || row.state === 'ended') && (!row.sentAs || !row.until ||
+      (row.pending && (!row.pending.id || !row.pending.repeat)))) ||
+    (row.pending && !['sending', 'today', 'ended'].includes(row.state))) fail()
+  if (row.pending?.repeat) {
+    const request = row.pending.repeat
+    const operation = row.operations.find(op => op.id === digest(['repeat', request]))
+    if (operation?.intent !== digest([row.approvalId, request]) || operation.repeatSentAs) fail()
+  }
 }
 
 export function card(row: OwnerRecord): ApprovalCard {
