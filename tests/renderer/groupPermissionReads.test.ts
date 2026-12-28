@@ -256,3 +256,47 @@ it('keeps the ID of a change that may have gone through when the person does not
   expect(sent).toHaveLength(2)
   expect(sent[1]!.opId).toBe(sent[0]!.opId)
 })
+
+it('keeps the ID of a change that was never answered over another connection, and for nobody else', async () => {
+  const sent: { opId: string }[] = []
+  let code: string | undefined = 'timeout'
+  const link = (async (_: string, input: { opId: string }) => {
+    sent.push(input)
+    if (code) throw Object.assign(new Error(), { code })
+    return {}
+  }) as never
+  permissions.linkPermissions(link, ['groups.roles.remove'])
+  const remove = () => permissions.changePermissions('groups.roles.remove', 'role', { groupId: 'atlas', expectedVersion: 1, roleId: 'design' })
+  await remove()
+  permissions.resetPermissions()
+  permissions.linkPermissions(link, ['groups.roles.remove'])
+  await remove()
+  expect(sent[1]!.opId).toBe(sent[0]!.opId)
+  permissions.forgetAccount()
+  code = undefined
+  await remove()
+  expect(sent[2]!.opId).not.toBe(sent[0]!.opId)
+  // It was answered: the same press later is a change of its own.
+  await remove()
+  expect(sent[3]!.opId).not.toBe(sent[2]!.opId)
+})
+
+it('never shows the answer to a change that came after access ended, or for the account before', async () => {
+  const waiting: ((value: unknown) => void)[] = []
+  permissions.linkPermissions((() => new Promise((resolve) => waiting.push(resolve))) as never, ['groups.rights.agree'])
+  const agree = () => permissions.changePermissions('groups.rights.agree', 'one', { groupId: 'atlas', botId: 'scout', expectedVersion: 1, agreementId: 'one', yes: true })
+  const shown = async (between: () => void) => {
+    const answer = agree()
+    between()
+    waiting.pop()!({ botId: 'scout' })
+    const said = await answer
+    return 'done' in said && permissions.showPermission('groups.rights.read', { groupId: 'atlas', botId: 'scout' }, said.done as never)
+  }
+  expect(await shown(() => permissions.permissionsChanged({ groupId: 'other', what: 'rights' }))).toBe(true)
+  for (const end of [
+    () => permissions.permissionsChanged({ groupId: 'atlas', what: 'rights' }),
+    () => permissions.permissionsMissed('atlas', true),
+    () => permissions.forgetPermissions('atlas'),
+    () => permissions.resetPermissions()
+  ]) expect(await shown(end)).toBe(false)
+})

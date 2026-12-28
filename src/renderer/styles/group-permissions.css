@@ -147,10 +147,10 @@
 .group-chips:has([data-open]) {
   display: block;
 }
-/* In the sheet the menu opens downwards: there is always more of the sheet below. */
+/* In the sheet the menu takes a place of its own, and the sheet grows with it: over a short one it would be cut off. */
 .group-sheet .group-chip-menu {
-  top: calc(100% + 4px);
-  bottom: auto;
+  position: static;
+  width: 100%;
 }
 
 /* Under a message: what only some can see. */
