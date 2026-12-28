@@ -63,8 +63,13 @@ function ownerRights(row: Record<string, unknown>, choices: Awaited<ReturnType<P
   const abilities = row.abilities.map(ability => {
     check(ability && typeof ability === 'object')
     if (ability.scope === undefined) {
-      check(ability.tools === undefined)
-      return ability
+      if (ability.tools === undefined) return ability
+      // Native personal_rights::project omits an empty scope while still emitting tools: [].
+      check((ability.abilityId === 'free_busy' || ability.abilityId === 'create_event') &&
+        Array.isArray(ability.tools) && ability.tools.length === 0)
+      const rest = { ...ability }
+      delete rest.tools
+      return rest
     }
     check(Array.isArray(ability.scope) && (ability.tools === undefined || Array.isArray(ability.tools)))
     const pins = new Map<string, string>()

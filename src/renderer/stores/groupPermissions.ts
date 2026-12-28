@@ -450,7 +450,7 @@ export function leftOpen<M extends GroupPermissionMethod>(method: M, about: Part
   }
   return undefined
 }
-const SETTLED = new Set(['readers_changed', 'not_available', 'approval_void', 'expired', 'not_found', 'update_required'])
+const SETTLED = new Set(['readers_changed', 'readers_not_ready', 'not_available', 'approval_void', 'expired', 'not_found', 'update_required'])
 /**
  * The service said what became of it. Anything else (a timeout, a lost connection) leaves it unknown, and so does
  * `cannot_check`: the service also says it of a change that went through and could then not be confirmed.

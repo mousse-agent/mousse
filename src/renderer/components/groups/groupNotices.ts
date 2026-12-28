@@ -69,6 +69,7 @@ export function refusedWords(code: string): string {
   if (code === 'not_confirmed') return 'This was not confirmed, so it was not sent.'
   if (code === 'stale_revision' || code === 'revision_conflict') return CHANGED_AT_ONCE
   if (code === 'cannot_check') return CANT_CHECK
+  if (code === 'readers_not_ready') return 'Somebody you chose hasn’t opened this Group on a device yet, so they couldn’t read this. Nothing was sent.'
   if (code === 'name_unavailable') return 'Choose another name.'
   if (code === 'access_denied' || code === 'forbidden') return 'You can’t change this any more.'
   // The service also says it of an answer that is too large to show, after the change went through.

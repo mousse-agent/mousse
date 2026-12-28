@@ -277,6 +277,18 @@ describe('private native dispatch', () => {
     expect(lookups).toBe(1)
   })
 
+  it('hands on that a reader has no device yet, without the words, and goes on with this Group', async () => {
+    const { connect, dispatch } = native()
+    const { 'groups.private.send': write } = dispatch
+    dispatch['groups.private.send'] = () => { throw new DomainRpcError('readers_not_ready', send.text) }
+    const handlers = connect()
+    await expect(handlers['groups.private.send'](send)).rejects.toMatchObject({
+      code: 'readers_not_ready', message: expect.not.stringContaining(send.text)
+    })
+    dispatch['groups.private.send'] = write!
+    await expect(handlers['groups.private.send'](send)).resolves.toMatchObject({ clientMessageId: send.clientMessageId })
+  })
+
   it('does not look up a first send for an unconfirmed channel scope', async () => {
     const { connect, dispatch, channels } = native()
     const start = connect()['groups.private.start']
@@ -582,6 +594,20 @@ describe('private desktop handlers', () => {
         proposed: { memberIds: [], botIds: [] }
       })
     ).rejects.toMatchObject({ code: 'not_available' })
+  })
+
+  it('reads a page in which the client names each send, and hands none of those names on', async () => {
+    const { group, handlers } = client()
+    const reply = await group.page(place, group.lifetime)
+    const messages = reply.page.messages.map((message, i) => ({ ...message, clientMessageId: id(String(i + 1)) }))
+    group.page = async () => ({ ...reply, page: { ...reply.page, messages } })
+    const page = await handlers['groups.private.open'](place)
+    expect(page.messages).toEqual(reply.page.messages)
+    // Anything else that isn't known is still refused.
+    group.page = async () => ({ ...reply, page: { ...reply.page, messages: messages.map((m) => ({ ...m, sealedFor: 'x' })) } })
+    await expect(handlers['groups.private.open'](place)).rejects.toMatchObject({ code: 'cannot_check' })
+    group.page = async () => ({ ...reply, page: { ...reply.page, messages: undefined as never } })
+    await expect(handlers['groups.private.open'](place)).rejects.toMatchObject({ code: 'cannot_check' })
   })
 
   it('lists the private conversations of all channels only when no channel is named', async () => {
