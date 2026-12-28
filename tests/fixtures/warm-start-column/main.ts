@@ -48,7 +48,8 @@ async function main() {
     // Closed, with the thread details card back and the column beside it.
     await until('Boolean(document.querySelector(\'main[data-mousse="panel"][inert]\')) && Boolean(document.querySelector(\'[data-mousse="side-card"][data-shown="true"]\')) && qa.still()')
     const after = await execute('qa.columnWidths()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ frames, pageErrors: errors, rendererErrors, slide: { ...slide, after } }))
+    const opening = await execute('qa.openPanel()')
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ frames, pageErrors: errors, rendererErrors, slide: { ...slide, after }, opening }))
   } finally {
     window.destroy()
     server.close()

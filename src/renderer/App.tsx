@@ -800,7 +800,7 @@ export default function App() {
 
         <aside
           ref={sidebarRef}
-          className={`sidebar${!panelShown ? ' sidebar-full' : ''}${panelClosing ? ' sidebar-panel-closing' : ''}`}
+          className={`sidebar${!panelShown ? ' sidebar-full' : ''}`}
           style={layoutMode === 'chats' && !botThread ? { display: 'none' } : undefined}
         >
           {inboxThread && <RunStrip />}
