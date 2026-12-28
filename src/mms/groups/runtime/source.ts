@@ -1,11 +1,13 @@
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupService } from '../GroupService'
-import type { GroupPermissionSource } from '../registerPermissions'
+import type { GroupPermissionHandlers, GroupPermissionSource } from '../registerPermissions'
 import { privateMethods, privateRuntime } from './private'
 import { createRoleHandlers } from './roles'
 import { privateCapabilities } from './session'
 
 const roleMethods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
+const draftMethods = ['groups.private.drafts.list', 'groups.private.drafts.save'] as const
+const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 
 export function groupPermissionSource(profile: (id: string) => Promise<GroupService>): GroupPermissionSource {
   async function service(id: string, signal?: AbortSignal) {
@@ -21,9 +23,16 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       let unsubscribe: (() => void) | undefined
       void service(id).then(groups => {
         if (closed) return
-        const stop = groups.subscribePrivate(({ groupId, what }) => {
-          if (!closed && what === 'private' && groups.profileId === id)
-            tell({ groupId, reason: 'permissions', what: 'private' })
+        const stop = groups.subscribePrivate(({ groupId, reason, what, channelId, conversationId }) => {
+          if (closed || groups.profileId !== id || reason !== 'permissions' || what !== 'private' || !validId(groupId)) return
+          // Only the reader's verified event carries a location. Never fill one
+          // in from an earlier event when the service invalidates a session.
+          const located = validId(channelId) && (conversationId === undefined || validId(conversationId))
+          tell({
+            groupId, reason, what,
+            ...(located ? { channelId } : {}),
+            ...(located && conversationId ? { conversationId } : {})
+          })
         })
         if (closed) stop()
         else unsubscribe = stop
@@ -42,7 +51,9 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       const roles = caps.includes('groups.roles') && caps.includes('groups.roles.list')
       const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && caps.includes('groups.rights.read')
       const offered = roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
-      return privateCapabilities(caps) ? [...offered, ...privateMethods] : offered
+      if (!privateCapabilities(caps)) return offered
+      const drafts = draftMethods.every(method => caps.includes(method))
+      return [...offered, ...privateMethods.filter(method => drafts || !method.startsWith('groups.private.drafts.'))]
     },
     async resolve(id, groupId, signal) {
       if (!groupId) return {}
@@ -67,7 +78,11 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       })
       if (!sealed || sealed.lifetime.aborted) return roles
       const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
-      return { ...roles, ...privateRuntime(groupId, lifetime, sealed.call) }
+      const handlers: GroupPermissionHandlers = privateRuntime(groupId, lifetime, sealed.call)
+      if (!('drafts' in sealed && sealed.drafts === true)) {
+        for (const method of draftMethods) delete handlers[method]
+      }
+      return { ...roles, ...handlers }
     }
   }
 }
