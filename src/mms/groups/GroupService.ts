@@ -706,7 +706,8 @@ export class GroupService {
     if (!profile || !methods || !admissionOps.every(op => methods.includes(op))) return
     let release: (() => void) | undefined
     return livePersonal({
-      profileId: this.profileId, groupId, lifetime, methods,
+      profileId: this.profileId, groupId, lifetime,
+      methods: session.ownerTools && session.rights ? [...methods, 'groups.owner.tools.observe'] : methods,
       current: () => session.still() && this.personalProfile === profile,
       calendars: identity => {
         const previous = this.calendars.get(groupId)
