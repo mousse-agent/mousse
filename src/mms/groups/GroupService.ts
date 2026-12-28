@@ -24,7 +24,7 @@ import { revisionFromValue } from '../integrations/revision'
 import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
 import { PhoneReviews } from './runtime/phoneReviews'
 import { PrivateSessions, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
-import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
+import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
 import { chatMethods, methods, readChannelAudience, validAudienceInput, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
@@ -49,6 +49,9 @@ const errors = new Set([
   'id_conflict',
   'limit',
   'trust_failed',
+  'changed',
+  'blocked_address',
+  'not_confirmed',
   'storage_unavailable',
   // Group management: a page or operation this client cannot use with this server.
   'update_required',
@@ -869,6 +872,10 @@ export class GroupService {
   /** Whether this app ships the chat Group client, whether or not this profile has a chat profile yet. */
   clientShipped(): boolean {
     return this.installed()
+  }
+
+  prepareLocalProfile() {
+    if (!this.disposed && this.clientShipped() && !this.clientInstalled()) provisionEmptyProfile(this.home)
   }
 
   private readonly changed = (reason: 'send' | 'open' | 'list' | 'disconnect' = 'disconnect') => {

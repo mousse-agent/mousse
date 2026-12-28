@@ -203,10 +203,13 @@ export function registerGroupCapabilities(
       } catch {
         throw new DomainRpcError('unavailable', 'Group profile unavailable')
       }
+      if (groups.profileId !== binding.profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
       if (!groups.clientInstalled() && groups.clientShipped() && resolveHosted)
         await (await resolveHosted(binding.profileId)).provision().catch(() => undefined)
+      if (connection?.clientType === 'gui' && !connection.lifetime?.aborted &&
+          connection.binding?.profileId === binding.profileId && connection.binding.epoch === binding.epoch &&
+          !groups.clientInstalled() && groups.clientShipped()) groups.prepareLocalProfile()
       if (!groups.clientInstalled()) return { capabilities: [] } satisfies GroupCapabilities
-      if (groups.profileId !== binding.profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
       const capabilities = [...await groups.capabilities(connection?.lifetime)]
       if (connection?.clientType === 'gui' && permissions) {
         const offered = await availableMethods(permissions, binding.profileId, connection.lifetime)
