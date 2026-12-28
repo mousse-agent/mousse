@@ -42,6 +42,8 @@ async function check(name, act, { stops = false } = {}) {
     console.log(`FAILED  ${name}\n        ${error.message}\n        on screen: ${await screen().catch(() => '?')}`)
     await picture('failed-' + results.length).catch(() => {})
     if (stops) throw error
+    // What this one left open is not the next one's fault.
+    if (await dialog().catch(() => '')) await desktop.click('Close', 3000).catch(() => {})
     return false
   }
 }
