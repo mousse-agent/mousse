@@ -1916,6 +1916,8 @@ export class GroupService {
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
     return { methods, roles, rights, call, still, privateEnabled, ownerTools: enabled('ownerTools'),
       ...(watchRevision !== undefined ? { watchRevision } : {}),
+      // Only to tell whether a later session is on this very watch.
+      watch: watch as object | undefined,
       personal: personalMethods.filter(enabled),
       personalOps: [...admissionOps, ...phoneOps, ...rightOps].filter(key =>
         key === 'groups.owner.session' ? caps.includes(key) : enabled(key)) }

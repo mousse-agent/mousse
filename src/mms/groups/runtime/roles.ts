@@ -13,6 +13,8 @@ export interface RoleRuntime {
   methods?: readonly string[]
   /** The original binding may end even when a replacement has the same revision. */
   still(): boolean
+  /** The same Group, authorized anew, on the same live watch. Undefined when that watch is gone: nothing goes on without it. */
+  renew?(signal?: AbortSignal): Promise<RoleRuntime | undefined>
   call(method: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
   current(signal?: AbortSignal): Promise<{
     revision: string
@@ -92,9 +94,31 @@ function readRights(value: unknown, groupId: string, botId: string): BotRights &
 
 type Method = 'groups.roles.list' | 'groups.roles.save' | 'groups.roles.remove' | 'groups.rights.read' | 'groups.rights.save'
 
+/** A change is told as a revision and as its kind, and somebody else's may come between. */
+const RENEWALS = 4
+
 export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandlers {
-  const { groupId } = runtime
+  /**
+   * The word that a change was made, also this person's own, ends the binding it was sent under, mostly before its answer
+   * is here. The very same operation is then finished under a new one: the server answers it with its first receipt, and
+   * everything that decides what may be shown is checked anew. A lost watch, or any other failure, is not taken further.
+   */
   async function request(method: Method, input: GroupPermissionCalls[Method][0], signal?: AbortSignal): Promise<GroupRoles | BotRights> {
+    let now = runtime
+    for (let left = RENEWALS; ; left--) {
+      try {
+        return await requestOnce(now, method, input, signal)
+      } catch (error) {
+        if (!left || !('opId' in input) || signal?.aborted || now.still() ||
+            !(error instanceof DomainRpcError) || !['cannot_check', 'unavailable'].includes(error.code)) throw error
+        const next = await runtime.renew?.(signal).catch(() => undefined)
+        if (!next || signal?.aborted || (next.methods && !next.methods.includes(method))) fail('cannot_check')
+        now = next
+      }
+    }
+  }
+  async function requestOnce(runtime: RoleRuntime, method: Method, input: GroupPermissionCalls[Method][0], signal?: AbortSignal): Promise<GroupRoles | BotRights> {
+    const { groupId } = runtime
     if (!validPermissionInput(method, input) || input.groupId !== groupId) fail('invalid_params')
     const copy = structuredClone(input)
     let params: Record<string, unknown> = copy
@@ -151,7 +175,7 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
       // A later change overtook the receipt. Read once, without repeating the write.
       const read = 'botId' in copy ? 'groups.rights.read' : 'groups.roles.list'
       if (runtime.methods && !runtime.methods.includes(read)) fail('cannot_check')
-      const fresh = await request(read, 'botId' in copy ? { groupId, botId: copy.botId } : { groupId }, signal)
+      const fresh = await requestOnce(runtime, read, 'botId' in copy ? { groupId, botId: copy.botId } : { groupId }, signal)
       check()
       if (BigInt(fresh.version) < BigInt(current.revision)) fail('cannot_check')
       return fresh
