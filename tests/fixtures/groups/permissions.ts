@@ -1,4 +1,4 @@
-import type { AbilityResource, GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupReplier, GroupRequest, GroupRoles, PendingAgreement, PrivateConversation } from '../../../src/shared/groupPermissions'
+import type { AbilityResource, GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupCalendarProvider, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupReplier, GroupRequest, GroupRoles, PendingAgreement, PrivateConversation } from '../../../src/shared/groupPermissions'
 import { GROUP_PERMISSION_METHODS } from '../../../src/shared/groupPermissions'
 import type { PrivateDraft, PrivateDraftEdit } from '../../../src/shared/groupPrivateDrafts'
 import type { GroupPage } from '../../../src/shared/groups'
@@ -123,6 +123,9 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
   const sample = {
     calls, held, edits, drafts, roles, rights, cards, requests,
     offered: [...GROUP_PERMISSION_METHODS] as GroupPermissionMethod[],
+    /** The calendars this person can sign in to for Group work. `signing` holds an answer until it is called. */
+    providers: [] as GroupCalendarProvider[],
+    signing: undefined as undefined | (() => Promise<void>),
     /** This Group's private conversations were stopped for good, as after a handover. */
     stopped: false,
     /** The next call of a method fails with this code; `lost`: it is done, and only its answer does not come. */
@@ -301,6 +304,26 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
           ],
           template: { ...template, about: '', canEdit: true, agreements: [], abilities: template.abilities.map((a) => ({ ...a, to: [], ...(a.scope ? { scope: calendars(false) } : {}) })), privateAnswers: [] }
         }
+      }
+      case 'groups.tools.list':
+        return { providers: sample.providers }
+      case 'groups.tools.signIn': {
+        const { toolId } = as('groups.tools.signIn')
+        await sample.signing?.()
+        const provider = sample.providers.find((one) => one.toolId === toolId)!
+        Object.assign(provider, { state: 'ready', account: 'sam@bakery.example' })
+        // Its calendars are there now, and nobody chose one.
+        const now = rights.get('scout')!
+        const more: AbilityResource = { id: 'cal-new', name: 'Deliveries', on: false, tool: { name: provider.name, account: provider.account, digest: 'new-1' } }
+        rights.set('scout', { ...now, abilities: now.abilities.map((a) => (a.abilityId === 'free_busy' ? { ...a, scope: [...a.scope!, more] } : a)) })
+        return provider
+      }
+      case 'groups.tools.cancel':
+        return {}
+      case 'groups.tools.remove': {
+        const provider = sample.providers.find((one) => one.toolId === as('groups.tools.remove').toolId)!
+        Object.assign(provider, { state: 'needs_sign_in', account: undefined })
+        return {}
       }
       case 'groups.personal.add':
         return { botId: 'own' }

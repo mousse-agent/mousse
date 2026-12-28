@@ -414,7 +414,97 @@ it('saves nothing when the tool changed after it was shown', async () => {
   await press('Everyone', ability('Create events'))
   calendar('cal-work', { tool: { name: 'Calendar', account: 'sam@bakery.example', digest: 'work-2', changed: true } })
   await press('Save')
-  await until(() => expect(dialog()!.textContent).toContain('Someone else changed this. Nothing was saved.'))
+  await until(() => expect(dialog()!.textContent).toContain('changed since you allowed it'))
+  expect(dialog()!.textContent).toContain('The Group just changed. Nothing was saved yet. Save again.')
   expect(given('create_event')).toEqual([])
-  expect(find('Save')!.disabled).toBe(true)
+  // What was being changed is kept, and saving it is no yes to the new tool.
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(given('create_event')).toEqual([{ kind: 'everyone' }])
+  expect(tools()[1]![1]).toMatchObject({ scope: ['cal-work'], tools: [] })
+})
+
+const calls = (method: string) => service.calls.filter((c) => c.method === method).map((c) => c.input as Record<string, unknown>)
+const withCalendars = async () => {
+  await start('sam')
+  service.providers.push({ toolId: 'bakery', name: 'Bakery Calendar', state: 'needs_sign_in' })
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await until(() => expect(find('Sign in to Bakery Calendar')).toBeTruthy())
+}
+
+it('shows the calendars there are after signing in, ticks none, and keeps what was being changed', async () => {
+  await withCalendars()
+  await press('Everyone', ability('Create events'))
+  await press('Sign in to Bakery Calendar')
+  await until(() => expect(covers().map((l) => l.textContent)).toContain('DeliveriesBakery Calendar (sam@bakery.example)'))
+  expect(box('Deliveries').checked).toBe(false)
+  expect(ability('Create events').querySelector('[aria-checked="true"]')!.textContent).toBe('Everyone')
+  expect(dialog()!.textContent).not.toContain('Someone else changed this')
+  expect(saves()).toEqual([])
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(tools()[0]![1]).toMatchObject({ scope: ['cal-work'], tools: [{ id: 'cal-work', digest: 'work-1' }] })
+})
+
+it('ends a sign-in that is cancelled or left, and takes no late answer of it', async () => {
+  await withCalendars()
+  let finish = () => {}
+  service.signing = () => new Promise<void>((resolve) => (finish = resolve))
+  await press('Sign in to Bakery Calendar')
+  expect(dialog()!.textContent).toContain('Finish signing in in your browser.')
+  await press('Cancel')
+  const [{ attemptId }] = calls('groups.tools.signIn')
+  expect(calls('groups.tools.cancel')).toEqual([{ groupId: 'atlas', attemptId }])
+  service.fail.set('groups.tools.signIn', { code: 'timeout', lost: true })
+  await act(async () => finish())
+  expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+  service.providers[0]!.state = 'needs_sign_in'
+  service.fail.clear()
+  await until(() => expect(find('Sign in to Bakery Calendar')?.disabled).toBe(false))
+  await press('Sign in to Bakery Calendar')
+  await act(async () => openBotSheet(undefined))
+  expect(calls('groups.tools.cancel').map((input) => input.attemptId)).toEqual(calls('groups.tools.signIn').map((input) => input.attemptId))
+  await act(async () => finish())
+})
+
+it.each([
+  ['not_confirmed', 'This was not confirmed, so it was not sent.'],
+  ['not_available', 'This sign-in didn’t work. Nothing was connected.'],
+  ['timeout', 'Can’t tell whether this sign-in worked.']
+])('says what became of a sign-in that failed (%s), and asks what is connected', async (code, words) => {
+  await withCalendars()
+  const before = calls('groups.tools.list').length
+  service.fail.set('groups.tools.signIn', { code })
+  await press('Sign in to Bakery Calendar')
+  await until(() => expect(dialog()!.textContent).toContain(words))
+  await until(() => expect(calls('groups.tools.list').length).toBeGreaterThan(before))
+})
+
+it('disconnects only after saying what that does and does not end', async () => {
+  await withCalendars()
+  Object.assign(service.providers[0]!, { state: 'ready', account: 'sam@bakery.example' })
+  await act(async () => (openBotSheet(undefined), permissionsChanged({ groupId: 'atlas', what: 'rights' })))
+  await act(async () => openBotSheet({ groupId: 'atlas', botId: 'scout' }))
+  await until(() => expect(find('Disconnect Bakery Calendar')).toBeTruthy())
+  await press('Disconnect Bakery Calendar')
+  expect(dialog()!.textContent).toContain('This computer forgets the sign-in')
+  expect(calls('groups.tools.remove')).toEqual([])
+  await press('Disconnect Bakery Calendar now')
+  await until(() => expect(find('Sign in to Bakery Calendar')).toBeTruthy())
+  expect(calls('groups.tools.remove')).toMatchObject([{ groupId: 'atlas', toolId: 'bakery' }])
+})
+
+it.each<[string, () => void]>([
+  ['no calendar Mousse knows is set up', () => {}],
+  ['the service can’t sign in', () => {
+    service.providers.push({ toolId: 'bakery', name: 'Bakery Calendar', state: 'needs_sign_in' })
+    service.offered = service.offered.filter((method) => method !== 'groups.tools.signIn')
+  }]
+])('shows no place to sign in where %s', async (_name, prepare) => {
+  await start('sam')
+  prepare()
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await until(() => expect(covers().length).toBeGreaterThan(0))
+  expect(dialog()!.textContent).not.toContain('Calendars for Group work')
 })
