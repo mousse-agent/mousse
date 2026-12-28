@@ -374,6 +374,8 @@ const editOutputs = {
   'groups.join.preview': (v) =>
     exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis },
       { trust: t => t === 'known' || t === 'new' || t === 'changed' })(v) ||
+    exact({ kind: (k) => k === 'device', host, fingerprint: hex, expires: millis,
+      trust: t => t === 'known' || t === 'new' || t === 'changed' })(v) ||
     exact({ kind: (k) => k === 'managed', expires: millis })(v),
   'groups.join': joinResult,
   // `retry`: the server holds no request for a join whose reply was lost (newer clients).
@@ -417,7 +419,8 @@ const serverInputs = {
     exact({ ...group, action: (a) => a === 'list' }, { cursor: id, revoked: flag })(v) ||
     exact({ ...edit, action: (a) => a === 'approve', requestId: id })(v) ||
     exact({ ...edit, action: (a) => a === 'revoke', deviceId: id })(v) ||
-    exact({ ...deviceOp, action: (a) => a === 'add', group: id, memberId: id }, { server: fingerprint })(v)
+    exact({ ...deviceOp, action: (a) => a === 'add', group: id, memberId: id }, { server: fingerprint })(v) ||
+    exact({ ...deviceOp, action: (a) => a === 'add', locator })(v)
 } satisfies Record<keyof GroupServerCalls, Rule>
 const serverOutputs = {
   'groups.protect': exact({ codeHandle: handle }),

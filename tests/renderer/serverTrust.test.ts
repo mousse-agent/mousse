@@ -160,6 +160,67 @@ describe('joining on a private server this profile does not know', () => {
   })
 })
 
+describe('adding this computer from a device link', () => {
+  const groupId = '1'.repeat(32)
+  const locator = 'mousse://spaces/device#msd2_link'
+  const pending = { operationId: 'op', state: 'pending', requestId: '2'.repeat(32), comparison: 'c'.repeat(12), expires: Date.now() + 600e3 }
+  async function adding(add: Answers['x'], trust: 'known' | 'new' = 'known') {
+    const native = client({
+      'groups.join.preview': (_, saved) => ({ kind: 'device', host, fingerprint, expires: Date.now() + 300e3, trust: saved.known ? 'known' : trust }),
+      'groups.devices': add,
+      'groups.info': () => ({ groupId, myMemberId: 'mina' })
+    })
+    const port = chatGroupJoin('chat:p', native.call as never, undefined, native.call as never)
+    const preview = await port['groups.connect']({ intent: 'join', locator: 'invitation', operationId: 'op', codeHandle: port.protectInput(locator) })
+    const binding = { operationId: 'op', candidateId: preview.candidateId }
+    const apply = () => port['groups.join']({ opId: 'op', candidateId: preview.candidateId, displayName: '' })
+    return { ...native, port, preview, binding, apply }
+  }
+
+  it('asks once, finishes by the same call, and names the member it belongs to', async () => {
+    let approved = false
+    const device = await adding(() => (approved ? { operationId: 'op', state: 'added', groupId } : pending))
+    expect(device.preview).toMatchObject({ kind: 'standalone', device: true })
+    await expect(device.apply()).rejects.toBeTruthy()
+    await device.port['groups.confirm']({ ...device.binding, decision: 'connect' })
+    await expect(device.apply()).resolves.toMatchObject({ state: 'pending', comparison: 'c'.repeat(12) })
+    approved = true
+    await expect(device.port['groups.status'](device.binding)).resolves.toMatchObject({ state: 'joined', groupId, memberId: 'mina' })
+    expect(device.inputs('groups.devices')).toEqual([1, 2].map(() => ({ action: 'add', operationId: 'op', locator })))
+    expect(device.asked()).not.toContain('groups.join')
+  })
+
+  it('asks a new server for nothing before the person trusts it', async () => {
+    const device = await adding(() => pending, 'new')
+    await expect(device.port['groups.confirm']({ ...device.binding, decision: 'connect' })).resolves.toMatchObject({ state: 'trust' })
+    await expect(device.apply()).rejects.toBeTruthy()
+    expect(device.asked()).not.toContain('groups.devices')
+    await device.port['groups.confirm']({ ...device.binding, decision: 'trust', fingerprint })
+    await expect(device.apply()).resolves.toMatchObject({ state: 'pending' })
+  })
+
+  it('reads a lost answer back by the same call, and a stopped one asks nothing more', async () => {
+    let lost = true
+    const device = await adding(() => {
+      if (lost) throw new Error('no answer')
+      return pending
+    })
+    await device.port['groups.confirm']({ ...device.binding, decision: 'connect' })
+    await expect(device.apply()).rejects.toThrow('no answer')
+    lost = false
+    await expect(device.port['groups.status'](device.binding)).resolves.toMatchObject({ state: 'pending' })
+    const before = device.call.mock.calls.length
+    await expect(device.port['groups.cancel']({ operationId: 'op' })).resolves.toMatchObject({ state: 'cancelled' })
+    expect(device.call.mock.calls).toHaveLength(before)
+  })
+
+  it.each([['existing', 'device_existing'], ['access_denied', 'device_access_denied'], ['trust_failed', 'trust_failed']])('ends with %s', async (code, errorCode) => {
+    const device = await adding(() => Promise.reject(coded(code)))
+    await device.port['groups.confirm']({ ...device.binding, decision: 'connect' })
+    await expect(device.apply()).resolves.toMatchObject({ state: 'failed', errorCode })
+  })
+})
+
 describe('creating on a private server this profile does not know', () => {
   async function creating(answers?: Answers, trusts = true) {
     const native = client(answers)
