@@ -656,6 +656,7 @@ export class GroupService {
   private session?: Session
   readonly phoneReviews = new PhoneReviews()
   private personalProfile?: PersonalProfile
+  private readonly calendarLogins = new WeakMap<CalendarSettingsScope, string>()
   private readonly trackedPhones = new WeakMap<AbortSignal, Set<string>>()
 
   setPersonalProfile(profile: PersonalProfile) {
@@ -710,14 +711,17 @@ export class GroupService {
         const previous = this.calendars.get(groupId)
         const scope = session.ownerTools && session.rights ? profile.calendarOwner?.({ ...identity }) : undefined
         const key = JSON.stringify(identity)
+        const login = scope && this.calendarLogins.get(scope)
         if (!scope || scope.ownerId !== identity.owner || scope.groupId !== groupId ||
-            scope.profileId !== this.profileId || scope.isolatedProfileId === identity.nativeProfile) {
+            scope.profileId !== this.profileId || scope.isolatedProfileId === identity.nativeProfile ||
+            (login !== undefined && login !== key)) {
           previous?.close()
           return
         }
         if (previous?.scope !== scope || previous.key !== key || !previous.still()) {
           previous?.close()
           if (!this.bindCalendarOwner(scope, key)) return
+          this.calendarLogins.set(scope, key)
         }
         const entry = this.calendars.get(groupId)
         release = entry?.close

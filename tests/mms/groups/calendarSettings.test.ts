@@ -156,6 +156,9 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   identity.epoch = '8'.repeat(64)
   await expect(removed()).rejects.toThrow()
   expect(groups.hasCalendarOwner()).toBe(false)
+  // The old catalogue may still be in the provider's cache during login handover.
+  await open()
+  expect(groups.hasCalendarOwner()).toBe(false)
   expect(callback).toHaveBeenCalledOnce()
 })
 
