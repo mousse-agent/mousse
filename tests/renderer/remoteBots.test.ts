@@ -1777,13 +1777,14 @@ describe('a picture a bot of another computer names in its words by its full pat
   it('says why a picture from the web can\'t be shown beside its link, in the box it had while it was read', async () => {
     const address = 'https://example.com/ferry.jpg'
     vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } }))
-    await open(maker(), [message(1, { text: `![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash: 'd'.repeat(64) } } })])
+    await open(maker(), [message(1, { text: `![Ferry](${address}) ![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash: 'd'.repeat(64) } } })])
     await settle()
     const link = host.querySelector<HTMLAnchorElement>('a.an-md-image-web')!
     expect(link.getAttribute('href')).toBe(address)
     const box = link.parentElement!
     expect(box.classList.contains('bot-image')).toBe(true)
     expect([box.style.width, box.style.aspectRatio]).toEqual(['320px', '320 / 240'])
+    expect(box.parentElement!.className).toBe('an-md-pictures')
   })
 
   it('asks for a small picture at the smallest width that computer draws, never one it refuses', async () => {

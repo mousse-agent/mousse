@@ -110,6 +110,19 @@ describe('an image file a reply shows', () => {
     expect(host.querySelector('.an-md-p')!.textContent!.replace(/\s+/g, ' ')).toBe('One two three')
   })
 
+  it('is words, not a row, beside a badge or a link, until the badge turns out to be a picture', async () => {
+    const rows = () => host.querySelectorAll('.an-md-pictures').length
+    const text = '![a](/home/me/a.png) ![link](http://example.com/a.png)\n\n![b](/home/me/b.png) ![map](https://example.com/icons/chart.png)'
+    await act(async () => root.render(createElement(MessageList, { messages: reply(text), status: 'ready', threadId: 'thread-1' })))
+    expect(rows()).toBe(0)
+    await act(async () => {
+      const image = host.querySelector<HTMLImageElement>('img[alt="map"]')!
+      Object.defineProperties(image, { naturalWidth: { value: 960 }, naturalHeight: { value: 480 } })
+      image.dispatchEvent(new Event('load'))
+    })
+    expect(rows()).toBe(1)
+  })
+
   it('waits in a box of its own, and one from the web that turns out tiny, or is named like a badge, stays in its line', async () => {
     const draws = (label: string, width: number, height: number) => act(async () => {
       const image = host.querySelector<HTMLImageElement>(`img[alt="${label}"]`)!

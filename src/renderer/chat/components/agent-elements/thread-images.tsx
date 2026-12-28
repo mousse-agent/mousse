@@ -9,6 +9,7 @@ import { useWebPicture, webPictureLink, webPictureUrl } from "../../../lib/webPi
 import { PictureNotShown, WebPictureNotShown } from "./picture-not-shown";
 import { IN_LINE_PICTURE_HEIGHT, LIKELY_IN_LINE, pictureFrame, type PictureFrame as Frame } from "../../../lib/pictureFrame";
 import { useNearViewport } from "../../../lib/nearViewport";
+import { useOwnLine } from "../../../lib/pictureRow";
 import type { MarkdownImages } from "./markdown";
 import { MessageImage } from "./message-image";
 import { replyImageUrl, useReplyImage } from "./remote-reply-images";
@@ -80,6 +81,7 @@ function usePictureFrame(key: string, src = ""): Frame & { onLoad(event: Synthet
 
 function PictureFrame({ state, frame, label, boxRef, children }: { state: "loading" | "shown" | "failed"; frame: Frame; label: string; boxRef?: (element: HTMLElement | null) => void; children?: ReactNode }) {
   const loading = state === "loading";
+  useOwnLine(frame.className);
   return (
     <span
       ref={boxRef}

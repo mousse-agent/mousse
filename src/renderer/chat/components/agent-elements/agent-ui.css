@@ -1272,18 +1272,17 @@ a.an-md-image-web:focus-visible {
 .an-md-td :is(.an-md-picture, .bot-image.is-inline):not(.is-sized) {
   height: 135px;
 }
-/* Pictures with no words between them share their line, as many as fit; a row with a badge or a link in it is words. */
+/* Pictures with no words between them share their line, as many as fit (pictureRow.tsx). */
 .an-md-pictures {
-  display: contents;
-}
-.an-md-pictures:not(:has(> .is-in-line, > :not(.an-md-picture, .bot-image))) {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   gap: 8px;
   margin: 10px 0;
+  /* As for a picture: its margins would come a frame late. */
+  transition: none;
 }
-.an-md-pictures:not(:has(> .is-in-line, > :not(.an-md-picture, .bot-image))) > * {
+.an-md-pictures > :is(.an-md-picture, .bot-image.is-inline) {
   flex: none;
   margin: 0;
 }

@@ -19,6 +19,7 @@ import { asPictureInfo, type PictureInfo } from '../../../shared/pictureInfo'
 import { LIKELY_IN_LINE, pictureFrame, type PictureFrame } from '../../lib/pictureFrame'
 import { localImagePath } from '../../../shared/replyImages'
 import { useNearViewport } from '../../lib/nearViewport'
+import { useOwnLine } from '../../lib/pictureRow'
 import { useHeldShape, type PictureShape } from './heldShape'
 
 export { botFileImageUrl, resetBotFileImages } from './fileImageCache'
@@ -114,8 +115,9 @@ function Thumb({ id, url, name, failed, className, broken: whenBroken, style, bo
   const broken = !!url && brokenUrl === url
   const label = name?.trim() || undefined
   const classes = `bot-image${className ? ` ${className}` : ''}`
-  // Bytes that turned out not to draw (a picture from the web cut short, say): its own way of saying so, when it has one.
-  if (broken && whenBroken) return <>{whenBroken}</>
+  useOwnLine(className)
+  // Not read, or bytes that turned out not to draw (a picture from the web cut short, say): its own way of saying so, when it has one.
+  if ((failed || broken) && whenBroken) return <>{whenBroken}</>
   if (!url || broken) {
     const shut = failed || broken || !!why
     return <span ref={boxRef} className={`${classes} is-empty${shut ? ' is-failed' : ''}`} style={style} title={label} role={shut && onRetry ? 'group' : 'img'} aria-busy={shut ? undefined : true} aria-label={shut ? `${label ?? 'Image'} (can't be shown${why ? `: ${why}` : ''})` : `${label ?? 'Image'} (loading)`}>
@@ -190,11 +192,9 @@ function WebThumb({ botId, messageId, src, name, computer, info }: { botId: stri
   const state = useWebPicture({ kind: 'bot', id: botId }, messageId, src, () => readBotWebPicture(botId, messageId, src, drawn), near)
   const link = webPictureLink(src)
   // One that can't be shown says why beside its link, in the same box it had while it was read, so nothing moves.
-  const framed = (why: string) => <span ref={setBox} className={`bot-image ${frame.className} is-empty is-failed is-linked`} style={frame.style}>
-    <WebPictureNotShown label={name} href={link!} why={why} />
-  </span>
-  if (state.step === 'failed' && link) return framed(webPictureFailureLine(state.reason, computer))
-  const broken = link ? framed(webPictureFailureLine('not_picture', computer)) : undefined
+  const broken = link ? <span ref={setBox} className={`bot-image ${frame.className} is-empty is-failed is-linked`} style={frame.style}>
+    <WebPictureNotShown label={name} href={link} why={webPictureFailureLine(state.step === 'failed' ? state.reason : 'not_picture', computer)} />
+  </span> : undefined
   return <Thumb id={botWebPictureId(messageId, src)} url={state.step === 'ready' ? state.url : undefined} name={name} failed={state.step === 'failed'} {...frame} broken={broken} boxRef={setBox} onShown={inLine ? setShown : undefined}
     original={() => botWebOriginalUrl(botId, messageId, src)} size={info} />
 }
