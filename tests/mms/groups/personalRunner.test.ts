@@ -7,6 +7,7 @@ import { GroupResponders, type GroupRespondersDeps } from '../../../src/mms/grou
 import { ResponderStore } from '../../../src/mms/groups/bots/responderStore'
 import { admissionOps, livePersonal, phoneOps, type PersonalBinding } from '../../../src/mms/groups/runtime/livePersonal'
 import { personalAnswer, validRunner } from '../../../src/mms/groups/runtime/personalAnswer'
+import { approvalDraftGrant } from '../../../src/mms/groups/runtime/approvalDraftGrant'
 import { PhoneReviews } from '../../../src/mms/groups/runtime/phoneReviews'
 import { osVault } from './sealedFolder'
 
@@ -52,7 +53,7 @@ it.each([
   expect(validRunner({ ...runner, admission })).toBe(false)
 })
 
-async function fixture(own = false) {
+async function fixture(own = false, privateNotes = false) {
   const signal = new AbortController().signal
   const identity = { profileId: '2'.repeat(32), ownerId: '3'.repeat(64), epoch: '4'.repeat(64),
     groupId, actor: { memberId, stay: memberId } }
@@ -82,13 +83,15 @@ async function fixture(own = false) {
           const sealed = own ? { ...runner, admission: { ...runner.admission,
             skills: [skill, { id: 'retired', text: 'Never include this', on: false }],
             grants: [{ ...grant, agreed: [], to: edited ? [{ person: asker, stay: asker }] : [] }]
-          } } : runner
+          } } : privateNotes ? { ...runner, admission: { ...runner.admission,
+            grants: [grant, { ...grant, ability: 'private_answers' }] } } : runner
           const to = own ? (edited ? [{ kind: 'person', memberId: asker }] : []) : [{ kind: 'role', roleId: role }]
           return {
             groupId, botId, version: state.version, rolesVersion: 7, personal: true, set: true,
             canEdit: true, groupOwner: memberId, about: 'Edited', agreements: [],
             skills: [{ id: 'plan', on: true }, ...(own ? [{ id: 'retired', on: state.retiredOn }] : [])],
             abilities: [{ abilityId: 'answer', kind: 'answer', version: 1, to }],
+            ...(privateNotes && { privateAnswers: to }),
             // Even an overbroad native reply must be narrowed at the public boundary.
             ...(!own || input.includeRunner === true ? { runner: structuredClone(sealed) } : {})
           }
@@ -99,7 +102,8 @@ async function fixture(own = false) {
   }, {
     admitted: async binding => { resumed.push(binding) },
     chat: { list: () => ({ bots: [{ id: 'local', name: 'Pip', look: { colour: 'teal', accessory: 'glasses' } }] }) },
-    choices: async () => ({ skills: [{ ...skill, name: 'Plan' }], calendars: [], enabled: ['answer'] })
+    choices: async () => ({ skills: [{ ...skill, name: 'Plan' }], calendars: [],
+      enabled: privateNotes ? ['answer', 'private_answers'] : ['answer'] })
   })
   const status = () => live.phone(new PhoneReviews(), {
     caller: { node, user: 'owner', starter: node, fullControl: true }, agent: false, phone: 'Phone',
@@ -108,6 +112,30 @@ async function fixture(own = false) {
   async () => ({ groupId, version: 7, roles: [], canEdit: false }))
   return { live, status, resumed, state, device, identity, signal }
 }
+
+it('binds a private draft to a stable runner, explicit asker and current owner session', async () => {
+  const { live, signal, state, identity } = await fixture(false, true)
+  const context = { groupId, botId, localBotId: 'local', requestId: 'request', askerId: asker,
+    question: 'Where?', sourceVersion: 'first' }
+  const read = () => approvalDraftGrant(live, context, signal)
+  const first = await read()
+  expect(first).toMatchObject({ profileId: 'p', ownerId: identity.ownerId, ability: 'private_answers' })
+  expect(JSON.stringify(first)).not.toContain(skill.text)
+  expect(await approvalDraftGrant(live, { ...context, localBotId: 'other' }, signal)).toBeUndefined()
+  expect(await approvalDraftGrant(live, { ...context, askerId: memberId }, signal)).toBeUndefined()
+  state.reads = 0
+  state.change = () => { if (state.reads === 2) state.version++ }
+  expect(await read()).toBeUndefined()
+  const newer = await read()
+  expect(newer).toBeDefined()
+  expect(newer?.sourceVersion).not.toBe(first?.sourceVersion)
+  state.joinId = '8'.repeat(64)
+  expect(await read()).toBeUndefined()
+  state.joinId = join.joinId
+  expect(await read()).toEqual(newer)
+  identity.epoch = '9'.repeat(64)
+  await expect(read()).rejects.toMatchObject({ code: 'cannot_check' })
+})
 
 it.each([false, true])('recovers a committed phone add without sharing the owner projection (expiry race %s)', async expired => {
   const { status, resumed, state, live, signal } = await fixture()
