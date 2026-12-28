@@ -47,11 +47,13 @@ function decode(text: string) {
   return value
 }
 
-async function read(response: Response, url: string, check: () => void) {
+async function read(response: Response, url: string, active: AbortSignal) {
   const reader = response.body?.getReader()
   ensure(reader)
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  active.addEventListener('abort', cancel, { once: true })
   try {
-    check()
+    active.throwIfAborted()
     const length = response.headers.get('content-length')
     ensure(!response.redirected && (!response.url || response.url === url) &&
       (response.status === 200 || (response.status === 201 && url !== api + '/freeBusy')) &&
@@ -62,7 +64,7 @@ async function read(response: Response, url: string, check: () => void) {
     let text = ''
     while (true) {
       const chunk = await reader.read()
-      check()
+      active.throwIfAborted()
       if (chunk.done) break
       size += chunk.value.byteLength
       ensure(size <= maxBytes)
@@ -70,9 +72,17 @@ async function read(response: Response, url: string, check: () => void) {
     }
     return decode(text + decoder.decode())
   } finally {
-    void reader.cancel().catch(() => {})
+    active.removeEventListener('abort', cancel)
+    cancel()
     reader.releaseLock()
   }
+}
+
+// Google can omit zero milliseconds or render UTC as an explicit offset.
+function sameTime(actual: unknown, expected: string) {
+  if (typeof actual !== 'string') return false
+  const utc = actual.replace(/\+00:00$/, 'Z')
+  return utc === expected || utc === expected.replace(/\.000Z$/, 'Z')
 }
 
 /** Only the dedicated grant can dispatch. The caller owns the durable action
@@ -90,7 +100,6 @@ export async function googleCalendarApi(session: GoogleCalendarSession, selectio
       call.resource === calendar && session.current() === true && !active.aborted)
   }
   try {
-    check()
     const projection = googleCalendarProjection(providerCalendarId, call)
     let url: string
     let body: string
@@ -109,12 +118,12 @@ export async function googleCalendarApi(session: GoogleCalendarSession, selectio
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: active,
       redirect: 'error', credentials: 'omit', cache: 'no-store'
     })
-    const result = await read(response, url, check)
+    const result = await read(response, url, active)
     check()
     let data: unknown = result
     if (projection.name === 'gcal_freebusy') {
       const { timeMin, timeMax } = projection.arguments
-      ensure(result.kind === 'calendar#freeBusy' && result.timeMin === timeMin && result.timeMax === timeMax &&
+      ensure(result.kind === 'calendar#freeBusy' && sameTime(result.timeMin, timeMin) && sameTime(result.timeMax, timeMax) &&
         (!('groups' in result) || (result.groups && typeof result.groups === 'object' &&
           !Array.isArray(result.groups) && Object.keys(result.groups).length === 0)))
       data = result.calendars

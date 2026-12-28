@@ -109,6 +109,25 @@ it('cancels a streamed body that exceeds the cap even without a declared length'
   expect(cancel).toHaveBeenCalledTimes(1)
 })
 
+it('ends a pending body read immediately when the dedicated grant closes', async () => {
+  const { read, session, lifetime } = fixture()
+  const cancel = vi.fn()
+  session.fetch.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+    pull() { lifetime.abort() },
+    cancel
+  }, { highWaterMark: 0 }), { headers }))
+  await expect(read()).rejects.toThrow('Google Calendar unavailable')
+  expect(cancel).toHaveBeenCalledTimes(1)
+})
+
+it('accepts equivalent UTC notation without rounding a changed time bound', async () => {
+  const { read, session } = fixture()
+  session.fetch.mockResolvedValueOnce(json({ ...response, timeMin: '2026-12-28T08:00:00.001Z' }))
+  await expect(read()).rejects.toThrow()
+  session.fetch.mockResolvedValueOnce(json({ ...response, timeMin: '2026-12-28T08:00:00+00:00' }))
+  await expect(read()).resolves.toEqual({ busy: [interval] })
+})
+
 it('sends exactly the approved event without notifications and exposes only its ID', async () => {
   const { create, session } = fixture()
   session.fetch.mockResolvedValueOnce(json(event))
