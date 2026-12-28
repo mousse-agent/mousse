@@ -4,7 +4,7 @@ import { isQualifiedId } from '../../shared/threadRef'
 import { expiryPresetMs } from '../../shared/threadExpiry'
 import { cannotRunOn } from './cannotRun'
 import { groupProjects, newThreadCheckout } from './projectGroups'
-import { composerWorkspaceFor, newThreadWorktree, rememberedChoiceOf, workspacePendingKey, workspaceWithPrivate, type ComposerWorkspace } from './newThread'
+import { composerWorkspaceFor, newThreadWorktree, rememberedChoiceOf, workspaceWithPrivate, type ComposerWorkspace } from './newThread'
 import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { findUnstartedThread, isThreadStarted } from '../../shared/threadTitle'
 import { isTurnActivePhase, type NewThreadChoice, type Project, type Thread } from '../../shared/types'
@@ -418,16 +418,15 @@ function usableRemembered(remembered: NewThreadChoice | undefined, projectId: st
 
 /**
  * The threads New thread may open as an empty draft. Never one a send is starting or has started: its first message is
- * on its way (`newChats`), a quick action prepares it (`workspacePending`), or a turn was admitted. Each of those is a
+ * on its way (`newChats`), or a turn was admitted. Each of those is a
  * thread of its own already, even before the service lists it started. Nor one whose composer holds unsent text: that
  * is a draft of its own, listed in the sidebar, and New thread gives a fresh chat beside it.
  */
 function draftCandidates(store: ReturnType<typeof useAppStore.getState>): Thread[] {
-  const { profileId, threads, workspacePending, turnStates, composerDrafts, newChats } = store
+  const { threads, turnStates, composerDrafts, newChats } = store
   return visibleThreads(threads).filter((entry) =>
     !composerDrafts[entry.id]?.trim() &&
     !newChats[entry.id] &&
-    !workspacePending[workspacePendingKey(profileId, entry.id)] &&
     !isTurnActivePhase(turnStates[entry.id]?.phase ?? 'idle'))
 }
 

@@ -3352,21 +3352,6 @@ export function registerGuiIpc(
     return res.thread
   })
 
-  registerHandler(
-    'threads:createAndSelect',
-    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiryMs?: number; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
-      assertCanSelectThread(event.sender.id)
-      const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
-        'threads.create',
-        createParams(name, projectId, opts)
-      )
-      if (opts?.node) broadcast('threads:updated', threadListPayload(res))
-      else broadcastIfRouted([projectId], res)
-      await selectThread(res.thread.id)
-      return res.thread
-    }
-  )
-
   registerHandler('threads:select', async (_event, threadId: string) => {
     await selectThread(threadId)
   })

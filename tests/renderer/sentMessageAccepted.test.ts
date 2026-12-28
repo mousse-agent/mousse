@@ -147,7 +147,7 @@ beforeEach(async () => {
   }
   ;(await store()).setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {}, pendingPromptSends: {},
-    composerDrafts: {}, composerReferences: {}, composerWorkspaceDrafts: {}, workspacePending: {}, projects: [],
+    composerDrafts: {}, composerReferences: {}, composerWorkspaceDrafts: {}, projects: [],
     turnStates: { 'thread-a': { phase: 'completed', turnId: 'run-1' } } as never,
     activeThreadId: 'thread-a',
     threads: [thread('thread-a')],
