@@ -169,6 +169,17 @@ it('offers fewer people only where the service takes that: not where people who 
   expect(button('Choose fewer')).toBeUndefined()
 })
 
+it('re-reads approvals instead of sending an empty revise on a void card, and hides Choose fewer', async () => {
+  cards = [open({ state: 'void', digest: 'd2', changed: ['readers'], canToday: false })]
+  await show()
+  await until(() => expect(button('Check again')).toBeTruthy())
+  expect(button('Choose fewer')).toBeUndefined()
+  cards = [open({ approvalId: 'a2', digest: 'd3', canToday: true })]
+  await press('Check again')
+  await until(() => expect(button('Allow Once')).toBeTruthy())
+  expect(sent('groups.approvals.revise')).toEqual([])
+})
+
 it('reads again once what is on screen has ended, and not on a timer after that', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const soon = Date.now() + 5000
