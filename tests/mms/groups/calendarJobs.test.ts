@@ -154,11 +154,16 @@ async function sealedReturn() {
   state.bots = [...state.bots, { id: 'target', owner: 'sam', operators: ['sam'], paused: false }]
   state.abilities = [...state.abilities, { ...state.abilities[2], bot: 'target' }]
   state.rights = [...state.rights, { ...state.rights[2], bot: 'target', id: 'target-calendar' }]
+  const step = 'f'.repeat(64)
+  const proof = { by: 'pat', request: requestId, bot: 'target', ability: call.ability, resource,
+    input: digest(call), audienceVersion: 1, rightsVersion: 'r1', sourceVersion: 's1', expires: projection.expires }
+  projection.confirmations = [{ ...proof, do: 'act', receivers: [], step }]
   const header = {
     call, content: digest(data),
-    steps: [{ kind: 'pass', previous: requestId, id: 'step', to: 'target',
+    steps: [{ kind: 'pass', previous: requestId, id: step, to: 'target',
+      confirmed: [{ ...proof, do: 'pass', step: requestId, receivers: ['sam', 'ana'] }],
       ability: call.ability, input: digest(call), resource }],
-    item: { id: 'result', group: groupId, place: request.slip.place, readers: fence.route.readers,
+    item: { id: digest([requestId, 'target', call]), group: groupId, place: request.slip.place, readers: fence.route.readers,
       from: [{ right: 'target-calendar', ability: call.ability, resource }] }
   }
   const returned = { ...projection, signed: { ...projection.signed, kind: 'receive', header } }
@@ -171,8 +176,50 @@ async function sealedReturn() {
   const resolved = await job()
   const result = await resolved!.source.verified(profileId, groupId, requestId, stop.signal)
   const response = result!.response!
-  return { response, projection, header, fence, open, data, login }
+  return { response, projection, header, fence, open, data, login, work: resolved!.work }
 }
+
+it('binds diagnostic receipts to the executing chain and rejects extra content', async () => {
+  const { job, projection, fence, login } = setup()
+  const resolved = await job()
+  const { work } = resolved!
+  const receipt = {
+    group: groupId, requestId, step: fence.step, asker: 'pat', botIds: ['origin', 'bot'],
+    ability: 'create_event', result: 'done' as const, audienceVersion: 1, sourceVersion: 's1', rightsVersion: 'r1'
+  }
+  expect(() => work.record(receipt)).not.toThrow()
+  expect(work.confirmations(projection.snapshot)).toEqual(projection.confirmations)
+  expect(() => work.confirmations({ ...projection.snapshot, localBot: 'origin' })).toThrow()
+  for (const change of [{ step: requestId }, { botIds: ['bot'] }, { asker: 'sam' },
+    { sourceVersion: 'other' }, { title: 'private' }, { result: 'read' as const }]) {
+    expect(() => work.record({ ...receipt, ...change })).toThrow()
+  }
+  login.abort()
+  expect(() => work.record(receipt)).toThrow()
+})
+
+it('uses the passed step for the read receipt while opening on the original fence', async () => {
+  const { work, header, fence, response, projection } = await sealedReturn()
+  expect(response.verified(projection.snapshot)).toEqual(header)
+  await response.open(fence)
+  const receipt = {
+    group: groupId, requestId, step: header.steps[0].id, asker: 'pat', botIds: ['bot', 'target'],
+    ability: 'create_event', result: 'read' as const, audienceVersion: 1, sourceVersion: 's1', rightsVersion: 'r1'
+  }
+  expect(() => work.record(receipt)).not.toThrow()
+  expect(() => work.record({ ...receipt, step: fence.step })).toThrow()
+})
+
+it.each(['source', 'pass', 'action', 'call'])('discards a changed return %s before opening', async reason => {
+  const { response, projection, header, fence, open } = await sealedReturn()
+  expect(response.verified(projection.snapshot)).toEqual(header)
+  if (reason === 'source') header.item.from = []
+  if (reason === 'pass') header.steps[0].confirmed = []
+  if (reason === 'action') projection.confirmations[0].expires = 0
+  if (reason === 'call') header.call.input.title = 'other'
+  await expect(response.open(fence)).rejects.toThrow()
+  expect(open).not.toHaveBeenCalled()
+})
 
 it('opens the verified sealed return once at its signed destination', async () => {
   const { response, projection, header, fence, open, data } = await sealedReturn()
@@ -186,7 +233,7 @@ it('opens the verified sealed return once at its signed destination', async () =
   expect(open).toHaveBeenCalledTimes(1)
 })
 
-it.each(['raw', 'source', 'content', 'extra', 'late'])('drops a %s sealed reply', async reason => {
+it.each(['raw', 'source', 'content', 'extra', 'revoked', 'late'])('drops a %s sealed reply', async reason => {
   const { response, projection, header, fence, open, data, login } = await sealedReturn()
   expect(response.verified(projection.snapshot)).toEqual(header)
   open.mockImplementationOnce(async () => {
@@ -195,6 +242,10 @@ it.each(['raw', 'source', 'content', 'extra', 'late'])('drops a %s sealed reply'
     if (reason === 'source') return { data, item: { ...item, from: [] } }
     if (reason === 'content') return { data: { eventId: 'different-event' }, item }
     if (reason === 'extra') return { data, item, private: true }
+    if (reason === 'revoked') {
+      projection.snapshot.state.rights = projection.snapshot.state.rights.filter(r => r.id !== 'target-calendar')
+      return { data, item }
+    }
     login.abort()
     return { data, item }
   })
@@ -219,6 +270,16 @@ it('does not discover a tool for an unverified, stale, cross-request or reassign
     expect(await s.job()).toBeUndefined()
     expect(s.groups.calendarPin).not.toHaveBeenCalled()
   }
+})
+
+it('rejects a native lifetime longer than one day even if the attached confirmations last longer', async () => {
+  const { projection, job, groups } = setup()
+  const [pass] = projection.snapshot.request.steps
+  if (pass.kind !== 'pass') throw new Error('Missing test pass')
+  projection.expires = projection.snapshot.state.now + 86_400_001
+  pass.confirmed![0].expires = projection.confirmations[0].expires = projection.expires
+  expect(await job()).toBeUndefined()
+  expect(groups.calendarPin).not.toHaveBeenCalled()
 })
 
 it('rechecks authority after discovery and never manufactures a replacement pin after login rotation', async () => {
