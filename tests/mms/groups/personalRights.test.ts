@@ -94,3 +94,69 @@ it('withholds a conflict returned after the owner session ended', async () => {
   await expect(write()).rejects.toMatchObject({ code: 'cannot_check' })
   expect(save).toHaveBeenCalledOnce()
 })
+
+it('confirms removing holders when native keeps an unpinned calendar as on: false with its original digest', async () => {
+  const calId = 'e'.repeat(64)
+  const pin = '1'.repeat(64)
+  const holder = { kind: 'person' as const, memberId: 'f'.repeat(32) }
+  const controller = new AbortController()
+  const snapshot: PersonalRightsSnapshot = {
+    profileId: 'work', memberId, botOwnerId: memberId, current: true, rolesVersion: 3, calendars: [],
+    rights: {
+      ...target, personal: true, set: true, canEdit: true, version: 2, groupOwner: 'd'.repeat(32),
+      about: '', skills: [], agreements: [],
+      abilities: [{
+        abilityId: 'free_busy', kind: 'read', version: 1, name: 'See when I’m free', about: '',
+        to: [holder], scope: [{ id: calId, name: 'Unavailable calendar', on: true, tool: { name: 'Unavailable calendar', digest: pin } }]
+      }]
+    }
+  }
+  const removal = {
+    ...target, rolesVersion: 3, expectedVersion: 2, about: '', skills: [], opId: 'rm-1',
+    abilities: [{ abilityId: 'free_busy', version: 1, to: [], scope: [calId] }]
+  }
+  let after: PersonalRightsSnapshot = {
+    ...snapshot,
+    rights: {
+      ...snapshot.rights, version: 3,
+      abilities: [{
+        abilityId: 'free_busy', kind: 'read', version: 1, name: 'See when I’m free', about: '',
+        to: [], scope: [{ id: calId, name: 'Unavailable calendar', on: false, tool: { name: 'Unavailable calendar', digest: pin } }]
+      }]
+    }
+  }
+  let saved = false
+  const handlers = createPersonalRightsHandlers({
+    groupId: target.groupId, profileId: snapshot.profileId, lifetime: controller.signal,
+    read: async () => structuredClone(saved ? after : snapshot),
+    save: async () => { saved = true; return { version: 3 } }
+  })
+  await expect(handlers['groups.rights.save']!(removal)).resolves.toMatchObject({
+    version: 3, abilities: [{ abilityId: 'free_busy', to: [], scope: [] }]
+  })
+
+  // Must still reject if native dropped the retained entry, changed its digest, or turned it on unpaused.
+  for (const scope of [
+    [],
+    [{ id: calId, name: 'Unavailable calendar', on: false, tool: { name: 'Unavailable calendar', digest: '2'.repeat(64) } }],
+    [{ id: calId, name: 'Unavailable calendar', on: true, tool: { name: 'Unavailable calendar', digest: pin } }]
+  ]) {
+    saved = false
+    after = {
+      ...after,
+      rights: { ...after.rights, abilities: [{ ...after.rights.abilities[0], scope }] }
+    }
+    await expect(handlers['groups.rights.save']!(removal)).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+  // A pinned calendar returned as on: false must also be rejected.
+  saved = false
+  after = {
+    ...after,
+    rights: { ...after.rights, abilities: [{ ...after.rights.abilities[0],
+      scope: [{ id: calId, name: 'Unavailable calendar', on: false, tool: { name: 'Unavailable calendar', digest: pin } }] }] }
+  }
+  await expect(handlers['groups.rights.save']!({
+    ...removal,
+    abilities: [{ abilityId: 'free_busy', version: 1, to: [], scope: [calId], tools: [{ id: calId, digest: pin }] }]
+  })).rejects.toMatchObject({ code: 'cannot_check' })
+})
