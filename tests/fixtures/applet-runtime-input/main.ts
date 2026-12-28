@@ -9,7 +9,7 @@ import { hostAppletWebviews } from '../appletWebviews'
 /**
  * Real applet pages in real webviews, for what only real layout and real input show: how host styles lay out an
  * author's buttons, how much width a page has, which wheel turns go on to the conversation around an applet
- * (and are reported for it), and which pages the watchdog stops.
+ * (and are reported for it), when the text a page hands back is passed on, and which pages the watchdog stops.
  */
 const directory = process.env.MOUSSE_APPLET_INPUT_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
@@ -111,6 +111,32 @@ async function main() {
     }
     manager.unmount('wheel')
     await host.remove('wheel')
+
+    // Text handed back. One page asks as it loads, on a timer and from a click it makes up; the other when it is pressed.
+    const textOf = (id: string) => events.filter((event) => event.runtimeId === id && event.type === 'conversation-input').map((event) => String(event.payload))
+    const press = async (page: WebContents, x: number, y: number) => {
+      for (const type of ['mouseDown', 'mouseUp'] as const) page.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 })
+      await delay(300)
+    }
+    await mount('unasked', '<button id="add">Add</button>', '', `const ask=text=>window.mousseApplet.requestConversationInput(text);ask('load');setInterval(()=>ask('timer'),100);
+      document.getElementById('add').addEventListener('click',()=>ask('made up'));setInterval(()=>document.getElementById('add').click(),150)`)
+    await delay(500)
+    // Pressing the window around it is no press in it.
+    await press(window.webContents, 900, 700)
+    await delay(500)
+    const asked = await mount('asked', '<button id="now">Now</button><button id="later">Later</button>', 'button{display:block;width:200px;height:60px}', `let count=0;const ask=text=>window.mousseApplet.requestConversationInput(text);
+      document.getElementById('now').addEventListener('click',()=>{count++;ask('now '+count);ask('again');setTimeout(()=>ask('again'),100)});document.getElementById('later').addEventListener('click',()=>setTimeout(()=>ask('later'),2000))`, { x: 0, y: 400, width: 600, height: 300 })
+    await delay(300)
+    const point = async (id: string) => (await asked.executeJavaScript(`(()=>{const r=document.getElementById('${id}').getBoundingClientRect();return [Math.round(r.left+20),Math.round(r.top+20)]})()`)) as [number, number]
+    await press(asked, ...(await point('now')))
+    await press(asked, ...(await point('now')))
+    await press(asked, ...(await point('later')))
+    await delay(2300)
+    evidence.handed = { unasked: textOf('unasked'), asked: textOf('asked') }
+    for (const id of ['unasked', 'asked']) {
+      manager.unmount(id)
+      await host.remove(id)
+    }
 
     // Watchdog: a page whose timers never fire (as in a covered window) beside a page stuck in a loop.
     const paused = await mount('paused', '<p>Idle</p>', '', 'window.ticks=0;setInterval(()=>window.ticks++,100)', { x: 0, y: 0, width: 400, height: 200 })

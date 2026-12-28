@@ -888,7 +888,7 @@ describe('its applets', () => {
     return { api, send: (event: { runtimeId: string; type: string; text?: string }) => listener?.(event) }
   }
 
-  it('runs here, read through the bot by its message, and what it adds goes to that bot’s composer', async () => {
+  it('runs here, read through the bot by its message, and what it adds goes to that bot’s draft, in the place of what it added before while that is unchanged', async () => {
     const { api, send } = applets()
     await open(remote(), [withApplet])
     await settle()
@@ -898,9 +898,36 @@ describe('its applets', () => {
     expect(api.mount).toHaveBeenCalledWith(expect.objectContaining({ appletId: 'ap1', revisionId: 'rev1', sourceHash: 'h1', bot: { botId: 'n_laptop:b_inbox', messageId: 'm1' } }))
     expect(host.querySelector('.mousse-applet-note')).toBeNull()
 
-    await act(async () => send({ runtimeId: 'rt1', type: 'conversation-input', text: 'Make rent bigger' }))
-    await click(button('Add to conversation draft'))
-    expect(useBotsStore.getState().drafts['n_laptop:b_inbox']).toBe('From applet "Chart":\nMake rent bigger')
+    const add = (text: string) => act(async () => send({ runtimeId: 'rt1', type: 'conversation-input', text }))
+    const draft = () => useBotsStore.getState().drafts['n_laptop:b_inbox']
+    const write = (text: string) => act(async () => useBotsStore.getState().setDraft('n_laptop:b_inbox', text))
+    await write('Look at this.')
+    await add('3 done')
+    expect(draft()).toBe('Look at this.\n\nFrom applet "Chart":\n3 done')
+    // Words written around it stay.
+    await write(`${draft()}\n\nWhat next?`)
+    await add('4 done')
+    expect(draft()).toBe('Look at this.\n\nFrom applet "Chart":\n4 done\n\nWhat next?')
+    // Edited, it is the person's own text: the next one goes after it.
+    await write('From applet "Chart":\n4 done, nearly')
+    await add('5 done')
+    expect(draft()).toBe('From applet "Chart":\n4 done, nearly\n\nFrom applet "Chart":\n5 done')
+    // Sent: the box is empty again.
+    await write('')
+    await add('6 done')
+    expect(draft()).toBe('From applet "Chart":\n6 done')
+    // Text that comes while the person types leaves the caret between the same words.
+    await write('Look at this.\n\nFrom applet "Chart":\n6 done\n\nWhat next?')
+    const words = () => [box()!.value.slice(0, box()!.selectionStart).slice(-4), box()!.value.slice(box()!.selectionEnd).slice(0, 5)]
+    box()!.focus()
+    box()!.setSelectionRange(4, 4)
+    await add('All 7 done')
+    expect(words()).toEqual(['Look', ' at t'])
+    const next = box()!.value.indexOf('What next?') + 4
+    box()!.setSelectionRange(next, next)
+    await add('8')
+    expect(words()).toEqual(['What', ' next'])
+    expect(document.activeElement).toBe(box())
   })
 
   it('while its computer is offline, shows from the copy here, saying nothing it changes is saved', async () => {
