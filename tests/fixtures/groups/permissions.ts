@@ -297,6 +297,7 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
       case 'groups.personal.list': {
         const { botId: _, version: __, ...template } = rights.get('scout')!
         return {
+          snapshotId: roles.version.toString(16).padStart(64, '0'), rolesVersion: roles.version,
           bots: [
             { mousseBotId: 'scout', name: 'Scout', look: 'v1|teal|glasses|mousse|round|white', about: '', joined: true },
             { mousseBotId: 'own', name: 'Travel planner', look: 'v1|blue|none|mousse|pill|white', about: 'Finding trips and times that suit me.', joined: false },
